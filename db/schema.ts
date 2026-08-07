@@ -42,6 +42,14 @@ export const accounts = pgTable("accounts", {
   accessToken: text("access_token"),
   refreshToken: text("refresh_token"),
   password: text("password"),
+  // Required to match Better Auth core account model (see @better-auth/core db/schema/account).
+  // The drizzle adapter runs checkMissingFields() before every create/linkAccount.
+  // These fields are sent (as undefined/null) by the credential sign-up flow.
+  // Without them the account INSERT fails after the users row has already succeeded.
+  idToken: text("id_token"),
+  accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
+  refreshTokenExpiresAt: timestamp("refresh_token_expires_at", { withTimezone: true }),
+  scope: text("scope"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({

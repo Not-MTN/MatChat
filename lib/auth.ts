@@ -57,6 +57,12 @@ export const auth = betterAuth({
     cookieCache: { enabled: true, maxAge: 5 * 60 },
   },
   advanced: {
+    // CRITICAL: our users.id is uuid() column. Better Auth default generateId() produces
+    // 32-char alphanumeric strings which are invalid for Postgres uuid type.
+    // "uuid" tells Better Auth to use crypto.randomUUID() so inserts succeed.
+    database: {
+      generateId: "uuid",
+    },
     cookiePrefix: "matchat",
     useSecureCookies: process.env.NODE_ENV === "production",
     defaultCookieAttributes: { sameSite: "lax", httpOnly: true },
@@ -69,6 +75,11 @@ export const auth = betterAuth({
       bio: { type: "string", required: false },
       image: { type: "string", required: false },
     },
+  },
+  // Ensure server errors (including adapter/DB failures) are logged to console
+  // so they appear in Vercel runtime logs (instead of being swallowed as generic "Failed to create user").
+  logger: {
+    level: "error",
   },
   trustedOrigins: (() => {
     const urls: string[] = [];

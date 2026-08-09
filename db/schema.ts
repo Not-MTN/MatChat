@@ -1,5 +1,6 @@
 import { pgTable, text, timestamp, boolean, integer, uuid, index, uniqueIndex } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -35,17 +36,18 @@ export const sessions = pgTable("sessions", {
 }));
 
 export const accounts = pgTable("accounts", {
-  id: text("id").primaryKey(),
+  // Better Auth's linkAccount (credential) often does not include an explicit "id" in the data
+  // it passes to the adapter (see internal-adapter linkAccount + createWithHooks).
+  // Our previous definition had no default, causing NOT NULL / missing value error on INSERT
+  // after the users row had already been created.
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
   accountId: text("account_id").notNull(),
   providerId: text("provider_id").notNull(),
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   accessToken: text("access_token"),
   refreshToken: text("refresh_token"),
   password: text("password"),
-  // Required to match Better Auth core account model (see @better-auth/core db/schema/account).
-  // The drizzle adapter runs checkMissingFields() before every create/linkAccount.
-  // These fields are sent (as undefined/null) by the credential sign-up flow.
-  // Without them the account INSERT fails after the users row has already succeeded.
+  // Required to match Better Auth core account model (the 4 extra columns we added earlier).
   idToken: text("id_token"),
   accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
   refreshTokenExpiresAt: timestamp("refresh_token_expires_at", { withTimezone: true }),

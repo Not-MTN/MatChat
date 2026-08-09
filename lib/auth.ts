@@ -4,6 +4,164 @@ import { nextCookies } from "better-auth/next-js";
 import { db } from "@/lib/db";
 import { users, sessions, accounts, verifications } from "@/db/schema";
 
+// Safe diagnostic wrapper around the drizzle adapter.
+// Logs (sanitized) exactly what Better Auth sends when creating "account" rows
+// (the step after createUser during registration).
+// Never logs passwords, tokens, secrets or full URLs.
+function createDiagnosingDrizzleAdapter(dbInstance: any, cfg: any) {
+  const base = drizzleAdapter(dbInstance, cfg);
+  return (options: any) => {
+    const adapter: any = base(options);
+    const origCreate = adapter.create;
+    if (origCreate) {
+      adapter.create = async (args: any) => {
+        if (args.model === "account") {
+          const d = { ...args.data };
+          if (d.password) d.password = `[REDACTED-HASH:${d.password.length || 0}]`;
+          for (const k of Object.keys(d)) {
+            if (/token|secret|key|url/i.test(k) && typeof d[k] === "string") d[k] = "[REDACTED]";
+          }
+          console.error("[DIAG-ACCOUNT] create ATTEMPT:", {
+            keys: Object.keys(args.data || {}),
+            providerId: args.data?.providerId,
+            accountId: args.data?.accountId,
+            hasUserId: !!args.data?.userId,
+            hasPassword: "password" in (args.data || {}),
+            hasId: "id" in (args.data || {}),
+            id: args.data?.id,
+            idType: typeof args.data?.id,
+            data: d,
+          });
+        }
+        try {
+          const res = await origCreate(args);
+          if (args.model === "account") {
+            console.error("[DIAG-ACCOUNT] create SUCCESS id=", res?.id);
+          }
+          return res;
+        } catch (err: any) {
+          if (args.model === "account") {
+            console.error("[DIAG-ACCOUNT] create FAILED:", {
+              message: err?.message,
+              code: err?.code,
+              constraint: err?.constraint,
+              detail: err?.detail,
+              table: err?.table,
+              column: err?.column,
+              cause: err?.cause?.message,
+            });
+          }
+          throw err;
+        }
+      };
+    }
+    return adapter;
+  };
+}
+
+// === SAFE DIAGNOSTIC WRAPPER ===
+// Logs what Better Auth actually sends when creating an "account" row
+// (for the credential provider during registration).
+// Never logs passwords, tokens, secrets, or sensitive values.
+function createDiagnosingDrizzleAdapter(dbInstance: any, cfg: any) {
+  const baseAdapter = drizzleAdapter(dbInstance, cfg);
+  return (options: any) => {
+    const adapter: any = baseAdapter(options);
+    const origCreate = adapter.create;
+    if (origCreate) {
+      adapter.create = async (args: any) => {
+        if (args.model === "account") {
+          const d = { ...args.data };
+          if (d.password) d.password = `[REDACTED-HASH:${d.password.length || 0}]`;
+          for (const k of Object.keys(d)) {
+            if (/token|secret|key|url/i.test(k) && typeof d[k] === "string") d[k] = "[REDACTED]";
+          }
+          console.error("[DIAG-ACCOUNT] create called:", {
+            keys: Object.keys(args.data || {}),
+            providerId: args.data?.providerId,
+            accountId: args.data?.accountId,
+            hasUserId: !!args.data?.userId,
+            hasPassword: "password" in (args.data || {}),
+            hasId: "id" in (args.data || {}),
+            id: args.data?.id,
+            idType: typeof args.data?.id,
+            data: d,
+          });
+        }
+        try {
+          const res = await origCreate(args);
+          if (args.model === "account") {
+            console.error("[DIAG-ACCOUNT] create SUCCEEDED, returned id:", res?.id);
+          }
+          return res;
+        } catch (err: any) {
+          if (args.model === "account") {
+            console.error("[DIAG-ACCOUNT] create FAILED:", {
+              message: err?.message,
+              code: err?.code,
+              constraint: err?.constraint,
+              detail: err?.detail,
+              table: err?.table,
+              column: err?.column,
+              cause: err?.cause?.message,
+            });
+          }
+          throw err;
+        }
+      };
+    }
+    return adapter;
+  };
+}
+
+// Diagnostic wrapper - logs exactly what is sent for "account" create
+// and the precise error. Safe: redacts password.
+function createDiagnosingDrizzleAdapter(dbInstance: any, cfg: any) {
+  const base = drizzleAdapter(dbInstance, cfg);
+  return (opts: any) => {
+    const ad: any = base(opts);
+    const orig = ad.create;
+    if (orig) {
+      ad.create = async (args: any) => {
+        if (args.model === "account") {
+          const d = { ...args.data };
+          if (d.password) d.password = "[REDACTED-HASH:" + (d.password.length || 0) + "]";
+          console.error("[DIAG-ACCT] create called for account:", {
+            keys: Object.keys(args.data || {}),
+            providerId: args.data?.providerId,
+            accountId: args.data?.accountId,
+            hasUserId: !!args.data?.userId,
+            hasPassword: "password" in (args.data || {}),
+            hasOwnId: "id" in (args.data || {}),
+            idValue: args.data?.id,
+            idType: typeof args.data?.id,
+            data: d,
+          });
+        }
+        try {
+          const r = await orig(args);
+          if (args.model === "account") console.error("[DIAG-ACCT] create succeeded, id=", r?.id);
+          return r;
+        } catch (e: any) {
+          if (args.model === "account") {
+            console.error("[DIAG-ACCT] create FAILED:", {
+              message: e?.message,
+              code: e?.code,
+              constraint: e?.constraint,
+              detail: e?.detail,
+              table: e?.table,
+              column: e?.column,
+              cause: e?.cause?.message,
+            });
+          }
+          throw e;
+        }
+      };
+    }
+    return ad;
+  };
+}
+
 // Safe diagnostic wrapper: logs exactly what is sent to account creation
 // and the precise error (if any). Never logs passwords/tokens/secrets.
 function createDiagnosingDrizzleAdapter(dbInstance: any, cfg: any) {
@@ -95,7 +253,7 @@ const baseURL = getBaseURL();
 export const auth = betterAuth({
   baseURL,
   secret: BETTER_AUTH_SECRET,
-  database: drizzleAdapter(db, {
+  database: createDiagnosingDrizzleAdapter(db, {
     provider: "pg",
     schema: { user: users, session: sessions, account: accounts, verification: verifications },
   }),

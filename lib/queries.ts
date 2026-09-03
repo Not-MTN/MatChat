@@ -174,8 +174,20 @@ export async function isParticipant(
 
 // ── Messages ─────────────────────────────────────────────────────────────────
 
-export const MAX_MESSAGES_PER_PAGE = 100;
-export const DEFAULT_MESSAGES_PER_PAGE = 50;
+// Limits live in lib/constants.ts so client code can share them without
+// importing this module (which pulls in Drizzle). Re-exported for convenience.
+export {
+  DEFAULT_MESSAGES_PER_PAGE,
+  MAX_MESSAGES_PER_PAGE,
+  MAX_SEARCH_RESULTS,
+  MIN_SEARCH_QUERY,
+} from "@/lib/constants";
+import {
+  DEFAULT_MESSAGES_PER_PAGE,
+  MAX_MESSAGES_PER_PAGE,
+  MAX_SEARCH_RESULTS,
+  MIN_SEARCH_QUERY,
+} from "@/lib/constants";
 
 /**
  * Normalise a caller-supplied limit.
@@ -190,6 +202,42 @@ function normalizeLimit(limit: number, fallback: number, max: number): number {
   return Math.min(Math.floor(limit), max);
 }
 
+/** Columns selected for a message, joined with its sender. */
+const messageSelect = {
+  id: messages.id,
+  chatId: messages.chatId,
+  senderId: messages.senderId,
+  content: messages.content,
+  type: messages.type,
+  editedAt: messages.editedAt,
+  deletedAt: messages.deletedAt,
+  createdAt: messages.createdAt,
+  senderUsername: users.username,
+  senderName: users.name,
+  senderImage: users.image,
+} as const;
+
+function toMessageRow(m: {
+  id: string;
+  chatId: string;
+  senderId: string;
+  content: string | null;
+  type: string;
+  editedAt: Date | null;
+  deletedAt: Date | null;
+  createdAt: Date;
+  senderUsername: string | null;
+  senderName: string | null;
+  senderImage: string | null;
+}): MessageRow {
+  return {
+    ...m,
+    createdAt: m.createdAt.toISOString(),
+    editedAt: m.editedAt?.toISOString() ?? null,
+    deletedAt: m.deletedAt?.toISOString() ?? null,
+  };
+}
+
 /** Newest `limit` messages of a chat, returned oldest-first for rendering. */
 export async function listMessages(
   db: Db,
@@ -199,28 +247,52 @@ export async function listMessages(
   const capped = normalizeLimit(limit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
 
   const rows = await db
-    .select({
-      id: messages.id,
-      chatId: messages.chatId,
-      senderId: messages.senderId,
-      content: messages.content,
-      type: messages.type,
-      editedAt: messages.editedAt,
-      deletedAt: messages.deletedAt,
-      createdAt: messages.createdAt,
-      senderUsername: users.username,
-      senderName: users.name,
-      senderImage: users.image,
-    })
+    .select(messageSelect)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
     .where(eq(messages.chatId, chatId))
     .orderBy(desc(messages.createdAt))
     .limit(capped);
 
-  return rows
-    .reverse()
-    .map((m) => ({ ...m, createdAt: m.createdAt.toISOString(), editedAt: m.editedAt?.toISOString() ?? null, deletedAt: m.deletedAt?.toISOString() ?? null }));
+  return rows.reverse().map(toMessageRow);
+}
+
+/**
+ * Messages newer than a cursor, oldest-first.
+ *
+ * This is what makes polling cheap: an open chat asks "anything since the last
+ * message I have?" every couple of seconds instead of re-downloading its whole
+ * recent history. The response is normally empty.
+ *
+ * The cursor is a (createdAt, id) keyset rather than a timestamp alone. Two
+ * messages inserted in the same millisecond share a createdAt, and a plain
+ * `createdAt > $1` comparison would skip whichever one the client already had
+ * last — or, with `>=`, return it again forever. Comparing the pair with the id
+ * as tiebreak is exact in both directions.
+ */
+export async function listMessagesSince(
+  db: Db,
+  chatId: string,
+  after: { createdAt: string; id: string },
+  limit: number = DEFAULT_MESSAGES_PER_PAGE
+): Promise<MessageRow[]> {
+  const capped = normalizeLimit(limit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
+  const cursorTime = new Date(after.createdAt);
+
+  const rows = await db
+    .select(messageSelect)
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .where(
+      and(
+        eq(messages.chatId, chatId),
+        sql`(${messages.createdAt}, ${messages.id}) > (${cursorTime}, ${after.id})`
+      )
+    )
+    .orderBy(messages.createdAt, messages.id)
+    .limit(capped);
+
+  return rows.map(toMessageRow);
 }
 
 export async function createMessage(
@@ -229,9 +301,18 @@ export async function createMessage(
   senderId: string,
   content: string
 ): Promise<MessageRow> {
+  // createdAt is set explicitly rather than relying on the column's defaultNow().
+  // Postgres stores microsecond precision, but the Node driver parses timestamps
+  // into JS Date, which truncates to milliseconds. A cursor built from that
+  // truncated value would compare *before* the stored row, so the keyset query
+  // in listMessagesSince would keep returning the message the client already
+  // has. Writing a millisecond-precision timestamp makes the round trip lossless
+  // and the cursor exact.
+  const createdAt = new Date();
+
   const [row] = await db
     .insert(messages)
-    .values({ chatId, senderId, content, type: "text" })
+    .values({ chatId, senderId, content, type: "text", createdAt })
     .returning();
 
   // Keeps chat lists ordered by recency without a second round trip to read it.
@@ -253,9 +334,6 @@ export async function createMessage(
 }
 
 // ── Users ────────────────────────────────────────────────────────────────────
-
-export const MIN_SEARCH_QUERY = 2;
-export const MAX_SEARCH_RESULTS = 20;
 
 /** Escape LIKE metacharacters so user input cannot widen the match. */
 function escapeLike(input: string): string {

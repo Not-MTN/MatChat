@@ -75,6 +75,26 @@ export function initials(label: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
+/**
+ * Append messages, skipping ids already present.
+ *
+ * The dedupe is load-bearing, not just tidy: rows written before createMessage
+ * started setting an explicit millisecond timestamp carry microsecond precision
+ * in Postgres, which the Node driver truncates when it hands back a JS Date. A
+ * cursor built from that truncated value compares *before* the stored row, so the
+ * keyset query can return a message the client already has. Dropping known ids
+ * makes that harmless.
+ *
+ * Returns the original array reference when nothing was added, so React Query's
+ * structural sharing sees no change and skips a re-render.
+ */
+export function mergeMessages(existing: MessageRow[], incoming: MessageRow[]): MessageRow[] {
+  if (incoming.length === 0) return existing;
+  const seen = new Set(existing.map((m) => m.id));
+  const added = incoming.filter((m) => !seen.has(m.id));
+  return added.length === 0 ? existing : [...existing, ...added];
+}
+
 /** Compact relative timestamp for chat lists and message bubbles. */
 export function formatWhen(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return "";

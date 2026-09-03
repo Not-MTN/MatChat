@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { searchUsers } from "@/lib/queries";
+import { DEFAULT_SEARCH_RESULTS } from "@/lib/constants";
 import { searchUsersQuerySchema } from "@/lib/validation";
 import { readQuery, requireUser, unauthorized } from "@/lib/api";
 
@@ -19,6 +20,6 @@ export async function GET(req: NextRequest) {
   const parsed = readQuery(req, searchUsersQuerySchema);
   if (!parsed.ok) return parsed.response;
 
-  const results = await searchUsers(db, parsed.data.q, user.id, parsed.data.limit ?? 10);
+  const results = await searchUsers(db, parsed.data.q, user.id, parsed.data.limit ?? DEFAULT_SEARCH_RESULTS);
   return NextResponse.json(results);
 }

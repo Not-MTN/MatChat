@@ -5,12 +5,17 @@ import {
   createMessage,
   isParticipant,
   listMessages,
+  listMessagesSince,
 } from "@/lib/queries";
 import { listMessagesQuerySchema, sendMessageSchema } from "@/lib/validation";
 import { forbidden, readBody, readQuery, requireUser, unauthorized } from "@/lib/api";
 
 /**
- * GET /api/messages?chatId=…&limit=… — recent messages of a chat, oldest-first.
+ * GET /api/messages?chatId=… — messages of a chat, oldest-first.
+ *
+ * Two modes:
+ *   • no cursor  → the most recent `limit` messages (initial thread load)
+ *   • after + afterId → only messages newer than that keyset cursor (polling)
  *
  * Authorization is a participant check before any read: a valid-looking chatId
  * belonging to someone else must not leak history.
@@ -22,11 +27,15 @@ export async function GET(req: NextRequest) {
   const parsed = readQuery(req, listMessagesQuerySchema);
   if (!parsed.ok) return parsed.response;
 
-  const { chatId, limit } = parsed.data;
+  const { chatId, limit, after, afterId } = parsed.data;
 
   if (!(await isParticipant(db, chatId, user.id))) return forbidden();
 
-  const rows = await listMessages(db, chatId, limit ?? DEFAULT_MESSAGES_PER_PAGE);
+  const rows =
+    after && afterId
+      ? await listMessagesSince(db, chatId, { createdAt: after, id: afterId }, limit)
+      : await listMessages(db, chatId, limit ?? DEFAULT_MESSAGES_PER_PAGE);
+
   return NextResponse.json(rows);
 }
 

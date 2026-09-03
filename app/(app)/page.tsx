@@ -1,61 +1,23 @@
 "use client";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Sidebar } from "@/components/chat/Sidebar";
 import { ChatList } from "@/components/chat/ChatList";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { NewChatModal } from "@/components/chat/NewChatModal";
-import { useSession } from "@/lib/auth-client";
-import type { ChatSummary } from "@/lib/chat-format";
+import { useChats } from "@/lib/chat-queries";
+import { useCurrentUserId } from "@/lib/current-user";
 
 export default function ChatApp() {
-  const { data: session } = useSession();
-  const currentUserId = session?.user?.id;
+  // Provided by app/(app)/layout.tsx from the already-validated server session,
+  // so no extra client round trip to find out who is signed in.
+  const currentUserId = useCurrentUserId();
 
-  const [chats, setChats] = useState<ChatSummary[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const loadChats = useCallback(async () => {
-    try {
-      const res = await fetch("/api/chats");
-      if (!res.ok) {
-        setLoadError(res.status === 401 ? "Please sign in again" : "Couldn't load conversations");
-        return;
-      }
-      setChats(await res.json());
-      setLoadError(null);
-    } catch {
-      setLoadError("Couldn't load conversations");
-    }
-  }, []);
-
-  // The fetch is started inside the effect and every setState happens after an
-  // await, which is what React 19's react-hooks/set-state-in-effect rule wants.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch("/api/chats");
-        if (cancelled) return;
-        if (!res.ok) {
-          setLoadError(res.status === 401 ? "Please sign in again" : "Couldn't load conversations");
-          return;
-        }
-        setChats(await res.json());
-      } catch {
-        if (!cancelled) setLoadError("Couldn't load conversations");
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const handleChatCreated = (chatId: string) => {
-    setActiveChatId(chatId);
-    loadChats();
-  };
+  // Polled on an interval by React Query, so a new conversation started by
+  // someone else appears here without a reload.
+  const { data: chats = [], isLoading, isError, error, refetch } = useChats();
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
 
@@ -77,27 +39,35 @@ export default function ChatApp() {
             + New
           </button>
         </div>
+
         <div className="flex-1 overflow-auto">
-          {loadError && (
+          {isError && (
             <div className="p-4 text-sm text-red-400">
-              {loadError}
-              <button onClick={loadChats} className="ml-2 underline">
+              {(error as Error)?.message ?? "Couldn't load conversations"}
+              <button onClick={() => refetch()} className="ml-2 underline">
                 Retry
               </button>
             </div>
           )}
-          <ChatList chats={chats} activeId={activeChatId ?? undefined} onSelect={setActiveChatId} />
+
+          {isLoading ? (
+            <div className="p-4 text-sm text-muted-foreground">Loading conversations…</div>
+          ) : (
+            <ChatList
+              chats={chats}
+              activeId={activeChatId ?? undefined}
+              onSelect={setActiveChatId}
+            />
+          )}
         </div>
       </div>
 
-      <div
-        className={`flex-1 min-w-0 flex-col ${activeChatId ? "flex" : "hidden md:flex"}`}
-      >
+      <div className={`flex-1 min-w-0 flex-col ${activeChatId ? "flex" : "hidden md:flex"}`}>
         {activeChatId ? (
           <ChatWindow
             chatId={activeChatId}
             chat={activeChat}
-            currentUserId={currentUserId}
+            currentUserId={currentUserId ?? undefined}
             onBack={() => setActiveChatId(null)}
           />
         ) : (
@@ -107,7 +77,15 @@ export default function ChatApp() {
         )}
       </div>
 
-      {showNew && <NewChatModal onClose={() => setShowNew(false)} onChatCreated={handleChatCreated} />}
+      {showNew && (
+        <NewChatModal
+          onClose={() => setShowNew(false)}
+          onChatCreated={(chatId) => {
+            setActiveChatId(chatId);
+            setShowNew(false);
+          }}
+        />
+      )}
     </>
   );
 }

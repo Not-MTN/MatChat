@@ -31,10 +31,11 @@ import {
   isParticipant,
   listChatsForUser,
   listMessages,
+  listMessagesSince,
   searchUsers,
   userExists,
 } from "../lib/queries";
-import { chatTitle } from "../lib/chat-format";
+import { chatTitle, mergeMessages } from "../lib/chat-format";
 import {
   MAX_MESSAGE_LENGTH,
   createChatSchema,
@@ -42,6 +43,7 @@ import {
   searchUsersQuerySchema,
   sendMessageSchema,
 } from "../lib/validation";
+import { readBody, readQuery } from "../lib/api";
 
 const MIGRATION = new URL("../db/migrations/0000_youthful_sabra.sql", import.meta.url);
 
@@ -320,6 +322,110 @@ async function main() {
   check((await listMessages(db, chatAB, -5)).length === 3, "a negative limit falls back safely");
   check((await listMessages(db, chatAC)).length === 0, "an empty chat returns an empty list");
 
+  // ══ 4b. CURSOR POLLING ═════════════════════════════════════════════════════
+  // This is what makes the UI live: an open thread asks "anything newer than my
+  // last message?" every couple of seconds instead of re-downloading the thread.
+  section("4b. Cursor polling (listMessagesSince)");
+
+  const cursorFrom = (m: { createdAt: string; id: string }) => ({
+    createdAt: m.createdAt,
+    id: m.id,
+  });
+
+  const afterM1 = await listMessagesSince(db, chatAB, cursorFrom(m1));
+  check(
+    afterM1.map((m) => m.content).join(",") === "second,third",
+    "cursor after the first message returns only the newer ones, oldest-first",
+    afterM1.map((m) => m.content).join(",")
+  );
+  check(
+    !afterM1.some((m) => m.id === m1.id),
+    "the cursor row itself is excluded — a poll cannot loop on the same message"
+  );
+
+  const afterM3 = await listMessagesSince(db, chatAB, cursorFrom(m3));
+  check(afterM3.length === 0, "steady-state poll with nothing new returns an empty array");
+
+  counter.reset();
+  await listMessagesSince(db, chatAB, cursorFrom(m3));
+  check(counter.count === 1, "each poll costs exactly 1 query", `queries=${counter.count}`);
+
+  // Two messages sharing a timestamp: a timestamp-only cursor would skip one or
+  // return it forever, so the id must break the tie deterministically.
+  const tieTs = new Date();
+  const [tieLo, tieHi] = [crypto.randomUUID(), crypto.randomUUID()].sort();
+  await db.insert(schema.messages).values([
+    { id: tieLo, chatId: chatAB, senderId: aliceId, content: "tie-1", type: "text", createdAt: tieTs },
+    { id: tieHi, chatId: chatAB, senderId: aliceId, content: "tie-2", type: "text", createdAt: tieTs },
+  ] as any);
+
+  const afterTieLo = await listMessagesSince(db, chatAB, {
+    createdAt: tieTs.toISOString(),
+    id: tieLo,
+  });
+  check(
+    afterTieLo.length === 1 && afterTieLo[0].id === tieHi,
+    "id tiebreak returns the later of two same-timestamp messages"
+  );
+  const afterTieHi = await listMessagesSince(db, chatAB, {
+    createdAt: tieTs.toISOString(),
+    id: tieHi,
+  });
+  check(afterTieHi.length === 0, "cursor at the last tied message returns nothing");
+
+  // createMessage writes a millisecond timestamp so the cursor round-trips
+  // losslessly. Confirm that directly: a cursor built from a message it created
+  // must not bring that message back.
+  const m4 = await createMessage(db, chatAB, bob.id, "fourth");
+  const afterM4 = await listMessagesSince(db, chatAB, cursorFrom(m4));
+  check(
+    !afterM4.some((m) => m.id === m4.id),
+    "a createMessage cursor does not re-return its own row (ms precision round-trips)"
+  );
+
+  // Legacy rows written by the column's defaultNow() carry microsecond precision,
+  // which the Node driver truncates — so their cursor can under-select and the
+  // server may hand back a row the client already has. mergeMessages is the guard.
+  const [legacy] = await db
+    .insert(schema.messages)
+    .values({ chatId: chatAB, senderId: bob.id, content: "legacy", type: "text" } as any)
+    .returning();
+  const afterLegacy = await listMessagesSince(db, chatAB, {
+    createdAt: legacy.createdAt.toISOString(),
+    id: legacy.id,
+  });
+  const legacyRow = (await listMessages(db, chatAB, MAX_MESSAGES_PER_PAGE)).find(
+    (m) => m.id === legacy.id
+  )!;
+  const merged = mergeMessages([legacyRow], afterLegacy);
+  check(
+    merged.filter((m) => m.id === legacy.id).length === 1,
+    "mergeMessages collapses a re-sent cursor row to a single entry",
+    afterLegacy.some((m) => m.id === legacy.id)
+      ? "server did re-send it; dedupe caught it"
+      : "server did not re-send it"
+  );
+  const unchangedRef = [legacyRow];
+  check(
+    mergeMessages(unchangedRef, [legacyRow]) === unchangedRef,
+    "mergeMessages returns the same array reference when nothing is new (no re-render churn)"
+  );
+  const appended = mergeMessages([legacyRow], [m1]);
+  check(
+    appended.length === 2 && appended[0].id === legacyRow.id && appended[1].id === m1.id,
+    "mergeMessages appends genuinely new messages in order"
+  );
+  check(mergeMessages([legacyRow], []).length === 1, "mergeMessages tolerates an empty response");
+
+  check(
+    (await listMessagesSince(db, chatAB, cursorFrom(m3), 1)).length === 1,
+    "listMessagesSince honours its limit"
+  );
+  check(
+    (await listMessagesSince(db, chatAC, cursorFrom(m1))).length === 0,
+    "a cursor from another chat returns nothing (chats stay isolated)"
+  );
+
   // ══ 5. USER SEARCH ═════════════════════════════════════════════════════════
   section("5. User search");
 
@@ -397,10 +503,96 @@ async function main() {
   );
   check(!listMessagesQuerySchema.safeParse({}).success, "listMessagesQuerySchema requires chatId");
 
+  check(
+    listMessagesQuerySchema.safeParse({ chatId: chatAB }).success,
+    "a cursor-less request is accepted (initial thread load)"
+  );
+  check(
+    listMessagesQuerySchema.safeParse({
+      chatId: chatAB,
+      after: new Date().toISOString(),
+      afterId: m1.id,
+    }).success,
+    "a complete cursor is accepted (polling)"
+  );
+  check(
+    !listMessagesQuerySchema.safeParse({ chatId: chatAB, after: new Date().toISOString() }).success,
+    "a half-supplied cursor is rejected instead of silently becoming a full reload"
+  );
+  check(
+    !listMessagesQuerySchema.safeParse({ chatId: chatAB, afterId: m1.id }).success,
+    "afterId without after is rejected"
+  );
+  check(
+    !listMessagesQuerySchema.safeParse({ chatId: chatAB, after: "yesterday", afterId: m1.id })
+      .success,
+    "a non-ISO cursor timestamp is rejected"
+  );
+
   const defaulted = searchUsersQuerySchema.safeParse({});
   check(
     defaulted.success && defaulted.data.q === "",
     "searchUsersQuerySchema defaults q to an empty string"
+  );
+
+  // ══ 7. ROUTE REQUEST PARSING ═══════════════════════════════════════════════
+  // lib/api.ts is the glue between an HTTP request and the query layer. It runs
+  // here on real Request/Response objects, so a regression in parameter coercion
+  // or error shaping fails the suite rather than only showing up in production.
+  section("7. Route request parsing (lib/api.ts)");
+
+  const pollUrl =
+    `http://localhost/api/messages?chatId=${chatAB}` +
+    `&after=${encodeURIComponent(m1.createdAt)}&afterId=${m1.id}&limit=10`;
+  const parsedPoll = readQuery(new Request(pollUrl), listMessagesQuerySchema);
+  check(
+    parsedPoll.ok && parsedPoll.data.limit === 10,
+    "readQuery coerces query-string params to numbers",
+    parsedPoll.ok ? `limit=${parsedPoll.data.limit}` : "rejected"
+  );
+  check(
+    parsedPoll.ok &&
+      parsedPoll.data.after === m1.createdAt &&
+      parsedPoll.data.afterId === m1.id,
+    "a full polling cursor survives URL parsing intact"
+  );
+
+  const badChatId = readQuery(
+    new Request("http://localhost/api/messages?chatId=not-a-uuid"),
+    listMessagesQuerySchema
+  );
+  check(
+    !badChatId.ok && badChatId.response.status === 400,
+    "a malformed chatId is a 400, not a Postgres uuid-cast 500",
+    badChatId.ok ? "accepted" : `status=${badChatId.response.status}`
+  );
+
+  const goodBody = await readBody(
+    new Request("http://localhost/api/messages", {
+      method: "POST",
+      body: JSON.stringify({ chatId: chatAB, content: "  hello  " }),
+    }),
+    sendMessageSchema
+  );
+  check(
+    goodBody.ok && goodBody.data.content === "hello",
+    "readBody trims the message body",
+    goodBody.ok ? JSON.stringify(goodBody.data.content) : "rejected"
+  );
+
+  const malformedBody = await readBody(
+    new Request("http://localhost/api/messages", { method: "POST", body: "{not json" }),
+    sendMessageSchema
+  );
+  check(
+    !malformedBody.ok && malformedBody.response.status === 400,
+    "malformed JSON is a 400 with a clear message, not an unhandled throw"
+  );
+
+  const selfChat = createChatSchema.safeParse({ userId: aliceId });
+  check(
+    selfChat.success,
+    "schema accepts a self-targeted id (the route rejects it separately with a 400)"
   );
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

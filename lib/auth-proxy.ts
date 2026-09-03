@@ -1,19 +1,25 @@
 import type { NextRequest } from "next/server";
 
 /**
- * Proxy/Edge-safe authentication helpers.
- * 
+ * Lightweight authentication helpers for proxy.ts.
+ *
  * IMPORTANT:
- * - This file MUST remain 100% Edge-compatible (no Node-only modules).
- * - It does NOT import @/lib/auth, @/lib/db, better-auth full instance,
- *   drizzle, neon, or any database drivers.
- * - It performs ONLY lightweight cookie presence checks for routing decisions.
+ * - This file does NOT import @/lib/auth, @/lib/db, the Better Auth instance,
+ *   drizzle, neon, or any database driver.
+ * - It performs ONLY cookie-presence checks for coarse routing decisions.
  * - Full session validation + authorization ALWAYS happens server-side:
  *   - app/(app)/layout.tsx
- *   - All /api/* routes (users/search, chats, messages)
- * 
- * This separation is required because the full Better Auth + Drizzle + Neon
- * instance cannot be bundled into Vercel Edge Functions.
+ *   - every /api/* route (via requireUser in lib/api.ts)
+ *
+ * Rationale: Next.js documents that proxy may be invoked separately from render
+ * code and even deployed to a CDN, so it should stay small and free of shared
+ * mutable state. A cookie-presence check is also deliberately NOT an
+ * authorization decision — it only avoids rendering a page that the server-side
+ * guard would immediately reject. The cookie is re-validated against the
+ * database on every real request.
+ *
+ * (Proxy runs on the Node.js runtime in Next 16, so this split is a design
+ * choice, not an Edge-bundling constraint as an earlier comment claimed.)
  */
 
 const COOKIE_PREFIX = "matchat";

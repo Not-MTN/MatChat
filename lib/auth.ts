@@ -4,69 +4,33 @@ import { nextCookies } from "better-auth/next-js";
 import { db } from "@/lib/db";
 import { users, sessions, accounts, verifications } from "@/db/schema";
 
-// Safe diagnostic wrapper around the drizzle adapter.
-// Logs (sanitized) exactly what Better Auth sends when creating "account" rows
-// (the step after createUser during registration).
-// Never logs passwords, tokens, secrets or full URLs.
-function createDiagnosingDrizzleAdapter(dbInstance: any, cfg: any) {
-  const base = drizzleAdapter(dbInstance, cfg);
-  return (options: any) => {
-    const adapter: any = base(options);
-    const origCreate = adapter.create;
-    if (origCreate) {
-      adapter.create = async (args: any) => {
-        if (args.model === "account") {
-          const d = { ...args.data };
-          // Better Auth linkAccount for "credential" often omits "id".
-          // Our accounts.id is a required PK with no server default.
-          // Supply one here so the INSERT succeeds (using the same uuid strategy).
-          if (!d.id) {
-            d.id = crypto.randomUUID();
-            args.data = d; // ensure the real insert gets it
-          }
-          if (d.password) d.password = `[REDACTED-HASH:${d.password.length || 0}]`;
-          for (const k of Object.keys(d)) {
-            if (/token|secret|key|url/i.test(k) && typeof d[k] === "string") d[k] = "[REDACTED]";
-          }
-          console.error("[DIAG-ACCOUNT] create ATTEMPT:", {
-            keys: Object.keys(args.data || {}),
-            providerId: args.data?.providerId,
-            accountId: args.data?.accountId,
-            hasUserId: !!args.data?.userId,
-            hasPassword: "password" in (args.data || {}),
-            hasId: "id" in (args.data || {}),
-            id: args.data?.id,
-            idType: typeof args.data?.id,
-            data: d,
-          });
-        }
-        try {
-          const res = await origCreate(args);
-          if (args.model === "account") {
-            console.error("[DIAG-ACCOUNT] create SUCCESS id=", res?.id);
-          }
-          return res;
-        } catch (err: any) {
-          if (args.model === "account") {
-            console.error("[DIAG-ACCOUNT] create FAILED:", {
-              message: err?.message,
-              code: err?.code,
-              constraint: err?.constraint,
-              detail: err?.detail,
-              table: err?.table,
-              column: err?.column,
-              cause: err?.cause?.message,
-            });
-          }
-          throw err;
-        }
-      };
-    }
-    return adapter;
-  };
-}
+// ─────────────────────────────────────────────────────────────────────────────
+// ID generation — read this before touching db/schema.ts
+//
+// Better Auth's drizzle adapter hard-codes:
+//     supportsUUIDs: config.provider === "pg" ? true : false
+//
+// Combined with advanced.database.generateId: "uuid", the core adapter factory
+// computes `shouldGenerateId = !supportsUUIDs` → false, so Better Auth generates
+// NO ids in JavaScript and emits `default` in the INSERT, delegating to Postgres.
+//
+// Consequence: every table Better Auth writes to MUST be able to supply its own
+// primary key. That means one of:
+//   • a uuid column with a server default  → uuid().defaultRandom()
+//   • a JS-side default                    → text().$defaultFn(() => crypto.randomUUID())
+//
+// A bare `text("id").primaryKey()` has neither and fails with SQLSTATE 23502
+// (null value in column "id" violates not-null constraint). This is what broke
+// registration: users/accounts/sessions all insert in sequence, so fixing one
+// table only moved the failure to the next. accounts.id, sessions.id and
+// verifications.id all carry $defaultFn for this reason.
+//
+// $defaultFn is JS-side only — it produces no DDL change, so no migration.
+//
+// Reproduce/verify any change here with:  npx tsx scripts/verify-signup.ts
+// ─────────────────────────────────────────────────────────────────────────────
 
-// Production safety note (non-fatal so build doesn't break)
+// Production safety note (non-fatal so build doesn't break).
 // Vercel MUST have BETTER_AUTH_SECRET set for production.
 const BETTER_AUTH_SECRET =
   process.env.BETTER_AUTH_SECRET ||
@@ -87,7 +51,7 @@ function getBaseURL(): string {
   if (process.env.BETTER_AUTH_URL) {
     return process.env.BETTER_AUTH_URL;
   }
-  
+
   // Vercel production / preview URLs
   if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
     return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
@@ -95,7 +59,7 @@ function getBaseURL(): string {
   if (process.env.VERCEL_URL) {
     return `https://${process.env.VERCEL_URL}`;
   }
-  
+
   // Fallback (dev)
   return "http://localhost:3000";
 }
@@ -105,7 +69,7 @@ const baseURL = getBaseURL();
 export const auth = betterAuth({
   baseURL,
   secret: BETTER_AUTH_SECRET,
-  database: createDiagnosingDrizzleAdapter(db, {
+  database: drizzleAdapter(db, {
     provider: "pg",
     schema: { user: users, session: sessions, account: accounts, verification: verifications },
   }),
@@ -119,9 +83,10 @@ export const auth = betterAuth({
     cookieCache: { enabled: true, maxAge: 5 * 60 },
   },
   advanced: {
-    // CRITICAL: our users.id is uuid() column. Better Auth default generateId() produces
-    // 32-char alphanumeric strings which are invalid for Postgres uuid type.
-    // "uuid" tells Better Auth to use crypto.randomUUID() so inserts succeed.
+    // CRITICAL: our users.id is a uuid column. Better Auth's default generateId()
+    // produces 32-char alphanumeric strings which are invalid for Postgres uuid.
+    // "uuid" makes ids valid — but see the note at the top of this file: it also
+    // means the database/Drizzle must supply every primary key.
     database: {
       generateId: "uuid",
     },
@@ -139,17 +104,18 @@ export const auth = betterAuth({
     },
   },
   // Ensure server errors (including adapter/DB failures) are logged to console
-  // so they appear in Vercel runtime logs (instead of being swallowed as generic "Failed to create user").
+  // so they appear in Vercel runtime logs instead of being swallowed as a
+  // generic "Failed to create user".
   logger: {
     level: "error",
   },
   trustedOrigins: (() => {
     const urls: string[] = [];
-    
+
     // Explicit
     if (process.env.BETTER_AUTH_URL) urls.push(process.env.BETTER_AUTH_URL);
     if (process.env.NEXT_PUBLIC_BETTER_AUTH_URL) urls.push(process.env.NEXT_PUBLIC_BETTER_AUTH_URL);
-    
+
     // Vercel
     if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
       urls.push(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
@@ -157,10 +123,10 @@ export const auth = betterAuth({
     if (process.env.VERCEL_URL) {
       urls.push(`https://${process.env.VERCEL_URL}`);
     }
-    
+
     // Dev fallbacks
     urls.push("http://localhost:3000", "http://localhost:3001");
-    
+
     // Remove duplicates
     return Array.from(new Set(urls));
   })(),

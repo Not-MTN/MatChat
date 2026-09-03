@@ -23,7 +23,11 @@ export const users = pgTable("users", {
 }));
 
 export const sessions = pgTable("sessions", {
-  id: text("id").primaryKey(),
+  // Better Auth's drizzle adapter reports supportsUUIDs: true for provider "pg",
+  // which makes it emit `default` for id and rely on the database to fill it.
+  // A bare text PK has no server default, so the INSERT fails with 23502.
+  // Supply the id in JS instead (same approach as accounts.id).
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   token: text("token").notNull().unique(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -36,10 +40,10 @@ export const sessions = pgTable("sessions", {
 }));
 
 export const accounts = pgTable("accounts", {
-  // Better Auth's linkAccount (credential) often does not include an explicit "id" in the data
-  // it passes to the adapter (see internal-adapter linkAccount + createWithHooks).
-  // Our previous definition had no default, causing NOT NULL / missing value error on INSERT
-  // after the users row had already been created.
+  // See the "ID generation" note in lib/auth.ts. Because the drizzle adapter
+  // reports supportsUUIDs for provider "pg", Better Auth emits `default` for id
+  // instead of generating one, so every PK needs a server- or JS-side default.
+  // This one did not, which broke registration right after the users insert.
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
   accountId: text("account_id").notNull(),
   providerId: text("provider_id").notNull(),
@@ -59,7 +63,8 @@ export const accounts = pgTable("accounts", {
 }));
 
 export const verifications = pgTable("verifications", {
-  id: text("id").primaryKey(),
+  // Same supportsUUIDs/"default" issue as sessions.id — see note there.
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
   identifier: text("identifier").notNull(),
   value: text("value").notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),

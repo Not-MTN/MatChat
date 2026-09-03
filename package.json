@@ -7,9 +7,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "db:push": "drizzle-kit push",
-    "verify:auth": "tsx scripts/verify-signup.ts",
-    "db:generate": "drizzle-kit generate"
+    "verify": "tsx scripts/verify.ts",
+    "db:generate": "drizzle-kit generate",
+    "db:push": "drizzle-kit push"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.7.1",

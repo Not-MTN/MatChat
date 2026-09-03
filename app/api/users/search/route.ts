@@ -1,31 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
-import { db, users } from "@/lib/db";
-import { like, ne, or } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { searchUsers } from "@/lib/queries";
+import { searchUsersQuerySchema } from "@/lib/validation";
+import { readQuery, requireUser, unauthorized } from "@/lib/api";
 
+/**
+ * GET /api/users/search?q=…&limit=… — find people to start a chat with.
+ *
+ * Self-exclusion, the active-account filter and LIKE-metacharacter escaping all
+ * happen in SQL now (lib/queries.ts searchUsers). Previously the route fetched
+ * up to 10 rows and dropped the caller in JavaScript, so matching yourself
+ * silently returned 9 results.
+ */
 export async function GET(req: NextRequest) {
-  const session = await auth.api.getSession({ headers: req.headers });
-  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
 
-  const q = req.nextUrl.searchParams.get("q") || "";
-  if (!q || q.length < 2) return NextResponse.json([]);
+  const parsed = readQuery(req, searchUsersQuerySchema);
+  if (!parsed.ok) return parsed.response;
 
-  const results = await db
-    .select({
-      id: users.id,
-      username: users.username,
-      name: users.name,
-      image: users.image,
-    })
-    .from(users)
-    .where(
-      or(
-        like(users.username, `%${q}%`),
-        like(users.name, `%${q}%`)
-      )
-    )
-    .limit(10);
-
-  // Exclude self
-  return NextResponse.json(results.filter(u => u.id !== session.user.id));
+  const results = await searchUsers(db, parsed.data.q, user.id, parsed.data.limit ?? 10);
+  return NextResponse.json(results);
 }

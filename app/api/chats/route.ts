@@ -1,54 +1,48 @@
 import { NextRequest, NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
-import { db, chats, chatParticipants } from "@/lib/db";
-import { and, eq, inArray } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { createDirectChat, findDirectChat, listChatsForUser, userExists } from "@/lib/queries";
+import { createChatSchema } from "@/lib/validation";
+import { badRequest, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
 
+/**
+ * GET /api/chats — the caller's conversations, most recently active first.
+ *
+ * Returns direct chats with their counterpart resolved (see listChatsForUser);
+ * the previous version returned only chats.name, which is null for DMs, so every
+ * conversation rendered as "Direct chat".
+ */
 export async function GET(req: NextRequest) {
-  const session = await auth.api.getSession({ headers: req.headers });
-  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
 
-  const userChats = await db
-    .select({ id: chats.id, type: chats.type, name: chats.name, lastMessageAt: chats.lastMessageAt })
-    .from(chatParticipants)
-    .innerJoin(chats, eq(chatParticipants.chatId, chats.id))
-    .where(eq(chatParticipants.userId, session.user.id))
-    .orderBy(chats.lastMessageAt);
-
-  return NextResponse.json(userChats);
+  const chatsForUser = await listChatsForUser(db, user.id);
+  return NextResponse.json(chatsForUser);
 }
 
+/**
+ * POST /api/chats — find or create a direct chat with another user.
+ *
+ * Idempotent: an existing DM is returned rather than duplicated. The lookup used
+ * to scan every direct chat on the platform with one query per chat; it is now a
+ * single query (lib/queries.ts findDirectChat).
+ */
 export async function POST(req: NextRequest) {
-  const session = await auth.api.getSession({ headers: req.headers });
-  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
 
-  const { userId: targetUserId } = await req.json();
-  if (!targetUserId || targetUserId === session.user.id) {
-    return NextResponse.json({ error: "Invalid user" }, { status: 400 });
-  }
+  const parsed = await readBody(req, createChatSchema);
+  if (!parsed.ok) return parsed.response;
 
-  const currentUserId = session.user.id;
+  const { userId: targetUserId } = parsed.data;
+  if (targetUserId === user.id) return badRequest("Cannot start a chat with yourself");
 
-  // Find existing direct chat with exactly these two participants
-  const allDirect = await db.select({ id: chats.id }).from(chats).where(eq(chats.type, "direct"));
+  // Without this the participant insert fails on the users FK and surfaces as a
+  // 500 instead of a meaningful 404.
+  if (!(await userExists(db, targetUserId))) return notFound("User");
 
-  for (const chat of allDirect) {
-    const parts = await db.select({ userId: chatParticipants.userId })
-      .from(chatParticipants)
-      .where(eq(chatParticipants.chatId, chat.id));
+  const existing = await findDirectChat(db, user.id, targetUserId);
+  if (existing) return NextResponse.json({ id: existing, existed: true });
 
-    const ids = parts.map(p => p.userId);
-    if (ids.length === 2 && ids.includes(currentUserId) && ids.includes(targetUserId)) {
-      return NextResponse.json({ id: chat.id, existed: true });
-    }
-  }
-
-  // Create new
-  const [newChat] = await db.insert(chats).values({ type: "direct", createdBy: currentUserId }).returning();
-
-  await db.insert(chatParticipants).values([
-    { chatId: newChat.id, userId: currentUserId, role: "member" },
-    { chatId: newChat.id, userId: targetUserId, role: "member" },
-  ]);
-
-  return NextResponse.json({ id: newChat.id, existed: false });
+  const id = await createDirectChat(db, user.id, targetUserId);
+  return NextResponse.json({ id, existed: false }, { status: 201 });
 }

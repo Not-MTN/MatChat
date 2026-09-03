@@ -1,37 +1,49 @@
 import { NextRequest, NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
-import { db, messages, chatParticipants, chats } from "@/lib/db";
-import { and, eq, desc } from "drizzle-orm";
+import { db } from "@/lib/db";
+import {
+  DEFAULT_MESSAGES_PER_PAGE,
+  createMessage,
+  isParticipant,
+  listMessages,
+} from "@/lib/queries";
+import { listMessagesQuerySchema, sendMessageSchema } from "@/lib/validation";
+import { forbidden, readBody, readQuery, requireUser, unauthorized } from "@/lib/api";
 
+/**
+ * GET /api/messages?chatId=…&limit=… — recent messages of a chat, oldest-first.
+ *
+ * Authorization is a participant check before any read: a valid-looking chatId
+ * belonging to someone else must not leak history.
+ */
 export async function GET(req: NextRequest) {
-  const session = await auth.api.getSession({ headers: req.headers });
-  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
 
-  const chatId = req.nextUrl.searchParams.get("chatId");
-  if (!chatId) return NextResponse.json({ error: "chatId required" }, { status: 400 });
+  const parsed = readQuery(req, listMessagesQuerySchema);
+  if (!parsed.ok) return parsed.response;
 
-  const participant = await db.query.chatParticipants.findFirst({
-    where: and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, session.user.id)),
-  });
-  if (!participant) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  const { chatId, limit } = parsed.data;
 
-  const msgs = await db.select().from(messages).where(eq(messages.chatId, chatId)).orderBy(desc(messages.createdAt)).limit(50);
-  return NextResponse.json(msgs.reverse());
+  if (!(await isParticipant(db, chatId, user.id))) return forbidden();
+
+  const rows = await listMessages(db, chatId, limit ?? DEFAULT_MESSAGES_PER_PAGE);
+  return NextResponse.json(rows);
 }
 
+/**
+ * POST /api/messages — send a message into a chat the caller belongs to.
+ */
 export async function POST(req: NextRequest) {
-  const session = await auth.api.getSession({ headers: req.headers });
-  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
 
-  const { chatId, content } = await req.json();
-  if (!chatId || !content?.trim()) return NextResponse.json({ error: "chatId and content required" }, { status: 400 });
+  const parsed = await readBody(req, sendMessageSchema);
+  if (!parsed.ok) return parsed.response;
 
-  const participant = await db.query.chatParticipants.findFirst({
-    where: and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, session.user.id)),
-  });
-  if (!participant) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  const { chatId, content } = parsed.data;
 
-  const [newMsg] = await db.insert(messages).values({ chatId, senderId: session.user.id, content: content.trim() }).returning();
-  await db.update(chats).set({ lastMessageAt: new Date() }).where(eq(chats.id, chatId));
-  return NextResponse.json(newMsg);
+  if (!(await isParticipant(db, chatId, user.id))) return forbidden();
+
+  const message = await createMessage(db, chatId, user.id, content);
+  return NextResponse.json(message, { status: 201 });
 }

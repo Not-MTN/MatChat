@@ -1,0 +1,53 @@
+import { z } from "zod";
+import {
+  MAX_MESSAGE_LENGTH,
+  MAX_MESSAGES_PER_PAGE,
+  MAX_SEARCH_RESULTS,
+} from "@/lib/constants";
+
+/**
+ * Request validation schemas.
+ *
+ * Every id in this schema is a Postgres `uuid` column, so an unvalidated id
+ * reaching a query fails as "invalid input syntax for type uuid" — a 500.
+ * Validating here turns that into a 400 with a useful message.
+ */
+export { MAX_MESSAGE_LENGTH };
+
+export const createChatSchema = z.object({
+  userId: z.uuid("userId must be a valid user id"),
+});
+
+export const sendMessageSchema = z.object({
+  chatId: z.uuid("chatId must be a valid chat id"),
+  content: z
+    .string()
+    .trim()
+    .min(1, "Message cannot be empty")
+    .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
+});
+
+export const listMessagesQuerySchema = z
+  .object({
+    chatId: z.uuid("chatId must be a valid chat id"),
+    limit: z.coerce.number().int().min(1).max(MAX_MESSAGES_PER_PAGE).optional(),
+    /** Keyset cursor for polling: only messages newer than this are returned. */
+    after: z.iso.datetime("after must be an ISO-8601 timestamp").optional(),
+    /** Id of the cursor message; breaks ties when timestamps are identical. */
+    afterId: z.uuid("afterId must be a valid message id").optional(),
+  })
+  // A half-supplied cursor would silently fall back to a full reload, so reject
+  // it rather than guessing.
+  .refine((v) => (v.after == null) === (v.afterId == null), {
+    message: "after and afterId must be provided together",
+    path: ["after"],
+  });
+
+/**
+ * Deliberately lenient: a too-short `q` yields an empty result rather than a
+ * 400, because the client searches on every keystroke.
+ */
+export const searchUsersQuerySchema = z.object({
+  q: z.string().max(100).optional().default(""),
+  limit: z.coerce.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
+});

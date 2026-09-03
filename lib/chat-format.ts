@@ -1,0 +1,124 @@
+/**
+ * Chat presentation types and pure formatting helpers.
+ *
+ * This module must stay free of database and server-only imports: both the API
+ * layer (lib/queries.ts) and client components import it, so anything here ends
+ * up in the browser bundle.
+ */
+
+export interface ChatPeer {
+  id: string;
+  username: string;
+  name: string | null;
+  displayName: string | null;
+  image: string | null;
+  isOnline: boolean;
+  lastSeen: string | null;
+}
+
+export interface ChatSummary {
+  id: string;
+  type: string;
+  /** Group name; null for direct chats, where `peer` carries the title. */
+  name: string | null;
+  image: string | null;
+  lastMessageAt: string | null;
+  createdAt: string;
+  isPinned: boolean | null;
+  isMuted: boolean | null;
+  /** Counterpart of a direct chat, or null for groups. */
+  peer: ChatPeer | null;
+}
+
+export interface MessageRow {
+  id: string;
+  chatId: string;
+  senderId: string;
+  content: string | null;
+  type: string;
+  editedAt: string | null;
+  deletedAt: string | null;
+  createdAt: string;
+  senderUsername: string | null;
+  senderName: string | null;
+  senderImage: string | null;
+}
+
+export interface UserSummary {
+  id: string;
+  username: string;
+  name: string | null;
+  displayName: string | null;
+  image: string | null;
+}
+
+/** Best available title for a chat. */
+export function chatTitle(chat: Pick<ChatSummary, "name" | "peer">): string {
+  if (chat.name) return chat.name;
+  if (chat.peer) {
+    return chat.peer.displayName || chat.peer.name || `@${chat.peer.username}`;
+  }
+  return "Conversation";
+}
+
+/** Best available display name for a user. */
+export function userLabel(user: Pick<UserSummary, "name" | "displayName" | "username">): string {
+  return user.displayName || user.name || `@${user.username}`;
+}
+
+/** Initials for an avatar fallback, from a display name or @username. */
+export function initials(label: string): string {
+  const cleaned = label.replace(/^@/, "").trim();
+  if (!cleaned) return "?";
+  const parts = cleaned.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+/**
+ * Append messages, skipping ids already present.
+ *
+ * The dedupe is load-bearing, not just tidy: rows written before createMessage
+ * started setting an explicit millisecond timestamp carry microsecond precision
+ * in Postgres, which the Node driver truncates when it hands back a JS Date. A
+ * cursor built from that truncated value compares *before* the stored row, so the
+ * keyset query can return a message the client already has. Dropping known ids
+ * makes that harmless.
+ *
+ * Returns the original array reference when nothing was added, so React Query's
+ * structural sharing sees no change and skips a re-render.
+ */
+export function mergeMessages(existing: MessageRow[], incoming: MessageRow[]): MessageRow[] {
+  if (incoming.length === 0) return existing;
+  const seen = new Set(existing.map((m) => m.id));
+  const added = incoming.filter((m) => !seen.has(m.id));
+  return added.length === 0 ? existing : [...existing, ...added];
+}
+
+/** Compact relative timestamp for chat lists and message bubbles. */
+export function formatWhen(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return "";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+
+  const diffSec = Math.round((now - then) / 1000);
+  if (diffSec < 60) return "now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
+
+  const d = new Date(then);
+  const today = new Date(now);
+  const sameDay = d.toDateString() === today.toDateString();
+  if (sameDay) {
+    return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  }
+
+  const yesterday = new Date(now - 86_400_000);
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+
+  const sameYear = d.getFullYear() === today.getFullYear();
+  return d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}

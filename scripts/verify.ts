@@ -505,6 +505,36 @@ async function main() {
     "sendMessageSchema rejects a non-string body"
   );
 
+  // Attachment URLs are rendered into <a>/<img>/<video> in the DOM. Only
+  // http(s) and same-origin /api/files URLs are ever produced by the upload
+  // flow, so reject javascript:/data: that could run in a recipient's browser.
+  const okAttach = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "document",
+    attachments: [{ type: "document", url: "https://cdn.example.com/a.pdf" }],
+  });
+  const okRelative = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "document",
+    attachments: [{ type: "document", url: "/api/files/attachments/doc/a.pdf" }],
+  });
+  const evilJs = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "document",
+    attachments: [{ type: "document", url: "javascript:alert(1)" }],
+  });
+  const evilData = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "document",
+    attachments: [{ type: "document", url: "data:text/html,<script>x</script>" }],
+  });
+  check(okAttach.success, "a normal https attachment URL is accepted");
+  check(okRelative.success, "a same-origin /api/files attachment URL is accepted");
+  check(
+    !evilJs.success && !evilData.success,
+    "javascript:/data: attachment URLs are rejected (stored-XSS guard)"
+  );
+
   const coerced = listMessagesQuerySchema.safeParse({ chatId: chatAB, limit: "25" });
   check(
     coerced.success && coerced.data.limit === 25,

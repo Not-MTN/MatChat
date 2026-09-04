@@ -21,12 +21,36 @@ export const createChatSchema = z.object({
   userId: z.uuid("userId must be a valid user id"),
 });
 
+/**
+ * Attachment URLs are rendered straight into the DOM as `<a href>` / `<img
+ * src>` / `<video src>` (see components/chat/MessageMedia.tsx). The upload
+ * flow only ever produces `https://…` (S3-compatible object storage) or a
+ * same-origin relative `/api/files/…` URL, so anything else is suspicious.
+ * Without a guard, a message participant could post a `javascript:`/`data:`
+ * URL that executes in a recipient's browser when the file/photo link is
+ * clicked — a cross-user stored-XSS vector. Accept only those two shapes.
+ */
+export function isSafeMediaUrl(url: string): boolean {
+  // Same-origin relative (local dev backend): /api/files/…
+  if (url.startsWith("/") && !url.startsWith("//")) return true;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 const attachmentMetaSchema = z.object({
   type: z.enum(["photo", "video", "audio", "voice", "video_message", "document"]),
   /** Object-storage key (null for legacy rows / when unavailable). */
   key: z.string().max(300).nullable().optional(),
   /** Browser-loadable URL (may be relative for the local dev backend). */
-  url: z.string().min(1).max(2000),
+  url: z
+    .string()
+    .min(1)
+    .max(2000)
+    .refine(isSafeMediaUrl, "Attachment URL must be http(s) or same-origin"),
   filename: z.string().max(255).nullable().optional(),
   mimeType: z.string().max(120).nullable().optional(),
   size: z.number().int().min(0).nullable().optional(),

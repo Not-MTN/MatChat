@@ -96,6 +96,28 @@ export const updateSettingsSchema = z.object({
   notificationsEnabled: z.boolean().optional(),
 });
 
+/** Minimum password length (must match Better Auth's default of 8). */
+export const PASSWORD_MIN_LENGTH = 8;
+/** Maximum password length (must match Better Auth's default of 128). */
+export const PASSWORD_MAX_LENGTH = 128;
+
+export const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, "Enter your current password"),
+    newPassword: z
+      .string()
+      .min(PASSWORD_MIN_LENGTH, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`)
+      .max(PASSWORD_MAX_LENGTH, `Password cannot exceed ${PASSWORD_MAX_LENGTH} characters`),
+  })
+  .refine((d) => d.newPassword !== d.currentPassword, {
+    message: "New password must be different from the current one",
+    path: ["newPassword"],
+  });
+
+export const revokeSessionSchema = z.object({
+  sessionId: z.string().min(1, "sessionId is required").max(200),
+});
+
 export const updateProfileSchema = z.object({
   displayName: z
     .string()

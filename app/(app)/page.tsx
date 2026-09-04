@@ -5,6 +5,7 @@ import { ChatWindow } from "@/components/chat/ChatWindow";
 import { NewChatModal } from "@/components/chat/NewChatModal";
 import { MenuDrawer } from "@/components/chat/MenuDrawer";
 import { SettingsModal } from "@/components/settings/SettingsModal";
+import { SecurityModal } from "@/components/settings/SecurityModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
 import { useChats, usePresenceHeartbeat } from "@/lib/chat-queries";
@@ -22,6 +23,7 @@ export default function ChatApp() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
 
   const { data: chats = [], isLoading, isError, error, refetch } = useChats();
@@ -105,7 +107,13 @@ export default function ChatApp() {
           setSettingsOpen(false);
           setEditProfile(true);
         }}
+        onOpenSecurity={() => {
+          setSettingsOpen(false);
+          setSecurityOpen(true);
+        }}
       />
+
+      <SecurityModal open={securityOpen} onClose={() => setSecurityOpen(false)} />
 
       <EditProfileModal open={editProfile} onClose={() => setEditProfile(false)} />
 

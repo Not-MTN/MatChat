@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, mergeMessages } from "@/lib/chat-format";
-import type { ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
+import type { ActiveSession, ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
 import {
   CHATS_POLL_MS,
   MESSAGES_POLL_MS,
@@ -36,6 +36,7 @@ export const chatKeys = {
   userSearch: (term: string) => ["user-search", term] as const,
   me: ["me"] as const,
   userProfile: (userId: string) => ["user-profile", userId] as const,
+  sessions: ["security", "sessions"] as const,
 };
 
 const FULL_THREAD_REFRESH_MS = 15_000;
@@ -360,6 +361,48 @@ export function useUpdateSettings() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: chatKeys.me });
+    },
+  });
+}
+
+/** The signed-in user's active sessions (Security → Active sessions). */
+export function useSessions() {
+  return useQuery({
+    queryKey: chatKeys.sessions,
+    queryFn: () => getJson<{ sessions: ActiveSession[] }>("/api/security/sessions"),
+  });
+}
+
+export type ChangePasswordPayload = { currentPassword: string; newPassword: string };
+
+/** Change password. Throws ApiError with a readable message on failure. */
+export function useChangePassword() {
+  return useMutation({
+    mutationFn: (fields: ChangePasswordPayload) =>
+      postJson<{ ok: boolean }>("/api/security/password", fields),
+  });
+}
+
+/** Sign one device/session out. Refreshes the session list on success. */
+export function useRevokeSession() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (sessionId: string) =>
+      postJson<{ ok: boolean }>("/api/security/sessions/revoke", { sessionId }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.sessions });
+    },
+  });
+}
+
+/** Log out every other device, keeping the current one signed in. */
+export function useRevokeOtherSessions() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      postJson<{ ok: boolean; revokedCount: number }>("/api/security/sessions/revoke-others", {}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.sessions });
     },
   });
 }

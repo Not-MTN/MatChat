@@ -1,6 +1,15 @@
-import { and, desc, eq, inArray, like, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, like, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
-import { attachments, chats, chatParticipants, messages, reactions, userSettings, users } from "@/db/schema";
+import {
+  attachments,
+  chats,
+  chatParticipants,
+  messages,
+  reactions,
+  sessions,
+  userSettings,
+  users,
+} from "@/db/schema";
 
 /**
  * Database query layer.
@@ -21,8 +30,23 @@ import { attachments, chats, chatParticipants, messages, reactions, userSettings
 // pulling Drizzle into the browser bundle. Re-exported here for convenience.
 // All date fields are normalised to ISO-8601 strings, so these shapes are
 // exactly what the API returns over the wire.
-export type { ChatPeer, ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
-import type { ChatPeer, ChatSummary, MessageRow, ProfileSummary, UserSummary, UserPrivacy } from "@/lib/chat-format";
+export type {
+  ActiveSession,
+  ChatPeer,
+  ChatSummary,
+  MessageRow,
+  ProfileSummary,
+  UserSummary,
+} from "@/lib/chat-format";
+import type {
+  ActiveSession,
+  ChatPeer,
+  ChatSummary,
+  MessageRow,
+  ProfileSummary,
+  UserSummary,
+  UserPrivacy,
+} from "@/lib/chat-format";
 import { DEFAULT_PRIVACY } from "@/lib/chat-format";
 
 // ── Privacy ──────────────────────────────────────────────────────────────────
@@ -853,4 +877,84 @@ export async function searchUsers(
     )
     .orderBy(users.username)
     .limit(capped);
+}
+
+// ── Security / active sessions ───────────────────────────────────────────────
+
+/**
+ * All non-expired sessions belonging to `userId`, newest first. The caller marks
+ * which one corresponds to the current request by passing the raw session token
+ * read from its cookie.
+ */
+export async function listActiveSessions(
+  db: Db,
+  userId: string,
+  currentToken: string | null
+): Promise<ActiveSession[]> {
+  const rows = await db
+    .select({
+      id: sessions.id,
+      createdAt: sessions.createdAt,
+      updatedAt: sessions.updatedAt,
+      expiresAt: sessions.expiresAt,
+      ipAddress: sessions.ipAddress,
+      userAgent: sessions.userAgent,
+      token: sessions.token,
+    })
+    .from(sessions)
+    .where(and(eq(sessions.userId, userId), gt(sessions.expiresAt, new Date())))
+    .orderBy(desc(sessions.createdAt));
+
+  return rows.map((r) => ({
+    id: r.id,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+    expiresAt: r.expiresAt.toISOString(),
+    ipAddress: r.ipAddress,
+    userAgent: r.userAgent,
+    isCurrent: !!currentToken && r.token === currentToken,
+  }));
+}
+
+/**
+ * Delete one session, but only if it belongs to `userId`. Returns true when a
+ * matching session was removed, false when the id did not exist for this user.
+ */
+export async function revokeUserSession(
+  db: Db,
+  userId: string,
+  sessionId: string
+): Promise<boolean> {
+  const [owned] = await db
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId)))
+    .limit(1);
+  if (!owned) return false;
+
+  await db.delete(sessions).where(eq(sessions.id, sessionId));
+  return true;
+}
+
+/**
+ * Delete every session for `userId` except the one identified by
+ * `currentToken` (the current device). Returns how many were removed.
+ */
+export async function revokeOtherSessions(
+  db: Db,
+  userId: string,
+  currentToken: string | null
+): Promise<number> {
+  if (!currentToken) return 0; // no identifiable current session — delete nothing
+
+  const others = await db
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(and(eq(sessions.userId, userId), ne(sessions.token, currentToken)));
+
+  if (others.length === 0) return 0;
+  await db.delete(sessions).where(
+    and(eq(sessions.userId, userId), inArray(sessions.id, others.map((r) => r.id)))
+  );
+  return others.length;
 }

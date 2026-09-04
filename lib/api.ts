@@ -30,6 +30,18 @@ export async function requireUser(req: Request): Promise<AuthUser | null> {
   return (session?.user as AuthUser | undefined) ?? null;
 }
 
+/**
+ * The raw session *token* of the current request (the Better Auth session_token
+ * cookie, decoded from its signature). Used to tell a user's active sessions
+ * apart so the current device is never signed out by "log out everywhere else".
+ * Returns null when the caller has no valid session.
+ */
+export async function currentSessionToken(req: Request): Promise<string | null> {
+  const session = await auth.api.getSession({ headers: req.headers });
+  const token = (session?.session as { token?: string } | undefined)?.token;
+  return token ?? null;
+}
+
 export const unauthorized = () =>
   NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 

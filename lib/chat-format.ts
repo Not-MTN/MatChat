@@ -54,6 +54,25 @@ export const DEFAULT_PRIVACY: UserPrivacy = {
   readReceipts: true,
 };
 
+/**
+ * One signed-in device/session belonging to the current user (for the Security
+ * "active sessions" list). Dates are ISO-8601 strings over the wire.
+ */
+export interface ActiveSession {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  ipAddress: string | null;
+  /** Raw User-Agent header. Parsed client-side for a friendly label. */
+  userAgent: string | null;
+  /** Whether this is the session the request is currently using. */
+  isCurrent: boolean;
+}
+
+/** Active-session management result body. */
+export type RevokeSessionResult = { ok: boolean; revokedCount?: number };
+
 /** Human labels for the privacy scopes (used by the settings UI). */
 export const PRIVACY_LABELS: Record<PrivacyScope, string> = {
   everyone: "Everyone",

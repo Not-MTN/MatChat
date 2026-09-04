@@ -20,6 +20,8 @@ Demo sign-in (only in demo mode): `demo@matchat.app` / `demo1234`
 - **Settings → Privacy & security**: who can see your last-seen/online (everyone,
   contacts, nobody) and read receipts — enforced server-side
 - **Notifications** preference and a lightweight presence heartbeat
+- **Settings → Security**: change your password (requires the current one) and
+  manage **active sessions** — review/revoke devices and "log out everywhere else"
 
 ## Sending media & storage
 

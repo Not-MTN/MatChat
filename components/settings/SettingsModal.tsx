@@ -17,10 +17,12 @@ export function SettingsModal({
   open,
   onClose,
   onOpenEditProfile,
+  onOpenSecurity,
 }: {
   open: boolean;
   onClose: () => void;
   onOpenEditProfile?: () => void;
+  onOpenSecurity?: () => void;
 }) {
   const { data: me } = useMe();
   const update = useUpdateSettings();
@@ -113,6 +115,24 @@ export function SettingsModal({
                   onChange={(v) => change({ readReceipts: v })}
                 />
               </div>
+
+              {onOpenSecurity && (
+                <div className="border-t border-line/60 px-2 py-1">
+                  <button
+                    onClick={onOpenSecurity}
+                    className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left transition-colors hover:bg-white/[0.04]"
+                  >
+                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/12 text-accent">
+                      <ShieldGlyph />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-medium text-ink">Password & sessions</span>
+                      <span className="block text-xs text-fog">Change password, manage active devices</span>
+                    </span>
+                    <ChevronGlyph />
+                  </button>
+                </div>
+              )}
             </div>
           </section>
 
@@ -131,10 +151,10 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* Security roadmap note (password/sessions deferred by design) */}
+          {/* Roadmap note (only 2FA remains deferred) */}
           <p className="px-1 text-xs leading-relaxed text-fog">
-            🔒 Password changes, active-session management and two-step verification
-            are coming in a future update.
+            🔒 Two-step verification (2FA) is coming in a future update. Password changes
+            and active-session management are available above.
           </p>
         </div>
       </div>
@@ -200,6 +220,14 @@ function ChevronGlyph() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-fog">
       <path d="m9 18 6-6-6-6" />
+    </svg>
+  );
+}
+function ShieldGlyph() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+      <path d="m9 12 2 2 4-4" />
     </svg>
   );
 }

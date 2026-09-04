@@ -80,7 +80,13 @@ export const auth = betterAuth({
   session: {
     expiresIn: 60 * 60 * 24 * 30,
     updateAge: 60 * 60 * 24,
-    cookieCache: { enabled: true, maxAge: 5 * 60 },
+    // Cookie cache is intentionally DISABLED. With it on, Better Auth can answer
+    // getSession from a signed `session_data` cookie for up to ~5 minutes without
+    // checking the database — so a session we delete via "log out everywhere" or
+    // per-device sign-out would keep working on the victim device until the cache
+    // expired. Disabling it makes every auth check authoritative against the DB,
+    // so revocation (Settings → Security) takes effect immediately.
+    cookieCache: { enabled: false },
   },
   advanced: {
     // CRITICAL: our users.id is a uuid column. Better Auth's default generateId()

@@ -26,12 +26,14 @@ import type { Db } from "../lib/db";
 import {
   MAX_MESSAGES_PER_PAGE,
   createDirectChat,
+  createGroupChat,
   createMessage,
   findDirectChat,
   isParticipant,
   listChatsForUser,
   listMessages,
   listMessagesSince,
+  removeGroupMember,
   searchUsers,
   userExists,
 } from "../lib/queries";
@@ -295,6 +297,47 @@ async function main() {
     `n=${bobChats.length}`
   );
   check((await listChatsForUser(db, wild.id)).length === 0, "a user with no chats gets an empty list");
+
+  // ══ 3b. GROUP / CHANNEL OWNERSHIP TRANSFER ══════════════════════════════════
+  section("3b. Group ownership transfer on owner leave");
+
+  const [dave] = await db
+    .insert(schema.users)
+    .values({ email: "dave@example.com", username: "dave", name: "Dave Dean" } as any)
+    .returning({ id: schema.users.id });
+
+  // alice (owner) + bob. alice leaves with members remaining → ownership passes.
+  const gA = await createGroupChat(db, aliceId, "Transfer", [bob.id, dave.id]);
+  check((await removeGroupMember(db, gA, aliceId, aliceId)) === "transferred", "owner leave transfers ownership when others remain");
+  const gAmembers = await db
+    .select({ userId: schema.chatParticipants.userId, role: schema.chatParticipants.role })
+    .from(schema.chatParticipants)
+    .where(eq(schema.chatParticipants.chatId, gA));
+  const newOwner = gAmembers.find((m) => m.role === "owner")?.userId;
+  const gArow = (await db.select().from(schema.chats).where(eq(schema.chats.id, gA)))[0];
+  check(
+    gAmembers.length === 2 &&
+      newOwner !== aliceId &&
+      newOwner !== undefined &&
+      gArow?.createdBy === newOwner,
+    "a remaining member becomes owner and chats.createdBy is synced",
+    `owner=${newOwner?.slice(0, 6)} createdBy=${(gArow?.createdBy ?? "").slice(0, 6)}`
+  );
+
+  // bob + dave only. bob (owner) leaves as the last member → the empty group is
+  // removed, not stranded ownerless.
+  const gB = await createGroupChat(db, bob.id, "LastOwner", [dave.id]);
+  await removeGroupMember(db, gB, dave.id, dave.id); // dave leaves, bob remains owner
+  check((await removeGroupMember(db, gB, bob.id, bob.id)) === "removed", "last owner self-leave returns removed");
+  const gBleft = await db.select({ id: schema.chats.id }).from(schema.chats).where(eq(schema.chats.id, gB));
+  check(gBleft.length === 0, "leaving as the last member deletes the empty group (no stranded ownerless row)");
+
+  // Leave a group you don't belong to is not-found.
+  const gC = await createGroupChat(db, aliceId, "Solo", [bob.id]);
+  await removeGroupMember(db, gC, bob.id, bob.id); // bob leaves
+  check((await removeGroupMember(db, gC, dave.id, dave.id)) === "not-found", "a non-member cannot self-leave a group");
+  // Clean up so row counts stay predictable for later sections.
+  await removeGroupMember(db, gC, aliceId, aliceId);
 
   // ══ 4. MESSAGES ════════════════════════════════════════════════════════════
   section("4. Messages");

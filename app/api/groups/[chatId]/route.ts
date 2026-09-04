@@ -28,7 +28,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<Record
 }
 
 /**
- * PATCH /api/groups/[chatId] — rename a group (owner only).
+ * PATCH /api/groups/[chatId] — rename a group (owner or admin, i.e. any
+ * moderator; enforced in renameGroup).
  */
 export async function PATCH(req: NextRequest, { params }: { params: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser(req);

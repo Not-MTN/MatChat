@@ -24,7 +24,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<Record
   return NextResponse.json(detail);
 }
 
-/** Rename a channel (owner only). */
+/** Rename a channel (owner or admin, i.e. any moderator; see renameGroup). */
 export async function PATCH(req: NextRequest, { params }: { params: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();

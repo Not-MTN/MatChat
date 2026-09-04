@@ -1293,6 +1293,13 @@ export async function removeGroupMember(
       await db.update(chats).set({ createdBy: next.userId }).where(eq(chats.id, chatId));
       return "transferred";
     }
+
+    // The departing owner was the last participant. Leaving them in place would
+    // strand an ownerless `chats` row that no participant (and therefore no API
+    // route — every lookup is gated on a membership role) could ever reach or
+    // clean up, so it is data that lingers forever. An empty group/channel no
+    // one belongs to is indistinguishable from a deleted one, so remove it.
+    await db.delete(chats).where(eq(chats.id, chatId));
   }
   return "removed";
 }

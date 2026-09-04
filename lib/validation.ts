@@ -209,6 +209,19 @@ export const updateProfileSchema = z.object({
       z.null(),
     ])
     .optional(),
+  /** Short current-status line shown under your name. */
+  status: z.string().trim().max(80, "Status cannot exceed 80 characters").optional(),
+  /** Free-text pronouns, e.g. "she/her". */
+  pronouns: z.string().trim().max(40, "Pronouns cannot exceed 40 characters").optional(),
+  /** A free-text location. */
+  location: z.string().trim().max(120, "Location cannot exceed 120 characters").optional(),
+  /** A public website; empty clears it. Kept permissive, the UI validates the URL. */
+  website: z
+    .union([
+      z.string().trim().max(200, "Website cannot exceed 200 characters"),
+      z.literal("").transform(() => null),
+    ])
+    .optional(),
 });
 
 /* ── Contacts ────────────────────────────────────────────────────────────── */

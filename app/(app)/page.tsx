@@ -146,6 +146,10 @@ export default function ChatApp() {
         open={!!groupInfoChatId}
         chatId={groupInfoChatId}
         onClose={() => setGroupInfoChatId(null)}
+        onOpenProfile={(userId) => {
+          setGroupInfoChatId(null);
+          setProfileUserId(userId);
+        }}
         onLeft={(id) => {
           setGroupInfoChatId(null);
           if (activeChatId === id) setActiveChatId(null);
@@ -156,6 +160,10 @@ export default function ChatApp() {
         open={!!channelInfoChatId}
         chatId={channelInfoChatId}
         onClose={() => setChannelInfoChatId(null)}
+        onOpenProfile={(userId) => {
+          setChannelInfoChatId(null);
+          setProfileUserId(userId);
+        }}
         onLeft={(id) => {
           setChannelInfoChatId(null);
           if (activeChatId === id) setActiveChatId(null);

@@ -114,6 +114,31 @@ export async function areContacts(db: Db, userA: string, userB: string): Promise
   return !!row;
 }
 
+/**
+ * How many chats two users are both participants in. Used for the "N chats in
+ * common" stat on a profile. An intersection count via subselects is portable
+ * on both the Neon HTTP and PGlite drivers.
+ */
+export async function countSharedChats(db: Db, userA: string, userB: string): Promise<number> {
+  if (userA === userB) return 0;
+  const chatsOf = (u: string) =>
+    db.select({ chatId: chatParticipants.chatId }).from(chatParticipants).where(eq(chatParticipants.userId, u));
+  const rows = await db
+    .select({ id: chats.id })
+    .from(chats)
+    .where(and(inArray(chats.id, chatsOf(userA)), inArray(chats.id, chatsOf(userB))));
+  return rows.length;
+}
+
+// Profile "identity" fields shared by the self + others' profile readers so the
+// selects stay consistent in one place.
+const profileIdentitySelect = {
+  status: users.status,
+  pronouns: users.pronouns,
+  location: users.location,
+  website: users.website,
+} as const;
+
 // ── Chats ────────────────────────────────────────────────────────────────────
 
 /**
@@ -277,6 +302,7 @@ export async function getUserProfileForViewer(
       displayName: users.displayName,
       image: users.image,
       bio: users.bio,
+      ...profileIdentitySelect,
       isOnline: users.isOnline,
       lastSeen: users.lastSeen,
       privacySettings: users.privacySettings,
@@ -292,6 +318,7 @@ export async function getUserProfileForViewer(
   const contact = isSelf || (await areContacts(db, userId, viewerId));
   const revealed =
     isSelf || revealActivity(parsePrivacySettings(row.privacySettings).lastSeen, contact);
+  const sharedChatCount = isSelf ? undefined : await countSharedChats(db, userId, viewerId);
 
   return {
     id: row.id,
@@ -300,10 +327,15 @@ export async function getUserProfileForViewer(
     displayName: row.displayName,
     image: row.image,
     bio: row.bio,
+    status: row.status,
+    pronouns: row.pronouns,
+    location: row.location,
+    website: row.website,
     isOnline: revealed ? row.isOnline : false,
     lastSeen: revealed ? row.lastSeen?.toISOString() ?? null : null,
     createdAt: row.createdAt.toISOString(),
     isSelf,
+    sharedChatCount,
   };
 }
 
@@ -320,6 +352,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
       displayName: users.displayName,
       image: users.image,
       bio: users.bio,
+      ...profileIdentitySelect,
       isOnline: users.isOnline,
       lastSeen: users.lastSeen,
       privacySettings: users.privacySettings,
@@ -345,6 +378,10 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     displayName: row.displayName,
     image: row.image,
     bio: row.bio,
+    status: row.status,
+    pronouns: row.pronouns,
+    location: row.location,
+    website: row.website,
     email: row.email,
     isOnline: row.isOnline,
     lastSeen: row.lastSeen?.toISOString() ?? null,
@@ -403,7 +440,15 @@ export async function updateUserSettings(
 export async function updateProfile(
   db: Db,
   userId: string,
-  fields: { displayName?: string | null; bio?: string | null; image?: string | null }
+  fields: {
+    displayName?: string | null;
+    bio?: string | null;
+    image?: string | null;
+    status?: string | null;
+    pronouns?: string | null;
+    location?: string | null;
+    website?: string | null;
+  }
 ): Promise<ProfileSummary | null> {
   await db.update(users).set(fields).where(eq(users.id, userId));
   return getSelfProfile(db, userId);

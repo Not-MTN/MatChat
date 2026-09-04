@@ -6,15 +6,20 @@ import { userLabel, type ProfileSummary } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 
-const LIMITS = { name: 64, bio: 320, image: 2048 };
+const LIMITS = {
+  name: 64,
+  status: 80,
+  pronouns: 40,
+  location: 120,
+  website: 200,
+  bio: 320,
+  image: 2048,
+};
 
 /**
- * Edit your own profile — Telegram-style "Edit profile": avatar preview + URL,
- * display name and a bio, with live counters.
- *
- * The editor is mounted only once the profile has loaded and is keyed by its id,
- * so it can seed its local form state in the initializer (no effect-driven
- * setState round-trip).
+ * Edit your own profile — display name, a short status line, pronouns,
+ * location, website and bio, with a live preview of how the top of your
+ * profile card will look.
  */
 export function EditProfileModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { data: me, isLoading } = useMe();
@@ -57,6 +62,16 @@ export function EditProfileModal({ open, onClose }: { open: boolean; onClose: ()
   );
 }
 
+type EditableFields = {
+  displayName?: string;
+  bio?: string;
+  image?: string | null;
+  status?: string;
+  pronouns?: string;
+  location?: string;
+  website?: string;
+};
+
 function Editor({
   me,
   onSave,
@@ -64,64 +79,112 @@ function Editor({
   error,
 }: {
   me: ProfileSummary;
-  onSave: (fields: { displayName?: string; bio?: string; image?: string | null }) => void;
+  onSave: (fields: EditableFields) => void;
   saving: boolean;
   error: unknown;
 }) {
   const [displayName, setDisplayName] = useState(me.displayName ?? me.name ?? "");
+  const [status, setStatus] = useState(me.status ?? "");
+  const [pronouns, setPronouns] = useState(me.pronouns ?? "");
+  const [location, setLocation] = useState(me.location ?? "");
+  const [website, setWebsite] = useState(me.website ?? "");
   const [bio, setBio] = useState(me.bio ?? "");
   const [image, setImage] = useState(me.image ?? "");
 
-  const liveName = displayName.trim();
-  const label = liveName || userLabel(me);
+  const liveName = displayName.trim() || userLabel(me);
+  const label = liveName;
+  const statusDirty = status !== (me.status ?? "");
+  const pronounText = pronouns.trim();
+
+  const websiteWarning = website.trim() && !looksLikeUrl(website.trim());
 
   const save = () => {
     onSave({
       displayName: displayName.trim() || undefined,
+      status: status.trim() || undefined,
+      pronouns: pronouns.trim() || undefined,
+      location: location.trim() || undefined,
+      website: website.trim() || undefined,
       bio: bio.trim() || undefined,
       image: image.trim() || null,
     });
   };
 
+  const hasChanges =
+    displayName !== (me.displayName ?? me.name ?? "") ||
+    statusDirty ||
+    pronouns !== (me.pronouns ?? "") ||
+    location !== (me.location ?? "") ||
+    website !== (me.website ?? "") ||
+    bio !== (me.bio ?? "") ||
+    image !== (me.image ?? "");
+
   return (
     <div className="space-y-4 px-5 py-5">
-      <div className="flex flex-col items-center gap-3">
-        <div className="rounded-full bg-accent/10 p-1">
-          <Avatar label={label || "you"} src={image.trim() || me.image} size={92} online={me.isOnline} />
+      {/* Live preview */}
+      <div className="overflow-hidden rounded-2xl border border-line bg-panel-2">
+        <div className="h-16 bg-gradient-to-r from-accent/40 via-fuchsia-400/30 to-accent/20" />
+        <div className="-mt-8 flex flex-col items-center px-4 pb-3">
+          <div className="rounded-full bg-panel-2 p-1">
+            <Avatar label={label || "you"} src={image.trim() || me.image} size={72} online={me.isOnline} />
+          </div>
+          <div className="mt-1 flex items-center gap-2">
+            <span className="max-w-[220px] truncate text-[16px] font-bold text-ink">{label}</span>
+            {pronounText && (
+              <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[11px] font-medium text-mist">
+                {pronounText}
+              </span>
+            )}
+          </div>
+          {status.trim() ? (
+            <span className="mt-0.5 flex items-center gap-1.5 text-[13px] text-mist">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+              {status.trim()}
+            </span>
+          ) : (
+            <span className="mt-0.5 text-[13px] text-fog">@{me.username}</span>
+          )}
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-mist">
+            {location.trim() ? (
+              <span className="inline-flex items-center gap-1"><PinGlyph />{location.trim()}</span>
+            ) : null}
+            {website.trim() ? (
+              <span className="inline-flex items-center gap-1 text-accent"><LinkGlyph />{displayWebsite(website.trim())}</span>
+            ) : null}
+          </div>
         </div>
       </div>
 
       <Field label="Display name">
-        <input
-          value={displayName}
-          onChange={(e) => setDisplayName(e.target.value.slice(0, LIMITS.name))}
-          maxLength={LIMITS.name}
-          placeholder="How people see you"
-          className="mc-input"
-        />
+        <input value={displayName} onChange={(e) => setDisplayName(e.target.value.slice(0, LIMITS.name))} maxLength={LIMITS.name} placeholder="How people see you" className="mc-input" />
         <Counter n={displayName.length} max={LIMITS.name} />
       </Field>
 
+      <Field label="Status">
+        <input value={status} onChange={(e) => setStatus(e.target.value.slice(0, LIMITS.status))} maxLength={LIMITS.status} placeholder="What are you up to? (optional)" className="mc-input" />
+      </Field>
+
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Pronouns">
+          <input value={pronouns} onChange={(e) => setPronouns(e.target.value.slice(0, LIMITS.pronouns))} maxLength={LIMITS.pronouns} placeholder="she/her" className="mc-input" />
+        </Field>
+        <Field label="Location">
+          <input value={location} onChange={(e) => setLocation(e.target.value.slice(0, LIMITS.location))} maxLength={LIMITS.location} placeholder="Helsinki, Finland" className="mc-input" />
+        </Field>
+      </div>
+
+      <Field label="Website">
+        <input value={website} onChange={(e) => setWebsite(e.target.value.slice(0, LIMITS.website))} maxLength={LIMITS.website} placeholder="https://yoursite.com" inputMode="url" autoCapitalize="none" className="mc-input" />
+        {websiteWarning && <p className="mt-1 text-xs text-danger">Add https:// so it opens as a link.</p>}
+      </Field>
+
       <Field label="About">
-        <textarea
-          value={bio}
-          onChange={(e) => setBio(e.target.value.slice(0, LIMITS.bio))}
-          maxLength={LIMITS.bio}
-          rows={3}
-          placeholder="Tell people a little about yourself"
-          className="mc-textarea resize-none"
-        />
+        <textarea value={bio} onChange={(e) => setBio(e.target.value.slice(0, LIMITS.bio))} maxLength={LIMITS.bio} rows={3} placeholder="Tell people a little about yourself" className="mc-textarea resize-none" />
         <Counter n={bio.length} max={LIMITS.bio} />
       </Field>
 
       <Field label="Profile photo URL">
-        <input
-          value={image}
-          onChange={(e) => setImage(e.target.value.slice(0, LIMITS.image))}
-          maxLength={LIMITS.image}
-          placeholder="https://…  (optional)"
-          className="mc-input"
-        />
+        <input value={image} onChange={(e) => setImage(e.target.value.slice(0, LIMITS.image))} maxLength={LIMITS.image} placeholder="https://…  (optional)" className="mc-input" />
         {image.trim() && !isImageUrl(image.trim()) && (
           <p className="mt-1 text-xs text-danger">That doesn&apos;t look like a valid URL.</p>
         )}
@@ -138,10 +201,10 @@ function Editor({
 
       <button
         onClick={save}
-        disabled={saving}
+        disabled={saving || !hasChanges}
         className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white shadow-[0_8px_24px_-8px_rgba(47,155,255,0.6)] transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
       >
-        {saving ? "Saving…" : "Save changes"}
+        {saving ? "Saving…" : hasChanges ? "Save changes" : "No changes to save"}
       </button>
     </div>
   );
@@ -153,6 +216,20 @@ function isImageUrl(v: string): boolean {
     return u.protocol === "http:" || u.protocol === "https:";
   } catch {
     return false;
+  }
+}
+
+function looksLikeUrl(v: string): boolean {
+  return isImageUrl(v);
+}
+
+/** Best-effort bare host for display (strips scheme + path). */
+function displayWebsite(v: string): string {
+  try {
+    const u = new URL(/^https?:\/\//i.test(v) ? v : `https://${v}`);
+    return u.host + u.pathname.replace(/\/$/, "");
+  } catch {
+    return v;
   }
 }
 
@@ -171,5 +248,22 @@ function Counter({ n, max }: { n: number; max: number }) {
     <span className={`mt-1 block text-right text-[11px] ${near ? "text-amber-400/90" : "text-fog"}`}>
       {n}/{max}
     </span>
+  );
+}
+
+function PinGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+      <circle cx="12" cy="10" r="3" />
+    </svg>
+  );
+}
+function LinkGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
   );
 }

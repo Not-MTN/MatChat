@@ -25,20 +25,34 @@ export function ChannelInfoModal({
   chatId,
   onClose,
   onLeft,
+  onOpenProfile,
 }: {
   open: boolean;
   chatId: string | null;
   onClose: () => void;
   onLeft: (chatId: string) => void;
+  onOpenProfile?: (userId: string) => void;
 }) {
   return (
     <Modal open={open} onClose={onClose} size="md">
-      {open && chatId && <Body chatId={chatId} onClose={onClose} onLeft={onLeft} />}
+      {open && chatId && (
+        <Body chatId={chatId} onClose={onClose} onLeft={onLeft} onOpenProfile={onOpenProfile} />
+      )}
     </Modal>
   );
 }
 
-function Body({ chatId, onClose, onLeft }: { chatId: string; onClose: () => void; onLeft: (chatId: string) => void }) {
+function Body({
+  chatId,
+  onClose,
+  onLeft,
+  onOpenProfile,
+}: {
+  chatId: string;
+  onClose: () => void;
+  onLeft: (chatId: string) => void;
+  onOpenProfile?: (userId: string) => void;
+}) {
   const { data: me } = useMe();
   const myId = me?.id ?? null;
 
@@ -222,20 +236,31 @@ function Body({ chatId, onClose, onLeft }: { chatId: string; onClose: () => void
               {channel.members.map((m) => {
                 const isMe = m.userId === myId;
                 const isOwnerRow = m.role === "owner";
+                const openable = onOpenProfile && !isMe;
                 return (
-                  <li key={m.userId} className="flex items-center gap-3 border-b border-line/60 px-3 py-2.5 last:border-b-0">
-                    <Avatar label={userLabel(m)} src={m.image} size={40} />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-2">
-                        <span className="truncate text-[14px] font-medium text-ink">{userLabel(m)}</span>
-                        {isMe && <span className="text-xs text-mist">(you)</span>}
+                  <li key={m.userId} className="flex items-center border-b border-line/60 px-3 py-2.5 last:border-b-0">
+                    <button
+                      onClick={openable ? () => onOpenProfile!(m.userId) : undefined}
+                      disabled={!openable}
+                      aria-label={openable ? `View ${userLabel(m)}'s profile` : undefined}
+                      className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left disabled:cursor-default"
+                    >
+                      <Avatar label={userLabel(m)} src={m.image} size={40} />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-2">
+                          <span className="truncate text-[14px] font-medium text-ink">{userLabel(m)}</span>
+                          {isMe && <span className="text-xs text-mist">(you)</span>}
+                          {isOwnerRow && (
+                            <span className="rounded-md bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">Owner</span>
+                          )}
+                        </span>
+                        <span className="block truncate text-xs text-mist">@{m.username}</span>
                       </span>
-                      <span className="block truncate text-xs text-mist">@{m.username}</span>
-                    </span>
-                    <span className="flex items-center gap-1.5">
-                      {isOwnerRow && (
-                        <span className="rounded-md bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">Owner</span>
-                      )}
+                      {openable ? (
+                        <ChevronGlyph className="shrink-0 text-fog opacity-0 transition-opacity group-hover:opacity-100" />
+                      ) : null}
+                    </button>
+                    <span className="flex shrink-0 items-center gap-1.5">
                       {owner && !isMe && !isOwnerRow && (
                         <button onClick={() => doRemove(m.userId, userLabel(m))} disabled={remove.isPending} className="rounded-lg p-2 text-fog transition-colors hover:bg-danger/12 hover:text-danger disabled:opacity-50" aria-label={`Remove ${userLabel(m)}`} title="Remove from channel">
                           <TrashGlyph />
@@ -297,5 +322,12 @@ function PencilGlyph() {
 function TrashGlyph() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /></svg>
+  );
+}
+function ChevronGlyph({ className }: { className?: string }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <path d="m9 18 6-6-6-6" />
+    </svg>
   );
 }

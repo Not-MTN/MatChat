@@ -9,6 +9,14 @@ export const users = pgTable("users", {
   displayName: text("display_name"),
   image: text("image"),
   bio: text("bio"),
+  /** A short current-status line shown under a person's name on their profile. */
+  status: text("status"),
+  /** Free-text pronouns (e.g. "she/her"), shown as a badge by the name. */
+  pronouns: text("pronouns"),
+  /** A free-text location, e.g. "Helsinki, Finland". */
+  location: text("location"),
+  /** A public website / link. */
+  website: text("website"),
   lastSeen: timestamp("last_seen", { withTimezone: true }),
   isOnline: boolean("is_online").default(false).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),

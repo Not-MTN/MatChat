@@ -12,8 +12,9 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 
 /**
- * Read-only profile sheet for a contact — Telegram-style: large avatar, name,
- * presence, a bio block and a few meta rows (joined date, last seen).
+ * Profile sheet for another person — a cover band, big overlapping avatar, name
+ * with pronouns + status, presence, the extra identity rows (location /
+ * website) and a few meta rows (joined, how many chats you share).
  */
 export function ContactProfileModal({
   open,
@@ -62,35 +63,77 @@ export function ContactProfileModal({
           </button>
         </div>
 
-        <div className="flex flex-col items-center px-6 pb-5">
-          <div className="rounded-full bg-accent/10 p-1.5">
-            <Avatar label={name} src={profile?.image} size={104} online={online} />
-          </div>
-          <h2 className="mt-3 text-center text-[20px] font-bold text-ink">{name}</h2>
-          <p className="text-sm text-accent">@{profile?.username ?? ""}</p>
+        {/* Cover + avatar + identity */}
+        <div className="overflow-hidden">
+          <div className="h-24 bg-gradient-to-r from-accent/40 via-fuchsia-400/25 to-accent/20" />
+          <div className="-mt-10 flex flex-col items-center px-6 pb-5">
+            <div className="rounded-full bg-panel p-1">
+              <Avatar label={name} src={profile?.image} size={92} online={online} />
+            </div>
+            <div className="mt-1.5 flex items-center gap-2">
+              <h2 className="max-w-[240px] truncate text-center text-[20px] font-bold text-ink">
+                {name}
+              </h2>
+              {profile?.pronouns ? (
+                <span className="rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[11px] font-medium text-mist">
+                  {profile.pronouns}
+                </span>
+              ) : null}
+            </div>
 
-          <span
-            className={`mt-2 flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
-              online ? "bg-online/10 text-online" : "bg-white/[0.05] text-mist"
-            }`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${online ? "bg-online" : "bg-fog"}`} />
-            {profile?.isOnline
-              ? "Online"
-              : profile?.lastSeen
-                ? lastSeenText(profile.lastSeen)
-                : "Offline"}
-          </span>
+            {profile?.status ? (
+              <span className="mt-1 flex items-center gap-1.5 text-[14px] text-mist">
+                <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+                {profile.status}
+              </span>
+            ) : (
+              <p className="mt-1 text-sm text-accent">@{profile?.username ?? ""}</p>
+            )}
 
-          {profile && !profile.isSelf && (
-            <button
-              onClick={toggleSaved}
-              disabled={toggling}
-              className="mt-3 w-full rounded-xl bg-accent py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
+            <span
+              className={`mt-2 flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
+                online ? "bg-online/10 text-online" : "bg-white/[0.05] text-mist"
+              }`}
             >
-              {isSaved ? "Remove from contacts" : "Add to contacts"}
-            </button>
-          )}
+              <span className={`h-1.5 w-1.5 rounded-full ${online ? "bg-online" : "bg-fog"}`} />
+              {profile?.isOnline
+                ? "Online"
+                : profile?.lastSeen
+                  ? lastSeenText(profile.lastSeen)
+                  : "Offline"}
+            </span>
+
+            {(profile?.location || profile?.website || (profile?.sharedChatCount ?? 0) > 0) && (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs text-mist">
+                {profile?.location ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-panel-2 px-2.5 py-1">
+                    <PinGlyph /> {profile.location}
+                  </span>
+                ) : null}
+                {profile?.website ? (
+                  <a
+                    href={websiteHref(profile.website)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex max-w-[220px] items-center gap-1.5 truncate rounded-full bg-panel-2 px-2.5 py-1 text-accent transition-colors hover:bg-white/[0.06]"
+                  >
+                    <LinkGlyph /> <span className="truncate">{displayWebsite(profile.website)}</span>
+                  </a>
+                ) : null}
+              </div>
+            )}
+
+            {profile && !profile.isSelf && (
+              <button
+                onClick={toggleSaved}
+                disabled={toggling}
+                className="mt-3 w-full rounded-xl bg-accent py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
+              >
+                {isSaved ? "Remove from contacts" : "Add to contacts"}
+              </button>
+            )}
+          </div>
         </div>
 
         {isError && !profile && (
@@ -111,32 +154,27 @@ export function ContactProfileModal({
               </div>
             )}
 
-            <div className="mx-4 mb-5 rounded-xl bg-panel-2 px-4">
-              {[
-                { label: "Username", value: `@${profile.username}`, icon: <AtIcon /> },
-                {
-                  label: "Member since",
-                  value: new Date(profile.createdAt).toLocaleDateString(undefined, {
-                    month: "long",
-                    day: "numeric",
-                    year: "numeric",
-                  }),
-                  icon: <CalendarIcon />,
-                },
-              ].map((row) => (
-                <div
-                  key={row.label}
-                  className="flex items-center gap-3 border-b border-line py-3 last:border-0"
-                >
-                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent/10 text-accent">
-                    {row.icon}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs text-fog">{row.label}</div>
-                    <div className="truncate text-[14px] text-ink">{row.value}</div>
-                  </div>
-                </div>
-              ))}
+            <div className="mx-4 mb-2 rounded-xl bg-panel-2 px-4">
+              {profile.sharedChatCount ? (
+                <Row label="In common" icon={<GroupGlyph />}>
+                  {profile.sharedChatCount}{" "}
+                  {profile.sharedChatCount === 1 ? "shared chat" : "shared chats"}
+                </Row>
+              ) : null}
+              <Row label="Username" icon={<AtIcon />}>
+                @{profile.username}
+              </Row>
+              <Row
+                label="Member since"
+                icon={<CalendarIcon />}
+                last
+              >
+                {new Date(profile.createdAt).toLocaleDateString(undefined, {
+                  month: "long",
+                  day: "numeric",
+                  year: "numeric",
+                })}
+              </Row>
             </div>
           </>
         )}
@@ -151,6 +189,47 @@ export function ContactProfileModal({
       </div>
     </Modal>
   );
+}
+
+function Row({
+  label,
+  icon,
+  children,
+  last,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  children: React.ReactNode;
+  last?: boolean;
+}) {
+  return (
+    <div
+      className={`flex items-center gap-3 py-3 ${last ? "" : "border-b border-line"}`}
+    >
+      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent/10 text-accent">
+        {icon}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-xs text-fog">{label}</div>
+        <div className="truncate text-[14px] text-ink">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/** Return a safe, openable href for a website value (prefixes https:// if missing). */
+function websiteHref(v: string): string {
+  return /^https?:\/\//i.test(v) ? v : `https://${v}`;
+}
+
+/** Best-effort compact label for a website (host + short path). */
+function displayWebsite(v: string): string {
+  try {
+    const u = new URL(websiteHref(v));
+    return u.host + u.pathname.replace(/\/$/, "");
+  } catch {
+    return v;
+  }
 }
 
 function X() {
@@ -173,6 +252,31 @@ function CalendarIcon() {
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
       <rect x="3" y="4" width="18" height="18" rx="2" />
       <path d="M16 2v4M8 2v4M3 10h18" />
+    </svg>
+  );
+}
+function PinGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+      <circle cx="12" cy="10" r="3" />
+    </svg>
+  );
+}
+function LinkGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  );
+}
+function GroupGlyph() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
     </svg>
   );
 }

@@ -53,12 +53,22 @@ export interface ProfileSummary {
   displayName: string | null;
   image: string | null;
   bio: string | null;
+  /** A short current-status line shown under the name. */
+  status?: string | null;
+  /** Free-text pronouns, shown as a badge next to the name. */
+  pronouns?: string | null;
+  /** A free-text location. */
+  location?: string | null;
+  /** A public website/link. */
+  website?: string | null;
   email?: string | null;
   isOnline: boolean;
   lastSeen: string | null;
   createdAt: string;
   /** Is this the signed-in user themselves? */
   isSelf?: boolean;
+  /** How many chats the viewer and this person are both in (mutual). Only on others. */
+  sharedChatCount?: number;
   /** Privacy + notification preferences — present only on the *own* profile. */
   privacy?: UserPrivacy;
   notificationsEnabled?: boolean;

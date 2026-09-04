@@ -3,7 +3,9 @@ import React, { useState } from "react";
 import { ChatListSidebar } from "@/components/chat/ChatListSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { NewChatModal } from "@/components/chat/NewChatModal";
+import { NewGroupModal } from "@/components/chat/NewGroupModal";
 import { MenuDrawer } from "@/components/chat/MenuDrawer";
+import { GroupInfoModal } from "@/components/groups/GroupInfoModal";
 import { SettingsModal } from "@/components/settings/SettingsModal";
 import { SecurityModal } from "@/components/settings/SecurityModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
@@ -20,6 +22,8 @@ export default function ChatApp() {
 
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
+  const [showNewGroup, setShowNewGroup] = useState(false);
+  const [groupInfoChatId, setGroupInfoChatId] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -74,6 +78,7 @@ export default function ChatApp() {
             onBack={() => setActiveChatId(null)}
             onOpenProfile={() => {
               if (activeChat.peer) setProfileUserId(activeChat.peer.id);
+              else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
               else setEditProfile(true);
             }}
           />
@@ -96,6 +101,7 @@ export default function ChatApp() {
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
         onNewChat={() => setShowNew(true)}
+        onNewGroup={() => setShowNewGroup(true)}
         onEditProfile={() => setEditProfile(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
@@ -114,6 +120,25 @@ export default function ChatApp() {
       />
 
       <SecurityModal open={securityOpen} onClose={() => setSecurityOpen(false)} />
+
+      <NewGroupModal
+        open={showNewGroup}
+        onClose={() => setShowNewGroup(false)}
+        onCreated={(id) => {
+          setActiveChatId(id);
+          setShowNewGroup(false);
+        }}
+      />
+
+      <GroupInfoModal
+        open={!!groupInfoChatId}
+        chatId={groupInfoChatId}
+        onClose={() => setGroupInfoChatId(null)}
+        onLeft={(id) => {
+          setGroupInfoChatId(null);
+          if (activeChatId === id) setActiveChatId(null);
+        }}
+      />
 
       <EditProfileModal open={editProfile} onClose={() => setEditProfile(false)} />
 

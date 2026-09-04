@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, mergeMessages } from "@/lib/chat-format";
-import type { ActiveSession, ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
+import type { ActiveSession, ChatSummary, GroupDetail, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
 import {
   CHATS_POLL_MS,
   MESSAGES_POLL_MS,
@@ -37,6 +37,7 @@ export const chatKeys = {
   me: ["me"] as const,
   userProfile: (userId: string) => ["user-profile", userId] as const,
   sessions: ["security", "sessions"] as const,
+  groupDetail: (chatId: string) => ["group", chatId] as const,
 };
 
 const FULL_THREAD_REFRESH_MS = 15_000;
@@ -404,6 +405,73 @@ export function useRevokeOtherSessions() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: chatKeys.sessions });
     },
+  });
+}
+
+/** Create a new group with the caller as owner. Refreshes the chat list. */
+export function useCreateGroup() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { name: string; memberIds: string[] }) =>
+      postJson<{ id: string }>("/api/groups", fields),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/** Group detail (members + my role). Only meaningful for a group chat you're in. */
+export function useGroupDetail(chatId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.groupDetail(chatId ?? ""),
+    queryFn: () => getJson<GroupDetail>(`/api/groups/${encodeURIComponent(chatId!)}`),
+    enabled: !!chatId,
+  });
+}
+
+/** Refresh both the group detail and the chat list after any group change. */
+function invalidateGroup(queryClient: ReturnType<typeof useQueryClient>, chatId: string) {
+  queryClient.invalidateQueries({ queryKey: chatKeys.groupDetail(chatId) });
+  queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+}
+
+/** Rename a group (owner). */
+export function useRenameGroup(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => patchJson<GroupDetail>(`/api/groups/${encodeURIComponent(chatId!)}`, { name }),
+    onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+  });
+}
+
+/** Add members to a group (owner). */
+export function useAddMembers(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (memberIds: string[]) =>
+      postJson<GroupDetail>(`/api/groups/${encodeURIComponent(chatId!)}/members`, { memberIds }),
+    onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+  });
+}
+
+/**
+ * Remove a member or leave (memberId = current user). Resolves true when the
+ * caller left (and is therefore no longer in the group).
+ */
+export function useRemoveMember(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (memberId: string) => {
+      const res = await fetch(`/api/groups/${encodeURIComponent(chatId!)}/members/${encodeURIComponent(memberId)}`, {
+        method: "DELETE",
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+      }
+      return { left: !!body?.left };
+    },
+    onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
   });
 }
 

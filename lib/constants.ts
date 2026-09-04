@@ -19,6 +19,14 @@ export const DEFAULT_SEARCH_RESULTS = 10;
  *  product/abuse limit rather than a database one. */
 export const MAX_MESSAGE_LENGTH = 4000;
 
+/* ── Groups ──────────────────────────────────────────────────────────────── */
+/** Maximum group name length. */
+export const MAX_GROUP_NAME = 64;
+/** Hard cap on group members (including the creator/owner). */
+export const MAX_GROUP_MEMBERS = 50;
+/** Group name minimum (must be non-empty after trimming). */
+export const MIN_GROUP_NAME = 1;
+
 /* ── Attachments ────────────────────────────────────────────────────────────
    Bytes are never stored in the database — only small metadata rows. Per-type
    ceilings keep a single request (and its body held in memory / handed to

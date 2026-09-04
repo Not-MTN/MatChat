@@ -90,9 +90,46 @@ export interface ChatSummary {
   createdAt: string;
   isPinned: boolean | null;
   isMuted: boolean | null;
+  /** How many people are in a group chat (including you). Null for direct chats. */
+  memberCount: number | null;
   /** Counterpart of a direct chat, or null for groups. */
   peer: ChatPeer | null;
 }
+
+/** A participant's permission level in a group. */
+export type GroupRole = "owner" | "member";
+
+/** One member of a group, with the user info needed to render them. */
+export interface GroupMember {
+  userId: string;
+  username: string;
+  name: string | null;
+  displayName: string | null;
+  image: string | null;
+  bio?: string | null;
+  /** owner | member */
+  role: GroupRole;
+  joinedAt: string;
+}
+
+/**
+ * Group chat detail for the info screen. `members` is ordered with the owner
+ * first, then by when they joined.
+ */
+export interface GroupDetail {
+  id: string;
+  name: string;
+  image: string | null;
+  description: string | null;
+  createdBy: string;
+  createdAt: string;
+  myRole: GroupRole;
+  members: GroupMember[];
+}
+
+/** A full group chat title used by the empty-state / header before detail loads. */
+export const GROUP_TYPE = "group";
+export const DIRECT_TYPE = "direct";
 
 export interface MessageReactionSummary {
   emoji: string;

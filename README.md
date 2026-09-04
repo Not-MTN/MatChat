@@ -15,6 +15,9 @@ Demo sign-in (only in demo mode): `demo@matchat.app` / `demo1234`
 ## What it supports
 
 - Direct chats with presence, typing-style loaders, day pills and message bubbles
+- **Groups**: create multi-person chats (you become owner), see member counts and
+  coloured sender names, and manage them in Group info — owner can rename/add/
+  remove members, anyone can leave (owner leaving transfers ownership)
 - Replies, edits, soft-delete, emoji **reactions**, categorized/searchable emoji picker
 - Sending **files, photos, videos, voice messages, video messages and songs/audio**
 - **Settings → Privacy & security**: who can see your last-seen/online (everyone,

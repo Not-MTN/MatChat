@@ -15,12 +15,14 @@ export function MenuDrawer({
   open,
   onClose,
   onNewChat,
+  onNewGroup,
   onEditProfile,
   onOpenSettings,
 }: {
   open: boolean;
   onClose: () => void;
   onNewChat: () => void;
+  onNewGroup?: () => void;
   onEditProfile: () => void;
   onOpenSettings?: () => void;
 }) {
@@ -77,6 +79,9 @@ export function MenuDrawer({
 
         <nav className="flex-1 overflow-y-auto p-2">
           <MenuRow onClick={() => { onNewChat(); onClose(); }} icon={<PlusIcon />} label="New chat" hint="Start a conversation" />
+          {onNewGroup && (
+            <MenuRow onClick={() => { onNewGroup(); onClose(); }} icon={<UsersIcon />} label="New group" hint="Chat with several people" />
+          )}
           <MenuRow onClick={() => { onEditProfile(); onClose(); }} icon={<PencilIcon />} label="Edit profile" hint="Name, bio and photo" />
           {onOpenSettings && (
             <MenuRow onClick={() => { onOpenSettings(); onClose(); }} icon={<SettingsIcon />} label="Settings" hint="Privacy, security & notifications" />
@@ -152,6 +157,16 @@ function PlusIcon() {
   return (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
       <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+function UsersIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
     </svg>
   );
 }

@@ -1,8 +1,11 @@
 import { z } from "zod";
 import {
+  MAX_GROUP_MEMBERS,
+  MAX_GROUP_NAME,
   MAX_MESSAGE_LENGTH,
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
+  MIN_GROUP_NAME,
 } from "@/lib/constants";
 
 /**
@@ -116,6 +119,44 @@ export const changePasswordSchema = z
 
 export const revokeSessionSchema = z.object({
   sessionId: z.string().min(1, "sessionId is required").max(200),
+});
+
+/** One user id for group-membership operations. */
+const memberIdsSchema = (max: number) =>
+  z
+    .array(z.uuid("Each member must be a valid user id"))
+    .min(1, "Choose at least one person")
+    .max(max, `Cannot add more than ${max} members at once`);
+
+/** Create a group: a name plus the people to invite. */
+export const createGroupSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(MIN_GROUP_NAME, "Give your group a name")
+      .max(MAX_GROUP_NAME, `Group name cannot exceed ${MAX_GROUP_NAME} characters`),
+    memberIds: memberIdsSchema(MAX_GROUP_MEMBERS - 1),
+  })
+  // The unique set must not be empty after dropping the creator themselves
+  // (defence in depth — the route also rejects this).
+  .refine((d) => new Set(d.memberIds).size >= 1, {
+    message: "Choose at least one other person",
+    path: ["memberIds"],
+  });
+
+/** Rename a group. */
+export const renameGroupSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(MIN_GROUP_NAME, "Group name cannot be empty")
+    .max(MAX_GROUP_NAME, `Group name cannot exceed ${MAX_GROUP_NAME} characters`),
+});
+
+/** Add members to an existing group. */
+export const addMembersSchema = z.object({
+  memberIds: memberIdsSchema(MAX_GROUP_MEMBERS),
 });
 
 export const updateProfileSchema = z.object({

@@ -14,9 +14,13 @@ import { MessageAttachments } from "./MessageMedia";
 import { RecorderBar, type RecordingMode } from "./RecorderBar";
 import { uploadFile, probeFile, type UploadKind, type UploadMeta } from "./uploads";
 
-/** Best subtitle for the chat header: presence or a last-seen line. */
+/** Best subtitle for the chat header: presence, a last-seen line, or a member count for groups. */
 function headerSubtitle(chat: ChatSummary | null): { text: string; online: boolean } | null {
-  if (!chat?.peer) return chat?.name ? { text: "group", online: false } : null;
+  if (chat?.type === "group") {
+    const n = chat.memberCount ?? 0;
+    return { text: `${n} ${n === 1 ? "member" : "members"}`, online: false };
+  }
+  if (!chat?.peer) return null;
   const p = chat.peer;
   if (p.isOnline) return { text: "online", online: true };
   if (p.lastSeen) {
@@ -432,13 +436,21 @@ export function ChatWindow({
             </div>
             <div>
               <div className="text-[22px] font-bold text-ink">{title}</div>
-              {chat?.peer?.username && (
-                <p className="text-sm text-accent">@{chat.peer.username}</p>
-              )}
-              {chat?.peer?.bio && (
-                <p className="mx-auto mt-2 max-w-sm whitespace-pre-wrap text-sm leading-relaxed text-mist">
-                  {chat.peer.bio}
+              {chat?.type === "group" ? (
+                <p className="mt-0.5 text-sm text-mist">
+                  {chat?.memberCount ?? 0} {chat?.memberCount === 1 ? "member" : "members"}
                 </p>
+              ) : (
+                <>
+                  {chat?.peer?.username && (
+                    <p className="text-sm text-accent">@{chat.peer.username}</p>
+                  )}
+                  {chat?.peer?.bio && (
+                    <p className="mx-auto mt-2 max-w-sm whitespace-pre-wrap text-sm leading-relaxed text-mist">
+                      {chat.peer.bio}
+                    </p>
+                  )}
+                </>
               )}
             </div>
             <span className="mt-1 rounded-full border border-line bg-panel px-4 py-1.5 text-sm text-fog">
@@ -450,7 +462,8 @@ export function ChatWindow({
         <MessageGroup
           messages={messages}
           currentUserId={currentUserId}
-          showAvatars={!!chat?.peer}
+          group={chat?.type === "group"}
+          showAvatars={!!chat?.peer || chat?.type === "group"}
           avatarLabel={title}
           avatarSrc={chat?.peer?.image ?? null}
           reactionPickerFor={reactionFor}
@@ -757,6 +770,7 @@ export function ChatWindow({
 function MessageGroup({
   messages,
   currentUserId,
+  group,
   showAvatars,
   avatarLabel,
   avatarSrc,
@@ -770,6 +784,7 @@ function MessageGroup({
 }: {
   messages: MessageRow[];
   currentUserId?: string;
+  group?: boolean;
   showAvatars: boolean;
   avatarLabel?: string;
   avatarSrc?: string | null;
@@ -810,6 +825,15 @@ function MessageGroup({
         const showAvatar =
           showAvatars && !mine && !nextSameBurst && nextMine !== mine;
 
+        // In a group every sender has their own avatar and a coloured name shown
+        // at the start of their burst; in a DM the single peer avatar/name is
+        // used for the whole thread.
+        const senderImage = group ? m.senderImage : (avatarSrc ?? null);
+        const senderLabelText = group
+          ? m.senderName || (m.senderUsername ? `@${m.senderUsername}` : null)
+          : avatarLabel ?? null;
+        const showName = group && !mine && isBurst && !!senderLabelText;
+
         return (
           <React.Fragment key={m.id}>
             {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
@@ -823,7 +847,11 @@ function MessageGroup({
                 <span className="mr-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
                   {showAvatar ? (
                     <span className="mb-0.5">
-                      <Avatar label={avatarLabel ?? "?"} src={avatarSrc} size={avatarSize} />
+                      <Avatar
+                        label={group ? m.senderName || `@${m.senderUsername ?? "?"}` : avatarLabel ?? "?"}
+                        src={senderImage}
+                        size={avatarSize}
+                      />
                     </span>
                   ) : null}
                 </span>
@@ -836,6 +864,7 @@ function MessageGroup({
                 editedAt={m.editedAt}
                 top={isBurst}
                 continuesBelow={continuesBelow}
+                senderName={showName ? senderLabelText : null}
                 reactActive={reactionPickerFor === m.id}
                 moreActive={moreMenuFor === m.id}
                 onToggleReactionPicker={() => onToggleReactionPicker(m.id)}
@@ -887,6 +916,7 @@ function Bubble({
   editedAt,
   top,
   continuesBelow,
+  senderName,
   reactActive,
   moreActive,
   onToggleReactionPicker,
@@ -900,6 +930,8 @@ function Bubble({
   editedAt: string | null;
   top: boolean;
   continuesBelow: boolean;
+  /** Coloured sender name shown above a group bubble (start of a burst). */
+  senderName?: string | null;
   reactActive: boolean;
   moreActive: boolean;
   onToggleReactionPicker: () => void;
@@ -960,6 +992,14 @@ function Bubble({
       className={`${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm`}
       style={radius}
     >
+      {senderName && !mine && (
+        <div
+          className="mb-0.5 max-w-[92%] truncate text-[13px] font-semibold leading-tight"
+          style={{ color: senderNameColor(message.senderId) }}
+        >
+          {senderName}
+        </div>
+      )}
       {message.replyTo && (
         <button
           onClick={() => onJumpToMessage(message.replyTo!.id)}
@@ -1113,6 +1153,25 @@ function previewText(message: {
 
 function senderLabel(sender: { senderName: string | null; senderUsername: string | null }): string {
   return sender.senderName || (sender.senderUsername ? `@${sender.senderUsername}` : "Message");
+}
+
+/** Deterministic accent colour for a sender's name in a group (matches avatar hues). */
+function senderNameColor(id: string): string {
+  const palette = [
+    "#5b8cff",
+    "#00c9b8",
+    "#ff7d4d",
+    "#ff9f43",
+    "#b18cff",
+    "#38b2ff",
+    "#ff5fa2",
+    "#5ddb6d",
+    "#f6c344",
+    "#8a7bff",
+  ];
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
 }
 
 function formatTime(iso: string): string {

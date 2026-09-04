@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, like, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, like, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import {
   attachments,
@@ -34,6 +34,9 @@ export type {
   ActiveSession,
   ChatPeer,
   ChatSummary,
+  GroupDetail,
+  GroupMember,
+  GroupRole,
   MessageRow,
   ProfileSummary,
   UserSummary,
@@ -42,6 +45,9 @@ import type {
   ActiveSession,
   ChatPeer,
   ChatSummary,
+  GroupDetail,
+  GroupMember,
+  GroupRole,
   MessageRow,
   ProfileSummary,
   UserSummary,
@@ -138,6 +144,19 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
   const directIds = rows.filter((r) => r.type === "direct").map((r) => r.id);
   const peers = new Map<string, ChatPeer>();
 
+  // Group member counts (needed so a group can render "N members"). Fetched with
+  // one query; counted in JS because a portable count+groupBy is fiddly on both
+  // the Neon HTTP and PGlite drivers.
+  const groupIds = rows.filter((r) => r.type === "group").map((r) => r.id);
+  const groupCounts = new Map<string, number>();
+  if (groupIds.length > 0) {
+    const partRows = await db
+      .select({ chatId: chatParticipants.chatId })
+      .from(chatParticipants)
+      .where(inArray(chatParticipants.chatId, groupIds));
+    for (const p of partRows) groupCounts.set(p.chatId, (groupCounts.get(p.chatId) ?? 0) + 1);
+  }
+
   if (directIds.length > 0) {
     const peerRows = await db
       .select({
@@ -184,6 +203,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     createdAt: r.createdAt.toISOString(),
     isPinned: r.isPinned,
     isMuted: r.isMuted,
+    memberCount: r.type === "group" ? groupCounts.get(r.id) ?? 0 : null,
     peer: peers.get(r.id) ?? null,
   }));
 }
@@ -419,6 +439,7 @@ export {
 } from "@/lib/constants";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
+  MAX_GROUP_MEMBERS,
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
   MIN_SEARCH_QUERY,
@@ -957,4 +978,258 @@ export async function revokeOtherSessions(
     and(eq(sessions.userId, userId), inArray(sessions.id, others.map((r) => r.id)))
   );
   return others.length;
+}
+
+// ── Groups ───────────────────────────────────────────────────────────────────
+
+/** The caller's role in a group chat, or null if they're not a participant. */
+export async function getParticipantRole(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<GroupRole | null> {
+  const [row] = await db
+    .select({ role: chatParticipants.role })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+  if (!row) return null;
+  return row.role === "owner" ? "owner" : "member";
+}
+
+/** The chat type for `chatId`, or null if the chat does not exist. */
+async function chatType(db: Db, chatId: string): Promise<string | null> {
+  const [row] = await db.select({ type: chats.type }).from(chats).where(eq(chats.id, chatId)).limit(1);
+  return row?.type ?? null;
+}
+
+/**
+ * Which of the given ids belong to an existing, active user account. Used before
+ * adding people to a group so a bad/disabled id becomes a 4xx, not an FK 500.
+ */
+export async function existingActiveUsers(db: Db, ids: string[]): Promise<Set<string>> {
+  const unique = Array.from(new Set(ids));
+  if (unique.length === 0) return new Set();
+  const rows = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(inArray(users.id, unique), eq(users.accountStatus, "active")));
+  return new Set(rows.map((r) => r.id));
+}
+
+/** Normalise a DB role string to a GroupRole (defaults to "member"). */
+function toRole(raw: string): GroupRole {
+  return raw === "owner" ? "owner" : "member";
+}
+
+/**
+ * Create a group chat with `creatorId` as owner plus the given member ids. The
+ * caller must already have validated names, membership count and that every id
+ * is a real, distinct user.
+ */
+export async function createGroupChat(
+  db: Db,
+  creatorId: string,
+  name: string,
+  memberIds: string[]
+): Promise<string> {
+  const [chat] = await db
+    .insert(chats)
+    .values({ type: "group", name, createdBy: creatorId })
+    .returning({ id: chats.id });
+
+  const unique = Array.from(new Set([creatorId, ...memberIds]));
+  await db.insert(chatParticipants).values(
+    unique.map((userId) => ({
+      chatId: chat.id,
+      userId,
+      role: userId === creatorId ? "owner" : "member",
+    }))
+  );
+
+  return chat.id;
+}
+
+/**
+ * A group's full detail for the info screen, but only if `userId` is a member.
+ * Returns null for non-groups, missing chats or non-members.
+ */
+export async function getGroupDetail(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<GroupDetail | null> {
+  const type = await chatType(db, chatId);
+  if (type !== "group") return null;
+
+  const myRole = await getParticipantRole(db, chatId, userId);
+  if (!myRole) return null;
+
+  const [chat] = await db
+    .select({
+      id: chats.id,
+      name: chats.name,
+      image: chats.image,
+      description: chats.description,
+      createdBy: chats.createdBy,
+      createdAt: chats.createdAt,
+    })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  if (!chat) return null;
+
+  const memberRows = await db
+    .select({
+      userId: chatParticipants.userId,
+      username: users.username,
+      name: users.name,
+      displayName: users.displayName,
+      image: users.image,
+      bio: users.bio,
+      role: chatParticipants.role,
+      joinedAt: chatParticipants.joinedAt,
+    })
+    .from(chatParticipants)
+    .innerJoin(users, eq(users.id, chatParticipants.userId))
+    .where(eq(chatParticipants.chatId, chatId));
+
+  const members: GroupMember[] = memberRows
+    .map((m) => ({
+      userId: m.userId,
+      username: m.username,
+      name: m.name,
+      displayName: m.displayName,
+      image: m.image,
+      bio: m.bio,
+      role: toRole(m.role),
+      joinedAt: m.joinedAt.toISOString(),
+    }))
+    .sort((a, b) => {
+      if (a.role === "owner" && b.role !== "owner") return -1;
+      if (b.role === "owner" && a.role !== "owner") return 1;
+      return a.joinedAt.localeCompare(b.joinedAt);
+    });
+
+  return {
+    id: chat.id,
+    name: chat.name ?? "Group",
+    image: chat.image,
+    description: chat.description,
+    createdBy: chat.createdBy ?? "",
+    createdAt: chat.createdAt.toISOString(),
+    myRole,
+    members,
+  };
+}
+
+export type AddMembersOutcome =
+  | "ok"
+  | "forbidden"
+  | "not-found"
+  | "full"
+  | "no-op";
+
+/**
+ * Owner adds one or more members to a group. Non-members / non-owners get
+ * "not-found"/"forbidden"; existing members are skipped; the hard cap is
+ * enforced. Returns the outcome — callers can read fresh detail afterwards.
+ */
+export async function addGroupMembers(
+  db: Db,
+  chatId: string,
+  actorId: string,
+  memberIds: string[]
+): Promise<AddMembersOutcome> {
+  if ((await chatType(db, chatId)) !== "group") return "not-found";
+  if (!(await getParticipantRole(db, chatId, actorId))) return "not-found";
+  if ((await getParticipantRole(db, chatId, actorId)) !== "owner") return "forbidden";
+
+  const existing = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.chatId, chatId));
+  const have = new Set(existing.map((e) => e.userId));
+
+  const toAdd = Array.from(new Set(memberIds)).filter((id) => !have.has(id));
+  if (toAdd.length === 0) return "no-op";
+  if (have.size + toAdd.length > MAX_GROUP_MEMBERS) return "full";
+
+  await db.insert(chatParticipants).values(
+    toAdd.map((userId) => ({ chatId, userId, role: "member" }))
+  );
+  return "ok";
+}
+
+export type RemoveMemberOutcome =
+  | "removed"
+  | "transferred"
+  | "forbidden"
+  | "not-found";
+
+/**
+ * Remove a member (owner removing someone) or leave (a member removing
+ * themselves). When the owner leaves and other members remain, ownership is
+ * transferred to the longest-serving remaining member so the group isn't
+ * orphaned.
+ */
+export async function removeGroupMember(
+  db: Db,
+  chatId: string,
+  actorId: string,
+  memberId: string
+): Promise<RemoveMemberOutcome> {
+  if ((await chatType(db, chatId)) !== "group") return "not-found";
+  const actorRole = await getParticipantRole(db, chatId, actorId);
+  const targetRole = await getParticipantRole(db, chatId, memberId);
+  if (!actorRole || !targetRole) return "not-found";
+
+  // Owner cannot be removed by another member.
+  if (actorId !== memberId) {
+    if (actorRole !== "owner") return "forbidden";
+    if (targetRole === "owner") return "forbidden";
+    await db
+      .delete(chatParticipants)
+      .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, memberId)));
+    return "removed";
+  }
+
+  // Self-leave (works for any participant, including the owner).
+  await db
+    .delete(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, memberId)));
+
+  if (targetRole === "owner") {
+    const [next] = await db
+      .select({ userId: chatParticipants.userId, joinedAt: chatParticipants.joinedAt })
+      .from(chatParticipants)
+      .where(eq(chatParticipants.chatId, chatId))
+      .orderBy(asc(chatParticipants.joinedAt))
+      .limit(1);
+    if (next) {
+      await db
+        .update(chatParticipants)
+        .set({ role: "owner" })
+        .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, next.userId)));
+      return "transferred";
+    }
+  }
+  return "removed";
+}
+
+export type RenameOutcome = "ok" | "forbidden" | "not-found";
+
+/** Owner renames a group. */
+export async function renameGroup(
+  db: Db,
+  chatId: string,
+  actorId: string,
+  name: string
+): Promise<RenameOutcome> {
+  if ((await chatType(db, chatId)) !== "group") return "not-found";
+  const role = await getParticipantRole(db, chatId, actorId);
+  if (!role) return "not-found";
+  if (role !== "owner") return "forbidden";
+  await db.update(chats).set({ name }).where(eq(chats.id, chatId));
+  return "ok";
 }

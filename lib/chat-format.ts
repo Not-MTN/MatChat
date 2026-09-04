@@ -50,12 +50,30 @@ export interface ChatSummary {
   peer: ChatPeer | null;
 }
 
+export interface MessageReactionSummary {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
+export interface MessageReplyPreview {
+  id: string;
+  senderId: string;
+  senderName: string | null;
+  senderUsername: string | null;
+  content: string | null;
+  deletedAt: string | null;
+}
+
 export interface MessageRow {
   id: string;
   chatId: string;
   senderId: string;
   content: string | null;
   type: string;
+  replyToId: string | null;
+  replyTo: MessageReplyPreview | null;
+  reactions: MessageReactionSummary[];
   editedAt: string | null;
   deletedAt: string | null;
   createdAt: string;
@@ -111,9 +129,25 @@ export function initials(label: string): string {
  */
 export function mergeMessages(existing: MessageRow[], incoming: MessageRow[]): MessageRow[] {
   if (incoming.length === 0) return existing;
-  const seen = new Set(existing.map((m) => m.id));
-  const added = incoming.filter((m) => !seen.has(m.id));
-  return added.length === 0 ? existing : [...existing, ...added];
+  const byId = new Map(existing.map((m) => [m.id, m]));
+  let changed = false;
+  for (const message of incoming) {
+    const current = byId.get(message.id);
+    if (!current) {
+      byId.set(message.id, message);
+      changed = true;
+      continue;
+    }
+
+    // Polling and mutations can return existing rows with changed metadata
+    // (edits, deletes, reactions). Replace only when the row actually changed
+    // so React Query can still skip no-op renders.
+    if (JSON.stringify(current) !== JSON.stringify(message)) {
+      byId.set(message.id, message);
+      changed = true;
+    }
+  }
+  return changed ? Array.from(byId.values()) : existing;
 }
 
 /**

@@ -25,6 +25,19 @@ export const sendMessageSchema = z.object({
     .trim()
     .min(1, "Message cannot be empty")
     .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
+  replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
+});
+
+export const updateMessageSchema = z.object({
+  content: z
+    .string()
+    .trim()
+    .min(1, "Message cannot be empty")
+    .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
+});
+
+export const reactionSchema = z.object({
+  emoji: z.string().trim().min(1, "Emoji is required").max(24, "Emoji is too long"),
 });
 
 export const listMessagesQuerySchema = z

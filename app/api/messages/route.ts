@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
   createMessage,
+  getMessageForUser,
   isParticipant,
   listMessages,
   listMessagesSince,
@@ -33,8 +34,8 @@ export async function GET(req: NextRequest) {
 
   const rows =
     after && afterId
-      ? await listMessagesSince(db, chatId, { createdAt: after, id: afterId }, limit)
-      : await listMessages(db, chatId, limit ?? DEFAULT_MESSAGES_PER_PAGE);
+      ? await listMessagesSince(db, chatId, user.id, { createdAt: after, id: afterId }, limit)
+      : await listMessages(db, chatId, user.id, limit ?? DEFAULT_MESSAGES_PER_PAGE);
 
   return NextResponse.json(rows);
 }
@@ -49,10 +50,16 @@ export async function POST(req: NextRequest) {
   const parsed = await readBody(req, sendMessageSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { chatId, content } = parsed.data;
+  const { chatId, content, replyToId } = parsed.data;
 
   if (!(await isParticipant(db, chatId, user.id))) return forbidden();
+  if (replyToId) {
+    const replied = await getMessageForUser(db, replyToId, user.id);
+    if (!replied || replied.chatId !== chatId) {
+      return NextResponse.json({ error: "Reply target not found" }, { status: 404 });
+    }
+  }
 
-  const message = await createMessage(db, chatId, user.id, content);
+  const message = await createMessage(db, chatId, user.id, content, replyToId);
   return NextResponse.json(message, { status: 201 });
 }

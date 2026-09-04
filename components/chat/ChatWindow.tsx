@@ -3,16 +3,42 @@ import React, { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { chatTitle, lastSeenText } from "@/lib/chat-format";
-import { useMessages, useSendMessage } from "@/lib/chat-queries";
+import { useDeleteMessage, useEditMessage, useMessages, useSendMessage, useToggleReaction } from "@/lib/chat-queries";
 import { MAX_MESSAGE_LENGTH } from "@/lib/constants";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
 
-const EMOJIS = [
-  "😀", "😂", "😍", "🥰", "😎", "🤔", "😭", "😤", "🥺", "😴",
-  "👍", "👎", "🙏", "👏", "🔥", "💯", "❤️", "💔", "💙", "✨",
-  "🎉", "👀", "🤝", "💪", "🎁", "😉", "🙃", "😇", "🤯", "🥳",
+const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+const EMOJI_RANGES: Array<[number, number]> = [
+  [0x1f300, 0x1f5ff], // symbols, faces, objects
+  [0x1f600, 0x1f64f], // emoticons
+  [0x1f680, 0x1f6ff], // transport/map
+  [0x1f700, 0x1f77f],
+  [0x1f780, 0x1f7ff],
+  [0x1f800, 0x1f8ff],
+  [0x1f900, 0x1f9ff], // supplemental symbols and pictographs
+  [0x1fa70, 0x1faff], // symbols and pictographs extended-a
+  [0x2600, 0x26ff],
+  [0x2700, 0x27bf],
 ];
+const EXTRA_EMOJIS = [
+  "©️", "®️", "™️", "#️⃣", "*️⃣", "0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣",
+  "🏳️‍🌈", "🏳️‍⚧️", "👨‍👩‍👧", "👨‍👩‍👦", "👩‍👩‍👧", "👨‍👨‍👦", "👩‍❤️‍👨", "👩‍❤️‍👩", "👨‍❤️‍👨",
+  "👩‍💻", "👨‍💻", "🧑‍💻", "👩‍🚀", "👨‍🚀", "🧑‍🚀", "👩‍🍳", "👨‍🍳", "🧑‍🍳", "👩‍⚕️", "👨‍⚕️", "🧑‍⚕️",
+];
+const FLAG_EMOJIS = Array.from({ length: 26 }, (_, i) => 0x1f1e6 + i).flatMap((a) =>
+  Array.from({ length: 26 }, (_, i) => String.fromCodePoint(a, 0x1f1e6 + i))
+);
+const EMOJIS = Array.from(
+  new Set([
+    ...QUICK_REACTIONS,
+    ...EXTRA_EMOJIS,
+    ...FLAG_EMOJIS,
+    ...EMOJI_RANGES.flatMap(([start, end]) =>
+      Array.from({ length: end - start + 1 }, (_, i) => String.fromCodePoint(start + i))
+    ),
+  ])
+);
 
 /** Best subtitle for the chat header: presence or a last-seen line. */
 function headerSubtitle(chat: ChatSummary | null): { text: string; online: boolean } | null {
@@ -41,13 +67,26 @@ export function ChatWindow({
 }) {
   const { data: messages = [], isLoading, isError, error } = useMessages(chatId);
   const sendMessage = useSendMessage(chatId);
+  const editMessage = useEditMessage(chatId);
+  const deleteMessage = useDeleteMessage(chatId);
+  const toggleReaction = useToggleReaction(chatId);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
+  const [emojiQuery, setEmojiQuery] = useState("");
+  const [reactionPickerFor, setReactionPickerFor] = useState<string | null>(null);
+  const [moreMenuFor, setMoreMenuFor] = useState<string | null>(null);
+  const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
+  const [editing, setEditing] = useState<MessageRow | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
 
   const title = chat ? chatTitle(chat) : "Chat";
   const subtitle = headerSubtitle(chat);
+  const displayedEmojis = emojiQuery
+    ? EMOJIS.filter((emoji) => emoji.includes(emojiQuery.trim()))
+    : EMOJIS;
+  const hasVisibleMessages = messages.some((message) => !message.deletedAt);
 
   const stickToBottom = () => {
     const el = scrollRef.current;
@@ -61,6 +100,20 @@ export function ChatWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages.length]);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setShowEmoji(false);
+      setReactionPickerFor(null);
+      setMoreMenuFor(null);
+      setHighlightedMessageId(null);
+      setReplyTo(null);
+      setEditing(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -70,15 +123,35 @@ export function ChatWindow({
 
   const submit = () => {
     const content = draft.trim();
-    if (!content || sendMessage.isPending) return;
-    sendMessage.mutate(content, {
-      onSuccess: () => {
-        setDraft("");
-        setShowEmoji(false);
-        requestAnimationFrame(stickToBottom);
-      },
-      onError: (err) => console.error("send failed:", err),
-    });
+    if (!content || sendMessage.isPending || editMessage.isPending) return;
+
+    if (editing) {
+      editMessage.mutate(
+        { messageId: editing.id, content },
+        {
+          onSuccess: () => {
+            setDraft("");
+            setEditing(null);
+            setShowEmoji(false);
+          },
+          onError: (err) => console.error("edit failed:", err),
+        }
+      );
+      return;
+    }
+
+    sendMessage.mutate(
+      { content, replyToId: replyTo?.id ?? null },
+      {
+        onSuccess: () => {
+          setDraft("");
+          setReplyTo(null);
+          setShowEmoji(false);
+          requestAnimationFrame(stickToBottom);
+        },
+        onError: (err) => console.error("send failed:", err),
+      }
+    );
   };
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -95,6 +168,60 @@ export function ChatWindow({
     toast(what, {
       description: "This isn't wired up yet — coming soon.",
     });
+
+  const startReply = (message: MessageRow) => {
+    setMoreMenuFor(null);
+    setReactionPickerFor(null);
+    setEditing(null);
+    setReplyTo(message);
+    inputRef.current?.focus();
+  };
+
+  const startEdit = (message: MessageRow) => {
+    setMoreMenuFor(null);
+    setReactionPickerFor(null);
+    setReplyTo(null);
+    setEditing(message);
+    setDraft(message.content ?? "");
+    inputRef.current?.focus();
+  };
+
+  const clearComposerMode = () => {
+    setMoreMenuFor(null);
+    setReactionPickerFor(null);
+    setReplyTo(null);
+    setEditing(null);
+    if (editing) setDraft("");
+  };
+
+  const reactToMessage = (messageId: string, emoji: string) => {
+    toggleReaction.mutate({ messageId, emoji });
+    setReactionPickerFor(null);
+    setMoreMenuFor(null);
+  };
+
+  const copyMessage = async (message: MessageRow) => {
+    if (!message.content || message.deletedAt) return;
+    await navigator.clipboard.writeText(message.content);
+    setMoreMenuFor(null);
+    toast("Message copied");
+  };
+
+  const jumpToMessage = (messageId: string) => {
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
+    if (!el) {
+      toast("Original message is outside the loaded history");
+      return;
+    }
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    setHighlightedMessageId(messageId);
+    window.setTimeout(() => setHighlightedMessageId((current) => (current === messageId ? null : current)), 1400);
+  };
+
+  const requestDelete = (message: MessageRow) => {
+    setMoreMenuFor(null);
+    if (window.confirm("Delete this message?")) deleteMessage.mutate(message.id);
+  };
 
   return (
     <div className="relative flex h-full min-w-0 flex-1 flex-col bg-canvas">
@@ -154,7 +281,7 @@ export function ChatWindow({
           </div>
         )}
 
-        {!isLoading && messages.length === 0 && (
+        {!isLoading && !hasVisibleMessages && (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
             <div className="rounded-full bg-accent/10 p-2">
               <Avatar label={title} src={chat?.peer?.image} size={104} online={chat?.peer?.isOnline} />
@@ -182,10 +309,27 @@ export function ChatWindow({
           showAvatars={!!chat?.peer}
           avatarLabel={title}
           avatarSrc={chat?.peer?.image ?? null}
+          reactionPickerFor={reactionPickerFor}
+          moreMenuFor={moreMenuFor}
+          highlightedMessageId={highlightedMessageId}
+          onToggleReactionPicker={(id) => {
+            setMoreMenuFor(null);
+            setReactionPickerFor((current) => (current === id ? null : id));
+          }}
+          onToggleMoreMenu={(id) => {
+            setReactionPickerFor(null);
+            setMoreMenuFor((current) => (current === id ? null : id));
+          }}
+          onReact={reactToMessage}
+          onReply={startReply}
+          onEdit={startEdit}
+          onDelete={requestDelete}
+          onCopy={copyMessage}
+          onJumpToMessage={jumpToMessage}
         />
       </div>
 
-      {!atBottom && messages.length > 0 && (
+      {!atBottom && hasVisibleMessages && (
         <button
           onClick={stickToBottom}
           aria-label="Jump to latest message"
@@ -195,19 +339,50 @@ export function ChatWindow({
         </button>
       )}
 
-      {sendMessage.isError && (
+      {(sendMessage.isError || editMessage.isError || deleteMessage.isError || toggleReaction.isError) && (
         <div className="px-5 pb-1 text-center text-xs text-danger">
-          {(sendMessage.error as Error)?.message ?? "Couldn't send message"}
+          {(sendMessage.error as Error)?.message ||
+            (editMessage.error as Error)?.message ||
+            (deleteMessage.error as Error)?.message ||
+            (toggleReaction.error as Error)?.message ||
+            "Action failed"}
         </div>
       )}
 
       {/* Composer */}
       <div className="relative z-10 shrink-0 px-2 pb-2 sm:px-4 sm:pb-3">
+        {(replyTo || editing) && (
+          <div className="mb-1.5 flex items-center gap-2 rounded-2xl border border-line bg-panel-2/95 px-3 py-2 text-left shadow-sm">
+            <span className="h-8 w-1 rounded-full bg-accent" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-semibold text-accent">
+                {editing ? "Editing message" : "Replying"}
+              </span>
+              <span className="block truncate text-sm text-mist">
+                {previewText(editing ?? replyTo)}
+              </span>
+            </span>
+            <button
+              onClick={clearComposerMode}
+              aria-label="Cancel reply or edit"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink"
+            >
+              <Close />
+            </button>
+          </div>
+        )}
+
         {showEmoji && (
           <div className="modal-in absolute bottom-full mb-2 left-2 right-2 sm:left-4 sm:right-4">
             <div className="rounded-2xl border border-line bg-panel-2/95 p-2 backdrop-blur-xl">
+              <input
+                value={emojiQuery}
+                onChange={(e) => setEmojiQuery(e.target.value)}
+                placeholder="Search emoji by typing/pasting one"
+                className="mb-2 w-full rounded-xl border border-line bg-canvas/60 px-3 py-2 text-sm text-ink placeholder:text-fog outline-none focus:border-accent/50"
+              />
               <div className="flex max-h-40 flex-wrap gap-0.5 overflow-y-auto px-1 py-1">
-                {EMOJIS.map((e) => (
+                {displayedEmojis.map((e) => (
                   <button
                     key={e}
                     onClick={() => {
@@ -253,8 +428,8 @@ export function ChatWindow({
           {draft.trim() ? (
             <button
               onClick={submit}
-              disabled={sendMessage.isPending}
-              aria-label="Send message"
+              disabled={sendMessage.isPending || editMessage.isPending}
+              aria-label={editing ? "Save edit" : "Send message"}
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-[0_4px_14px_rgba(47,155,255,0.4)] transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
             >
               <Send />
@@ -297,20 +472,44 @@ function MessageGroup({
   showAvatars,
   avatarLabel,
   avatarSrc,
+  reactionPickerFor,
+  moreMenuFor,
+  highlightedMessageId,
+  onToggleReactionPicker,
+  onToggleMoreMenu,
+  onReact,
+  onReply,
+  onEdit,
+  onDelete,
+  onCopy,
+  onJumpToMessage,
 }: {
   messages: MessageRow[];
   currentUserId?: string;
   showAvatars: boolean;
   avatarLabel?: string;
   avatarSrc?: string | null;
+  reactionPickerFor: string | null;
+  moreMenuFor: string | null;
+  highlightedMessageId: string | null;
+  onToggleReactionPicker: (messageId: string) => void;
+  onToggleMoreMenu: (messageId: string) => void;
+  onReact: (messageId: string, emoji: string) => void;
+  onReply: (message: MessageRow) => void;
+  onEdit: (message: MessageRow) => void;
+  onDelete: (message: MessageRow) => void;
+  onCopy: (message: MessageRow) => void;
+  onJumpToMessage: (messageId: string) => void;
 }) {
   const avatarSize = 30;
 
+  const visibleMessages = messages.filter((message) => !message.deletedAt);
+
   return (
     <div className="flex flex-col">
-      {messages.map((m, idx) => {
+      {visibleMessages.map((m, idx) => {
         const mine = currentUserId ? m.senderId === currentUserId : false;
-        const prev = messages[idx - 1];
+        const prev = visibleMessages[idx - 1];
         const prevMine = prev ? (currentUserId ? prev.senderId === currentUserId : false) : null;
 
         // Start a new visual cluster when the side flips, the sender differs, or
@@ -320,7 +519,7 @@ function MessageGroup({
         const gapMins = prev ? (new Date(m.createdAt).getTime() - prevTs) / 60_000 : 0;
         const isBurst = newCluster || gapMins > 8;
         const dayChanged = !prev || dayKey(prev.createdAt) !== dayKey(m.createdAt);
-        const next = messages[idx + 1];
+        const next = visibleMessages[idx + 1];
         const nextMine = next ? (currentUserId ? next.senderId === currentUserId : false) : null;
         const nextSameBurst =
           next &&
@@ -339,9 +538,10 @@ function MessageGroup({
           <React.Fragment key={m.id}>
             {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
             <div
-              className={`message-enter flex w-full ${mine ? "justify-end" : "justify-start"} ${
+              data-message-id={m.id}
+              className={`message-enter flex w-full transition-all ${mine ? "justify-end" : "justify-start"} ${
                 isBurst ? "mt-2.5" : "mt-[3px]"
-              }`}
+              } ${highlightedMessageId === m.id ? "rounded-2xl bg-accent/10 py-1 ring-1 ring-accent/40" : ""}`}
             >
               {!mine && (
                 <span className="mr-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
@@ -354,12 +554,22 @@ function MessageGroup({
               )}
 
               <Bubble
+                message={m}
                 mine={mine}
-                content={m.content}
                 createdAt={m.createdAt}
                 editedAt={m.editedAt}
                 top={isBurst}
                 continuesBelow={continuesBelow}
+                reactionPickerOpen={reactionPickerFor === m.id}
+                moreMenuOpen={moreMenuFor === m.id}
+                onToggleReactionPicker={() => onToggleReactionPicker(m.id)}
+                onToggleMoreMenu={() => onToggleMoreMenu(m.id)}
+                onReact={(emoji) => onReact(m.id, emoji)}
+                onReply={() => onReply(m)}
+                onEdit={() => onEdit(m)}
+                onDelete={() => onDelete(m)}
+                onCopy={() => onCopy(m)}
+                onJumpToMessage={onJumpToMessage}
               />
             </div>
           </React.Fragment>
@@ -399,23 +609,44 @@ function DayPill({ iso }: { iso: string }) {
 
 /** One message bubble with Telegram-style corner shaping. */
 function Bubble({
+  message,
   mine,
-  content,
   createdAt,
   editedAt,
   top,
   continuesBelow,
+  reactionPickerOpen,
+  moreMenuOpen,
+  onToggleReactionPicker,
+  onToggleMoreMenu,
+  onReact,
+  onReply,
+  onEdit,
+  onDelete,
+  onCopy,
+  onJumpToMessage,
 }: {
+  message: MessageRow;
   mine: boolean;
-  content: string | null;
   createdAt: string;
   editedAt: string | null;
   top: boolean;
   continuesBelow: boolean;
+  reactionPickerOpen: boolean;
+  moreMenuOpen: boolean;
+  onToggleReactionPicker: () => void;
+  onToggleMoreMenu: () => void;
+  onReact: (emoji: string) => void;
+  onReply: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+  onCopy: () => void;
+  onJumpToMessage: (messageId: string) => void;
 }) {
   const OUTER = 18;
   const ATTACHED = 7;
   const timeColor = mine ? "text-white/70" : "text-mist/75";
+  const deleted = !!message.deletedAt;
 
   // Corner geometry for a "chat bubble chain":
   //   • the far corners (left for mine / right for theirs) are always round;
@@ -439,21 +670,179 @@ function Bubble({
       };
 
   return (
-    <div
-      className={`${mine ? "bubble-out" : "bubble-in"} relative max-w-[80%] px-3 py-1.5 shadow-sm sm:max-w-[68%]`}
-      style={radius}
-    >
-      <p className="whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
-        {content}
-      </p>
-      <span
-        className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${timeColor}`}
+    <div className="group relative flex max-w-[80%] items-center gap-1 sm:max-w-[68%]">
+      {!mine && !deleted && (
+        <BubbleAction label="React" onClick={onToggleReactionPicker}>
+          <SmileMini />
+        </BubbleAction>
+      )}
+
+      <div
+        className={`${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm`}
+        style={radius}
       >
-        {formatTime(createdAt)}
-        {mine && <Check />}
-        {editedAt ? <em className="not-italic opacity-70">· edited</em> : null}
-      </span>
+        {message.replyTo && (
+          <button
+            onClick={() => onJumpToMessage(message.replyTo!.id)}
+            className="mb-1.5 block w-full rounded-xl bg-black/10 px-2 py-1 text-left text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
+          >
+            <div className="font-semibold text-accent">{senderLabel(message.replyTo)}</div>
+            <div className="truncate opacity-80">{previewText(message.replyTo)}</div>
+          </button>
+        )}
+        <p className={`whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit ${deleted ? "italic opacity-70" : ""}`}>
+          {deleted ? "" : message.content}
+        </p>
+        <span
+          className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${timeColor}`}
+        >
+          {formatTime(createdAt)}
+          {mine && <Check />}
+          {editedAt && !deleted ? <em className="not-italic opacity-70">· edited</em> : null}
+        </span>
+
+        {message.reactions.length > 0 && (
+          <div className="clear-both mt-1.5 flex flex-wrap gap-1">
+            {message.reactions.map((r) => (
+              <button
+                key={r.emoji}
+                onClick={() => onReact(r.emoji)}
+                className={`inline-flex h-6 items-center gap-1 rounded-full border px-1.5 text-xs transition-colors ${
+                  r.reactedByMe
+                    ? "border-accent/60 bg-accent/20 text-ink"
+                    : "border-white/10 bg-black/10 text-inherit hover:bg-white/10"
+                }`}
+                aria-label={`React ${r.emoji}`}
+              >
+                <span>{r.emoji}</span>
+                <span>{r.count}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {mine && !deleted && (
+        <BubbleAction label="React" onClick={onToggleReactionPicker}>
+          <SmileMini />
+        </BubbleAction>
+      )}
+
+      <div className="flex opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+        <BubbleAction label="Reply" onClick={onReply}>
+          <ReplyIcon />
+        </BubbleAction>
+        {!deleted && message.content && (
+          <BubbleAction label="Copy" onClick={onCopy}>
+            <CopyIcon />
+          </BubbleAction>
+        )}
+        {mine && !deleted && (
+          <>
+            <BubbleAction label="Edit" onClick={onEdit}>
+              <EditIcon />
+            </BubbleAction>
+            <BubbleAction label="Delete" onClick={onDelete}>
+              <TrashIcon />
+            </BubbleAction>
+          </>
+        )}
+        <BubbleAction label="More" onClick={onToggleMoreMenu}>
+          <MoreSmall />
+        </BubbleAction>
+      </div>
+
+      {moreMenuOpen && (
+        <div className={`modal-in absolute top-full z-20 mt-1 min-w-36 overflow-hidden rounded-2xl border border-line bg-panel-2/95 p-1 text-sm shadow-xl backdrop-blur-xl ${mine ? "right-0" : "left-0"}`}>
+          <MenuItem onClick={onReply}>Reply</MenuItem>
+          {!deleted && <MenuItem onClick={onToggleReactionPicker}>React</MenuItem>}
+          {!deleted && message.content && <MenuItem onClick={onCopy}>Copy text</MenuItem>}
+          {mine && !deleted && <MenuItem onClick={onEdit}>Edit</MenuItem>}
+          {mine && !deleted && <MenuItem danger onClick={onDelete}>Delete</MenuItem>}
+        </div>
+      )}
+
+      {reactionPickerOpen && !deleted && (
+        <div className={`modal-in absolute bottom-full z-20 mb-1 w-72 rounded-2xl border border-line bg-panel-2/95 p-2 shadow-xl backdrop-blur-xl ${mine ? "right-0" : "left-0"}`}>
+          <div className="mb-1 flex gap-1 border-b border-line pb-1">
+            {QUICK_REACTIONS.map((emoji) => (
+              <button
+                key={emoji}
+                onClick={() => onReact(emoji)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-lg transition-transform hover:scale-110 hover:bg-white/5"
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+          <div className="flex max-h-44 flex-wrap gap-0.5 overflow-y-auto">
+            {EMOJIS.map((emoji) => (
+              <button
+                key={emoji}
+                onClick={() => onReact(emoji)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-lg transition-transform hover:scale-110 hover:bg-white/5"
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+
+function previewText(message: Pick<MessageRow, "content" | "deletedAt"> | null): string {
+  if (!message) return "";
+  if (message.deletedAt) return "Message";
+  return message.content || "Message";
+}
+
+function senderLabel(sender: { senderName: string | null; senderUsername: string | null }): string {
+  return sender.senderName || (sender.senderUsername ? `@${sender.senderUsername}` : "Message");
+}
+
+
+function MenuItem({
+  children,
+  danger = false,
+  onClick,
+}: {
+  children: React.ReactNode;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`block w-full rounded-xl px-3 py-2 text-left transition-colors hover:bg-white/[0.06] ${
+        danger ? "text-danger" : "text-ink"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function BubbleAction({
+  label,
+  onClick,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink"
+    >
+      {children}
+    </button>
   );
 }
 
@@ -554,6 +943,68 @@ function Down() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
       <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+
+function CopyIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="9" y="9" width="13" height="13" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  );
+}
+function MoreSmall() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+      <circle cx="5" cy="12" r="1.8" />
+      <circle cx="12" cy="12" r="1.8" />
+      <circle cx="19" cy="12" r="1.8" />
+    </svg>
+  );
+}
+
+function Close() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  );
+}
+function SmileMini() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8 14s1.5 2 4 2 4-2 4-2" />
+      <line x1="9" y1="9" x2="9.01" y2="9" />
+      <line x1="15" y1="9" x2="15.01" y2="9" />
+    </svg>
+  );
+}
+function ReplyIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m9 17-5-5 5-5" />
+      <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+    </svg>
+  );
+}
+function EditIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+function TrashIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 6h18" />
+      <path d="M8 6V4h8v2" />
+      <path d="M19 6l-1 14H6L5 6" />
     </svg>
   );
 }

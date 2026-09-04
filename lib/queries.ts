@@ -4,6 +4,7 @@ import {
   attachments,
   chats,
   chatParticipants,
+  contacts,
   messages,
   reactions,
   sessions,
@@ -34,6 +35,7 @@ export type {
   ActiveSession,
   ChatPeer,
   ChatSummary,
+  ContactSummary,
   GroupDetail,
   GroupMember,
   GroupRole,
@@ -46,6 +48,7 @@ import type {
   ChatKind,
   ChatPeer,
   ChatSummary,
+  ContactSummary,
   GroupDetail,
   GroupMember,
   GroupRole,
@@ -1263,4 +1266,198 @@ export async function mayPostInChat(
 
   if (type === "channel") return role === "owner" ? "ok" : "read-only-channel";
   return "ok";
+}
+
+// ── Contacts ─────────────────────────────────────────────────────────────────
+
+/**
+ * The viewer's saved contacts (their address book), newest first. Presence is
+ * gated by each contact's own privacy settings — a "contacts" or "nobody"
+ * policy hides it from strangers who just saved the person but never messaged
+ * them. `chatId` is filled in when the two already share a direct chat.
+ */
+export async function listContacts(db: Db, viewerId: string): Promise<ContactSummary[]> {
+  const rows = await db
+    .select({
+      userId: users.id,
+      username: users.username,
+      name: users.name,
+      displayName: users.displayName,
+      image: users.image,
+      bio: users.bio,
+      isOnline: users.isOnline,
+      lastSeen: users.lastSeen,
+      privacySettings: users.privacySettings,
+      addedAt: contacts.createdAt,
+    })
+    .from(contacts)
+    .innerJoin(users, eq(users.id, contacts.contactUserId))
+    .where(eq(contacts.ownerUserId, viewerId))
+    .orderBy(desc(contacts.createdAt));
+
+  if (rows.length === 0) return [];
+
+  // Which people the viewer has shared a chat with ("contacts" for privacy),
+  // and their direct-chat counterpart, computed in a couple of queries.
+  const myParts = await db
+    .select({ chatId: chatParticipants.chatId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.userId, viewerId));
+  const myChatIds = myParts.map((p) => p.chatId);
+
+  const shared = new Set<string>();
+  const directChat = new Map<string, string>();
+  if (myChatIds.length > 0) {
+    const chatRows = await db
+      .select({ id: chats.id, type: chats.type })
+      .from(chats)
+      .where(inArray(chats.id, myChatIds));
+    const directIds = new Set(chatRows.filter((c) => c.type === "direct").map((c) => c.id));
+
+    const parts = await db
+      .select({ chatId: chatParticipants.chatId, userId: chatParticipants.userId })
+      .from(chatParticipants)
+      .where(and(inArray(chatParticipants.chatId, myChatIds), ne(chatParticipants.userId, viewerId)));
+    for (const p of parts) {
+      shared.add(p.userId);
+      if (directIds.has(p.chatId)) directChat.set(p.userId, p.chatId);
+    }
+  }
+
+  return rows.map((r) => {
+    const isContact = shared.has(r.userId) || r.userId === viewerId;
+    const revealed = revealActivity(parsePrivacySettings(r.privacySettings).lastSeen, isContact);
+    return {
+      userId: r.userId,
+      username: r.username,
+      name: r.name,
+      displayName: r.displayName,
+      image: r.image,
+      bio: r.bio,
+      isOnline: revealed ? r.isOnline : false,
+      lastSeen: revealed ? r.lastSeen?.toISOString() ?? null : null,
+      addedAt: r.addedAt.toISOString(),
+      chatId: directChat.get(r.userId) ?? null,
+    };
+  });
+}
+
+export type AddContactOutcome = "added" | "exists" | "self" | "not-found";
+
+/** Save a user to your contacts. */
+export async function addContact(
+  db: Db,
+  ownerId: string,
+  contactId: string
+): Promise<AddContactOutcome> {
+  if (ownerId === contactId) return "self";
+  const active = await existingActiveUsers(db, [contactId]);
+  if (!active.has(contactId)) return "not-found";
+
+  const [existing] = await db
+    .select({ id: contacts.id })
+    .from(contacts)
+    .where(and(eq(contacts.ownerUserId, ownerId), eq(contacts.contactUserId, contactId)))
+    .limit(1);
+  if (existing) return "exists";
+
+  await db
+    .insert(contacts)
+    .values({ ownerUserId: ownerId, contactUserId: contactId })
+    .onConflictDoNothing();
+  return "added";
+}
+
+/** Remove a saved contact. Returns true when a row was removed. */
+export async function removeContact(
+  db: Db,
+  ownerId: string,
+  contactId: string
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: contacts.id })
+    .from(contacts)
+    .where(and(eq(contacts.ownerUserId, ownerId), eq(contacts.contactUserId, contactId)))
+    .limit(1);
+  if (!row) return false;
+  await db.delete(contacts).where(eq(contacts.id, row.id));
+  return true;
+}
+
+/**
+ * A single contact entry imported from a vCard/CSV. Users are matched by email
+ * or username — a browser cannot read the phone book, so "syncing" means
+ * importing your address book and matching the people already on MatChat.
+ */
+export interface ImportPerson {
+  email?: string | null;
+  username?: string | null;
+}
+
+export interface ImportResult {
+  added: number;
+  already: number;
+  notFound: number;
+  self: number;
+  /** The newly saved contacts (ids only) for optional immediate messaging. */
+  addedIds: string[];
+}
+
+/**
+ * Try to import a list of contacts (from vCard/CSV) by email or username.
+ * Only existing, active users can be saved; unmatched entries are counted.
+ * Returns after adding whatever it could (skipping self and duplicates).
+ */
+export async function importContacts(
+  db: Db,
+  viewerId: string,
+  people: ImportPerson[]
+): Promise<ImportResult> {
+  const seenIdentifier = new Set<string>();
+  let added = 0;
+  let already = 0;
+  let notFound = 0;
+  let self = 0;
+  const addedIds: string[] = [];
+
+  // One lookup per distinct email/username. Imports are infrequent, so N small
+  // lookups beat loading the whole user table into memory.
+  for (const person of people) {
+    // Normalise identifiers: drop a leading '@' on usernames (CSV rows often
+    // carry one), lowercase both so matches are case-insensitive.
+    const email = (person.email ?? "").trim().toLowerCase();
+    const username = (person.username ?? "").trim().toLowerCase().replace(/^@/, "");
+    const key = email || username;
+    if (!key || seenIdentifier.has(key)) continue;
+    seenIdentifier.add(key);
+
+    const matchWhere = [
+      eq(users.accountStatus, "active"),
+      email ? sql`lower(${users.email}) = lower(${email})` : undefined,
+      username ? sql`lower(${users.username}) = lower(${username})` : undefined,
+    ];
+
+    const [match] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(...matchWhere))
+      .limit(1);
+    if (!match) {
+      notFound++;
+      continue;
+    }
+    if (match.id === viewerId) {
+      self++;
+      continue;
+    }
+    const outcome = await addContact(db, viewerId, match.id);
+    if (outcome === "added") {
+      added++;
+      addedIds.push(match.id);
+    } else if (outcome === "exists") {
+      already++;
+    }
+  }
+
+  return { added, already, notFound, self, addedIds };
 }

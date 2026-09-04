@@ -15,6 +15,13 @@
       "when": 1788553523640,
       "tag": "0001_clear_marvel_zombies",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1788556954521,
+      "tag": "0002_nebulous_polaris",
+      "breakpoints": true
     }
   ]
 }

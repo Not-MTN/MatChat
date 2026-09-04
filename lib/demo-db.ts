@@ -196,5 +196,19 @@ export async function bootstrapDemo(): Promise<unknown> {
     }
   }
 
+  // Seed a few people into the demo user's saved contacts so the Contacts panel
+  // isn't empty on first load. These are explicit address-book bookmarks — they
+  // are deliberately a subset of the people the demo account chats with, so the
+  // UI shows both "message" (already a chat) and add/remove behaviour.
+  const contactOwnerId = ids.get("demo")!;
+  for (const savedName of ["mira", "nora", "lina"]) {
+    const otherId = ids.get(savedName);
+    if (!otherId) continue;
+    await raw
+      .insert(schema.contacts)
+      .values({ ownerUserId: contactOwnerId, contactUserId: otherId })
+      .onConflictDoNothing();
+  }
+
   return raw;
 }

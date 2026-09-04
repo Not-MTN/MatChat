@@ -2,7 +2,15 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, mergeMessages } from "@/lib/chat-format";
-import type { ActiveSession, ChatSummary, GroupDetail, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
+import type {
+  ActiveSession,
+  ChatSummary,
+  ContactSummary,
+  GroupDetail,
+  MessageRow,
+  ProfileSummary,
+  UserSummary,
+} from "@/lib/chat-format";
 import {
   CHATS_POLL_MS,
   MESSAGES_POLL_MS,
@@ -39,7 +47,62 @@ export const chatKeys = {
   sessions: ["security", "sessions"] as const,
   groupDetail: (chatId: string) => ["group", chatId] as const,
   channelDetail: (chatId: string) => ["channel", chatId] as const,
+  contacts: ["contacts"] as const,
 };
+
+// ── Contacts ─────────────────────────────────────────────────────────────────
+
+/** Your saved contacts (address book), newest first. */
+export function useContacts() {
+  return useQuery({
+    queryKey: chatKeys.contacts,
+    queryFn: () => getJson<ContactSummary[]>("/api/contacts"),
+  });
+}
+
+/** Save one MatChat user to your contacts. */
+export function useAddContact() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (userId: string) => postJson<{ added: boolean; exists: boolean }>("/api/contacts", { userId }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.contacts });
+    },
+  });
+}
+
+/** Remove a person from your contacts. */
+export function useRemoveContact() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (userId: string) => deleteJson<{ removed: boolean }>(`/api/contacts/${encodeURIComponent(userId)}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.contacts });
+    },
+  });
+}
+
+export type ImportPersonPayload = { email?: string; username?: string };
+
+export type ImportResult = {
+  added: number;
+  already: number;
+  notFound: number;
+  self: number;
+  addedIds: string[];
+};
+
+/** Import an address book (vCard/CSV); only on-MatChat accounts get saved. */
+export function useImportContacts() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (people: ImportPersonPayload[]) =>
+      postJson<ImportResult>("/api/contacts", { people }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.contacts });
+    },
+  });
+}
 
 const FULL_THREAD_REFRESH_MS = 15_000;
 const lastFullMessageRefresh = new Map<string, number>();

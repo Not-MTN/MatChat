@@ -159,3 +159,35 @@ export const userSettings = pgTable("user_settings", {
   notificationsEnabled: boolean("notifications_enabled").default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+/**
+ * A saved contact. One row per (owner, contact) pair — this is the user's own
+ * address book. Contacts are added by messaging someone, by searching for a
+ * person and adding them, or by importing vCard/CSV files (only people already
+ * on MatChat can be saved, since contacts reference real user accounts).
+ *
+ * Note: a contact row is NOT the same as the privacy "my contacts" rule — that
+ * is derived from who you've *messaged* (areContacts). Saving someone here is
+ * about your own quick-access list and is stored only for you.
+ */
+export const contacts = pgTable(
+  "contacts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    ownerUserId: uuid("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    contactUserId: uuid("contact_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    // A user can save the same person only once.
+    ownerContactUnique: uniqueIndex("contacts_owner_contact_idx").on(
+      table.ownerUserId,
+      table.contactUserId
+    ),
+    ownerIdx: index("contacts_owner_idx").on(table.ownerUserId),
+  })
+);

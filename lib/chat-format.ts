@@ -18,6 +18,27 @@ export interface ChatPeer {
 }
 
 /**
+ * One entry in your saved contacts list (your address book on MatChat). This is
+ * separate from the privacy "my contacts" rule (which is who you've messaged) —
+ * it's your own quick-access list. Presence still honours the contact's privacy
+ * settings. `chatId` is your direct chat with them when one exists, so the UI
+ * can jump straight to it.
+ */
+export interface ContactSummary {
+  userId: string;
+  username: string;
+  name: string | null;
+  displayName: string | null;
+  image: string | null;
+  bio: string | null;
+  isOnline: boolean;
+  lastSeen: string | null;
+  addedAt: string;
+  /** Your direct chat id with this contact, or null. */
+  chatId: string | null;
+}
+
+/**
  * A person's profile (self or a contact) for the profile drawer and the
  * "me" endpoint. Dates are ISO-8601 strings over the wire.
  */

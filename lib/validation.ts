@@ -196,3 +196,34 @@ export const updateProfileSchema = z.object({
     ])
     .optional(),
 });
+
+/* ── Contacts ────────────────────────────────────────────────────────────── */
+
+/** Add a single person to your saved contacts by their user id. */
+export const addContactSchema = z.object({
+  userId: z.uuid("userId must be a valid user id"),
+});
+
+/** One imported address-book entry, matched against MatChat by email/username. */
+export const importContactSchema = z
+  .object({
+    email: z
+      .union([
+        z.string().trim().email("Not a valid email").max(254),
+        z.literal("").transform(() => undefined),
+      ])
+      .optional(),
+    username: z.string().trim().max(64).optional(),
+  })
+  .refine((d) => d.email || d.username, {
+    message: "Each contact needs an email or username",
+    path: ["_"],
+  });
+
+/** Cap a single import (address books can be large, but stay bounded). */
+export const MAX_IMPORT_CONTACTS = 500;
+
+/** Import an address book (vCard/CSV) and save the people who are on MatChat. */
+export const importContactsSchema = z.object({
+  people: z.array(importContactSchema).min(1, "No contacts to import").max(MAX_IMPORT_CONTACTS),
+});

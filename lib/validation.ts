@@ -145,13 +145,22 @@ export const revokeSessionSchema = z.object({
   sessionId: z.string().min(1, "sessionId is required").max(200),
 });
 
-/** Deleting an account requires typing the account's email as confirmation. */
+/**
+ * Deleting an account is irreversible and a prized target for an attacker who
+ * has stolen a session cookie. Require the account's current password (typed,
+ * never stored) in addition to echoing the email. The server re-verifies it
+ * against the DB hash via Better Auth's verifyPassword — see the route.
+ */
 export const deleteAccountSchema = z.object({
   confirmation: z
     .string()
     .trim()
     .min(3, "Type your email to confirm deletion")
     .max(254),
+  password: z
+    .string()
+    .min(1, "Enter your password to confirm deletion")
+    .max(PASSWORD_MAX_LENGTH, "Password cannot exceed " + PASSWORD_MAX_LENGTH + " characters"),
 });
 
 /** One user id for group-membership operations. */

@@ -11,10 +11,15 @@ export async function DELETE(req: NextRequest, ctx: { params: Promise<{ id: stri
   if (!user) return unauthorized();
 
   const { id } = await ctx.params;
-  const removed = await removeContact(db, user.id, id);
+  // id is a user uuid (contacts.contact_user_id); validate before it reaches a
+  // Postgres uuid cast, or a malformed id is a 500 rather than a 400.
+  const parsed = z.uuid().safeParse(id);
+  if (!parsed.success) return badRequest("Invalid contact id");
+
+  const removed = await removeContact(db, user.id, parsed.data);
   if (!removed) return notFound("Contact");
 
-  return NextResponse.json({ removed: true, userId: id });
+  return NextResponse.json({ removed: true, userId: parsed.data });
 }
 
 /**

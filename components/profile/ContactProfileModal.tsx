@@ -82,9 +82,9 @@ export function ContactProfileModal({
             </div>
 
             {profile?.status ? (
-              <span className="mt-1 flex items-center gap-1.5 text-[14px] text-mist">
-                <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-                {profile.status}
+              <span className="mt-1 flex max-w-full items-center justify-center gap-1.5 text-center text-[14px] text-mist">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                <span className="max-w-[260px] break-words text-balance">{profile.status}</span>
               </span>
             ) : (
               <p className="mt-1 text-sm text-accent">@{profile?.username ?? ""}</p>

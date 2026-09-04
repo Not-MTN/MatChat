@@ -60,10 +60,24 @@ export function ChatListSidebar({
     });
   }, [contacts, q]);
 
+  const contactCount = contacts?.length ?? 0;
+
+  const openChat = (id: string) => {
+    // Return to the Chats list so the thread you just opened is highlighted.
+    setTab("chats");
+    setQuery("");
+    onSelect(id);
+  };
+
   const startChat = (contact: ContactSummary) => {
+    // If a DM already exists, jump straight to it instead of an extra API call.
+    if (contact.chatId) {
+      openChat(contact.chatId);
+      return;
+    }
     if (createChat.isPending) return;
     createChat.mutate(contact.userId, {
-      onSuccess: (chat) => onSelect(chat.id),
+      onSuccess: (chat) => openChat(chat.id),
     });
   };
 
@@ -91,7 +105,7 @@ export function ChatListSidebar({
           Chats
         </TabButton>
         <TabButton active={tab === "contacts"} onClick={() => setTab("contacts")}>
-          Contacts{contactList.length > 0 ? ` (${contactList.length})` : ""}
+          Contacts{contactCount > 0 ? ` (${contactCount})` : ""}
         </TabButton>
       </div>
 

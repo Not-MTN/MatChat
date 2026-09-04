@@ -137,9 +137,9 @@ function Editor({
             )}
           </div>
           {status.trim() ? (
-            <span className="mt-0.5 flex items-center gap-1.5 text-[13px] text-mist">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-              {status.trim()}
+            <span className="mt-0.5 flex items-center justify-center gap-1.5 text-center text-[13px] text-mist">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+              <span className="max-w-[260px] break-words text-balance">{status.trim()}</span>
             </span>
           ) : (
             <span className="mt-0.5 text-[13px] text-fog">@{me.username}</span>

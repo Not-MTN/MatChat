@@ -48,6 +48,15 @@ export interface ChatSummary {
   isMuted: boolean | null;
   /** Counterpart of a direct chat, or null for groups. */
   peer: ChatPeer | null;
+  /** Preview of the newest message, for the conversation list. */
+  lastMessage: ChatPreview | null;
+}
+
+/** The newest message in a chat, reduced to what a list row needs. */
+export interface ChatPreview {
+  content: string | null;
+  senderId: string;
+  createdAt: string;
 }
 
 export interface MessageRow {
@@ -73,6 +82,58 @@ export interface UserSummary {
   bio?: string | null;
 }
 
+/**
+ * One emoji's tally on a message: how many people picked it, and whether the
+ * signed-in user is one of them (which renders the chip in the accent colour
+ * and makes a second tap remove it).
+ */
+export interface MessageReaction {
+  emoji: string;
+  count: number;
+  mine: boolean;
+}
+
+/** messageId → its reactions, most popular first. */
+export type ReactionMap = Record<string, MessageReaction[]>;
+
+/**
+ * Apply a toggle to a reaction list locally, mirroring exactly what
+ * toggleReaction does on the server.
+ *
+ * The UI calls this optimistically so a tap feels instant; the server response
+ * then replaces the list. Keeping the rule in one pure function is what stops
+ * the two from drifting (an optimistic add followed by a server list that
+ * disagrees makes chips visibly flicker).
+ */
+export function applyReactionToggle(
+  current: MessageReaction[] | undefined,
+  emoji: string
+): MessageReaction[] {
+  const list = current ?? [];
+  const existing = list.find((r) => r.emoji === emoji);
+
+  if (!existing) {
+    return sortReactions([...list, { emoji, count: 1, mine: true }]);
+  }
+
+  if (existing.mine) {
+    // Removing my own: drop the chip entirely when I was the only one.
+    const next = list
+      .map((r) => (r.emoji === emoji ? { ...r, count: r.count - 1, mine: false } : r))
+      .filter((r) => r.count > 0);
+    return sortReactions(next);
+  }
+
+  return sortReactions(
+    list.map((r) => (r.emoji === emoji ? { ...r, count: r.count + 1, mine: true } : r))
+  );
+}
+
+/** Most-used first, then alphabetically so ordering never jitters on a tie. */
+export function sortReactions(list: MessageReaction[]): MessageReaction[] {
+  return [...list].sort((a, b) => b.count - a.count || a.emoji.localeCompare(b.emoji));
+}
+
 /** Best available title for a chat. */
 export function chatTitle(chat: Pick<ChatSummary, "name" | "peer">): string {
   if (chat.name) return chat.name;
@@ -80,6 +141,26 @@ export function chatTitle(chat: Pick<ChatSummary, "name" | "peer">): string {
     return chat.peer.displayName || chat.peer.name || `@${chat.peer.username}`;
   }
   return "Conversation";
+}
+
+/**
+ * One-line preview text for a conversation row.
+ *
+ * Collapses newlines so a multi-line message can't blow up the row height, and
+ * prefixes your own messages with "You: " the way every messenger does.
+ */
+export function previewText(
+  chat: Pick<ChatSummary, "lastMessage" | "peer" | "type">,
+  currentUserId?: string
+): string {
+  const last = chat.lastMessage;
+  if (!last) return chat.peer?.bio?.replace(/\s+/g, " ").trim() || "No messages yet";
+
+  const body = (last.content ?? "").replace(/\s+/g, " ").trim();
+  if (!body) return "Attachment";
+
+  const mine = currentUserId ? last.senderId === currentUserId : false;
+  return mine ? `You: ${body}` : body;
 }
 
 /** Best available display name for a user. */

@@ -28,21 +28,34 @@ import {
   createDirectChat,
   createMessage,
   findDirectChat,
+  getMessageChatId,
   isParticipant,
   listChatsForUser,
   listMessages,
   listMessagesSince,
+  listReactions,
+  listReactionsForMessages,
   searchUsers,
+  toggleReaction,
   userExists,
 } from "../lib/queries";
-import { chatTitle, mergeMessages } from "../lib/chat-format";
+import {
+  applyReactionToggle,
+  chatTitle,
+  mergeMessages,
+  previewText,
+} from "../lib/chat-format";
 import {
   MAX_MESSAGE_LENGTH,
   createChatSchema,
   listMessagesQuerySchema,
+  listReactionsQuerySchema,
   searchUsersQuerySchema,
   sendMessageSchema,
+  toggleReactionSchema,
 } from "../lib/validation";
+import { EMOJI_CATEGORIES, QUICK_REACTIONS, isSupportedEmoji, searchEmoji } from "../lib/emoji";
+import { clamp, placeAnchored } from "../lib/popover";
 import { readBody, readQuery } from "../lib/api";
 
 const MIGRATION = new URL("../db/migrations/0000_youthful_sabra.sql", import.meta.url);
@@ -593,6 +606,324 @@ async function main() {
   check(
     selfChat.success,
     "schema accepts a self-targeted id (the route rejects it separately with a 400)"
+  );
+
+  // ══ 8. REACTIONS ═══════════════════════════════════════════════════════════
+  section("8. Reactions (toggle semantics + batched tallies)");
+
+  check(
+    (await getMessageChatId(db, m1.id)) === chatAB,
+    "getMessageChatId resolves the owning chat (the authorization hook)"
+  );
+  check(
+    (await getMessageChatId(db, crypto.randomUUID())) === null,
+    "getMessageChatId returns null for an unknown message (404, not a crash)"
+  );
+
+  const r1 = await toggleReaction(db, m1.id, aliceId, "👍");
+  check(
+    r1.length === 1 && r1[0].emoji === "👍" && r1[0].count === 1 && r1[0].mine,
+    "reacting adds the emoji and marks it as mine",
+    JSON.stringify(r1)
+  );
+
+  const r2 = await toggleReaction(db, m1.id, bob.id, "👍");
+  check(
+    r2.length === 1 && r2[0].count === 2,
+    "a second person on the same emoji increments the count",
+    `count=${r2[0]?.count}`
+  );
+  check(r2[0].mine, "…and it is 'mine' from bob's point of view");
+
+  const asAlice = await listReactions(db, m1.id, aliceId);
+  check(asAlice[0].count === 2 && asAlice[0].mine, "alice still sees it as hers");
+  const asCarol = await listReactions(db, m1.id, carol.id);
+  check(
+    asCarol[0].count === 2 && !asCarol[0].mine,
+    "a third party sees the count but mine=false"
+  );
+
+  const r3 = await toggleReaction(db, m1.id, aliceId, "👍");
+  check(
+    r3.length === 1 && r3[0].count === 1 && !r3[0].mine,
+    "reacting again removes my reaction (toggle) and decrements",
+    JSON.stringify(r3)
+  );
+
+  const r4 = await toggleReaction(db, m1.id, bob.id, "👍");
+  check(r4.length === 0, "removing the last reaction drops the emoji entirely");
+
+  await toggleReaction(db, m1.id, aliceId, "❤️");
+  await toggleReaction(db, m1.id, bob.id, "❤️");
+  await toggleReaction(db, m1.id, carol.id, "❤️");
+  await toggleReaction(db, m1.id, aliceId, "😂");
+  const ranked = await listReactions(db, m1.id, aliceId);
+  check(
+    ranked.map((r) => `${r.emoji}:${r.count}`).join(",") === "❤️:3,😂:1",
+    "tallies come back most-popular-first",
+    ranked.map((r) => `${r.emoji}:${r.count}`).join(",")
+  );
+
+  await toggleReaction(db, m2.id, bob.id, "🔥");
+  counter.reset();
+  const batch = await listReactionsForMessages(db, [m1.id, m2.id, m3.id], aliceId);
+  check(
+    counter.count === 1,
+    "a whole thread's reactions cost exactly 1 query (no N+1 per bubble)",
+    `queries=${counter.count}`
+  );
+  check(
+    batch[m1.id]?.length === 2 && batch[m2.id]?.length === 1 && !batch[m3.id],
+    "batched tallies are grouped by message id, unreacted messages omitted"
+  );
+  check(
+    (await listReactionsForMessages(db, [], aliceId)) &&
+      Object.keys(await listReactionsForMessages(db, [], aliceId)).length === 0,
+    "an empty id list short-circuits to {} without querying"
+  );
+
+  // The client mirrors the server rule optimistically; if they disagree, chips
+  // visibly flicker when the response lands. Assert they agree exactly.
+  const optimistic = applyReactionToggle(
+    [
+      { emoji: "❤️", count: 3, mine: true },
+      { emoji: "😂", count: 1, mine: true },
+    ],
+    "❤️"
+  );
+  check(
+    optimistic.find((r) => r.emoji === "❤️")?.count === 2 &&
+      optimistic.find((r) => r.emoji === "❤️")?.mine === false,
+    "applyReactionToggle mirrors the server's remove path"
+  );
+  check(
+    applyReactionToggle([], "🔥")[0]?.count === 1,
+    "applyReactionToggle mirrors the server's first-reaction path"
+  );
+  check(
+    applyReactionToggle([{ emoji: "🔥", count: 1, mine: true }], "🔥").length === 0,
+    "applyReactionToggle drops a chip when I was the only reactor"
+  );
+  check(
+    applyReactionToggle([{ emoji: "🔥", count: 2, mine: false }], "🔥")[0].count === 3,
+    "applyReactionToggle joins someone else's reaction"
+  );
+
+  // ══ 9. EMOJI CATALOGUE ═════════════════════════════════════════════════════
+  section("9. Emoji catalogue (renders on every device)");
+
+  const allEmoji = EMOJI_CATEGORIES.flatMap((c) => c.emojis.map((x) => x.char));
+  check(EMOJI_CATEGORIES.length >= 8, `emoji are grouped into categories`, `n=${EMOJI_CATEGORIES.length}`);
+  check(
+    EMOJI_CATEGORIES.every((c) => c.emojis.length > 0 && !!c.label && !!c.icon),
+    "every category has a label, a tab icon and at least one emoji"
+  );
+  check(
+    new Set(allEmoji).size === allEmoji.length,
+    "no emoji is listed twice across categories",
+    `unique=${new Set(allEmoji).size}/${allEmoji.length}`
+  );
+  check(
+    EMOJI_CATEGORIES.every((c) => c.emojis.every((x) => x.keywords.trim().length > 0)),
+    "every emoji carries search keywords"
+  );
+
+  // ZWJ sequences fall apart into their components on platforms that lack the
+  // composed glyph, so a single "emoji" silently becomes several.
+  check(
+    !allEmoji.some((ch) => ch.includes("\u200d")),
+    "no ZWJ sequences (they break into pieces on older devices)",
+    allEmoji.filter((ch) => ch.includes("\u200d")).join(" ") || "none"
+  );
+  // Regional indicator pairs (flags) render as two letters where unsupported.
+  check(
+    !allEmoji.some((ch) => /[\u{1F1E6}-\u{1F1FF}]/u.test(ch)),
+    "no flag emoji (they degrade to letter pairs)"
+  );
+  // Anything above U+1FA00 is Unicode 12+ and shows as tofu on many devices.
+  check(
+    !allEmoji.some((ch) => [...ch].some((c) => (c.codePointAt(0) ?? 0) >= 0x1fa00)),
+    "no post-Unicode-11 glyphs (they render as empty boxes on older fonts)",
+    allEmoji.filter((ch) => [...ch].some((c) => (c.codePointAt(0) ?? 0) >= 0x1fa00)).join(" ") ||
+      "none"
+  );
+
+  check(
+    QUICK_REACTIONS.every((ch) => isSupportedEmoji(ch)),
+    "every quick reaction is in the catalogue (so the API accepts it)"
+  );
+  check(QUICK_REACTIONS.length === new Set(QUICK_REACTIONS).size, "quick reactions are unique");
+
+  check(searchEmoji("fire")[0]?.char === "🔥", "search ranks an exact keyword first");
+  check(
+    searchEmoji("heart").some((x) => x.char === "❤️"),
+    "search finds hearts by keyword"
+  );
+  check(searchEmoji("").length === 0, "an empty search returns nothing");
+  check(searchEmoji("zzzzzz").length === 0, "an unmatched search returns nothing");
+  check(searchEmoji("smile", 5).length <= 5, "search honours its limit");
+
+  // ══ 10. REACTION VALIDATION ════════════════════════════════════════════════
+  section("10. Reaction request validation");
+
+  check(
+    toggleReactionSchema.safeParse({ messageId: m1.id, emoji: "👍" }).success,
+    "toggleReactionSchema accepts a catalogued emoji"
+  );
+  check(
+    !toggleReactionSchema.safeParse({ messageId: m1.id, emoji: "not an emoji" }).success,
+    "toggleReactionSchema rejects arbitrary text (no storing strings as reactions)"
+  );
+  check(
+    !toggleReactionSchema.safeParse({ messageId: "nope", emoji: "👍" }).success,
+    "toggleReactionSchema rejects a non-uuid messageId"
+  );
+  check(
+    !toggleReactionSchema.safeParse({ messageId: m1.id, emoji: "🫩" }).success,
+    "toggleReactionSchema rejects an emoji outside the curated set"
+  );
+
+  const idsQuery = listReactionsQuerySchema.safeParse({ messageIds: `${m1.id},${m2.id}` });
+  check(
+    idsQuery.success && idsQuery.data.messageIds.length === 2,
+    "listReactionsQuerySchema splits a comma-separated id list"
+  );
+  check(
+    !listReactionsQuerySchema.safeParse({ messageIds: `${m1.id},garbage` }).success,
+    "listReactionsQuerySchema rejects a batch containing a bad id"
+  );
+  check(
+    !listReactionsQuerySchema.safeParse({ messageIds: "" }).success,
+    "listReactionsQuerySchema rejects an empty batch"
+  );
+  check(
+    !listReactionsQuerySchema.safeParse({
+      messageIds: Array.from({ length: MAX_MESSAGES_PER_PAGE + 1 }, () => crypto.randomUUID()).join(","),
+    }).success,
+    "listReactionsQuerySchema caps the batch size"
+  );
+
+  // ══ 11. POPOVER GEOMETRY ═══════════════════════════════════════════════════
+  // "The bar goes outside of the box" was a geometry bug. These are the rules
+  // that keep an anchored panel on screen at every size, so a regression fails
+  // here instead of only on a phone.
+  section("11. Popover placement (keeps floating panels on screen)");
+
+  const viewport = { width: 390, height: 780 }; // a typical phone
+  const bar = { width: 320, height: 48 };
+
+  const nearRight = placeAnchored({
+    anchor: { top: 400, left: 300, width: 80, height: 40 },
+    content: bar,
+    viewport,
+  });
+  check(
+    nearRight.left >= 8 && nearRight.left + bar.width <= viewport.width - 8,
+    "a bubble at the right edge does not push the bar off screen",
+    `left=${nearRight.left}`
+  );
+
+  const nearLeft = placeAnchored({
+    anchor: { top: 400, left: 4, width: 80, height: 40 },
+    content: bar,
+    viewport,
+  });
+  check(nearLeft.left >= 8, "a bubble at the left edge is clamped too", `left=${nearLeft.left}`);
+
+  const atTop = placeAnchored({
+    anchor: { top: 12, left: 100, width: 120, height: 40 },
+    content: bar,
+    viewport,
+    prefer: "top",
+  });
+  check(
+    atTop.placement === "bottom" && atTop.top >= 10,
+    "with no room above, the bar flips below the message",
+    `placement=${atTop.placement} top=${atTop.top}`
+  );
+
+  const atBottom = placeAnchored({
+    anchor: { top: 740, left: 100, width: 120, height: 40 },
+    content: bar,
+    viewport,
+    prefer: "bottom",
+  });
+  check(
+    atBottom.placement === "top",
+    "with no room below, it flips above",
+    `placement=${atBottom.placement}`
+  );
+
+  const tall = placeAnchored({
+    anchor: { top: 300, left: 100, width: 120, height: 40 },
+    content: { width: 340, height: 900 },
+    viewport,
+  });
+  check(
+    tall.top >= 8 && tall.left >= 8,
+    "a panel taller than the viewport is pinned to the margin, never negative",
+    `top=${tall.top}`
+  );
+
+  const arrow = placeAnchored({
+    anchor: { top: 400, left: 340, width: 40, height: 40 },
+    content: bar,
+    viewport,
+  });
+  check(
+    arrow.arrowLeft >= 14 && arrow.arrowLeft <= bar.width - 14,
+    "the arrow stays inside the panel after it slides sideways",
+    `arrowLeft=${arrow.arrowLeft}`
+  );
+
+  const wide = placeAnchored({
+    anchor: { top: 400, left: 10, width: 40, height: 40 },
+    content: { width: 500, height: 48 }, // wider than the phone
+    viewport,
+  });
+  check(wide.left === 8, "a panel wider than the screen sits at the margin", `left=${wide.left}`);
+
+  check(clamp(5, 0, 10) === 5 && clamp(-3, 0, 10) === 0 && clamp(99, 0, 10) === 10, "clamp works");
+  check(clamp(5, 10, 0) === 10, "clamp tolerates an inverted range");
+
+  // ══ 12. CHAT LIST PREVIEWS ═════════════════════════════════════════════════
+  section("12. Chat list previews");
+
+  const withPreview = await listChatsForUser(db, aliceId);
+  const abRow = withPreview.find((c) => c.id === chatAB);
+  check(!!abRow?.lastMessage, "each chat carries its newest message for the list preview");
+  check(
+    abRow?.lastMessage?.content === "legacy",
+    "the preview is the newest message, not the oldest",
+    String(abRow?.lastMessage?.content)
+  );
+
+  counter.reset();
+  await listChatsForUser(db, bob.id);
+  check(
+    counter.count <= 3,
+    "listing 26 chats with previews stays at a constant query count",
+    `queries=${counter.count}`
+  );
+
+  check(
+    previewText({ lastMessage: { content: "hi", senderId: aliceId, createdAt: "" }, peer: null, type: "direct" }, aliceId) ===
+      "You: hi",
+    "my own messages are prefixed with 'You:'"
+  );
+  check(
+    previewText({ lastMessage: { content: "hi", senderId: bob.id, createdAt: "" }, peer: null, type: "direct" }, aliceId) ===
+      "hi",
+    "a received message is shown as-is"
+  );
+  check(
+    previewText({ lastMessage: { content: "a\nb\nc", senderId: bob.id, createdAt: "" }, peer: null, type: "direct" }, aliceId) ===
+      "a b c",
+    "newlines are collapsed so a row cannot grow taller"
+  );
+  check(
+    previewText({ lastMessage: null, peer: null, type: "direct" }, aliceId) === "No messages yet",
+    "an empty chat falls back to a placeholder"
   );
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

@@ -48,25 +48,57 @@ const PEOPLE: SeedUser[] = [
 interface SeedChat {
   with: string; // username of the other person
   fromDemoFirst?: boolean;
-  lines: { by: "demo" | "them"; text: string; minutesAgo: number }[];
+  /** `reactions` lists the usernames who reacted with each emoji. */
+  lines: {
+    by: "demo" | "them";
+    text: string;
+    minutesAgo: number;
+    reactions?: { emoji: string; by: string[] }[];
+  }[];
 }
 
 const CHATS: SeedChat[] = [
   {
     with: "mira",
     lines: [
-      { by: "them", text: "Hey! I just saw the new app design — it looks so clean 👀", minutesAgo: 140 },
-      { by: "demo", text: "Thanks! I've been giving the chat UI the Telegram treatment.", minutesAgo: 135 },
-      { by: "them", text: "The message bubbles feel way nicer now. Love the presence dots too.", minutesAgo: 134 },
-      { by: "demo", text: "Tap my name up top to see the new profile view 😄", minutesAgo: 3 },
+      {
+        by: "them",
+        text: "Hey! I just saw the new app design — it looks so clean 👀",
+        minutesAgo: 140,
+        reactions: [{ emoji: "🔥", by: ["demo"] }],
+      },
+      { by: "demo", text: "Thanks! I've been giving the chat UI the full polish treatment.", minutesAgo: 135 },
+      {
+        by: "them",
+        text: "The bubbles group properly now, and reactions finally stay inside the window 🙌",
+        minutesAgo: 134,
+        reactions: [
+          { emoji: "❤️", by: ["demo", "kenji"] },
+          { emoji: "👏", by: ["demo"] },
+        ],
+      },
+      { by: "demo", text: "Long-press any message to react — or hover it on desktop.", minutesAgo: 132 },
+      {
+        by: "them",
+        text: "And the emoji picker is categorised now! Search actually works too.",
+        minutesAgo: 130,
+        reactions: [{ emoji: "💯", by: ["demo", "lina", "theo"] }],
+      },
+      { by: "demo", text: "Tap my name up top to see the profile view 😄", minutesAgo: 3 },
     ],
   },
   {
     with: "kenji",
     lines: [
       { by: "demo", text: "Did you get the photos from last weekend?", minutesAgo: 60 * 30 },
-      { by: "them", text: "Yep, they turned out great! Editing a few now.", minutesAgo: 60 * 29 },
+      {
+        by: "them",
+        text: "Yep, they turned out great! Editing a few now.",
+        minutesAgo: 60 * 29,
+        reactions: [{ emoji: "😍", by: ["demo"] }],
+      },
       { by: "demo", text: "Can't wait to see them.", minutesAgo: 60 * 28 },
+      { by: "them", text: "Sending the first batch tonight ☕", minutesAgo: 60 * 5 },
     ],
   },
   {
@@ -74,6 +106,12 @@ const CHATS: SeedChat[] = [
     lines: [
       { by: "them", text: "What playlist have you been on lately?", minutesAgo: 60 * 8 },
       { by: "demo", text: "Mostly lo-fi while I redesign — you?", minutesAgo: 60 * 7 },
+      {
+        by: "them",
+        text: "Same! Sent you one earlier, give it a listen 🎧",
+        minutesAgo: 60 * 6,
+        reactions: [{ emoji: "🎉", by: ["demo"] }],
+      },
     ],
   },
   {
@@ -180,13 +218,28 @@ export async function bootstrapDemo(): Promise<unknown> {
       const ts = new Date(now - line.minutesAgo * 60_000);
       lastTs = Math.max(lastTs, ts.getTime());
       const senderId = line.by === "demo" ? demoId : otherId;
-      await raw.insert(schema.messages).values({
-        chatId,
-        senderId,
-        content: line.text,
-        type: "text",
-        createdAt: ts,
-      });
+      const [msg] = await raw
+        .insert(schema.messages)
+        .values({
+          chatId,
+          senderId,
+          content: line.text,
+          type: "text",
+          createdAt: ts,
+        })
+        .returning({ id: schema.messages.id });
+
+      // Seeded reactions so the feature is visible the moment the demo opens.
+      for (const reaction of line.reactions ?? []) {
+        for (const username of reaction.by) {
+          const userId = username === "demo" ? demoId : ids.get(username);
+          if (!userId) continue;
+          await raw
+            .insert(schema.reactions)
+            .values({ messageId: msg.id, userId, emoji: reaction.emoji })
+            .onConflictDoNothing();
+        }
+      }
     }
 
     if (lastTs) {

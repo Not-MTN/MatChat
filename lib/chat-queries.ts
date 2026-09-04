@@ -1,8 +1,15 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { mergeMessages } from "@/lib/chat-format";
-import type { ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
+import { applyReactionToggle, mergeMessages } from "@/lib/chat-format";
+import type {
+  ChatSummary,
+  MessageReaction,
+  MessageRow,
+  ProfileSummary,
+  ReactionMap,
+  UserSummary,
+} from "@/lib/chat-format";
 import {
   CHATS_POLL_MS,
   MESSAGES_POLL_MS,
@@ -33,6 +40,7 @@ import {
 export const chatKeys = {
   chats: ["chats"] as const,
   messages: (chatId: string) => ["messages", chatId] as const,
+  reactions: (chatId: string) => ["reactions", chatId] as const,
   userSearch: (term: string) => ["user-search", term] as const,
   me: ["me"] as const,
   userProfile: (userId: string) => ["user-profile", userId] as const,
@@ -139,6 +147,75 @@ export function useSendMessage(chatId: string | null) {
       queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(prev ?? [], [message]));
       // The chat's position and preview in the sidebar just changed.
       queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/**
+ * Reaction tallies for every message currently rendered in a thread.
+ *
+ * One batched request per poll rather than one per bubble — see the GET handler
+ * in app/api/reactions/route.ts. It piggybacks on the message list: when the
+ * thread has no messages the query stays disabled and costs nothing.
+ */
+export function useReactions(chatId: string | null, messageIds: string[]) {
+  // A stable string key means the query only refetches when the *set* of
+  // messages changes, not on every render that produces a new array instance.
+  const idsKey = messageIds.join(",");
+
+  return useQuery({
+    queryKey: [...chatKeys.reactions(chatId ?? ""), idsKey],
+    enabled: !!chatId && messageIds.length > 0,
+    refetchInterval: MESSAGES_POLL_MS * 2,
+    refetchIntervalInBackground: false,
+    placeholderData: (previous) => previous,
+    queryFn: () =>
+      getJson<ReactionMap>(`/api/reactions?messageIds=${encodeURIComponent(idsKey)}`),
+  });
+}
+
+/**
+ * Toggle a reaction, updating the chip instantly.
+ *
+ * The optimistic update runs applyReactionToggle — the same pure rule the
+ * server applies — against every cached reaction query for this chat, so the
+ * chip animates immediately and the authoritative tally from the response
+ * simply confirms it. On error the previous cache is restored.
+ */
+export function useToggleReaction(chatId: string | null) {
+  const queryClient = useQueryClient();
+  const prefix = chatKeys.reactions(chatId ?? "");
+
+  /** Rewrite every cached page of reactions for this chat. */
+  const patch = (messageId: string, next: (list: MessageReaction[] | undefined) => MessageReaction[]) => {
+    queryClient.setQueriesData<ReactionMap>({ queryKey: prefix }, (prev) => {
+      if (!prev) return prev;
+      return { ...prev, [messageId]: next(prev[messageId]) };
+    });
+  };
+
+  return useMutation({
+    mutationFn: ({ messageId, emoji }: { messageId: string; emoji: string }) =>
+      postJson<{ messageId: string; reactions: MessageReaction[] }>("/api/reactions", {
+        messageId,
+        emoji,
+      }),
+
+    onMutate: async ({ messageId, emoji }) => {
+      await queryClient.cancelQueries({ queryKey: prefix });
+      const snapshot = queryClient.getQueriesData<ReactionMap>({ queryKey: prefix });
+      patch(messageId, (list) => applyReactionToggle(list, emoji));
+      return { snapshot };
+    },
+
+    onError: (_err, _vars, context) => {
+      for (const [key, data] of context?.snapshot ?? []) {
+        queryClient.setQueryData(key, data);
+      }
+    },
+
+    onSuccess: ({ messageId, reactions }) => {
+      patch(messageId, () => reactions);
     },
   });
 }

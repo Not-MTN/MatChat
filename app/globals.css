@@ -5,32 +5,51 @@
    e.g. bg-canvas, bg-panel, text-ink, border-line, text-accent.
    ─────────────────────────────────────────────────────────────────────────── */
 @theme {
-  --color-canvas: #0a0f17; /* deep window / chat backdrop            */
-  --color-panel: #111a26; /* sidebar + elevated surfaces            */
-  --color-panel-2: #15202f; /* secondary panel (inputs, headers)     */
-  --color-elev: #1a2737; /* hover / pressed / cards               */
-  --color-bubble-in: #1d2a3a; /* incoming message bubble               */
-  --color-bubble-in-2: #243447; /* incoming tail darker                  */
+  --color-canvas: #080d15; /* deep window / chat backdrop             */
+  --color-panel: #0f1824; /* sidebar + elevated surfaces             */
+  --color-panel-2: #16212f; /* secondary panel (inputs, headers)      */
+  --color-panel-3: #1b2836; /* popovers, floating surfaces           */
+  --color-elev: #1e2c3c; /* hover / pressed / cards                 */
+  --color-bubble-in: #1d2a3a;
+  --color-bubble-in-2: #243447;
 
-  --color-ink: #eef2f7; /* primary text                          */
-  --color-mist: #9db0c4; /* secondary text                        */
-  --color-fog: #6b7f94; /* tertiary text / meta                  */
+  --color-ink: #eef3f9; /* primary text                             */
+  --color-mist: #9fb2c6; /* secondary text                          */
+  --color-fog: #6d8197; /* tertiary text / meta                     */
 
-  --color-line: rgba(148, 174, 204, 0.12); /* hairline borders   */
+  --color-line: rgba(148, 174, 204, 0.11);
   --color-line-strong: rgba(148, 174, 204, 0.2);
 
-  --color-accent: #2f9bff; /* brand blue                            */
-  --color-accent-strong: #1c8cff; /* pressed / filled bubble          */
-  --color-sent: #2347a3; /* outgoing bubble fill                 */
-  --color-online: #30d158; /* presence dot                         */
+  --color-accent: #3d9dff; /* brand blue                             */
+  --color-accent-strong: #1e88ff;
+  --color-sent: #2347a3;
+  --color-online: #32d74b;
   --color-danger: #ff5f57;
 
-  --radius-bubble: 16px;
+  --radius-bubble: 18px;
 
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system,
-    "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif,
-    "Apple Color Emoji", "Segoe UI Emoji";
+  /* An extra-small breakpoint: phones below 420px hide the call buttons and
+     tighten the composer, rather than letting the header title get crushed. */
+  --breakpoint-xs: 420px;
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
   --font-display: "Inter", var(--font-sans);
+
+  /* Motion */
+  --ease-out-soft: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* Extra design constants that aren't Tailwind utilities. */
+:root {
+  --bubble-radius: 18px;
+  --bubble-radius-tight: 7px;
+  --shadow-panel: 0 18px 48px -14px rgba(0, 0, 0, 0.7),
+    0 2px 8px -2px rgba(0, 0, 0, 0.5);
+  --shadow-float: 0 12px 34px -10px rgba(0, 0, 0, 0.65);
+  /* Safe-area insets so the composer clears the iPhone home indicator. */
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 html,
@@ -44,37 +63,76 @@ body {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  /* Stop iOS Safari from silently inflating text in the chat column. */
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior-y: none;
 }
 
-/* Nice, thin, subtle scrollbars */
+/* Thin, subtle scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(148, 174, 204, 0.28) transparent;
+  scrollbar-color: rgba(148, 174, 204, 0.26) transparent;
 }
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 *::-webkit-scrollbar-thumb {
-  background: rgba(148, 174, 204, 0.24);
-  border-radius: 8px;
+  background: rgba(148, 174, 204, 0.22);
+  border-radius: 999px;
 }
 *::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 174, 204, 0.4);
+  background: rgba(148, 174, 204, 0.38);
 }
 *::-webkit-scrollbar-track {
   background: transparent;
 }
 
-/* Remove default focus ring on inputs; we style focus ourselves */
 input,
 textarea,
 button {
   outline: none;
 }
 
+/* Keyboard users still get a clear focus ring; pointer users don't. */
+:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-accent) 85%, transparent);
+  outline-offset: 2px;
+  border-radius: 10px;
+}
+
 ::selection {
-  background: rgba(47, 155, 255, 0.35);
+  background: rgba(61, 157, 255, 0.35);
+}
+
+/* ── Emoji rendering ─────────────────────────────────────────────────────────
+   Emoji must be *visible on every device*, which means never letting them fall
+   through to a text font. This stack asks each platform for its colour emoji
+   font by name before any fallback, so glyphs stay in colour on Windows, macOS,
+   iOS, Android and Linux alike — and `emoji` presentation forces the colour
+   form of dual-presentation characters (❤, ✔, ☝ …) even without U+FE0F.
+   ─────────────────────────────────────────────────────────────────────────── */
+.emoji-glyph {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol",
+    "Noto Color Emoji", "Android Emoji", "EmojiSymbols", "Twemoji Mozilla",
+    sans-serif;
+  font-variant-emoji: emoji;
+  font-weight: 400;
+  font-style: normal;
+  line-height: 1;
+  /* Keeps a glyph from being stretched by the parent's letter-spacing. */
+  letter-spacing: 0;
+  display: inline-block;
+}
+
+/* Message text can contain emoji inline, so give the whole app the fallback
+   too — .emoji-glyph is for glyphs we render deliberately. */
+body,
+input,
+textarea,
+button {
+  font-family: var(--font-sans), "Apple Color Emoji", "Segoe UI Emoji",
+    "Noto Color Emoji";
 }
 
 /* Shared dark form controls */
@@ -95,46 +153,1007 @@ button {
 }
 .mc-input:focus,
 .mc-textarea:focus {
-  border-color: rgba(47, 155, 255, 0.7);
-  box-shadow: 0 0 0 3px rgba(47, 155, 255, 0.15);
+  border-color: rgba(61, 157, 255, 0.7);
+  box-shadow: 0 0 0 3px rgba(61, 157, 255, 0.15);
 }
 
-/* Faint, wallpaper-like tint behind messages */
+/* Wallpaper-like tint behind messages */
 .chat-backdrop {
   background-color: var(--color-canvas);
   background-image:
-    radial-gradient(1200px 500px at 85% -10%, rgba(47, 155, 255, 0.06), transparent 60%),
-    radial-gradient(1000px 600px at -10% 110%, rgba(48, 209, 88, 0.045), transparent 55%);
+    radial-gradient(1200px 520px at 85% -12%, rgba(61, 157, 255, 0.07), transparent 62%),
+    radial-gradient(1000px 620px at -12% 112%, rgba(50, 215, 75, 0.05), transparent 58%),
+    radial-gradient(700px 700px at 50% 50%, rgba(122, 92, 255, 0.025), transparent 70%);
 }
 
-/* Login / marketing gradient orb used on auth screens */
 .auth-backdrop {
   background-color: var(--color-canvas);
   background-image:
-    radial-gradient(900px 620px at 12% -8%, rgba(47, 155, 255, 0.16), transparent 55%),
-    radial-gradient(760px 520px at 100% 8%, rgba(48, 209, 88, 0.1), transparent 55%),
+    radial-gradient(900px 620px at 12% -8%, rgba(61, 157, 255, 0.16), transparent 55%),
+    radial-gradient(760px 520px at 100% 8%, rgba(50, 215, 75, 0.1), transparent 55%),
     radial-gradient(900px 700px at 50% 120%, rgba(122, 92, 255, 0.12), transparent 55%);
 }
 
-/* Incoming message bubble */
-.bubble-in {
-  background: linear-gradient(180deg, #20304a 0%, #1c2a40 100%);
-  color: var(--color-ink);
-}
-/* Outgoing message bubble (telegram-style accent fill) */
-.bubble-out {
-  background: linear-gradient(180deg, #2a6cf0 0%, #2461e0 100%);
-  color: #fff;
+/* ═══════════════════════════════════════════════════════════════════════════
+   CHAT WINDOW
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.chat-window {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  background: var(--color-canvas);
 }
 
-/* Drop-in fade for messages */
-.message-enter {
-  animation: messageSlideIn 0.18s cubic-bezier(0.32, 0.72, 0, 1);
+.chat-header {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 60px;
+  flex-shrink: 0;
+  padding-inline: 6px;
+  border-bottom: 1px solid var(--color-line);
+  background: color-mix(in oklab, var(--color-panel) 85%, transparent);
+  backdrop-filter: blur(20px) saturate(150%);
 }
-@keyframes messageSlideIn {
+
+.chat-header-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 0%;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 12px;
+  text-align: left;
+  transition: background-color 0.16s ease;
+}
+.chat-header-id:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+.chat-header-id:active {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.chat-header-title {
+  display: block;
+  font-size: 15.5px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--color-ink);
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-header-sub {
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: var(--color-mist);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-header-sub.is-online {
+  color: var(--color-accent);
+  font-weight: 500;
+}
+
+.chat-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+/* The scrolling thread */
+.chat-scroll {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* Keeps momentum scrolling inside the thread instead of the page. */
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-scroll {
+    scroll-behavior: auto;
+  }
+}
+
+/* A centred column so ultrawide monitors don't stretch bubbles edge to edge. */
+.chat-scroll-inner {
+  width: 100%;
+  max-width: 980px;
+  margin-inline: auto;
+  padding: 14px 10px 18px;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+@media (min-width: 640px) {
+  .chat-scroll-inner {
+    padding-inline: 22px;
+  }
+}
+
+.thread {
+  display: flex;
+  flex-direction: column;
+  margin-top: auto; /* short threads sit at the bottom, like every messenger */
+}
+
+/* ── Message rows ──────────────────────────────────────────────────────────
+   Grid rather than flex: the avatar gutter is a fixed track that is always
+   reserved, so every bubble in a received cluster lines up whether or not it
+   carries the avatar. The message column is capped, which is what keeps
+   reaction chips wrapping *under* the bubble instead of widening the row.
+   ───────────────────────────────────────────────────────────────────────── */
+.msg-row {
+  display: grid;
+  align-items: end;
+  column-gap: 8px;
+  margin-top: 2px;
+  animation: messageIn 0.24s var(--ease-out-soft) both;
+}
+.msg-row.starts-cluster {
+  margin-top: 10px;
+}
+.msg-row.is-theirs {
+  grid-template-columns: 28px minmax(0, 1fr);
+  justify-items: start;
+}
+.msg-row.is-mine {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: end;
+}
+
+.msg-avatar {
+  width: 28px;
+  height: 28px;
+  align-self: end;
+  margin-bottom: 2px;
+}
+
+.msg-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: min(78%, 620px);
+}
+.msg-row.is-mine .msg-col {
+  align-items: flex-end;
+}
+@media (min-width: 640px) {
+  .msg-col {
+    max-width: min(70%, 620px);
+  }
+}
+
+/* Bubble + the hover "react" button live on one line. */
+.msg-bubble-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.msg-row.is-mine .msg-bubble-line {
+  flex-direction: row-reverse;
+}
+
+/* ── The bubble ──────────────────────────────────────────────────────────── */
+.bubble {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 11px 7px 12px;
+  border-radius: var(--bubble-radius);
+  font-size: 15px;
+  line-height: 1.4;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  cursor: default;
+  /* Long words and URLs must never widen the row. */
+  overflow-wrap: anywhere;
+  transition: transform 0.16s var(--ease-out-soft), box-shadow 0.16s ease;
+  /* Suppress the iOS long-press callout so our reaction bar can take over. */
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.bubble-in {
+  background: linear-gradient(180deg, #223247 0%, #1c2a3e 100%);
+  color: var(--color-ink);
+  border-bottom-left-radius: var(--bubble-radius-tight);
+}
+.bubble-out {
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+  color: #fff;
+  border-bottom-right-radius: var(--bubble-radius-tight);
+}
+
+/* Cluster shaping: only the last bubble of a run gets the "tail" corner. */
+.msg-row.is-theirs .bubble {
+  border-top-left-radius: var(--bubble-radius-tight);
+  border-bottom-left-radius: var(--bubble-radius-tight);
+}
+.msg-row.is-theirs .bubble.is-first {
+  border-top-left-radius: var(--bubble-radius);
+}
+.msg-row.is-theirs .bubble.is-last {
+  border-bottom-left-radius: 6px;
+}
+
+.msg-row.is-mine .bubble {
+  border-top-right-radius: var(--bubble-radius-tight);
+  border-bottom-right-radius: var(--bubble-radius-tight);
+}
+.msg-row.is-mine .bubble.is-first {
+  border-top-right-radius: var(--bubble-radius);
+}
+.msg-row.is-mine .bubble.is-last {
+  border-bottom-right-radius: 6px;
+}
+
+/* While its reaction bar is open, lift the bubble so it reads as selected. */
+.msg-row.is-active .bubble {
+  transform: scale(1.015);
+  box-shadow: 0 6px 20px -6px rgba(0, 0, 0, 0.6),
+    0 0 0 2px color-mix(in oklab, var(--color-accent) 45%, transparent);
+}
+
+.bubble-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Reserves space on the final line for the absolutely-positioned timestamp, so
+   the meta never sits on top of the last word and never forces a lone line. */
+.bubble-time-spacer {
+  display: inline-block;
+  width: 0;
+  opacity: 0;
+  pointer-events: none;
+  font-size: 10.5px;
+  padding-left: 58px;
+}
+
+.bubble-meta {
+  position: absolute;
+  right: 10px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  user-select: none;
+  pointer-events: none;
+}
+.bubble-in .bubble-meta {
+  color: color-mix(in oklab, var(--color-mist) 80%, transparent);
+}
+.bubble-out .bubble-meta {
+  color: rgba(255, 255, 255, 0.78);
+}
+.bubble-edited {
+  font-style: normal;
+  opacity: 0.75;
+}
+.bubble-edited::after {
+  content: "·";
+  margin-inline: 3px;
+}
+.bubble-check {
+  margin-left: 1px;
+  opacity: 0.9;
+}
+
+/* Hover-only "react" affordance for pointer devices. */
+.msg-react-btn {
+  display: none;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: var(--color-fog);
+  background: transparent;
+  opacity: 0;
+  transform: scale(0.85);
+  transition: opacity 0.15s ease, transform 0.15s var(--ease-spring),
+    color 0.15s ease, background-color 0.15s ease;
+}
+/* Only devices with a real pointer get it — it would be dead weight on touch,
+   where a long press opens the same bar. */
+@media (hover: hover) and (pointer: fine) {
+  .msg-react-btn {
+    display: flex;
+  }
+  .msg-row:hover .msg-react-btn,
+  .msg-react-btn:focus-visible {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .msg-react-btn:hover {
+    color: var(--color-accent);
+    background: color-mix(in oklab, var(--color-accent) 14%, transparent);
+  }
+}
+
+/* ── Reaction chips under a bubble ───────────────────────────────────────── */
+.reaction-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+  max-width: 100%;
+}
+
+.reaction-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding-inline: 8px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--color-panel-3) 92%, transparent);
+  border: 1px solid var(--color-line);
+  color: var(--color-mist);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  animation: chipIn 0.22s var(--ease-spring) both;
+  transition: transform 0.14s var(--ease-spring), background-color 0.14s ease,
+    border-color 0.14s ease, color 0.14s ease;
+}
+.reaction-chip:hover {
+  transform: translateY(-1px);
+  border-color: var(--color-line-strong);
+  background: var(--color-elev);
+}
+.reaction-chip:active {
+  transform: scale(0.94);
+}
+.reaction-chip.is-mine {
+  background: color-mix(in oklab, var(--color-accent) 20%, transparent);
+  border-color: color-mix(in oklab, var(--color-accent) 55%, transparent);
+  color: color-mix(in oklab, var(--color-accent) 82%, white);
+}
+.reaction-chip-emoji {
+  font-size: 14px;
+}
+.reaction-chip-count {
+  min-width: 7px;
+  text-align: center;
+}
+
+/* ── Day separator ───────────────────────────────────────────────────────── */
+.day-pill-row {
+  display: flex;
+  justify-content: center;
+  margin-block: 16px 10px;
+  position: sticky;
+  top: 4px;
+  z-index: 5;
+  pointer-events: none;
+}
+.day-pill {
+  padding: 4px 13px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--color-panel) 88%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: inset 0 0 0 1px var(--color-line), 0 2px 8px rgba(0, 0, 0, 0.3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--color-mist);
+}
+
+/* ── Thread states ───────────────────────────────────────────────────────── */
+.thread-error {
+  margin: 24px auto;
+  max-width: 26rem;
+  border-radius: 14px;
+  background: color-mix(in oklab, var(--color-danger) 12%, transparent);
+  padding: 12px 16px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--color-danger);
+}
+
+.thread-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  padding: 32px 20px;
+  animation: fadeIn 0.4s ease both;
+}
+.thread-empty-avatar {
+  padding: 6px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--color-accent) 10%, transparent);
+  box-shadow: 0 0 0 1px var(--color-line), 0 20px 50px -20px rgba(61, 157, 255, 0.6);
+  margin-bottom: 6px;
+}
+.thread-empty-name {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--color-ink);
+}
+.thread-empty-handle {
+  font-size: 14px;
+  color: var(--color-accent);
+}
+.thread-empty-bio {
+  margin-top: 6px;
+  max-width: 22rem;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--color-mist);
+  white-space: pre-wrap;
+}
+.thread-empty-hint {
+  margin-top: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  padding: 7px 16px;
+  font-size: 13.5px;
+  color: var(--color-fog);
+}
+
+/* Skeleton shaped like real messages, so nothing jumps when data lands. */
+.thread-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+}
+.skeleton-row {
+  display: flex;
+}
+.skeleton-row.is-mine {
+  justify-content: flex-end;
+}
+.skeleton-bubble {
+  display: block;
+  height: 36px;
+  max-width: 70%;
+  border-radius: var(--bubble-radius);
+  background: linear-gradient(
+    90deg,
+    var(--color-panel) 0%,
+    var(--color-elev) 50%,
+    var(--color-panel) 100%
+  );
+  background-size: 220% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+}
+.skeleton-row.is-mine .skeleton-bubble {
+  border-bottom-right-radius: 6px;
+}
+.skeleton-row:not(.is-mine) .skeleton-bubble {
+  border-bottom-left-radius: 6px;
+}
+
+/* ── Jump-to-latest ──────────────────────────────────────────────────────── */
+.jump-btn {
+  position: absolute;
+  right: 14px;
+  bottom: calc(78px + var(--safe-bottom));
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: color-mix(in oklab, var(--color-panel-2) 94%, transparent);
+  backdrop-filter: blur(14px);
+  color: var(--color-mist);
+  box-shadow: var(--shadow-float);
+  opacity: 0;
+  transform: translateY(10px) scale(0.85);
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.24s var(--ease-spring),
+    color 0.15s ease;
+}
+.jump-btn.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+.jump-btn:hover {
+  color: var(--color-ink);
+  border-color: var(--color-line-strong);
+}
+.jump-badge {
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  min-width: 19px;
+  height: 19px;
+  padding-inline: 5px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 19px;
+  text-align: center;
+  box-shadow: 0 2px 8px rgba(61, 157, 255, 0.55);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   COMPOSER
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.composer-wrap {
+  position: relative;
+  z-index: 20;
+  flex-shrink: 0;
+  width: 100%;
+  max-width: 980px;
+  margin-inline: auto;
+  padding: 6px 8px calc(8px + var(--safe-bottom));
+}
+@media (min-width: 640px) {
+  .composer-wrap {
+    padding: 8px 22px calc(12px + var(--safe-bottom));
+  }
+}
+
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 24px;
+  border: 1px solid var(--color-line);
+  background: color-mix(in oklab, var(--color-panel-2) 96%, transparent);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.7);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.composer:focus-within,
+.composer.is-focused {
+  border-color: color-mix(in oklab, var(--color-accent) 50%, transparent);
+  box-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.7),
+    0 0 0 3px color-mix(in oklab, var(--color-accent) 16%, transparent);
+}
+
+.composer-btn {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  color: var(--color-mist);
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s var(--ease-spring);
+}
+.composer-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--color-ink);
+}
+.composer-btn:active {
+  transform: scale(0.9);
+}
+.composer-btn.is-active {
+  color: var(--color-accent);
+  background: color-mix(in oklab, var(--color-accent) 14%, transparent);
+}
+
+.composer-field {
+  position: relative;
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+}
+
+.composer-input {
+  width: 100%;
+  max-height: 140px;
+  resize: none;
+  overflow-y: auto;
+  background: transparent;
+  padding: 9px 4px;
+  /* 16px prevents iOS Safari from zooming the page when the field is focused. */
+  font-size: 16px;
+  line-height: 1.4;
+  color: var(--color-ink);
+}
+@media (min-width: 640px) {
+  .composer-input {
+    font-size: 15px;
+  }
+}
+.composer-input::placeholder {
+  color: var(--color-fog);
+}
+
+.composer-counter {
+  position: absolute;
+  right: 4px;
+  bottom: -2px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fog);
+  pointer-events: none;
+}
+.composer-counter.is-low {
+  color: var(--color-danger);
+  font-weight: 600;
+}
+
+.composer-send {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--color-accent) 0%, var(--color-accent-strong) 100%);
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(61, 157, 255, 0.45);
+  animation: popIn 0.2s var(--ease-spring) both;
+  transition: transform 0.15s var(--ease-spring), box-shadow 0.15s ease, opacity 0.15s ease;
+}
+.composer-send:hover {
+  transform: scale(1.06);
+  box-shadow: 0 6px 18px rgba(61, 157, 255, 0.6);
+}
+.composer-send:active {
+  transform: scale(0.93);
+}
+.composer-send:disabled {
+  opacity: 0.65;
+  transform: none;
+}
+.composer-spinner {
+  animation: spin 0.7s linear infinite;
+}
+
+.composer-error {
+  padding: 0 20px 4px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--color-danger);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   POPOVERS — reaction bar + emoji picker
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.popover-panel {
+  animation: popoverIn 0.16s var(--ease-out-soft) both;
+}
+.popover-arrow {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  transform: rotate(45deg);
+  background: var(--color-panel-3);
+  border: 1px solid var(--color-line);
+  border-radius: 2px;
+  /* Only two edges are visible once rotated. */
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+
+/* ── Reaction bar ────────────────────────────────────────────────────────── */
+.reaction-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  /* Never wider than the screen, whatever the anchor is doing. */
+  max-width: calc(100vw - 20px);
+  padding: 5px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: color-mix(in oklab, var(--color-panel-3) 96%, transparent);
+  backdrop-filter: blur(20px) saturate(160%);
+  box-shadow: var(--shadow-panel);
+}
+
+/* On a 320px phone eight reactions won't fit: scroll them instead of wrapping
+   into a shape that no longer reads as a bar. */
+.reaction-bar-scroll {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+}
+.reaction-bar-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.reaction-bar-btn {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  scroll-snap-align: center;
+  background: transparent;
+  animation: reactionPop 0.26s var(--ease-spring) both;
+  transition: background-color 0.14s ease, transform 0.14s var(--ease-spring);
+}
+.reaction-bar-btn .emoji-glyph {
+  font-size: 24px;
+  transition: transform 0.16s var(--ease-spring);
+}
+.reaction-bar-btn:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+.reaction-bar-btn:hover .emoji-glyph {
+  transform: scale(1.28) translateY(-1px);
+}
+.reaction-bar-btn:active .emoji-glyph {
+  transform: scale(0.9);
+}
+.reaction-bar-btn.is-active {
+  background: color-mix(in oklab, var(--color-accent) 24%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-accent) 55%, transparent);
+}
+
+.reaction-bar-divider {
+  width: 1px;
+  height: 22px;
+  flex-shrink: 0;
+  margin-inline: 3px;
+  background: var(--color-line-strong);
+}
+
+.reaction-bar-more {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  color: var(--color-mist);
+  background: rgba(255, 255, 255, 0.05);
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.2s var(--ease-spring);
+}
+.reaction-bar-more:hover {
+  color: var(--color-ink);
+  background: rgba(255, 255, 255, 0.1);
+}
+.reaction-bar-more.is-open {
+  color: var(--color-accent);
+  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
+  transform: rotate(45deg);
+}
+
+/* ── Emoji picker ────────────────────────────────────────────────────────── */
+.emoji-picker {
+  display: flex;
+  flex-direction: column;
+  /* Fits a 320px phone and a desktop from the same rule. */
+  width: min(352px, calc(100vw - 20px));
+  /* dvh tracks the *visible* viewport, so the picker stays fully on screen when
+     a mobile browser's address bar is expanded. */
+  max-height: min(400px, calc(100dvh - 120px));
+  border-radius: 18px;
+  border: 1px solid var(--color-line);
+  background: color-mix(in oklab, var(--color-panel-3) 97%, transparent);
+  backdrop-filter: blur(24px) saturate(150%);
+  box-shadow: var(--shadow-panel);
+  overflow: hidden;
+}
+
+.emoji-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin: 8px 8px 4px;
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid transparent;
+  transition: border-color 0.15s ease;
+}
+.emoji-picker-search:focus-within {
+  border-color: color-mix(in oklab, var(--color-accent) 45%, transparent);
+}
+.emoji-picker-input {
+  flex: 1 1 0%;
+  min-width: 0;
+  background: transparent;
+  font-size: 16px; /* no iOS zoom-on-focus */
+  color: var(--color-ink);
+}
+@media (min-width: 640px) {
+  .emoji-picker-input {
+    font-size: 13.5px;
+  }
+}
+.emoji-picker-input::placeholder {
+  color: var(--color-fog);
+}
+.emoji-picker-clear {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  color: var(--color-fog);
+  background: rgba(255, 255, 255, 0.07);
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+.emoji-picker-clear:hover {
+  color: var(--color-ink);
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.emoji-tabs {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  padding: 2px 6px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--color-line);
+}
+.emoji-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.emoji-tab {
+  position: relative;
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 32px;
+  border-radius: 9px;
+  color: var(--color-fog);
+  opacity: 0.6;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+.emoji-tab .emoji-glyph {
+  font-size: 17px;
+}
+.emoji-tab:hover {
+  opacity: 0.9;
+  background: rgba(255, 255, 255, 0.05);
+}
+.emoji-tab.is-active {
+  opacity: 1;
+  color: var(--color-accent);
+  background: color-mix(in oklab, var(--color-accent) 14%, transparent);
+}
+.emoji-tab.is-active::after {
+  content: "";
+  position: absolute;
+  bottom: -4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--color-accent);
+}
+
+.emoji-picker-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 6px 8px;
+}
+
+.emoji-section + .emoji-section {
+  margin-top: 4px;
+}
+.emoji-section-title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 4px 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--color-fog);
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--color-panel-3) 97%, transparent) 70%,
+    transparent 100%
+  );
+  backdrop-filter: blur(6px);
+}
+
+/* auto-fill is what makes one grid work on every width: 8 columns on desktop,
+   6 on a 320px phone, with no media query and no cut-off final column. */
+.emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
+  gap: 1px;
+}
+
+.emoji-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* Square cells at any column count, so the grid never looks stretched. */
+  aspect-ratio: 1 / 1;
+  border-radius: 9px;
+  background: transparent;
+  transition: background-color 0.12s ease, transform 0.14s var(--ease-spring);
+}
+.emoji-cell .emoji-glyph {
+  font-size: 23px;
+}
+.emoji-cell:hover {
+  background: rgba(255, 255, 255, 0.08);
+  transform: scale(1.18);
+}
+.emoji-cell:active {
+  transform: scale(0.92);
+}
+
+.emoji-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 34px 18px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--color-mist);
+}
+.emoji-empty span {
+  font-size: 12px;
+  color: var(--color-fog);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   ANIMATIONS
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+@keyframes messageIn {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.99);
+    transform: translateY(8px) scale(0.985);
   }
   to {
     opacity: 1;
@@ -142,7 +1161,65 @@ button {
   }
 }
 
-/* Panel that slides in from the right / sheet */
+@keyframes chipIn {
+  from {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes reactionPop {
+  from {
+    opacity: 0;
+    transform: scale(0.4) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes popoverIn {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -20% 0;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @keyframes sheetIn {
   from {
     opacity: 0;
@@ -154,13 +1231,13 @@ button {
   }
 }
 .sheet-in {
-  animation: sheetIn 0.22s cubic-bezier(0.32, 0.72, 0, 1);
+  animation: sheetIn 0.22s var(--ease-out-soft);
 }
 
 @keyframes modalIn {
   from {
     opacity: 0;
-    transform: translateY(12px) scale(0.98);
+    transform: translateY(14px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -168,11 +1245,9 @@ button {
   }
 }
 .modal-in {
-  animation: modalIn 0.2s cubic-bezier(0.32, 0.72, 0, 1);
+  animation: modalIn 0.22s var(--ease-out-soft);
 }
-.fade-in {
-  animation: fadeIn 0.2s ease;
-}
+
 @keyframes fadeIn {
   from {
     opacity: 0;
@@ -180,6 +1255,9 @@ button {
   to {
     opacity: 1;
   }
+}
+.fade-in {
+  animation: fadeIn 0.2s ease;
 }
 
 @keyframes typingDot {
@@ -198,7 +1276,382 @@ button {
   animation: typingDot 1.2s infinite ease-in-out;
 }
 
-/* Avatar gradients: deterministic color pools assigned in Avatar.tsx */
 .avatar-presence {
   box-shadow: 0 0 0 2px var(--color-panel);
+}
+
+/* Respect the OS "reduce motion" setting everywhere at once. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   CONVERSATION LIST
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--color-panel);
+}
+
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  height: 60px;
+  padding-inline: 6px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 4px;
+  min-width: 0;
+}
+.sidebar-brand-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  background: linear-gradient(145deg, var(--color-accent), #6d5cff);
+  color: #fff;
+  box-shadow: 0 4px 12px -3px rgba(61, 157, 255, 0.7);
+}
+.sidebar-brand-name {
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--color-ink);
+}
+
+.sidebar-search {
+  flex-shrink: 0;
+  padding: 8px 10px 6px;
+}
+.sidebar-search-field {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--color-panel-2);
+  border: 1px solid transparent;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+.sidebar-search-field:focus-within {
+  border-color: color-mix(in oklab, var(--color-accent) 50%, transparent);
+  background: var(--color-canvas);
+}
+.sidebar-search-input {
+  flex: 1 1 0%;
+  min-width: 0;
+  background: transparent;
+  font-size: 16px; /* no iOS zoom */
+  color: var(--color-ink);
+}
+@media (min-width: 640px) {
+  .sidebar-search-input {
+    font-size: 14.5px;
+  }
+}
+.sidebar-search-input::placeholder {
+  color: var(--color-fog);
+}
+
+.sidebar-scroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 6px 8px;
+}
+
+.chatlist {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.chatlist-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 14px;
+  text-align: left;
+  transition: background-color 0.14s ease;
+}
+.chatlist-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.chatlist-row:active {
+  background: rgba(255, 255, 255, 0.07);
+}
+.chatlist-row.is-active {
+  background: linear-gradient(
+    100deg,
+    color-mix(in oklab, var(--color-accent) 22%, transparent),
+    color-mix(in oklab, var(--color-accent) 12%, transparent)
+  );
+}
+/* A slim accent rail marks the open conversation without shouting. */
+.chatlist-row.is-active::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--color-accent);
+}
+
+.chatlist-avatar {
+  flex-shrink: 0;
+}
+
+.chatlist-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 0%;
+  min-width: 0;
+}
+.chatlist-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.chatlist-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--color-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chatlist-time {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fog);
+}
+.chatlist-time.is-online {
+  color: var(--color-accent);
+}
+.chatlist-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--color-mist);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chatlist-preview.is-faded {
+  color: var(--color-fog);
+  font-style: italic;
+}
+.chatlist-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--color-fog);
+}
+.chatlist-badge {
+  display: flex;
+}
+
+.chatlist-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 52px 24px;
+  text-align: center;
+}
+.chatlist-empty-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 54px;
+  height: 54px;
+  margin-bottom: 4px;
+  border-radius: 17px;
+  background: var(--color-panel-2);
+  color: var(--color-mist);
+  box-shadow: inset 0 0 0 1px var(--color-line);
+}
+.chatlist-empty-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+.chatlist-empty-hint {
+  font-size: 13.5px;
+  color: var(--color-fog);
+}
+
+/* Skeleton rows while the list loads */
+.chatlist-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 4px;
+}
+.chatlist-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 10px;
+}
+.skeleton-block {
+  background: linear-gradient(
+    90deg,
+    var(--color-panel-2) 0%,
+    var(--color-elev) 50%,
+    var(--color-panel-2) 100%
+  );
+  background-size: 220% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+  border-radius: 999px;
+}
+.skeleton-circle {
+  width: 50px;
+  height: 50px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+/* Footer: my profile */
+.sidebar-me {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex-shrink: 0;
+  margin: 4px 8px calc(8px + var(--safe-bottom));
+  padding: 8px 10px;
+  border-radius: 14px;
+  border: 1px solid var(--color-line);
+  background: color-mix(in oklab, var(--color-panel-2) 70%, transparent);
+  text-align: left;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.sidebar-me:hover {
+  background: var(--color-panel-2);
+  border-color: var(--color-line-strong);
+}
+.sidebar-me-name {
+  display: block;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--color-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-me-sub {
+  display: block;
+  font-size: 12px;
+  color: var(--color-mist);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   WELCOME / EMPTY STATE (desktop, no chat selected)
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.welcome {
+  display: flex;
+  flex: 1 1 0%;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 32px;
+  text-align: center;
+}
+.welcome-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 78px;
+  height: 78px;
+  border-radius: 26px;
+  background: linear-gradient(145deg, var(--color-accent), #6d5cff);
+  color: #fff;
+  box-shadow: 0 22px 55px -16px rgba(61, 157, 255, 0.75);
+  animation: floaty 5s ease-in-out infinite;
+}
+.welcome-title {
+  margin-top: 24px;
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--color-ink);
+}
+.welcome-text {
+  margin-top: 8px;
+  max-width: 25rem;
+  font-size: 14.5px;
+  line-height: 1.65;
+  color: var(--color-mist);
+}
+.welcome-pill {
+  margin-top: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: color-mix(in oklab, var(--color-panel) 80%, transparent);
+  padding: 8px 16px;
+  font-size: 13px;
+  color: var(--color-fog);
+}
+.welcome-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--color-online);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-online) 20%, transparent);
+}
+
+@keyframes floaty {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
 }

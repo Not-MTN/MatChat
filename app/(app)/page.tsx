@@ -36,6 +36,7 @@ export default function ChatApp() {
         <ChatListSidebar
           chats={chats}
           activeId={activeChatId ?? undefined}
+          currentUserId={currentUserId ?? undefined}
           onSelect={setActiveChatId}
           onOpen={(c) => c.peer && setProfileUserId(c.peer.id)}
           onNewChat={() => setShowNew(true)}
@@ -106,21 +107,21 @@ export default function ChatApp() {
 /** The friendly branded state shown before any chat is opened (desktop). */
 function EmptyState({ hasError }: { hasError?: boolean }) {
   return (
-    <div className="chat-backdrop flex h-full flex-1 flex-col items-center justify-center px-8 text-center">
-      <div className="flex h-20 w-20 items-center justify-center rounded-[26px] bg-accent text-white shadow-[0_18px_50px_-12px_rgba(47,155,255,0.7)]">
-        <svg width="40" height="40" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M12 1 3 6v6c0 5 3.8 9.3 9 11 5.2-1.7 9-6 9-11V6L12 1z" opacity="0.95" />
+    <div className="welcome chat-backdrop">
+      <div className="welcome-mark">
+        <svg width="38" height="38" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+          <path d="M12 1.8 3.6 5.9v5.6c0 4.9 3.6 9 8.4 10.7 4.8-1.7 8.4-5.8 8.4-10.7V5.9L12 1.8Z" />
         </svg>
       </div>
-      <h2 className="mt-6 text-2xl font-bold text-ink">Welcome to MatChat</h2>
-      <p className="mt-2 max-w-sm text-[15px] leading-relaxed text-mist">
-        Pick a conversation from the list to keep messaging, or tap the pencil to start a new chat.
+      <h2 className="welcome-title">Welcome to MatChat</h2>
+      <p className="welcome-text">
+        Pick a conversation on the left to keep messaging, or tap the pencil to start a new one.
       </p>
 
       {!hasError && (
-        <div className="mt-8 flex items-center gap-2 rounded-full border border-line bg-panel px-4 py-2 text-sm text-fog">
-          <span className="h-2 w-2 rounded-full bg-online" />
-          Everything is end-to-end between your accounts
+        <div className="welcome-pill">
+          <span className="welcome-dot" />
+          Private messaging between your accounts
         </div>
       )}
     </div>

@@ -4,6 +4,7 @@ import {
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
 } from "@/lib/constants";
+import { isSupportedEmoji } from "@/lib/emoji";
 
 /**
  * Request validation schemas.
@@ -42,6 +43,35 @@ export const listMessagesQuerySchema = z
     message: "after and afterId must be provided together",
     path: ["after"],
   });
+
+/**
+ * Reactions.
+ *
+ * The emoji is checked against the curated catalogue in lib/emoji.ts rather
+ * than a loose "is it 1-8 characters" rule. Two reasons: an arbitrary string
+ * would let a client store text in the reactions table, and any glyph outside
+ * the catalogue is one we cannot promise will render on the recipient's device.
+ */
+export const toggleReactionSchema = z.object({
+  messageId: z.uuid("messageId must be a valid message id"),
+  emoji: z
+    .string()
+    .refine((v) => isSupportedEmoji(v), "Unsupported emoji"),
+});
+
+export const listReactionsQuerySchema = z.object({
+  /** Comma-separated message ids; the thread asks for all of them at once. */
+  messageIds: z
+    .string()
+    .min(1, "messageIds is required")
+    .transform((v) => v.split(",").map((s) => s.trim()).filter(Boolean))
+    .pipe(
+      z
+        .array(z.uuid("messageIds must all be valid message ids"))
+        .min(1, "messageIds is required")
+        .max(MAX_MESSAGES_PER_PAGE, `Cannot request more than ${MAX_MESSAGES_PER_PAGE} messages`)
+    ),
+});
 
 /**
  * Deliberately lenient: a too-short `q` yields an empty result rather than a

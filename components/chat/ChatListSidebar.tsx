@@ -8,13 +8,14 @@ import { ChatList } from "@/components/chat/ChatList";
 import { IconButton } from "@/components/ui/IconButton";
 
 /**
- * The full conversation column. Telegram-style: a header with the main-menu
- * button and a "new chat" pencil, a search field that filters your chats, the
- * chat list itself, and a footer showing your own profile.
+ * The conversation column: a header with the main menu and a "new chat" pencil,
+ * a search field that filters chats (by name, @username *and* message text),
+ * the list itself, and a footer showing your own profile.
  */
 export function ChatListSidebar({
   chats,
   activeId,
+  currentUserId,
   onSelect,
   onOpen,
   onNewChat,
@@ -24,6 +25,7 @@ export function ChatListSidebar({
 }: {
   chats: ChatSummary[];
   activeId?: string;
+  currentUserId?: string;
   onSelect: (id: string) => void;
   onOpen: (chat: ChatSummary) => void;
   onNewChat: () => void;
@@ -40,67 +42,85 @@ export function ChatListSidebar({
     return chats.filter((c) => {
       const title = chatTitle(c).toLowerCase();
       const uname = c.peer?.username.toLowerCase() ?? "";
-      return title.includes(q) || uname.includes(q);
+      const last = (c.lastMessage?.content ?? "").toLowerCase();
+      return title.includes(q) || uname.includes(q) || last.includes(q);
     });
   }, [chats, query]);
 
   const meName = me ? userLabel(me) : "";
-  const meOnline = !!me?.isOnline;
 
   return (
-    <div className="flex h-full w-full flex-col bg-panel">
-      {/* Header: main menu + new chat */}
-      <div className="flex items-center gap-0.5 px-1.5 pt-1.5">
+    <div className="sidebar">
+      {/* Header */}
+      <div className="sidebar-head">
         <IconButton label="Main menu" onClick={onMenu}>
-          <Hamburger />
+          <HamburgerIcon />
         </IconButton>
-        <IconButton label="New chat" onClick={onNewChat}>
-          <SquarePen />
-        </IconButton>
-        <span className="ml-auto px-2 text-[13px] font-semibold tracking-tight text-mist">
-          MatChat
-        </span>
+
+        <div className="sidebar-brand">
+          <span className="sidebar-brand-mark">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+              <path d="M12 1.8 3.6 5.9v5.6c0 4.9 3.6 9 8.4 10.7 4.8-1.7 8.4-5.8 8.4-10.7V5.9L12 1.8Z" />
+            </svg>
+          </span>
+          <span className="sidebar-brand-name">MatChat</span>
+        </div>
+
+        <div className="ml-auto">
+          <IconButton label="New chat" onClick={onNewChat}>
+            <SquarePenIcon />
+          </IconButton>
+        </div>
       </div>
 
       {/* Search */}
-      <div className="px-3 pb-2 pt-1">
-        <label className="flex items-center gap-2.5 rounded-2xl bg-panel-2 px-3.5 py-2.5 transition focus-within:ring-2 focus-within:ring-accent/60">
-          <SearchIcon className="h-[18px] w-[18px] shrink-0 text-fog" />
+      <div className="sidebar-search">
+        <label className="sidebar-search-field">
+          <SearchIcon className="h-[17px] w-[17px] shrink-0 text-fog" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search"
-            className="w-full bg-transparent text-[15px] text-ink placeholder:text-fog"
+            placeholder="Search chats and messages"
+            className="sidebar-search-input"
             aria-label="Search conversations"
+            autoComplete="off"
           />
           {query && (
-            <button onClick={() => setQuery("")} aria-label="Clear search" className="text-fog hover:text-ink">
-              <X />
+            <button
+              onClick={() => setQuery("")}
+              aria-label="Clear search"
+              className="emoji-picker-clear"
+            >
+              <XIcon />
             </button>
           )}
         </label>
       </div>
 
       {/* List */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+      <div className="sidebar-scroll">
         {loading && chats.length === 0 ? (
-          <div className="space-y-2 p-2">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="flex items-center gap-3 rounded-xl p-2">
-                <div className="h-[52px] w-[52px] animate-pulse rounded-full bg-elev" />
-                <div className="flex-1 space-y-2">
-                  <div className="h-3.5 w-1/3 animate-pulse rounded-full bg-elev" />
-                  <div className="h-3 w-2/3 animate-pulse rounded-full bg-elev/70" />
-                </div>
+          <div className="chatlist-skeleton" aria-hidden>
+            {[68, 52, 76, 44, 60].map((w, i) => (
+              <div key={i} className="chatlist-skeleton-row">
+                <span className="skeleton-block skeleton-circle" />
+                <span className="flex-1 space-y-2">
+                  <span className="skeleton-block block h-3" style={{ width: "38%" }} />
+                  <span className="skeleton-block block h-2.5" style={{ width: `${w}%` }} />
+                </span>
               </div>
             ))}
           </div>
         ) : filtered.length === 0 && query ? (
-          <div className="px-4 py-10 text-center text-sm text-fog">No chats match “{query}”.</div>
+          <div className="chatlist-empty">
+            <p className="chatlist-empty-title">No results</p>
+            <p className="chatlist-empty-hint">Nothing matches “{query.trim()}”.</p>
+          </div>
         ) : (
           <ChatList
             chats={filtered}
             activeId={activeId}
+            currentUserId={currentUserId}
             onSelect={onSelect}
             onOpen={onOpen}
           />
@@ -108,22 +128,27 @@ export function ChatListSidebar({
       </div>
 
       {/* Footer: my profile */}
-      <button
-        onClick={onMyProfile}
-        className="mx-2 mb-2 flex items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-white/[0.04] active:bg-white/[0.05]"
-      >
-        <Avatar label={meName || "me"} src={me?.image} size={42} online={meOnline} />
+      <button onClick={onMyProfile} className="sidebar-me">
+        <Avatar label={meName || "me"} src={me?.image} size={38} online={!!me?.isOnline} />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[14px] font-semibold text-ink">
-            {meName || "My profile"}
-          </span>
-          <span className="block truncate text-xs text-mist">
-            {me ? (me.bio ? me.bio : `@${me.username}`) : "tap to view your profile"}
+          <span className="sidebar-me-name">{meName || "My profile"}</span>
+          <span className="sidebar-me-sub">
+            {me ? me.bio || `@${me.username}` : "tap to view your profile"}
           </span>
         </span>
-        <SettingsIcon className="mr-1 h-[18px] w-[18px] text-fog" />
+        <SettingsIcon className="mr-0.5 h-[17px] w-[17px] shrink-0 text-fog" />
       </button>
     </div>
+  );
+}
+
+/** Re-exported for the search field used elsewhere. */
+export function SearchIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="11" cy="11" r="7" />
+      <path d="m21 21-4.3-4.3" />
+    </svg>
   );
 }
 
@@ -136,35 +161,26 @@ function SettingsIcon({ className }: { className?: string }) {
   );
 }
 
-export function SearchIcon({ className }: { className?: string }) {
+function HamburgerIcon() {
   return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="11" cy="11" r="7" />
-      <path d="m21 21-4.3-4.3" />
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
+      <path d="M3.5 6.5h17M3.5 12h17M3.5 17.5h11" />
     </svg>
   );
 }
 
-function Hamburger() {
+function SquarePenIcon() {
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
-      <path d="M3 6h18M3 12h18M3 18h12" />
-    </svg>
-  );
-}
-
-function SquarePen() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
       <path d="M12 20h9" />
       <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
     </svg>
   );
 }
 
-function X() {
+function XIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
       <path d="M18 6 6 18M6 6l12 12" />
     </svg>
   );

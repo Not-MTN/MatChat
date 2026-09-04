@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, like, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
-import { chats, chatParticipants, messages, users } from "@/db/schema";
+import { chats, chatParticipants, messages, reactions, users } from "@/db/schema";
 
 /**
  * Database query layer.
@@ -21,8 +21,27 @@ import { chats, chatParticipants, messages, users } from "@/db/schema";
 // pulling Drizzle into the browser bundle. Re-exported here for convenience.
 // All date fields are normalised to ISO-8601 strings, so these shapes are
 // exactly what the API returns over the wire.
-export type { ChatPeer, ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
-import type { ChatPeer, ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
+export type {
+  ChatPeer,
+  ChatPreview,
+  ChatSummary,
+  MessageReaction,
+  MessageRow,
+  ProfileSummary,
+  ReactionMap,
+  UserSummary,
+} from "@/lib/chat-format";
+import type {
+  ChatPeer,
+  ChatPreview,
+  ChatSummary,
+  MessageReaction,
+  MessageRow,
+  ProfileSummary,
+  ReactionMap,
+  UserSummary,
+} from "@/lib/chat-format";
+import { sortReactions } from "@/lib/chat-format";
 
 // ── Chats ────────────────────────────────────────────────────────────────────
 
@@ -94,6 +113,32 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     }
   }
 
+  // Newest message per chat, for the list preview. DISTINCT ON is a single
+  // index-ordered scan, so this stays one query no matter how many chats the
+  // user has — the alternative (a query per row) is the classic N+1 that made
+  // the chat list slow to open.
+  const previews = new Map<string, ChatPreview>();
+  const chatIds = rows.map((r) => r.id);
+
+  const previewRows = await db
+    .selectDistinctOn([messages.chatId], {
+      chatId: messages.chatId,
+      content: messages.content,
+      senderId: messages.senderId,
+      createdAt: messages.createdAt,
+    })
+    .from(messages)
+    .where(inArray(messages.chatId, chatIds))
+    .orderBy(messages.chatId, desc(messages.createdAt), desc(messages.id));
+
+  for (const p of previewRows) {
+    previews.set(p.chatId, {
+      content: p.content,
+      senderId: p.senderId,
+      createdAt: p.createdAt.toISOString(),
+    });
+  }
+
   return rows.map((r) => ({
     id: r.id,
     type: r.type,
@@ -104,6 +149,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     isPinned: r.isPinned,
     isMuted: r.isMuted,
     peer: peers.get(r.id) ?? null,
+    lastMessage: previews.get(r.id) ?? null,
   }));
 }
 
@@ -460,4 +506,104 @@ export async function searchUsers(
     )
     .orderBy(users.username)
     .limit(capped);
+}
+
+// ── Reactions ────────────────────────────────────────────────────────────────
+
+/**
+ * Every reaction on a set of messages, grouped by message id.
+ *
+ * One query for the whole thread rather than one per message: the thread view
+ * renders up to MAX_MESSAGES_PER_PAGE bubbles, so a per-bubble lookup would be
+ * a 50-query page load. Aggregation happens in SQL (count + a bool_or for
+ * "did I react"), so the payload is one row per (message, emoji) pair instead
+ * of one per individual reaction.
+ */
+export async function listReactionsForMessages(
+  db: Db,
+  messageIds: string[],
+  viewerId: string
+): Promise<ReactionMap> {
+  if (messageIds.length === 0) return {};
+
+  const rows = await db
+    .select({
+      messageId: reactions.messageId,
+      emoji: reactions.emoji,
+      count: sql<number>`count(*)::int`,
+      mine: sql<boolean>`bool_or(${reactions.userId} = ${viewerId})`,
+    })
+    .from(reactions)
+    .where(inArray(reactions.messageId, messageIds))
+    .groupBy(reactions.messageId, reactions.emoji);
+
+  const out: ReactionMap = {};
+  for (const row of rows) {
+    (out[row.messageId] ??= []).push({
+      emoji: row.emoji,
+      count: Number(row.count),
+      mine: !!row.mine,
+    });
+  }
+  for (const id of Object.keys(out)) out[id] = sortReactions(out[id]);
+  return out;
+}
+
+/** All reactions on a single message, most popular first. */
+export async function listReactions(
+  db: Db,
+  messageId: string,
+  viewerId: string
+): Promise<MessageReaction[]> {
+  const map = await listReactionsForMessages(db, [messageId], viewerId);
+  return map[messageId] ?? [];
+}
+
+/** The chat a message belongs to, or null. Used to authorize reactions. */
+export async function getMessageChatId(db: Db, messageId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ chatId: messages.chatId })
+    .from(messages)
+    .where(eq(messages.id, messageId))
+    .limit(1);
+  return row?.chatId ?? null;
+}
+
+/**
+ * Add or remove one person's reaction to a message, and return the message's
+ * full new tally.
+ *
+ * Toggle semantics (same as every mainstream messenger): reacting with an emoji
+ * you already used removes it. The delete is issued unconditionally and its
+ * row count decides whether an insert follows, which makes the operation
+ * idempotent under double-taps without needing a transaction — important
+ * because the Neon HTTP driver has no multi-statement transactions.
+ */
+export async function toggleReaction(
+  db: Db,
+  messageId: string,
+  userId: string,
+  emoji: string
+): Promise<MessageReaction[]> {
+  const removed = await db
+    .delete(reactions)
+    .where(
+      and(
+        eq(reactions.messageId, messageId),
+        eq(reactions.userId, userId),
+        eq(reactions.emoji, emoji)
+      )
+    )
+    .returning({ id: reactions.id });
+
+  if (removed.length === 0) {
+    // onConflictDoNothing keeps a racing double-tap from erroring on the
+    // (message, user, emoji) unique index.
+    await db
+      .insert(reactions)
+      .values({ messageId, userId, emoji })
+      .onConflictDoNothing();
+  }
+
+  return listReactions(db, messageId, userId);
 }

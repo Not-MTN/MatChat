@@ -1,14 +1,17 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signUp } from "@/lib/auth-client";
+import { AuthShell } from "@/components/auth/AuthShell";
 
 export default function RegisterPage() {
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [bio, setBio] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const router = useRouter();
@@ -18,19 +21,29 @@ export default function RegisterPage() {
     setError("");
     setLoading(true);
 
+    if (username.includes(" ")) {
+      setError("Usernames can't contain spaces.");
+      setLoading(false);
+      return;
+    }
+
     try {
+      // username & bio are registered via Better Auth additionalFields. Spread
+      // them so TypeScript's excess-property check doesn't reject the custom keys.
       const result = await signUp.email({
         email,
         password,
-        name: displayName || username,
-        // @ts-expect-error - username is defined via additionalFields in Better Auth server config
-        username,
+        name: displayName.trim() || username,
+        ...{
+          username: username.toLowerCase().trim(),
+          bio: bio.trim(),
+        },
       });
 
       if (result.error) {
         setError(result.error.message || "Registration failed");
       } else {
-        router.push("/app");
+        router.push("/");
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "An error occurred");
@@ -40,83 +53,98 @@ export default function RegisterPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#0a0a0a] text-white p-4">
-      <div className="w-full max-w-md space-y-8">
-        <div className="text-center">
-          <h1 className="text-3xl font-bold">MatChat</h1>
-          <p className="text-white/60 mt-2">Create your account</p>
-        </div>
+    <AuthShell>
+      <h2 className="text-xl font-bold text-ink">Create your account</h2>
+      <p className="mt-0.5 text-sm text-mist">Just a few details to get you chatting.</p>
 
-        <form onSubmit={handleSubmit} className="space-y-6">
-          {error && (
-            <div className="p-3 bg-red-500/10 border border-red-500/20 text-red-400 rounded-lg text-sm">
-              {error}
-            </div>
-          )}
+      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+        {error && (
+          <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
+            {error}
+          </div>
+        )}
 
-          <div>
-            <label className="block text-sm font-medium mb-2">Username</label>
+        <Field label="Display name">
+          <input
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+            className="mc-input"
+            placeholder="e.g. Ada Lovelace"
+          />
+        </Field>
+
+        <Field label="Username">
+          <div className="relative">
+            <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-mist">@</span>
             <input
-              type="text"
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase())}
               required
-              className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-white/30"
-              placeholder="johndoe"
+              className="mc-input pl-7"
+              placeholder="yourname"
             />
           </div>
+        </Field>
 
-          <div>
-            <label className="block text-sm font-medium mb-2">Display Name (optional)</label>
-            <input
-              type="text"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-white/30"
-              placeholder="John Doe"
-            />
-          </div>
+        <Field label="Email">
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            autoComplete="email"
+            className="mc-input"
+            placeholder="you@example.com"
+          />
+        </Field>
 
-          <div>
-            <label className="block text-sm font-medium mb-2">Email</label>
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-white/30"
-              placeholder="you@example.com"
-            />
-          </div>
+        <Field label="Bio (optional)">
+          <textarea
+            value={bio}
+            onChange={(e) => setBio(e.target.value.slice(0, 200))}
+            rows={2}
+            className="mc-textarea resize-none"
+            placeholder="A little about yourself…"
+          />
+        </Field>
 
-          <div>
-            <label className="block text-sm font-medium mb-2">Password</label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-white/30"
-              placeholder="••••••••"
-            />
-          </div>
+        <Field label="Password">
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            minLength={8}
+            autoComplete="new-password"
+            className="mc-input"
+            placeholder="8+ characters"
+          />
+        </Field>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 bg-white text-black font-semibold rounded-xl disabled:opacity-50"
-          >
-            {loading ? "Creating account..." : "Create Account"}
-          </button>
-        </form>
+        <button
+          type="submit"
+          disabled={loading}
+          className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white shadow-[0_10px_30px_-8px_rgba(47,155,255,0.7)] transition-all hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
+        >
+          {loading ? "Creating account…" : "Create account"}
+        </button>
+      </form>
 
-        <p className="text-center text-sm text-white/60">
-          Already have an account?{" "}
-          <a href="/login" className="text-white underline">
-            Sign in
-          </a>
-        </p>
-      </div>
+      <p className="mt-6 text-center text-sm text-mist">
+        Already have an account?{" "}
+        <Link href="/login" className="font-semibold text-accent hover:underline">
+          Sign in
+        </Link>
+      </p>
+    </AuthShell>
+  );
+}
+
+export function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <span className="mb-1.5 block text-[13px] font-medium text-mist">{label}</span>
+      {children}
     </div>
   );
 }

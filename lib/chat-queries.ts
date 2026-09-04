@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { mergeMessages } from "@/lib/chat-format";
-import type { ChatSummary, MessageRow, UserSummary } from "@/lib/chat-format";
+import type { ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
 import {
   CHATS_POLL_MS,
   MESSAGES_POLL_MS,
@@ -34,6 +34,8 @@ export const chatKeys = {
   chats: ["chats"] as const,
   messages: (chatId: string) => ["messages", chatId] as const,
   userSearch: (term: string) => ["user-search", term] as const,
+  me: ["me"] as const,
+  userProfile: (userId: string) => ["user-profile", userId] as const,
 };
 
 export class ApiError extends Error {
@@ -47,6 +49,19 @@ export class ApiError extends Error {
 
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+  }
+  return body as T;
+}
+
+async function patchJson<T>(url: string, payload: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
     throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
@@ -125,6 +140,35 @@ export function useSendMessage(chatId: string | null) {
       // The chat's position and preview in the sidebar just changed.
       queryClient.invalidateQueries({ queryKey: chatKeys.chats });
     },
+  });
+}
+
+/** The signed-in user's profile (used by the menu, sidebar and profile sheet). */
+export function useMe() {
+  return useQuery({
+    queryKey: chatKeys.me,
+    queryFn: () => getJson<ProfileSummary>("/api/me"),
+  });
+}
+
+/** Update my display name / bio / avatar. Refetches /api/me on success. */
+export function useUpdateMe() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { displayName?: string; bio?: string; image?: string | null }) =>
+      patchJson<ProfileSummary>("/api/me", fields),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.me });
+    },
+  });
+}
+
+/** A contact's public profile for the profile drawer. */
+export function useUserProfile(userId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.userProfile(userId ?? ""),
+    queryFn: () => getJson<ProfileSummary>(`/api/users/${encodeURIComponent(userId!)}`),
+    enabled: !!userId,
   });
 }
 

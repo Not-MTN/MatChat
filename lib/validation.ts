@@ -51,3 +51,19 @@ export const searchUsersQuerySchema = z.object({
   q: z.string().max(100).optional().default(""),
   limit: z.coerce.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
 });
+
+export const updateProfileSchema = z.object({
+  displayName: z
+    .string()
+    .trim()
+    .max(64, "Display name cannot exceed 64 characters")
+    .optional(),
+  bio: z.string().trim().max(320, "Bio cannot exceed 320 characters").optional(),
+  image: z
+    .union([
+      z.string().trim().max(2048),
+      z.literal("").transform(() => null),
+      z.null(),
+    ])
+    .optional(),
+});

@@ -1,0 +1,168 @@
+"use client";
+import React, { useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { signOut } from "@/lib/auth-client";
+import { useMe } from "@/lib/chat-queries";
+import { userLabel } from "@/lib/chat-format";
+import { Avatar } from "@/components/ui/Avatar";
+
+/**
+ * The "main menu" drawer opened from the hamburger button — Telegram-style:
+ * your account at the top, then actions like starting a chat, editing your
+ * profile, and signing out.
+ */
+export function MenuDrawer({
+  open,
+  onClose,
+  onNewChat,
+  onEditProfile,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onNewChat: () => void;
+  onEditProfile: () => void;
+}) {
+  const { data: me } = useMe();
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const doSignOut = async () => {
+    await signOut({ fetchOptions: { cache: "no-store" } }).catch(() => {});
+    router.push("/login");
+    router.refresh();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50">
+      <div className="fade-in absolute inset-0 bg-black/50 backdrop-blur-[1px]" onClick={onClose} />
+
+      <aside
+        className="absolute inset-y-0 left-0 flex w-[min(340px,90vw)] flex-col bg-panel shadow-2xl"
+        style={{ animation: "sheetInRight 0.22s cubic-bezier(0.32,0.72,0,1)" }}
+        role="dialog"
+        aria-label="Menu"
+      >
+        <style>{`@keyframes sheetInRight{from{transform:translateX(-30px);opacity:0}to{transform:translateX(0);opacity:1}}`}</style>
+
+        {/* Account card */}
+        <button
+          onClick={() => {
+            onEditProfile();
+            onClose();
+          }}
+          className="group flex items-center gap-3 border-b border-line px-4 py-4 text-left transition-colors hover:bg-white/[0.04]"
+        >
+          <Avatar label={me ? userLabel(me) : "me"} src={me?.image} size={56} online={me?.isOnline} />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-[16px] font-bold text-ink">
+              <span className="truncate">{me ? userLabel(me) : "My account"}</span>
+              <Chevron />
+            </div>
+            <div className="truncate text-[13px] text-accent">
+              {me ? `@${me.username}` : ""}
+            </div>
+            <div className="truncate text-xs text-mist">{me?.bio || "Tap to view and edit your profile"}</div>
+          </div>
+        </button>
+
+        <nav className="flex-1 overflow-y-auto p-2">
+          <MenuRow onClick={() => { onNewChat(); onClose(); }} icon={<PlusIcon />} label="New chat" hint="Start a conversation" />
+          <MenuRow onClick={() => { onEditProfile(); onClose(); }} icon={<PencilIcon />} label="Edit profile" hint="Name, bio and photo" />
+
+          <div className="mx-2 my-2 border-t border-line" />
+
+          <MenuRow
+            onClick={doSignOut}
+            icon={<LogoutIcon />}
+            label="Log out"
+            danger
+          />
+        </nav>
+
+        <div className="px-5 py-3 text-[11px] text-fog">
+          MatChat v0.2 · private messaging
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function MenuRow({
+  icon,
+  label,
+  hint,
+  onClick,
+  danger,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  hint?: string;
+  onClick: () => void;
+  danger?: boolean;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left transition-colors hover:bg-white/[0.04] active:bg-white/[0.06]"
+    >
+      <span
+        className={`flex h-9 w-9 items-center justify-center rounded-xl ${
+          danger ? "bg-danger/12 text-danger" : "bg-accent/12 text-accent"
+        }`}
+      >
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={`block text-[15px] font-medium ${danger ? "text-danger" : "text-ink"}`}>{label}</span>
+        {hint && <span className="block text-xs text-fog">{hint}</span>}
+      </span>
+      <ChevronRight />
+    </button>
+  );
+}
+
+function Chevron() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-fog">
+      <path d="m9 18 6-6-6-6" />
+    </svg>
+  );
+}
+function ChevronRight() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-fog">
+      <path d="m9 18 6-6-6-6" />
+    </svg>
+  );
+}
+function PlusIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+function PencilIcon() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+function LogoutIcon() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      <path d="m16 17 5-5-5-5M21 12H9" />
+    </svg>
+  );
+}

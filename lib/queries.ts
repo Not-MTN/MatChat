@@ -21,8 +21,8 @@ import { chats, chatParticipants, messages, users } from "@/db/schema";
 // pulling Drizzle into the browser bundle. Re-exported here for convenience.
 // All date fields are normalised to ISO-8601 strings, so these shapes are
 // exactly what the API returns over the wire.
-export type { ChatPeer, ChatSummary, MessageRow, UserSummary } from "@/lib/chat-format";
-import type { ChatPeer, ChatSummary, MessageRow, UserSummary } from "@/lib/chat-format";
+export type { ChatPeer, ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
+import type { ChatPeer, ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
 
 // ── Chats ────────────────────────────────────────────────────────────────────
 
@@ -70,6 +70,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         name: users.name,
         displayName: users.displayName,
         image: users.image,
+        bio: users.bio,
         isOnline: users.isOnline,
         lastSeen: users.lastSeen,
       })
@@ -86,6 +87,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         name: p.name,
         displayName: p.displayName,
         image: p.image,
+        bio: p.bio,
         isOnline: p.isOnline,
         lastSeen: p.lastSeen?.toISOString() ?? null,
       });
@@ -142,6 +144,85 @@ export async function findDirectChat(
 export async function userExists(db: Db, userId: string): Promise<boolean> {
   const [row] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1);
   return !!row;
+}
+
+/** A single user's full public profile (used by the contact profile drawer). */
+export async function getUserProfile(db: Db, userId: string): Promise<ProfileSummary | null> {
+  const [row] = await db
+    .select({
+      id: users.id,
+      username: users.username,
+      name: users.name,
+      displayName: users.displayName,
+      image: users.image,
+      bio: users.bio,
+      isOnline: users.isOnline,
+      lastSeen: users.lastSeen,
+      createdAt: users.createdAt,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    name: row.name,
+    displayName: row.displayName,
+    image: row.image,
+    bio: row.bio,
+    isOnline: row.isOnline,
+    lastSeen: row.lastSeen?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+/**
+ * The signed-in user's full profile, including private fields like email.
+ */
+export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSummary | null> {
+  const [row] = await db
+    .select({
+      id: users.id,
+      username: users.username,
+      email: users.email,
+      name: users.name,
+      displayName: users.displayName,
+      image: users.image,
+      bio: users.bio,
+      isOnline: users.isOnline,
+      lastSeen: users.lastSeen,
+      createdAt: users.createdAt,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    name: row.name,
+    displayName: row.displayName,
+    image: row.image,
+    bio: row.bio,
+    email: row.email,
+    isOnline: row.isOnline,
+    lastSeen: row.lastSeen?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+    isSelf: true,
+  };
+}
+
+/** Update editable profile fields for the signed-in user. Returns updated profile. */
+export async function updateProfile(
+  db: Db,
+  userId: string,
+  fields: { displayName?: string | null; bio?: string | null; image?: string | null }
+): Promise<ProfileSummary | null> {
+  await db.update(users).set(fields).where(eq(users.id, userId));
+  return getSelfProfile(db, userId);
 }
 
 export async function createDirectChat(db: Db, userA: string, userB: string): Promise<string> {
@@ -367,6 +448,7 @@ export async function searchUsers(
       name: users.name,
       displayName: users.displayName,
       image: users.image,
+      bio: users.bio,
     })
     .from(users)
     .where(

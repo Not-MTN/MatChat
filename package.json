@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:demo": "NEXT_PUBLIC_MATCHAT_DEMO=1 MATCHAT_DEMO=1 BETTER_AUTH_SECRET=dev-demo-secret-0123456789abcdefghijklmnopqrst next dev -H 0.0.0.0",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",

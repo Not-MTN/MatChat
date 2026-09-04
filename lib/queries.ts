@@ -1242,6 +1242,10 @@ export async function removeGroupMember(
         .update(chatParticipants)
         .set({ role: "owner" })
         .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, next.userId)));
+      // Keep chats.createdBy (which the account-deletion flow keys off) in sync
+      // with who actually owns the chat now. Otherwise deleting the original
+      // creator's account could take down a group they already left.
+      await db.update(chats).set({ createdBy: next.userId }).where(eq(chats.id, chatId));
       return "transferred";
     }
   }

@@ -210,7 +210,7 @@ function Body({
                   <h2 className="mt-3 max-w-xs truncate text-center text-xl font-bold text-ink">{group.name}</h2>
                   <p className="text-[13px] text-mist">
                     {group.members.length} {group.members.length === 1 ? "member" : "members"}
-                    {owner ? " · you're the owner" : myRole === "member" ? " · member" : ""}
+                    {owner ? " · you're the owner" : myRole === "admin" ? " · admin" : myRole === "member" ? " · member" : ""}
                   </p>
                 </>
               )}

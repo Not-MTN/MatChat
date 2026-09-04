@@ -1,5 +1,6 @@
 "use client";
 import React from "react";
+import { toast } from "sonner";
 import {
   useAddContact,
   useContacts,
@@ -37,10 +38,14 @@ export function ContactProfileModal({
     if (!userId) return;
     if (isSaved) {
       removeContact.mutate(userId, {
-        onError: () => {},
+        onSuccess: () => toast.success("Removed from contacts"),
+        onError: (err) => toast((err as Error)?.message || "Couldn't remove this contact"),
       });
     } else {
-      addContact.mutate(userId, { onError: () => {} });
+      addContact.mutate(userId, {
+        onSuccess: () => toast.success("Added to contacts"),
+        onError: (err) => toast((err as Error)?.message || "Couldn't add this contact"),
+      });
     }
   };
 

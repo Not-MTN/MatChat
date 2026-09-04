@@ -1043,6 +1043,16 @@ function Bubble({
       className={`${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm`}
       style={radius}
     >
+      {message.pinnedAt && (
+        <div
+          className={`mb-0.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider ${
+            mine ? "text-white/70" : "text-accent"
+          }`}
+        >
+          <PinMini />
+          Pinned
+        </div>
+      )}
       {senderName && !mine && (
         <div
           className="mb-0.5 max-w-[92%] truncate text-[13px] font-semibold leading-tight"
@@ -1447,6 +1457,11 @@ function TrashIcon() {
       <path d="M8 6V4h8v2" />
       <path d="M19 6l-1 14H6L5 6" />
     </svg>
+  );
+}
+function PinMini() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 21 8l-2.2 2.2a3 3 0 0 1-3.6.4l-1 .9 3 3-1.4 1.4-3-3-.9 1a3 3 0 0 1-.4 3.6L9 20l-5-5 2.5-2.5a3 3 0 0 1 3.6-.4l1-.9-3-3 1.4-1.4 3 3 .9-1a3 3 0 0 1-.4-3.6Z"/></svg>
   );
 }
 function PinIcon({ filled }: { filled?: boolean }) {

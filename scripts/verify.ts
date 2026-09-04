@@ -15,7 +15,7 @@
  * (e.g. the O(n) chat lookup that used to scan every direct chat on the
  * platform) fail the suite rather than just running slowly.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -44,8 +44,6 @@ import {
   sendMessageSchema,
 } from "../lib/validation";
 import { readBody, readQuery } from "../lib/api";
-
-const MIGRATION = new URL("../db/migrations/0000_youthful_sabra.sql", import.meta.url);
 
 // ── Tiny assertion harness ───────────────────────────────────────────────────
 
@@ -76,10 +74,19 @@ class QueryCounter {
 
 async function buildDb() {
   const client = new PGlite();
-  const sql = readFileSync(MIGRATION, "utf8");
-  for (const raw of sql.split("--> statement-breakpoint")) {
-    const stmt = raw.trim();
-    if (stmt) await client.exec(stmt);
+  // Replay every drizzle migration in order (0000 → N) so the in-memory Postgres
+  // matches the current db/schema.ts exactly — the schema has grown since the
+  // initial migration (e.g. messages.pinned_at, contacts, login_events), and a
+  // stale base-only DDL would make inserts reference columns that don't exist.
+  const migrationFiles = readdirSync(new URL("../db/migrations", import.meta.url))
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  for (const file of migrationFiles) {
+    const sql = readFileSync(new URL(`../db/migrations/${file}`, import.meta.url), "utf8");
+    for (const raw of sql.split("--> statement-breakpoint")) {
+      const stmt = raw.trim();
+      if (stmt) await client.exec(stmt);
+    }
   }
   const counter = new QueryCounter();
   const pgDb = drizzle(client, { schema, logger: counter });

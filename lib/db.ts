@@ -54,11 +54,35 @@ function unavailableDb(): Db {
   });
 }
 
+/** Module-scoped name for the shared demo handle (see installDemoDb). */
+const DEMO_KEY = "__MATCHAT_DEMO_DB__";
+
+declare global {
+  var __MATCHAT_DEMO_DB__: unknown;
+}
+
+/**
+ * Used by instrumentation.ts to hand the booted in-memory demo database to the
+ * rest of the app. When set, createDb() returns it instead of a Neon client.
+ */
+export function installDemoDb(demoDb: unknown): void {
+  (globalThis as Record<string, unknown>)[DEMO_KEY] = demoDb;
+}
+
 function createDb(): Db {
   const databaseUrl = process.env.DATABASE_URL;
   if (databaseUrl) {
     return drizzle(neon(databaseUrl), { schema });
   }
+
+  // Demo mode (MATCHAT_DEMO=1 without DATABASE_URL): instrumentation boots a
+  // seeded in-memory Postgres before the server handles requests.
+  const demo = (globalThis as Record<string, unknown>)[DEMO_KEY];
+  if (demo) return demo as unknown as Db;
+
+  // Demo is expected to boot without DATABASE_URL, so don't warn here — the
+  // seeded handle is installed by instrumentation before real queries run.
+  if (process.env.MATCHAT_DEMO === "1") return unavailableDb();
 
   if (process.env.NODE_ENV === "production") {
     console.error("⚠️  DATABASE_URL is missing — every database query will fail.");

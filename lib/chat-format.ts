@@ -12,8 +12,28 @@ export interface ChatPeer {
   name: string | null;
   displayName: string | null;
   image: string | null;
+  bio: string | null;
   isOnline: boolean;
   lastSeen: string | null;
+}
+
+/**
+ * A person's profile (self or a contact) for the profile drawer and the
+ * "me" endpoint. Dates are ISO-8601 strings over the wire.
+ */
+export interface ProfileSummary {
+  id: string;
+  username: string;
+  name: string | null;
+  displayName: string | null;
+  image: string | null;
+  bio: string | null;
+  email?: string | null;
+  isOnline: boolean;
+  lastSeen: string | null;
+  createdAt: string;
+  /** Is this the signed-in user themselves? */
+  isSelf?: boolean;
 }
 
 export interface ChatSummary {
@@ -30,12 +50,30 @@ export interface ChatSummary {
   peer: ChatPeer | null;
 }
 
+export interface MessageReactionSummary {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
+export interface MessageReplyPreview {
+  id: string;
+  senderId: string;
+  senderName: string | null;
+  senderUsername: string | null;
+  content: string | null;
+  deletedAt: string | null;
+}
+
 export interface MessageRow {
   id: string;
   chatId: string;
   senderId: string;
   content: string | null;
   type: string;
+  replyToId: string | null;
+  replyTo: MessageReplyPreview | null;
+  reactions: MessageReactionSummary[];
   editedAt: string | null;
   deletedAt: string | null;
   createdAt: string;
@@ -50,6 +88,7 @@ export interface UserSummary {
   name: string | null;
   displayName: string | null;
   image: string | null;
+  bio?: string | null;
 }
 
 /** Best available title for a chat. */
@@ -90,9 +129,75 @@ export function initials(label: string): string {
  */
 export function mergeMessages(existing: MessageRow[], incoming: MessageRow[]): MessageRow[] {
   if (incoming.length === 0) return existing;
-  const seen = new Set(existing.map((m) => m.id));
-  const added = incoming.filter((m) => !seen.has(m.id));
-  return added.length === 0 ? existing : [...existing, ...added];
+  const byId = new Map(existing.map((m) => [m.id, m]));
+  let changed = false;
+  for (const message of incoming) {
+    const current = byId.get(message.id);
+    if (!current) {
+      byId.set(message.id, message);
+      changed = true;
+      continue;
+    }
+
+    // Polling and mutations can return existing rows with changed metadata
+    // (edits, deletes, reactions). Replace only when the row actually changed
+    // so React Query can still skip no-op renders.
+    if (JSON.stringify(current) !== JSON.stringify(message)) {
+      byId.set(message.id, message);
+      changed = true;
+    }
+  }
+  return changed ? Array.from(byId.values()) : existing;
+}
+
+/**
+ * Human "last seen" phrasing, Telegram-style ("last seen recently",
+ * "last seen 5 minutes ago", "last seen yesterday at 14:03"…).
+ */
+export function lastSeenText(iso: string | null | undefined, now = Date.now()): string | null {
+  if (!iso) return null;
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return null;
+  const diffSec = Math.max(0, Math.round((now - then) / 1000));
+
+  const prefix = "last seen ";
+  if (diffSec < 30) return prefix + "now";
+  if (diffSec < 3600) {
+    const m = Math.max(1, Math.round(diffSec / 60));
+    return prefix + `${m} ${m === 1 ? "minute" : "minutes"} ago`;
+  }
+  const d = new Date(then);
+  const nowD = new Date(now);
+  const sameDay = d.toDateString() === nowD.toDateString();
+  if (sameDay) {
+    const h = Math.floor(diffSec / 3600);
+    return prefix + `${h} ${h === 1 ? "hour" : "hours"} ago`;
+  }
+  const yesterday = new Date(now - 86_400_000);
+  if (d.toDateString() === yesterday.toDateString()) {
+    return prefix + `yesterday at ${d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
+  }
+  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return prefix + `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })} at ${time}`;
+}
+
+/** Short relative label for chat headers ("online", "last seen 5m ago"). */
+export function presenceLabel(
+  peer: { isOnline: boolean; lastSeen?: string | null },
+  now = Date.now()
+): { text: string; online: boolean } {
+  if (peer.isOnline) return { text: "online", online: true };
+  if (peer.lastSeen) {
+    const diffSec = Math.round((now - new Date(peer.lastSeen).getTime()) / 1000);
+    if (diffSec < 60) return { text: "recently", online: false };
+    if (diffSec < 3600) return { text: `${Math.max(1, Math.round(diffSec / 60))}m ago`, online: false };
+    if (diffSec < 86_400) {
+      const h = Math.floor(diffSec / 3600);
+      return { text: `${h}h ago`, online: false };
+    }
+    return { text: new Date(peer.lastSeen).toLocaleDateString(undefined, { month: "short", day: "numeric" }), online: false };
+  }
+  return { text: "offline", online: false };
 }
 
 /** Compact relative timestamp for chat lists and message bubbles. */

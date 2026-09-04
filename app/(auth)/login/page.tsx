@@ -1,8 +1,12 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn } from "@/lib/auth-client";
+import { AuthShell } from "@/components/auth/AuthShell";
+
+const DEMO = process.env.NEXT_PUBLIC_MATCHAT_DEMO === "1";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -15,17 +19,12 @@ export default function LoginPage() {
     e.preventDefault();
     setError("");
     setLoading(true);
-
     try {
-      const result = await signIn.email({
-        email,
-        password,
-      });
-
+      const result = await signIn.email({ email, password });
       if (result.error) {
         setError(result.error.message || "Login failed");
       } else {
-        router.push("/app");
+        router.push("/");
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "An error occurred");
@@ -35,60 +34,78 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#0a0a0a] text-white p-4">
-      <div className="w-full max-w-md space-y-8">
-        <div className="text-center">
-          <h1 className="text-3xl font-bold">MatChat</h1>
-          <p className="text-white/60 mt-2">Sign in to continue</p>
-        </div>
+    <AuthShell showDemo={DEMO}>
+      <h2 className="text-xl font-bold text-ink">Welcome back</h2>
+      <p className="mt-0.5 text-sm text-mist">Sign in to keep the conversation going.</p>
 
-        <form onSubmit={handleSubmit} className="space-y-6">
-          {error && (
-            <div className="p-3 bg-red-500/10 border border-red-500/20 text-red-400 rounded-lg text-sm">
-              {error}
-            </div>
-          )}
-
-          <div>
-            <label className="block text-sm font-medium mb-2">Email</label>
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-white/30"
-              placeholder="you@example.com"
-            />
+      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+        {error && (
+          <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
+            {error}
           </div>
+        )}
 
-          <div>
-            <label className="block text-sm font-medium mb-2">Password</label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-white/30"
-              placeholder="••••••••"
-            />
-          </div>
+        <Field label="Email">
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            autoComplete="email"
+            className="mc-input"
+            placeholder="you@example.com"
+          />
+        </Field>
 
+        <Field label="Password">
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            autoComplete="current-password"
+            className="mc-input"
+            placeholder="••••••••"
+          />
+        </Field>
+
+        {DEMO && (
           <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 bg-white text-black font-semibold rounded-xl disabled:opacity-50"
+            type="button"
+            onClick={() => {
+              setEmail("demo@matchat.app");
+              setPassword("demo1234");
+            }}
+            className="w-full rounded-xl bg-panel-2 py-2.5 text-center text-sm font-medium text-accent transition-colors hover:bg-elev"
           >
-            {loading ? "Signing in..." : "Sign In"}
+            Fill in the demo account
           </button>
-        </form>
+        )}
 
-        <p className="text-center text-sm text-white/60">
-          Don&apos;t have an account?{" "}
-          <a href="/register" className="text-white underline">
-            Sign up
-          </a>
-        </p>
-      </div>
+        <button
+          type="submit"
+          disabled={loading}
+          className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white shadow-[0_10px_30px_-8px_rgba(47,155,255,0.7)] transition-all hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
+        >
+          {loading ? "Signing in…" : "Sign in"}
+        </button>
+      </form>
+
+      <p className="mt-6 text-center text-sm text-mist">
+        Don&apos;t have an account?{" "}
+        <Link href="/register" className="font-semibold text-accent hover:underline">
+          Create one
+        </Link>
+      </p>
+    </AuthShell>
+  );
+}
+
+export function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <span className="mb-1.5 block text-[13px] font-medium text-mist">{label}</span>
+      {children}
     </div>
   );
 }

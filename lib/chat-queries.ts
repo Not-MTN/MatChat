@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { mergeMessages } from "@/lib/chat-format";
-import type { ChatSummary, MessageRow, UserSummary } from "@/lib/chat-format";
+import type { ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
 import {
   CHATS_POLL_MS,
   MESSAGES_POLL_MS,
@@ -34,7 +34,12 @@ export const chatKeys = {
   chats: ["chats"] as const,
   messages: (chatId: string) => ["messages", chatId] as const,
   userSearch: (term: string) => ["user-search", term] as const,
+  me: ["me"] as const,
+  userProfile: (userId: string) => ["user-profile", userId] as const,
 };
+
+const FULL_THREAD_REFRESH_MS = 15_000;
+const lastFullMessageRefresh = new Map<string, number>();
 
 export class ApiError extends Error {
   readonly status: number;
@@ -54,6 +59,19 @@ async function getJson<T>(url: string): Promise<T> {
   return body as T;
 }
 
+async function patchJson<T>(url: string, payload: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+  }
+  return body as T;
+}
+
 async function postJson<T>(url: string, payload: unknown): Promise<T> {
   const res = await fetch(url, {
     method: "POST",
@@ -65,6 +83,45 @@ async function postJson<T>(url: string, payload: unknown): Promise<T> {
     throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
   }
   return body as T;
+}
+
+async function deleteJson<T>(url: string): Promise<T> {
+  const res = await fetch(url, { method: "DELETE" });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+  }
+  return body as T;
+}
+
+function replaceMessage(existing: MessageRow[] | undefined, message: MessageRow): MessageRow[] {
+  const current = existing ?? [];
+  return current.some((m) => m.id === message.id)
+    ? current.map((m) => (m.id === message.id ? message : m))
+    : mergeMessages(current, [message]);
+}
+
+function updateMessageLocally(
+  existing: MessageRow[] | undefined,
+  messageId: string,
+  updater: (message: MessageRow) => MessageRow
+): MessageRow[] | undefined {
+  if (!existing) return existing;
+  return existing.map((message) => (message.id === messageId ? updater(message) : message));
+}
+
+function toggleReactionLocally(message: MessageRow, emoji: string): MessageRow {
+  const reactions = [...message.reactions];
+  const idx = reactions.findIndex((r) => r.emoji === emoji);
+  if (idx === -1) {
+    reactions.push({ emoji, count: 1, reactedByMe: true });
+  } else {
+    const current = reactions[idx];
+    const nextCount = current.reactedByMe ? current.count - 1 : current.count + 1;
+    if (nextCount <= 0) reactions.splice(idx, 1);
+    else reactions[idx] = { ...current, count: nextCount, reactedByMe: !current.reactedByMe };
+  }
+  return { ...message, reactions };
 }
 
 /** The caller's conversations, most recently active first. */
@@ -98,16 +155,21 @@ export function useMessages(chatId: string | null) {
       const existing = queryClient.getQueryData<MessageRow[]>(key) ?? [];
       const last = existing[existing.length - 1];
 
-      const url = last
-        ? `/api/messages?chatId=${encodeURIComponent(chatId)}` +
-          `&after=${encodeURIComponent(last.createdAt)}` +
-          `&afterId=${encodeURIComponent(last.id)}`
-        : `/api/messages?chatId=${encodeURIComponent(chatId)}`;
+      const baseUrl = `/api/messages?chatId=${encodeURIComponent(chatId)}`;
+      const now = Date.now();
+      const needsFullRefresh = !last || now - (lastFullMessageRefresh.get(chatId) ?? 0) > FULL_THREAD_REFRESH_MS;
+      const url =
+        last && !needsFullRefresh
+          ? baseUrl +
+            `&after=${encodeURIComponent(last.createdAt)}` +
+            `&afterId=${encodeURIComponent(last.id)}`
+          : baseUrl;
 
       const fresh = await getJson<MessageRow[]>(url);
+      if (needsFullRefresh) lastFullMessageRefresh.set(chatId, now);
 
-      // Initial load replaces the cache; polls merge into it.
-      return last ? mergeMessages(existing, fresh) : fresh;
+      // Initial/full refreshes replace recent metadata; cursor polls merge in new rows.
+      return last && !needsFullRefresh ? mergeMessages(existing, fresh) : fresh;
     },
   });
 }
@@ -117,7 +179,10 @@ export function useSendMessage(chatId: string | null) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (content: string) => postJson<MessageRow>("/api/messages", { chatId, content }),
+    mutationFn: (input: string | { content: string; replyToId?: string | null }) => {
+      const payload = typeof input === "string" ? { chatId, content: input } : { chatId, ...input };
+      return postJson<MessageRow>("/api/messages", payload);
+    },
     onSuccess: (message) => {
       if (!chatId) return;
       const key = chatKeys.messages(chatId);
@@ -125,6 +190,124 @@ export function useSendMessage(chatId: string | null) {
       // The chat's position and preview in the sidebar just changed.
       queryClient.invalidateQueries({ queryKey: chatKeys.chats });
     },
+  });
+}
+
+export function useEditMessage(chatId: string | null) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ messageId, content }: { messageId: string; content: string }) =>
+      patchJson<MessageRow>(`/api/messages/${encodeURIComponent(messageId)}`, { content }),
+    onMutate: async ({ messageId, content }) => {
+      if (!chatId) return { previous: undefined };
+      const key = chatKeys.messages(chatId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<MessageRow[]>(key);
+      queryClient.setQueryData<MessageRow[]>(key, (prev) =>
+        updateMessageLocally(prev, messageId, (message) => ({
+          ...message,
+          content,
+          editedAt: new Date().toISOString(),
+        }))
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      if (!chatId || !context?.previous) return;
+      queryClient.setQueryData(chatKeys.messages(chatId), context.previous);
+    },
+    onSuccess: (message) => {
+      if (!chatId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) => replaceMessage(prev, message));
+    },
+  });
+}
+
+export function useDeleteMessage(chatId: string | null) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (messageId: string) => deleteJson<MessageRow>(`/api/messages/${encodeURIComponent(messageId)}`),
+    onMutate: async (messageId) => {
+      if (!chatId) return { previous: undefined };
+      const key = chatKeys.messages(chatId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<MessageRow[]>(key);
+      queryClient.setQueryData<MessageRow[]>(key, (prev) =>
+        updateMessageLocally(prev, messageId, (message) => ({
+          ...message,
+          content: null,
+          deletedAt: new Date().toISOString(),
+        }))
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      if (!chatId || !context?.previous) return;
+      queryClient.setQueryData(chatKeys.messages(chatId), context.previous);
+    },
+    onSuccess: (message) => {
+      if (!chatId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) => replaceMessage(prev, message));
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+export function useToggleReaction(chatId: string | null) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ messageId, emoji }: { messageId: string; emoji: string }) =>
+      postJson<MessageRow>(`/api/messages/${encodeURIComponent(messageId)}/reactions`, { emoji }),
+    onMutate: async ({ messageId, emoji }) => {
+      if (!chatId) return { previous: undefined };
+      const key = chatKeys.messages(chatId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<MessageRow[]>(key);
+      queryClient.setQueryData<MessageRow[]>(key, (prev) =>
+        updateMessageLocally(prev, messageId, (message) => toggleReactionLocally(message, emoji))
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      if (!chatId || !context?.previous) return;
+      queryClient.setQueryData(chatKeys.messages(chatId), context.previous);
+    },
+    onSuccess: (message) => {
+      if (!chatId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) => replaceMessage(prev, message));
+    },
+  });
+}
+
+/** The signed-in user's profile (used by the menu, sidebar and profile sheet). */
+export function useMe() {
+  return useQuery({
+    queryKey: chatKeys.me,
+    queryFn: () => getJson<ProfileSummary>("/api/me"),
+  });
+}
+
+/** Update my display name / bio / avatar. Refetches /api/me on success. */
+export function useUpdateMe() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { displayName?: string; bio?: string; image?: string | null }) =>
+      patchJson<ProfileSummary>("/api/me", fields),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.me });
+    },
+  });
+}
+
+/** A contact's public profile for the profile drawer. */
+export function useUserProfile(userId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.userProfile(userId ?? ""),
+    queryFn: () => getJson<ProfileSummary>(`/api/users/${encodeURIComponent(userId!)}`),
+    enabled: !!userId,
   });
 }
 

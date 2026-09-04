@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, like, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
-import { chats, chatParticipants, messages, users } from "@/db/schema";
+import { chats, chatParticipants, messages, reactions, users } from "@/db/schema";
 
 /**
  * Database query layer.
@@ -21,8 +21,8 @@ import { chats, chatParticipants, messages, users } from "@/db/schema";
 // pulling Drizzle into the browser bundle. Re-exported here for convenience.
 // All date fields are normalised to ISO-8601 strings, so these shapes are
 // exactly what the API returns over the wire.
-export type { ChatPeer, ChatSummary, MessageRow, UserSummary } from "@/lib/chat-format";
-import type { ChatPeer, ChatSummary, MessageRow, UserSummary } from "@/lib/chat-format";
+export type { ChatPeer, ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
+import type { ChatPeer, ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
 
 // ── Chats ────────────────────────────────────────────────────────────────────
 
@@ -70,6 +70,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         name: users.name,
         displayName: users.displayName,
         image: users.image,
+        bio: users.bio,
         isOnline: users.isOnline,
         lastSeen: users.lastSeen,
       })
@@ -86,6 +87,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         name: p.name,
         displayName: p.displayName,
         image: p.image,
+        bio: p.bio,
         isOnline: p.isOnline,
         lastSeen: p.lastSeen?.toISOString() ?? null,
       });
@@ -142,6 +144,85 @@ export async function findDirectChat(
 export async function userExists(db: Db, userId: string): Promise<boolean> {
   const [row] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1);
   return !!row;
+}
+
+/** A single user's full public profile (used by the contact profile drawer). */
+export async function getUserProfile(db: Db, userId: string): Promise<ProfileSummary | null> {
+  const [row] = await db
+    .select({
+      id: users.id,
+      username: users.username,
+      name: users.name,
+      displayName: users.displayName,
+      image: users.image,
+      bio: users.bio,
+      isOnline: users.isOnline,
+      lastSeen: users.lastSeen,
+      createdAt: users.createdAt,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    name: row.name,
+    displayName: row.displayName,
+    image: row.image,
+    bio: row.bio,
+    isOnline: row.isOnline,
+    lastSeen: row.lastSeen?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+/**
+ * The signed-in user's full profile, including private fields like email.
+ */
+export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSummary | null> {
+  const [row] = await db
+    .select({
+      id: users.id,
+      username: users.username,
+      email: users.email,
+      name: users.name,
+      displayName: users.displayName,
+      image: users.image,
+      bio: users.bio,
+      isOnline: users.isOnline,
+      lastSeen: users.lastSeen,
+      createdAt: users.createdAt,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    name: row.name,
+    displayName: row.displayName,
+    image: row.image,
+    bio: row.bio,
+    email: row.email,
+    isOnline: row.isOnline,
+    lastSeen: row.lastSeen?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+    isSelf: true,
+  };
+}
+
+/** Update editable profile fields for the signed-in user. Returns updated profile. */
+export async function updateProfile(
+  db: Db,
+  userId: string,
+  fields: { displayName?: string | null; bio?: string | null; image?: string | null }
+): Promise<ProfileSummary | null> {
+  await db.update(users).set(fields).where(eq(users.id, userId));
+  return getSelfProfile(db, userId);
 }
 
 export async function createDirectChat(db: Db, userA: string, userB: string): Promise<string> {
@@ -209,6 +290,7 @@ const messageSelect = {
   senderId: messages.senderId,
   content: messages.content,
   type: messages.type,
+  replyToId: messages.replyToId,
   editedAt: messages.editedAt,
   deletedAt: messages.deletedAt,
   createdAt: messages.createdAt,
@@ -217,34 +299,108 @@ const messageSelect = {
   senderImage: users.image,
 } as const;
 
-function toMessageRow(m: {
+type RawMessageRow = {
   id: string;
   chatId: string;
   senderId: string;
   content: string | null;
   type: string;
+  replyToId: string | null;
   editedAt: Date | null;
   deletedAt: Date | null;
   createdAt: Date;
   senderUsername: string | null;
   senderName: string | null;
   senderImage: string | null;
-}): MessageRow {
+};
+
+type RawReplyPreview = {
+  id: string;
+  senderId: string;
+  senderName: string | null;
+  senderUsername: string | null;
+  content: string | null;
+  deletedAt: Date | null;
+};
+
+function toMessageRow(
+  m: RawMessageRow,
+  opts: {
+    reactions?: MessageRow["reactions"];
+    replyTo?: RawReplyPreview | null;
+  } = {}
+): MessageRow {
   return {
     ...m,
+    replyTo: opts.replyTo
+      ? {
+          ...opts.replyTo,
+          deletedAt: opts.replyTo.deletedAt?.toISOString() ?? null,
+        }
+      : null,
+    reactions: opts.reactions ?? [],
     createdAt: m.createdAt.toISOString(),
     editedAt: m.editedAt?.toISOString() ?? null,
     deletedAt: m.deletedAt?.toISOString() ?? null,
   };
 }
 
+async function hydrateMessages(db: Db, rows: RawMessageRow[], currentUserId: string): Promise<MessageRow[]> {
+  if (rows.length === 0) return [];
+
+  const messageIds = rows.map((r) => r.id);
+  const reactionRows = await db
+    .select({ messageId: reactions.messageId, userId: reactions.userId, emoji: reactions.emoji })
+    .from(reactions)
+    .where(inArray(reactions.messageId, messageIds));
+
+  const reactionMap = new Map<string, Map<string, { count: number; reactedByMe: boolean }>>();
+  for (const r of reactionRows) {
+    const byEmoji = reactionMap.get(r.messageId) ?? new Map<string, { count: number; reactedByMe: boolean }>();
+    const item = byEmoji.get(r.emoji) ?? { count: 0, reactedByMe: false };
+    item.count += 1;
+    if (r.userId === currentUserId) item.reactedByMe = true;
+    byEmoji.set(r.emoji, item);
+    reactionMap.set(r.messageId, byEmoji);
+  }
+
+  const replyIds = Array.from(new Set(rows.map((r) => r.replyToId).filter((id): id is string => !!id)));
+  const replyMap = new Map<string, RawReplyPreview>();
+  if (replyIds.length > 0) {
+    const replyRows = await db
+      .select({
+        id: messages.id,
+        senderId: messages.senderId,
+        senderName: users.name,
+        senderUsername: users.username,
+        content: messages.content,
+        deletedAt: messages.deletedAt,
+      })
+      .from(messages)
+      .innerJoin(users, eq(users.id, messages.senderId))
+      .where(inArray(messages.id, replyIds));
+    for (const r of replyRows) replyMap.set(r.id, r);
+  }
+
+  return rows.map((row) => {
+    const byEmoji = reactionMap.get(row.id);
+    const reactionSummary = byEmoji
+      ? Array.from(byEmoji.entries()).map(([emoji, data]) => ({ emoji, ...data }))
+      : [];
+    return toMessageRow(row, { reactions: reactionSummary, replyTo: row.replyToId ? replyMap.get(row.replyToId) ?? null : null });
+  });
+}
+
 /** Newest `limit` messages of a chat, returned oldest-first for rendering. */
 export async function listMessages(
   db: Db,
   chatId: string,
+  currentUserIdOrLimit: string | number = "",
   limit: number = DEFAULT_MESSAGES_PER_PAGE
 ): Promise<MessageRow[]> {
-  const capped = normalizeLimit(limit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
+  const currentUserId = typeof currentUserIdOrLimit === "string" ? currentUserIdOrLimit : "";
+  const effectiveLimit = typeof currentUserIdOrLimit === "number" ? currentUserIdOrLimit : limit;
+  const capped = normalizeLimit(effectiveLimit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
 
   const rows = await db
     .select(messageSelect)
@@ -254,7 +410,7 @@ export async function listMessages(
     .orderBy(desc(messages.createdAt))
     .limit(capped);
 
-  return rows.reverse().map(toMessageRow);
+  return hydrateMessages(db, rows.reverse(), currentUserId);
 }
 
 /**
@@ -273,10 +429,16 @@ export async function listMessages(
 export async function listMessagesSince(
   db: Db,
   chatId: string,
-  after: { createdAt: string; id: string },
+  currentUserIdOrAfter: string | { createdAt: string; id: string },
+  afterOrLimit?: { createdAt: string; id: string } | number,
   limit: number = DEFAULT_MESSAGES_PER_PAGE
 ): Promise<MessageRow[]> {
-  const capped = normalizeLimit(limit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
+  const currentUserId = typeof currentUserIdOrAfter === "string" ? currentUserIdOrAfter : "";
+  const after = typeof currentUserIdOrAfter === "string"
+    ? (afterOrLimit as { createdAt: string; id: string })
+    : currentUserIdOrAfter;
+  const effectiveLimit = typeof afterOrLimit === "number" ? afterOrLimit : limit;
+  const capped = normalizeLimit(effectiveLimit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
   const cursorTime = new Date(after.createdAt);
 
   const rows = await db
@@ -292,14 +454,15 @@ export async function listMessagesSince(
     .orderBy(messages.createdAt, messages.id)
     .limit(capped);
 
-  return rows.map(toMessageRow);
+  return hydrateMessages(db, rows, currentUserId);
 }
 
 export async function createMessage(
   db: Db,
   chatId: string,
   senderId: string,
-  content: string
+  content: string,
+  replyToId?: string | null
 ): Promise<MessageRow> {
   // createdAt is set explicitly rather than relying on the column's defaultNow().
   // Postgres stores microsecond precision, but the Node driver parses timestamps
@@ -312,25 +475,89 @@ export async function createMessage(
 
   const [row] = await db
     .insert(messages)
-    .values({ chatId, senderId, content, type: "text", createdAt })
+    .values({ chatId, senderId, content, replyToId: replyToId ?? null, type: "text", createdAt })
     .returning();
 
   // Keeps chat lists ordered by recency without a second round trip to read it.
   await db.update(chats).set({ lastMessageAt: row.createdAt }).where(eq(chats.id, chatId));
 
-  return {
-    id: row.id,
-    chatId: row.chatId,
-    senderId: row.senderId,
-    content: row.content,
-    type: row.type,
-    editedAt: null,
-    deletedAt: null,
-    createdAt: row.createdAt.toISOString(),
-    senderUsername: null,
-    senderName: null,
-    senderImage: null,
-  };
+  const message = await getMessageForUser(db, row.id, senderId);
+  if (!message) throw new Error("Created message could not be read");
+  return message;
+}
+
+export async function getMessageForUser(
+  db: Db,
+  messageId: string,
+  userId: string
+): Promise<MessageRow | null> {
+  const rows = await db
+    .select(messageSelect)
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chatParticipants, eq(chatParticipants.chatId, messages.chatId))
+    .where(and(eq(messages.id, messageId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+
+  const [message] = await hydrateMessages(db, rows, userId);
+  return message ?? null;
+}
+
+export async function updateMessageContent(
+  db: Db,
+  messageId: string,
+  userId: string,
+  content: string
+): Promise<MessageRow | null> {
+  const existing = await getMessageForUser(db, messageId, userId);
+  if (!existing || existing.senderId !== userId || existing.deletedAt) return null;
+
+  await db
+    .update(messages)
+    .set({ content, editedAt: new Date() })
+    .where(and(eq(messages.id, messageId), eq(messages.senderId, userId)));
+
+  return getMessageForUser(db, messageId, userId);
+}
+
+export async function softDeleteMessage(
+  db: Db,
+  messageId: string,
+  userId: string
+): Promise<MessageRow | null> {
+  const existing = await getMessageForUser(db, messageId, userId);
+  if (!existing || existing.senderId !== userId || existing.deletedAt) return null;
+
+  await db
+    .update(messages)
+    .set({ content: null, deletedAt: new Date() })
+    .where(and(eq(messages.id, messageId), eq(messages.senderId, userId)));
+
+  return getMessageForUser(db, messageId, userId);
+}
+
+export async function toggleReaction(
+  db: Db,
+  messageId: string,
+  userId: string,
+  emoji: string
+): Promise<MessageRow | null> {
+  const existing = await getMessageForUser(db, messageId, userId);
+  if (!existing || existing.deletedAt) return null;
+
+  const [current] = await db
+    .select({ id: reactions.id })
+    .from(reactions)
+    .where(and(eq(reactions.messageId, messageId), eq(reactions.userId, userId), eq(reactions.emoji, emoji)))
+    .limit(1);
+
+  if (current) {
+    await db.delete(reactions).where(eq(reactions.id, current.id));
+  } else {
+    await db.insert(reactions).values({ messageId, userId, emoji });
+  }
+
+  return getMessageForUser(db, messageId, userId);
 }
 
 // ── Users ────────────────────────────────────────────────────────────────────
@@ -367,6 +594,7 @@ export async function searchUsers(
       name: users.name,
       displayName: users.displayName,
       image: users.image,
+      bio: users.bio,
     })
     .from(users)
     .where(

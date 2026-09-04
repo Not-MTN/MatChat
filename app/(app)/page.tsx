@@ -1,91 +1,128 @@
 "use client";
 import React, { useState } from "react";
-import { Sidebar } from "@/components/chat/Sidebar";
-import { ChatList } from "@/components/chat/ChatList";
+import { ChatListSidebar } from "@/components/chat/ChatListSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { NewChatModal } from "@/components/chat/NewChatModal";
+import { MenuDrawer } from "@/components/chat/MenuDrawer";
+import { EditProfileModal } from "@/components/profile/EditProfileModal";
+import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
 import { useChats } from "@/lib/chat-queries";
 import { useCurrentUserId } from "@/lib/current-user";
 
 export default function ChatApp() {
-  // Provided by app/(app)/layout.tsx from the already-validated server session,
-  // so no extra client round trip to find out who is signed in.
+  // Provided by app/(app)/layout.tsx from the already-validated server session.
   const currentUserId = useCurrentUserId();
 
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editProfile, setEditProfile] = useState(false);
+  const [profileUserId, setProfileUserId] = useState<string | null>(null);
 
-  // Polled on an interval by React Query, so a new conversation started by
-  // someone else appears here without a reload.
   const { data: chats = [], isLoading, isError, error, refetch } = useChats();
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
 
+  // Responsive: on phones the list is replaced by the thread once one is open.
+  const showList = !activeChatId;
+
   return (
     <>
-      <Sidebar onNewChat={() => setShowNew(true)} />
-
       <div
-        className={`w-full md:w-80 border-r border-white/10 bg-[#0f0f0f] flex-col ${
-          activeChatId ? "hidden md:flex" : "flex"
-        }`}
+        className={`${
+          showList ? "flex w-full " : "hidden "
+        }md:flex md:w-[340px] h-full shrink-0 flex-col border-r border-line bg-panel`}
       >
-        <div className="p-4 border-b border-white/10 flex items-center justify-between">
-          <div className="font-semibold">Chats</div>
-          <button
-            onClick={() => setShowNew(true)}
-            className="text-xs px-3 py-1 bg-white/10 rounded-full hover:bg-white/20"
-          >
-            + New
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-auto">
-          {isError && (
-            <div className="p-4 text-sm text-red-400">
-              {(error as Error)?.message ?? "Couldn't load conversations"}
-              <button onClick={() => refetch()} className="ml-2 underline">
-                Retry
-              </button>
-            </div>
-          )}
-
-          {isLoading ? (
-            <div className="p-4 text-sm text-muted-foreground">Loading conversations…</div>
-          ) : (
-            <ChatList
-              chats={chats}
-              activeId={activeChatId ?? undefined}
-              onSelect={setActiveChatId}
-            />
-          )}
-        </div>
+        <ChatListSidebar
+          chats={chats}
+          activeId={activeChatId ?? undefined}
+          onSelect={setActiveChatId}
+          onOpen={(c) => c.peer && setProfileUserId(c.peer.id)}
+          onNewChat={() => setShowNew(true)}
+          onMenu={() => setMenuOpen(true)}
+          onMyProfile={() => setEditProfile(true)}
+          loading={isLoading}
+        />
       </div>
 
-      <div className={`flex-1 min-w-0 flex-col ${activeChatId ? "flex" : "hidden md:flex"}`}>
-        {activeChatId ? (
+      <div
+        className={`${
+          activeChatId ? "flex " : "hidden "
+        }md:flex h-full min-w-0 flex-1 flex-col`}
+      >
+        {isError && !activeChat && (
+          <div className="m-4 flex items-center gap-3 rounded-xl bg-danger/10 p-3 text-sm text-danger">
+            <span className="flex-1">{(error as Error)?.message ?? "Couldn't load conversations"}</span>
+            <button onClick={() => refetch()} className="font-semibold underline">
+              Retry
+            </button>
+          </div>
+        )}
+
+        {activeChatId && activeChat ? (
           <ChatWindow
-            chatId={activeChatId}
+            chatId={activeChat.id}
             chat={activeChat}
             currentUserId={currentUserId ?? undefined}
             onBack={() => setActiveChatId(null)}
+            onOpenProfile={() => {
+              if (activeChat.peer) setProfileUserId(activeChat.peer.id);
+              else setEditProfile(true);
+            }}
           />
-        ) : (
-          <div className="flex-1 flex items-center justify-center text-muted-foreground">
-            Select or create a chat
-          </div>
-        )}
+        ) : !activeChatId ? (
+          <EmptyState hasError={isError} />
+        ) : null}
       </div>
 
-      {showNew && (
-        <NewChatModal
-          onClose={() => setShowNew(false)}
-          onChatCreated={(chatId) => {
-            setActiveChatId(chatId);
-            setShowNew(false);
-          }}
-        />
-      )}
+      {/* Overlays */}
+      <NewChatModal
+        open={showNew}
+        onClose={() => setShowNew(false)}
+        onChatCreated={(id) => {
+          setActiveChatId(id);
+          setShowNew(false);
+        }}
+      />
+
+      <MenuDrawer
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        onNewChat={() => setShowNew(true)}
+        onEditProfile={() => setEditProfile(true)}
+      />
+
+      <EditProfileModal open={editProfile} onClose={() => setEditProfile(false)} />
+
+      <ContactProfileModal
+        open={!!profileUserId}
+        onClose={() => setProfileUserId(null)}
+        userId={profileUserId}
+      />
     </>
+  );
+}
+
+/** The friendly branded state shown before any chat is opened (desktop). */
+function EmptyState({ hasError }: { hasError?: boolean }) {
+  return (
+    <div className="chat-backdrop flex h-full flex-1 flex-col items-center justify-center px-8 text-center">
+      <div className="flex h-20 w-20 items-center justify-center rounded-[26px] bg-accent text-white shadow-[0_18px_50px_-12px_rgba(47,155,255,0.7)]">
+        <svg width="40" height="40" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 1 3 6v6c0 5 3.8 9.3 9 11 5.2-1.7 9-6 9-11V6L12 1z" opacity="0.95" />
+        </svg>
+      </div>
+      <h2 className="mt-6 text-2xl font-bold text-ink">Welcome to MatChat</h2>
+      <p className="mt-2 max-w-sm text-[15px] leading-relaxed text-mist">
+        Pick a conversation from the list to keep messaging, or tap the pencil to start a new chat.
+      </p>
+
+      {!hasError && (
+        <div className="mt-8 flex items-center gap-2 rounded-full border border-line bg-panel px-4 py-2 text-sm text-fog">
+          <span className="h-2 w-2 rounded-full bg-online" />
+          Everything is end-to-end between your accounts
+        </div>
+      )}
+    </div>
   );
 }

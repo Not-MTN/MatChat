@@ -17,7 +17,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   return (
     <CurrentUserProvider userId={session.user.id}>
-      <div className="flex h-screen overflow-hidden bg-[#0a0a0a] text-white">{children}</div>
+      <div className="flex h-dvh overflow-hidden bg-canvas text-ink">{children}</div>
     </CurrentUserProvider>
   );
 }

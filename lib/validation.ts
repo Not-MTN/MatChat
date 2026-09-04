@@ -25,6 +25,19 @@ export const sendMessageSchema = z.object({
     .trim()
     .min(1, "Message cannot be empty")
     .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
+  replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
+});
+
+export const updateMessageSchema = z.object({
+  content: z
+    .string()
+    .trim()
+    .min(1, "Message cannot be empty")
+    .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
+});
+
+export const reactionSchema = z.object({
+  emoji: z.string().trim().min(1, "Emoji is required").max(24, "Emoji is too long"),
 });
 
 export const listMessagesQuerySchema = z
@@ -50,4 +63,20 @@ export const listMessagesQuerySchema = z
 export const searchUsersQuerySchema = z.object({
   q: z.string().max(100).optional().default(""),
   limit: z.coerce.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
+});
+
+export const updateProfileSchema = z.object({
+  displayName: z
+    .string()
+    .trim()
+    .max(64, "Display name cannot exceed 64 characters")
+    .optional(),
+  bio: z.string().trim().max(320, "Bio cannot exceed 320 characters").optional(),
+  image: z
+    .union([
+      z.string().trim().max(2048),
+      z.literal("").transform(() => null),
+      z.null(),
+    ])
+    .optional(),
 });

@@ -44,6 +44,8 @@ import {
   sendMessageSchema,
 } from "../lib/validation";
 import { readBody, readQuery } from "../lib/api";
+import { AUTH_HOME_PATH, buildAuthScreenHref, getPostAuthRedirect } from "../lib/auth-redirect";
+import { getAllowedAuthHosts, getAuthFallbackUrl, getConfiguredAuthUrls, getTrustedAuthOrigins } from "../lib/auth-hosts";
 
 const MIGRATION = new URL("../db/migrations/0000_youthful_sabra.sql", import.meta.url);
 
@@ -594,6 +596,56 @@ async function main() {
     selfChat.success,
     "schema accepts a self-targeted id (the route rejects it separately with a 400)"
   );
+
+  // ══ 8. AUTH REDIRECT SANITISING ═══════════════════════════════════════════
+  section("8. Auth redirect sanitising");
+
+  check(getPostAuthRedirect(null) === AUTH_HOME_PATH, "missing redirect falls back to /");
+  check(getPostAuthRedirect("/chats/abc") === "/chats/abc", "relative in-app redirects are preserved");
+  check(
+    getPostAuthRedirect("https://evil.example/phish") === AUTH_HOME_PATH,
+    "absolute URLs are rejected to prevent open redirects"
+  );
+  check(
+    getPostAuthRedirect("//evil.example/phish") === AUTH_HOME_PATH,
+    "protocol-relative URLs are rejected"
+  );
+  check(getPostAuthRedirect("/login") === AUTH_HOME_PATH, "auth screens never redirect back to themselves");
+  check(
+    buildAuthScreenHref("/register", "/chats/abc") === "/register?redirect=%2Fchats%2Fabc",
+    "auth screen links preserve the original target"
+  );
+
+  // ══ 9. AUTH HOST RESOLUTION ═══════════════════════════════════════════════
+  section("9. Auth host resolution");
+
+  const originalEnv = {
+    BETTER_AUTH_URL: process.env.BETTER_AUTH_URL,
+    NEXT_PUBLIC_BETTER_AUTH_URL: process.env.NEXT_PUBLIC_BETTER_AUTH_URL,
+    VERCEL_PROJECT_PRODUCTION_URL: process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    VERCEL_URL: process.env.VERCEL_URL,
+  };
+
+  process.env.BETTER_AUTH_URL = "https://chat.example.com/api/auth";
+  process.env.NEXT_PUBLIC_BETTER_AUTH_URL = "https://chat-public.example.com";
+  process.env.VERCEL_PROJECT_PRODUCTION_URL = "prod.matchat.example";
+  process.env.VERCEL_URL = "preview-123.vercel.app";
+
+  const configuredUrls = getConfiguredAuthUrls();
+  const allowedHosts = getAllowedAuthHosts();
+  const trustedOrigins = getTrustedAuthOrigins();
+  const fallbackUrl = getAuthFallbackUrl();
+
+  check(configuredUrls.includes("https://chat.example.com/api/auth"), "configured auth URLs keep an explicit /api/auth override");
+  check(allowedHosts.includes("chat.example.com"), "allowed hosts include BETTER_AUTH_URL host");
+  check(allowedHosts.includes("*.e2b.app"), "allowed hosts include Arena/E2B preview wildcard");
+  check(trustedOrigins.includes("https://preview-123.vercel.app"), "trusted origins include the active Vercel preview origin");
+  check(fallbackUrl === "https://chat.example.com", "fallback auth URL uses the explicit canonical origin");
+
+  process.env.BETTER_AUTH_URL = originalEnv.BETTER_AUTH_URL;
+  process.env.NEXT_PUBLIC_BETTER_AUTH_URL = originalEnv.NEXT_PUBLIC_BETTER_AUTH_URL;
+  process.env.VERCEL_PROJECT_PRODUCTION_URL = originalEnv.VERCEL_PROJECT_PRODUCTION_URL;
+  process.env.VERCEL_URL = originalEnv.VERCEL_URL;
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");

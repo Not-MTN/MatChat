@@ -3,6 +3,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { db } from "@/lib/db";
 import { users, sessions, accounts, verifications } from "@/db/schema";
+import { getAllowedAuthHosts, getAuthFallbackUrl, getTrustedAuthOrigins } from "@/lib/auth-hosts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ID generation — read this before touching db/schema.ts
@@ -27,7 +28,7 @@ import { users, sessions, accounts, verifications } from "@/db/schema";
 //
 // $defaultFn is JS-side only — it produces no DDL change, so no migration.
 //
-// Reproduce/verify any change here with:  npx tsx scripts/verify-signup.ts
+// Reproduce/verify any change here with:  npm run verify
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Production safety note (non-fatal so build doesn't break).
@@ -45,29 +46,20 @@ if (!process.env.BETTER_AUTH_SECRET) {
   }
 }
 
-// Compute base URL safely for Better Auth (critical for Vercel + cookies + trusted origins)
-function getBaseURL(): string {
-  // Explicit override (recommended for production)
-  if (process.env.BETTER_AUTH_URL) {
-    return process.env.BETTER_AUTH_URL;
-  }
-
-  // Vercel production / preview URLs
-  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
-  }
-  if (process.env.VERCEL_URL) {
-    return `https://${process.env.VERCEL_URL}`;
-  }
-
-  // Fallback (dev)
-  return "http://localhost:3000";
-}
-
-const baseURL = getBaseURL();
+const allowedAuthHosts = getAllowedAuthHosts();
+const authFallbackUrl = getAuthFallbackUrl();
+const trustedAuthOrigins = getTrustedAuthOrigins();
 
 export const auth = betterAuth({
-  baseURL,
+  // Dynamic baseURL is required for preview environments where the hostname is
+  // only known per request (Vercel preview URLs, Arena/E2B sandbox previews).
+  // Without this, Better Auth falls back to localhost during dev/build and then
+  // rejects real browser origins/callbacks from the preview host.
+  baseURL: {
+    allowedHosts: allowedAuthHosts,
+    fallback: authFallbackUrl,
+    protocol: "auto",
+  },
   secret: BETTER_AUTH_SECRET,
   database: drizzleAdapter(db, {
     provider: "pg",
@@ -109,27 +101,7 @@ export const auth = betterAuth({
   logger: {
     level: "error",
   },
-  trustedOrigins: (() => {
-    const urls: string[] = [];
-
-    // Explicit
-    if (process.env.BETTER_AUTH_URL) urls.push(process.env.BETTER_AUTH_URL);
-    if (process.env.NEXT_PUBLIC_BETTER_AUTH_URL) urls.push(process.env.NEXT_PUBLIC_BETTER_AUTH_URL);
-
-    // Vercel
-    if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-      urls.push(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
-    }
-    if (process.env.VERCEL_URL) {
-      urls.push(`https://${process.env.VERCEL_URL}`);
-    }
-
-    // Dev fallbacks
-    urls.push("http://localhost:3000", "http://localhost:3001");
-
-    // Remove duplicates
-    return Array.from(new Set(urls));
-  })(),
+  trustedOrigins: trustedAuthOrigins,
 });
 
 export type Session = typeof auth.$Infer.Session;

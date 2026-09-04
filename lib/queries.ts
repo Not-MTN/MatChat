@@ -43,6 +43,7 @@ export type {
 } from "@/lib/chat-format";
 import type {
   ActiveSession,
+  ChatKind,
   ChatPeer,
   ChatSummary,
   GroupDetail,
@@ -129,6 +130,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
       image: chats.image,
       lastMessageAt: chats.lastMessageAt,
       createdAt: chats.createdAt,
+      createdBy: chats.createdBy,
       isPinned: chatParticipants.isPinned,
       isMuted: chatParticipants.isMuted,
     })
@@ -144,10 +146,11 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
   const directIds = rows.filter((r) => r.type === "direct").map((r) => r.id);
   const peers = new Map<string, ChatPeer>();
 
-  // Group member counts (needed so a group can render "N members"). Fetched with
-  // one query; counted in JS because a portable count+groupBy is fiddly on both
-  // the Neon HTTP and PGlite drivers.
-  const groupIds = rows.filter((r) => r.type === "group").map((r) => r.id);
+  // Member/subscriber counts for groups & channels (so the list can render
+  // "N members" / "N subscribers"). Fetched with one query; counted in JS
+  // because a portable count+groupBy is fiddly on both the Neon HTTP and
+  // PGlite drivers.
+  const groupIds = rows.filter((r) => r.type === "group" || r.type === "channel").map((r) => r.id);
   const groupCounts = new Map<string, number>();
   if (groupIds.length > 0) {
     const partRows = await db
@@ -201,9 +204,10 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     image: r.image,
     lastMessageAt: r.lastMessageAt?.toISOString() ?? null,
     createdAt: r.createdAt.toISOString(),
+    createdBy: r.createdBy ?? null,
     isPinned: r.isPinned,
     isMuted: r.isMuted,
-    memberCount: r.type === "group" ? groupCounts.get(r.id) ?? 0 : null,
+    memberCount: r.type === "direct" ? null : groupCounts.get(r.id) ?? 0,
     peer: peers.get(r.id) ?? null,
   }));
 }
@@ -1031,11 +1035,13 @@ export async function createGroupChat(
   db: Db,
   creatorId: string,
   name: string,
-  memberIds: string[]
+  memberIds: string[],
+  kind: ChatKind = "group",
+  description?: string | null
 ): Promise<string> {
   const [chat] = await db
     .insert(chats)
-    .values({ type: "group", name, createdBy: creatorId })
+    .values({ type: kind, name, createdBy: creatorId, description: description ?? null })
     .returning({ id: chats.id });
 
   const unique = Array.from(new Set([creatorId, ...memberIds]));
@@ -1057,10 +1063,11 @@ export async function createGroupChat(
 export async function getGroupDetail(
   db: Db,
   chatId: string,
-  userId: string
+  userId: string,
+  kind: ChatKind = "group"
 ): Promise<GroupDetail | null> {
   const type = await chatType(db, chatId);
-  if (type !== "group") return null;
+  if (type !== kind) return null;
 
   const myRole = await getParticipantRole(db, chatId, userId);
   if (!myRole) return null;
@@ -1139,11 +1146,13 @@ export async function addGroupMembers(
   db: Db,
   chatId: string,
   actorId: string,
-  memberIds: string[]
+  memberIds: string[],
+  kind: ChatKind = "group"
 ): Promise<AddMembersOutcome> {
-  if ((await chatType(db, chatId)) !== "group") return "not-found";
-  if (!(await getParticipantRole(db, chatId, actorId))) return "not-found";
-  if ((await getParticipantRole(db, chatId, actorId)) !== "owner") return "forbidden";
+  if ((await chatType(db, chatId)) !== kind) return "not-found";
+  const actorRole = await getParticipantRole(db, chatId, actorId);
+  if (!actorRole) return "not-found";
+  if (actorRole !== "owner") return "forbidden";
 
   const existing = await db
     .select({ userId: chatParticipants.userId })
@@ -1177,9 +1186,10 @@ export async function removeGroupMember(
   db: Db,
   chatId: string,
   actorId: string,
-  memberId: string
+  memberId: string,
+  kind: ChatKind = "group"
 ): Promise<RemoveMemberOutcome> {
-  if ((await chatType(db, chatId)) !== "group") return "not-found";
+  if ((await chatType(db, chatId)) !== kind) return "not-found";
   const actorRole = await getParticipantRole(db, chatId, actorId);
   const targetRole = await getParticipantRole(db, chatId, memberId);
   if (!actorRole || !targetRole) return "not-found";
@@ -1224,12 +1234,33 @@ export async function renameGroup(
   db: Db,
   chatId: string,
   actorId: string,
-  name: string
+  name: string,
+  kind: ChatKind = "group"
 ): Promise<RenameOutcome> {
-  if ((await chatType(db, chatId)) !== "group") return "not-found";
+  if ((await chatType(db, chatId)) !== kind) return "not-found";
   const role = await getParticipantRole(db, chatId, actorId);
   if (!role) return "not-found";
   if (role !== "owner") return "forbidden";
   await db.update(chats).set({ name }).where(eq(chats.id, chatId));
+  return "ok";
+}
+
+/**
+ * Who may post in a chat. Everyone in a DM or group can; in a broadcast
+ * channel only the owner can (subscribers read + react). Returns a reason so
+ * the caller can return a precise 403.
+ */
+export async function mayPostInChat(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<"ok" | "no-member" | "read-only-channel"> {
+  const type = await chatType(db, chatId);
+  if (!type) return "no-member";
+
+  const role = await getParticipantRole(db, chatId, userId);
+  if (!role) return "no-member";
+
+  if (type === "channel") return role === "owner" ? "ok" : "read-only-channel";
   return "ok";
 }

@@ -159,6 +159,28 @@ export const addMembersSchema = z.object({
   memberIds: memberIdsSchema(MAX_GROUP_MEMBERS),
 });
 
+/**
+ * Create a broadcast channel. Only the owner posts; subscribers read/react.
+ * Unlike a group, a channel may start with just the owner (no initial
+ * subscribers) and grow over time.
+ */
+export const createChannelSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(MIN_GROUP_NAME, "Give your channel a name")
+    .max(MAX_GROUP_NAME, `Channel name cannot exceed ${MAX_GROUP_NAME} characters`),
+  description: z
+    .string()
+    .trim()
+    .max(200, "Channel description cannot exceed 200 characters")
+    .optional(),
+  memberIds: z
+    .array(z.uuid("Each subscriber must be a valid user id"))
+    .max(MAX_GROUP_MEMBERS - 1, `Cannot add more than ${MAX_GROUP_MEMBERS - 1} people at once`)
+    .optional(),
+});
+
 export const updateProfileSchema = z.object({
   displayName: z
     .string()

@@ -38,6 +38,7 @@ export const chatKeys = {
   userProfile: (userId: string) => ["user-profile", userId] as const,
   sessions: ["security", "sessions"] as const,
   groupDetail: (chatId: string) => ["group", chatId] as const,
+  channelDetail: (chatId: string) => ["channel", chatId] as const,
 };
 
 const FULL_THREAD_REFRESH_MS = 15_000;
@@ -472,6 +473,73 @@ export function useRemoveMember(chatId: string | null) {
       return { left: !!body?.left };
     },
     onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+  });
+}
+
+// ── Channels (broadcast) ─────────────────────────────────────────────────────
+
+/** Create a broadcast channel (owner = caller). */
+export function useCreateChannel() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { name: string; description?: string; memberIds?: string[] }) =>
+      postJson<{ id: string }>("/api/channels", fields),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/** Channel detail (subscribers + my role). Members only. */
+export function useChannelDetail(chatId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.channelDetail(chatId ?? ""),
+    queryFn: () => getJson<GroupDetail>(`/api/channels/${encodeURIComponent(chatId!)}`),
+    enabled: !!chatId,
+  });
+}
+
+function invalidateChannel(queryClient: ReturnType<typeof useQueryClient>, chatId: string) {
+  queryClient.invalidateQueries({ queryKey: chatKeys.channelDetail(chatId) });
+  queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+}
+
+/** Rename a channel (owner). */
+export function useRenameChannel(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) =>
+      patchJson<GroupDetail>(`/api/channels/${encodeURIComponent(chatId!)}`, { name }),
+    onSuccess: () => chatId && invalidateChannel(queryClient, chatId),
+  });
+}
+
+/** Add subscribers to a channel (owner). */
+export function useAddChannelMembers(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (memberIds: string[]) =>
+      postJson<GroupDetail>(`/api/channels/${encodeURIComponent(chatId!)}/members`, { memberIds }),
+    onSuccess: () => chatId && invalidateChannel(queryClient, chatId),
+  });
+}
+
+/** Remove a subscriber or unsubscribe (memberId = me). */
+export function useRemoveChannelMember(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (memberId: string) => {
+      const res = await fetch(
+        `/api/channels/${encodeURIComponent(chatId!)}/members/${encodeURIComponent(memberId)}`,
+        { method: "DELETE" }
+      );
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+      }
+      return { left: !!body?.left };
+    },
+    onSuccess: () => chatId && invalidateChannel(queryClient, chatId),
   });
 }
 

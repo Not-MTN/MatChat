@@ -92,6 +92,8 @@ export interface ChatSummary {
   isMuted: boolean | null;
   /** How many people are in a group chat (including you). Null for direct chats. */
   memberCount: number | null;
+  /** Who created this chat (owner of a group/channel). Null for DMs. */
+  createdBy: string | null;
   /** Counterpart of a direct chat, or null for groups. */
   peer: ChatPeer | null;
 }
@@ -130,6 +132,25 @@ export interface GroupDetail {
 /** A full group chat title used by the empty-state / header before detail loads. */
 export const GROUP_TYPE = "group";
 export const DIRECT_TYPE = "direct";
+export const CHANNEL_TYPE = "channel";
+
+/** The chat "kind" a person can create (channels broadcast; groups converse). */
+export type ChatKind = "group" | "channel";
+
+/** Broadcast channel: how many people follow it (including the owner). */
+export type ChannelKind = "channel";
+
+/**
+ * Who can post in a chat. In groups any member can message; in broadcast
+ * channels only the owner can.
+ */
+export function canPostInChat(
+  type: string | null | undefined,
+  isOwner: boolean
+): boolean {
+  if (type === CHANNEL_TYPE) return isOwner;
+  return true;
+}
 
 export interface MessageReactionSummary {
   emoji: string;

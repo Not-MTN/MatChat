@@ -7,6 +7,7 @@ import {
   isParticipant,
   listMessages,
   listMessagesSince,
+  mayPostInChat,
 } from "@/lib/queries";
 import { listMessagesQuerySchema, sendMessageSchema } from "@/lib/validation";
 import { forbidden, readBody, readQuery, requireUser, unauthorized } from "@/lib/api";
@@ -52,7 +53,9 @@ export async function POST(req: NextRequest) {
 
   const { chatId, content, type, replyToId, attachments } = parsed.data;
 
-  if (!(await isParticipant(db, chatId, user.id))) return forbidden();
+  // Members of a DM/group may post; in a broadcast channel only the owner may.
+  const post = await mayPostInChat(db, chatId, user.id);
+  if (post !== "ok") return forbidden();
   if (replyToId) {
     const replied = await getMessageForUser(db, replyToId, user.id);
     if (!replied || replied.chatId !== chatId) {

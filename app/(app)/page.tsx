@@ -4,8 +4,10 @@ import { ChatListSidebar } from "@/components/chat/ChatListSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { NewChatModal } from "@/components/chat/NewChatModal";
 import { NewGroupModal } from "@/components/chat/NewGroupModal";
+import { NewChannelModal } from "@/components/chat/NewChannelModal";
 import { MenuDrawer } from "@/components/chat/MenuDrawer";
 import { GroupInfoModal } from "@/components/groups/GroupInfoModal";
+import { ChannelInfoModal } from "@/components/groups/ChannelInfoModal";
 import { SettingsModal } from "@/components/settings/SettingsModal";
 import { SecurityModal } from "@/components/settings/SecurityModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
@@ -23,7 +25,9 @@ export default function ChatApp() {
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [showNewGroup, setShowNewGroup] = useState(false);
+  const [showNewChannel, setShowNewChannel] = useState(false);
   const [groupInfoChatId, setGroupInfoChatId] = useState<string | null>(null);
+  const [channelInfoChatId, setChannelInfoChatId] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -78,6 +82,7 @@ export default function ChatApp() {
             onBack={() => setActiveChatId(null)}
             onOpenProfile={() => {
               if (activeChat.peer) setProfileUserId(activeChat.peer.id);
+              else if (activeChat.type === "channel") setChannelInfoChatId(activeChat.id);
               else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
               else setEditProfile(true);
             }}
@@ -102,6 +107,7 @@ export default function ChatApp() {
         onClose={() => setMenuOpen(false)}
         onNewChat={() => setShowNew(true)}
         onNewGroup={() => setShowNewGroup(true)}
+        onNewChannel={() => setShowNewChannel(true)}
         onEditProfile={() => setEditProfile(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
@@ -137,6 +143,25 @@ export default function ChatApp() {
         onLeft={(id) => {
           setGroupInfoChatId(null);
           if (activeChatId === id) setActiveChatId(null);
+        }}
+      />
+
+      <ChannelInfoModal
+        open={!!channelInfoChatId}
+        chatId={channelInfoChatId}
+        onClose={() => setChannelInfoChatId(null)}
+        onLeft={(id) => {
+          setChannelInfoChatId(null);
+          if (activeChatId === id) setActiveChatId(null);
+        }}
+      />
+
+      <NewChannelModal
+        open={showNewChannel}
+        onClose={() => setShowNewChannel(false)}
+        onCreated={(id) => {
+          setActiveChatId(id);
+          setShowNewChannel(false);
         }}
       />
 

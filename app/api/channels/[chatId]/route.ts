@@ -1,0 +1,45 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { db } from "@/lib/db";
+import { getGroupDetail, renameGroup } from "@/lib/queries";
+import { renameGroupSchema } from "@/lib/validation";
+import { badRequest, forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+
+async function chatIdParam(params: Record<string, string | string[] | undefined>): Promise<string | null> {
+  const raw = Array.isArray(params.chatId) ? params.chatId[0] : params.chatId;
+  const parsed = z.uuid().safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+/** Channel detail (subscribers + roles) for members only. 404 for non-channels. */
+export async function GET(req: NextRequest, { params }: { params: Promise<Record<string, string | string[] | undefined>> }) {
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
+
+  const chatId = await chatIdParam(await params);
+  if (!chatId) return badRequest("Invalid channel id");
+
+  const detail = await getGroupDetail(db, chatId, user.id, "channel");
+  if (!detail) return notFound("Channel");
+  return NextResponse.json(detail);
+}
+
+/** Rename a channel (owner only). */
+export async function PATCH(req: NextRequest, { params }: { params: Promise<Record<string, string | string[] | undefined>> }) {
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
+
+  const chatId = await chatIdParam(await params);
+  if (!chatId) return badRequest("Invalid channel id");
+
+  const parsed = await readBody(req, renameGroupSchema);
+  if (!parsed.ok) return parsed.response;
+
+  const outcome = await renameGroup(db, chatId, user.id, parsed.data.name, "channel");
+  if (outcome === "not-found") return notFound("Channel");
+  if (outcome === "forbidden") return forbidden();
+
+  const detail = await getGroupDetail(db, chatId, user.id, "channel");
+  if (!detail) return notFound("Channel");
+  return NextResponse.json(detail);
+}

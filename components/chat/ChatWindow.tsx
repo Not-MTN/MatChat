@@ -14,8 +14,12 @@ import { MessageAttachments } from "./MessageMedia";
 import { RecorderBar, type RecordingMode } from "./RecorderBar";
 import { uploadFile, probeFile, type UploadKind, type UploadMeta } from "./uploads";
 
-/** Best subtitle for the chat header: presence, a last-seen line, or a member count for groups. */
+/** Best subtitle for the chat header: presence, a last-seen line, or member/subscriber counts. */
 function headerSubtitle(chat: ChatSummary | null): { text: string; online: boolean } | null {
+  if (chat?.type === "channel") {
+    const n = chat.memberCount ?? 0;
+    return { text: `${n} ${n === 1 ? "subscriber" : "subscribers"}`, online: false };
+  }
   if (chat?.type === "group") {
     const n = chat.memberCount ?? 0;
     return { text: `${n} ${n === 1 ? "member" : "members"}`, online: false };
@@ -83,6 +87,10 @@ export function ChatWindow({
   const title = chat ? chatTitle(chat) : "Chat";
   const subtitle = headerSubtitle(chat);
   const hasVisibleMessages = messages.some((message) => !message.deletedAt);
+
+  // In a broadcast channel only the owner can post; subscribers read/react.
+  const readOnlyChannel =
+    chat?.type === "channel" && chat.createdBy !== currentUserId;
 
   const stickToBottom = () => {
     const el = scrollRef.current;
@@ -436,7 +444,11 @@ export function ChatWindow({
             </div>
             <div>
               <div className="text-[22px] font-bold text-ink">{title}</div>
-              {chat?.type === "group" ? (
+              {chat?.type === "channel" ? (
+                <p className="mt-0.5 text-sm text-mist">
+                  {chat?.memberCount ?? 0} {chat?.memberCount === 1 ? "subscriber" : "subscribers"}
+                </p>
+              ) : chat?.type === "group" ? (
                 <p className="mt-0.5 text-sm text-mist">
                   {chat?.memberCount ?? 0} {chat?.memberCount === 1 ? "member" : "members"}
                 </p>
@@ -561,7 +573,19 @@ export function ChatWindow({
       )}
 
       {/* Composer */}
-      <div className="relative z-10 shrink-0 px-2 pb-2 sm:px-4 sm:pb-3">
+      {readOnlyChannel && (
+        <div className="relative z-10 mx-3 mb-3 flex items-center gap-2.5 rounded-2xl border border-line bg-panel px-4 py-2.5 text-[13px] text-mist">
+          <span className="shrink-0 rounded-md bg-accent/15 px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-accent">
+            Channel
+          </span>
+          Only the owner can post — you can read and react.
+        </div>
+      )}
+      <div
+        className={`relative z-10 shrink-0 px-2 pb-2 sm:px-4 sm:pb-3 ${
+          readOnlyChannel ? "hidden" : ""
+        }`}
+      >
         {(replyTo || editing) && (
           <div className="mb-1.5 flex items-center gap-2 rounded-2xl border border-line bg-panel-2/95 px-3 py-2 text-left shadow-sm">
             <span className="h-8 w-1 rounded-full bg-accent" />

@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, like, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
-import { chats, chatParticipants, messages, reactions, users } from "@/db/schema";
+import { attachments, chats, chatParticipants, messages, reactions, userSettings, users } from "@/db/schema";
 
 /**
  * Database query layer.
@@ -22,7 +22,60 @@ import { chats, chatParticipants, messages, reactions, users } from "@/db/schema
 // All date fields are normalised to ISO-8601 strings, so these shapes are
 // exactly what the API returns over the wire.
 export type { ChatPeer, ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
-import type { ChatPeer, ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
+import type { ChatPeer, ChatSummary, MessageRow, ProfileSummary, UserSummary, UserPrivacy } from "@/lib/chat-format";
+import { DEFAULT_PRIVACY } from "@/lib/chat-format";
+
+// ── Privacy ──────────────────────────────────────────────────────────────────
+// Privacy preferences live in the users.privacy_settings JSON column. The value
+// that ships to the DB is a small, stable object, parsed defensively here.
+
+/** Parse the stored JSON privacy object, tolerating missing/corrupt values. */
+export function parsePrivacySettings(raw: string | null): UserPrivacy {
+  if (!raw) return { ...DEFAULT_PRIVACY };
+  try {
+    const p: unknown = JSON.parse(raw);
+    const obj = p as Record<string, unknown>;
+    const lastSeen =
+      obj.lastSeen === "contacts" || obj.lastSeen === "nobody" ? obj.lastSeen : "everyone";
+    const readReceipts = typeof obj.readReceipts === "boolean" ? obj.readReceipts : DEFAULT_PRIVACY.readReceipts;
+    return { lastSeen, readReceipts };
+  } catch {
+    return { ...DEFAULT_PRIVACY };
+  }
+}
+
+/**
+ * Record that a user is active right now. Called by a light presence heartbeat
+ * from the client so that isOnline/lastSeen stay current — which is what the
+ * last-seen privacy settings actually gate. No automatic offline here; apps
+ * that need it flip isOnline off after a stale heartbeat or on sign-out.
+ */
+export async function updatePresence(db: Db, userId: string): Promise<void> {
+  await db
+    .update(users)
+    .set({ isOnline: true, lastSeen: new Date() })
+    .where(eq(users.id, userId));
+}
+
+/** Whether a scope is revealed to someone who is (or isn't) a contact. */
+export function revealActivity(scope: string, isContact: boolean): boolean {
+  if (scope === "nobody") return false;
+  if (scope === "contacts") return isContact;
+  return true; // everyone, or anything unrecognised → safest public default is true
+}
+
+/** Whether two users share at least one chat (i.e. they are contacts). */
+export async function areContacts(db: Db, userA: string, userB: string): Promise<boolean> {
+  if (userA === userB) return true;
+  const chatsOf = (u: string) =>
+    db.select({ chatId: chatParticipants.chatId }).from(chatParticipants).where(eq(chatParticipants.userId, u));
+  const [row] = await db
+    .select({ id: chats.id })
+    .from(chats)
+    .where(and(inArray(chats.id, chatsOf(userA)), inArray(chats.id, chatsOf(userB))))
+    .limit(1);
+  return !!row;
+}
 
 // ── Chats ────────────────────────────────────────────────────────────────────
 
@@ -73,6 +126,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         bio: users.bio,
         isOnline: users.isOnline,
         lastSeen: users.lastSeen,
+        privacySettings: users.privacySettings,
       })
       .from(chatParticipants)
       .innerJoin(users, eq(users.id, chatParticipants.userId))
@@ -81,6 +135,9 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
       );
 
     for (const p of peerRows) {
+      // The viewer shares a chat with this peer, so they count as a contact.
+      // Only a "nobody" policy therefore hides activity here.
+      const revealed = revealActivity(parsePrivacySettings(p.privacySettings).lastSeen, true);
       peers.set(p.chatId, {
         id: p.id,
         username: p.username,
@@ -88,8 +145,8 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         displayName: p.displayName,
         image: p.image,
         bio: p.bio,
-        isOnline: p.isOnline,
-        lastSeen: p.lastSeen?.toISOString() ?? null,
+        isOnline: revealed ? p.isOnline : false,
+        lastSeen: revealed ? p.lastSeen?.toISOString() ?? null : null,
       });
     }
   }
@@ -147,7 +204,17 @@ export async function userExists(db: Db, userId: string): Promise<boolean> {
 }
 
 /** A single user's full public profile (used by the contact profile drawer). */
-export async function getUserProfile(db: Db, userId: string): Promise<ProfileSummary | null> {
+/**
+ * A user's profile as seen by `viewerId`. Presence (online / last seen) is
+ * revealed only when the target's privacy settings allow it: the target sees
+ * their own presence; others see it only under "everyone", or "contacts" when
+ * they share a chat. Non-presence fields are always public.
+ */
+export async function getUserProfileForViewer(
+  db: Db,
+  userId: string,
+  viewerId: string
+): Promise<ProfileSummary | null> {
   const [row] = await db
     .select({
       id: users.id,
@@ -158,6 +225,7 @@ export async function getUserProfile(db: Db, userId: string): Promise<ProfileSum
       bio: users.bio,
       isOnline: users.isOnline,
       lastSeen: users.lastSeen,
+      privacySettings: users.privacySettings,
       createdAt: users.createdAt,
     })
     .from(users)
@@ -165,6 +233,12 @@ export async function getUserProfile(db: Db, userId: string): Promise<ProfileSum
     .limit(1);
 
   if (!row) return null;
+
+  const isSelf = userId === viewerId;
+  const contact = isSelf || (await areContacts(db, userId, viewerId));
+  const revealed =
+    isSelf || revealActivity(parsePrivacySettings(row.privacySettings).lastSeen, contact);
+
   return {
     id: row.id,
     username: row.username,
@@ -172,9 +246,10 @@ export async function getUserProfile(db: Db, userId: string): Promise<ProfileSum
     displayName: row.displayName,
     image: row.image,
     bio: row.bio,
-    isOnline: row.isOnline,
-    lastSeen: row.lastSeen?.toISOString() ?? null,
+    isOnline: revealed ? row.isOnline : false,
+    lastSeen: revealed ? row.lastSeen?.toISOString() ?? null : null,
     createdAt: row.createdAt.toISOString(),
+    isSelf,
   };
 }
 
@@ -193,6 +268,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
       bio: users.bio,
       isOnline: users.isOnline,
       lastSeen: users.lastSeen,
+      privacySettings: users.privacySettings,
       createdAt: users.createdAt,
     })
     .from(users)
@@ -200,6 +276,14 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     .limit(1);
 
   if (!row) return null;
+
+  // Notification pref lives in user_settings; default to enabled when missing.
+  const [settings] = await db
+    .select({ notificationsEnabled: userSettings.notificationsEnabled })
+    .from(userSettings)
+    .where(eq(userSettings.userId, userId))
+    .limit(1);
+
   return {
     id: row.id,
     username: row.username,
@@ -212,7 +296,53 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     lastSeen: row.lastSeen?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     isSelf: true,
+    privacy: parsePrivacySettings(row.privacySettings),
+    notificationsEnabled: settings?.notificationsEnabled ?? true,
   };
+}
+
+/**
+ * Update the signed-in user's privacy and notification preferences.
+ *
+ * Privacy lives in the users.privacy_settings JSON; the notifications flag lives
+ * in user_settings (upserted on first write).
+ */
+export async function updateUserSettings(
+  db: Db,
+  userId: string,
+  fields: {
+    lastSeen?: "everyone" | "contacts" | "nobody";
+    readReceipts?: boolean;
+    notificationsEnabled?: boolean;
+  }
+): Promise<ProfileSummary | null> {
+  const [existing] = await db
+    .select({ privacySettings: users.privacySettings })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (!existing) return null;
+
+  const next = parsePrivacySettings(existing.privacySettings);
+  if (fields.lastSeen) next.lastSeen = fields.lastSeen;
+  if (fields.readReceipts !== undefined) next.readReceipts = fields.readReceipts;
+
+  await db
+    .update(users)
+    .set({ privacySettings: JSON.stringify(next) })
+    .where(eq(users.id, userId));
+
+  if (fields.notificationsEnabled !== undefined) {
+    await db
+      .insert(userSettings)
+      .values({ userId, notificationsEnabled: fields.notificationsEnabled })
+      .onConflictDoUpdate({
+        target: userSettings.userId,
+        set: { notificationsEnabled: fields.notificationsEnabled },
+      });
+  }
+
+  return getSelfProfile(db, userId);
 }
 
 /** Update editable profile fields for the signed-in user. Returns updated profile. */
@@ -323,11 +453,29 @@ type RawReplyPreview = {
   deletedAt: Date | null;
 };
 
+type RawAttachment = {
+  id: string;
+  type: string;
+  key: string | null;
+  url: string;
+  filename: string | null;
+  size: number | null;
+  mimeType: string | null;
+  width: number | null;
+  height: number | null;
+  duration: number | null;
+};
+
+function toAttachmentRow(a: RawAttachment): MessageRow["attachments"][number] {
+  return a;
+}
+
 function toMessageRow(
   m: RawMessageRow,
   opts: {
     reactions?: MessageRow["reactions"];
     replyTo?: RawReplyPreview | null;
+    attachments?: MessageRow["attachments"];
   } = {}
 ): MessageRow {
   return {
@@ -339,6 +487,7 @@ function toMessageRow(
         }
       : null,
     reactions: opts.reactions ?? [],
+    attachments: opts.attachments ?? [],
     createdAt: m.createdAt.toISOString(),
     editedAt: m.editedAt?.toISOString() ?? null,
     deletedAt: m.deletedAt?.toISOString() ?? null,
@@ -382,12 +531,43 @@ async function hydrateMessages(db: Db, rows: RawMessageRow[], currentUserId: str
     for (const r of replyRows) replyMap.set(r.id, r);
   }
 
+  // Attachments for these messages (metadata only; bytes live in object storage).
+  const attachmentMap = new Map<string, MessageRow["attachments"]>();
+  if (messageIds.length > 0) {
+    const attachmentRows = await db
+      .select({
+        messageId: attachments.messageId,
+        id: attachments.id,
+        type: attachments.type,
+        key: attachments.key,
+        url: attachments.url,
+        filename: attachments.filename,
+        size: attachments.size,
+        mimeType: attachments.mimeType,
+        width: attachments.width,
+        height: attachments.height,
+        duration: attachments.duration,
+      })
+      .from(attachments)
+      .where(inArray(attachments.messageId, messageIds))
+      .orderBy(attachments.createdAt);
+    for (const a of attachmentRows) {
+      const list = attachmentMap.get(a.messageId) ?? ([] as MessageRow["attachments"]);
+      list.push(toAttachmentRow(a));
+      attachmentMap.set(a.messageId, list);
+    }
+  }
+
   return rows.map((row) => {
     const byEmoji = reactionMap.get(row.id);
     const reactionSummary = byEmoji
       ? Array.from(byEmoji.entries()).map(([emoji, data]) => ({ emoji, ...data }))
       : [];
-    return toMessageRow(row, { reactions: reactionSummary, replyTo: row.replyToId ? replyMap.get(row.replyToId) ?? null : null });
+    return toMessageRow(row, {
+      reactions: reactionSummary,
+      replyTo: row.replyToId ? replyMap.get(row.replyToId) ?? null : null,
+      attachments: attachmentMap.get(row.id) ?? [],
+    });
   });
 }
 
@@ -457,12 +637,35 @@ export async function listMessagesSince(
   return hydrateMessages(db, rows, currentUserId);
 }
 
+/**
+ * Attachments are metadata only — `key`/`url` point at object storage, never at
+ * bytes kept in the database.
+ */
+export type NewAttachment = {
+  type: "photo" | "video" | "audio" | "voice" | "video_message" | "document";
+  key?: string | null;
+  url: string;
+  filename?: string | null;
+  size?: number | null;
+  mimeType?: string | null;
+  width?: number | null;
+  height?: number | null;
+  duration?: number | null;
+};
+
+export type CreateMessageOptions = {
+  /** Message.type — defaults to "text". */
+  type?: string;
+  replyToId?: string | null;
+  attachments?: NewAttachment[];
+};
+
 export async function createMessage(
   db: Db,
   chatId: string,
   senderId: string,
-  content: string,
-  replyToId?: string | null
+  content: string | null,
+  options: CreateMessageOptions = {}
 ): Promise<MessageRow> {
   // createdAt is set explicitly rather than relying on the column's defaultNow().
   // Postgres stores microsecond precision, but the Node driver parses timestamps
@@ -472,11 +675,30 @@ export async function createMessage(
   // has. Writing a millisecond-precision timestamp makes the round trip lossless
   // and the cursor exact.
   const createdAt = new Date();
+  const type = options.type ?? "text";
+  const replyToId = options.replyToId ?? null;
 
   const [row] = await db
     .insert(messages)
-    .values({ chatId, senderId, content, replyToId: replyToId ?? null, type: "text", createdAt })
+    .values({ chatId, senderId, content, replyToId, type, createdAt })
     .returning();
+
+  if (options.attachments && options.attachments.length > 0) {
+    for (const a of options.attachments) {
+      await db.insert(attachments).values({
+        messageId: row.id,
+        type: a.type,
+        key: a.key ?? null,
+        url: a.url,
+        filename: a.filename ?? null,
+        size: a.size ?? null,
+        mimeType: a.mimeType ?? null,
+        width: a.width ?? null,
+        height: a.height ?? null,
+        duration: a.duration ?? null,
+      });
+    }
+  }
 
   // Keeps chat lists ordered by recency without a second round trip to read it.
   await db.update(chats).set({ lastMessageAt: row.createdAt }).where(eq(chats.id, chatId));
@@ -534,6 +756,31 @@ export async function softDeleteMessage(
     .where(and(eq(messages.id, messageId), eq(messages.senderId, userId)));
 
   return getMessageForUser(db, messageId, userId);
+}
+
+/**
+ * Remove a message's attachment metadata rows and return the object-storage keys
+ * they pointed at, so callers can then delete the underlying bytes from storage.
+ *
+ * Deleting a message should not leave orphaned files behind, so this runs right
+ * after a message is deleted. Attachment rows are tiny metadata, but dropping
+ * them too keeps the DB clean rather than hoarding rows that reference files
+ * that no longer exist.
+ */
+export async function deleteMessageAttachments(
+  db: Db,
+  messageId: string
+): Promise<string[]> {
+  const rows = await db
+    .select({ key: attachments.key })
+    .from(attachments)
+    .where(eq(attachments.messageId, messageId));
+
+  if (rows.length > 0) {
+    await db.delete(attachments).where(eq(attachments.messageId, messageId));
+  }
+
+  return rows.map((r) => r.key).filter((k): k is string => !!k);
 }
 
 export async function toggleReaction(

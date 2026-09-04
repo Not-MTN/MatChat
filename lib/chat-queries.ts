@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { mergeMessages } from "@/lib/chat-format";
+import { DEFAULT_PRIVACY, mergeMessages } from "@/lib/chat-format";
 import type { ChatSummary, MessageRow, ProfileSummary, UserSummary } from "@/lib/chat-format";
 import {
   CHATS_POLL_MS,
@@ -175,11 +175,30 @@ export function useMessages(chatId: string | null) {
 }
 
 /** Send a message and splice it into the thread without waiting for a poll. */
+export type AttachmentPayload = {
+  type: string;
+  key?: string | null;
+  url: string;
+  filename?: string | null;
+  size?: number | null;
+  mimeType?: string | null;
+  width?: number | null;
+  height?: number | null;
+  duration?: number | null;
+};
+
+export type SendMessageInput = string | {
+  content?: string;
+  replyToId?: string | null;
+  type?: string;
+  attachments?: AttachmentPayload[];
+};
+
 export function useSendMessage(chatId: string | null) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (input: string | { content: string; replyToId?: string | null }) => {
+    mutationFn: (input: SendMessageInput) => {
       const payload = typeof input === "string" ? { chatId, content: input } : { chatId, ...input };
       return postJson<MessageRow>("/api/messages", payload);
     },
@@ -300,6 +319,76 @@ export function useUpdateMe() {
       queryClient.invalidateQueries({ queryKey: chatKeys.me });
     },
   });
+}
+
+export type SettingsPayload = {
+  lastSeen?: "everyone" | "contacts" | "nobody";
+  readReceipts?: boolean;
+  notificationsEnabled?: boolean;
+};
+
+/**
+ * Update privacy + notification preferences. Refetches /api/me so the whole UI
+ * (headers, chat list, presence) reflects the new settings.
+ */
+export function useUpdateSettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: SettingsPayload) =>
+      patchJson<ProfileSummary>("/api/settings", fields),
+    // Optimistic: reflect the change immediately, roll back on error.
+    onMutate: async (fields) => {
+      await queryClient.cancelQueries({ queryKey: chatKeys.me });
+      const previous = queryClient.getQueryData<ProfileSummary>(chatKeys.me);
+      queryClient.setQueryData<ProfileSummary | undefined>(chatKeys.me, (old) => {
+        if (!old) return old;
+        const cur = old.privacy ?? DEFAULT_PRIVACY;
+        const privacy = {
+          lastSeen: fields.lastSeen ?? cur.lastSeen,
+          readReceipts: fields.readReceipts ?? cur.readReceipts,
+        };
+        return {
+          ...old,
+          privacy,
+          notificationsEnabled: fields.notificationsEnabled ?? old.notificationsEnabled ?? true,
+        };
+      });
+      return { previous };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.previous) queryClient.setQueryData(chatKeys.me, ctx.previous);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.me });
+    },
+  });
+}
+
+/** Presence heartbeat interval. */
+const PRESENCE_INTERVAL_MS = 25_000;
+
+/**
+ * While the authenticated shell is mounted, ping /api/presence now, on window
+ * focus/visibility, and every ~25s so your contacts see you as online and your
+ * own last-seen stays current. Errors are swallowed (best-effort presence).
+ */
+export function usePresenceHeartbeat() {
+  useEffect(() => {
+    const beat = () => {
+      void fetch("/api/presence", { method: "POST", cache: "no-store" }).catch(() => {});
+    };
+
+    beat();
+    const id = window.setInterval(beat, PRESENCE_INTERVAL_MS);
+    const onFocus = () => beat();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, []);
 }
 
 /** A contact's public profile for the profile drawer. */

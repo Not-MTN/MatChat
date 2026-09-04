@@ -16,11 +16,13 @@ export function MenuDrawer({
   onClose,
   onNewChat,
   onEditProfile,
+  onOpenSettings,
 }: {
   open: boolean;
   onClose: () => void;
   onNewChat: () => void;
   onEditProfile: () => void;
+  onOpenSettings?: () => void;
 }) {
   const { data: me } = useMe();
   const router = useRouter();
@@ -76,6 +78,9 @@ export function MenuDrawer({
         <nav className="flex-1 overflow-y-auto p-2">
           <MenuRow onClick={() => { onNewChat(); onClose(); }} icon={<PlusIcon />} label="New chat" hint="Start a conversation" />
           <MenuRow onClick={() => { onEditProfile(); onClose(); }} icon={<PencilIcon />} label="Edit profile" hint="Name, bio and photo" />
+          {onOpenSettings && (
+            <MenuRow onClick={() => { onOpenSettings(); onClose(); }} icon={<SettingsIcon />} label="Settings" hint="Privacy, security & notifications" />
+          )}
 
           <div className="mx-2 my-2 border-t border-line" />
 
@@ -155,6 +160,14 @@ function PencilIcon() {
     <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M12 20h9" />
       <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+function SettingsIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+      <circle cx="12" cy="12" r="3" />
     </svg>
   );
 }

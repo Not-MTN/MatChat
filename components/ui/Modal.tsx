@@ -36,13 +36,15 @@ export function Modal({
 
   return (
     <div
-      className="fade-in fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-4 backdrop-blur-[2px]"
+      className="fade-in fixed inset-0 z-50 flex flex-col overflow-y-auto bg-black/60 p-4 backdrop-blur-[2px]"
       onClick={onClose}
       role="presentation"
     >
+      {/* `m-auto` centers the dialog yet lets it scroll fully when taller than the
+          viewport (items-center in an overflow container would clip the top). */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`modal-in relative w-full ${width} rounded-2xl border border-line bg-panel shadow-[0_24px_60px_-12px_rgba(0,0,0,0.6)]`}
+        className={`modal-in relative m-auto w-full ${width} rounded-2xl border border-line bg-panel shadow-[0_24px_60px_-12px_rgba(0,0,0,0.6)]`}
         role="dialog"
         aria-modal="true"
       >

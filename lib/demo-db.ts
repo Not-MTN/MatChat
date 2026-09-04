@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- seeding glue needs loose casts */
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import * as schema from "@/db/schema";
@@ -88,15 +89,13 @@ const CHATS: SeedChat[] = [
 
 export async function bootstrapDemo(): Promise<unknown> {
   const client = new PGlite();
-  const migration = new URL("../db/migrations/0000_youthful_sabra.sql", import.meta.url);
-  const fs = await import("node:fs/promises");
-  const sql = await fs.readFile(migration, "utf8");
-  for (const raw of sql.split("--> statement-breakpoint")) {
-    const stmt = raw.trim();
-    if (stmt) await client.exec(stmt);
-  }
-
   const raw = drizzle(client, { schema });
+
+  // Replay the real drizzle migrations in order (0000 → 0001 → …) against the
+  // in-memory Postgres, exactly as drizzle-kit would on a fresh Neon database.
+  await migrate(raw, {
+    migrationsFolder: `${process.cwd()}/db/migrations`,
+  });
 
   const auth = betterAuth({
     baseURL: "http://localhost:3000",

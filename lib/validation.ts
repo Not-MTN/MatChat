@@ -18,15 +18,40 @@ export const createChatSchema = z.object({
   userId: z.uuid("userId must be a valid user id"),
 });
 
-export const sendMessageSchema = z.object({
-  chatId: z.uuid("chatId must be a valid chat id"),
-  content: z
-    .string()
-    .trim()
-    .min(1, "Message cannot be empty")
-    .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
-  replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
+const attachmentMetaSchema = z.object({
+  type: z.enum(["photo", "video", "audio", "voice", "video_message", "document"]),
+  /** Object-storage key (null for legacy rows / when unavailable). */
+  key: z.string().max(300).nullable().optional(),
+  /** Browser-loadable URL (may be relative for the local dev backend). */
+  url: z.string().min(1).max(2000),
+  filename: z.string().max(255).nullable().optional(),
+  mimeType: z.string().max(120).nullable().optional(),
+  size: z.number().int().min(0).nullable().optional(),
+  width: z.number().int().min(1).max(20000).nullable().optional(),
+  height: z.number().int().min(1).max(20000).nullable().optional(),
+  duration: z.number().int().min(0).max(86_400_000).nullable().optional(),
 });
+
+/**
+ * A message is either plain text (`content`) or carries media/file metadata
+ * (`attachments`, with optional caption in `content`). This covers both.
+ */
+export const sendMessageSchema = z
+  .object({
+    chatId: z.uuid("chatId must be a valid chat id"),
+    content: z
+      .string()
+      .trim()
+      .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`)
+      .optional(),
+    type: z.enum(["text", "photo", "video", "audio", "voice", "video_message", "document"]).optional(),
+    replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
+    attachments: z.array(attachmentMetaSchema).max(30).optional(),
+  })
+  .refine((d) => (d.content?.trim()?.length ?? 0) > 0 || (d.attachments?.length ?? 0) > 0, {
+    message: "Nothing to send",
+    path: ["content"],
+  });
 
 export const updateMessageSchema = z.object({
   content: z
@@ -63,6 +88,12 @@ export const listMessagesQuerySchema = z
 export const searchUsersQuerySchema = z.object({
   q: z.string().max(100).optional().default(""),
   limit: z.coerce.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
+});
+
+export const updateSettingsSchema = z.object({
+  lastSeen: z.enum(["everyone", "contacts", "nobody"]).optional(),
+  readReceipts: z.boolean().optional(),
+  notificationsEnabled: z.boolean().optional(),
 });
 
 export const updateProfileSchema = z.object({

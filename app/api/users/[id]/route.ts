@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { getUserProfile } from "@/lib/queries";
+import { getUserProfileForViewer } from "@/lib/queries";
 import { notFound, requireUser, unauthorized } from "@/lib/api";
 
 /**
@@ -15,8 +15,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   const parsed = z.uuid().safeParse(id);
   if (!parsed.success) return notFound("User");
 
-  const profile = await getUserProfile(db, id);
+  const profile = await getUserProfileForViewer(db, id, user.id);
   if (!profile) return notFound("User");
 
-  return NextResponse.json({ ...profile, isSelf: id === user.id });
+  return NextResponse.json(profile);
 }

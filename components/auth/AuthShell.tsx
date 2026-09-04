@@ -10,8 +10,8 @@ export function AuthShell({
   showDemo?: boolean;
 }) {
   return (
-    <div className="auth-backdrop flex min-h-dvh items-center justify-center overflow-y-auto px-4 py-10 text-ink">
-      <div className="w-full max-w-[400px]">
+    <div className="auth-backdrop flex min-h-dvh flex-col overflow-y-auto px-4 py-10 text-ink">
+      <div className="m-auto w-full max-w-[400px]">
         <div className="flex flex-col items-center">
           <div className="flex h-16 w-16 items-center justify-center rounded-[20px] bg-accent text-white shadow-[0_16px_44px_-10px_rgba(47,155,255,0.7)]">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor">

@@ -34,7 +34,32 @@ export interface ProfileSummary {
   createdAt: string;
   /** Is this the signed-in user themselves? */
   isSelf?: boolean;
+  /** Privacy + notification preferences — present only on the *own* profile. */
+  privacy?: UserPrivacy;
+  notificationsEnabled?: boolean;
 }
+
+/** Who can see your last-seen / online activity. */
+export type PrivacyScope = "everyone" | "contacts" | "nobody";
+
+export interface UserPrivacy {
+  /** Controls both "last seen" and online status visibility. */
+  lastSeen: PrivacyScope;
+  /** Whether you send read receipts to others. */
+  readReceipts: boolean;
+}
+
+export const DEFAULT_PRIVACY: UserPrivacy = {
+  lastSeen: "everyone",
+  readReceipts: true,
+};
+
+/** Human labels for the privacy scopes (used by the settings UI). */
+export const PRIVACY_LABELS: Record<PrivacyScope, string> = {
+  everyone: "Everyone",
+  contacts: "My contacts",
+  nobody: "Nobody",
+};
 
 export interface ChatSummary {
   id: string;
@@ -65,21 +90,70 @@ export interface MessageReplyPreview {
   deletedAt: string | null;
 }
 
+/**
+ * One media/file object attached to a message. Only metadata — the bytes live in
+ * object storage (cloud, or the local backend in dev), never in the database.
+ */
+export interface MessageAttachment {
+  id: string;
+  /** photo | video | audio | voice | video_message | document */
+  type: string;
+  url: string;
+  key: string | null;
+  filename: string | null;
+  size: number | null;
+  mimeType: string | null;
+  width: number | null;
+  height: number | null;
+  /** Playback length in milliseconds (audio/video). */
+  duration: number | null;
+}
+
+/** Short label used when an attachment is quoted or previewed without a caption. */
+export function attachmentLabel(a: Pick<MessageAttachment, "type" | "filename" | "mimeType">): string {
+  switch (a.type) {
+    case "photo": return "Photo";
+    case "video": return "Video";
+    case "video_message": return "Video message";
+    case "voice": return "Voice message";
+    case "audio": return a.filename || "Audio";
+    default: return a.filename || "File";
+  }
+}
+
 export interface MessageRow {
   id: string;
   chatId: string;
   senderId: string;
+  /** Caption text (text messages store the body here; media stores optional caption). */
   content: string | null;
+  /** text | photo | video | audio | voice | video_message | document */
   type: string;
   replyToId: string | null;
   replyTo: MessageReplyPreview | null;
   reactions: MessageReactionSummary[];
+  attachments: MessageAttachment[];
   editedAt: string | null;
   deletedAt: string | null;
   createdAt: string;
   senderUsername: string | null;
   senderName: string | null;
   senderImage: string | null;
+}
+
+/** A human-friendly one-line description of a message (for reply quotes etc). */
+export function messageKindLabel(m: {
+  type: string;
+  content: string | null;
+  attachments?: MessageAttachment[];
+}): string {
+  const first = m.attachments?.[0];
+  if (m.type === "text") return m.content || "Message";
+  if (first) {
+    const label = attachmentLabel(first);
+    return m.content ? `${label}: ${m.content}` : label;
+  }
+  return m.content || "Message";
 }
 
 export interface UserSummary {

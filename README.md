@@ -1,1 +1,29 @@
 # MatChat
+
+A private messaging web app — Telegram-style dark chat UI on Next.js.
+
+## Run it
+
+```bash
+npm install
+npm run dev          # needs DATABASE_URL
+npm run dev:demo     # runs fully in-browser with a seeded in-memory DB
+```
+
+Demo sign-in (only in demo mode): `demo@matchat.app` / `demo1234`
+
+## What it supports
+
+- Direct chats with presence, typing-style loaders, day pills and message bubbles
+- Replies, edits, soft-delete, emoji **reactions**, categorized/searchable emoji picker
+- Sending **files, photos, videos, voice messages, video messages and songs/audio**
+- **Settings → Privacy & security**: who can see your last-seen/online (everyone,
+  contacts, nobody) and read receipts — enforced server-side
+- **Notifications** preference and a lightweight presence heartbeat
+
+## Sending media & storage
+
+File bytes are kept **out of the database** and stored in object storage (cloud
+or a local backend). The DB only holds small metadata rows. See
+[`docs/FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md) to connect AWS S3,
+Cloudflare R2, MinIO or Supabase Storage — copy `.env.example` for all variables.

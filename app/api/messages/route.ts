@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
   const parsed = await readBody(req, sendMessageSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { chatId, content, replyToId } = parsed.data;
+  const { chatId, content, type, replyToId, attachments } = parsed.data;
 
   if (!(await isParticipant(db, chatId, user.id))) return forbidden();
   if (replyToId) {
@@ -60,6 +60,10 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const message = await createMessage(db, chatId, user.id, content, replyToId);
+  const message = await createMessage(db, chatId, user.id, content?.trim() || null, {
+    type: type ?? (attachments && attachments.length ? attachments[0].type : "text"),
+    replyToId,
+    attachments: attachments?.length ? attachments : undefined,
+  });
   return NextResponse.json(message, { status: 201 });
 }

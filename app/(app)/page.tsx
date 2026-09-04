@@ -4,19 +4,24 @@ import { ChatListSidebar } from "@/components/chat/ChatListSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { NewChatModal } from "@/components/chat/NewChatModal";
 import { MenuDrawer } from "@/components/chat/MenuDrawer";
+import { SettingsModal } from "@/components/settings/SettingsModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
-import { useChats } from "@/lib/chat-queries";
+import { useChats, usePresenceHeartbeat } from "@/lib/chat-queries";
 import { useCurrentUserId } from "@/lib/current-user";
 
 export default function ChatApp() {
   // Provided by app/(app)/layout.tsx from the already-validated server session.
   const currentUserId = useCurrentUserId();
 
+  // Mark this user online + keep last-seen fresh (privacy settings gate who sees it).
+  usePresenceHeartbeat();
+
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
 
   const { data: chats = [], isLoading, isError, error, refetch } = useChats();
@@ -90,6 +95,16 @@ export default function ChatApp() {
         onClose={() => setMenuOpen(false)}
         onNewChat={() => setShowNew(true)}
         onEditProfile={() => setEditProfile(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onOpenEditProfile={() => {
+          setSettingsOpen(false);
+          setEditProfile(true);
+        }}
       />
 
       <EditProfileModal open={editProfile} onClose={() => setEditProfile(false)} />

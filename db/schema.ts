@@ -114,11 +114,20 @@ export const messages = pgTable("messages", {
 export const attachments = pgTable("attachments", {
   id: uuid("id").primaryKey().defaultRandom(),
   messageId: uuid("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
+  /** media | voice | video_message | document — mirrors the message's kind. */
   type: text("type").notNull(),
+  /** Object-storage key. File bytes live in cloud/local storage, never here. */
+  key: text("key"),
+  /** Browser-loadable URL, resolved from `key` at upload time. */
   url: text("url").notNull(),
   filename: text("filename"),
   size: integer("size"),
   mimeType: text("mime_type"),
+  /** Intrinsic image/video dimensions, when known. */
+  width: integer("width"),
+  height: integer("height"),
+  /** Playback length in milliseconds for audio/video attachments. */
+  duration: integer("duration"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

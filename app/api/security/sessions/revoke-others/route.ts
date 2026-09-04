@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { currentSessionToken, requireUser, unauthorized } from "@/lib/api";
+import { requireSession, unauthorized } from "@/lib/api";
 import { revokeOtherSessions } from "@/lib/queries";
 
 /**
@@ -11,10 +11,10 @@ import { revokeOtherSessions } from "@/lib/queries";
  * by the request's own (decoded) session token.
  */
 export async function POST(req: NextRequest) {
-  const user = await requireUser(req);
+  // One getSession for both the user and the current token.
+  const { user, token } = await requireSession(req);
   if (!user) return unauthorized();
 
-  const token = await currentSessionToken(req);
   const revoked = await revokeOtherSessions(db, user.id, token);
 
   return NextResponse.json({ ok: true, revokedCount: revoked });

@@ -77,6 +77,14 @@ export const auth = betterAuth({
     enabled: true,
     requireEmailVerification: false,
   },
+  // Better Auth's built-in rate limiter is IP-keyed (default ~3 attempts per
+  // 10s for sign-in/up) and auto-enables when NODE_ENV=production. That is the
+  // wrong tool here: the whole demo/preview rides one shared proxy address, so
+  // an IP bucket would lock every user out together. We implement our own
+  // account-keyed throttle at app/api/auth/[...all]/route.ts instead
+  // (lib/auth-rate-limit.ts), which cannot collide unrelated users. Keep Better
+  // Auth's disabled so it doesn't double-limit in production.
+  rateLimit: { enabled: false },
   session: {
     expiresIn: 60 * 60 * 24 * 30,
     updateAge: 60 * 60 * 24,

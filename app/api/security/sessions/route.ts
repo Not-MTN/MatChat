@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { currentSessionToken, requireUser, unauthorized } from "@/lib/api";
+import { requireSession, unauthorized } from "@/lib/api";
 import { listActiveSessions } from "@/lib/queries";
 
 /**
@@ -9,10 +9,10 @@ import { listActiveSessions } from "@/lib/queries";
  * guard against signing out the device you are on.
  */
 export async function GET(req: NextRequest) {
-  const user = await requireUser(req);
+  // One getSession for both the user and the current token.
+  const { user, token } = await requireSession(req);
   if (!user) return unauthorized();
 
-  const token = await currentSessionToken(req);
   const sessions = await listActiveSessions(db, user.id, token);
   return NextResponse.json({ sessions });
 }

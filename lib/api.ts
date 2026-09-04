@@ -24,22 +24,45 @@ export type AuthUser = {
   image?: string | null;
 };
 
+/**
+ * The authenticated user AND the raw session *token* of the current request,
+ * resolved from a single Better Auth getSession call.
+ *
+ * These two facts are read together by a few routes (list active sessions, log
+ * out everywhere else) that previously called getSession twice — once in
+ * requireUser() and once in currentSessionToken() — doubling a per-request DB
+ * lookup. Keeping them as one function lets those routes pay for exactly one
+ * getSession. Routes that only need the user call requireUser(), which now just
+ * drops the token from this same single result.
+ *
+ * The token is the Better Auth session_token cookie decoded from its signature;
+ * it lets a caller tell its own active session apart from the others so the
+ * current device is never signed out by "log out everywhere else".
+ */
+export type SessionIdentity = {
+  user: AuthUser | null;
+  token: string | null;
+};
+
+async function resolveSession(req: Request): Promise<SessionIdentity> {
+  const session = await auth.api.getSession({ headers: req.headers });
+  return {
+    user: (session?.user as AuthUser | undefined) ?? null,
+    token: (session?.session as { token?: string } | undefined)?.token ?? null,
+  };
+}
+
 /** Current user from the session cookie, or null. Full DB-backed validation. */
 export async function requireUser(req: Request): Promise<AuthUser | null> {
-  const session = await auth.api.getSession({ headers: req.headers });
-  return (session?.user as AuthUser | undefined) ?? null;
+  return (await resolveSession(req)).user;
 }
 
 /**
- * The raw session *token* of the current request (the Better Auth session_token
- * cookie, decoded from its signature). Used to tell a user's active sessions
- * apart so the current device is never signed out by "log out everywhere else".
- * Returns null when the caller has no valid session.
+ * Returns the user and session token in ONE getSession call (no duplicate DB
+ * lookup) for the handful of routes that need both.
  */
-export async function currentSessionToken(req: Request): Promise<string | null> {
-  const session = await auth.api.getSession({ headers: req.headers });
-  const token = (session?.session as { token?: string } | undefined)?.token;
-  return token ?? null;
+export async function requireSession(req: Request): Promise<SessionIdentity> {
+  return resolveSession(req);
 }
 
 export const unauthorized = () =>

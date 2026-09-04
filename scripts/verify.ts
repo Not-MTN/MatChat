@@ -44,6 +44,12 @@ import {
   sendMessageSchema,
 } from "../lib/validation";
 import { readBody, readQuery } from "../lib/api";
+import {
+  enforceAuthRateLimit,
+  isCredentialEndpoint,
+  resetRateLimits,
+  __rateLimitConfig,
+} from "../lib/auth-rate-limit";
 
 // ── Tiny assertion harness ───────────────────────────────────────────────────
 
@@ -600,6 +606,96 @@ async function main() {
   check(
     selfChat.success,
     "schema accepts a self-targeted id (the route rejects it separately with a 400)"
+  );
+
+  // ══ 8. AUTH RATE LIMITING ══════════════════════════════════════════════════
+  // Brute-force protection on the password sign-in/up endpoints. The limits are
+  // account-keyed (not IP-keyed) so a room behind one proxy IP doesn't share a
+  // lockout bucket — see lib/auth-rate-limit.ts for the reasoning.
+  section("8. Auth rate limiting (lib/auth-rate-limit.ts)");
+  resetRateLimits();
+
+  const mkReq = (path: string, body?: string, ip?: string) => {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (ip) headers["x-forwarded-for"] = ip;
+    return new Request(`http://localhost${path}`, {
+      method: "POST",
+      body,
+      headers,
+    });
+  };
+
+  const signInReq = (email: string) =>
+    mkReq("/api/auth/sign-in/email", JSON.stringify({ email, password: "x" }), "10.0.0.1");
+
+  check(
+    isCredentialEndpoint(signInReq("a@example.com")),
+    "sign-in/email is treated as a credential endpoint"
+  );
+  check(
+    !isCredentialEndpoint(mkReq("/api/auth/get-session")),
+    "non-credential auth endpoints are not throttled"
+  );
+
+  // Sign-in is allowed up to the per-account ceiling, then blocked.
+  const { SIGN_IN_MAX_PER_ACCOUNT, SIGN_UP_MAX_PER_IP } = __rateLimitConfig;
+  let signInAllowed = 0;
+  let signInBlocked = 0;
+  for (let i = 0; i < SIGN_IN_MAX_PER_ACCOUNT + 2; i++) {
+    const res = await enforceAuthRateLimit(signInReq("target@example.com"));
+    if (res === null) signInAllowed++;
+    else signInBlocked++;
+  }
+  check(
+    signInAllowed === SIGN_IN_MAX_PER_ACCOUNT,
+    `account allows exactly ${SIGN_IN_MAX_PER_ACCOUNT} sign-in attempts`,
+    `allowed=${signInAllowed} blocked=${signInBlocked}`
+  );
+  check(
+    signInBlocked === 2 && signInAllowed === SIGN_IN_MAX_PER_ACCOUNT,
+    "further sign-in attempts for the same account are throttled with a 429"
+  );
+
+  // A different account on the same IP is unaffected (account-keyed, not IP).
+  const freshRes = await enforceAuthRateLimit(signInReq("other@example.com"));
+  check(freshRes === null, "an untouched account on the same IP is not blocked");
+
+  // Case/whitespace-normalised email shares the same bucket.
+  const upper = await enforceAuthRateLimit(
+    signInReq("TARGET@example.com")
+  );
+  check(upper !== null, "the same account keyed case-insensitively is throttled too");
+
+  // Sign-up is throttled per IP to stop mass account creation.
+  let signUps = 0;
+  let signUpBlocked = 0;
+  for (let i = 0; i < SIGN_UP_MAX_PER_IP + 2; i++) {
+    const res = await enforceAuthRateLimit(
+      mkReq(
+        "/api/auth/sign-up/email",
+        JSON.stringify({ email: `spam${i}@example.com`, password: "x" }),
+        "203.0.113.9"
+      )
+    );
+    if (res === null) signUps++;
+    else signUpBlocked++;
+  }
+  check(
+    signUps === SIGN_UP_MAX_PER_IP,
+    `sign-up is limited to ${SIGN_UP_MAX_PER_IP} per IP before throttling`,
+    `allowed=${signUps} blocked=${signUpBlocked}`
+  );
+  check(
+    (await enforceAuthRateLimit(
+      mkReq("/api/auth/sign-up/email", JSON.stringify({ email: "real@example.com", password: "x" }), "198.51.100.7")
+    )) === null,
+    "a different IP is still free to sign up"
+  );
+
+  resetRateLimits();
+  check(
+    (await enforceAuthRateLimit(signInReq("target@example.com"))) === null,
+    "resetting clears the buckets (harness isolation)"
   );
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

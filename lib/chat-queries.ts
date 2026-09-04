@@ -4,9 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, mergeMessages } from "@/lib/chat-format";
 import type {
   ActiveSession,
+  ChannelDirectoryEntry,
   ChatSummary,
   ContactSummary,
   GroupDetail,
+  GroupRole,
   MessageRow,
   ProfileSummary,
   UserSummary,
@@ -48,6 +50,8 @@ export const chatKeys = {
   groupDetail: (chatId: string) => ["group", chatId] as const,
   channelDetail: (chatId: string) => ["channel", chatId] as const,
   contacts: ["contacts"] as const,
+  discoverChannels: ["channels", "discover"] as const,
+  loginHistory: ["security", "login-history"] as const,
 };
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
@@ -678,4 +682,136 @@ export function useDebouncedValue<T>(value: T, delayMs: number): T {
   }, [value, delayMs]);
 
   return debounced;
+}
+
+// ── Channels: directory, join, delete ───────────────────────────────────────
+
+/** Public broadcast channels the caller can join (not yet subscribed). */
+export function useDiscoverChannels() {
+  return useQuery({
+    queryKey: chatKeys.discoverChannels,
+    queryFn: () => getJson<ChannelDirectoryEntry[]>("/api/channels"),
+  });
+}
+
+/** Subscribe the caller to a public channel. Refreshes chats + directory. */
+export function useJoinChannel() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (chatId: string) => postJson<{ joined: boolean }>(`/api/channels/${encodeURIComponent(chatId)}/join`, {}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      queryClient.invalidateQueries({ queryKey: chatKeys.discoverChannels });
+    },
+  });
+}
+
+/**
+ * Delete a group or channel the caller owns. `kind` selects which endpoint.
+ * After success the chat no longer exists for anyone.
+ */
+export function useDeleteChat(kind: "group" | "channel") {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (chatId: string) =>
+      deleteJson<{ ok: boolean }>(`/api/${kind}s/${encodeURIComponent(chatId)}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      if (kind === "channel") queryClient.invalidateQueries({ queryKey: chatKeys.discoverChannels });
+    },
+  });
+}
+
+// ── Groups: roles ────────────────────────────────────────────────────────────
+
+/** Owner promotes/demotes a member's role (admin | member). */
+export function useSetMemberRole(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ memberId, role }: { memberId: string; role: GroupRole }) =>
+      patchJson<GroupDetail>(
+        `/api/groups/${encodeURIComponent(chatId!)}/members/${encodeURIComponent(memberId)}`,
+        { role }
+      ),
+    onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+  });
+}
+
+// ── Message pinning ──────────────────────────────────────────────────────────
+
+/** Pin or unpin a message in the given chat. */
+export function usePinMessage(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ messageId, pinned }: { messageId: string; pinned: boolean }) =>
+      postJson<{ message: MessageRow | null }>(`/api/messages/${encodeURIComponent(messageId)}/pin`, {
+        pinned,
+      }),
+    onMutate: async ({ messageId, pinned }) => {
+      if (!chatId) return { previous: undefined };
+      const key = chatKeys.messages(chatId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<MessageRow[]>(key);
+      queryClient.setQueryData<MessageRow[]>(key, (prev) =>
+        updateMessageLocally(prev, messageId, (message) => ({
+          ...message,
+          pinnedAt: pinned ? new Date().toISOString() : null,
+        }))
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      if (!chatId || !context?.previous) return;
+      queryClient.setQueryData(chatKeys.messages(chatId), context.previous);
+    },
+    onSuccess: (data) => {
+      if (!chatId || !data.message) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+        replaceMessage(prev, data.message!)
+      );
+    },
+  });
+}
+
+// ── Contacts: editing ────────────────────────────────────────────────────────
+
+/** Set a saved contact's private nickname/note. */
+export function useUpdateContact() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { userId: string; nickname?: string; note?: string }) =>
+      patchJson<{ ok: boolean }>(`/api/contacts/${encodeURIComponent(vars.userId)}`, {
+        nickname: vars.nickname,
+        note: vars.note,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.contacts });
+    },
+  });
+}
+
+// ── Security: account + login history ────────────────────────────────────────
+
+export type LoginHistoryEntry = {
+  id: string;
+  method: string;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: string;
+};
+
+/** The signed-in user's recent sign-in history. */
+export function useLoginHistory() {
+  return useQuery({
+    queryKey: chatKeys.loginHistory,
+    queryFn: () => getJson<LoginHistoryEntry[]>("/api/security/login-history"),
+  });
+}
+
+/** Permanently delete the signed-in account (after explicit confirmation). */
+export function useDeleteAccount() {
+  return useMutation({
+    mutationFn: (payload: { confirmation: string; password: string }) =>
+      postJson<{ ok: boolean }>("/api/security/account", payload),
+  });
 }

@@ -3,11 +3,13 @@ import React, { useState } from "react";
 import { toast } from "sonner";
 import {
   useAddMembers,
+  useDeleteChat,
   useGroupDetail,
   useMe,
   useRemoveMember,
   useRenameGroup,
   useSearchUsers,
+  useSetMemberRole,
 } from "@/lib/chat-queries";
 import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME, MIN_SEARCH_QUERY } from "@/lib/constants";
 import { userLabel } from "@/lib/chat-format";
@@ -58,6 +60,8 @@ function Body({
   const removeMember = useRemoveMember(chatId);
   const addMembers = useAddMembers(chatId);
   const renameGroup = useRenameGroup(chatId);
+  const setRole = useSetMemberRole(chatId);
+  const deleteChat = useDeleteChat("group");
 
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
@@ -68,9 +72,12 @@ function Body({
   const addSearch = useSearchUsers(addQuery);
 
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const myRole = group?.myRole ?? null;
   const owner = myRole === "owner";
+  const admin = myRole === "admin";
+  const canInvite = owner || admin;
   const memberIds = group ? new Set(group.members.map((m) => m.userId)) : new Set<string>();
   const maxOthers = MAX_GROUP_MEMBERS - (group?.members.length ?? 1);
   const candidates = (addSearch.data ?? []).filter((u) => !memberIds.has(u.id) && u.id !== myId);
@@ -122,6 +129,32 @@ function Body({
       onError: (err) => toast((err as Error)?.message || "Couldn't leave the group"),
     });
   };
+
+  const doSetRole = (memberId: string, memberName: string, role: "admin" | "member") => {
+    setRole.mutate(
+      { memberId, role },
+      {
+        onSuccess: () =>
+          toast.success(role === "admin" ? `${memberName} is now an admin` : `${memberName} is no longer an admin`),
+        onError: (err) => toast((err as Error)?.message || "Couldn't change that role"),
+      }
+    );
+  };
+
+  const doDelete = () => {
+    if (!group) return;
+    deleteChat.mutate(group.id, {
+      onSuccess: () => {
+        toast.success("Group deleted");
+        onLeft(group.id);
+      },
+      onError: (err) => toast.error((err as Error)?.message || "Couldn't delete the group"),
+    });
+  };
+
+  // Only the owner can manage roles / remove admins; admins manage members.
+  const canManageMember = (roleOfTarget: string) =>
+    owner || (admin && roleOfTarget !== "admin" && roleOfTarget !== "owner");
 
   return (
     <div className="flex max-h-[86vh] flex-col overflow-hidden rounded-2xl">
@@ -183,7 +216,7 @@ function Body({
               )}
             </div>
 
-            {owner && (
+            {canInvite && (
               <div className="mb-5 overflow-hidden rounded-2xl border border-line bg-panel-2">
                 <button
                   onClick={() => setAddOpen((v) => !v)}
@@ -244,6 +277,9 @@ function Body({
               {group.members.map((m) => {
                 const isMe = m.userId === myId;
                 const isOwnerRow = m.role === "owner";
+                const isAdminRow = m.role === "admin";
+                const showRoleControls = owner && !isMe && !isOwnerRow;
+                const showRemove = canManageMember(m.role) && !isMe && !isOwnerRow;
                 return (
                   <li key={m.userId} className="flex items-center gap-3 border-b border-line/60 px-3 py-2.5 last:border-b-0">
                     <Avatar label={userLabel(m)} src={m.image} size={40} />
@@ -251,16 +287,38 @@ function Body({
                       <span className="flex items-center gap-2">
                         <span className="truncate text-[14px] font-medium text-ink">{userLabel(m)}</span>
                         {isMe && <span className="text-xs text-mist">(you)</span>}
+                        {(isOwnerRow || isAdminRow) && (
+                          <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                            isOwnerRow ? "bg-amber-400/15 text-amber-300" : "bg-accent/15 text-accent"
+                          }`}>
+                            {isOwnerRow ? "Owner" : "Admin"}
+                          </span>
+                        )}
                       </span>
                       <span className="block truncate text-xs text-mist">@{m.username}</span>
                     </span>
-                    <span className="flex items-center gap-1.5">
-                      {isOwnerRow && (
-                        <span className="rounded-md bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
-                          Owner
-                        </span>
+                    <span className="flex items-center gap-0.5">
+                      {showRoleControls && isAdminRow && (
+                        <button
+                          onClick={() => doSetRole(m.userId, userLabel(m), "member")}
+                          disabled={setRole.isPending}
+                          className="rounded-lg px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/12 disabled:opacity-50"
+                          title="Remove admin"
+                        >
+                          Demote
+                        </button>
                       )}
-                      {owner && !isMe && !isOwnerRow && (
+                      {showRoleControls && m.role === "member" && (
+                        <button
+                          onClick={() => doSetRole(m.userId, userLabel(m), "admin")}
+                          disabled={setRole.isPending}
+                          className="rounded-lg px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/12 disabled:opacity-50"
+                          title="Make admin"
+                        >
+                          Make admin
+                        </button>
+                      )}
+                      {showRemove && (
                         <button
                           onClick={() => doRemove(m.userId, userLabel(m))}
                           disabled={removeMember.isPending}
@@ -293,6 +351,25 @@ function Body({
                   : "You'll stop seeing this group's messages."}
               </p>
             </div>
+
+            {owner && (
+              <div className="mt-4">
+                <button
+                  onClick={() => (confirmDelete ? doDelete() : setConfirmDelete(true))}
+                  disabled={deleteChat.isPending}
+                  className={`w-full rounded-xl py-2.5 text-[14px] font-semibold transition-colors disabled:opacity-50 ${
+                    confirmDelete
+                      ? "bg-danger text-white hover:bg-danger/90"
+                      : "border border-danger/40 text-danger hover:bg-danger/10"
+                  }`}
+                >
+                  {deleteChat.isPending ? "Deleting…" : confirmDelete ? "Confirm — delete group for everyone?" : "Delete group"}
+                </button>
+                <p className="mt-1.5 px-1 text-center text-xs text-fog">
+                  This permanently deletes the group and all its messages.
+                </p>
+              </div>
+            )}
           </>
         )}
       </div>

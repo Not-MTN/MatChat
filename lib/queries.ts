@@ -1,10 +1,11 @@
-import { and, asc, desc, eq, gt, inArray, like, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, like, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import {
   attachments,
   chats,
   chatParticipants,
   contacts,
+  loginEvents,
   messages,
   reactions,
   sessions,
@@ -33,6 +34,7 @@ import {
 // exactly what the API returns over the wire.
 export type {
   ActiveSession,
+  ChannelDirectoryEntry,
   ChatPeer,
   ChatSummary,
   ContactSummary,
@@ -45,6 +47,7 @@ export type {
 } from "@/lib/chat-format";
 import type {
   ActiveSession,
+  ChannelDirectoryEntry,
   ChatKind,
   ChatPeer,
   ChatSummary,
@@ -475,6 +478,7 @@ const messageSelect = {
   replyToId: messages.replyToId,
   editedAt: messages.editedAt,
   deletedAt: messages.deletedAt,
+  pinnedAt: messages.pinnedAt,
   createdAt: messages.createdAt,
   senderUsername: users.username,
   senderName: users.name,
@@ -490,6 +494,7 @@ type RawMessageRow = {
   replyToId: string | null;
   editedAt: Date | null;
   deletedAt: Date | null;
+  pinnedAt: Date | null;
   createdAt: Date;
   senderUsername: string | null;
   senderName: string | null;
@@ -543,6 +548,7 @@ function toMessageRow(
     createdAt: m.createdAt.toISOString(),
     editedAt: m.editedAt?.toISOString() ?? null,
     deletedAt: m.deletedAt?.toISOString() ?? null,
+    pinnedAt: m.pinnedAt?.toISOString() ?? null,
   };
 }
 
@@ -989,7 +995,7 @@ export async function revokeOtherSessions(
 
 // ── Groups ───────────────────────────────────────────────────────────────────
 
-/** The caller's role in a group chat, or null if they're not a participant. */
+/** The caller's role in a chat, or null if they're not a participant. */
 export async function getParticipantRole(
   db: Db,
   chatId: string,
@@ -1001,13 +1007,18 @@ export async function getParticipantRole(
     .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
     .limit(1);
   if (!row) return null;
-  return row.role === "owner" ? "owner" : "member";
+  return toRole(row.role);
 }
 
 /** The chat type for `chatId`, or null if the chat does not exist. */
 async function chatType(db: Db, chatId: string): Promise<string | null> {
   const [row] = await db.select({ type: chats.type }).from(chats).where(eq(chats.id, chatId)).limit(1);
   return row?.type ?? null;
+}
+
+/** Whether a role can moderate (add/remove members, but not owner-only actions). */
+function isModerator(role: GroupRole | null): boolean {
+  return role === "owner" || role === "admin";
 }
 
 /**
@@ -1026,7 +1037,9 @@ export async function existingActiveUsers(db: Db, ids: string[]): Promise<Set<st
 
 /** Normalise a DB role string to a GroupRole (defaults to "member"). */
 function toRole(raw: string): GroupRole {
-  return raw === "owner" ? "owner" : "member";
+  if (raw === "owner") return "owner";
+  if (raw === "admin") return "admin";
+  return "member";
 }
 
 /**
@@ -1116,9 +1129,9 @@ export async function getGroupDetail(
       joinedAt: m.joinedAt.toISOString(),
     }))
     .sort((a, b) => {
-      if (a.role === "owner" && b.role !== "owner") return -1;
-      if (b.role === "owner" && a.role !== "owner") return 1;
-      return a.joinedAt.localeCompare(b.joinedAt);
+      const rank = (r: GroupRole) => (r === "owner" ? 0 : r === "admin" ? 1 : 2);
+      const d = rank(a.role) - rank(b.role);
+      return d !== 0 ? d : a.joinedAt.localeCompare(b.joinedAt);
     });
 
   return {
@@ -1141,7 +1154,7 @@ export type AddMembersOutcome =
   | "no-op";
 
 /**
- * Owner adds one or more members to a group. Non-members / non-owners get
+ * An owner or admin adds members to a group. Non-members / non-moderators get
  * "not-found"/"forbidden"; existing members are skipped; the hard cap is
  * enforced. Returns the outcome — callers can read fresh detail afterwards.
  */
@@ -1155,7 +1168,7 @@ export async function addGroupMembers(
   if ((await chatType(db, chatId)) !== kind) return "not-found";
   const actorRole = await getParticipantRole(db, chatId, actorId);
   if (!actorRole) return "not-found";
-  if (actorRole !== "owner") return "forbidden";
+  if (!isModerator(actorRole)) return "forbidden";
 
   const existing = await db
     .select({ userId: chatParticipants.userId })
@@ -1180,10 +1193,14 @@ export type RemoveMemberOutcome =
   | "not-found";
 
 /**
- * Remove a member (owner removing someone) or leave (a member removing
- * themselves). When the owner leaves and other members remain, ownership is
- * transferred to the longest-serving remaining member so the group isn't
- * orphaned.
+ * Remove someone or leave a group/channel.
+ *
+ * Rules (apply to group and channel alike, kind is passed through):
+ *   • Anyone can leave themselves.
+ *   • An owner or admin can remove a plain member.
+ *   • Only the owner can remove an admin; nobody can remove the owner.
+ *   • When the owner leaves and members remain, ownership passes to the
+ *     longest-serving remaining member so the chat isn't orphaned.
  */
 export async function removeGroupMember(
   db: Db,
@@ -1197,10 +1214,11 @@ export async function removeGroupMember(
   const targetRole = await getParticipantRole(db, chatId, memberId);
   if (!actorRole || !targetRole) return "not-found";
 
-  // Owner cannot be removed by another member.
   if (actorId !== memberId) {
-    if (actorRole !== "owner") return "forbidden";
+    // Someone removing another member.
+    if (!isModerator(actorRole)) return "forbidden";
     if (targetRole === "owner") return "forbidden";
+    if (targetRole === "admin" && actorRole !== "owner") return "forbidden";
     await db
       .delete(chatParticipants)
       .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, memberId)));
@@ -1232,7 +1250,7 @@ export async function removeGroupMember(
 
 export type RenameOutcome = "ok" | "forbidden" | "not-found";
 
-/** Owner renames a group. */
+/** Owner (or admin) renames a group. */
 export async function renameGroup(
   db: Db,
   chatId: string,
@@ -1243,8 +1261,57 @@ export async function renameGroup(
   if ((await chatType(db, chatId)) !== kind) return "not-found";
   const role = await getParticipantRole(db, chatId, actorId);
   if (!role) return "not-found";
-  if (role !== "owner") return "forbidden";
+  if (!isModerator(role)) return "forbidden";
   await db.update(chats).set({ name }).where(eq(chats.id, chatId));
+  return "ok";
+}
+
+export type SetRoleOutcome = "ok" | "forbidden" | "not-found" | "invalid";
+
+/**
+ * The owner promotes a member to admin or demotes an admin back to member.
+ * Admins cannot change roles; the owner cannot be changed.
+ */
+export async function setMemberRole(
+  db: Db,
+  chatId: string,
+  actorId: string,
+  memberId: string,
+  role: "admin" | "member",
+  kind: ChatKind = "group"
+): Promise<SetRoleOutcome> {
+  if ((await chatType(db, chatId)) !== kind) return "not-found";
+  const actorRole = await getParticipantRole(db, chatId, actorId);
+  const targetRole = await getParticipantRole(db, chatId, memberId);
+  if (!actorRole || !targetRole) return "not-found";
+  if (actorRole !== "owner") return "forbidden";
+  if (targetRole === "owner") return "invalid";
+  if (targetRole === role) return "invalid"; // no-op
+  await db
+    .update(chatParticipants)
+    .set({ role })
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, memberId)));
+  return "ok";
+}
+
+export type DeleteChatOutcome = "ok" | "forbidden" | "not-found";
+
+/**
+ * Owner permanently deletes a group or channel (and, via cascade, its messages,
+ * attachments and reactions). Everyone loses access — there is no undo.
+ */
+export async function deleteChat(
+  db: Db,
+  chatId: string,
+  actorId: string,
+  kind: ChatKind = "group"
+): Promise<DeleteChatOutcome> {
+  if ((await chatType(db, chatId)) !== kind) return "not-found";
+  const role = await getParticipantRole(db, chatId, actorId);
+  if (!role) return "not-found";
+  if (role !== "owner") return "forbidden";
+
+  await db.delete(chats).where(eq(chats.id, chatId));
   return "ok";
 }
 
@@ -1288,6 +1355,8 @@ export async function listContacts(db: Db, viewerId: string): Promise<ContactSum
       isOnline: users.isOnline,
       lastSeen: users.lastSeen,
       privacySettings: users.privacySettings,
+      nickname: contacts.nickname,
+      note: contacts.note,
       addedAt: contacts.createdAt,
     })
     .from(contacts)
@@ -1338,6 +1407,8 @@ export async function listContacts(db: Db, viewerId: string): Promise<ContactSum
       lastSeen: revealed ? r.lastSeen?.toISOString() ?? null : null,
       addedAt: r.addedAt.toISOString(),
       chatId: directChat.get(r.userId) ?? null,
+      nickname: r.nickname,
+      note: r.note,
     };
   });
 }
@@ -1460,4 +1531,229 @@ export async function importContacts(
   }
 
   return { added, already, notFound, self, addedIds };
+}
+
+// ── Message pinning ──────────────────────────────────────────────────────────
+
+export type PinOutcome = "ok" | "not-found" | "forbidden" | "no-member";
+
+/**
+ * Pin or unpin a message. Only someone who may post in the chat (any member of
+ * a group, the owner of a channel) can pin. Returns the updated message so the
+ * caller can refresh its pinned state optimistically.
+ */
+export async function setMessagePin(
+  db: Db,
+  messageId: string,
+  userId: string,
+  pinned: boolean
+): Promise<{ outcome: PinOutcome; message?: MessageRow }> {
+  const [row] = await db
+    .select({ chatId: messages.chatId, deletedAt: messages.deletedAt })
+    .from(messages)
+    .where(eq(messages.id, messageId))
+    .limit(1);
+  if (!row) return { outcome: "not-found" };
+
+  const post = await mayPostInChat(db, row.chatId, userId);
+  if (post === "no-member") return { outcome: "no-member" };
+  if (post !== "ok") return { outcome: "forbidden" };
+
+  await db
+    .update(messages)
+    .set({ pinnedAt: pinned ? new Date() : null })
+    .where(eq(messages.id, messageId));
+
+  const message = await getMessageForUser(db, messageId, userId);
+  return { outcome: "ok", message: message ?? undefined };
+}
+
+/** The single newest pinned message of a chat (if any). */
+export async function getPinnedMessage(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<MessageRow | null> {
+  if (!(await isParticipant(db, chatId, userId))) return null;
+  const [row] = await db
+    .select(messageSelect)
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .where(and(eq(messages.chatId, chatId), sql`${messages.pinnedAt} is not null`))
+    .orderBy(desc(messages.pinnedAt))
+    .limit(1);
+  if (!row) return null;
+  const [hydrated] = await hydrateMessages(db, [row], userId);
+  return hydrated ?? null;
+}
+
+// ── Channel directory & joining ──────────────────────────────────────────────
+
+/**
+ * Public channels the viewer is NOT subscribed to, newest first. Used by the
+ * "Discover channels" screen. All broadcast channels are public/discoverable.
+ */
+export async function listDiscoverableChannels(
+  db: Db,
+  viewerId: string,
+  limit: number = 20
+): Promise<ChannelDirectoryEntry[]> {
+  const joined = db
+    .select({ chatId: chatParticipants.chatId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.userId, viewerId));
+
+  const rows = await db
+    .select({
+      id: chats.id,
+      name: chats.name,
+      image: chats.image,
+      description: chats.description,
+      createdAt: chats.createdAt,
+      ownerUsername: users.username,
+      ownerName: users.name,
+      ownerDisplayName: users.displayName,
+    })
+    .from(chats)
+    .innerJoin(users, eq(users.id, chats.createdBy))
+    .where(and(eq(chats.type, "channel"), notInArray(chats.id, joined)))
+    .orderBy(desc(chats.createdAt))
+    .limit(Math.min(Math.max(1, Math.floor(limit)), 100));
+
+  if (rows.length === 0) return [];
+
+  // Subscriber counts for these channels, computed in JS (see listChatsForUser).
+  const channelIds = rows.map((r) => r.id);
+  const counts = new Map<string, number>();
+  const partRows = await db
+    .select({ chatId: chatParticipants.chatId })
+    .from(chatParticipants)
+    .where(inArray(chatParticipants.chatId, channelIds));
+  for (const p of partRows) counts.set(p.chatId, (counts.get(p.chatId) ?? 0) + 1);
+
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name ?? "Channel",
+    image: r.image,
+    description: r.description,
+    memberCount: counts.get(r.id) ?? 0,
+    createdAt: r.createdAt.toISOString(),
+    ownerUsername: r.ownerUsername,
+    ownerDisplayName: r.ownerDisplayName ?? r.ownerName,
+  }));
+}
+
+export type JoinOutcome = "ok" | "already" | "not-found";
+
+/** Subscribe the caller to a channel they're not yet in. */
+export async function joinChat(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<JoinOutcome> {
+  const [chat] = await db.select({ type: chats.type }).from(chats).where(eq(chats.id, chatId)).limit(1);
+  if (!chat || chat.type !== "channel") return "not-found";
+
+  const [existing] = await db
+    .select({ id: chatParticipants.id })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+  if (existing) return "already";
+
+  await db
+    .insert(chatParticipants)
+    .values({ chatId, userId, role: "member" })
+    .onConflictDoNothing();
+  return "ok";
+}
+
+// ── Contact editing (nickname / note) ────────────────────────────────────────
+
+export type UpdateContactOutcome = "ok" | "not-found";
+
+/** Set the private nickname / note the viewer keeps about a saved contact. */
+export async function updateContact(
+  db: Db,
+  ownerId: string,
+  contactUserId: string,
+  fields: { nickname?: string | null; note?: string | null }
+): Promise<UpdateContactOutcome> {
+  const [existing] = await db
+    .select({ id: contacts.id })
+    .from(contacts)
+    .where(and(eq(contacts.ownerUserId, ownerId), eq(contacts.contactUserId, contactUserId)))
+    .limit(1);
+  if (!existing) return "not-found";
+
+  const patch: Partial<typeof contacts.$inferInsert> = { updatedAt: new Date() };
+  if (fields.nickname !== undefined) patch.nickname = fields.nickname?.trim() || null;
+  if (fields.note !== undefined) patch.note = fields.note?.trim() || null;
+  await db.update(contacts).set(patch).where(eq(contacts.id, existing.id));
+  return "ok";
+}
+
+/** Record a fresh sign-in so Settings → Security → Login history stays useful. */
+export async function recordLoginEvent(
+  db: Db,
+  userId: string,
+  method: string,
+  ipAddress: string | null,
+  userAgent: string | null
+): Promise<void> {
+  await db.insert(loginEvents).values({ userId, method, ipAddress, userAgent });
+}
+
+export type LoginEventRow = {
+  id: string;
+  method: string;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: string;
+};
+
+/** The user's recent sign-in history, newest first. */
+export async function listLoginEvents(
+  db: Db,
+  userId: string,
+  limit: number = 30
+): Promise<LoginEventRow[]> {
+  const rows = await db
+    .select({
+      id: loginEvents.id,
+      method: loginEvents.method,
+      ipAddress: loginEvents.ipAddress,
+      userAgent: loginEvents.userAgent,
+      createdAt: loginEvents.createdAt,
+    })
+    .from(loginEvents)
+    .where(eq(loginEvents.userId, userId))
+    .orderBy(desc(loginEvents.createdAt))
+    .limit(Math.min(Math.max(1, Math.floor(limit)), 100));
+  return rows.map((r) => ({
+    id: r.id,
+    method: r.method,
+    ipAddress: r.ipAddress,
+    userAgent: r.userAgent,
+    createdAt: r.createdAt.toISOString(),
+  }));
+}
+
+// ── Account deletion ─────────────────────────────────────────────────────────
+
+/**
+ * Permanently delete a user account. Chats the user created (group/channel
+ * owners) are removed first (their FKs aren't cascade), then the user row is
+ * deleted and cascade removes the rest (sessions, accounts, contacts, messages
+ * they sent, reactions, settings, login history, group memberships).
+ */
+export async function deleteUserAccount(db: Db, userId: string): Promise<void> {
+  const owned = await db
+    .select({ id: chats.id })
+    .from(chats)
+    .where(eq(chats.createdBy, userId));
+  if (owned.length > 0) {
+    await db.delete(chats).where(inArray(chats.id, owned.map((c) => c.id)));
+  }
+  await db.delete(users).where(eq(users.id, userId));
 }

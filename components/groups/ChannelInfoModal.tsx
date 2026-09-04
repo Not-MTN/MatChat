@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import {
   useAddChannelMembers,
   useChannelDetail,
+  useDeleteChat,
   useMe,
   useRemoveChannelMember,
   useRenameChannel,
@@ -47,6 +48,9 @@ function Body({ chatId, onClose, onLeft }: { chatId: string; onClose: () => void
   const remove = useRemoveChannelMember(chatId);
   const add = useAddChannelMembers(chatId);
   const rename = useRenameChannel(chatId);
+  const deleteChannel = useDeleteChat("channel");
+
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
@@ -107,6 +111,17 @@ function Body({ chatId, onClose, onLeft }: { chatId: string; onClose: () => void
     remove.mutate(myId, {
       onSuccess: () => onLeft(channel.id),
       onError: (err) => toast((err as Error)?.message || "Couldn't unsubscribe"),
+    });
+  };
+
+  const doDelete = () => {
+    if (!channel) return;
+    deleteChannel.mutate(channel.id, {
+      onSuccess: () => {
+        toast.success("Channel deleted");
+        onLeft(channel.id);
+      },
+      onError: (err) => toast.error((err as Error)?.message || "Couldn't delete the channel"),
     });
   };
 
@@ -237,6 +252,25 @@ function Body({ chatId, onClose, onLeft }: { chatId: string; onClose: () => void
                 <button onClick={doLeave} disabled={remove.isPending} className="w-full rounded-xl border border-danger/40 py-2.5 text-[14px] font-semibold text-danger transition-colors hover:bg-danger/10 disabled:opacity-50">
                   {remove.isPending ? "Unsubscribing…" : "Unsubscribe"}
                 </button>
+              </div>
+            )}
+
+            {owner && (
+              <div className="mt-4">
+                <button
+                  onClick={() => (confirmDelete ? doDelete() : setConfirmDelete(true))}
+                  disabled={deleteChannel.isPending}
+                  className={`w-full rounded-xl py-2.5 text-[14px] font-semibold transition-colors disabled:opacity-50 ${
+                    confirmDelete
+                      ? "bg-danger text-white hover:bg-danger/90"
+                      : "border border-danger/40 text-danger hover:bg-danger/10"
+                  }`}
+                >
+                  {deleteChannel.isPending ? "Deleting…" : confirmDelete ? "Confirm — delete channel?" : "Delete channel"}
+                </button>
+                <p className="mt-1.5 px-1 text-center text-xs text-fog">
+                  Removes the channel and all its posts for every subscriber.
+                </p>
               </div>
             )}
           </>

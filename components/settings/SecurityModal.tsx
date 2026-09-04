@@ -3,10 +3,15 @@ import React, { useState } from "react";
 import { toast } from "sonner";
 import {
   useChangePassword,
+  useDeleteAccount,
+  useLoginHistory,
+  useMe,
   useRevokeOtherSessions,
   useRevokeSession,
   useSessions,
 } from "@/lib/chat-queries";
+import { useRouter } from "next/navigation";
+import { signOut } from "@/lib/auth-client";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/validation";
 import type { ActiveSession } from "@/lib/chat-format";
 import { Modal } from "@/components/ui/Modal";
@@ -36,6 +41,8 @@ export function SecurityModal({ open, onClose }: { open: boolean; onClose: () =>
         <div className="flex-1 overflow-y-auto p-4">
           <ChangePasswordSection />
           <ActiveSessionsSection />
+          <LoginHistorySection />
+          <DeleteAccountSection />
         </div>
       </div>
     </Modal>
@@ -320,6 +327,147 @@ function DeviceGlyph() {
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <rect x="6" y="2" width="12" height="20" rx="2" />
       <path d="M12 18h.01" />
+    </svg>
+  );
+}
+
+// ── Login history ────────────────────────────────────────────────────────────
+function LoginHistorySection() {
+  const { data, isLoading, isError, refetch } = useLoginHistory();
+  const events = data ?? [];
+
+  return (
+    <section className="mb-5">
+      <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
+        Login history
+      </h3>
+      <div className="overflow-hidden rounded-2xl border border-line bg-panel-2">
+        {isLoading ? (
+          <div className="px-4 py-6 text-center text-sm text-fog">Loading history…</div>
+        ) : isError ? (
+          <div className="px-4 py-6 text-center text-sm text-fog">
+            Couldn&apos;t load your history.{" "}
+            <button onClick={() => refetch()} className="text-accent underline">Retry</button>
+          </div>
+        ) : events.length === 0 ? (
+          <div className="px-4 py-6 text-center text-sm text-fog">
+            No sign-ins recorded yet.
+          </div>
+        ) : (
+          <ul className="divide-y divide-line/60">
+            {events.map((e) => {
+              const { os, browser } = describeDevice(e.userAgent);
+              return (
+                <li key={e.id} className="flex items-center gap-3 px-4 py-3">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent/12 text-accent">
+                    <HistoryGlyph />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[14px] font-medium text-ink">
+                      {methodLabel(e.method)} · {sessionLabel(browser, os)}
+                    </span>
+                    <span className="mt-0.5 block truncate text-xs text-fog">
+                      {formatDate(new Date(e.createdAt))}
+                      {e.ipAddress ? ` · ${e.ipAddress}` : ""}
+                    </span>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function methodLabel(method: string): string {
+  if (method === "register") return "Account created";
+  return "Signed in";
+}
+
+// ── Delete account ───────────────────────────────────────────────────────────
+function DeleteAccountSection() {
+  const { data: me } = useMe();
+  const del = useDeleteAccount();
+  const router = useRouter();
+  const [confirm, setConfirm] = useState("");
+  const [arm, setArm] = useState(false);
+
+  const doDelete = () => {
+    if (!me) return;
+    del.mutate(
+      { confirmation: confirm, password: "" },
+      {
+        onSuccess: async () => {
+          await signOut({ fetchOptions: { cache: "no-store" } }).catch(() => {});
+          router.push("/login");
+          router.refresh();
+        },
+        onError: (err) => {
+          setArm(false);
+          window.alert((err as Error)?.message || "Couldn't delete your account");
+        },
+      }
+    );
+  };
+
+  return (
+    <section className="mb-2">
+      <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-danger">
+        Danger zone
+      </h3>
+      <div className="overflow-hidden rounded-2xl border border-danger/30 bg-panel-2">
+        <div className="p-4">
+          {!arm ? (
+            <button
+              onClick={() => setArm(true)}
+              className="w-full rounded-xl border border-danger/40 py-2.5 text-[14px] font-semibold text-danger transition-colors hover:bg-danger/10"
+            >
+              Delete my account
+            </button>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-xs text-mist">
+                This permanently deletes your account and data. Type your email{" "}
+                <span className="font-semibold text-ink">{me?.email}</span> to confirm.
+              </p>
+              <input
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+                placeholder="Your email"
+                autoFocus
+                className="mc-input"
+              />
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setArm(false)}
+                  disabled={del.isPending}
+                  className="flex-1 rounded-xl py-2 text-sm text-mist transition-colors hover:bg-white/[0.05] disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={doDelete}
+                  disabled={del.isPending || confirm.trim().toLowerCase() !== (me?.email ?? "").toLowerCase()}
+                  className="flex-1 rounded-xl bg-danger py-2 text-sm font-semibold text-white transition-colors hover:bg-danger/90 disabled:opacity-50"
+                >
+                  {del.isPending ? "Deleting…" : "Delete permanently"}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function HistoryGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 6v6l4 2" />
     </svg>
   );
 }

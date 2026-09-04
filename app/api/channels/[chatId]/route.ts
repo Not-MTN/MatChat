@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { getGroupDetail, renameGroup } from "@/lib/queries";
+import { deleteChat, getGroupDetail, renameGroup } from "@/lib/queries";
 import { renameGroupSchema } from "@/lib/validation";
 import { badRequest, forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
 
@@ -42,4 +42,24 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<Reco
   const detail = await getGroupDetail(db, chatId, user.id, "channel");
   if (!detail) return notFound("Channel");
   return NextResponse.json(detail);
+}
+
+/**
+ * DELETE /api/channels/[chatId] — the owner permanently deletes the channel.
+ * All subscribers lose access; there is no undo.
+ */
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: Promise<Record<string, string | string[] | undefined>> }
+) {
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
+
+  const chatId = await chatIdParam(await params);
+  if (!chatId) return badRequest("Invalid channel id");
+
+  const outcome = await deleteChat(db, chatId, user.id, "channel");
+  if (outcome === "not-found") return notFound("Channel");
+  if (outcome === "forbidden") return forbidden();
+  return NextResponse.json({ ok: true, deleted: chatId });
 }

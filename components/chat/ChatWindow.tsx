@@ -3,7 +3,14 @@ import React, { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { attachmentLabel, chatTitle, lastSeenText } from "@/lib/chat-format";
-import { useDeleteMessage, useEditMessage, useMessages, useSendMessage, useToggleReaction } from "@/lib/chat-queries";
+import {
+  useDeleteMessage,
+  useEditMessage,
+  useMessages,
+  usePinMessage,
+  useSendMessage,
+  useToggleReaction,
+} from "@/lib/chat-queries";
 import { MAX_MESSAGE_LENGTH } from "@/lib/constants";
 import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
@@ -52,6 +59,7 @@ export function ChatWindow({
   const editMessage = useEditMessage(chatId);
   const deleteMessage = useDeleteMessage(chatId);
   const toggleReaction = useToggleReaction(chatId);
+  const pinMessage = usePinMessage(chatId);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
@@ -91,6 +99,8 @@ export function ChatWindow({
   // In a broadcast channel only the owner can post; subscribers read/react.
   const readOnlyChannel =
     chat?.type === "channel" && chat.createdBy !== currentUserId;
+  // Anyone who may post can pin a message (any member of a group, channel owner).
+  const canPin = !!chat && !readOnlyChannel;
 
   const stickToBottom = () => {
     const el = scrollRef.current;
@@ -275,6 +285,14 @@ export function ChatWindow({
     toggleReaction.mutate({ messageId, emoji });
     setReactionFor(null);
     setReactionAnchor(null);
+    setMoreFor(null);
+    setMoreAnchor(null);
+  };
+
+  const togglePin = (messageId: string) => {
+    const target = messages.find((m) => m.id === messageId);
+    if (!target) return;
+    pinMessage.mutate({ messageId, pinned: !target.pinnedAt });
     setMoreFor(null);
     setMoreAnchor(null);
   };
@@ -537,6 +555,14 @@ export function ChatWindow({
                   Copy text
                 </MenuItem>
               )}
+              {canPin && !moreMsgDeleted && (
+                <MenuItem
+                  icon={<PinIcon filled={!!moreMessage.pinnedAt} />}
+                  onClick={() => moreMessage && togglePin(moreMessage.id)}
+                >
+                  {moreMessage.pinnedAt ? "Unpin" : "Pin"}
+                </MenuItem>
+              )}
               {moreMessage.senderId === currentUserId && !moreMsgDeleted && (
                 <MenuItem icon={<EditIcon />} onClick={() => moreMessage && startEdit(moreMessage)}>
                   Edit
@@ -562,12 +588,13 @@ export function ChatWindow({
         </button>
       )}
 
-      {(sendMessage.isError || editMessage.isError || deleteMessage.isError || toggleReaction.isError) && (
+      {(sendMessage.isError || editMessage.isError || deleteMessage.isError || toggleReaction.isError || pinMessage.isError) && (
         <div className="px-5 pb-1 text-center text-xs text-danger">
           {(sendMessage.error as Error)?.message ||
             (editMessage.error as Error)?.message ||
             (deleteMessage.error as Error)?.message ||
             (toggleReaction.error as Error)?.message ||
+            (pinMessage.error as Error)?.message ||
             "Action failed"}
         </div>
       )}
@@ -1420,5 +1447,12 @@ function TrashIcon() {
       <path d="M8 6V4h8v2" />
       <path d="M19 6l-1 14H6L5 6" />
     </svg>
+  );
+}
+function PinIcon({ filled }: { filled?: boolean }) {
+  return filled ? (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 21 8l-2.2 2.2a3 3 0 0 1-3.6.4l-1 .9 3 3-1.4 1.4-3-3-.9 1a3 3 0 0 1-.4 3.6L9 20l-5-5 2.5-2.5a3 3 0 0 1 3.6-.4l1-.9-3-3 1.4-1.4 3 3 .9-1a3 3 0 0 1-.4-3.6Z"/></svg>
+  ) : (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 4 6 2v5l3 3v2H6v-2l3-3V6Z"/><path d="M12 15v5"/></svg>
   );
 }

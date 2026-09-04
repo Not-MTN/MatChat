@@ -13,6 +13,7 @@ import { SecurityModal } from "@/components/settings/SecurityModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
 import { ContactsModal } from "@/components/contacts/ContactsModal";
+import { DiscoverChannelsModal } from "@/components/channels/DiscoverChannelsModal";
 import { useChats, usePresenceHeartbeat } from "@/lib/chat-queries";
 import { useCurrentUserId } from "@/lib/current-user";
 
@@ -31,6 +32,7 @@ export default function ChatApp() {
   const [channelInfoChatId, setChannelInfoChatId] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false);
+  const [discoverOpen, setDiscoverOpen] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
@@ -113,6 +115,7 @@ export default function ChatApp() {
         onEditProfile={() => setEditProfile(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenContacts={() => setContactsOpen(true)}
+        onOpenDiscover={() => setDiscoverOpen(true)}
       />
 
       <SettingsModal
@@ -183,6 +186,12 @@ export default function ChatApp() {
           setContactsOpen(false);
           setActiveChatId(id);
         }}
+      />
+
+      <DiscoverChannelsModal
+        open={discoverOpen}
+        onClose={() => setDiscoverOpen(false)}
+        onJoined={(id) => setActiveChatId(id)}
       />
     </>
   );

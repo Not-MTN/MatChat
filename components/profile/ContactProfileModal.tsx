@@ -1,6 +1,11 @@
 "use client";
 import React from "react";
-import { useUserProfile } from "@/lib/chat-queries";
+import {
+  useAddContact,
+  useContacts,
+  useRemoveContact,
+  useUserProfile,
+} from "@/lib/chat-queries";
 import { lastSeenText, userLabel } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
@@ -19,9 +24,25 @@ export function ContactProfileModal({
   userId: string | null;
 }) {
   const { data: profile, isLoading, isError } = useUserProfile(userId);
+  const { data: contacts } = useContacts();
+  const addContact = useAddContact();
+  const removeContact = useRemoveContact();
 
   const name = profile ? userLabel(profile) : "Loading…";
   const online = !!profile?.isOnline;
+  const isSaved = !!userId && !!contacts?.some((c) => c.userId === userId);
+  const toggling = addContact.isPending || removeContact.isPending;
+
+  const toggleSaved = () => {
+    if (!userId) return;
+    if (isSaved) {
+      removeContact.mutate(userId, {
+        onError: () => {},
+      });
+    } else {
+      addContact.mutate(userId, { onError: () => {} });
+    }
+  };
 
   return (
     <Modal open={open && !!userId} onClose={onClose} size="sm">
@@ -55,6 +76,16 @@ export function ContactProfileModal({
                 ? lastSeenText(profile.lastSeen)
                 : "Offline"}
           </span>
+
+          {profile && !profile.isSelf && (
+            <button
+              onClick={toggleSaved}
+              disabled={toggling}
+              className="mt-3 w-full rounded-xl bg-accent py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
+            >
+              {isSaved ? "Remove from contacts" : "Add to contacts"}
+            </button>
+          )}
         </div>
 
         {isError && !profile && (

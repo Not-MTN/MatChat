@@ -43,6 +43,7 @@ export default function RegisterPage() {
       if (result.error) {
         setError(result.error.message || "Registration failed");
       } else {
+        void fetch("/api/security/login-events", { method: "POST", cache: "no-store" }).catch(() => {});
         router.push("/");
       }
     } catch (err: unknown) {

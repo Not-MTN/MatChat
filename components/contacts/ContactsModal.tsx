@@ -9,7 +9,9 @@ import {
   type ImportPersonPayload,
   useRemoveContact,
   useSearchUsers,
+  useUpdateContact,
 } from "@/lib/chat-queries";
+import type { ContactSummary } from "@/lib/chat-format";
 import { MIN_SEARCH_QUERY } from "@/lib/constants";
 import { presenceLabel, userLabel } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
@@ -72,6 +74,31 @@ function Body({
   const removeContact = useRemoveContact();
   const importContacts = useImportContacts();
   const createChat = useCreateChat();
+  const updateContact = useUpdateContact();
+
+  const [editId, setEditId] = useState<string | null>(null);
+  const [editNick, setEditNick] = useState("");
+  const [editNote, setEditNote] = useState("");
+
+  const beginEdit = (c: ContactSummary) => {
+    setEditId(c.userId);
+    setEditNick(c.nickname ?? "");
+    setEditNote(c.note ?? "");
+  };
+  const saveEdit = () => {
+    if (!editId) return;
+    updateContact.mutate(
+      { userId: editId, nickname: editNick || undefined, note: editNote || undefined },
+      {
+        onSuccess: () => {
+          setEditId(null);
+          toast.success("Contact updated");
+        },
+        onError: (err) => toast((err as Error)?.message || "Couldn't update that contact"),
+      }
+    );
+  };
+  const editorContact = list.find((c) => c.userId === editId) ?? null;
 
   const doMessage = (userId: string) => {
     if (createChat.isPending) return;
@@ -182,7 +209,35 @@ function Body({
               </button>
             </div>
           ) : (
-            <ul className="overflow-hidden rounded-2xl border border-line bg-panel-2">
+            <>
+              {editorContact && (
+                <div className="mx-2 mb-2 rounded-2xl border border-accent/40 bg-panel-2 p-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <p className="text-sm font-semibold text-ink">Edit {editorContact.nickname || userLabel(editorContact)}</p>
+                    <button onClick={() => setEditId(null)} className="text-xs text-fog hover:text-ink">Cancel</button>
+                  </div>
+                  <input
+                    value={editNick}
+                    onChange={(e) => setEditNick(e.target.value.slice(0, 64))}
+                    placeholder="Nickname (shown instead of their name)"
+                    className="mc-input mb-2"
+                  />
+                  <input
+                    value={editNote}
+                    onChange={(e) => setEditNote(e.target.value.slice(0, 500))}
+                    placeholder="Private note"
+                    className="mc-input mb-2"
+                  />
+                  <button
+                    onClick={saveEdit}
+                    disabled={updateContact.isPending}
+                    className="w-full rounded-lg bg-accent py-2 text-sm font-semibold text-white disabled:opacity-50"
+                  >
+                    {updateContact.isPending ? "Saving…" : "Save"}
+                  </button>
+                </div>
+              )}
+              <ul className="overflow-hidden rounded-2xl border border-line bg-panel-2">
               {list.map((c) => {
                 const presence = presenceLabel({ isOnline: c.isOnline, lastSeen: c.lastSeen });
                 return (
@@ -197,15 +252,29 @@ function Body({
                       title="Message"
                     >
                       <span className="block truncate text-[14px] font-medium text-ink">
-                        {userLabel(c)}
+                        {c.nickname || userLabel(c)}
+                        {c.nickname && c.nickname !== userLabel(c) ? (
+                          <span className="ml-1.5 text-xs font-normal text-fog">{userLabel(c)}</span>
+                        ) : null}
                       </span>
                       <span className="block truncate text-xs text-mist">
                         @{c.username} ·{" "}
                         <span className={presence.online ? "text-online" : ""}>{presence.text}</span>
-                        {c.chatId ? "" : " · no chat yet"}
+                        {!c.nickname && c.chatId ? "" : !c.nickname ? " · no chat yet" : ""}
                       </span>
+                      {c.note ? (
+                        <span className="mt-0.5 block truncate text-xs italic text-fog">“{c.note}”</span>
+                      ) : null}
                     </button>
                     <span className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        onClick={() => beginEdit(c)}
+                        aria-label={`Edit ${userLabel(c)}`}
+                        title="Edit nickname / note"
+                        className="rounded-lg p-2 text-fog transition-colors hover:bg-white/[0.06] hover:text-ink"
+                      >
+                        <PencilGlyph />
+                      </button>
                       <button
                         onClick={() => doMessage(c.userId)}
                         disabled={createChat.isPending}
@@ -228,7 +297,8 @@ function Body({
                   </li>
                 );
               })}
-            </ul>
+              </ul>
+              </>
           )}
         </div>
       )}
@@ -508,6 +578,14 @@ function TrashGlyph() {
       <path d="M3 6h18" />
       <path d="M8 6V4h8v2" />
       <path d="M19 6l-1 14H6L5 6" />
+    </svg>
+  );
+}
+
+function PencilGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
     </svg>
   );
 }

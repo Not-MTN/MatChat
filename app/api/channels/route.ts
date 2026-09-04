@@ -1,8 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { createGroupChat, existingActiveUsers } from "@/lib/queries";
+import { createGroupChat, existingActiveUsers, listDiscoverableChannels } from "@/lib/queries";
 import { createChannelSchema } from "@/lib/validation";
 import { readBody, requireUser, unauthorized } from "@/lib/api";
+
+/**
+ * GET /api/channels — public broadcast channels you're not subscribed to yet
+ * (the discovery directory). `limit` caps the number returned.
+ */
+export async function GET(req: NextRequest) {
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
+
+  const limitRaw = new URL(req.url).searchParams.get("limit");
+  const limit = limitRaw ? Number(limitRaw) : 20;
+  const directory = await listDiscoverableChannels(db, user.id, Number.isFinite(limit) ? limit : 20);
+  return NextResponse.json(directory);
+}
 
 /**
  * POST /api/channels — create a broadcast channel. The caller becomes the

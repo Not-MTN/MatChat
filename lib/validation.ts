@@ -121,6 +121,15 @@ export const revokeSessionSchema = z.object({
   sessionId: z.string().min(1, "sessionId is required").max(200),
 });
 
+/** Deleting an account requires typing the account's email as confirmation. */
+export const deleteAccountSchema = z.object({
+  confirmation: z
+    .string()
+    .trim()
+    .min(3, "Type your email to confirm deletion")
+    .max(254),
+});
+
 /** One user id for group-membership operations. */
 const memberIdsSchema = (max: number) =>
   z
@@ -144,6 +153,11 @@ export const createGroupSchema = z
     message: "Choose at least one other person",
     path: ["memberIds"],
   });
+
+/** Promote/demote a member's role (owner only). */
+export const setRoleSchema = z.object({
+  role: z.enum(["admin", "member"]),
+});
 
 /** Rename a group. */
 export const renameGroupSchema = z.object({
@@ -226,4 +240,10 @@ export const MAX_IMPORT_CONTACTS = 500;
 /** Import an address book (vCard/CSV) and save the people who are on MatChat. */
 export const importContactsSchema = z.object({
   people: z.array(importContactSchema).min(1, "No contacts to import").max(MAX_IMPORT_CONTACTS),
+});
+
+/** Edit a saved contact's private nickname/note. */
+export const updateContactSchema = z.object({
+  nickname: z.string().trim().max(64, "Nickname cannot exceed 64 characters").optional(),
+  note: z.string().trim().max(500, "Note cannot exceed 500 characters").optional(),
 });

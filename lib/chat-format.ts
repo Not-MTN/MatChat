@@ -36,6 +36,10 @@ export interface ContactSummary {
   addedAt: string;
   /** Your direct chat id with this contact, or null. */
   chatId: string | null;
+  /** A private display label you set (shown instead of their real name). */
+  nickname?: string | null;
+  /** A private note you keep about them. */
+  note?: string | null;
 }
 
 /**
@@ -119,8 +123,8 @@ export interface ChatSummary {
   peer: ChatPeer | null;
 }
 
-/** A participant's permission level in a group. */
-export type GroupRole = "owner" | "member";
+/** A participant's permission level in a group or channel. */
+export type GroupRole = "owner" | "admin" | "member";
 
 /** One member of a group, with the user info needed to render them. */
 export interface GroupMember {
@@ -157,6 +161,18 @@ export const CHANNEL_TYPE = "channel";
 
 /** The chat "kind" a person can create (channels broadcast; groups converse). */
 export type ChatKind = "group" | "channel";
+
+/** A public channel shown in the discovery directory (channels you can join). */
+export interface ChannelDirectoryEntry {
+  id: string;
+  name: string;
+  image: string | null;
+  description: string | null;
+  memberCount: number;
+  createdAt: string;
+  ownerUsername: string | null;
+  ownerDisplayName: string | null;
+}
 
 /** Broadcast channel: how many people follow it (including the owner). */
 export type ChannelKind = "channel";
@@ -233,6 +249,8 @@ export interface MessageRow {
   attachments: MessageAttachment[];
   editedAt: string | null;
   deletedAt: string | null;
+  /** Set when this message is pinned to the top of its chat (ISO-8601). */
+  pinnedAt: string | null;
   createdAt: string;
   senderUsername: string | null;
   senderName: string | null;

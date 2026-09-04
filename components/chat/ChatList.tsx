@@ -20,12 +20,16 @@ export function ChatList({
   currentUserId,
   onSelect,
   onOpen,
+  onTogglePin,
+  onToggleMute,
 }: {
   chats: ChatSummary[];
   activeId?: string;
   currentUserId?: string;
   onSelect: (id: string) => void;
   onOpen: (chat: ChatSummary) => void;
+  onTogglePin?: (chat: ChatSummary) => void;
+  onToggleMute?: (chat: ChatSummary) => void;
 }) {
   if (chats.length === 0) {
     return (
@@ -48,14 +52,19 @@ export function ChatList({
         const presence = c.peer ? presenceLabel(c.peer) : { text: "", online: false };
         const preview = previewText(c, currentUserId);
         const active = activeId === c.id;
+        // The badge is suppressed while the chat is open: you are reading it.
+        const unread = active ? 0 : c.unreadCount;
 
         return (
           <button
             key={c.id}
             onClick={() => onSelect(c.id)}
             onDoubleClick={() => onOpen(c)}
-            className={`chatlist-row ${active ? "is-active" : ""}`}
+            className={`chatlist-row ${active ? "is-active" : ""} ${
+              unread > 0 ? "has-unread" : ""
+            }`}
             aria-current={active ? "true" : undefined}
+            aria-label={unread > 0 ? `${title}, ${unread} unread` : title}
           >
             <span className="chatlist-avatar">
               <Avatar label={title} src={c.peer?.image} size={50} online={c.peer?.isOnline} />
@@ -75,13 +84,36 @@ export function ChatList({
                 </span>
                 <span className="chatlist-badges">
                   {c.isMuted && (
-                    <span title="Muted" className="chatlist-badge">
+                    <span
+                      title="Muted"
+                      className="chatlist-badge"
+                      role={onToggleMute ? "button" : undefined}
+                      onClick={(e) => {
+                        if (!onToggleMute) return;
+                        e.stopPropagation();
+                        onToggleMute(c);
+                      }}
+                    >
                       <BellOffIcon />
                     </span>
                   )}
                   {c.isPinned && (
-                    <span title="Pinned" className="chatlist-badge">
+                    <span
+                      title="Pinned"
+                      className="chatlist-badge"
+                      role={onTogglePin ? "button" : undefined}
+                      onClick={(e) => {
+                        if (!onTogglePin) return;
+                        e.stopPropagation();
+                        onTogglePin(c);
+                      }}
+                    >
                       <PinIcon />
+                    </span>
+                  )}
+                  {unread > 0 && (
+                    <span className={`chatlist-unread ${c.isMuted ? "is-muted" : ""}`}>
+                      {unread > 99 ? "99+" : unread}
                     </span>
                   )}
                 </span>

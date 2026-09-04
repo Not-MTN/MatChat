@@ -50,6 +50,8 @@ export interface ChatSummary {
   peer: ChatPeer | null;
   /** Preview of the newest message, for the conversation list. */
   lastMessage: ChatPreview | null;
+  /** Messages from others since this user last opened the chat. */
+  unreadCount: number;
 }
 
 /** The newest message in a chat, reduced to what a list row needs. */
@@ -71,7 +73,44 @@ export interface MessageRow {
   senderUsername: string | null;
   senderName: string | null;
   senderImage: string | null;
+  /** The message this one replies to, resolved for rendering the quote. */
+  replyTo: ReplyPreview | null;
 }
+
+/** The quoted excerpt shown above a reply. */
+export interface ReplyPreview {
+  id: string;
+  content: string | null;
+  senderId: string;
+  senderName: string | null;
+  /** True when the quoted message has since been deleted. */
+  deleted: boolean;
+}
+
+/** A message whose author removed it. Rendered as a tombstone, never dropped. */
+export function isDeleted(message: Pick<MessageRow, "deletedAt">): boolean {
+  return message.deletedAt !== null;
+}
+
+/**
+ * Can the signed-in user still edit this message?
+ *
+ * Mirrors the server rule exactly (see canEditMessage in lib/queries.ts) so the
+ * pencil is hidden precisely when the API would reject the edit — an action
+ * that is offered and then refused is worse than one never offered.
+ */
+export function canEdit(
+  message: Pick<MessageRow, "senderId" | "createdAt" | "deletedAt">,
+  currentUserId: string | undefined,
+  now = Date.now()
+): boolean {
+  if (!currentUserId || message.senderId !== currentUserId) return false;
+  if (message.deletedAt) return false;
+  return now - new Date(message.createdAt).getTime() <= EDIT_WINDOW_MS;
+}
+
+/** How long after sending a message may still be edited. */
+export const EDIT_WINDOW_MS = 15 * 60 * 1000;
 
 export interface UserSummary {
   id: string;
@@ -192,9 +231,38 @@ export function initials(label: string): string {
  */
 export function mergeMessages(existing: MessageRow[], incoming: MessageRow[]): MessageRow[] {
   if (incoming.length === 0) return existing;
-  const seen = new Set(existing.map((m) => m.id));
-  const added = incoming.filter((m) => !seen.has(m.id));
-  return added.length === 0 ? existing : [...existing, ...added];
+
+  const byId = new Map(existing.map((m) => [m.id, m]));
+  const added: MessageRow[] = [];
+  let changed = false;
+
+  for (const message of incoming) {
+    const current = byId.get(message.id);
+    if (!current) {
+      added.push(message);
+      byId.set(message.id, message);
+      changed = true;
+      continue;
+    }
+    // An id we already have is not necessarily unchanged: edits and deletes
+    // reuse it. Replace the row when a mutable field actually differs, so a
+    // poll reflects the new text instead of silently dropping it — the append-
+    // only version of this function made edits invisible until a reload.
+    if (
+      current.content !== message.content ||
+      current.editedAt !== message.editedAt ||
+      current.deletedAt !== message.deletedAt
+    ) {
+      byId.set(message.id, message);
+      changed = true;
+    }
+  }
+
+  if (!changed) return existing;
+
+  // Rebuild in place so updated rows keep their position, then append new ones
+  // (which are always newer, since the cursor only walks forwards).
+  return [...existing.map((m) => byId.get(m.id) ?? m), ...added];
 }
 
 /**

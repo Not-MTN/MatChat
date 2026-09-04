@@ -19,14 +19,36 @@ export const createChatSchema = z.object({
   userId: z.uuid("userId must be a valid user id"),
 });
 
+const messageBody = z
+  .string()
+  .trim()
+  .min(1, "Message cannot be empty")
+  .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`);
+
 export const sendMessageSchema = z.object({
   chatId: z.uuid("chatId must be a valid chat id"),
-  content: z
-    .string()
-    .trim()
-    .min(1, "Message cannot be empty")
-    .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
+  content: messageBody,
+  /** Optional: the message being replied to. Must live in the same chat. */
+  replyToId: z.uuid("replyToId must be a valid message id").nullish(),
 });
+
+export const editMessageSchema = z.object({
+  content: messageBody,
+});
+
+export const messageIdParamSchema = z.object({
+  id: z.uuid("Invalid message id"),
+});
+
+/** PATCH /api/chats/:id — per-participant pin/mute flags. */
+export const chatFlagsSchema = z
+  .object({
+    isPinned: z.boolean().optional(),
+    isMuted: z.boolean().optional(),
+    /** Mark the conversation read up to now. */
+    read: z.literal(true).optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, { message: "No changes supplied" });
 
 export const listMessagesQuerySchema = z
   .object({
@@ -36,6 +58,12 @@ export const listMessagesQuerySchema = z
     after: z.iso.datetime("after must be an ISO-8601 timestamp").optional(),
     /** Id of the cursor message; breaks ties when timestamps are identical. */
     afterId: z.uuid("afterId must be a valid message id").optional(),
+    /**
+     * Also return messages edited or deleted since this moment. Independent of
+     * the forward cursor: edits mutate rows the client already has, which no
+     * forward cursor can ever surface.
+     */
+    revisionsSince: z.iso.datetime("revisionsSince must be an ISO-8601 timestamp").optional(),
   })
   // A half-supplied cursor would silently fall back to a full reload, so reject
   // it rather than guessing.

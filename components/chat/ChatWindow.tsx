@@ -1,9 +1,17 @@
 "use client";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { ChatSummary } from "@/lib/chat-format";
+import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { chatTitle, lastSeenText } from "@/lib/chat-format";
-import { useMessages, useReactions, useSendMessage, useToggleReaction } from "@/lib/chat-queries";
+import {
+  useChatFlags,
+  useDeleteMessage,
+  useEditMessage,
+  useMessages,
+  useReactions,
+  useSendMessage,
+  useToggleReaction,
+} from "@/lib/chat-queries";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
 import { Composer } from "@/components/chat/Composer";
@@ -39,7 +47,14 @@ export function ChatWindow({
 }) {
   const { data: messages = [], isLoading, isError, error } = useMessages(chatId);
   const sendMessage = useSendMessage(chatId);
+  const editMessage = useEditMessage(chatId);
+  const deleteMessage = useDeleteMessage(chatId);
   const toggleReaction = useToggleReaction(chatId);
+  const chatFlags = useChatFlags();
+
+  const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
 
   // Only the ids matter to the reactions query; memoising on the joined string
   // keeps it from refetching on every unrelated re-render.
@@ -108,6 +123,44 @@ export function ChatWindow({
 
   const notAvailable = (what: string) =>
     toast(what, { description: "This isn't wired up yet — coming soon." });
+
+  // Mark the conversation read on open and whenever new messages land while it
+  // is on screen, so the sidebar badge clears by itself.
+  const markRead = chatFlags.mutate;
+  useEffect(() => {
+    if (!chatId || messages.length === 0) return;
+    markRead({ chatId, read: true });
+  }, [chatId, messages.length, markRead]);
+
+  /** Scroll a quoted message into view and flash it. */
+  const jumpToMessage = useCallback((messageId: string) => {
+    const el = document.getElementById(`message-${messageId}`);
+    if (!el) {
+      toast("That message isn't loaded", {
+        description: "Scroll further back to find it.",
+      });
+      return;
+    }
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightId(messageId);
+    window.setTimeout(() => setHighlightId((cur) => (cur === messageId ? null : cur)), 1600);
+  }, []);
+
+  const deleteWithUndo = useCallback(
+    (message: MessageRow) => {
+      // Deletion is destructive and one tap away on touch, so confirm through
+      // the toast rather than a modal — it keeps the thread visible.
+      toast("Delete this message?", {
+        description: message.content?.slice(0, 60) ?? "",
+        action: {
+          label: "Delete",
+          onClick: () => deleteMessage.mutate(message.id),
+        },
+        cancel: { label: "Keep", onClick: () => {} },
+      });
+    },
+    [deleteMessage]
+  );
 
   const isEmpty = !isLoading && messages.length === 0;
 
@@ -187,6 +240,23 @@ export function ChatWindow({
               avatarSrc={chat?.peer?.image ?? null}
               reactions={reactions}
               onToggleReaction={(messageId, emoji) => toggleReaction.mutate({ messageId, emoji })}
+              onReply={setReplyTo}
+              onEdit={(messageId, content) => {
+                editMessage.mutate(
+                  { messageId, content },
+                  {
+                    onSuccess: () => setEditingId(null),
+                    onError: (err) =>
+                      toast.error((err as Error)?.message ?? "Couldn't edit message"),
+                  }
+                );
+              }}
+              onDelete={deleteWithUndo}
+              editingId={editingId}
+              onStartEdit={(m) => setEditingId(m.id)}
+              onCancelEdit={() => setEditingId(null)}
+              highlightId={highlightId}
+              onJumpTo={jumpToMessage}
             />
           )}
         </div>
@@ -213,10 +283,29 @@ export function ChatWindow({
       <Composer
         sending={sendMessage.isPending}
         onUnavailable={notAvailable}
+        replyTo={
+          replyTo
+            ? {
+                id: replyTo.id,
+                name:
+                  replyTo.senderId === currentUserId
+                    ? "yourself"
+                    : replyTo.senderName ?? title,
+                excerpt: replyTo.content ?? "",
+              }
+            : null
+        }
+        onCancelReply={() => setReplyTo(null)}
         onSend={(content) =>
-          sendMessage.mutate(content, {
-            onSuccess: () => requestAnimationFrame(() => scrollToBottom("smooth")),
-          })
+          sendMessage.mutate(
+            { content, replyToId: replyTo?.id ?? null },
+            {
+              onSuccess: () => {
+                setReplyTo(null);
+                requestAnimationFrame(() => scrollToBottom("smooth"));
+              },
+            }
+          )
         }
       />
     </div>

@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import * as schema from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 /**
  * Demo / local database bootstrap.
@@ -54,6 +54,10 @@ interface SeedChat {
     text: string;
     minutesAgo: number;
     reactions?: { emoji: string; by: string[] }[];
+    /** Index (within this chat's lines) of the message being replied to. */
+    replyTo?: number;
+    edited?: boolean;
+    deleted?: boolean;
   }[];
 }
 
@@ -77,7 +81,15 @@ const CHATS: SeedChat[] = [
           { emoji: "👏", by: ["demo"] },
         ],
       },
-      { by: "demo", text: "Long-press any message to react — or hover it on desktop.", minutesAgo: 132 },
+      {
+        by: "demo",
+        text: "Long-press any message to react — or hover it on desktop.",
+        minutesAgo: 132,
+        replyTo: 2,
+      },
+      { by: "them", text: "Oh nice, and replies quote properly now too.", minutesAgo: 131, replyTo: 3 },
+      { by: "demo", text: "You can edit within 15 minutes, or delete anytime.", minutesAgo: 131, edited: true },
+      { by: "them", text: "ignore this one", minutesAgo: 130, deleted: true },
       {
         by: "them",
         text: "And the emoji picker is categorised now! Search actually works too.",
@@ -214,6 +226,7 @@ export async function bootstrapDemo(): Promise<unknown> {
     ]);
 
     let lastTs = 0;
+    const lineIds: string[] = [];
     for (const line of chat.lines) {
       const ts = new Date(now - line.minutesAgo * 60_000);
       lastTs = Math.max(lastTs, ts.getTime());
@@ -223,11 +236,15 @@ export async function bootstrapDemo(): Promise<unknown> {
         .values({
           chatId,
           senderId,
-          content: line.text,
+          content: line.deleted ? null : line.text,
           type: "text",
           createdAt: ts,
+          replyToId: line.replyTo !== undefined ? lineIds[line.replyTo] ?? null : null,
+          editedAt: line.edited ? new Date(ts.getTime() + 60_000) : null,
+          deletedAt: line.deleted ? new Date(ts.getTime() + 30_000) : null,
         })
         .returning({ id: schema.messages.id });
+      lineIds.push(msg.id);
 
       // Seeded reactions so the feature is visible the moment the demo opens.
       for (const reaction of line.reactions ?? []) {
@@ -240,6 +257,22 @@ export async function bootstrapDemo(): Promise<unknown> {
             .onConflictDoNothing();
         }
       }
+    }
+
+    // Mark the demo user's read watermark just before the newest inbound
+    // message, so a couple of chats show an unread badge on first load.
+    const inbound = chat.lines.filter((l) => l.by === "them");
+    if (inbound.length > 0) {
+      const newestInbound = Math.min(...inbound.map((l) => l.minutesAgo));
+      await raw
+        .update(schema.chatParticipants)
+        .set({ lastReadAt: new Date(now - (newestInbound + 1) * 60_000) })
+        .where(
+          and(
+            eq(schema.chatParticipants.chatId, chatId),
+            eq(schema.chatParticipants.userId, demoId)
+          )
+        );
     }
 
     if (lastTs) {

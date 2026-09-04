@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { applyReactionToggle, mergeMessages } from "@/lib/chat-format";
 import type {
@@ -77,6 +77,15 @@ async function patchJson<T>(url: string, payload: unknown): Promise<T> {
   return body as T;
 }
 
+async function deleteJson<T>(url: string): Promise<T> {
+  const res = await fetch(url, { method: "DELETE" });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+  }
+  return body as T;
+}
+
 async function postJson<T>(url: string, payload: unknown): Promise<T> {
   const res = await fetch(url, {
     method: "POST",
@@ -109,6 +118,8 @@ export function useChats() {
 export function useMessages(chatId: string | null) {
   const queryClient = useQueryClient();
   const key = chatKeys.messages(chatId ?? "");
+  // When the last poll ran, used to ask for edits/deletes since then.
+  const lastPollAt = useRef<string | null>(null);
 
   return useQuery({
     queryKey: key,
@@ -120,32 +131,104 @@ export function useMessages(chatId: string | null) {
 
       const existing = queryClient.getQueryData<MessageRow[]>(key) ?? [];
       const last = existing[existing.length - 1];
+      const startedAt = new Date().toISOString();
 
-      const url = last
-        ? `/api/messages?chatId=${encodeURIComponent(chatId)}` +
+      let url = `/api/messages?chatId=${encodeURIComponent(chatId)}`;
+      if (last) {
+        url +=
           `&after=${encodeURIComponent(last.createdAt)}` +
-          `&afterId=${encodeURIComponent(last.id)}`
-        : `/api/messages?chatId=${encodeURIComponent(chatId)}`;
+          `&afterId=${encodeURIComponent(last.id)}`;
+        // Ask for revisions to rows we already hold. Without this an edit or a
+        // delete stays invisible until reload, because the forward cursor only
+        // ever moves towards newer messages.
+        if (lastPollAt.current) {
+          url += `&revisionsSince=${encodeURIComponent(lastPollAt.current)}`;
+        }
+      }
 
       const fresh = await getJson<MessageRow[]>(url);
+      // Only advance the watermark once the response is in, so a failed request
+      // cannot skip a window of edits.
+      lastPollAt.current = startedAt;
 
-      // Initial load replaces the cache; polls merge into it.
+      // Initial load replaces the cache; polls merge into it (mergeMessages
+      // both appends new rows and replaces revised ones).
       return last ? mergeMessages(existing, fresh) : fresh;
     },
   });
 }
 
-/** Send a message and splice it into the thread without waiting for a poll. */
+/** Send a message (optionally as a reply) and splice it into the thread. */
 export function useSendMessage(chatId: string | null) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (content: string) => postJson<MessageRow>("/api/messages", { chatId, content }),
+    mutationFn: ({ content, replyToId }: { content: string; replyToId?: string | null }) =>
+      postJson<MessageRow>("/api/messages", { chatId, content, replyToId: replyToId ?? null }),
     onSuccess: (message) => {
       if (!chatId) return;
       const key = chatKeys.messages(chatId);
       queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(prev ?? [], [message]));
       // The chat's position and preview in the sidebar just changed.
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/** Edit one of my messages; the updated row replaces the cached one. */
+export function useEditMessage(chatId: string | null) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ messageId, content }: { messageId: string; content: string }) =>
+      patchJson<MessageRow>(`/api/messages/${encodeURIComponent(messageId)}`, { content }),
+    onSuccess: (message) => {
+      if (!chatId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+        mergeMessages(prev ?? [], [message])
+      );
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/** Delete one of my messages; the tombstone replaces the cached row. */
+export function useDeleteMessage(chatId: string | null) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (messageId: string) =>
+      deleteJson<MessageRow>(`/api/messages/${encodeURIComponent(messageId)}`),
+    onSuccess: (message) => {
+      if (!chatId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+        mergeMessages(prev ?? [], [message])
+      );
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/**
+ * Pin, mute, or mark a conversation read.
+ *
+ * Marking read is fired when a thread is opened and when new messages land
+ * while it is focused, so the sidebar badge clears on its own.
+ */
+export function useChatFlags() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      chatId,
+      ...flags
+    }: {
+      chatId: string;
+      isPinned?: boolean;
+      isMuted?: boolean;
+      read?: true;
+    }) => patchJson<{ ok: true }>(`/api/chats/${encodeURIComponent(chatId)}`, flags),
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: chatKeys.chats });
     },
   });

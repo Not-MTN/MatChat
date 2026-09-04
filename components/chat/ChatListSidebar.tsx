@@ -21,6 +21,8 @@ export function ChatListSidebar({
   onNewChat,
   onMenu,
   onMyProfile,
+  onTogglePin,
+  onToggleMute,
   loading,
 }: {
   chats: ChatSummary[];
@@ -31,6 +33,8 @@ export function ChatListSidebar({
   onNewChat: () => void;
   onMenu: () => void;
   onMyProfile: () => void;
+  onTogglePin?: (chat: ChatSummary) => void;
+  onToggleMute?: (chat: ChatSummary) => void;
   loading?: boolean;
 }) {
   const { data: me } = useMe();
@@ -123,6 +127,8 @@ export function ChatListSidebar({
             currentUserId={currentUserId}
             onSelect={onSelect}
             onOpen={onOpen}
+            onTogglePin={onTogglePin}
+            onToggleMute={onToggleMute}
           />
         )}
       </div>

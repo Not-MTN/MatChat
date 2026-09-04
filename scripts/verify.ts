@@ -28,8 +28,16 @@ import {
   createDirectChat,
   createMessage,
   findDirectChat,
+  canEditMessage,
+  deleteMessage,
+  editMessage,
+  getMessage,
   getMessageChatId,
   isParticipant,
+  markChatRead,
+  listMessageRevisions,
+  setChatFlags,
+  unreadCounts,
   listChatsForUser,
   listMessages,
   listMessagesSince,
@@ -40,8 +48,11 @@ import {
   userExists,
 } from "../lib/queries";
 import {
+  EDIT_WINDOW_MS,
   applyReactionToggle,
+  canEdit,
   chatTitle,
+  isDeleted,
   mergeMessages,
   previewText,
 } from "../lib/chat-format";
@@ -49,6 +60,8 @@ import {
   MAX_MESSAGE_LENGTH,
   createChatSchema,
   listMessagesQuerySchema,
+  chatFlagsSchema,
+  editMessageSchema,
   listReactionsQuerySchema,
   searchUsersQuerySchema,
   sendMessageSchema,
@@ -899,11 +912,15 @@ async function main() {
   );
 
   counter.reset();
-  await listChatsForUser(db, bob.id);
+  await listChatsForUser(db, bob.id); // 26 chats
+  const manyChats = counter.count;
+  counter.reset();
+  await listChatsForUser(db, aliceId); // far fewer
+  const fewChats = counter.count;
   check(
-    counter.count <= 3,
-    "listing 26 chats with previews stays at a constant query count",
-    `queries=${counter.count}`
+    manyChats === fewChats && manyChats <= 4,
+    "chat list query count is constant in the number of chats (no N+1)",
+    `26 chats=${manyChats}, few chats=${fewChats}`
   );
 
   check(
@@ -924,6 +941,290 @@ async function main() {
   check(
     previewText({ lastMessage: null, peer: null, type: "direct" }, aliceId) === "No messages yet",
     "an empty chat falls back to a placeholder"
+  );
+
+  // ══ 13. REPLIES ════════════════════════════════════════════════════════════
+  section("13. Replies (quoted messages)");
+
+  const parent = await createMessage(db, chatAB, bob.id, "what time works?");
+  const reply = await createMessage(db, chatAB, aliceId, "3pm suits me", parent.id);
+  check(reply.replyTo?.id === parent.id, "a reply resolves the message it quotes");
+  check(
+    reply.replyTo?.content === "what time works?",
+    "the quote carries the parent's text",
+    String(reply.replyTo?.content)
+  );
+  check(reply.replyTo?.senderName === "Bobby", "the quote names the original sender");
+  check(parent.replyTo === null, "a normal message has no quote");
+
+  const threadWithReply = await listMessages(db, chatAB, MAX_MESSAGES_PER_PAGE);
+  check(
+    threadWithReply.find((m) => m.id === reply.id)?.replyTo?.id === parent.id,
+    "replies survive a thread reload"
+  );
+
+  counter.reset();
+  await listMessages(db, chatAB, MAX_MESSAGES_PER_PAGE);
+  check(
+    counter.count === 2,
+    "a page of messages + all their quotes costs 2 queries (no per-reply lookup)",
+    `queries=${counter.count}`
+  );
+
+  // A replyToId from another conversation must not be honoured, or a reply
+  // could quote text from a chat the sender cannot read.
+  const foreign = await createMessage(db, chatAC, aliceId, "different chat");
+  const crossChat = await createMessage(db, chatAB, aliceId, "sneaky", foreign.id);
+  check(
+    crossChat.replyTo === null,
+    "a replyToId pointing at another chat is ignored, not quoted"
+  );
+  const bogus = await createMessage(db, chatAB, aliceId, "bogus parent", crypto.randomUUID());
+  check(bogus.replyTo === null, "an unknown replyToId is ignored rather than erroring");
+
+  // ══ 14. EDIT & DELETE ══════════════════════════════════════════════════════
+  section("14. Editing and deleting messages");
+
+  const editable = await createMessage(db, chatAB, aliceId, "teh quick brown fox");
+  check((await canEditMessage(db, editable.id, aliceId)).ok, "the author may edit a fresh message");
+
+  const notMine = await canEditMessage(db, editable.id, bob.id);
+  check(
+    !notMine.ok && notMine.reason === "forbidden",
+    "someone else may not edit it (403, distinct from 404)"
+  );
+
+  const tooLate = await canEditMessage(
+    db,
+    editable.id,
+    aliceId,
+    Date.now() + EDIT_WINDOW_MS + 1000
+  );
+  check(
+    !tooLate.ok && tooLate.reason === "expired",
+    "past the edit window the reason is 'expired', so the UI can explain itself"
+  );
+
+  const edited = await editMessage(db, editable.id, "the quick brown fox");
+  check(edited?.content === "the quick brown fox", "editing rewrites the text");
+  check(!!edited?.editedAt, "editing stamps editedAt so the UI can mark it");
+
+  check(
+    canEdit({ senderId: aliceId, createdAt: new Date().toISOString(), deletedAt: null }, aliceId),
+    "client canEdit agrees: author, fresh → editable"
+  );
+  check(
+    !canEdit(
+      { senderId: aliceId, createdAt: new Date(Date.now() - EDIT_WINDOW_MS - 1).toISOString(), deletedAt: null },
+      aliceId
+    ),
+    "client canEdit agrees with the server's expiry boundary"
+  );
+  check(
+    !canEdit({ senderId: aliceId, createdAt: new Date().toISOString(), deletedAt: null }, bob.id),
+    "client canEdit agrees: not the author → not editable"
+  );
+
+  const doomed = await createMessage(db, chatAB, aliceId, "secret plans");
+  const quoteOfDoomed = await createMessage(db, chatAB, bob.id, "sounds good", doomed.id);
+  const tombstone = await deleteMessage(db, doomed.id);
+  check(!!tombstone?.deletedAt, "deleting stamps deletedAt");
+  check(tombstone?.content === null, "a deleted message's text never leaves the server");
+  check(isDeleted(tombstone!), "isDeleted recognises the tombstone");
+
+  const stillThere = await getMessage(db, doomed.id);
+  check(!!stillThere, "the row survives (soft delete keeps the polling cursor continuous)");
+
+  const reloaded = await listMessages(db, chatAB, MAX_MESSAGES_PER_PAGE);
+  const quoteRow = reloaded.find((m) => m.id === quoteOfDoomed.id);
+  check(
+    quoteRow?.replyTo?.deleted === true && quoteRow?.replyTo?.content === null,
+    "a quote of a deleted message reports deleted and drops the old text"
+  );
+
+  const afterDelete = await canEditMessage(db, doomed.id, aliceId);
+  check(
+    !afterDelete.ok && afterDelete.reason === "not_found",
+    "a deleted message cannot be edited"
+  );
+
+  // ══ 15. REVISION POLLING ═══════════════════════════════════════════════════
+  // The forward cursor only walks towards newer messages, so an edit to an
+  // older row can never come back through it. This is the mechanism that makes
+  // edits and deletes visible without a reload.
+  section("15. Revision polling (edits reach clients)");
+
+  const watermark = new Date().toISOString();
+  await new Promise((r) => setTimeout(r, 5));
+
+  const oldMessage = threadWithReply[0];
+  const cursorNow = { createdAt: reply.createdAt, id: reply.id };
+  await editMessage(db, oldMessage.id, "retroactively corrected");
+  // Deleted *after* the watermark, so it must show up as a revision. (The
+  // earlier tombstone was created before it, and is correctly excluded.)
+  const lateDeleted = await createMessage(db, chatAB, aliceId, "will be removed");
+  await deleteMessage(db, lateDeleted.id);
+
+  const forwardOnly = await listMessagesSince(db, chatAB, cursorNow);
+  check(
+    !forwardOnly.some((m) => m.id === oldMessage.id),
+    "the forward cursor genuinely cannot see the edit (this is why revisions exist)"
+  );
+
+  const revisions = await listMessageRevisions(db, chatAB, watermark);
+  check(
+    revisions.some((m) => m.id === oldMessage.id && m.content === "retroactively corrected"),
+    "listMessageRevisions returns the edited row"
+  );
+  check(
+    revisions.some((m) => m.id === lateDeleted.id && m.deletedAt !== null),
+    "listMessageRevisions also returns deletions"
+  );
+  check(
+    !revisions.some((m) => m.id === doomed.id),
+    "a change from before the watermark is not re-sent every poll"
+  );
+  check(
+    (await listMessageRevisions(db, chatAB, new Date().toISOString())).length === 0,
+    "with nothing changed since the watermark, revisions are empty"
+  );
+
+  // mergeMessages must *replace* a revised row, not append a duplicate — the
+  // append-only version made edits invisible until reload.
+  const before = [oldMessage];
+  const merged2 = mergeMessages(before, revisions.filter((m) => m.id === oldMessage.id));
+  check(
+    merged2.length === 1 && merged2[0].content === "retroactively corrected",
+    "mergeMessages replaces a revised row in place rather than duplicating it",
+    `n=${merged2.length}`
+  );
+  check(
+    mergeMessages(before, [before[0]]) === before,
+    "an unchanged row still returns the same array reference (no re-render churn)"
+  );
+  const withDelete = mergeMessages([doomed], [tombstone!]);
+  check(
+    withDelete.length === 1 && withDelete[0].deletedAt !== null,
+    "mergeMessages applies a delete to a row it already had"
+  );
+  const orderKept = mergeMessages(
+    [oldMessage, reply],
+    [{ ...oldMessage, content: "changed", editedAt: new Date().toISOString() }]
+  );
+  check(
+    orderKept[0].id === oldMessage.id && orderKept[1].id === reply.id,
+    "a revision does not reorder the thread"
+  );
+
+  // ══ 16. UNREAD COUNTS & CHAT FLAGS ═════════════════════════════════════════
+  section("16. Unread counts, pin and mute");
+
+  const freshChat = await createDirectChat(db, aliceId, wild.id);
+  await createMessage(db, freshChat, wild.id, "hello?");
+  await createMessage(db, freshChat, wild.id, "are you there?");
+  await createMessage(db, freshChat, aliceId, "here!");
+
+  const counts = await unreadCounts(db, aliceId);
+  check(counts[freshChat] === 2, "unread counts only the other person's messages", `n=${counts[freshChat]}`);
+
+  await markChatRead(db, freshChat, aliceId);
+  const afterRead = await unreadCounts(db, aliceId);
+  check(afterRead[freshChat] === 0, "marking read clears the count");
+
+  await createMessage(db, freshChat, wild.id, "one more");
+  const afterNew = await unreadCounts(db, aliceId);
+  check(afterNew[freshChat] === 1, "a message arriving after the read watermark counts again");
+
+  const wildCounts = await unreadCounts(db, wild.id);
+  check(
+    wildCounts[freshChat] === 1,
+    "read state is per participant — alice reading does not read for wild",
+    `n=${wildCounts[freshChat]}`
+  );
+
+  const deletedUnread = await createMessage(db, freshChat, wild.id, "oops");
+  await deleteMessage(db, deletedUnread.id);
+  check(
+    (await unreadCounts(db, aliceId))[freshChat] === 1,
+    "a deleted message does not sit in the unread count forever"
+  );
+
+  counter.reset();
+  await unreadCounts(db, bob.id);
+  check(counter.count === 1, "unread counts for every chat cost 1 query", `queries=${counter.count}`);
+
+  await setChatFlags(db, freshChat, aliceId, { isPinned: true });
+  const pinned = await listChatsForUser(db, aliceId);
+  check(pinned[0]?.id === freshChat, "a pinned chat sorts to the top of the list");
+  check(pinned[0]?.isPinned === true, "the pin flag is returned to the client");
+
+  const wildView = await listChatsForUser(db, wild.id);
+  check(
+    wildView.find((c) => c.id === freshChat)?.isPinned !== true,
+    "pinning is per participant — it does not pin for the other person"
+  );
+
+  await setChatFlags(db, freshChat, aliceId, { isMuted: true });
+  check(
+    (await listChatsForUser(db, aliceId)).find((c) => c.id === freshChat)?.isMuted === true,
+    "muting is stored and returned"
+  );
+  check(
+    (await listChatsForUser(db, aliceId)).find((c) => c.id === freshChat)?.unreadCount === 1,
+    "a muted chat still tracks unread — it is quiet, not ignored"
+  );
+
+  // ══ 17. NEW REQUEST VALIDATION ═════════════════════════════════════════════
+  section("17. Reply / edit / flag validation");
+
+  check(
+    sendMessageSchema.safeParse({ chatId: chatAB, content: "hi", replyToId: m1.id }).success,
+    "sendMessageSchema accepts a reply"
+  );
+  check(
+    sendMessageSchema.safeParse({ chatId: chatAB, content: "hi" }).success,
+    "replyToId stays optional"
+  );
+  check(
+    sendMessageSchema.safeParse({ chatId: chatAB, content: "hi", replyToId: null }).success,
+    "an explicit null replyToId is accepted"
+  );
+  check(
+    !sendMessageSchema.safeParse({ chatId: chatAB, content: "hi", replyToId: "nope" }).success,
+    "a malformed replyToId is rejected"
+  );
+
+  check(editMessageSchema.safeParse({ content: "fixed" }).success, "editMessageSchema accepts text");
+  check(
+    !editMessageSchema.safeParse({ content: "   " }).success,
+    "editMessageSchema rejects a whitespace-only edit (use delete instead)"
+  );
+  check(
+    !editMessageSchema.safeParse({ content: "x".repeat(MAX_MESSAGE_LENGTH + 1) }).success,
+    "editMessageSchema enforces the length cap"
+  );
+
+  check(chatFlagsSchema.safeParse({ isPinned: true }).success, "chatFlagsSchema accepts a pin");
+  check(chatFlagsSchema.safeParse({ read: true }).success, "chatFlagsSchema accepts a read marker");
+  check(
+    !chatFlagsSchema.safeParse({}).success,
+    "chatFlagsSchema rejects an empty body rather than silently doing nothing"
+  );
+  check(
+    !chatFlagsSchema.safeParse({ isPinned: "yes" }).success,
+    "chatFlagsSchema rejects a non-boolean flag"
+  );
+
+  const revisionQuery = listMessagesQuerySchema.safeParse({
+    chatId: chatAB,
+    after: new Date().toISOString(),
+    afterId: m1.id,
+    revisionsSince: new Date().toISOString(),
+  });
+  check(revisionQuery.success, "listMessagesQuerySchema accepts revisionsSince alongside a cursor");
+  check(
+    !listMessagesQuerySchema.safeParse({ chatId: chatAB, revisionsSince: "nope" }).success,
+    "a malformed revisionsSince is rejected"
   );
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

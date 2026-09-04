@@ -6,7 +6,7 @@ import { NewChatModal } from "@/components/chat/NewChatModal";
 import { MenuDrawer } from "@/components/chat/MenuDrawer";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
-import { useChats } from "@/lib/chat-queries";
+import { useChatFlags, useChats } from "@/lib/chat-queries";
 import { useCurrentUserId } from "@/lib/current-user";
 
 export default function ChatApp() {
@@ -20,6 +20,7 @@ export default function ChatApp() {
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
 
   const { data: chats = [], isLoading, isError, error, refetch } = useChats();
+  const chatFlags = useChatFlags();
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
 
@@ -42,6 +43,8 @@ export default function ChatApp() {
           onNewChat={() => setShowNew(true)}
           onMenu={() => setMenuOpen(true)}
           onMyProfile={() => setEditProfile(true)}
+          onTogglePin={(c) => chatFlags.mutate({ chatId: c.id, isPinned: !c.isPinned })}
+          onToggleMute={(c) => chatFlags.mutate({ chatId: c.id, isMuted: !c.isMuted })}
           loading={isLoading}
         />
       </div>
@@ -62,6 +65,9 @@ export default function ChatApp() {
 
         {activeChatId && activeChat ? (
           <ChatWindow
+            /* Remounting per conversation resets reply/edit/scroll state
+               naturally, instead of clearing it from an effect. */
+            key={activeChat.id}
             chatId={activeChat.id}
             chat={activeChat}
             currentUserId={currentUserId ?? undefined}

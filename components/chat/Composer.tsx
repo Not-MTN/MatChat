@@ -20,16 +20,26 @@ export function Composer({
   onSend,
   sending,
   onUnavailable,
+  replyTo,
+  onCancelReply,
 }: {
   onSend: (content: string) => void;
   sending: boolean;
   onUnavailable: (what: string) => void;
+  /** The message being replied to, shown as a cancellable banner. */
+  replyTo?: { id: string; name: string; excerpt: string } | null;
+  onCancelReply?: () => void;
 }) {
   const [draft, setDraft] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
+
+  // Focus the composer when a reply starts, so you can just begin typing.
+  useEffect(() => {
+    if (replyTo) inputRef.current?.focus();
+  }, [replyTo]);
 
   // Auto-grow the textarea with the draft, capped.
   useEffect(() => {
@@ -76,6 +86,26 @@ export function Composer({
 
   return (
     <div className="composer-wrap">
+      {replyTo && (
+        <div className="reply-banner">
+          <span className="reply-banner-bar" aria-hidden />
+          <span className="reply-banner-body">
+            <span className="reply-banner-name">Replying to {replyTo.name}</span>
+            <span className="reply-banner-text">{replyTo.excerpt}</span>
+          </span>
+          <button
+            type="button"
+            onClick={onCancelReply}
+            aria-label="Cancel reply"
+            className="reply-banner-close"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      )}
+
       <div className={`composer ${pickerOpen ? "is-focused" : ""}`}>
         <button
           type="button"
@@ -95,6 +125,11 @@ export function Composer({
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 submit();
+              }
+              // Escape abandons a reply without clearing what you have typed.
+              if (e.key === "Escape" && replyTo) {
+                e.preventDefault();
+                onCancelReply?.();
               }
             }}
             rows={1}

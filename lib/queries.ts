@@ -29,6 +29,7 @@ export type {
   MessageRow,
   ProfileSummary,
   ReactionMap,
+  ReplyPreview,
   UserSummary,
 } from "@/lib/chat-format";
 import type {
@@ -39,9 +40,10 @@ import type {
   MessageRow,
   ProfileSummary,
   ReactionMap,
+  ReplyPreview,
   UserSummary,
 } from "@/lib/chat-format";
-import { sortReactions } from "@/lib/chat-format";
+import { EDIT_WINDOW_MS, sortReactions } from "@/lib/chat-format";
 
 // ── Chats ────────────────────────────────────────────────────────────────────
 
@@ -73,7 +75,11 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     .where(eq(chatParticipants.userId, userId))
     // A brand-new chat has no messages yet; fall back to creation time so it
     // sorts sensibly instead of dropping to the bottom of the list.
-    .orderBy(desc(sql`coalesce(${chats.lastMessageAt}, ${chats.createdAt})`));
+    // Pinned conversations float to the top, then most-recently-active.
+    .orderBy(
+      desc(chatParticipants.isPinned),
+      desc(sql`coalesce(${chats.lastMessageAt}, ${chats.createdAt})`)
+    );
 
   if (rows.length === 0) return [];
 
@@ -131,6 +137,8 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     .where(inArray(messages.chatId, chatIds))
     .orderBy(messages.chatId, desc(messages.createdAt), desc(messages.id));
 
+  const unread = await unreadCounts(db, userId);
+
   for (const p of previewRows) {
     previews.set(p.chatId, {
       content: p.content,
@@ -150,6 +158,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     isMuted: r.isMuted,
     peer: peers.get(r.id) ?? null,
     lastMessage: previews.get(r.id) ?? null,
+    unreadCount: unread[r.id] ?? 0,
   }));
 }
 
@@ -342,9 +351,10 @@ const messageSelect = {
   senderUsername: users.username,
   senderName: users.name,
   senderImage: users.image,
+  replyToId: messages.replyToId,
 } as const;
 
-function toMessageRow(m: {
+interface RawMessage {
   id: string;
   chatId: string;
   senderId: string;
@@ -356,13 +366,62 @@ function toMessageRow(m: {
   senderUsername: string | null;
   senderName: string | null;
   senderImage: string | null;
-}): MessageRow {
+  replyToId: string | null;
+}
+
+function toMessageRow(m: RawMessage, replyTo: ReplyPreview | null = null): MessageRow {
+  // replyToId is resolved into `replyTo` and deliberately not sent to clients.
+  const rest: Omit<RawMessage, "replyToId"> & { replyToId?: string | null } = { ...m };
+  delete rest.replyToId;
   return {
-    ...m,
+    ...(rest as Omit<RawMessage, "replyToId">),
     createdAt: m.createdAt.toISOString(),
     editedAt: m.editedAt?.toISOString() ?? null,
     deletedAt: m.deletedAt?.toISOString() ?? null,
+    // A deleted message keeps its row but loses its text: the tombstone is
+    // rendered client-side, and the content must not travel over the wire.
+    content: m.deletedAt ? null : m.content,
+    replyTo,
   };
+}
+
+/**
+ * Resolve the quoted excerpt for any message that is a reply.
+ *
+ * One batched lookup for the whole page rather than a self-join per row: the
+ * quoted message is frequently already in the same page, and a join would
+ * duplicate every column of the parent onto every child.
+ */
+async function attachReplies(db: Db, rows: RawMessage[]): Promise<MessageRow[]> {
+  const parentIds = [...new Set(rows.map((r) => r.replyToId).filter((id): id is string => !!id))];
+  if (parentIds.length === 0) return rows.map((r) => toMessageRow(r));
+
+  const parents = await db
+    .select({
+      id: messages.id,
+      content: messages.content,
+      senderId: messages.senderId,
+      deletedAt: messages.deletedAt,
+      senderName: users.name,
+      senderDisplayName: users.displayName,
+    })
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .where(inArray(messages.id, parentIds));
+
+  const byId = new Map<string, ReplyPreview>();
+  for (const p of parents) {
+    byId.set(p.id, {
+      id: p.id,
+      // Quoting a deleted message shows "message deleted", not its old text.
+      content: p.deletedAt ? null : p.content,
+      senderId: p.senderId,
+      senderName: p.senderDisplayName || p.senderName,
+      deleted: !!p.deletedAt,
+    });
+  }
+
+  return rows.map((r) => toMessageRow(r, r.replyToId ? byId.get(r.replyToId) ?? null : null));
 }
 
 /** Newest `limit` messages of a chat, returned oldest-first for rendering. */
@@ -381,7 +440,7 @@ export async function listMessages(
     .orderBy(desc(messages.createdAt))
     .limit(capped);
 
-  return rows.reverse().map(toMessageRow);
+  return attachReplies(db, rows.reverse());
 }
 
 /**
@@ -419,14 +478,15 @@ export async function listMessagesSince(
     .orderBy(messages.createdAt, messages.id)
     .limit(capped);
 
-  return rows.map(toMessageRow);
+  return attachReplies(db, rows);
 }
 
 export async function createMessage(
   db: Db,
   chatId: string,
   senderId: string,
-  content: string
+  content: string,
+  replyToId?: string | null
 ): Promise<MessageRow> {
   // createdAt is set explicitly rather than relying on the column's defaultNow().
   // Postgres stores microsecond precision, but the Node driver parses timestamps
@@ -437,28 +497,222 @@ export async function createMessage(
   // and the cursor exact.
   const createdAt = new Date();
 
+  // A reply must point at a live message in the *same* chat. Without this check
+  // a crafted replyToId could quote a message from a conversation the sender
+  // cannot read, and attachReplies would happily render its text.
+  let parentId: string | null = null;
+  if (replyToId) {
+    const [parent] = await db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(and(eq(messages.id, replyToId), eq(messages.chatId, chatId)))
+      .limit(1);
+    parentId = parent?.id ?? null;
+  }
+
   const [row] = await db
     .insert(messages)
-    .values({ chatId, senderId, content, type: "text", createdAt })
+    .values({ chatId, senderId, content, type: "text", createdAt, replyToId: parentId })
     .returning();
 
   // Keeps chat lists ordered by recency without a second round trip to read it.
   await db.update(chats).set({ lastMessageAt: row.createdAt }).where(eq(chats.id, chatId));
 
-  return {
-    id: row.id,
-    chatId: row.chatId,
-    senderId: row.senderId,
-    content: row.content,
-    type: row.type,
-    editedAt: null,
-    deletedAt: null,
-    createdAt: row.createdAt.toISOString(),
-    senderUsername: null,
-    senderName: null,
-    senderImage: null,
-  };
+  const [enriched] = await attachReplies(db, [
+    {
+      id: row.id,
+      chatId: row.chatId,
+      senderId: row.senderId,
+      content: row.content,
+      type: row.type,
+      editedAt: null,
+      deletedAt: null,
+      createdAt: row.createdAt,
+      senderUsername: null,
+      senderName: null,
+      senderImage: null,
+      replyToId: row.replyToId,
+    },
+  ]);
+  return enriched;
 }
+
+/** A single message with its sender joined, or null. */
+export async function getMessage(db: Db, messageId: string): Promise<MessageRow | null> {
+  const rows = await db
+    .select(messageSelect)
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .where(eq(messages.id, messageId))
+    .limit(1);
+
+  if (rows.length === 0) return null;
+  const [row] = await attachReplies(db, rows);
+  return row;
+}
+
+/**
+ * May `userId` edit this message?
+ *
+ * Only the author, only while it is not deleted, and only inside the edit
+ * window. lib/chat-format.canEdit mirrors this so the UI hides the pencil at
+ * exactly the moment the API would start refusing.
+ */
+export async function canEditMessage(
+  db: Db,
+  messageId: string,
+  userId: string,
+  now = Date.now()
+): Promise<{ ok: true } | { ok: false; reason: "not_found" | "forbidden" | "expired" }> {
+  const [row] = await db
+    .select({
+      senderId: messages.senderId,
+      createdAt: messages.createdAt,
+      deletedAt: messages.deletedAt,
+    })
+    .from(messages)
+    .where(eq(messages.id, messageId))
+    .limit(1);
+
+  if (!row || row.deletedAt) return { ok: false, reason: "not_found" };
+  if (row.senderId !== userId) return { ok: false, reason: "forbidden" };
+  if (now - row.createdAt.getTime() > EDIT_WINDOW_MS) return { ok: false, reason: "expired" };
+  return { ok: true };
+}
+
+/** Rewrite a message's text and stamp editedAt. Caller must authorize first. */
+export async function editMessage(
+  db: Db,
+  messageId: string,
+  content: string
+): Promise<MessageRow | null> {
+  await db
+    .update(messages)
+    .set({ content, editedAt: new Date() })
+    .where(eq(messages.id, messageId));
+
+  return getMessage(db, messageId);
+}
+
+/**
+ * Soft-delete a message.
+ *
+ * The row is kept and its content cleared rather than the row being removed:
+ * replies pointing at it must still resolve (to a "deleted" placeholder), and
+ * the polling cursor walks (createdAt, id) pairs — deleting rows outright would
+ * punch holes that clients already past that point would never learn about.
+ */
+export async function deleteMessage(db: Db, messageId: string): Promise<MessageRow | null> {
+  await db
+    .update(messages)
+    .set({ content: null, deletedAt: new Date() })
+    .where(eq(messages.id, messageId));
+
+  return getMessage(db, messageId);
+}
+
+/**
+ * Messages in a chat edited or deleted since a given moment.
+ *
+ * This is the counterpart to listMessagesSince, and it exists because that
+ * cursor only ever walks *forwards*: an edit to an older message changes a row
+ * the client already has, so no forward cursor would ever return it and the
+ * change stayed invisible until a reload. Polling both keeps a thread correct,
+ * not just growing.
+ */
+export async function listMessageRevisions(
+  db: Db,
+  chatId: string,
+  since: string,
+  limit: number = DEFAULT_MESSAGES_PER_PAGE
+): Promise<MessageRow[]> {
+  const capped = normalizeLimit(limit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
+  const sinceDate = new Date(since);
+
+  const rows = await db
+    .select(messageSelect)
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .where(
+      and(
+        eq(messages.chatId, chatId),
+        or(
+          sql`${messages.editedAt} > ${sinceDate}`,
+          sql`${messages.deletedAt} > ${sinceDate}`
+        )
+      )
+    )
+    .orderBy(messages.createdAt, messages.id)
+    .limit(capped);
+
+  return attachReplies(db, rows);
+}
+
+// ── Read state ───────────────────────────────────────────────────────────────
+
+/**
+ * Mark a chat read up to now for one participant.
+ *
+ * Stored on the participant row rather than as per-message receipts: the unread
+ * *count* only needs a watermark, and one UPDATE per chat-open is dramatically
+ * cheaper than a row per message per reader.
+ */
+export async function markChatRead(db: Db, chatId: string, userId: string): Promise<void> {
+  await db
+    .update(chatParticipants)
+    .set({ lastReadAt: new Date() })
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)));
+}
+
+/** Unread counts for every chat the user belongs to, keyed by chat id. */
+export async function unreadCounts(db: Db, userId: string): Promise<Record<string, number>> {
+  const rows = await db
+    .select({
+      chatId: chatParticipants.chatId,
+      unread: sql<number>`count(${messages.id})::int`,
+    })
+    .from(chatParticipants)
+    .leftJoin(
+      messages,
+      and(
+        eq(messages.chatId, chatParticipants.chatId),
+        // Never count your own messages, or ones you have already seen.
+        ne(messages.senderId, userId),
+        sql`${messages.deletedAt} is null`,
+        or(
+          sql`${chatParticipants.lastReadAt} is null`,
+          sql`${messages.createdAt} > ${chatParticipants.lastReadAt}`
+        )
+      )
+    )
+    .where(eq(chatParticipants.userId, userId))
+    .groupBy(chatParticipants.chatId);
+
+  const out: Record<string, number> = {};
+  for (const r of rows) out[r.chatId] = Number(r.unread);
+  return out;
+}
+
+// ── Chat preferences ─────────────────────────────────────────────────────────
+
+/**
+ * Toggle pin/mute for one participant's view of a chat.
+ *
+ * These are per-participant, not per-chat: muting a conversation must not mute
+ * it for the other person.
+ */
+export async function setChatFlags(
+  db: Db,
+  chatId: string,
+  userId: string,
+  flags: { isPinned?: boolean; isMuted?: boolean }
+): Promise<void> {
+  await db
+    .update(chatParticipants)
+    .set(flags)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)));
+}
+
 
 // ── Users ────────────────────────────────────────────────────────────────────
 

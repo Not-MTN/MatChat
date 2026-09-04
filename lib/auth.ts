@@ -110,11 +110,30 @@ export const auth = betterAuth({
   },
   plugins: [nextCookies()],
   user: {
+    // These are the public profile/identity columns on the `users` table. They
+    // are declared here so Better Auth's model of the user (returned from
+    // getSession / the session `user` object) includes them and won't treat
+    // them as unknown when reading that row — the custom /api/me route and the
+    // profile queries in lib/queries.ts read/write the same columns, so keeping
+    // the two definitions in sync prevents a drift where Better Auth's `user`
+    // silently lacks fields the rest of the app already stores.
+    //
+    // Only `username` is required + unique (matches the users.username unique
+    // index and is set at registration). The rest are optional identity fields
+    // that may be empty until the owner edits their profile.
     additionalFields: {
       username: { type: "string", required: true, unique: true },
       displayName: { type: "string", required: false },
       bio: { type: "string", required: false },
       image: { type: "string", required: false },
+      /** A short current-status line shown under a person's name. */
+      status: { type: "string", required: false },
+      /** Free-text pronouns (e.g. "she/her"), shown as a badge by the name. */
+      pronouns: { type: "string", required: false },
+      /** A free-text location, e.g. "Helsinki, Finland". */
+      location: { type: "string", required: false },
+      /** A public website/link. */
+      website: { type: "string", required: false },
     },
   },
   // Ensure server errors (including adapter/DB failures) are logged to console

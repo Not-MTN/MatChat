@@ -124,8 +124,14 @@ export const auth = betterAuth({
       urls.push(`https://${process.env.VERCEL_URL}`);
     }
 
-    // Dev fallbacks
+    // Dev fallbacks. The e2b.app wildcard is required for Arena's live preview:
+    // the browser origin is https://{port}-{sandboxId}.e2b.app while the Next dev
+    // server still runs inside the sandbox. Without this, Better Auth rejects
+    // sign-in/register POSTs as INVALID_ORIGIN and the preview appears broken.
     urls.push("http://localhost:3000", "http://localhost:3001");
+    if (process.env.NODE_ENV !== "production") {
+      urls.push("https://*.e2b.app");
+    }
 
     // Remove duplicates
     return Array.from(new Set(urls));

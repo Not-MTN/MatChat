@@ -14,9 +14,9 @@ import type { NextRequest } from "next/server";
  * Rationale: Next.js documents that proxy may be invoked separately from render
  * code and even deployed to a CDN, so it should stay small and free of shared
  * mutable state. A cookie-presence check is also deliberately NOT an
- * authorization decision — it only avoids rendering a page that the server-side
- * guard would immediately reject. The cookie is re-validated against the
- * database on every real request.
+ * authorization decision — it is used only as a coarse hint for protecting
+ * private routes. The cookie is re-validated against the database on every real
+ * request.
  *
  * (Proxy runs on the Node.js runtime in Next 16, so this split is a design
  * choice, not an Edge-bundling constraint as an earlier comment claimed.)

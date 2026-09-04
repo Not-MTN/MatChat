@@ -37,10 +37,13 @@ export function proxy(request: NextRequest) {
 
   const hasSession = hasSessionCookie(request);
 
-  // Signed-in users should not see the auth screens.
-  if (hasSession && (pathname === "/login" || pathname === "/register")) {
-    return NextResponse.redirect(new URL("/", request.url));
-  }
+  // Do NOT redirect /login or /register based on cookie presence alone.
+  // This proxy deliberately does not validate sessions (that requires the DB),
+  // so a stale/tampered cookie would be mistaken for a valid login here. If we
+  // redirected auth pages to /, the server-side app layout would reject that
+  // invalid session and redirect back to /login, creating an ERR_TOO_MANY_REDIRECTS
+  // "page didn't load" loop. Let auth pages render; real session validation
+  // still happens in app/(app)/layout.tsx and every API route.
 
   // Everything else requires a session cookie; remember where they were heading.
   if (!hasSession && !isPublic) {

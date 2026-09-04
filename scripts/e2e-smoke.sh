@@ -21,6 +21,15 @@ for p in login register; do
   code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/$p")
   ck "/$p returns 200" "$([ "$code" = "200" ] && echo 0 || echo 1)"
 done
+stale_login=$(curl -s -o /dev/null -w '%{http_code}' \
+  -b 'matchat.session_token=stale-preview-cookie' "$BASE/login")
+ck "/login does not redirect-loop with a stale cookie" "$([ "$stale_login" = "200" ] && echo 0 || echo 1)"
+preview_origin_login=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+  -H 'Content-Type: application/json' \
+  -H 'Origin: https://3000-test.e2b.app' \
+  -d '{"email":"demo@matchat.app","password":"demo1234"}' \
+  "$BASE/api/auth/sign-in/email")
+ck "preview origin sign-in is accepted" "$([ "$preview_origin_login" = "200" ] && echo 0 || echo 1)"
 
 section "Profile / me"
 ME=$(curl -s -b "$C" "$BASE/api/me")

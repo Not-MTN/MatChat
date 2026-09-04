@@ -32,22 +32,48 @@ export function ChatWindow({
   } = useMessages(chatId);
 
   const sendMessage = useSendMessage(chatId);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState("");
 
-  // Scroll on new content, including content that arrives from a poll.
+  // Whether the user is pinned to the newest messages ("sticky bottom").
+  // True when a thread opens, and when the user scrolls back to the bottom;
+  // false once they scroll up to read history.
+  const stickToBottomRef = useRef(true);
+
+  // Opening a different chat resets the position to the bottom.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [messages.length]);
+    stickToBottomRef.current = true;
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [chatId]);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
+
+  // Follow new content (initial load, own sends, polled messages) only while
+  // the user is at/near the bottom — never yank them down mid-history.
+  useEffect(() => {
+    if (!stickToBottomRef.current) return;
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages.length, isLoading]);
 
   const submit = () => {
     const content = draft.trim();
     if (!content || sendMessage.isPending) return;
 
+    // The send should be visible, even if the user was reading history.
+    stickToBottomRef.current = true;
     sendMessage.mutate(content, {
-      // Clear only once the server has accepted it, so a failure leaves the
-      // draft in the box for a retry instead of silently discarding it.
-      onSuccess: () => setDraft(""),
+      // Clear once the server accepts it — but only if the box still holds
+      // exactly what was sent. If the user already started typing the next
+      // message while this request was in flight, keep their newer draft
+      // instead of wiping it (which silently dropped rapid-fire sends).
+      onSuccess: () =>
+        setDraft((current) => (current.trim() === content ? "" : current)),
       onError: (err) => console.error("send failed:", err),
     });
   };
@@ -78,7 +104,11 @@ export function ChatWindow({
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto p-4 space-y-2 bg-[#0a0a0a]">
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-auto p-4 space-y-2 bg-[#0a0a0a]"
+      >
         {isLoading && <div className="text-muted-foreground text-sm">Loading…</div>}
 
         {isError && (
@@ -120,7 +150,6 @@ export function ChatWindow({
             No messages yet — say hello
           </div>
         )}
-        <div ref={bottomRef} />
       </div>
 
       {sendMessage.isError && (

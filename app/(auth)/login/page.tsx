@@ -25,7 +25,10 @@ export default function LoginPage() {
       if (result.error) {
         setError(result.error.message || "Login failed");
       } else {
-        router.push("/app");
+        // The authenticated app shell lives at "/" — it is a route group
+        // (app)/(app)/page.tsx, so "/app" does not exist and would 404.
+        router.push("/");
+        router.refresh();
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "An error occurred");

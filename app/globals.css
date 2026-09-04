@@ -1,5 +1,23 @@
 @import "tailwindcss";
 
+/*
+ * Semantic design tokens. Tailwind v4 only generates utilities (bg-card,
+ * text-muted-foreground, ...) from the --color-* namespace inside @theme, so a
+ * plain :root variable is NOT enough — text-muted-foreground (used by every
+ * empty-state/subtitle) silently produced no rule at all and rendered white.
+ * @theme inline keeps the values in :root (runtime-overridable) while exposing
+ * them to Tailwind's color utilities.
+ */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-primary: var(--primary);
+  --color-border: var(--border);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+}
+
 :root {
   --background: #0a0a0a;
   --foreground: #ededed;
@@ -11,7 +29,15 @@
   --radius: 12px;
 }
 
-body { font-family: var(--font-geist-sans); }
+/*
+ * Layout.tsx adds Tailwind's font-sans class, but this rule previously used
+ * var(--font-geist-sans), which is only defined if next/font/google declares it.
+ * It doesn't — an unresolved var() invalidates the whole declaration, so text
+ * fell back to the browser default (serif). Keep a real fallback stack.
+ */
+body {
+  font-family: var(--font-geist-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif);
+}
 
 .glass {
   background: rgba(18, 18, 18, 0.85);

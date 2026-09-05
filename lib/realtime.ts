@@ -43,10 +43,23 @@ export type RealtimeEventType =
   /** An existing message was edited, deleted, restored, pinned or reacted to. */
   | "message-update"
   /** Chat-level metadata changed (membership, title, read state). */
-  | "chat";
+  | "chat"
+  /** Someone started or stopped typing. Ephemeral — never stored. */
+  | "typing";
 
 export type RealtimeEvent = {
   type: RealtimeEventType;
+  /**
+   * Who the event is about, when that matters (currently only typing).
+   *
+   * Safe to send: the recipient is already a participant of the chat, so they
+   * can see who else is in it. Never used for authorization.
+   */
+  actorId?: string;
+  /** Display name for a typing indicator, so the client need not refetch. */
+  actorName?: string | null;
+  /** For typing: true = started, false = stopped. */
+  active?: boolean;
   /** Chat the change belongs to. Clients scope their refetch with it. */
   chatId: string;
   /**
@@ -131,8 +144,14 @@ export function subscriberCount(): number {
  * sending it would disclose chat membership over the wire.
  */
 export function formatSseFrame(event: RealtimeEvent): string {
-  const { type, chatId, at } = event;
-  return `event: ${type}\ndata: ${JSON.stringify({ type, chatId, at })}\n\n`;
+  const { type, chatId, at, actorId, actorName, active } = event;
+  const data: Record<string, unknown> = { type, chatId, at };
+  if (type === "typing") {
+    data.actorId = actorId;
+    data.actorName = actorName ?? null;
+    data.active = active === true;
+  }
+  return `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
 /**
@@ -153,5 +172,43 @@ export async function notifyChat(
     publish({ type, chatId, audience, at: Date.now() });
   } catch {
     // Swallowed on purpose — see above.
+  }
+}
+
+/**
+ * Broadcast a typing signal to the other people in a chat.
+ *
+ * Ephemeral by design: nothing is written to the database. A keystroke-rate DB
+ * write per user per chat would be the single busiest query in the app, and the
+ * information is worthless a few seconds later. It rides the in-process bus
+ * only.
+ *
+ * CONSEQUENCE, stated plainly: on a multi-instance serverless deployment a
+ * typing signal only reaches clients whose SSE stream happens to be held by the
+ * same instance as the typist's request. Typing degrades to "sometimes not
+ * shown" there, which is an acceptable failure for a cosmetic hint and far
+ * cheaper than the alternatives (a DB write per keystroke, or a Redis/Pusher
+ * dependency this project does not have).
+ */
+export async function notifyTyping(
+  db: Db,
+  chatId: string,
+  actor: { id: string; name: string | null },
+  active: boolean
+): Promise<void> {
+  try {
+    const audience = (await chatParticipantIds(db, chatId)).filter((id) => id !== actor.id);
+    if (audience.length === 0) return;
+    publish({
+      type: "typing",
+      chatId,
+      audience,
+      at: Date.now(),
+      actorId: actor.id,
+      actorName: actor.name,
+      active,
+    });
+  } catch {
+    // A cosmetic hint must never break the request that triggered it.
   }
 }

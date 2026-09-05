@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { attachmentLabel, chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
+import { useTypingIndicator, useTypingSignal, type TypingPerson } from "@/lib/use-typing";
 import {
   useDeleteMessage,
   useDiscardMessage,
@@ -42,6 +43,16 @@ interface MediaProgress {
   total: number;
   /** 0..1 of the current file. */
   fraction: number;
+}
+
+/** "typing…" / "Ana is typing…" / "Ana and 2 others are typing…" */
+function typingLabel(people: TypingPerson[], chatType: string): string {
+  if (people.length === 0) return "";
+  // A DM has only one possible typist, so naming them adds nothing.
+  if (chatType === "direct") return "typing…";
+  if (people.length === 1) return `${people[0].name} is typing…`;
+  if (people.length === 2) return `${people[0].name} and ${people[1].name} are typing…`;
+  return `${people[0].name} and ${people.length - 1} others are typing…`;
 }
 
 /** Best subtitle for the chat header: presence, a last-seen line, or member/subscriber counts. */
@@ -111,6 +122,10 @@ export function ChatWindow({
   const musicInputRef = useRef<HTMLInputElement>(null);
 
   const [draft, setDraft] = useState("");
+
+  // Typing: who else is typing here, and how we announce our own keystrokes.
+  const typingPeople = useTypingIndicator(chatId);
+  const { onKeystroke, stopTyping } = useTypingSignal(chatId);
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachAnchor, setAttachAnchor] = useState<RectLike | null>(null);
   const [recording, setRecording] = useState<RecordingMode | null>(null);
@@ -136,7 +151,11 @@ export function ChatWindow({
   const moreTriggerRef = useRef<HTMLElement | null>(null);
 
   const title = chat ? chatTitle(chat) : "Chat";
-  const subtitle = headerSubtitle(chat);
+  const baseSubtitle = headerSubtitle(chat);
+  // "typing…" replaces presence while it lasts — it is strictly newer news.
+  const subtitle: { text: string; online: boolean } | null = typingPeople.length
+    ? { text: typingLabel(typingPeople, chat?.type ?? "direct"), online: true }
+    : baseSubtitle;
   const hasVisibleMessages = messages.some((message) => !message.deletedAt);
 
   // In a broadcast channel only the owner can post; subscribers read/react.
@@ -325,6 +344,10 @@ export function ChatWindow({
   const submit = () => {
     const content = draft.trim();
     if (!content || sendMessage.isPending || editMessage.isPending) return;
+
+    // The message itself is the news now; clear the indicator immediately rather
+    // than letting it linger for the rest of its TTL.
+    stopTyping();
 
     if (editing) {
       editMessage.mutate(
@@ -699,6 +722,8 @@ export function ChatWindow({
           onReact={reactToMessage}
           onJumpToMessage={jumpToMessage}
           onRetryMessage={retryMessage}
+          othersReadAt={chat?.othersReadAt ?? null}
+          receiptsVisible={chat?.receiptsVisible ?? false}
         />
       </div>
 
@@ -975,6 +1000,10 @@ export function ChatWindow({
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value);
+              // Announce typing only for real content: clearing the box or
+              // pasting nothing should not light up the other side.
+              if (e.target.value.trim()) onKeystroke();
+              else stopTyping();
               if (e.target.value.trim() && emojiOpen) {
                 // Don't let the picker hover over an actively typed message.
                 setEmojiOpen(false);
@@ -1054,9 +1083,15 @@ const MessageGroup = React.memo(function MessageGroup({
   onReact,
   onJumpToMessage,
   onRetryMessage,
+  othersReadAt,
+  receiptsVisible,
 }: {
   messages: MessageRow[];
   currentUserId?: string;
+  /** Everyone else has read up to this instant (ISO). Null = nobody has. */
+  othersReadAt?: string | null;
+  /** Whether receipts may be displayed at all (mutual privacy setting). */
+  receiptsVisible?: boolean;
   group?: boolean;
   showAvatars: boolean;
   avatarLabel?: string;
@@ -1146,6 +1181,11 @@ const MessageGroup = React.memo(function MessageGroup({
                 onReact={onReact}
                 onJumpToMessage={onJumpToMessage}
                 onRetry={onRetryMessage}
+                seen={
+                  !!receiptsVisible &&
+                  !!othersReadAt &&
+                  new Date(m.createdAt).getTime() <= new Date(othersReadAt).getTime()
+                }
               />
             </div>
           </React.Fragment>
@@ -1199,6 +1239,7 @@ const Bubble = React.memo(function Bubble({
   onReact,
   onJumpToMessage,
   onRetry,
+  seen,
 }: {
   message: MessageRow;
   mine: boolean;
@@ -1215,11 +1256,20 @@ const Bubble = React.memo(function Bubble({
   onReact: (messageId: string, emoji: string) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetry: (messageId: string) => void;
+  /** This message has been read by everyone else in the chat. */
+  seen?: boolean;
 }) {
   const OUTER = "var(--radius-bubble, 16px)";
   const ATTACHED = "7px";
   const deleted = !!message.deletedAt;
-  const status: DeliveryStatus = message.pending ? "pending" : message.failed ? "failed" : "sent";
+  // "read" only ever applies to a message that actually reached the server.
+  const status: DeliveryStatus = message.pending
+    ? "pending"
+    : message.failed
+      ? "failed"
+      : seen
+        ? "read"
+        : "sent";
   const handleRetry = useCallback(() => onRetry(message.id), [onRetry, message.id]);
 
   const topNear = top ? OUTER : ATTACHED;
@@ -1477,7 +1527,7 @@ function formatTime(iso: string): string {
 }
 
 /** Compact timestamp used below media attachments. */
-type DeliveryStatus = "pending" | "failed" | "sent";
+type DeliveryStatus = "pending" | "failed" | "sent" | "read";
 
 function TimeRow({
   mine,
@@ -1535,13 +1585,50 @@ function DeliveryMark({ status, onRetry }: { status: DeliveryStatus; onRetry?: (
       </button>
     );
   }
-  return <Check />;
+  // Ticks are the only indication of delivery state, so they must be readable
+  // by a screen reader rather than being purely decorative glyphs.
+  if (status === "read") {
+    return (
+      <span role="img" aria-label="Seen">
+        <DoubleCheck />
+      </span>
+    );
+  }
+  return (
+    <span role="img" aria-label="Sent">
+      <Check />
+    </span>
+  );
 }
 
 function Check() {
   return (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="opacity-80">
       <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
+/**
+ * "Seen" tick. Two overlapping checks, the second offset, matching the single
+ * Check's stroke so the pair reads as one glyph rather than two icons.
+ */
+function DoubleCheck() {
+  return (
+    <svg
+      width="17"
+      height="13"
+      viewBox="0 0 28 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="opacity-90"
+      aria-hidden="true"
+    >
+      <path d="M15 6 6.5 17l-4-4" />
+      <path d="M25.5 6 17 17l-1.6-1.6" />
     </svg>
   );
 }

@@ -363,6 +363,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
   for (const r of rows) readMarkers.set(r.id, r.lastReadAt ?? null);
   const unread = await unreadCountsFor(db, userId, readMarkers);
   const lastMessages = await lastMessagesFor(db, chatIds, userId);
+  const receipts = await othersReadStateFor(db, chatIds, userId);
 
   return rows.map((r) => ({
     id: r.id,
@@ -381,7 +382,94 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     unreadCount: unread.get(r.id) ?? 0,
     lastReadAt: r.lastReadAt?.toISOString() ?? null,
     lastMessage: lastMessages.get(r.id) ?? null,
+    othersReadAt: receipts.get(r.id)?.othersReadAt?.toISOString() ?? null,
+    receiptsVisible: receipts.get(r.id)?.visible ?? false,
   }));
+}
+
+/**
+ * Read-receipt state for many chats at once.
+ *
+ * Returns, per chat, the EARLIEST read marker among the other participants —
+ * "everyone else has read up to here" — plus whether receipts may be shown.
+ *
+ * Two design points worth keeping:
+ *
+ *  • Receipts are derived from chat_participants.last_read_at, which Phase 1
+ *    already maintains. The read_receipts table stays unused: a row per message
+ *    per viewer would be a second, redundant copy of the same fact and a write
+ *    on every message a user scrolls past.
+ *
+ *  • Receipts are MUTUAL. A user who turns their own receipts off stops seeing
+ *    everyone else's, which is the rule people expect and the only version that
+ *    cannot be gamed by watching others while hiding yourself. In a group, one
+ *    member opting out hides the tick for that whole chat rather than silently
+ *    reporting a "seen" that excludes them.
+ *
+ * Two queries total regardless of chat count, so the sidebar stays batched.
+ */
+async function othersReadStateFor(
+  db: Db,
+  chatIds: string[],
+  viewerId: string
+): Promise<Map<string, { othersReadAt: Date | null; visible: boolean }>> {
+  // `blocked` is internal bookkeeping: a participant who has never read anything
+  // means "not everyone has seen it", which must win over other members' markers
+  // no matter what order the rows arrive in.
+  type Acc = { othersReadAt: Date | null; visible: boolean; blocked: boolean };
+  const out = new Map<string, Acc>();
+  if (chatIds.length === 0) return new Map();
+
+  // Every other participant's marker, with their privacy setting alongside.
+  const rows = await db
+    .select({
+      chatId: chatParticipants.chatId,
+      userId: chatParticipants.userId,
+      lastReadAt: chatParticipants.lastReadAt,
+      privacySettings: users.privacySettings,
+    })
+    .from(chatParticipants)
+    .innerJoin(users, eq(users.id, chatParticipants.userId))
+    .where(
+      and(inArray(chatParticipants.chatId, chatIds), ne(chatParticipants.userId, viewerId))
+    );
+
+  // The viewer's own setting gates everything (mutuality).
+  const [me] = await db
+    .select({ privacySettings: users.privacySettings })
+    .from(users)
+    .where(eq(users.id, viewerId))
+    .limit(1);
+  const viewerShares = parsePrivacySettings(me?.privacySettings).readReceipts !== false;
+
+  for (const id of chatIds) out.set(id, { othersReadAt: null, visible: viewerShares, blocked: false });
+
+  for (const r of rows) {
+    const cur = out.get(r.chatId);
+    if (!cur) continue;
+
+    if (parsePrivacySettings(r.privacySettings).readReceipts === false) {
+      cur.visible = false;
+      continue;
+    }
+    // "Everyone has seen it" is the WEAKEST claim: take the earliest marker, and
+    // treat a participant who has never read anything as blocking the tick.
+    if (!r.lastReadAt) {
+      cur.othersReadAt = null;
+      cur.blocked = true;
+      continue;
+    }
+    if (cur.blocked) continue;
+    if (!cur.othersReadAt || r.lastReadAt.getTime() < cur.othersReadAt.getTime()) {
+      cur.othersReadAt = r.lastReadAt;
+    }
+  }
+
+  const final = new Map<string, { othersReadAt: Date | null; visible: boolean }>();
+  for (const [id, v] of out) {
+    final.set(id, { othersReadAt: v.blocked ? null : v.othersReadAt, visible: v.visible });
+  }
+  return final;
 }
 
 /**

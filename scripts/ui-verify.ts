@@ -584,6 +584,121 @@ async function main() {
     });
   }
 
+  // ══ 6. TYPING INDICATOR ══════════════════════════════════════════════════════
+  section("6. Typing indicator (expiry and fan-out handling)");
+
+  {
+    const { useTypingIndicator } = await import("../lib/use-typing");
+    const { TYPING_TTL_MS } = await import("../lib/constants");
+
+    // Drive the hook through the real realtime-client module by faking frames
+    // from the EventSource stub installed in section 4.
+    type Handler = (ev: { data: string }) => void;
+    let live: { handlers: Map<string, Handler[]>; fire: (t: string, d: unknown) => void } | null =
+      null;
+    class FakeSource {
+      handlers = new Map<string, Handler[]>();
+      onerror: (() => void) | null = null;
+      constructor() {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        const self = this;
+        live = self;
+      }
+      addEventListener(type: string, fn: Handler) {
+        const l = this.handlers.get(type) ?? [];
+        l.push(fn);
+        this.handlers.set(type, l);
+      }
+      close() {
+        live = null;
+      }
+      fire(type: string, data: unknown) {
+        for (const fn of this.handlers.get(type) ?? []) fn({ data: JSON.stringify(data) });
+      }
+    }
+    g.EventSource = FakeSource;
+    (dom.window as unknown as Record<string, unknown>).EventSource = FakeSource;
+
+    let seen: { id: string; name: string }[] = [];
+    function TypingProbe({ chatId }: { chatId: string | null }) {
+      seen = useTypingIndicator(chatId);
+      return null;
+    }
+
+    const t = await render(el(TypingProbe, { chatId: "c1" }));
+    check(seen.length === 0, "nobody is typing initially");
+
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "c1",
+        actorId: "u2",
+        actorName: "Ana",
+        active: true,
+        at: Date.now(),
+      });
+    });
+    check(seen.length === 1 && seen[0].name === "Ana", "a typing signal shows the person");
+
+    // A signal for a DIFFERENT chat must not leak into this one.
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "other",
+        actorId: "u9",
+        actorName: "Zed",
+        active: true,
+        at: Date.now(),
+      });
+    });
+    check(seen.length === 1, "a typing signal for another chat is ignored");
+
+    // An explicit stop clears it.
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "c1",
+        actorId: "u2",
+        actorName: "Ana",
+        active: false,
+        at: Date.now(),
+      });
+    });
+    check(seen.length === 0, "an explicit stop clears the indicator");
+
+    // The important one: expiry without any stop signal (crashed tab).
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "c1",
+        actorId: "u3",
+        actorName: "Bo",
+        active: true,
+        at: Date.now(),
+      });
+    });
+    check(seen.length === 1, "a second typist appears");
+
+    const realNow = Date.now;
+    try {
+      // Jump past the TTL and let the sweep run.
+      Date.now = () => realNow() + TYPING_TTL_MS + 1_000;
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 1_100));
+      });
+      check(
+        seen.length === 0,
+        "a typist who goes silent expires on its own — no stop signal needed"
+      );
+    } finally {
+      Date.now = realNow;
+    }
+
+    await act(async () => {
+      t.root.unmount();
+    });
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { markChatRead } from "@/lib/queries";
 import { badRequest, notFound, requireUnlockedUser } from "@/lib/api";
+import { notifyChat } from "@/lib/realtime";
 
 /**
  * POST /api/chats/[chatId]/read — move the caller's read marker forward.
@@ -42,6 +43,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ chatId: st
 
   const result = await markChatRead(db, chatId, user.id, readAt);
   if (!result) return notFound("Chat");
+
+  // Tell the other participants: their "seen" ticks depend on this marker, and
+  // without a push they would not update until the next chat-list poll.
+  await notifyChat(db, chatId, "chat");
 
   return NextResponse.json(result);
 }

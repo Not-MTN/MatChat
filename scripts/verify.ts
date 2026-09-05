@@ -65,6 +65,7 @@ import { pushEnabled, pushNewMessage } from "../lib/push";
 import {
   formatSseFrame,
   notifyChat,
+  notifyTyping,
   subscribe,
   subscriberCount,
   type RealtimeEvent,
@@ -1060,11 +1061,26 @@ async function main() {
   );
 
   // Query-count guard: the sidebar must not issue per-chat queries.
+  // The number that matters is that this is CONSTANT, not that it is small:
+  // it must not grow with the number of chats. Phase 4 added two fixed queries
+  // for read receipts (the other participants' markers, and the viewer's own
+  // privacy setting), taking the ceiling from 6 to 8.
+  counter.reset();
+  await listChatsForUser(db, gina.id);
+  const fewChats = counter.count;
+  // Prove the count does not scale with chats: add several more and re-measure.
+  for (let i = 0; i < 5; i++) {
+    const [extra] = await db
+      .insert(schema.users)
+      .values({ email: `batch${i}@example.com`, username: `batch${i}`, name: `B${i}` } as any)
+      .returning({ id: schema.users.id });
+    await createDirectChat(db, gina.id, extra.id);
+  }
   counter.reset();
   await listChatsForUser(db, gina.id);
   check(
-    counter.count <= 6,
-    `listChatsForUser stays batched regardless of chat count — ${counter.count} queries`
+    counter.count === fewChats && counter.count <= 8,
+    `listChatsForUser query count is CONSTANT in chat count — ${fewChats} then ${counter.count}`
   );
 
   // ══ 5g. REALTIME FAN-OUT ═══════════════════════════════════════════════════
@@ -1262,6 +1278,128 @@ async function main() {
     check(
       result.sent === 0 && result.pruned === 0,
       "sending with push disabled is a no-op, not an error"
+    );
+  }
+
+  // ══ 5i. READ RECEIPTS + TYPING ═════════════════════════════════════════════
+  section("5i. Read receipts (derived from last_read_at) and typing fan-out");
+
+  {
+    const sum = async (uid: string, chatId: string) =>
+      (await listChatsForUser(db, uid)).find((c) => c.id === chatId)!;
+
+    // Fresh pair so earlier sections' read markers don't interfere.
+    const [ivy] = await db
+      .insert(schema.users)
+      .values({ email: "ivy@example.com", username: "ivy", name: "Ivy" } as any)
+      .returning({ id: schema.users.id });
+    const [jack] = await db
+      .insert(schema.users)
+      .values({ email: "jack@example.com", username: "jack", name: "Jack" } as any)
+      .returning({ id: schema.users.id });
+    const chatIJ = await createDirectChat(db, ivy.id, jack.id);
+
+    await createMessage(db, chatIJ, ivy.id, "did you see this?");
+
+    check(
+      (await sum(ivy.id, chatIJ)).othersReadAt === null,
+      "before the other side reads, there is no seen marker"
+    );
+    check(
+      (await sum(ivy.id, chatIJ)).receiptsVisible === true,
+      "receipts are visible by default"
+    );
+
+    await markChatRead(db, chatIJ, jack.id);
+    const afterRead = await sum(ivy.id, chatIJ);
+    check(afterRead.othersReadAt !== null, "once they read, the sender gets a seen marker");
+    check(
+      new Date(afterRead.othersReadAt!).getTime() >= new Date(afterRead.lastMessage!.createdAt).getTime(),
+      "the marker covers the message that was sent"
+    );
+
+    // A message sent AFTER the read must not be marked seen.
+    await new Promise((r) => setTimeout(r, 5));
+    await createMessage(db, chatIJ, ivy.id, "and this one?");
+    const later = await sum(ivy.id, chatIJ);
+    check(
+      new Date(later.lastMessage!.createdAt).getTime() > new Date(later.othersReadAt!).getTime(),
+      "a message sent after their last read is NOT marked seen"
+    );
+
+    // Mutuality: opting out hides both directions.
+    await updateUserSettings(db, ivy.id, { readReceipts: false });
+    check(
+      (await sum(ivy.id, chatIJ)).receiptsVisible === false,
+      "turning your own receipts off also hides other people's from you"
+    );
+    await updateUserSettings(db, ivy.id, { readReceipts: true });
+
+    await updateUserSettings(db, jack.id, { readReceipts: false });
+    check(
+      (await sum(ivy.id, chatIJ)).receiptsVisible === false,
+      "a counterpart who opted out hides the tick for you too"
+    );
+    await updateUserSettings(db, jack.id, { readReceipts: true });
+    check((await sum(ivy.id, chatIJ)).receiptsVisible === true, "restoring the setting restores the tick");
+
+    // Groups: "seen" means EVERYONE, so the earliest marker wins and a member
+    // who has never read anything blocks it entirely.
+    const groupId = await createGroupChat(db, ivy.id, "Receipts group", [jack.id, gina.id]);
+    await createMessage(db, groupId, ivy.id, "morning all");
+    check(
+      (await sum(ivy.id, groupId)).othersReadAt === null,
+      "in a group, nobody having read yet means no seen marker"
+    );
+    await markChatRead(db, groupId, jack.id);
+    check(
+      (await sum(ivy.id, groupId)).othersReadAt === null,
+      "one member reading is not enough — seen means everyone"
+    );
+    await markChatRead(db, groupId, gina.id);
+    check(
+      (await sum(ivy.id, groupId)).othersReadAt !== null,
+      "once every other member has read, the group message is seen"
+    );
+
+    // The query must stay batched: receipts add a fixed number of queries.
+    counter.reset();
+    await listChatsForUser(db, ivy.id);
+    const q = counter.count;
+    check(q <= 8, `listChatsForUser stays batched with receipts — ${q} queries`);
+
+    // Typing fan-out: participants only, sender excluded, nothing persisted.
+    const heard: Record<string, RealtimeEvent[]> = { jack: [], ivy: [], wild: [] };
+    const offJ = subscribe(jack.id, (e) => heard.jack.push(e));
+    const offI = subscribe(ivy.id, (e) => heard.ivy.push(e));
+    const offW = subscribe(wild.id, (e) => heard.wild.push(e));
+
+    await notifyTyping(db, chatIJ, { id: ivy.id, name: "Ivy" }, true);
+    check(heard.jack.length === 1, "the other participant is told about typing");
+    check(heard.ivy.length === 0, "you are never told about your own typing");
+    check(heard.wild.length === 0, "a non-participant never receives typing signals");
+    check(heard.jack[0]?.type === "typing", "the event is typed as typing");
+    check(heard.jack[0]?.active === true, "the start signal carries active=true");
+    check(heard.jack[0]?.actorName === "Ivy", "the typist's display name rides along");
+
+    const frame = formatSseFrame(heard.jack[0]);
+    check(frame.includes('"active":true'), "the SSE frame carries the active flag");
+    check(!frame.includes(jack.id), "the typing frame does not leak the audience");
+
+    await notifyTyping(db, chatIJ, { id: ivy.id, name: "Ivy" }, false);
+    check(heard.jack[1]?.active === false, "the stop signal carries active=false");
+
+    offJ();
+    offI();
+    offW();
+
+    // Typing must never be written down.
+    const persisted = await client.query(
+      "SELECT count(*)::int AS n FROM information_schema.columns WHERE column_name LIKE '%typing%'"
+    );
+    check(
+      (persisted.rows[0] as { n: number }).n === 0,
+      "typing state is never persisted to any table"
     );
   }
 

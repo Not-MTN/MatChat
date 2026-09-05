@@ -160,6 +160,27 @@ export interface ChatSummary {
   lastReadAt: string | null;
   /** A one-line preview of the most recent message, for the list subtitle. */
   lastMessage: ChatLastMessage | null;
+  /**
+   * The earliest read marker among the OTHER participants, ISO-8601.
+   *
+   * This is what powers the "seen" tick on your own messages: any message you
+   * sent at or before this instant has been read by everyone else in the chat.
+   * Null when nobody else has read anything, or when receipts are unavailable
+   * (see `receiptsVisible`).
+   *
+   * Server-computed. One value per chat rather than a row per message, because
+   * read state already lives on chat_participants.last_read_at — a per-message
+   * receipts table would be a second copy of the same fact.
+   */
+  othersReadAt: string | null;
+  /**
+   * Whether read receipts may be shown in this chat at all.
+   *
+   * False when the viewer has switched receipts off (receipts are mutual: if you
+   * will not report yours, you do not get to see other people's) or when a
+   * counterpart has. Groups fall back to the strictest answer among members.
+   */
+  receiptsVisible: boolean;
 }
 
 /**

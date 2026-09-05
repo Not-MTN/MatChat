@@ -760,7 +760,7 @@ function PrivacyPage({
           <div className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
             <ToggleRow
               title="Read receipts"
-              description="Let people you message see when you've read their messages."
+              description="Let people see when you've read their messages. Turning this off also hides theirs from you."
               checked={privacy.readReceipts}
               onChange={(v) => update.mutate({ readReceipts: v })}
             />

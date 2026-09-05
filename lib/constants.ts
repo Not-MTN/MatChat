@@ -124,6 +124,25 @@ export const SSE_HEARTBEAT_MS = 20_000;
 export const SSE_MAX_STREAM_MS = 240_000;
 export const SEARCH_DEBOUNCE_MS = 250;
 
+/* ── Typing indicators ───────────────────────────────────────────────────── */
+
+/**
+ * How often a continuously-typing client re-announces itself.
+ *
+ * Typing is a heartbeat, not a toggle: a browser that crashes mid-sentence
+ * sends no "stopped", so the indicator has to expire on its own. Re-announcing
+ * at this rate keeps it alive while someone is actually typing.
+ */
+export const TYPING_PING_MS = 3_000;
+
+/**
+ * How long a typing indicator survives without a refresh.
+ *
+ * Comfortably more than one ping interval so a slow request does not make the
+ * indicator flicker, and short enough that a dead tab stops "typing" quickly.
+ */
+export const TYPING_TTL_MS = 7_000;
+
 /* ── Presence ────────────────────────────────────────────────────────────── */
 
 /**

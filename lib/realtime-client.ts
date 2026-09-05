@@ -19,10 +19,14 @@ import type { QueryClient } from "@tanstack/react-query";
 
 /** Frame payload as sent by app/api/events/route.ts (audience stripped). */
 type RealtimeFrame = {
-  type: "message" | "message-update" | "chat";
+  type: "message" | "message-update" | "chat" | "typing";
   /** null on the cross-instance fallback tick, which knows only "something". */
   chatId: string | null;
   at: number;
+  /** Typing only: who, and whether they started or stopped. */
+  actorId?: string;
+  actorName?: string | null;
+  active?: boolean;
 };
 
 type Listener = (frame: RealtimeFrame) => void;
@@ -50,6 +54,9 @@ function parse(raw: string, fallbackType: RealtimeFrame["type"]): RealtimeFrame 
       type: (data.type as RealtimeFrame["type"]) ?? fallbackType,
       chatId: typeof data.chatId === "string" ? data.chatId : null,
       at: typeof data.at === "number" ? data.at : Date.now(),
+      actorId: typeof data.actorId === "string" ? data.actorId : undefined,
+      actorName: typeof data.actorName === "string" ? data.actorName : null,
+      active: data.active === true,
     };
   } catch {
     return null;
@@ -70,7 +77,7 @@ function open() {
   // rather stay in fallback polling than believe we are live.
   es.addEventListener("ready", () => setConnected(true));
 
-  for (const type of ["message", "message-update", "chat"] as const) {
+  for (const type of ["message", "message-update", "chat", "typing"] as const) {
     es.addEventListener(type, (ev) => {
       const frame = parse((ev as MessageEvent<string>).data, type);
       if (frame) emit(frame);
@@ -138,6 +145,11 @@ export function useRealtimeStatus(): boolean {
 export function useRealtimeSync(queryClient: QueryClient) {
   useEffect(() => {
     return subscribeRealtime((frame) => {
+      // Typing is ephemeral UI state, not cached data — useTypingIndicator
+      // consumes it directly. Invalidating queries for a keystroke would put the
+      // chat list on a refetch loop while someone writes a long message.
+      if (frame.type === "typing") return;
+
       // The chat list reflects every kind of change: new message previews,
       // unread counts, membership, titles.
       void queryClient.invalidateQueries({ queryKey: ["chats"] });

@@ -24,6 +24,13 @@ export default function LoginPage() {
       if (result.error) {
         setError(result.error.message || "Login failed");
       } else {
+        // Record this sign-in for Settings → Security → Login history.
+        void fetch("/api/security/login-events", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ method: "password" }),
+          cache: "no-store",
+        }).catch(() => {});
         router.push("/");
       }
     } catch (err: unknown) {

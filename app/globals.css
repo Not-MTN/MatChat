@@ -202,3 +202,124 @@ button {
 .avatar-presence {
   box-shadow: 0 0 0 2px var(--color-panel);
 }
+
+/* ── Emoji picker + popovers ──────────────────────────────────────────────── */
+
+/* Portal-rendered popovers start invisible and animate in after placement. */
+.popover-in {
+  animation: popoverIn 0.16s cubic-bezier(0.32, 0.72, 0, 1);
+}
+@keyframes popoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/*
+ * Consistent, cross-platform emoji rendering:
+ *   • a tall stack ensures the OS color-font (or "Noto Color Emoji" where the OS
+ *     lacks one) wins, so emoji look the same everywhere,
+ *   • a "font-family" without the leading stack here means we always get a color
+ *     font rather than monochrome text glyphs.
+ * "Segoe UI Emoji Symbol" is kept last (not in the usual list) so we never fall
+ * back to the boxy monochrome Segoe symbol font on Windows.
+ */
+.emoji-text,
+.emoji-btn > span {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji",
+    "Android Emoji", "Twemoji Mozilla", "EmojiOne Color", "JoyPixels",
+    "Segoe UI Symbol", sans-serif;
+}
+
+/* Reaction pill on a message bubble */
+.reaction-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+.reaction-pill:hover {
+  transform: translateY(-1px);
+}
+.reaction-pill > .emoji-text {
+  font-size: 14px;
+  line-height: 1;
+}
+.bubble-out .reaction-pill {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+.bubble-out .reaction-pill:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+.bubble-out .reaction-pill.mine {
+  background: rgba(255, 255, 255, 0.28);
+  border-color: rgba(255, 255, 255, 0.5);
+}
+.bubble-in .reaction-pill {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: var(--color-ink);
+}
+.bubble-in .reaction-pill:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.bubble-in .reaction-pill.mine {
+  background: rgba(47, 155, 255, 0.22);
+  border-color: rgba(47, 155, 255, 0.55);
+}
+.reaction-pill .pill-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+/*
+ * Per-bubble action buttons. Always visible on touch devices; on devices with a
+ * fine pointer (mouse/trackpad) they fade in when hovering the message bubble.
+ * Using a hover/pointer media query instead of a width breakpoint means they are
+ * reliably reachable on tablets and other hybrid devices too.
+ */
+.bubble-actions {
+  opacity: 1;
+  transition: opacity 0.15s ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .bubble-actions {
+    opacity: 0;
+  }
+  .group:hover .bubble-actions,
+  .group:focus-within .bubble-actions {
+    opacity: 1;
+  }
+}
+
+/* Slim scrollers inside the emoji picker */
+.emoji-scroll {
+  scrollbar-width: thin;
+}
+.emoji-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.emoji-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 174, 204, 0.3);
+  border-radius: 8px;
+}
+.emoji-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 174, 204, 0.5);
+}

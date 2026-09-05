@@ -19,6 +19,59 @@ export const DEFAULT_SEARCH_RESULTS = 10;
  *  product/abuse limit rather than a database one. */
 export const MAX_MESSAGE_LENGTH = 4000;
 
+/* ── Groups ──────────────────────────────────────────────────────────────── */
+/** Maximum group name length. */
+export const MAX_GROUP_NAME = 64;
+/** Hard cap on group members (including the creator/owner). */
+export const MAX_GROUP_MEMBERS = 50;
+/** Group name minimum (must be non-empty after trimming). */
+export const MIN_GROUP_NAME = 1;
+
+/* ── Attachments ────────────────────────────────────────────────────────────
+   Bytes are never stored in the database — only small metadata rows. Per-type
+   ceilings keep a single request (and its body held in memory / handed to
+   object storage) from running away. Values are bytes. */
+export const MAX_UPLOAD_BYTES = {
+  image: 20 * 1024 * 1024,
+  video: 200 * 1024 * 1024,
+  audio: 60 * 1024 * 1024,
+  document: 30 * 1024 * 1024,
+  voice: 12 * 1024 * 1024,
+  videoMessage: 100 * 1024 * 1024,
+} as const;
+
+/** The kind an uploaded file maps to (mirrors message/attachment kinds). */
+export type AttachmentKind =
+  | "photo"
+  | "video"
+  | "audio"
+  | "document"
+  | "voice"
+  | "video_message"
+  /** A profile picture. Counted against the image ceiling. */
+  | "avatar";
+
+/** Maps a browser File to the attachment kind we treat it as. */
+export function classifyFile(mime: string, isVoice?: boolean): AttachmentKind {
+  if (isVoice) return "voice";
+  if (mime.startsWith("image/")) return "photo";
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("audio/")) return "audio";
+  return "document";
+}
+
+export function maxBytesFor(kind: AttachmentKind): number {
+  switch (kind) {
+    case "photo": return MAX_UPLOAD_BYTES.image;
+    case "avatar": return MAX_UPLOAD_BYTES.image;
+    case "video": return MAX_UPLOAD_BYTES.video;
+    case "audio": return MAX_UPLOAD_BYTES.audio;
+    case "voice": return MAX_UPLOAD_BYTES.voice;
+    case "video_message": return MAX_UPLOAD_BYTES.videoMessage;
+    default: return MAX_UPLOAD_BYTES.document;
+  }
+}
+
 /**
  * Polling intervals. These are what make conversations feel live: there is no
  * push transport yet, so an open thread asks for anything new every couple of

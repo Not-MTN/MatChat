@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
 }
 
 /**
- * PATCH /api/me — edit the signed-in user's display name, bio and avatar URL.
+ * PATCH /api/me — edit the signed-in user's public profile fields.
  */
 export async function PATCH(req: NextRequest) {
   const user = await requireUser(req);
@@ -28,10 +28,22 @@ export async function PATCH(req: NextRequest) {
   if (!parsed.ok) return parsed.response;
 
   const payload = parsed.data;
-  const fields: { displayName?: string | null; bio?: string | null; image?: string | null } = {};
+  const fields: {
+    displayName?: string | null;
+    bio?: string | null;
+    image?: string | null;
+    status?: string | null;
+    pronouns?: string | null;
+    location?: string | null;
+    website?: string | null;
+  } = {};
   if (payload.displayName !== undefined) fields.displayName = payload.displayName.trim() || null;
   if (payload.bio !== undefined) fields.bio = payload.bio.trim() || null;
   if (payload.image !== undefined) fields.image = payload.image ?? null;
+  if (payload.status !== undefined) fields.status = payload.status.trim() || null;
+  if (payload.pronouns !== undefined) fields.pronouns = payload.pronouns.trim() || null;
+  if (payload.location !== undefined) fields.location = payload.location.trim() || null;
+  if (payload.website !== undefined) fields.website = payload.website ?? null;
 
   const profile = await updateProfile(db, user.id, fields);
   if (!profile) return notFound("Profile");

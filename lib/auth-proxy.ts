@@ -24,26 +24,50 @@ import type { NextRequest } from "next/server";
 
 const COOKIE_PREFIX = "matchat";
 
+const SECURE_PREFIXES = ["", "__Secure-", "__Host-"] as const;
+
+function allCookieNames(base: string): string[] {
+  return SECURE_PREFIXES.map((p) => `${p}${base}`);
+}
+
+const SESSION_COOKIE_CANDIDATES = [
+  ...allCookieNames(`${COOKIE_PREFIX}.session_token`),
+  ...allCookieNames(`${COOKIE_PREFIX}.session_data`),
+  ...allCookieNames(`${COOKIE_PREFIX}_session_token`),
+  ...allCookieNames("better-auth.session_token"),
+];
+
 /**
  * Lightweight check: does the request carry a Better Auth session cookie?
  * Used only for coarse-grained route protection / redirects in proxy.
  * 
  * Real auth (DB lookup, expiry, user data) is performed in Node runtime code.
+ *
+ * NOTE: In production `useSecureCookies: true` causes Better Auth to prefix
+ * cookies with `__Secure-` (e.g. `__Secure-matchat.session_token`). That
+ * variant is checked explicitly here — the previous version only looked for the
+ * unprefixed name and treated every production session as unauthenticated,
+ * which made Vercel logins appear to "not work" (proxy kept redirecting back
+ * to /login even with a valid session).
  */
 export function hasSessionCookie(request: NextRequest): boolean {
   const cookies = request.cookies;
 
-  // Primary cookie set by Better Auth (with our cookiePrefix + nextCookies plugin)
-  if (cookies.has(`${COOKIE_PREFIX}.session_token`)) return true;
-  if (cookies.has(`${COOKIE_PREFIX}.session_data`)) return true;
+  // Fast path: explicit names (covers the __Secure- variants in production).
+  for (const name of SESSION_COOKIE_CANDIDATES) {
+    if (cookies.has(name)) return true;
+  }
 
-  // Common fallbacks used by Better Auth in different configurations
-  if (cookies.has(`${COOKIE_PREFIX}_session_token`)) return true;
-  if (cookies.has("better-auth.session_token")) return true;
-
-  // Fallback: any cookie starting with our prefix (catches cookieCache variants)
-  for (const [name] of cookies) {
-    if (name.startsWith(`${COOKIE_PREFIX}.`) || name.startsWith(`${COOKIE_PREFIX}_`)) {
+  // Fallback: any cookie that after stripping __Secure- / __Host- starts with
+  // our prefix or the Better Auth default. Catches cookieCache variants and
+  // future naming without hard-coding every shape.
+  for (const [name] of cookies as unknown as Iterable<[string, unknown]>) {
+    const stripped = name.replace(/^__(?:Secure|Host)-/, "");
+    if (
+      stripped.startsWith(`${COOKIE_PREFIX}.`) ||
+      stripped.startsWith(`${COOKIE_PREFIX}_`) ||
+      stripped.startsWith("better-auth.")
+    ) {
       return true;
     }
   }
@@ -56,10 +80,24 @@ export function hasSessionCookie(request: NextRequest): boolean {
  * Not used for security decisions here — server always re-validates.
  */
 export function getSessionToken(request: NextRequest): string | null {
-  return (
-    request.cookies.get(`${COOKIE_PREFIX}.session_token`)?.value ??
-    request.cookies.get(`${COOKIE_PREFIX}.session_data`)?.value ??
-    request.cookies.get(`${COOKIE_PREFIX}_session_token`)?.value ??
-    null
-  );
+  for (const name of SESSION_COOKIE_CANDIDATES) {
+    const v = request.cookies.get(name)?.value;
+    if (v) return v;
+  }
+  // Last resort: first cookie that looks like a session token.
+  try {
+    for (const [name] of request.cookies as unknown as Iterable<[string, unknown]>) {
+      const stripped = name.replace(/^__(?:Secure|Host)-/, "");
+      if (
+        (stripped.includes(COOKIE_PREFIX) || stripped.includes("better-auth")) &&
+        (stripped.includes("session_token") || stripped.includes("session_data"))
+      ) {
+        const v = request.cookies.get(name)?.value;
+        if (v) return v;
+      }
+    }
+  } catch {
+    // ignore iteration errors
+  }
+  return null;
 }

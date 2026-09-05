@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { getMessageForUser, softDeleteMessage, updateMessageContent } from "@/lib/queries";
+import { deleteMessageAttachments, getMessageForUser, softDeleteMessage, updateMessageContent } from "@/lib/queries";
 import { forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { deleteObject } from "@/lib/storage";
 import { updateMessageSchema } from "@/lib/validation";
 
 async function readMessageId(ctx: { params: Promise<{ id: string }> }): Promise<string | null> {
@@ -45,5 +46,16 @@ export async function DELETE(req: NextRequest, ctx: { params: Promise<{ id: stri
 
   const message = await softDeleteMessage(db, messageId, user.id);
   if (!message) return notFound("Message");
+
+  // Drop the attachment metadata rows and delete their bytes from storage so a
+  // deleted message doesn't leave orphaned files behind. Best-effort: if object
+  // removal fails we still return the deleted message, never a 500 on delete.
+  try {
+    const keys = await deleteMessageAttachments(db, messageId);
+    for (const key of keys) await deleteObject(key);
+  } catch (err) {
+    console.error("attachment cleanup failed:", err);
+  }
+
   return NextResponse.json(message);
 }

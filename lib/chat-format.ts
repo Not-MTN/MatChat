@@ -18,6 +18,31 @@ export interface ChatPeer {
 }
 
 /**
+ * One entry in your saved contacts list (your address book on MatChat). This is
+ * separate from the privacy "my contacts" rule (which is who you've messaged) —
+ * it's your own quick-access list. Presence still honours the contact's privacy
+ * settings. `chatId` is your direct chat with them when one exists, so the UI
+ * can jump straight to it.
+ */
+export interface ContactSummary {
+  userId: string;
+  username: string;
+  name: string | null;
+  displayName: string | null;
+  image: string | null;
+  bio: string | null;
+  isOnline: boolean;
+  lastSeen: string | null;
+  addedAt: string;
+  /** Your direct chat id with this contact, or null. */
+  chatId: string | null;
+  /** A private display label you set (shown instead of their real name). */
+  nickname?: string | null;
+  /** A private note you keep about them. */
+  note?: string | null;
+}
+
+/**
  * A person's profile (self or a contact) for the profile drawer and the
  * "me" endpoint. Dates are ISO-8601 strings over the wire.
  */
@@ -28,13 +53,67 @@ export interface ProfileSummary {
   displayName: string | null;
   image: string | null;
   bio: string | null;
+  /** A short current-status line shown under the name. */
+  status?: string | null;
+  /** Free-text pronouns, shown as a badge next to the name. */
+  pronouns?: string | null;
+  /** A free-text location. */
+  location?: string | null;
+  /** A public website/link. */
+  website?: string | null;
   email?: string | null;
   isOnline: boolean;
   lastSeen: string | null;
   createdAt: string;
   /** Is this the signed-in user themselves? */
   isSelf?: boolean;
+  /** How many chats the viewer and this person are both in (mutual). Only on others. */
+  sharedChatCount?: number;
+  /** Privacy + notification preferences — present only on the *own* profile. */
+  privacy?: UserPrivacy;
+  notificationsEnabled?: boolean;
 }
+
+/** Who can see your last-seen / online activity. */
+export type PrivacyScope = "everyone" | "contacts" | "nobody";
+
+export interface UserPrivacy {
+  /** Controls both "last seen" and online status visibility. */
+  lastSeen: PrivacyScope;
+  /** Whether you send read receipts to others. */
+  readReceipts: boolean;
+}
+
+export const DEFAULT_PRIVACY: UserPrivacy = {
+  lastSeen: "everyone",
+  readReceipts: true,
+};
+
+/**
+ * One signed-in device/session belonging to the current user (for the Security
+ * "active sessions" list). Dates are ISO-8601 strings over the wire.
+ */
+export interface ActiveSession {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  ipAddress: string | null;
+  /** Raw User-Agent header. Parsed client-side for a friendly label. */
+  userAgent: string | null;
+  /** Whether this is the session the request is currently using. */
+  isCurrent: boolean;
+}
+
+/** Active-session management result body. */
+export type RevokeSessionResult = { ok: boolean; revokedCount?: number };
+
+/** Human labels for the privacy scopes (used by the settings UI). */
+export const PRIVACY_LABELS: Record<PrivacyScope, string> = {
+  everyone: "Everyone",
+  contacts: "My contacts",
+  nobody: "Nobody",
+};
 
 export interface ChatSummary {
   id: string;
@@ -46,8 +125,78 @@ export interface ChatSummary {
   createdAt: string;
   isPinned: boolean | null;
   isMuted: boolean | null;
+  /** How many people are in a group chat (including you). Null for direct chats. */
+  memberCount: number | null;
+  /** Who created this chat (owner of a group/channel). Null for DMs. */
+  createdBy: string | null;
   /** Counterpart of a direct chat, or null for groups. */
   peer: ChatPeer | null;
+}
+
+/** A participant's permission level in a group or channel. */
+export type GroupRole = "owner" | "admin" | "member";
+
+/** One member of a group, with the user info needed to render them. */
+export interface GroupMember {
+  userId: string;
+  username: string;
+  name: string | null;
+  displayName: string | null;
+  image: string | null;
+  bio?: string | null;
+  /** owner | member */
+  role: GroupRole;
+  joinedAt: string;
+}
+
+/**
+ * Group chat detail for the info screen. `members` is ordered with the owner
+ * first, then by when they joined.
+ */
+export interface GroupDetail {
+  id: string;
+  name: string;
+  image: string | null;
+  description: string | null;
+  createdBy: string;
+  createdAt: string;
+  myRole: GroupRole;
+  members: GroupMember[];
+}
+
+/** A full group chat title used by the empty-state / header before detail loads. */
+export const GROUP_TYPE = "group";
+export const DIRECT_TYPE = "direct";
+export const CHANNEL_TYPE = "channel";
+
+/** The chat "kind" a person can create (channels broadcast; groups converse). */
+export type ChatKind = "group" | "channel";
+
+/** A public channel shown in the discovery directory (channels you can join). */
+export interface ChannelDirectoryEntry {
+  id: string;
+  name: string;
+  image: string | null;
+  description: string | null;
+  memberCount: number;
+  createdAt: string;
+  ownerUsername: string | null;
+  ownerDisplayName: string | null;
+}
+
+/** Broadcast channel: how many people follow it (including the owner). */
+export type ChannelKind = "channel";
+
+/**
+ * Who can post in a chat. In groups any member can message; in broadcast
+ * channels only the owner can.
+ */
+export function canPostInChat(
+  type: string | null | undefined,
+  isOwner: boolean
+): boolean {
+  if (type === CHANNEL_TYPE) return isOwner;
+  return true;
 }
 
 export interface MessageReactionSummary {
@@ -65,21 +214,89 @@ export interface MessageReplyPreview {
   deletedAt: string | null;
 }
 
+/**
+ * One media/file object attached to a message. Only metadata — the bytes live in
+ * object storage (cloud, or the local backend in dev), never in the database.
+ */
+export interface MessageAttachment {
+  id: string;
+  /** photo | video | audio | voice | video_message | document */
+  type: string;
+  url: string;
+  key: string | null;
+  filename: string | null;
+  size: number | null;
+  mimeType: string | null;
+  width: number | null;
+  height: number | null;
+  /** Playback length in milliseconds (audio/video). */
+  duration: number | null;
+}
+
+/** Short label used when an attachment is quoted or previewed without a caption. */
+export function attachmentLabel(a: Pick<MessageAttachment, "type" | "filename" | "mimeType">): string {
+  switch (a.type) {
+    case "photo": return "Photo";
+    case "video": return "Video";
+    case "video_message": return "Video message";
+    case "voice": return "Voice message";
+    case "audio": return a.filename || "Audio";
+    default: return a.filename || "File";
+  }
+}
+
 export interface MessageRow {
   id: string;
   chatId: string;
   senderId: string;
+  /** Caption text (text messages store the body here; media stores optional caption). */
   content: string | null;
+  /** text | photo | video | audio | voice | video_message | document */
   type: string;
   replyToId: string | null;
   replyTo: MessageReplyPreview | null;
   reactions: MessageReactionSummary[];
+  attachments: MessageAttachment[];
   editedAt: string | null;
   deletedAt: string | null;
+  /** Set when this message is pinned to the top of its chat (ISO-8601). */
+  pinnedAt: string | null;
   createdAt: string;
   senderUsername: string | null;
   senderName: string | null;
   senderImage: string | null;
+  /**
+   * Client-only flags for optimistic rows. A message you just sent is spliced
+   * into the thread immediately (so it appears the instant you hit send) and
+   * replaced by the server's row when it lands. Neither flag is ever sent by
+   * the API — they only ever exist in the React Query cache.
+   */
+  pending?: boolean;
+  /** Sending failed; the row stays visible and can be retried or discarded. */
+  failed?: boolean;
+}
+
+/** Id prefix for optimistic rows that have no server id yet. */
+export const TEMP_ID_PREFIX = "temp-";
+
+/** Is this a client-side optimistic row (no server id yet)? */
+export function isTempId(id: string): boolean {
+  return typeof id === "string" && id.startsWith(TEMP_ID_PREFIX);
+}
+
+/** A human-friendly one-line description of a message (for reply quotes etc). */
+export function messageKindLabel(m: {
+  type: string;
+  content: string | null;
+  attachments?: MessageAttachment[];
+}): string {
+  const first = m.attachments?.[0];
+  if (m.type === "text") return m.content || "Message";
+  if (first) {
+    const label = attachmentLabel(first);
+    return m.content ? `${label}: ${m.content}` : label;
+  }
+  return m.content || "Message";
 }
 
 export interface UserSummary {

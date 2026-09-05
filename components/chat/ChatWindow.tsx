@@ -1,48 +1,58 @@
 "use client";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
-import { chatTitle, lastSeenText } from "@/lib/chat-format";
-import { useDeleteMessage, useEditMessage, useMessages, useSendMessage, useToggleReaction } from "@/lib/chat-queries";
-import { MAX_MESSAGE_LENGTH } from "@/lib/constants";
+import { attachmentLabel, chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
+import {
+  useDeleteMessage,
+  useDiscardMessage,
+  useEditMessage,
+  useMe,
+  useMessages,
+  usePinMessage,
+  useRestoreMessage,
+  useSendMessage,
+  useToggleReaction,
+  type SenderInfo,
+} from "@/lib/chat-queries";
+import { MAX_MESSAGE_LENGTH, maxBytesFor } from "@/lib/constants";
+import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
+import { Popover, type RectLike, type XAlign } from "./Popover";
+import { EmojiPickerPanel } from "./EmojiPicker";
+import { MessageAttachments } from "./MessageMedia";
+import { RecorderBar, type RecordingMode } from "./RecorderBar";
+import {
+  compressImage,
+  fetchUploadLimits,
+  formatLimit,
+  probeFile,
+  uploadFile,
+  type UploadKind,
+  type UploadMeta,
+} from "./uploads";
 
-const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
-const EMOJI_RANGES: Array<[number, number]> = [
-  [0x1f300, 0x1f5ff], // symbols, faces, objects
-  [0x1f600, 0x1f64f], // emoticons
-  [0x1f680, 0x1f6ff], // transport/map
-  [0x1f700, 0x1f77f],
-  [0x1f780, 0x1f7ff],
-  [0x1f800, 0x1f8ff],
-  [0x1f900, 0x1f9ff], // supplemental symbols and pictographs
-  [0x1fa70, 0x1faff], // symbols and pictographs extended-a
-  [0x2600, 0x26ff],
-  [0x2700, 0x27bf],
-];
-const EXTRA_EMOJIS = [
-  "©️", "®️", "™️", "#️⃣", "*️⃣", "0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣",
-  "🏳️‍🌈", "🏳️‍⚧️", "👨‍👩‍👧", "👨‍👩‍👦", "👩‍👩‍👧", "👨‍👨‍👦", "👩‍❤️‍👨", "👩‍❤️‍👩", "👨‍❤️‍👨",
-  "👩‍💻", "👨‍💻", "🧑‍💻", "👩‍🚀", "👨‍🚀", "🧑‍🚀", "👩‍🍳", "👨‍🍳", "🧑‍🍳", "👩‍⚕️", "👨‍⚕️", "🧑‍⚕️",
-];
-const FLAG_EMOJIS = Array.from({ length: 26 }, (_, i) => 0x1f1e6 + i).flatMap((a) =>
-  Array.from({ length: 26 }, (_, i) => String.fromCodePoint(a, 0x1f1e6 + i))
-);
-const EMOJIS = Array.from(
-  new Set([
-    ...QUICK_REACTIONS,
-    ...EXTRA_EMOJIS,
-    ...FLAG_EMOJIS,
-    ...EMOJI_RANGES.flatMap(([start, end]) =>
-      Array.from({ length: end - start + 1 }, (_, i) => String.fromCodePoint(start + i))
-    ),
-  ])
-);
+/** What is currently being uploaded, shown as a progress strip in the composer. */
+interface MediaProgress {
+  label: string;
+  index: number;
+  total: number;
+  /** 0..1 of the current file. */
+  fraction: number;
+}
 
-/** Best subtitle for the chat header: presence or a last-seen line. */
+/** Best subtitle for the chat header: presence, a last-seen line, or member/subscriber counts. */
 function headerSubtitle(chat: ChatSummary | null): { text: string; online: boolean } | null {
-  if (!chat?.peer) return chat?.name ? { text: "group", online: false } : null;
+  if (chat?.type === "channel") {
+    const n = chat.memberCount ?? 0;
+    return { text: `${n} ${n === 1 ? "subscriber" : "subscribers"}`, online: false };
+  }
+  if (chat?.type === "group") {
+    const n = chat.memberCount ?? 0;
+    return { text: `${n} ${n === 1 ? "member" : "members"}`, online: false };
+  }
+  if (!chat?.peer) return null;
   const p = chat.peer;
   if (p.isOnline) return { text: "online", online: true };
   if (p.lastSeen) {
@@ -66,60 +76,194 @@ export function ChatWindow({
   onOpenProfile?: () => void;
 }) {
   const { data: messages = [], isLoading, isError, error } = useMessages(chatId);
-  const sendMessage = useSendMessage(chatId);
+  const { data: me } = useMe();
+
+  // Who optimistic (not-yet-sent) rows belong to, so they render on your side of
+  // the thread immediately instead of appearing incoming for a moment.
+  const sender = useMemo<SenderInfo | null>(() => {
+    const id = me?.id ?? currentUserId ?? null;
+    if (!id) return null;
+    return {
+      id,
+      username: me?.username ?? null,
+      name: me?.displayName || me?.name || null,
+      image: me?.image ?? null,
+    };
+  }, [me, currentUserId]);
+
+  const sendMessage = useSendMessage(chatId, sender);
   const editMessage = useEditMessage(chatId);
   const deleteMessage = useDeleteMessage(chatId);
+  const discardMessage = useDiscardMessage(chatId);
+  const restoreMessage = useRestoreMessage(chatId);
   const toggleReaction = useToggleReaction(chatId);
+  const pinMessage = usePinMessage(chatId);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const emojiBtnRef = useRef<HTMLButtonElement>(null);
+  const attachBtnRef = useRef<HTMLButtonElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
+  const musicInputRef = useRef<HTMLInputElement>(null);
+
   const [draft, setDraft] = useState("");
-  const [showEmoji, setShowEmoji] = useState(false);
-  const [emojiQuery, setEmojiQuery] = useState("");
-  const [reactionPickerFor, setReactionPickerFor] = useState<string | null>(null);
-  const [moreMenuFor, setMoreMenuFor] = useState<string | null>(null);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [attachAnchor, setAttachAnchor] = useState<RectLike | null>(null);
+  const [recording, setRecording] = useState<RecordingMode | null>(null);
+  const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
+  const sendingMedia = mediaProgress !== null;
   const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
   const [editing, setEditing] = useState<MessageRow | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
 
+  // ── popovers (portal-rendered & viewport-clamped) ─────────────────────────
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [emojiAnchor, setEmojiAnchor] = useState<RectLike | null>(null);
+
+  const [reactionFor, setReactionFor] = useState<string | null>(null);
+  const [reactionAnchor, setReactionAnchor] = useState<RectLike | null>(null);
+  const [reactionAlign, setReactionAlign] = useState<XAlign>("start");
+  const reactionTriggerRef = useRef<HTMLElement | null>(null);
+
+  const [moreFor, setMoreFor] = useState<string | null>(null);
+  const [moreAnchor, setMoreAnchor] = useState<RectLike | null>(null);
+  const [moreAlign, setMoreAlign] = useState<XAlign>("start");
+  const moreTriggerRef = useRef<HTMLElement | null>(null);
+
   const title = chat ? chatTitle(chat) : "Chat";
   const subtitle = headerSubtitle(chat);
-  const displayedEmojis = emojiQuery
-    ? EMOJIS.filter((emoji) => emoji.includes(emojiQuery.trim()))
-    : EMOJIS;
   const hasVisibleMessages = messages.some((message) => !message.deletedAt);
 
-  const stickToBottom = () => {
+  // In a broadcast channel only the owner can post; subscribers read/react.
+  const readOnlyChannel =
+    chat?.type === "channel" && chat.createdBy !== currentUserId;
+  // Anyone who may post can pin a message (any member of a group, channel owner).
+  const canPin = !!chat && !readOnlyChannel;
+
+  const stickToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  };
+  }, []);
 
   // Auto-scroll on load and when a new message arrives, but only if the user
   // hasn't scrolled up to read history.
   useEffect(() => {
     if (atBottom) stickToBottom();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages.length]);
+  }, [messages.length, stickToBottom, atBottom]);
+
+  const closeAllPopovers = useCallback(() => {
+    setEmojiOpen(false);
+    setEmojiAnchor(null);
+    setReactionFor(null);
+    setReactionAnchor(null);
+    setMoreFor(null);
+    setMoreAnchor(null);
+    setAttachOpen(false);
+    setAttachAnchor(null);
+  }, []);
+
+  const toggleAttach = () => {
+    if (attachOpen) {
+      closeAllPopovers();
+      return;
+    }
+    const btn = attachBtnRef.current;
+    if (!btn) return;
+    const r = btn.getBoundingClientRect();
+    setAttachAnchor({ top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
+    setAttachOpen(true);
+    setEmojiOpen(false);
+    setMoreFor(null);
+    setReactionFor(null);
+  };
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      setShowEmoji(false);
-      setReactionPickerFor(null);
-      setMoreMenuFor(null);
+      closeAllPopovers();
       setHighlightedMessageId(null);
       setReplyTo(null);
       setEditing(null);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, [closeAllPopovers]);
 
-  const onScroll = () => {
+  const onScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-    if (near !== atBottom) setAtBottom(near);
+    setAtBottom((prev) => (prev === near ? prev : near));
+  }, []);
+
+  /** Resolve a live rectangle for an element inside the message thread. */
+  const rectOf = useCallback((selector: string): RectLike | null => {
+    const el = scrollRef.current?.querySelector<HTMLElement>(selector);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+  }, []);
+
+  const toggleEmoji = () => {
+    if (emojiOpen) {
+      closeAllPopovers();
+      return;
+    }
+    const btn = emojiBtnRef.current;
+    if (!btn) return;
+    const r = btn.getBoundingClientRect();
+    setEmojiAnchor({ top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
+    setEmojiOpen(true);
+    setMoreFor(null);
+    setReactionFor(null);
   };
+
+  // Read-current refs so the popover handlers below can stay referentially
+  // stable (the memoized message list is compared against them). Synced in an
+  // effect — writing a ref during render is not safe in concurrent React.
+  const reactionForRef = useRef<string | null>(null);
+  const moreForRef = useRef<string | null>(null);
+  useEffect(() => {
+    reactionForRef.current = reactionFor;
+    moreForRef.current = moreFor;
+  }, [reactionFor, moreFor]);
+
+  const openReaction = useCallback((messageId: string) => {
+    if (reactionForRef.current === messageId) {
+      setReactionFor(null);
+      setReactionAnchor(null);
+      return;
+    }
+    setMoreFor(null);
+    setMoreAnchor(null);
+    const anchor = rectOf(`[data-react-trigger="${messageId}"]`);
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-react-trigger="${messageId}"]`);
+    if (!anchor || !el) return;
+    const r = el.getBoundingClientRect();
+    reactionTriggerRef.current = el;
+    setReactionAlign(r.left + r.width / 2 > window.innerWidth / 2 ? "end" : "start");
+    setReactionAnchor(anchor);
+    setReactionFor(messageId);
+  }, [rectOf]);
+
+  const openMore = useCallback((messageId: string) => {
+    if (moreForRef.current === messageId) {
+      setMoreFor(null);
+      setMoreAnchor(null);
+      return;
+    }
+    setReactionFor(null);
+    setReactionAnchor(null);
+    const anchor = rectOf(`[data-more-trigger="${messageId}"]`);
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-more-trigger="${messageId}"]`);
+    if (!anchor || !el) return;
+    const r = el.getBoundingClientRect();
+    moreTriggerRef.current = el;
+    setMoreAlign(r.left + r.width / 2 > window.innerWidth / 2 ? "end" : "start");
+    setMoreAnchor(anchor);
+    setMoreFor(messageId);
+  }, [rectOf]);
 
   const submit = () => {
     const content = draft.trim();
@@ -132,7 +276,7 @@ export function ChatWindow({
           onSuccess: () => {
             setDraft("");
             setEditing(null);
-            setShowEmoji(false);
+            setEmojiOpen(false);
           },
           onError: (err) => console.error("edit failed:", err),
         }
@@ -146,15 +290,13 @@ export function ChatWindow({
         onSuccess: () => {
           setDraft("");
           setReplyTo(null);
-          setShowEmoji(false);
+          setEmojiOpen(false);
           requestAnimationFrame(stickToBottom);
         },
         onError: (err) => console.error("send failed:", err),
       }
     );
   };
-
-  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   // Grow the composer as the draft wraps to multiple lines (capped height).
   useEffect(() => {
@@ -169,45 +311,161 @@ export function ChatWindow({
       description: "This isn't wired up yet — coming soon.",
     });
 
-  const startReply = (message: MessageRow) => {
-    setMoreMenuFor(null);
-    setReactionPickerFor(null);
+  const startReply = useCallback((message: MessageRow) => {
+    closeAllPopovers();
     setEditing(null);
     setReplyTo(message);
     inputRef.current?.focus();
-  };
+  }, [closeAllPopovers]);
 
-  const startEdit = (message: MessageRow) => {
-    setMoreMenuFor(null);
-    setReactionPickerFor(null);
+  const startEdit = useCallback((message: MessageRow) => {
+    closeAllPopovers();
     setReplyTo(null);
     setEditing(message);
     setDraft(message.content ?? "");
     inputRef.current?.focus();
-  };
+  }, [closeAllPopovers]);
 
   const clearComposerMode = () => {
-    setMoreMenuFor(null);
-    setReactionPickerFor(null);
+    closeAllPopovers();
     setReplyTo(null);
-    setEditing(null);
     if (editing) setDraft("");
+    setEditing(null);
   };
 
-  const reactToMessage = (messageId: string, emoji: string) => {
+  const reactToMessage = useCallback((messageId: string, emoji: string) => {
     toggleReaction.mutate({ messageId, emoji });
-    setReactionPickerFor(null);
-    setMoreMenuFor(null);
+    setReactionFor(null);
+    setReactionAnchor(null);
+    setMoreFor(null);
+    setMoreAnchor(null);
+  }, [toggleReaction]);
+
+  const togglePin = (messageId: string) => {
+    const target = messages.find((m) => m.id === messageId);
+    if (!target) return;
+    pinMessage.mutate({ messageId, pinned: !target.pinnedAt });
+    setMoreFor(null);
+    setMoreAnchor(null);
+  };
+
+  /** Send a media/attachment message after its bytes were uploaded to storage. */
+  const sendMedia = useCallback((attachments: UploadMeta[], caption = "") => {
+    if (!attachments.length) return;
+    const first = attachments[0];
+    sendMessage.mutate(
+      { content: caption.trim(), replyToId: replyTo?.id ?? null, type: first.type, attachments },
+      {
+        onSuccess: () => {
+          setDraft("");
+          setReplyTo(null);
+          setEditing(null);
+          closeAllPopovers();
+          requestAnimationFrame(stickToBottom);
+        },
+        onError: (err) => {
+          console.error("send media failed:", err);
+        },
+      }
+    );
+  }, [sendMessage, replyTo, closeAllPopovers, stickToBottom]);
+
+  /** Reject files the active storage backend cannot take, before uploading them. */
+  const checkSizes = async (files: File[], kind?: UploadKind): Promise<File[]> => {
+    const limits = await fetchUploadLimits();
+    const allowed: File[] = [];
+    for (const file of files) {
+      const effective = kind ?? (file.type.startsWith("image/") ? "photo"
+        : file.type.startsWith("video/") ? "video"
+        : file.type.startsWith("audio/") ? "audio"
+        : "document");
+      const limit = limits[effective] ?? maxBytesFor(effective);
+      if (file.size > limit) {
+        toast(`${file.name} is too large`, {
+          description: `Max ${formatLimit(limit)} for this type.`,
+        });
+        continue;
+      }
+      allowed.push(file);
+    }
+    return allowed;
+  };
+
+  /** Upload the chosen files to storage, then attach them to a new message. */
+  const sendFiles = async (files: File[], kind?: UploadKind) => {
+    const list = (await checkSizes(Array.from(files), kind)).filter((f) => f.size > 0);
+    if (!list.length) return;
+    try {
+      const metas: UploadMeta[] = [];
+      for (let i = 0; i < list.length; i++) {
+        const original = list[i];
+        // Shrink photos in the browser first: a phone photo is often 5–12 MB and
+        // nobody needs that in a chat bubble.
+        const f = original.type.startsWith("image/")
+          ? await compressImage(original, { maxEdge: 1920, quality: 0.85 })
+          : original;
+        setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction: 0 });
+        const probe =
+          f.type.startsWith("image/") || f.type.startsWith("video/")
+            ? await probeFile(f)
+            : { width: null, height: null, duration: null };
+        metas.push(
+          await uploadFile(f, { kind, ...probe, onProgress: (fraction) => setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction }) })
+        );
+      }
+      setMediaProgress(null);
+      sendMedia(metas);
+    } catch (err) {
+      console.error(err);
+      toast("Upload failed", { description: (err as Error)?.message });
+    } finally {
+      setMediaProgress(null);
+    }
+  };
+
+  const pickImages = () => imageInputRef.current?.click();
+  const pickDocument = () => docInputRef.current?.click();
+  const pickMusic = () => musicInputRef.current?.click();
+
+  const startRecording = (mode: RecordingMode) => {
+    closeAllPopovers();
+    setDraft("");
+    setRecording(mode);
+  };
+
+  /** Called by the recorder once the user finalises a clip (audio/video). */
+  const submitRecording = async (blob: Blob, durationMs: number) => {
+    setRecording(null);
+    try {
+      const kind: UploadKind = blob.type.startsWith("video/") ? "video_message" : "voice";
+      const file = new File([blob], kind === "voice" ? "voice-message.webm" : "video-message.webm", {
+        type: blob.type || (kind === "voice" ? "audio/webm" : "video/webm"),
+      });
+      setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction: 0 });
+      const meta = await uploadFile(file, {
+        kind,
+        duration: durationMs,
+        onProgress: (fraction) =>
+          setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction }),
+      });
+      setMediaProgress(null);
+      sendMedia([meta]);
+    } catch (err) {
+      console.error(err);
+      toast("Couldn't send your recording", { description: (err as Error)?.message });
+    } finally {
+      setMediaProgress(null);
+    }
   };
 
   const copyMessage = async (message: MessageRow) => {
+    closeAllPopovers();
     if (!message.content || message.deletedAt) return;
     await navigator.clipboard.writeText(message.content);
-    setMoreMenuFor(null);
     toast("Message copied");
   };
 
-  const jumpToMessage = (messageId: string) => {
+  const jumpToMessage = useCallback((messageId: string) => {
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
     if (!el) {
       toast("Original message is outside the loaded history");
@@ -216,12 +474,66 @@ export function ChatWindow({
     el.scrollIntoView({ block: "center", behavior: "smooth" });
     setHighlightedMessageId(messageId);
     window.setTimeout(() => setHighlightedMessageId((current) => (current === messageId ? null : current)), 1400);
-  };
+  }, []);
 
-  const requestDelete = (message: MessageRow) => {
-    setMoreMenuFor(null);
-    if (window.confirm("Delete this message?")) deleteMessage.mutate(message.id);
-  };
+  /**
+   * Delete immediately (the mutation is optimistic) and offer an Undo, instead
+   * of a blocking native confirm dialog that stalls the whole tab.
+   *
+   * Undo is only offered for plain text: deleting also removes the attachment
+   * bytes from storage, so a media message genuinely cannot come back.
+   */
+  const requestDelete = useCallback((message: MessageRow) => {
+    closeAllPopovers();
+    if (isTempId(message.id)) {
+      discardMessage(message.id);
+      return;
+    }
+    deleteMessage.mutate(message.id, {
+      onError: (err) => {
+        toast("Couldn't delete that message", { description: (err as Error)?.message });
+      },
+    });
+
+    const canUndo = message.attachments.length === 0 && !!message.content;
+    toast("Message deleted", {
+      description: canUndo ? "It's gone for everyone in this chat." : "Attachments were removed too.",
+      ...(canUndo
+        ? {
+            action: {
+              label: "Undo",
+              onClick: () => restoreMessage.mutate({ messageId: message.id, content: message.content ?? "" }),
+            },
+          }
+        : {}),
+    });
+  }, [closeAllPopovers, deleteMessage, discardMessage, restoreMessage]);
+
+  /** Re-send a message whose upload failed; the failed row goes away with it. */
+  const retryMessage = useCallback((messageId: string) => {
+    const message = messages.find((m) => m.id === messageId);
+    if (!message) return;
+    discardMessage(messageId);
+    sendMessage.mutate({
+      content: message.content ?? "",
+      replyToId: message.replyToId,
+      type: message.type,
+      attachments: message.attachments.map((a) => ({
+        type: a.type,
+        key: a.key,
+        url: a.url,
+        filename: a.filename,
+        size: a.size,
+        mimeType: a.mimeType,
+        width: a.width,
+        height: a.height,
+        duration: a.duration,
+      })),
+    });
+  }, [discardMessage, sendMessage, messages]);
+
+  const moreMessage = moreFor ? messages.find((m) => m.id === moreFor) ?? null : null;
+  const moreMsgDeleted = moreMessage?.deletedAt ? true : false;
 
   return (
     <div className="relative flex h-full min-w-0 flex-1 flex-col bg-canvas">
@@ -288,13 +600,25 @@ export function ChatWindow({
             </div>
             <div>
               <div className="text-[22px] font-bold text-ink">{title}</div>
-              {chat?.peer?.username && (
-                <p className="text-sm text-accent">@{chat.peer.username}</p>
-              )}
-              {chat?.peer?.bio && (
-                <p className="mx-auto mt-2 max-w-sm whitespace-pre-wrap text-sm leading-relaxed text-mist">
-                  {chat.peer.bio}
+              {chat?.type === "channel" ? (
+                <p className="mt-0.5 text-sm text-mist">
+                  {chat?.memberCount ?? 0} {chat?.memberCount === 1 ? "subscriber" : "subscribers"}
                 </p>
+              ) : chat?.type === "group" ? (
+                <p className="mt-0.5 text-sm text-mist">
+                  {chat?.memberCount ?? 0} {chat?.memberCount === 1 ? "member" : "members"}
+                </p>
+              ) : (
+                <>
+                  {chat?.peer?.username && (
+                    <p className="text-sm text-accent">@{chat.peer.username}</p>
+                  )}
+                  {chat?.peer?.bio && (
+                    <p className="mx-auto mt-2 max-w-sm whitespace-pre-wrap text-sm leading-relaxed text-mist">
+                      {chat.peer.bio}
+                    </p>
+                  )}
+                </>
               )}
             </div>
             <span className="mt-1 rounded-full border border-line bg-panel px-4 py-1.5 text-sm text-fog">
@@ -306,51 +630,151 @@ export function ChatWindow({
         <MessageGroup
           messages={messages}
           currentUserId={currentUserId}
-          showAvatars={!!chat?.peer}
+          group={chat?.type === "group"}
+          showAvatars={!!chat?.peer || chat?.type === "group"}
           avatarLabel={title}
           avatarSrc={chat?.peer?.image ?? null}
-          reactionPickerFor={reactionPickerFor}
-          moreMenuFor={moreMenuFor}
+          reactionPickerFor={reactionFor}
+          moreMenuFor={moreFor}
           highlightedMessageId={highlightedMessageId}
-          onToggleReactionPicker={(id) => {
-            setMoreMenuFor(null);
-            setReactionPickerFor((current) => (current === id ? null : id));
-          }}
-          onToggleMoreMenu={(id) => {
-            setReactionPickerFor(null);
-            setMoreMenuFor((current) => (current === id ? null : id));
-          }}
+          onToggleReactionPicker={openReaction}
+          onToggleMoreMenu={openMore}
           onReact={reactToMessage}
-          onReply={startReply}
-          onEdit={startEdit}
-          onDelete={requestDelete}
-          onCopy={copyMessage}
           onJumpToMessage={jumpToMessage}
+          onRetryMessage={retryMessage}
         />
       </div>
+
+      {/* Reaction picker — portal, viewport clamped (never overflows) */}
+      <Popover
+        open={!!reactionFor && !!reactionAnchor}
+        anchor={reactionAnchor}
+        onClose={() => {
+          setReactionFor(null);
+          setReactionAnchor(null);
+        }}
+        triggerRef={reactionTriggerRef}
+        closeOnScrollEls={[scrollRef]}
+        alignX={reactionAlign}
+        preferY="auto"
+        width={340}
+        zIndex={70}
+      >
+        <EmojiPickerPanel
+          onPick={(char) => reactionFor && reactToMessage(reactionFor, char)}
+          quick={QUICK_REACTIONS}
+          bodyHeight="min(52vh, 420px)"
+          placeholder="Search emoji"
+        />
+      </Popover>
+
+      {/* More / actions menu — portal, viewport clamped */}
+      <Popover
+        open={!!moreFor && !!moreAnchor && !!moreMessage}
+        anchor={moreAnchor}
+        onClose={() => {
+          setMoreFor(null);
+          setMoreAnchor(null);
+        }}
+        triggerRef={moreTriggerRef}
+        closeOnScrollEls={[scrollRef]}
+        alignX={moreAlign}
+        preferY="auto"
+        width={200}
+        zIndex={70}
+      >
+        <div className="overflow-hidden rounded-2xl border border-line bg-panel-2/95 p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.7)] backdrop-blur-xl">
+          {moreMessage && (
+            <MenuGroup>
+              <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
+                Reply
+              </MenuItem>
+              {!moreMsgDeleted && moreMessage.content && (
+                <MenuItem icon={<CopyIcon />} onClick={() => moreMessage && copyMessage(moreMessage)}>
+                  Copy text
+                </MenuItem>
+              )}
+              {canPin && !moreMsgDeleted && (
+                <MenuItem
+                  icon={<PinIcon filled={!!moreMessage.pinnedAt} />}
+                  onClick={() => moreMessage && togglePin(moreMessage.id)}
+                >
+                  {moreMessage.pinnedAt ? "Unpin" : "Pin"}
+                </MenuItem>
+              )}
+              {moreMessage.senderId === currentUserId && !moreMsgDeleted && (
+                <MenuItem icon={<EditIcon />} onClick={() => moreMessage && startEdit(moreMessage)}>
+                  Edit
+                </MenuItem>
+              )}
+              {moreMessage.senderId === currentUserId && !moreMsgDeleted && (
+                <MenuItem icon={<TrashIcon />} danger onClick={() => moreMessage && requestDelete(moreMessage)}>
+                  Delete
+                </MenuItem>
+              )}
+            </MenuGroup>
+          )}
+        </div>
+      </Popover>
 
       {!atBottom && hasVisibleMessages && (
         <button
           onClick={stickToBottom}
           aria-label="Jump to latest message"
-          className="absolute bottom-[86px] left-1/2 z-10 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-panel/95 text-mist shadow-lg backdrop-blur transition-all hover:text-ink"
+          className="absolute bottom-[96px] left-1/2 z-10 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-panel/95 text-mist shadow-lg backdrop-blur transition-all hover:text-ink"
         >
           <Down />
         </button>
       )}
 
-      {(sendMessage.isError || editMessage.isError || deleteMessage.isError || toggleReaction.isError) && (
+      {(sendMessage.isError || editMessage.isError || deleteMessage.isError || toggleReaction.isError || pinMessage.isError) && (
         <div className="px-5 pb-1 text-center text-xs text-danger">
           {(sendMessage.error as Error)?.message ||
             (editMessage.error as Error)?.message ||
             (deleteMessage.error as Error)?.message ||
             (toggleReaction.error as Error)?.message ||
+            (pinMessage.error as Error)?.message ||
             "Action failed"}
         </div>
       )}
 
       {/* Composer */}
-      <div className="relative z-10 shrink-0 px-2 pb-2 sm:px-4 sm:pb-3">
+      {readOnlyChannel && (
+        <div className="relative z-10 mx-3 mb-3 flex items-center gap-2.5 rounded-2xl border border-line bg-panel px-4 py-2.5 text-[13px] text-mist">
+          <span className="shrink-0 rounded-md bg-accent/15 px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-accent">
+            Channel
+          </span>
+          Only the owner can post — you can read and react.
+        </div>
+      )}
+      <div
+        className={`relative z-10 shrink-0 px-2 pb-2 sm:px-4 sm:pb-3 ${
+          readOnlyChannel ? "hidden" : ""
+        }`}
+      >
+        {mediaProgress && (
+          <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line bg-panel-2/95 px-3 py-2 shadow-sm">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
+              <Spinner className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-baseline justify-between gap-2">
+                <span className="truncate text-sm text-ink">{mediaProgress.label}</span>
+                <span className="shrink-0 text-xs tabular-nums text-mist">
+                  {mediaProgress.total > 1 ? `${mediaProgress.index + 1}/${mediaProgress.total} · ` : ""}
+                  {Math.round(mediaProgress.fraction * 100)}%
+                </span>
+              </span>
+              <span className="mt-1 block h-1 overflow-hidden rounded-full bg-white/[0.08]">
+                <span
+                  className="block h-full rounded-full bg-accent transition-[width] duration-150 ease-out"
+                  style={{ width: `${Math.max(3, mediaProgress.fraction * 100)}%` }}
+                />
+              </span>
+            </span>
+          </div>
+        )}
+
         {(replyTo || editing) && (
           <div className="mb-1.5 flex items-center gap-2 rounded-2xl border border-line bg-panel-2/95 px-3 py-2 text-left shadow-sm">
             <span className="h-8 w-1 rounded-full bg-accent" />
@@ -372,46 +796,134 @@ export function ChatWindow({
           </div>
         )}
 
-        {showEmoji && (
-          <div className="modal-in absolute bottom-full mb-2 left-2 right-2 sm:left-4 sm:right-4">
-            <div className="rounded-2xl border border-line bg-panel-2/95 p-2 backdrop-blur-xl">
-              <input
-                value={emojiQuery}
-                onChange={(e) => setEmojiQuery(e.target.value)}
-                placeholder="Search emoji by typing/pasting one"
-                className="mb-2 w-full rounded-xl border border-line bg-canvas/60 px-3 py-2 text-sm text-ink placeholder:text-fog outline-none focus:border-accent/50"
-              />
-              <div className="flex max-h-40 flex-wrap gap-0.5 overflow-y-auto px-1 py-1">
-                {displayedEmojis.map((e) => (
-                  <button
-                    key={e}
-                    onClick={() => {
-                      setDraft((d) => d + e);
-                      inputRef.current?.focus();
-                    }}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg text-xl transition-transform hover:scale-110 hover:bg-white/5"
-                  >
-                    {e}
-                  </button>
-                ))}
-              </div>
-            </div>
+        {/* Emoji picker (composer insert) */}
+        <Popover
+          open={emojiOpen && !!emojiAnchor}
+          anchor={emojiAnchor}
+          onClose={() => {
+            setEmojiOpen(false);
+            setEmojiAnchor(null);
+          }}
+          triggerRef={emojiBtnRef}
+          alignX="start"
+          preferY="above"
+          width={344}
+          zIndex={65}
+        >
+          <EmojiPickerPanel
+            onPick={(char) => {
+              setDraft((d) => d + char);
+              inputRef.current?.focus();
+            }}
+            quick={QUICK_REACTIONS}
+            bodyHeight="min(46vh, 400px)"
+          />
+        </Popover>
+
+        {/* In-browser voice / video-message recorder */}
+        {recording && (
+          <div className="mb-1.5">
+            <RecorderBar
+              mode={recording}
+              onCancel={() => setRecording(null)}
+              onSend={(blob, duration) => submitRecording(blob, duration)}
+            />
           </div>
         )}
 
+        {/* Hidden file inputs driven by the attach menu */}
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*,video/*"
+          multiple
+          hidden
+          onChange={(e) => {
+            const files = e.target.files;
+            if (files && files.length) void sendFiles(Array.from(files));
+            e.target.value = "";
+          }}
+        />
+        <input
+          ref={docInputRef}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            const files = e.target.files;
+            if (files && files.length) void sendFiles(Array.from(files));
+            e.target.value = "";
+          }}
+        />
+        <input
+          ref={musicInputRef}
+          type="file"
+          accept="audio/*"
+          multiple
+          hidden
+          onChange={(e) => {
+            const files = e.target.files;
+            if (files && files.length) void sendFiles(Array.from(files), "audio");
+            e.target.value = "";
+          }}
+        />
+
+        {/* Attach menu */}
+        <Popover
+          open={attachOpen && !!attachAnchor}
+          anchor={attachAnchor}
+          onClose={() => {
+            setAttachOpen(false);
+            setAttachAnchor(null);
+          }}
+          triggerRef={attachBtnRef}
+          alignX="start"
+          preferY="above"
+          width={240}
+          zIndex={66}
+        >
+          <div className="overflow-hidden rounded-2xl border border-line bg-panel-2/95 p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.7)] backdrop-blur-xl">
+            <MenuGroup>
+              <MenuItem icon={<PhotoIcon />} onClick={() => { closeAllPopovers(); pickImages(); }}>
+                Photo or video
+              </MenuItem>
+              <MenuItem icon={<VideoIcon />} onClick={() => { closeAllPopovers(); startRecording("video_message"); }}>
+                Record video message
+              </MenuItem>
+              <MenuItem icon={<FileBoxIcon />} onClick={() => { closeAllPopovers(); pickDocument(); }}>
+                Document / file
+              </MenuItem>
+              <MenuItem icon={<MusicIcon />} onClick={() => { closeAllPopovers(); pickMusic(); }}>
+                Music / audio
+              </MenuItem>
+            </MenuGroup>
+          </div>
+        </Popover>
+
         <div className="flex items-center gap-1.5 rounded-[24px] border border-line bg-panel-2 px-2 py-1.5 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.5)] transition-all focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/25">
           <button
-            onClick={() => notAvailable("Attachments")}
-            aria-label="Attach"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink"
+            ref={attachBtnRef}
+            onClick={toggleAttach}
+            disabled={sendingMedia || !!recording}
+            aria-label="Attach and send files"
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+              attachOpen ? "bg-white/[0.08] text-accent" : "text-mist hover:bg-white/[0.06] hover:text-ink"
+            }`}
           >
-            <Paperclip />
+            {sendingMedia ? <Spinner className="h-5 w-5" /> : <Paperclip />}
           </button>
 
           <textarea
             ref={inputRef}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              if (e.target.value.trim() && emojiOpen) {
+                // Don't let the picker hover over an actively typed message.
+                setEmojiOpen(false);
+                setEmojiAnchor(null);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -437,18 +949,20 @@ export function ChatWindow({
           ) : (
             <>
               <button
-                onClick={() => setShowEmoji((v) => !v)}
+                ref={emojiBtnRef}
+                onClick={toggleEmoji}
                 aria-label="Emoji"
                 className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-white/[0.06] ${
-                  showEmoji ? "bg-white/[0.08] text-accent" : "text-mist hover:text-ink"
+                  emojiOpen ? "bg-white/[0.08] text-accent" : "text-mist hover:text-ink"
                 }`}
               >
                 <Smile />
               </button>
               <button
-                onClick={() => notAvailable("Voice messages")}
-                aria-label="Voice message"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink"
+                onClick={() => startRecording("voice")}
+                disabled={sendingMedia || !!recording}
+                aria-label="Record a voice message"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink disabled:opacity-40"
               >
                 <Mic />
               </button>
@@ -466,9 +980,10 @@ export function ChatWindow({
  * exactly one sender avatar at the bottom of each received cluster, and a small
  * centered pill whenever the date changes.
  */
-function MessageGroup({
+const MessageGroup = React.memo(function MessageGroup({
   messages,
   currentUserId,
+  group,
   showAvatars,
   avatarLabel,
   avatarSrc,
@@ -478,14 +993,12 @@ function MessageGroup({
   onToggleReactionPicker,
   onToggleMoreMenu,
   onReact,
-  onReply,
-  onEdit,
-  onDelete,
-  onCopy,
   onJumpToMessage,
+  onRetryMessage,
 }: {
   messages: MessageRow[];
   currentUserId?: string;
+  group?: boolean;
   showAvatars: boolean;
   avatarLabel?: string;
   avatarSrc?: string | null;
@@ -495,11 +1008,8 @@ function MessageGroup({
   onToggleReactionPicker: (messageId: string) => void;
   onToggleMoreMenu: (messageId: string) => void;
   onReact: (messageId: string, emoji: string) => void;
-  onReply: (message: MessageRow) => void;
-  onEdit: (message: MessageRow) => void;
-  onDelete: (message: MessageRow) => void;
-  onCopy: (message: MessageRow) => void;
   onJumpToMessage: (messageId: string) => void;
+  onRetryMessage: (messageId: string) => void;
 }) {
   const avatarSize = 30;
 
@@ -512,8 +1022,6 @@ function MessageGroup({
         const prev = visibleMessages[idx - 1];
         const prevMine = prev ? (currentUserId ? prev.senderId === currentUserId : false) : null;
 
-        // Start a new visual cluster when the side flips, the sender differs, or
-        // the gap between messages is large (a fresh burst).
         const newCluster = !prev || prevMine !== mine || m.senderId !== prev.senderId;
         const prevTs = prev ? new Date(prev.createdAt).getTime() : 0;
         const gapMins = prev ? (new Date(m.createdAt).getTime() - prevTs) / 60_000 : 0;
@@ -527,12 +1035,19 @@ function MessageGroup({
           nextMine === mine &&
           (new Date(next.createdAt).getTime() - new Date(m.createdAt).getTime()) / 60_000 <= 8 &&
           dayKey(next.createdAt) === dayKey(m.createdAt);
-        // A bubble that visually continues into another (no bottom gap).
         const continuesBelow = !!nextSameBurst;
 
-        // Sender avatar shows on the bottom-most bubble of a received cluster.
         const showAvatar =
           showAvatars && !mine && !nextSameBurst && nextMine !== mine;
+
+        // In a group every sender has their own avatar and a coloured name shown
+        // at the start of their burst; in a DM the single peer avatar/name is
+        // used for the whole thread.
+        const senderImage = group ? m.senderImage : (avatarSrc ?? null);
+        const senderLabelText = group
+          ? m.senderName || (m.senderUsername ? `@${m.senderUsername}` : null)
+          : avatarLabel ?? null;
+        const showName = group && !mine && isBurst && !!senderLabelText;
 
         return (
           <React.Fragment key={m.id}>
@@ -547,7 +1062,11 @@ function MessageGroup({
                 <span className="mr-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
                   {showAvatar ? (
                     <span className="mb-0.5">
-                      <Avatar label={avatarLabel ?? "?"} src={avatarSrc} size={avatarSize} />
+                      <Avatar
+                        label={group ? m.senderName || `@${m.senderUsername ?? "?"}` : avatarLabel ?? "?"}
+                        src={senderImage}
+                        size={avatarSize}
+                      />
                     </span>
                   ) : null}
                 </span>
@@ -560,16 +1079,14 @@ function MessageGroup({
                 editedAt={m.editedAt}
                 top={isBurst}
                 continuesBelow={continuesBelow}
-                reactionPickerOpen={reactionPickerFor === m.id}
-                moreMenuOpen={moreMenuFor === m.id}
-                onToggleReactionPicker={() => onToggleReactionPicker(m.id)}
-                onToggleMoreMenu={() => onToggleMoreMenu(m.id)}
-                onReact={(emoji) => onReact(m.id, emoji)}
-                onReply={() => onReply(m)}
-                onEdit={() => onEdit(m)}
-                onDelete={() => onDelete(m)}
-                onCopy={() => onCopy(m)}
+                senderName={showName ? senderLabelText : null}
+                reactActive={reactionPickerFor === m.id}
+                moreActive={moreMenuFor === m.id}
+                onToggleReactionPicker={onToggleReactionPicker}
+                onToggleMoreMenu={onToggleMoreMenu}
+                onReact={onReact}
                 onJumpToMessage={onJumpToMessage}
+                onRetry={onRetryMessage}
               />
             </div>
           </React.Fragment>
@@ -577,7 +1094,7 @@ function MessageGroup({
       })}
     </div>
   );
-}
+});
 
 function dayKey(iso: string): string {
   return new Date(iso).toDateString();
@@ -608,23 +1125,21 @@ function DayPill({ iso }: { iso: string }) {
 }
 
 /** One message bubble with Telegram-style corner shaping. */
-function Bubble({
+const Bubble = React.memo(function Bubble({
   message,
   mine,
   createdAt,
   editedAt,
   top,
   continuesBelow,
-  reactionPickerOpen,
-  moreMenuOpen,
+  senderName,
+  reactActive,
+  moreActive,
   onToggleReactionPicker,
   onToggleMoreMenu,
   onReact,
-  onReply,
-  onEdit,
-  onDelete,
-  onCopy,
   onJumpToMessage,
+  onRetry,
 }: {
   message: MessageRow;
   mine: boolean;
@@ -632,28 +1147,24 @@ function Bubble({
   editedAt: string | null;
   top: boolean;
   continuesBelow: boolean;
-  reactionPickerOpen: boolean;
-  moreMenuOpen: boolean;
-  onToggleReactionPicker: () => void;
-  onToggleMoreMenu: () => void;
-  onReact: (emoji: string) => void;
-  onReply: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
-  onCopy: () => void;
+  /** Coloured sender name shown above a group bubble (start of a burst). */
+  senderName?: string | null;
+  reactActive: boolean;
+  moreActive: boolean;
+  onToggleReactionPicker: (messageId: string) => void;
+  onToggleMoreMenu: (messageId: string) => void;
+  onReact: (messageId: string, emoji: string) => void;
   onJumpToMessage: (messageId: string) => void;
+  onRetry: (messageId: string) => void;
 }) {
   const OUTER = 18;
   const ATTACHED = 7;
-  const timeColor = mine ? "text-white/70" : "text-mist/75";
   const deleted = !!message.deletedAt;
+  const status: DeliveryStatus = message.pending ? "pending" : message.failed ? "failed" : "sent";
+  const handleRetry = useCallback(() => onRetry(message.id), [onRetry, message.id]);
 
-  // Corner geometry for a "chat bubble chain":
-  //   • the far corners (left for mine / right for theirs) are always round;
-  //   • the near corners are round only on the first/last bubble of a cluster,
-  //     and squared-off (small) where a bubble is attached to its neighbour.
-  const topNear = top ? OUTER : ATTACHED; // not continuing from one above
-  const bottomNear = continuesBelow ? ATTACHED : OUTER; // has one below
+  const topNear = top ? OUTER : ATTACHED;
+  const bottomNear = continuesBelow ? ATTACHED : OUTER;
 
   const radius = mine
     ? {
@@ -669,155 +1180,163 @@ function Bubble({
         borderBottomLeftRadius: bottomNear,
       };
 
-  return (
-    <div className="group relative flex max-w-[80%] items-center gap-1 sm:max-w-[68%]">
-      {!mine && !deleted && (
-        <BubbleAction label="React" onClick={onToggleReactionPicker}>
-          <SmileMini />
-        </BubbleAction>
-      )}
-
-      <div
-        className={`${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm`}
-        style={radius}
+  // The action cluster sits on the inward-facing edge of the bubble so it never
+  // runs off the side of the screen. (incoming bubble on the left → icons to the
+  // right; outgoing bubble on the right → icons to the left)
+  const actions = !deleted && (
+    <div className="bubble-actions flex shrink-0 flex-col gap-0.5 self-end pb-0.5">
+      <BubbleAction
+        label="React"
+        active={reactActive}
+        onTriggerClick={onToggleReactionPicker}
+        triggerFor={message.id}
+        kind="react"
       >
-        {message.replyTo && (
-          <button
-            onClick={() => onJumpToMessage(message.replyTo!.id)}
-            className="mb-1.5 block w-full rounded-xl bg-black/10 px-2 py-1 text-left text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
-          >
-            <div className="font-semibold text-accent">{senderLabel(message.replyTo)}</div>
-            <div className="truncate opacity-80">{previewText(message.replyTo)}</div>
-          </button>
-        )}
-        <p className={`whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit ${deleted ? "italic opacity-70" : ""}`}>
-          {deleted ? "" : message.content}
-        </p>
-        <span
-          className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${timeColor}`}
+        <SmileMini />
+      </BubbleAction>
+      <BubbleAction
+        label="More actions"
+        active={moreActive}
+        onTriggerClick={onToggleMoreMenu}
+        triggerFor={message.id}
+        kind="more"
+      >
+        <MoreSmall />
+      </BubbleAction>
+    </div>
+  );
+
+  const bubble = (
+    <div
+      data-bubble={message.id}
+      className={`${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm`}
+      style={radius}
+    >
+      {message.pinnedAt && (
+        <div
+          className={`mb-0.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider ${
+            mine ? "text-white/70" : "text-accent"
+          }`}
         >
-          {formatTime(createdAt)}
-          {mine && <Check />}
-          {editedAt && !deleted ? <em className="not-italic opacity-70">· edited</em> : null}
-        </span>
-
-        {message.reactions.length > 0 && (
-          <div className="clear-both mt-1.5 flex flex-wrap gap-1">
-            {message.reactions.map((r) => (
-              <button
-                key={r.emoji}
-                onClick={() => onReact(r.emoji)}
-                className={`inline-flex h-6 items-center gap-1 rounded-full border px-1.5 text-xs transition-colors ${
-                  r.reactedByMe
-                    ? "border-accent/60 bg-accent/20 text-ink"
-                    : "border-white/10 bg-black/10 text-inherit hover:bg-white/10"
-                }`}
-                aria-label={`React ${r.emoji}`}
-              >
-                <span>{r.emoji}</span>
-                <span>{r.count}</span>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {mine && !deleted && (
-        <BubbleAction label="React" onClick={onToggleReactionPicker}>
-          <SmileMini />
-        </BubbleAction>
-      )}
-
-      <div className="flex opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
-        <BubbleAction label="Reply" onClick={onReply}>
-          <ReplyIcon />
-        </BubbleAction>
-        {!deleted && message.content && (
-          <BubbleAction label="Copy" onClick={onCopy}>
-            <CopyIcon />
-          </BubbleAction>
-        )}
-        {mine && !deleted && (
-          <>
-            <BubbleAction label="Edit" onClick={onEdit}>
-              <EditIcon />
-            </BubbleAction>
-            <BubbleAction label="Delete" onClick={onDelete}>
-              <TrashIcon />
-            </BubbleAction>
-          </>
-        )}
-        <BubbleAction label="More" onClick={onToggleMoreMenu}>
-          <MoreSmall />
-        </BubbleAction>
-      </div>
-
-      {moreMenuOpen && (
-        <div className={`modal-in absolute top-full z-20 mt-1 min-w-36 overflow-hidden rounded-2xl border border-line bg-panel-2/95 p-1 text-sm shadow-xl backdrop-blur-xl ${mine ? "right-0" : "left-0"}`}>
-          <MenuItem onClick={onReply}>Reply</MenuItem>
-          {!deleted && <MenuItem onClick={onToggleReactionPicker}>React</MenuItem>}
-          {!deleted && message.content && <MenuItem onClick={onCopy}>Copy text</MenuItem>}
-          {mine && !deleted && <MenuItem onClick={onEdit}>Edit</MenuItem>}
-          {mine && !deleted && <MenuItem danger onClick={onDelete}>Delete</MenuItem>}
+          <PinMini />
+          Pinned
         </div>
       )}
+      {senderName && !mine && (
+        <div
+          className="mb-0.5 max-w-[92%] truncate text-[13px] font-semibold leading-tight"
+          style={{ color: senderNameColor(message.senderId) }}
+        >
+          {senderName}
+        </div>
+      )}
+      {message.replyTo && (
+        <button
+          onClick={() => onJumpToMessage(message.replyTo!.id)}
+          className="mb-1.5 block w-full rounded-xl bg-black/10 px-2 py-1 text-left text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
+        >
+          <div className="font-semibold text-accent">{senderLabel(message.replyTo)}</div>
+          <div className="truncate opacity-80">{previewText(message.replyTo)}</div>
+        </button>
+      )}
+      {message.attachments.length > 0 ? (
+        <div className="flex flex-col">
+          <MessageAttachments attachments={message.attachments} mine={mine} />
+          {message.content ? (
+            <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
+              {message.content}
+            </p>
+          ) : null}
+          <div className="mt-1 flex justify-end">
+            <TimeRow
+              mine={mine}
+              createdAt={createdAt}
+              editedAt={editedAt}
+              status={status}
+              onRetry={handleRetry}
+            />
+          </div>
+        </div>
+      ) : (
+        <>
+          <p className={`whitespace-pre-wrap break-words text-[15px] leading-snug ${deleted ? "italic opacity-70" : ""}`}>
+            {deleted ? "" : message.content}
+          </p>
+          <span
+            className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
+              mine ? "text-white/70" : "text-mist/75"
+            }`}
+          >
+            {formatTime(createdAt)}
+            {mine && !deleted && <DeliveryMark status={status} onRetry={handleRetry} />}
+            {editedAt && !deleted ? <em className="not-italic opacity-70">· edited</em> : null}
+          </span>
+        </>
+      )}
 
-      {reactionPickerOpen && !deleted && (
-        <div className={`modal-in absolute bottom-full z-20 mb-1 w-72 rounded-2xl border border-line bg-panel-2/95 p-2 shadow-xl backdrop-blur-xl ${mine ? "right-0" : "left-0"}`}>
-          <div className="mb-1 flex gap-1 border-b border-line pb-1">
-            {QUICK_REACTIONS.map((emoji) => (
-              <button
-                key={emoji}
-                onClick={() => onReact(emoji)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-lg transition-transform hover:scale-110 hover:bg-white/5"
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-          <div className="flex max-h-44 flex-wrap gap-0.5 overflow-y-auto">
-            {EMOJIS.map((emoji) => (
-              <button
-                key={emoji}
-                onClick={() => onReact(emoji)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-lg transition-transform hover:scale-110 hover:bg-white/5"
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
+      {message.reactions.length > 0 && (
+        <div className="clear-both mt-1.5 flex flex-wrap gap-1">
+          {message.reactions.map((r) => (
+            <button
+              key={r.emoji}
+              onClick={() => onReact(message.id, r.emoji)}
+              className={`reaction-pill ${r.reactedByMe ? "mine" : ""}`}
+              aria-label={`React ${r.emoji}`}
+            >
+              <span className="emoji-text">{r.emoji}</span>
+              <span className="pill-count">{r.count}</span>
+            </button>
+          ))}
         </div>
       )}
     </div>
   );
-}
 
+  return (
+    <div className="group relative inline-flex max-w-[82%] items-end gap-1 sm:max-w-[70%] sm:gap-1.5">
+      {mine ? (
+        <>
+          {actions}
+          <div className="min-w-0">{bubble}</div>
+        </>
+      ) : (
+        <>
+          <div className="min-w-0">{bubble}</div>
+          {actions}
+        </>
+      )}
+    </div>
+  );
+});
 
-function previewText(message: Pick<MessageRow, "content" | "deletedAt"> | null): string {
-  if (!message) return "";
-  if (message.deletedAt) return "Message";
-  return message.content || "Message";
-}
-
-function senderLabel(sender: { senderName: string | null; senderUsername: string | null }): string {
-  return sender.senderName || (sender.senderUsername ? `@${sender.senderUsername}` : "Message");
-}
-
-
-function MenuItem({
+/** A small circular action button with the corner-tails. */
+function BubbleAction({
+  label,
   children,
-  danger = false,
-  onClick,
+  active,
+  onTriggerClick,
+  triggerFor,
+  kind,
 }: {
+  label: string;
   children: React.ReactNode;
-  danger?: boolean;
-  onClick: () => void;
+  active?: boolean;
+  onTriggerClick: (messageId: string) => void;
+  triggerFor: string;
+  kind: "react" | "more";
 }) {
+  const idKey = kind === "react" ? "react" : "more";
   return (
     <button
-      onClick={onClick}
-      className={`block w-full rounded-xl px-3 py-2 text-left transition-colors hover:bg-white/[0.06] ${
-        danger ? "text-danger" : "text-ink"
+      data-react-trigger={idKey === "react" ? triggerFor : undefined}
+      data-more-trigger={idKey === "more" ? triggerFor : undefined}
+      onClick={() => onTriggerClick(triggerFor)}
+      aria-label={label}
+      title={label}
+      className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+        active
+          ? "bg-white/[0.12] text-accent"
+          : "text-mist hover:bg-white/[0.08] hover:text-ink active:bg-white/[0.12]"
       }`}
     >
       {children}
@@ -825,25 +1344,70 @@ function MenuItem({
   );
 }
 
-function BubbleAction({
-  label,
-  onClick,
+function MenuGroup({ children }: { children: React.ReactNode }) {
+  return <div className="flex flex-col gap-0.5">{children}</div>;
+}
+
+function MenuItem({
   children,
+  danger = false,
+  icon,
+  onClick,
 }: {
-  label: string;
-  onClick: () => void;
   children: React.ReactNode;
+  danger?: boolean;
+  icon?: React.ReactNode;
+  onClick: () => void;
 }) {
   return (
     <button
       onClick={onClick}
-      aria-label={label}
-      title={label}
-      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink"
+      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-white/[0.06] ${
+        danger ? "text-danger" : "text-ink"
+      }`}
     >
-      {children}
+      {icon && <span className="shrink-0 opacity-80">{icon}</span>}
+      <span className="whitespace-nowrap">{children}</span>
     </button>
   );
+}
+
+function previewText(message: {
+  content?: string | null;
+  type?: string | null;
+  attachments?: MessageRow["attachments"] | null;
+  deletedAt?: string | null;
+} | null): string {
+  if (!message) return "";
+  if (message.deletedAt) return "Message";
+  if (message.content) return message.content;
+  const first = message.attachments?.[0];
+  if (first) return attachmentLabel(first);
+  if (message.type && message.type !== "text") return message.type;
+  return "Message";
+}
+
+function senderLabel(sender: { senderName: string | null; senderUsername: string | null }): string {
+  return sender.senderName || (sender.senderUsername ? `@${sender.senderUsername}` : "Message");
+}
+
+/** Deterministic accent colour for a sender's name in a group (matches avatar hues). */
+function senderNameColor(id: string): string {
+  const palette = [
+    "#5b8cff",
+    "#00c9b8",
+    "#ff7d4d",
+    "#ff9f43",
+    "#b18cff",
+    "#38b2ff",
+    "#ff5fa2",
+    "#5ddb6d",
+    "#f6c344",
+    "#8a7bff",
+  ];
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
 }
 
 function formatTime(iso: string): string {
@@ -851,6 +1415,68 @@ function formatTime(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+/** Compact timestamp used below media attachments. */
+type DeliveryStatus = "pending" | "failed" | "sent";
+
+function TimeRow({
+  mine,
+  createdAt,
+  editedAt,
+  status = "sent",
+  onRetry,
+}: {
+  mine: boolean;
+  createdAt: string;
+  editedAt: string | null;
+  status?: DeliveryStatus;
+  onRetry?: () => void;
+}) {
+  return (
+    <span
+      className={`inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
+        mine ? "text-white/70" : "text-mist/75"
+      }`}
+    >
+      {formatTime(createdAt)}
+      {mine && <DeliveryMark status={status} onRetry={onRetry} />}
+      {editedAt ? <em className="not-italic opacity-70">· edited</em> : null}
+    </span>
+  );
+}
+
+/**
+ * Delivery mark for your own bubbles: a clock while the request is in flight
+ * (optimistic rows appear instantly), a tappable warning if it failed, and the
+ * usual check once the server has the message.
+ */
+function DeliveryMark({ status, onRetry }: { status: DeliveryStatus; onRetry?: () => void }) {
+  if (status === "pending") {
+    return (
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" className="animate-pulse opacity-70">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </svg>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <button
+        type="button"
+        onClick={onRetry}
+        title="Not sent — tap to retry"
+        aria-label="Message failed to send, tap to retry"
+        className="text-white"
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 8v5M12 16.5v.01" />
+        </svg>
+      </button>
+    );
+  }
+  return <Check />;
 }
 
 function Check() {
@@ -947,7 +1573,6 @@ function Down() {
   );
 }
 
-
 function CopyIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -958,7 +1583,7 @@ function CopyIcon() {
 }
 function MoreSmall() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
       <circle cx="5" cy="12" r="1.8" />
       <circle cx="12" cy="12" r="1.8" />
       <circle cx="19" cy="12" r="1.8" />
@@ -991,6 +1616,46 @@ function ReplyIcon() {
     </svg>
   );
 }
+function PhotoIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <circle cx="8.5" cy="8.5" r="1.5" />
+      <path d="m21 15-5-5L5 21" />
+    </svg>
+  );
+}
+function VideoIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m22 8-6 4 6 4V8Z" />
+      <rect x="2" y="6" width="14" height="12" rx="2" />
+    </svg>
+  );
+}
+function FileBoxIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <path d="M14 2v6h6" />
+    </svg>
+  );
+}
+function MusicIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+    </svg>
+  );
+}
+function Spinner({ className = "" }: { className?: string }) {
+  return (
+    <svg className={`animate-spin ${className}`} viewBox="0 0 24 24" fill="none">
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
+      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+    </svg>
+  );
+}
 function EditIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1006,5 +1671,17 @@ function TrashIcon() {
       <path d="M8 6V4h8v2" />
       <path d="M19 6l-1 14H6L5 6" />
     </svg>
+  );
+}
+function PinMini() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 21 8l-2.2 2.2a3 3 0 0 1-3.6.4l-1 .9 3 3-1.4 1.4-3-3-.9 1a3 3 0 0 1-.4 3.6L9 20l-5-5 2.5-2.5a3 3 0 0 1 3.6-.4l1-.9-3-3 1.4-1.4 3 3 .9-1a3 3 0 0 1-.4-3.6Z"/></svg>
+  );
+}
+function PinIcon({ filled }: { filled?: boolean }) {
+  return filled ? (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 21 8l-2.2 2.2a3 3 0 0 1-3.6.4l-1 .9 3 3-1.4 1.4-3-3-.9 1a3 3 0 0 1-.4 3.6L9 20l-5-5 2.5-2.5a3 3 0 0 1 3.6-.4l1-.9-3-3 1.4-1.4 3 3 .9-1a3 3 0 0 1-.4-3.6Z"/></svg>
+  ) : (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 4 6 2v5l3 3v2H6v-2l3-3V6Z"/><path d="M12 15v5"/></svg>
   );
 }

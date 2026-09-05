@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- seeding glue needs loose casts */
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import * as schema from "@/db/schema";
@@ -31,17 +32,21 @@ interface SeedUser {
   name: string;
   displayName?: string;
   bio?: string;
+  status?: string;
+  pronouns?: string;
+  location?: string;
+  website?: string;
   online?: boolean;
   lastSeenMinAgo?: number;
 }
 
 const PEOPLE: SeedUser[] = [
-  { email: "demo@matchat.app", username: "demo", name: "demo", displayName: "Demo User", bio: "Your demo account — say hi and try the redesign!" , online: true},
-  { email: "mira@example.com", username: "mira", name: "mira", displayName: "Mira Patel", bio: "Product designer ✨ Let's make the web feel friendly.", online: true },
-  { email: "kenji@example.com", username: "kenji", name: "kenji", displayName: "Kenji Nakamura", bio: "Coffee, code & cameras ☕📷" },
-  { email: "lina@example.com", username: "lina", name: "lina", displayName: "Lina Haddad", bio: "Music lover 🎧 building things on the internet.", lastSeenMinAgo: 2 },
-  { email: "theo@example.com", username: "theo", name: "theo", displayName: "Theo Bennett", bio: "Full-stack dev. Always shipping.", lastSeenMinAgo: 45 },
-  { email: "nora@example.com", username: "nora", name: "nora", displayName: "Nora Almeida", bio: "Photographer 📸 Learning something new every day.", lastSeenMinAgo: 60 * 26 },
+  { email: "demo@matchat.app", username: "demo", name: "demo", displayName: "Demo User", bio: "Your demo account — say hi and try the redesign!", status: "Building MatChat ✨", pronouns: "they/them", location: "Helsinki, Finland", website: "https://matchat.app", online: true },
+  { email: "mira@example.com", username: "mira", name: "mira", displayName: "Mira Patel", bio: "Product designer ✨ Let's make the web feel friendly.", pronouns: "she/her", location: "Lisbon, Portugal", online: true },
+  { email: "kenji@example.com", username: "kenji", name: "kenji", displayName: "Kenji Nakamura", bio: "Coffee, code & cameras ☕📷", location: "Tokyo, Japan" },
+  { email: "lina@example.com", username: "lina", name: "lina", displayName: "Lina Haddad", bio: "Music lover 🎧 building things on the internet.", pronouns: "she/her", location: "Beirut, Lebanon", lastSeenMinAgo: 2 },
+  { email: "theo@example.com", username: "theo", name: "theo", displayName: "Theo Bennett", bio: "Full-stack dev. Always shipping.", pronouns: "he/him", location: "London, UK", lastSeenMinAgo: 45 },
+  { email: "nora@example.com", username: "nora", name: "nora", displayName: "Nora Almeida", bio: "Photographer 📸 Learning something new every day.", pronouns: "she/her", location: "São Paulo, Brazil", lastSeenMinAgo: 60 * 26 },
 ];
 
 /** A demo conversation with its script. */
@@ -88,15 +93,13 @@ const CHATS: SeedChat[] = [
 
 export async function bootstrapDemo(): Promise<unknown> {
   const client = new PGlite();
-  const migration = new URL("../db/migrations/0000_youthful_sabra.sql", import.meta.url);
-  const fs = await import("node:fs/promises");
-  const sql = await fs.readFile(migration, "utf8");
-  for (const raw of sql.split("--> statement-breakpoint")) {
-    const stmt = raw.trim();
-    if (stmt) await client.exec(stmt);
-  }
-
   const raw = drizzle(client, { schema });
+
+  // Replay the real drizzle migrations in order (0000 → 0001 → …) against the
+  // in-memory Postgres, exactly as drizzle-kit would on a fresh Neon database.
+  await migrate(raw, {
+    migrationsFolder: `${process.cwd()}/db/migrations`,
+  });
 
   const auth = betterAuth({
     baseURL: "http://localhost:3000",
@@ -154,6 +157,10 @@ export async function bootstrapDemo(): Promise<unknown> {
           : p.online
             ? new Date(now - 30_000)
             : new Date(now - 120_000),
+        status: p.status ?? null,
+        pronouns: p.pronouns ?? null,
+        location: p.location ?? null,
+        website: p.website ?? null,
       })
       .where(eq(schema.users.id, id as any));
   }
@@ -195,6 +202,20 @@ export async function bootstrapDemo(): Promise<unknown> {
         .set({ lastMessageAt: new Date(lastTs) })
         .where(eq(schema.chats.id, chatId));
     }
+  }
+
+  // Seed a few people into the demo user's saved contacts so the Contacts panel
+  // isn't empty on first load. These are explicit address-book bookmarks — they
+  // are deliberately a subset of the people the demo account chats with, so the
+  // UI shows both "message" (already a chat) and add/remove behaviour.
+  const contactOwnerId = ids.get("demo")!;
+  for (const savedName of ["mira", "nora", "lina"]) {
+    const otherId = ids.get(savedName);
+    if (!otherId) continue;
+    await raw
+      .insert(schema.contacts)
+      .values({ ownerUserId: contactOwnerId, contactUserId: otherId })
+      .onConflictDoNothing();
   }
 
   return raw;

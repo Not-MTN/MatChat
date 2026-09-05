@@ -5,14 +5,17 @@
   "scripts": {
     "dev": "next dev",
     "dev:demo": "NEXT_PUBLIC_MATCHAT_DEMO=1 MATCHAT_DEMO=1 BETTER_AUTH_SECRET=dev-demo-secret-0123456789abcdefghijklmnopqrst next dev -H 0.0.0.0",
-    "build": "next build",
+    "build": "next build && node scripts/vercel-migrate.mjs",
     "start": "next start",
     "lint": "eslint",
     "verify": "tsx scripts/verify.ts",
+    "verify:ui": "tsx scripts/ui-verify.ts",
     "db:generate": "drizzle-kit generate",
-    "db:push": "drizzle-kit push"
+    "db:push": "drizzle-kit push",
+    "db:migrate": "node scripts/vercel-migrate.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1127.0",
     "@hookform/resolvers": "^5.7.1",
     "@neondatabase/serverless": "^1.1.0",
     "@radix-ui/react-avatar": "^1.2.6",
@@ -31,6 +34,7 @@
     "lucide-react": "^1.29.0",
     "nanoid": "^6.0.1",
     "next": "16.3.0",
+    "pg": "^8.23.0",
     "pusher": "^5.3.4",
     "pusher-js": "^8.6.0",
     "react": "19.2.8",
@@ -46,11 +50,14 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.8",
     "@tailwindcss/postcss": "^4",
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^20",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.3.0",
+    "jsdom": "^30.0.1",
     "tailwindcss": "^4",
     "typescript": "^5"
   },

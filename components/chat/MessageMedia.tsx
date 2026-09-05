@@ -1,0 +1,245 @@
+"use client";
+import React, { useEffect, useRef, useState } from "react";
+import type { MessageAttachment } from "@/lib/chat-format";
+import { formatBytes, formatDuration } from "./uploads";
+
+/**
+ * Renders a message's attachments inside its bubble. Bytes never touch the DB —
+ * every src here is the object-storage URL that /api/messages resolved for us.
+ */
+
+export function MessageAttachments({ attachments, mine }: { attachments: MessageAttachment[]; mine: boolean }) {
+  if (attachments.length === 0) return null;
+
+  if (attachments.length === 1) {
+    return <AttachmentView a={attachments[0]} mine={mine} />;
+  }
+
+  const allImages = attachments.every((a) => a.type === "photo");
+  if (allImages && attachments.length <= 4) {
+    const cols = 2;
+    return (
+      <div className="mt-1.5 grid gap-1" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+        {attachments.map((a) => (
+          <a key={a.id} href={a.url} target="_blank" rel="noreferrer" className="block overflow-hidden">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={a.url}
+              alt={a.filename ?? "photo"}
+              loading="lazy"
+              className="aspect-square w-full rounded-md object-cover"
+            />
+          </a>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-1.5 flex flex-col gap-1.5">
+      {attachments.map((a) => (
+        <AttachmentView key={a.id} a={a} mine={mine} />
+      ))}
+    </div>
+  );
+}
+
+function AttachmentView({ a, mine }: { a: MessageAttachment; mine: boolean }) {
+  switch (a.type) {
+    case "photo":
+      return (
+        <div className="mt-1.5">
+          <a href={a.url} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl ring-1 ring-white/10">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={a.url}
+              alt={a.filename ?? "Photo"}
+              loading="lazy"
+              className="max-h-[340px] w-auto max-w-full object-cover"
+            />
+          </a>
+        </div>
+      );
+    case "video":
+    case "video_message": {
+      const kind = a.type === "video_message";
+      return (
+        <div className={`mt-1.5 max-w-[320px] overflow-hidden rounded-xl ring-1 ring-white/10 ${kind ? "relative aspect-[3/4]" : ""}`}>
+          <video
+            src={a.url}
+            controls
+            playsInline
+            preload="metadata"
+            className={kind ? "h-full w-full object-cover" : "max-h-[360px] w-full"}
+          />
+        </div>
+      );
+    }
+    case "voice":
+      return <VoicePlayer a={a} mine={mine} />;
+    case "audio":
+      return <AudioCard a={a} mine={mine} />;
+    default:
+      return <FileCard a={a} mine={mine} />;
+  }
+}
+
+/** Voice-message bubble: circular play button + a growing progress bar. */
+function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [t, setT] = useState(0);
+  const duration = a.duration ?? 0;
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    const onTime = () => setT(el.currentTime * 1000);
+    const onEnd = () => {
+      setPlaying(false);
+      setT(0);
+    };
+    el.addEventListener("timeupdate", onTime);
+    el.addEventListener("ended", onEnd);
+    return () => {
+      el.removeEventListener("timeupdate", onTime);
+      el.removeEventListener("ended", onEnd);
+    };
+  }, [a.url]);
+
+  const toggle = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (playing) {
+      el.pause();
+      setPlaying(false);
+    } else {
+      void el.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+    }
+  };
+
+  const pct = duration ? Math.min(100, (t / duration) * 100) : 0;
+
+  return (
+    <div className="mt-1.5">
+      <audio ref={audioRef} src={a.url} preload="metadata" />
+      <div className="flex w-[min(240px,100%)] items-center gap-2">
+        <button
+          onClick={toggle}
+          aria-label={playing ? "Pause" : "Play voice message"}
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 ${
+            mine ? "bg-white/20 text-white" : "bg-accent text-white"
+          }`}
+        >
+          {playing ? <Pause /> : <Play />}
+        </button>
+        <div className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-black/20">
+          <div
+            className={`absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/70" : "bg-accent"}`}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+        <span className={`shrink-0 text-[11px] font-medium tabular-nums ${mine ? "text-white/70" : "text-mist/80"}`}>
+          {playing ? formatDuration(t) : formatDuration(duration)}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Song / audio-file card with an inline player. */
+function AudioCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
+  const [playing, setPlaying] = useState(false);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const toggle = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (playing) {
+      el.pause();
+      setPlaying(false);
+    } else {
+      void el.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+    }
+  };
+  return (
+    <div
+      className={`mt-1.5 flex w-[min(280px,100%)] items-center gap-3 rounded-xl border px-2.5 py-2 ${
+        mine ? "border-white/15 bg-black/10" : "border-line bg-black/10"
+      }`}
+    >
+      <audio ref={audioRef} src={a.url} preload="metadata" />
+      <button
+        onClick={toggle}
+        aria-label={playing ? "Pause" : "Play"}
+        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-accent text-white"}`}
+      >
+        {playing ? <Pause /> : <Play />}
+      </button>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-semibold text-ink">{a.filename || "Audio"}</span>
+        <span className="block text-xs text-mist/80">
+          {a.duration ? formatDuration(a.duration) : formatBytes(a.size)}
+          {a.mimeType ? ` · ${a.mimeType}` : ""}
+        </span>
+      </span>
+      <MusicGlyph className="shrink-0 text-white/40" />
+    </div>
+  );
+}
+
+/** Generic document / any-file card that opens the file in a new tab. */
+function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
+  return (
+    <a
+      href={a.url}
+      target="_blank"
+      rel="noreferrer"
+      className={`mt-1.5 flex w-[min(280px,100%)] items-center gap-3 rounded-xl border px-2.5 py-2 transition-colors ${
+        mine ? "border-white/15 bg-black/10 hover:bg-black/20" : "border-line bg-black/10 hover:bg-black/20"
+      }`}
+    >
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/15 text-accent">
+        <FileGlyph />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-semibold text-ink">{a.filename || "File"}</span>
+        <span className="block text-xs text-mist/80">{formatBytes(a.size) || a.mimeType || "Attachment"}</span>
+      </span>
+      <DownloadGlyph className="shrink-0 text-white/40" />
+    </a>
+  );
+}
+
+function Play() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+  );
+}
+function Pause() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
+  );
+}
+function MusicGlyph({ className }: { className?: string }) {
+  return (
+    <svg className={className} width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+    </svg>
+  );
+}
+function FileGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <path d="M14 2v6h6" />
+    </svg>
+  );
+}
+function DownloadGlyph({ className }: { className?: string }) {
+  return (
+    <svg className={className} width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <path d="m7 10 5 5 5-5M12 15V3" />
+    </svg>
+  );
+}

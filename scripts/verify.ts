@@ -15,7 +15,9 @@
  * (e.g. the O(n) chat lookup that used to scan every direct chat on the
  * platform) fail the suite rather than just running slowly.
  */
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -26,13 +28,17 @@ import type { Db } from "../lib/db";
 import {
   MAX_MESSAGES_PER_PAGE,
   createDirectChat,
+  createGroupChat,
   createMessage,
   findDirectChat,
   isParticipant,
   listChatsForUser,
   listMessages,
   listMessagesSince,
+  removeGroupMember,
+  restoreMessage,
   searchUsers,
+  softDeleteMessage,
   userExists,
 } from "../lib/queries";
 import { chatTitle, mergeMessages } from "../lib/chat-format";
@@ -40,12 +46,18 @@ import {
   MAX_MESSAGE_LENGTH,
   createChatSchema,
   listMessagesQuerySchema,
+  restoreMessageSchema,
   searchUsersQuerySchema,
   sendMessageSchema,
+  updateProfileSchema,
 } from "../lib/validation";
 import { readBody, readQuery } from "../lib/api";
-
-const MIGRATION = new URL("../db/migrations/0000_youthful_sabra.sql", import.meta.url);
+import {
+  enforceAuthRateLimit,
+  isCredentialEndpoint,
+  resetRateLimits,
+  __rateLimitConfig,
+} from "../lib/auth-rate-limit";
 
 // ── Tiny assertion harness ───────────────────────────────────────────────────
 
@@ -76,10 +88,19 @@ class QueryCounter {
 
 async function buildDb() {
   const client = new PGlite();
-  const sql = readFileSync(MIGRATION, "utf8");
-  for (const raw of sql.split("--> statement-breakpoint")) {
-    const stmt = raw.trim();
-    if (stmt) await client.exec(stmt);
+  // Replay every drizzle migration in order (0000 → N) so the in-memory Postgres
+  // matches the current db/schema.ts exactly — the schema has grown since the
+  // initial migration (e.g. messages.pinned_at, contacts, login_events), and a
+  // stale base-only DDL would make inserts reference columns that don't exist.
+  const migrationFiles = readdirSync(new URL("../db/migrations", import.meta.url))
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  for (const file of migrationFiles) {
+    const sql = readFileSync(new URL(`../db/migrations/${file}`, import.meta.url), "utf8");
+    for (const raw of sql.split("--> statement-breakpoint")) {
+      const stmt = raw.trim();
+      if (stmt) await client.exec(stmt);
+    }
   }
   const counter = new QueryCounter();
   const pgDb = drizzle(client, { schema, logger: counter });
@@ -108,7 +129,7 @@ const CREDS = {
 async function main() {
   section("Building Postgres (PGlite) from drizzle-kit DDL");
   const { client, db, counter } = await buildDb();
-  console.log("  ✓ schema applied (11 tables)");
+  console.log("  ✓ schema applied (14 tables)");
 
   // ══ 1. AUTH ════════════════════════════════════════════════════════════════
   section("1. Auth (Better Auth + Drizzle + Postgres)");
@@ -283,6 +304,47 @@ async function main() {
   );
   check((await listChatsForUser(db, wild.id)).length === 0, "a user with no chats gets an empty list");
 
+  // ══ 3b. GROUP / CHANNEL OWNERSHIP TRANSFER ══════════════════════════════════
+  section("3b. Group ownership transfer on owner leave");
+
+  const [dave] = await db
+    .insert(schema.users)
+    .values({ email: "dave@example.com", username: "dave", name: "Dave Dean" } as any)
+    .returning({ id: schema.users.id });
+
+  // alice (owner) + bob. alice leaves with members remaining → ownership passes.
+  const gA = await createGroupChat(db, aliceId, "Transfer", [bob.id, dave.id]);
+  check((await removeGroupMember(db, gA, aliceId, aliceId)) === "transferred", "owner leave transfers ownership when others remain");
+  const gAmembers = await db
+    .select({ userId: schema.chatParticipants.userId, role: schema.chatParticipants.role })
+    .from(schema.chatParticipants)
+    .where(eq(schema.chatParticipants.chatId, gA));
+  const newOwner = gAmembers.find((m) => m.role === "owner")?.userId;
+  const gArow = (await db.select().from(schema.chats).where(eq(schema.chats.id, gA)))[0];
+  check(
+    gAmembers.length === 2 &&
+      newOwner !== aliceId &&
+      newOwner !== undefined &&
+      gArow?.createdBy === newOwner,
+    "a remaining member becomes owner and chats.createdBy is synced",
+    `owner=${newOwner?.slice(0, 6)} createdBy=${(gArow?.createdBy ?? "").slice(0, 6)}`
+  );
+
+  // bob + dave only. bob (owner) leaves as the last member → the empty group is
+  // removed, not stranded ownerless.
+  const gB = await createGroupChat(db, bob.id, "LastOwner", [dave.id]);
+  await removeGroupMember(db, gB, dave.id, dave.id); // dave leaves, bob remains owner
+  check((await removeGroupMember(db, gB, bob.id, bob.id)) === "removed", "last owner self-leave returns removed");
+  const gBleft = await db.select({ id: schema.chats.id }).from(schema.chats).where(eq(schema.chats.id, gB));
+  check(gBleft.length === 0, "leaving as the last member deletes the empty group (no stranded ownerless row)");
+
+  // Leave a group you don't belong to is not-found.
+  const gC = await createGroupChat(db, aliceId, "Solo", [bob.id]);
+  await removeGroupMember(db, gC, bob.id, bob.id); // bob leaves
+  check((await removeGroupMember(db, gC, dave.id, dave.id)) === "not-found", "a non-member cannot self-leave a group");
+  // Clean up so row counts stay predictable for later sections.
+  await removeGroupMember(db, gC, aliceId, aliceId);
+
   // ══ 4. MESSAGES ════════════════════════════════════════════════════════════
   section("4. Messages");
 
@@ -426,6 +488,133 @@ async function main() {
     "a cursor from another chat returns nothing (chats stay isolated)"
   );
 
+  // ══ 4c. DELETE + UNDO ══════════════════════════════════════════════════════
+  // The UI deletes optimistically and offers an Undo instead of a blocking
+  // confirm dialog, so the restore path is a real code path, not a nicety.
+  section("4c. Delete and undo (soft delete / restore)");
+
+  const doomed = await createMessage(db, chatAB, aliceId, "delete me");
+  const deleted = await softDeleteMessage(db, doomed.id, aliceId);
+  check(!!deleted?.deletedAt, "soft delete stamps deletedAt");
+  check(deleted?.content === null, "soft delete clears the stored text");
+  // listMessages deliberately keeps tombstones so the thread can show
+  // "message deleted" in place; the UI filters them out of the render.
+  const tombstone = (await listMessages(db, chatAB)).find((m) => m.id === doomed.id);
+  check(
+    !!tombstone?.deletedAt && tombstone.content === null,
+    "the thread keeps a tombstone (no blank gap) with the text gone"
+  );
+  check(
+    !(await listMessages(db, chatAB)).filter((m) => !m.deletedAt).some((m) => m.id === doomed.id),
+    "a deleted message is filtered out of what actually renders"
+  );
+  check(
+    (await softDeleteMessage(db, doomed.id, aliceId)) === null,
+    "deleting an already-deleted message is a no-op, not a second tombstone"
+  );
+  check(
+    (await softDeleteMessage(db, m1.id, bob.id)) === null,
+    "you cannot delete someone else's message"
+  );
+
+  const restored = await restoreMessage(db, doomed.id, aliceId, "delete me");
+  check(!!restored && restored.deletedAt === null, "undo clears the tombstone");
+  check(restored?.content === "delete me", "undo brings the text back");
+  check(
+    (await listMessages(db, chatAB)).some((m) => m.id === doomed.id),
+    "the restored message is visible in the thread again"
+  );
+  check(
+    (await restoreMessage(db, m1.id, aliceId, "nope")) === null,
+    "restore refuses a message that is not deleted"
+  );
+  check(
+    (await restoreMessage(db, doomed.id, bob.id, "nope")) === null,
+    "restore is limited to the sender"
+  );
+
+  // ══ 4d. STORAGE BACKENDS ═══════════════════════════════════════════════════
+  // Uploads used to 500 on any host with a read-only filesystem, because the
+  // local-disk backend was the only fallback. These checks pin the chain.
+  section("4d. Attachment storage backend selection");
+
+  const storage = await import("../lib/storage");
+  const prevEnv = { ...process.env };
+  const resetBackendCache = () => {
+    delete process.env.STORAGE_BACKEND;
+    delete process.env.STORAGE_BUCKET;
+    delete process.env.STORAGE_ACCESS_KEY_ID;
+    delete process.env.STORAGE_SECRET_ACCESS_KEY;
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+    delete process.env.VERCEL;
+    delete process.env.STORAGE_UPLOAD_DIR;
+    storage.__resetStorageCache();
+  };
+
+  resetBackendCache();
+  process.env.STORAGE_BUCKET = "matchat";
+  process.env.STORAGE_ACCESS_KEY_ID = "id";
+  process.env.STORAGE_SECRET_ACCESS_KEY = "secret";
+  const s3Url = storage.objectUrl(storage.newObjectKey("image/png", "photo"));
+  check(
+    s3Url.startsWith("https://matchat.s3.us-east-1.amazonaws.com/attachments/photo/"),
+    "S3 credentials produce a direct bucket URL",
+    s3Url
+  );
+  check(
+    (await storage.maxObjectBytes(200 * 1024 * 1024)) === 200 * 1024 * 1024,
+    "object storage keeps the full 200 MB video ceiling"
+  );
+
+  resetBackendCache();
+  process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
+  check(
+    storage.objectUrl("attachments/photo/x.png") === "https://blob.vercel-storage.com/attachments/photo/x.png",
+    "a Vercel Blob token produces a blob URL"
+  );
+  check((await storage.activeBackend()) === "blob", "a blob token is preferred over the database");
+
+  // This is the bug that made every upload fail on Vercel: the local-disk
+  // backend was the only fallback and a serverless filesystem is read-only.
+  resetBackendCache();
+  process.env.VERCEL = "1";
+  check(
+    (await storage.activeBackend()) === "db",
+    "a serverless host with no storage account falls back to Postgres, not to a 500"
+  );
+
+  resetBackendCache();
+  // A real read-only directory: mkdir inside it fails fast with EACCES, which is
+  // exactly what a read-only serverless filesystem does.
+  const roRoot = mkdtempSync(join(tmpdir(), "matchat-ro-"));
+  chmodSync(roRoot, 0o500);
+  process.env.STORAGE_UPLOAD_DIR = join(roRoot, "uploads");
+  check(
+    (await storage.activeBackend()) === "db",
+    "an unwritable upload directory falls back instead of throwing EACCES"
+  );
+  chmodSync(roRoot, 0o700);
+  rmSync(roRoot, { recursive: true, force: true });
+
+  resetBackendCache();
+  process.env.STORAGE_BACKEND = "db";
+  check(
+    (await storage.maxObjectBytes(200 * 1024 * 1024)) === storage.DB_OBJECT_LIMIT,
+    "the Postgres fallback caps files at its own limit"
+  );
+  check(
+    storage.objectUrl("attachments/photo/x.png").startsWith("/api/files/"),
+    "Postgres/local objects are served through the authenticated files route"
+  );
+  check(
+    !storage.isValidObjectKey("../etc/passwd") && storage.isValidObjectKey("attachments/photo/a-b_c.png"),
+    "object keys reject path traversal"
+  );
+
+  for (const key of Object.keys(process.env)) if (!(key in prevEnv)) delete process.env[key];
+  for (const [k, v] of Object.entries(prevEnv)) process.env[k] = v;
+  storage.__resetStorageCache();
+
   // ══ 5. USER SEARCH ═════════════════════════════════════════════════════════
   section("5. User search");
 
@@ -492,6 +681,36 @@ async function main() {
     "sendMessageSchema rejects a non-string body"
   );
 
+  // Attachment URLs are rendered into <a>/<img>/<video> in the DOM. Only
+  // http(s) and same-origin /api/files URLs are ever produced by the upload
+  // flow, so reject javascript:/data: that could run in a recipient's browser.
+  const okAttach = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "document",
+    attachments: [{ type: "document", url: "https://cdn.example.com/a.pdf" }],
+  });
+  const okRelative = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "document",
+    attachments: [{ type: "document", url: "/api/files/attachments/doc/a.pdf" }],
+  });
+  const evilJs = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "document",
+    attachments: [{ type: "document", url: "javascript:alert(1)" }],
+  });
+  const evilData = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "document",
+    attachments: [{ type: "document", url: "data:text/html,<script>x</script>" }],
+  });
+  check(okAttach.success, "a normal https attachment URL is accepted");
+  check(okRelative.success, "a same-origin /api/files attachment URL is accepted");
+  check(
+    !evilJs.success && !evilData.success,
+    "javascript:/data: attachment URLs are rejected (stored-XSS guard)"
+  );
+
   const coerced = listMessagesQuerySchema.safeParse({ chatId: chatAB, limit: "25" });
   check(
     coerced.success && coerced.data.limit === 25,
@@ -539,6 +758,29 @@ async function main() {
   // lib/api.ts is the glue between an HTTP request and the query layer. It runs
   // here on real Request/Response objects, so a regression in parameter coercion
   // or error shaping fails the suite rather than only showing up in production.
+  const goodImage = updateProfileSchema.safeParse({ image: "/api/files/attachments%2Favatar%2Fx.jpg" });
+  check(goodImage.success, "an uploaded profile photo path is accepted");
+  check(
+    !updateProfileSchema.safeParse({ image: "javascript:alert(1)" }).success,
+    "a javascript: profile photo URL is rejected, not rendered into <img src>"
+  );
+  check(
+    !updateProfileSchema.safeParse({ image: "data:text/html,<script>alert(1)</script>" }).success,
+    "a data: profile photo URL is rejected"
+  );
+  check(
+    updateProfileSchema.safeParse({ image: null }).success,
+    "image: null clears the profile photo"
+  );
+  check(
+    !restoreMessageSchema.safeParse({ content: "" }).success,
+    "undo needs the text to restore"
+  );
+  check(
+    restoreMessageSchema.safeParse({ content: "  back again  " }).data?.content === "back again",
+    "the restore payload is trimmed like an edit"
+  );
+
   section("7. Route request parsing (lib/api.ts)");
 
   const pollUrl =
@@ -593,6 +835,96 @@ async function main() {
   check(
     selfChat.success,
     "schema accepts a self-targeted id (the route rejects it separately with a 400)"
+  );
+
+  // ══ 8. AUTH RATE LIMITING ══════════════════════════════════════════════════
+  // Brute-force protection on the password sign-in/up endpoints. The limits are
+  // account-keyed (not IP-keyed) so a room behind one proxy IP doesn't share a
+  // lockout bucket — see lib/auth-rate-limit.ts for the reasoning.
+  section("8. Auth rate limiting (lib/auth-rate-limit.ts)");
+  resetRateLimits();
+
+  const mkReq = (path: string, body?: string, ip?: string) => {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (ip) headers["x-forwarded-for"] = ip;
+    return new Request(`http://localhost${path}`, {
+      method: "POST",
+      body,
+      headers,
+    });
+  };
+
+  const signInReq = (email: string) =>
+    mkReq("/api/auth/sign-in/email", JSON.stringify({ email, password: "x" }), "10.0.0.1");
+
+  check(
+    isCredentialEndpoint(signInReq("a@example.com")),
+    "sign-in/email is treated as a credential endpoint"
+  );
+  check(
+    !isCredentialEndpoint(mkReq("/api/auth/get-session")),
+    "non-credential auth endpoints are not throttled"
+  );
+
+  // Sign-in is allowed up to the per-account ceiling, then blocked.
+  const { SIGN_IN_MAX_PER_ACCOUNT, SIGN_UP_MAX_PER_IP } = __rateLimitConfig;
+  let signInAllowed = 0;
+  let signInBlocked = 0;
+  for (let i = 0; i < SIGN_IN_MAX_PER_ACCOUNT + 2; i++) {
+    const res = await enforceAuthRateLimit(signInReq("target@example.com"));
+    if (res === null) signInAllowed++;
+    else signInBlocked++;
+  }
+  check(
+    signInAllowed === SIGN_IN_MAX_PER_ACCOUNT,
+    `account allows exactly ${SIGN_IN_MAX_PER_ACCOUNT} sign-in attempts`,
+    `allowed=${signInAllowed} blocked=${signInBlocked}`
+  );
+  check(
+    signInBlocked === 2 && signInAllowed === SIGN_IN_MAX_PER_ACCOUNT,
+    "further sign-in attempts for the same account are throttled with a 429"
+  );
+
+  // A different account on the same IP is unaffected (account-keyed, not IP).
+  const freshRes = await enforceAuthRateLimit(signInReq("other@example.com"));
+  check(freshRes === null, "an untouched account on the same IP is not blocked");
+
+  // Case/whitespace-normalised email shares the same bucket.
+  const upper = await enforceAuthRateLimit(
+    signInReq("TARGET@example.com")
+  );
+  check(upper !== null, "the same account keyed case-insensitively is throttled too");
+
+  // Sign-up is throttled per IP to stop mass account creation.
+  let signUps = 0;
+  let signUpBlocked = 0;
+  for (let i = 0; i < SIGN_UP_MAX_PER_IP + 2; i++) {
+    const res = await enforceAuthRateLimit(
+      mkReq(
+        "/api/auth/sign-up/email",
+        JSON.stringify({ email: `spam${i}@example.com`, password: "x" }),
+        "203.0.113.9"
+      )
+    );
+    if (res === null) signUps++;
+    else signUpBlocked++;
+  }
+  check(
+    signUps === SIGN_UP_MAX_PER_IP,
+    `sign-up is limited to ${SIGN_UP_MAX_PER_IP} per IP before throttling`,
+    `allowed=${signUps} blocked=${signUpBlocked}`
+  );
+  check(
+    (await enforceAuthRateLimit(
+      mkReq("/api/auth/sign-up/email", JSON.stringify({ email: "real@example.com", password: "x" }), "198.51.100.7")
+    )) === null,
+    "a different IP is still free to sign up"
+  );
+
+  resetRateLimits();
+  check(
+    (await enforceAuthRateLimit(signInReq("target@example.com"))) === null,
+    "resetting clears the buckets (harness isolation)"
   );
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

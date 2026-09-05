@@ -1,0 +1,29 @@
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { createGroupChat, existingActiveUsers } from "@/lib/queries";
+import { createGroupSchema } from "@/lib/validation";
+import { badRequest, readBody, requireUser, unauthorized } from "@/lib/api";
+
+/**
+ * POST /api/groups — create a group chat. The caller becomes the owner and the
+ * chosen people are added as members. Returns the new chat id (201).
+ */
+export async function POST(req: NextRequest) {
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
+
+  const parsed = await readBody(req, createGroupSchema);
+  if (!parsed.ok) return parsed.response;
+  const { name, memberIds } = parsed.data;
+
+  // Drop the caller (they become owner automatically) and any duplicates.
+  const others = Array.from(new Set(memberIds.filter((id) => id !== user.id)));
+  if (others.length === 0) return badRequest("Choose at least one other person");
+
+  const valid = await existingActiveUsers(db, others);
+  const toInvite = others.filter((id) => valid.has(id));
+  if (toInvite.length === 0) return badRequest("None of the selected people are available");
+
+  const id = await createGroupChat(db, user.id, name, toInvite);
+  return NextResponse.json({ id }, { status: 201 });
+}

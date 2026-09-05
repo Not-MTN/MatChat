@@ -15,12 +15,22 @@ export function MenuDrawer({
   open,
   onClose,
   onNewChat,
+  onNewGroup,
+  onNewChannel,
   onEditProfile,
+  onOpenSettings,
+  onOpenContacts,
+  onOpenDiscover,
 }: {
   open: boolean;
   onClose: () => void;
   onNewChat: () => void;
+  onNewGroup?: () => void;
+  onNewChannel?: () => void;
   onEditProfile: () => void;
+  onOpenSettings?: () => void;
+  onOpenContacts?: () => void;
+  onOpenDiscover?: () => void;
 }) {
   const { data: me } = useMe();
   const router = useRouter();
@@ -74,8 +84,21 @@ export function MenuDrawer({
         </button>
 
         <nav className="flex-1 overflow-y-auto p-2">
+          <MenuRow onClick={() => { onOpenContacts?.(); onClose(); }} icon={<ContactBookIcon />} label="Contacts" hint="Your saved people" />
           <MenuRow onClick={() => { onNewChat(); onClose(); }} icon={<PlusIcon />} label="New chat" hint="Start a conversation" />
+          {onNewGroup && (
+            <MenuRow onClick={() => { onNewGroup(); onClose(); }} icon={<UsersIcon />} label="New group" hint="Chat with several people" />
+          )}
+          {onNewChannel && (
+            <MenuRow onClick={() => { onNewChannel(); onClose(); }} icon={<MegaphoneIcon />} label="New channel" hint="Broadcast to subscribers" />
+          )}
+          {onOpenDiscover && (
+            <MenuRow onClick={() => { onOpenDiscover(); onClose(); }} icon={<CompassIcon />} label="Discover channels" hint="Browse public channels" />
+          )}
           <MenuRow onClick={() => { onEditProfile(); onClose(); }} icon={<PencilIcon />} label="Edit profile" hint="Name, bio and photo" />
+          {onOpenSettings && (
+            <MenuRow onClick={() => { onOpenSettings(); onClose(); }} icon={<SettingsIcon />} label="Settings" hint="Privacy, security & notifications" />
+          )}
 
           <div className="mx-2 my-2 border-t border-line" />
 
@@ -143,10 +166,46 @@ function ChevronRight() {
     </svg>
   );
 }
+function CompassIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="10" />
+      <path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z" />
+    </svg>
+  );
+}
+function ContactBookIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
+  );
+}
 function PlusIcon() {
   return (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
       <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+function MegaphoneIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m3 11 18-5v12L3 14v-3z" />
+      <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+    </svg>
+  );
+}
+function UsersIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
     </svg>
   );
 }
@@ -155,6 +214,14 @@ function PencilIcon() {
     <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M12 20h9" />
       <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+function SettingsIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+      <circle cx="12" cy="12" r="3" />
     </svg>
   );
 }

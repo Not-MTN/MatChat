@@ -3,20 +3,39 @@ import React, { useState } from "react";
 import { ChatListSidebar } from "@/components/chat/ChatListSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { NewChatModal } from "@/components/chat/NewChatModal";
+import { NewGroupModal } from "@/components/chat/NewGroupModal";
+import { NewChannelModal } from "@/components/chat/NewChannelModal";
 import { MenuDrawer } from "@/components/chat/MenuDrawer";
+import { GroupInfoModal } from "@/components/groups/GroupInfoModal";
+import { ChannelInfoModal } from "@/components/groups/ChannelInfoModal";
+import { SettingsModal } from "@/components/settings/SettingsModal";
+import { SecurityModal } from "@/components/settings/SecurityModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
-import { useChats } from "@/lib/chat-queries";
+import { ContactsModal } from "@/components/contacts/ContactsModal";
+import { DiscoverChannelsModal } from "@/components/channels/DiscoverChannelsModal";
+import { useChats, usePresenceHeartbeat } from "@/lib/chat-queries";
 import { useCurrentUserId } from "@/lib/current-user";
 
 export default function ChatApp() {
   // Provided by app/(app)/layout.tsx from the already-validated server session.
   const currentUserId = useCurrentUserId();
 
+  // Mark this user online + keep last-seen fresh (privacy settings gate who sees it).
+  usePresenceHeartbeat();
+
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
+  const [showNewGroup, setShowNewGroup] = useState(false);
+  const [showNewChannel, setShowNewChannel] = useState(false);
+  const [groupInfoChatId, setGroupInfoChatId] = useState<string | null>(null);
+  const [channelInfoChatId, setChannelInfoChatId] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [contactsOpen, setContactsOpen] = useState(false);
+  const [discoverOpen, setDiscoverOpen] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
 
   const { data: chats = [], isLoading, isError, error, refetch } = useChats();
@@ -67,6 +86,8 @@ export default function ChatApp() {
             onBack={() => setActiveChatId(null)}
             onOpenProfile={() => {
               if (activeChat.peer) setProfileUserId(activeChat.peer.id);
+              else if (activeChat.type === "channel") setChannelInfoChatId(activeChat.id);
+              else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
               else setEditProfile(true);
             }}
           />
@@ -89,7 +110,73 @@ export default function ChatApp() {
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
         onNewChat={() => setShowNew(true)}
+        onNewGroup={() => setShowNewGroup(true)}
+        onNewChannel={() => setShowNewChannel(true)}
         onEditProfile={() => setEditProfile(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenContacts={() => setContactsOpen(true)}
+        onOpenDiscover={() => setDiscoverOpen(true)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onOpenEditProfile={() => {
+          setSettingsOpen(false);
+          setEditProfile(true);
+        }}
+        onOpenSecurity={() => {
+          setSettingsOpen(false);
+          setSecurityOpen(true);
+        }}
+      />
+
+      <SecurityModal open={securityOpen} onClose={() => setSecurityOpen(false)} />
+
+      <NewGroupModal
+        open={showNewGroup}
+        onClose={() => setShowNewGroup(false)}
+        onCreated={(id) => {
+          setActiveChatId(id);
+          setShowNewGroup(false);
+        }}
+      />
+
+      <GroupInfoModal
+        open={!!groupInfoChatId}
+        chatId={groupInfoChatId}
+        onClose={() => setGroupInfoChatId(null)}
+        onOpenProfile={(userId) => {
+          setGroupInfoChatId(null);
+          setProfileUserId(userId);
+        }}
+        onLeft={(id) => {
+          setGroupInfoChatId(null);
+          if (activeChatId === id) setActiveChatId(null);
+        }}
+      />
+
+      <ChannelInfoModal
+        open={!!channelInfoChatId}
+        chatId={channelInfoChatId}
+        onClose={() => setChannelInfoChatId(null)}
+        onOpenProfile={(userId) => {
+          setChannelInfoChatId(null);
+          setProfileUserId(userId);
+        }}
+        onLeft={(id) => {
+          setChannelInfoChatId(null);
+          if (activeChatId === id) setActiveChatId(null);
+        }}
+      />
+
+      <NewChannelModal
+        open={showNewChannel}
+        onClose={() => setShowNewChannel(false)}
+        onCreated={(id) => {
+          setActiveChatId(id);
+          setShowNewChannel(false);
+        }}
       />
 
       <EditProfileModal open={editProfile} onClose={() => setEditProfile(false)} />
@@ -98,6 +185,21 @@ export default function ChatApp() {
         open={!!profileUserId}
         onClose={() => setProfileUserId(null)}
         userId={profileUserId}
+      />
+
+      <ContactsModal
+        open={contactsOpen}
+        onClose={() => setContactsOpen(false)}
+        onOpenChat={(id) => {
+          setContactsOpen(false);
+          setActiveChatId(id);
+        }}
+      />
+
+      <DiscoverChannelsModal
+        open={discoverOpen}
+        onClose={() => setDiscoverOpen(false)}
+        onJoined={(id) => setActiveChatId(id)}
       />
     </>
   );

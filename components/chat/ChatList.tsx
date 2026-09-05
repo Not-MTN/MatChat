@@ -46,8 +46,10 @@ export function ChatList({
               ? presence.text
               : `@${c.peer.username}`
           : c.type === "group"
-            ? "group"
-            : "";
+            ? groupSubtitle(c.memberCount)
+            : c.type === "channel"
+              ? channelSubtitle(c.memberCount)
+              : "";
         const active = activeId === c.id;
 
         return (
@@ -113,6 +115,16 @@ export function ChatList({
       })}
     </div>
   );
+}
+
+function groupSubtitle(count: number | null): string {
+  if (count == null || count <= 0) return "Group";
+  return `${count} ${count === 1 ? "member" : "members"}`;
+}
+
+function channelSubtitle(count: number | null): string {
+  if (count == null || count <= 0) return "Channel";
+  return `${count} ${count === 1 ? "subscriber" : "subscribers"}`;
 }
 
 function BellIcon({ className }: { className?: string }) {

@@ -1,8 +1,11 @@
 import { z } from "zod";
 import {
+  MAX_GROUP_MEMBERS,
+  MAX_GROUP_NAME,
   MAX_MESSAGE_LENGTH,
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
+  MIN_GROUP_NAME,
 } from "@/lib/constants";
 
 /**
@@ -18,21 +21,83 @@ export const createChatSchema = z.object({
   userId: z.uuid("userId must be a valid user id"),
 });
 
-export const sendMessageSchema = z.object({
-  chatId: z.uuid("chatId must be a valid chat id"),
-  content: z
+/**
+ * Attachment URLs are rendered straight into the DOM as `<a href>` / `<img
+ * src>` / `<video src>` (see components/chat/MessageMedia.tsx). The upload
+ * flow only ever produces `https://…` (S3-compatible object storage) or a
+ * same-origin relative `/api/files/…` URL, so anything else is suspicious.
+ * Without a guard, a message participant could post a `javascript:`/`data:`
+ * URL that executes in a recipient's browser when the file/photo link is
+ * clicked — a cross-user stored-XSS vector. Accept only those two shapes.
+ */
+export function isSafeMediaUrl(url: string): boolean {
+  // Same-origin relative (local dev backend): /api/files/…
+  if (url.startsWith("/") && !url.startsWith("//")) return true;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+const attachmentMetaSchema = z.object({
+  type: z.enum(["photo", "video", "audio", "voice", "video_message", "document"]),
+  /** Object-storage key (null for legacy rows / when unavailable). */
+  key: z.string().max(300).nullable().optional(),
+  /** Browser-loadable URL (may be relative for the local dev backend). */
+  url: z
     .string()
-    .trim()
-    .min(1, "Message cannot be empty")
-    .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
-  replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
+    .min(1)
+    .max(2000)
+    .refine(isSafeMediaUrl, "Attachment URL must be http(s) or same-origin"),
+  filename: z.string().max(255).nullable().optional(),
+  mimeType: z.string().max(120).nullable().optional(),
+  size: z.number().int().min(0).nullable().optional(),
+  width: z.number().int().min(1).max(20000).nullable().optional(),
+  height: z.number().int().min(1).max(20000).nullable().optional(),
+  duration: z.number().int().min(0).max(86_400_000).nullable().optional(),
 });
+
+/**
+ * A message is either plain text (`content`) or carries media/file metadata
+ * (`attachments`, with optional caption in `content`). This covers both.
+ */
+export const sendMessageSchema = z
+  .object({
+    chatId: z.uuid("chatId must be a valid chat id"),
+    content: z
+      .string()
+      .trim()
+      .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`)
+      .optional(),
+    type: z.enum(["text", "photo", "video", "audio", "voice", "video_message", "document"]).optional(),
+    replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
+    attachments: z.array(attachmentMetaSchema).max(30).optional(),
+  })
+  .refine((d) => (d.content?.trim()?.length ?? 0) > 0 || (d.attachments?.length ?? 0) > 0, {
+    message: "Nothing to send",
+    path: ["content"],
+  });
 
 export const updateMessageSchema = z.object({
   content: z
     .string()
     .trim()
     .min(1, "Message cannot be empty")
+    .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
+});
+
+/**
+ * Undoing a delete restores the sender's own text. A delete blanks `content`,
+ * so the client hands it back here; the same length cap as a normal message
+ * applies (an empty body would restore an empty bubble).
+ */
+export const restoreMessageSchema = z.object({
+  content: z
+    .string()
+    .trim()
+    .min(1, "Nothing to restore")
     .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
 });
 
@@ -65,6 +130,117 @@ export const searchUsersQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
 });
 
+export const updateSettingsSchema = z.object({
+  lastSeen: z.enum(["everyone", "contacts", "nobody"]).optional(),
+  readReceipts: z.boolean().optional(),
+  notificationsEnabled: z.boolean().optional(),
+});
+
+/** Minimum password length (must match Better Auth's default of 8). */
+export const PASSWORD_MIN_LENGTH = 8;
+/** Maximum password length (must match Better Auth's default of 128). */
+export const PASSWORD_MAX_LENGTH = 128;
+
+export const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, "Enter your current password"),
+    newPassword: z
+      .string()
+      .min(PASSWORD_MIN_LENGTH, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`)
+      .max(PASSWORD_MAX_LENGTH, `Password cannot exceed ${PASSWORD_MAX_LENGTH} characters`),
+  })
+  .refine((d) => d.newPassword !== d.currentPassword, {
+    message: "New password must be different from the current one",
+    path: ["newPassword"],
+  });
+
+export const revokeSessionSchema = z.object({
+  sessionId: z.string().min(1, "sessionId is required").max(200),
+});
+
+/**
+ * Deleting an account is irreversible and a prized target for an attacker who
+ * has stolen a session cookie. Require the account's current password (typed,
+ * never stored) in addition to echoing the email. The server re-verifies it
+ * against the DB hash via Better Auth's verifyPassword — see the route.
+ */
+export const deleteAccountSchema = z.object({
+  confirmation: z
+    .string()
+    .trim()
+    .min(3, "Type your email to confirm deletion")
+    .max(254),
+  password: z
+    .string()
+    .min(1, "Enter your password to confirm deletion")
+    .max(PASSWORD_MAX_LENGTH, "Password cannot exceed " + PASSWORD_MAX_LENGTH + " characters"),
+});
+
+/** One user id for group-membership operations. */
+const memberIdsSchema = (max: number) =>
+  z
+    .array(z.uuid("Each member must be a valid user id"))
+    .min(1, "Choose at least one person")
+    .max(max, `Cannot add more than ${max} members at once`);
+
+/** Create a group: a name plus the people to invite. */
+export const createGroupSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(MIN_GROUP_NAME, "Give your group a name")
+      .max(MAX_GROUP_NAME, `Group name cannot exceed ${MAX_GROUP_NAME} characters`),
+    memberIds: memberIdsSchema(MAX_GROUP_MEMBERS - 1),
+  })
+  // The unique set must not be empty after dropping the creator themselves
+  // (defence in depth — the route also rejects this).
+  .refine((d) => new Set(d.memberIds).size >= 1, {
+    message: "Choose at least one other person",
+    path: ["memberIds"],
+  });
+
+/** Promote/demote a member's role (owner only). */
+export const setRoleSchema = z.object({
+  role: z.enum(["admin", "member"]),
+});
+
+/** Rename a group. */
+export const renameGroupSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(MIN_GROUP_NAME, "Group name cannot be empty")
+    .max(MAX_GROUP_NAME, `Group name cannot exceed ${MAX_GROUP_NAME} characters`),
+});
+
+/** Add members to an existing group. */
+export const addMembersSchema = z.object({
+  memberIds: memberIdsSchema(MAX_GROUP_MEMBERS),
+});
+
+/**
+ * Create a broadcast channel. Only the owner posts; subscribers read/react.
+ * Unlike a group, a channel may start with just the owner (no initial
+ * subscribers) and grow over time.
+ */
+export const createChannelSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(MIN_GROUP_NAME, "Give your channel a name")
+    .max(MAX_GROUP_NAME, `Channel name cannot exceed ${MAX_GROUP_NAME} characters`),
+  description: z
+    .string()
+    .trim()
+    .max(200, "Channel description cannot exceed 200 characters")
+    .optional(),
+  memberIds: z
+    .array(z.uuid("Each subscriber must be a valid user id"))
+    .max(MAX_GROUP_MEMBERS - 1, `Cannot add more than ${MAX_GROUP_MEMBERS - 1} people at once`)
+    .optional(),
+});
+
 export const updateProfileSchema = z.object({
   displayName: z
     .string()
@@ -79,4 +255,64 @@ export const updateProfileSchema = z.object({
       z.null(),
     ])
     .optional(),
+  /** Short current-status line shown under your name. */
+  status: z.string().trim().max(80, "Status cannot exceed 80 characters").optional(),
+  /** Free-text pronouns, e.g. "she/her". */
+  pronouns: z.string().trim().max(40, "Pronouns cannot exceed 40 characters").optional(),
+  /** A free-text location. */
+  location: z.string().trim().max(120, "Location cannot exceed 120 characters").optional(),
+  /** A public website; empty clears it. Kept permissive, the UI validates the URL. */
+  website: z
+    .union([
+      z.string().trim().max(200, "Website cannot exceed 200 characters"),
+      z.literal("").transform(() => null),
+    ])
+    .optional(),
+})
+  /**
+   * `image` is rendered straight into <img src> everywhere the profile appears.
+   * An upload produces a same-origin /api/files/… path or an https object-store
+   * URL; anything else (javascript:, data:) is rejected here rather than
+   * trusted from the client.
+   */
+  .refine((v) => v.image == null || v.image === "" || isSafeMediaUrl(v.image), {
+    message: "Profile photo must be an http(s) URL or an uploaded file",
+    path: ["image"],
+  });
+
+/* ── Contacts ────────────────────────────────────────────────────────────── */
+
+/** Add a single person to your saved contacts by their user id. */
+export const addContactSchema = z.object({
+  userId: z.uuid("userId must be a valid user id"),
+});
+
+/** One imported address-book entry, matched against MatChat by email/username. */
+export const importContactSchema = z
+  .object({
+    email: z
+      .union([
+        z.string().trim().email("Not a valid email").max(254),
+        z.literal("").transform(() => undefined),
+      ])
+      .optional(),
+    username: z.string().trim().max(64).optional(),
+  })
+  .refine((d) => d.email || d.username, {
+    message: "Each contact needs an email or username",
+    path: ["_"],
+  });
+
+/** Cap a single import (address books can be large, but stay bounded). */
+export const MAX_IMPORT_CONTACTS = 500;
+
+/** Import an address book (vCard/CSV) and save the people who are on MatChat. */
+export const importContactsSchema = z.object({
+  people: z.array(importContactSchema).min(1, "No contacts to import").max(MAX_IMPORT_CONTACTS),
+});
+
+/** Edit a saved contact's private nickname/note. */
+export const updateContactSchema = z.object({
+  nickname: z.string().trim().max(64, "Nickname cannot exceed 64 characters").optional(),
+  note: z.string().trim().max(500, "Note cannot exceed 500 characters").optional(),
 });

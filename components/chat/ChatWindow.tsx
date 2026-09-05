@@ -537,9 +537,17 @@ export function ChatWindow({
     el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
   }, [draft]);
 
+  /**
+   * Calls are not implemented, and saying "coming soon" would be a promise the
+   * project cannot currently keep: 1:1 WebRTC needs signalling this stack has
+   * no way to deliver (the realtime bus is per-instance and its cross-instance
+   * fallback carries no payload) plus a TURN relay, which is unprovisioned.
+   * docs/CALLS.md is the design and infrastructure spec. Until that exists, the
+   * control states plainly that it is unavailable rather than implying a date.
+   */
   const notAvailable = (what: string) =>
-    toast(what, {
-      description: "This isn't wired up yet — coming soon.",
+    toast(`${what} aren't available`, {
+      description: "This build has no calling infrastructure yet.",
     });
 
   const startReply = useCallback((message: MessageRow) => {
@@ -918,12 +926,21 @@ export function ChatWindow({
           </span>
         </button>
 
-        <IconButton label="Voice call" onClick={() => notAvailable("Voice calls")}>
-          <Phone />
-        </IconButton>
-        <IconButton label="Video call" onClick={() => notAvailable("Video calls")}>
-          <Video />
-        </IconButton>
+        {/*
+          Only offered in direct chats: a 1:1 call has no meaning in a group or
+          a broadcast channel, and showing a dead control there is worse than
+          showing none.
+        */}
+        {chat?.type === "direct" && (
+          <>
+            <IconButton label="Voice call (unavailable)" onClick={() => notAvailable("Voice calls")}>
+              <Phone />
+            </IconButton>
+            <IconButton label="Video call (unavailable)" onClick={() => notAvailable("Video calls")}>
+              <Video />
+            </IconButton>
+          </>
+        )}
         <IconButton label="Chat info" onClick={onOpenProfile}>
           <MoreVert />
         </IconButton>

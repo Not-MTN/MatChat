@@ -10,7 +10,7 @@
  * they are checked here against real rendered React in a DOM (jsdom), driving
  * the actual components — not a copy of their logic.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 
 // ── DOM first: React and the components read these at import time ────────────
@@ -1601,6 +1601,60 @@ async function main() {
     check(
       !windowSrc.includes("setReactionAnchor(") && !windowSrc.includes("setEmojiAnchor("),
       "…and ChatWindow no longer pokes at their internals directly"
+    );
+  }
+
+  // ══ 15. CALLS: HONEST ABSENCE (Phase 13) ═════════════════════════════════════
+  section("15. Calls: the feature is absent, and says so");
+
+  {
+    const windowSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+
+    // Phase 13 concluded that 1:1 WebRTC cannot be delivered honestly on this
+    // stack yet: signalling has no cross-instance payload path, and there is no
+    // TURN relay (15-30% of consumer connections need one). The controls must
+    // therefore not imply the feature exists or is imminent.
+    check(
+      !/description:\s*"[^"]*coming soon/i.test(windowSrc),
+      "no user-facing copy promises the feature is 'coming soon'"
+    );
+    check(
+      windowSrc.includes("aren't available") &&
+        windowSrc.includes("no calling infrastructure"),
+      "…they state plainly that calling is unavailable in this build"
+    );
+    check(
+      windowSrc.includes('label="Voice call (unavailable)"') &&
+        windowSrc.includes('label="Video call (unavailable)"'),
+      "the unavailability is in the accessible name, not only the toast"
+    );
+    check(
+      windowSrc.includes('{chat?.type === "direct" && ('),
+      "call buttons appear only in direct chats, never in groups or channels"
+    );
+
+    // No half-built calling surface may creep in without the infrastructure.
+    check(
+      !existsSync(new URL("../app/api/calls", import.meta.url)),
+      "no calling API exists while its prerequisites are unmet"
+    );
+    check(
+      !/new RTCPeerConnection|getUserMedia\(/.test(windowSrc),
+      "no WebRTC media code is wired into the chat window"
+    );
+
+    // The decision has to be written down, or it reads as an oversight.
+    const spec = readFileSync(new URL("../docs/CALLS.md", import.meta.url), "utf8");
+    check(
+      spec.includes("Status: not implemented"),
+      "docs/CALLS.md records the status unambiguously"
+    );
+    check(
+      spec.includes("TURN") && spec.includes("call_signals"),
+      "…and specifies both blockers: the TURN relay and the signalling design"
     );
   }
 

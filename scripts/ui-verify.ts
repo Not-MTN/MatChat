@@ -1362,6 +1362,92 @@ async function main() {
     );
   }
 
+
+  section("13. Advanced channels: view counts and visibility controls");
+
+  {
+    // formatViews is not exported, so exercise the rendered output instead:
+    // a channel post shows an eye + count, a DM message shows neither.
+    const src = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      src.includes("viewCount={message.viewCount ?? null}"),
+      "bubbles pass the post's view count down to the time row"
+    );
+    check(
+      src.includes("viewCount !== null && viewCount > 0"),
+      "the eye is drawn only when there is a real count to show"
+    );
+    check(
+      src.includes('chat?.type !== "channel") return'),
+      "views are reported for channels only, never for groups or DMs"
+    );
+    check(
+      src.includes("viewedIds") && src.includes("seen.has(m.id)"),
+      "already-reported posts are not re-reported on every poll"
+    );
+    check(
+      src.includes('document.visibilityState !== "visible"'),
+      "a backgrounded tab does not register views"
+    );
+  }
+
+  {
+    const src = readFileSync(
+      new URL("../components/groups/ChannelInfoModal.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      src.includes("Public channel") && src.includes("toggleVisibility"),
+      "the channel modal offers a public/private toggle"
+    );
+    check(
+      src.includes("Hidden from Discover — reachable by invite link only."),
+      "…and explains what private actually means"
+    );
+    check(
+      src.includes('{owner && <InviteLinks chatId={chatId} kind="channel" />}'),
+      "invite links are offered to the channel owner"
+    );
+    check(
+      src.includes("MAX_CHANNEL_MEMBERS"),
+      "the channel uses the audience-sized cap, not the group cap"
+    );
+  }
+
+  {
+    const src = readFileSync(
+      new URL("../components/channels/DiscoverChannelsModal.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      src.includes('aria-label="Search channels"'),
+      "the discovery directory has a labelled search field"
+    );
+    check(
+      src.includes("No channels match that search"),
+      "…and an honest empty state when a search finds nothing"
+    );
+  }
+
+  {
+    // The shared invite component must serve both kinds from one implementation.
+    const src = readFileSync(
+      new URL("../components/groups/InviteLinks.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      src.includes('kind: "group" | "channel"'),
+      "invite-link management is shared between groups and channels"
+    );
+    check(
+      src.includes("useChannelInvites") && src.includes("useGroupInvites"),
+      "…while keeping a separate cache key per kind"
+    );
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

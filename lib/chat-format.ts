@@ -322,6 +322,8 @@ export interface GroupDetail {
   onlyAdminsPost?: boolean;
   /** Ordinary members may also change name, photo, description and membership. */
   allowMembersEdit?: boolean;
+  /** Channels only: listed in the discovery directory and open to anyone. */
+  isPublic?: boolean;
 }
 
 /** A full group chat title used by the empty-state / header before detail loads. */
@@ -438,6 +440,11 @@ export interface MessageRow {
   pending?: boolean;
   /** Sending failed; the row stays visible and can be retried or discarded. */
   failed?: boolean;
+  /**
+   * How many people have seen this post. Channels only — null everywhere else,
+   * where per-message view tracking would be surveillance rather than a feature.
+   */
+  viewCount?: number | null;
 }
 
 /** Id prefix for optimistic rows that have no server id yet. */

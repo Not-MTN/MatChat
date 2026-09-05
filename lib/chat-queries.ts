@@ -60,6 +60,7 @@ export const chatKeys = {
   sessions: ["security", "sessions"] as const,
   groupDetail: (chatId: string) => ["group", chatId] as const,
   groupInvites: (chatId: string) => ["group", chatId, "invites"] as const,
+  channelInvites: (chatId: string) => ["channel", chatId, "invites"] as const,
   channelDetail: (chatId: string) => ["channel", chatId] as const,
   contacts: ["contacts"] as const,
   discoverChannels: ["channels", "discover"] as const,
@@ -1215,10 +1216,118 @@ export function useDebouncedValue<T>(value: T, delayMs: number): T {
 // ── Channels: directory, join, delete ───────────────────────────────────────
 
 /** Public broadcast channels the caller can join (not yet subscribed). */
-export function useDiscoverChannels() {
+/** Update a channel's description, photo and/or visibility. */
+/** Promote a subscriber to channel admin (may broadcast), or demote them. */
+export function useSetChannelMemberRole(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, role }: { userId: string; role: "admin" | "member" }) =>
+      patchJson<GroupDetail>(
+        `/api/channels/${encodeURIComponent(chatId!)}/members/${encodeURIComponent(userId)}`,
+        { role }
+      ),
+    onSuccess: () => {
+      if (!chatId) return;
+      queryClient.invalidateQueries({ queryKey: chatKeys.channelDetail(chatId) });
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+export function useUpdateChannel(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: {
+      description?: string | null;
+      image?: string | null;
+      isPublic?: boolean;
+    }) => putJson<GroupDetail>(`/api/channels/${encodeURIComponent(chatId!)}`, fields),
+    onSuccess: () => {
+      if (!chatId) return;
+      queryClient.invalidateQueries({ queryKey: chatKeys.channelDetail(chatId) });
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      queryClient.invalidateQueries({ queryKey: chatKeys.discoverChannels });
+    },
+  });
+}
+
+/** Live invite links for a channel. Moderators only; the API enforces that. */
+export function useChannelInvites(chatId: string | null, enabled = true) {
   return useQuery({
-    queryKey: chatKeys.discoverChannels,
-    queryFn: () => getJson<ChannelDirectoryEntry[]>("/api/channels"),
+    queryKey: chatKeys.channelInvites(chatId ?? ""),
+    queryFn: () =>
+      getJson<{ invites: ChatInvite[] }>(`/api/channels/${encodeURIComponent(chatId!)}/invites`),
+    enabled: !!chatId && enabled,
+  });
+}
+
+/** Mint a channel invite link. */
+export function useCreateChannelInvite(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (options: { expiresInMinutes?: number | null; maxUses?: number | null }) =>
+      postJson<{ invite: ChatInvite }>(
+        `/api/channels/${encodeURIComponent(chatId!)}/invites`,
+        options
+      ),
+    onSuccess: () =>
+      chatId && queryClient.invalidateQueries({ queryKey: chatKeys.channelInvites(chatId) }),
+  });
+}
+
+/** Revoke a channel invite link. */
+export function useRevokeChannelInvite(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (inviteId: string) => {
+      const res = await fetch(
+        `/api/channels/${encodeURIComponent(chatId!)}/invites/${encodeURIComponent(inviteId)}`,
+        { method: "DELETE" }
+      );
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+      return body as { ok: true };
+    },
+    onSuccess: () =>
+      chatId && queryClient.invalidateQueries({ queryKey: chatKeys.channelInvites(chatId) }),
+  });
+}
+
+export function useDiscoverChannels(query = "") {
+  const term = query.trim();
+  return useQuery({
+    queryKey: [...chatKeys.discoverChannels, term] as const,
+    queryFn: () =>
+      getJson<ChannelDirectoryEntry[]>(
+        term ? `/api/channels?q=${encodeURIComponent(term)}` : "/api/channels"
+      ),
+    // Keep the previous list on screen while a new search resolves, so typing
+    // does not flash an empty directory between keystrokes.
+    placeholderData: (prev) => prev,
+  });
+}
+
+/**
+ * Report channel posts as seen.
+ *
+ * Deliberately fire-and-forget: a failed view report is not something to
+ * interrupt the reader about, and it will be retried the next time the same
+ * posts are on screen.
+ */
+export function useRecordViews(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (messageIds: string[]) =>
+      postJson<{ recorded: number }>(`/api/chats/${encodeURIComponent(chatId!)}/views`, {
+        messageIds,
+      }),
+    onSuccess: (result) => {
+      // Only disturb the cache when something was actually new.
+      if (chatId && result.recorded > 0) {
+        queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
+      }
+    },
+    onError: () => {},
   });
 }
 

@@ -455,3 +455,29 @@ export const inviteCodeSchema = z
   .min(8, "Invalid invite code")
   .max(64, "Invalid invite code")
   .regex(/^[A-Za-z0-9_-]+$/, "Invalid invite code");
+
+/**
+ * Update a channel's description, photo and/or visibility. Mirrors
+ * updateGroupSchema but swaps the group permissions for the public/private
+ * flag, which is the only setting a broadcast channel has.
+ */
+export const updateChannelSchema = z
+  .object({
+    description: z
+      .string()
+      .trim()
+      .max(MAX_GROUP_DESCRIPTION, `Description cannot exceed ${MAX_GROUP_DESCRIPTION} characters`)
+      .nullable()
+      .optional(),
+    image: z.string().trim().max(512).nullable().optional(),
+    isPublic: z.boolean().optional(),
+  })
+  .refine((d) => Object.keys(d).length > 0, { message: "Nothing to update" });
+
+/** Report which channel posts the reader has seen. */
+export const recordViewsSchema = z.object({
+  messageIds: z
+    .array(z.uuid("Each message must be a valid id"))
+    .min(1, "Nothing to record")
+    .max(MAX_MESSAGES_PER_PAGE, "Too many messages in one report"),
+});

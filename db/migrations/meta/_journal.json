@@ -106,6 +106,13 @@
       "when": 1788900006000,
       "tag": "0014_advanced_groups",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1788900007000,
+      "tag": "0015_advanced_channels",
+      "breakpoints": true
     }
   ]
 }

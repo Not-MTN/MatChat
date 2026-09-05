@@ -7,6 +7,7 @@ import {
   chats,
   chatInvites,
   chatParticipants,
+  messageViews,
   contacts,
   loginEvents,
   messages,
@@ -70,6 +71,7 @@ import type {
 import { DEFAULT_PRIVACY } from "@/lib/chat-format";
 import {
   INVITE_CODE_BYTES,
+  MAX_CHANNEL_MEMBERS,
   MAX_INVITES_PER_CHAT,
   PRESENCE_ONLINE_THRESHOLD_MS,
   SYSTEM_MESSAGE_TTL_MS,
@@ -1318,11 +1320,15 @@ const messageSelect = {
   senderUsername: users.username,
   senderName: users.name,
   senderImage: users.image,
+  // Lets hydrateMessages tell a broadcast from a conversation without paying
+  // for another round trip; stripped before the row reaches the client.
+  chatType: chats.type,
 } as const;
 
 type RawMessageRow = {
   id: string;
   chatId: string;
+  chatType?: string | null;
   senderId: string;
   content: string | null;
   type: string;
@@ -1370,10 +1376,15 @@ function toMessageRow(
     reactions?: MessageRow["reactions"];
     replyTo?: RawReplyPreview | null;
     attachments?: MessageRow["attachments"];
+    viewCount?: number | null;
   } = {}
 ): MessageRow {
+  // chatType is an internal hint for hydrateMessages; it must not reach the
+  // client, so it is dropped rather than spread onto the wire row.
+  const rest = { ...m };
+  delete rest.chatType;
   return {
-    ...m,
+    ...rest,
     replyTo: opts.replyTo
       ? {
           ...opts.replyTo,
@@ -1382,6 +1393,7 @@ function toMessageRow(
       : null,
     reactions: opts.reactions ?? [],
     attachments: opts.attachments ?? [],
+    viewCount: opts.viewCount ?? null,
     createdAt: m.createdAt.toISOString(),
     editedAt: m.editedAt?.toISOString() ?? null,
     deletedAt: m.deletedAt?.toISOString() ?? null,
@@ -1391,7 +1403,11 @@ function toMessageRow(
   };
 }
 
-async function hydrateMessages(db: Db, rows: RawMessageRow[], currentUserId: string): Promise<MessageRow[]> {
+async function hydrateMessages(
+  db: Db,
+  rows: RawMessageRow[],
+  currentUserId: string
+): Promise<MessageRow[]> {
   if (rows.length === 0) return [];
 
   const messageIds = rows.map((r) => r.id);
@@ -1455,6 +1471,16 @@ async function hydrateMessages(db: Db, rows: RawMessageRow[], currentUserId: str
     }
   }
 
+  // View counts are a channel affordance only: in a group or DM the number of
+  // people who opened a message is surveillance, not a feature. One extra query
+  // for the page, and only when the chat is actually a channel.
+  // `chatType` rides along on the row's existing join, so establishing this
+  // costs no extra query and a page keeps its constant query count.
+  let viewMap = new Map<string, number>();
+  if (rows[0]?.chatType === "channel") {
+    viewMap = await messageViewCounts(db, messageIds);
+  }
+
   return rows.map((row) => {
     const byEmoji = reactionMap.get(row.id);
     const reactionSummary = byEmoji
@@ -1464,6 +1490,7 @@ async function hydrateMessages(db: Db, rows: RawMessageRow[], currentUserId: str
       reactions: reactionSummary,
       replyTo: row.replyToId ? replyMap.get(row.replyToId) ?? null : null,
       attachments: attachmentMap.get(row.id) ?? [],
+      viewCount: viewMap.get(row.id) ?? null,
     });
   });
 }
@@ -1483,6 +1510,7 @@ export async function listMessages(
     .select(messageSelect)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(eq(messages.chatId, chatId))
     .orderBy(desc(messages.createdAt))
     .limit(capped);
@@ -1655,6 +1683,7 @@ export async function listMessagesBefore(
     .select(messageSelect)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(
       and(
         eq(messages.chatId, chatId),
@@ -1686,6 +1715,7 @@ export async function listMessagesSince(
     .select(messageSelect)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(
       and(
         eq(messages.chatId, chatId),
@@ -1791,6 +1821,7 @@ export async function getMessageForUser(
     .select(messageSelect)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
     .innerJoin(chatParticipants, eq(chatParticipants.chatId, messages.chatId))
     .where(and(eq(messages.id, messageId), eq(chatParticipants.userId, userId)))
     .limit(1);
@@ -2261,6 +2292,7 @@ export async function getGroupDetail(
       createdAt: chats.createdAt,
       onlyAdminsPost: chats.onlyAdminsPost,
       allowMembersEdit: chats.allowMembersEdit,
+      isPublic: chats.isPublic,
     })
     .from(chats)
     .where(eq(chats.id, chatId))
@@ -2314,6 +2346,7 @@ export async function getGroupDetail(
     members,
     onlyAdminsPost: !!chat.onlyAdminsPost,
     allowMembersEdit: !!chat.allowMembersEdit,
+    isPublic: !!chat.isPublic,
   };
 }
 
@@ -2351,7 +2384,8 @@ export async function addGroupMembers(
 
   const toAdd = Array.from(new Set(memberIds)).filter((id) => !have.has(id));
   if (toAdd.length === 0) return "no-op";
-  if (have.size + toAdd.length > MAX_GROUP_MEMBERS) return "full";
+  const memberCap = kind === "channel" ? MAX_CHANNEL_MEMBERS : MAX_GROUP_MEMBERS;
+  if (have.size + toAdd.length > memberCap) return "full";
 
   await db.insert(chatParticipants).values(
     toAdd.map((userId) => ({ chatId, userId, role: "member" }))
@@ -2525,7 +2559,9 @@ export async function mayPostInChat(
   const role = await getParticipantRole(db, chatId, userId);
   if (!role) return "no-member";
 
-  if (type === "channel") return role === "owner" ? "ok" : "read-only-channel";
+  // In a broadcast channel the owner and any admin may post; subscribers read
+  // and react. Admins were previously a role with no power at all here.
+  if (type === "channel") return isModerator(role) ? "ok" : "read-only-channel";
 
   // A group whose owner restricted posting behaves like a channel for ordinary
   // members: they still read and react, but may not send. Enforced here, the
@@ -2816,6 +2852,7 @@ export async function getPinnedMessage(
     .select(messageSelect)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(and(eq(messages.chatId, chatId), sql`${messages.pinnedAt} is not null`))
     .orderBy(desc(messages.pinnedAt))
     .limit(1);
@@ -2906,6 +2943,7 @@ export async function listMessagesAround(
       .select(messageSelect)
       .from(messages)
       .innerJoin(users, eq(users.id, messages.senderId))
+      .innerJoin(chats, eq(chats.id, messages.chatId))
       .where(eq(messages.id, messageId))
       .limit(1),
     currentUserId
@@ -2993,8 +3031,16 @@ export async function forwardMessage(
 export async function listDiscoverableChannels(
   db: Db,
   viewerId: string,
-  limit: number = 20
+  limit: number = 20,
+  query?: string
 ): Promise<ChannelDirectoryEntry[]> {
+  const term = query?.trim();
+
+  // Channels owned by (or belonging to) someone in a blocking relationship with
+  // the viewer must not be advertised to them: joining is already refused, so
+  // listing them would only dangle a door that cannot open.
+  const barred = await blockedUserIds(db, viewerId);
+
   const joined = db
     .select({ chatId: chatParticipants.chatId })
     .from(chatParticipants)
@@ -3007,20 +3053,35 @@ export async function listDiscoverableChannels(
       image: chats.image,
       description: chats.description,
       createdAt: chats.createdAt,
+      createdBy: chats.createdBy,
       ownerUsername: users.username,
       ownerName: users.name,
       ownerDisplayName: users.displayName,
     })
     .from(chats)
     .innerJoin(users, eq(users.id, chats.createdBy))
-    .where(and(eq(chats.type, "channel"), notInArray(chats.id, joined)))
+    // Private channels are reachable by invite link only, so they must never
+    // surface in the directory — that is the whole meaning of "private".
+    .where(
+      and(
+        eq(chats.type, "channel"),
+        eq(chats.isPublic, true),
+        notInArray(chats.id, joined),
+        // Case-insensitive across name and description, matching the ILIKE
+        // convention the user search already uses.
+        term
+          ? or(ilike(chats.name, `%${term}%`), ilike(chats.description, `%${term}%`))
+          : undefined
+      )
+    )
     .orderBy(desc(chats.createdAt))
     .limit(Math.min(Math.max(1, Math.floor(limit)), 100));
 
-  if (rows.length === 0) return [];
+  const visible = rows.filter((r) => !r.createdBy || !barred.has(r.createdBy));
+  if (visible.length === 0) return [];
 
   // Subscriber counts for these channels, computed in JS (see listChatsForUser).
-  const channelIds = rows.map((r) => r.id);
+  const channelIds = visible.map((r) => r.id);
   const counts = new Map<string, number>();
   const partRows = await db
     .select({ chatId: chatParticipants.chatId })
@@ -3028,7 +3089,7 @@ export async function listDiscoverableChannels(
     .where(inArray(chatParticipants.chatId, channelIds));
   for (const p of partRows) counts.set(p.chatId, (counts.get(p.chatId) ?? 0) + 1);
 
-  return rows.map((r) => ({
+  return visible.map((r) => ({
     id: r.id,
     name: r.name ?? "Channel",
     image: r.image,
@@ -3048,8 +3109,24 @@ export async function joinChat(
   chatId: string,
   userId: string
 ): Promise<JoinOutcome> {
-  const [chat] = await db.select({ type: chats.type }).from(chats).where(eq(chats.id, chatId)).limit(1);
+  const [chat] = await db
+    .select({ type: chats.type, isPublic: chats.isPublic, createdBy: chats.createdBy })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
   if (!chat || chat.type !== "channel") return "not-found";
+
+  // A private channel is not open to walk-ins. Reported as "not-found" rather
+  // than "forbidden" so its existence is not confirmed to a stranger.
+  if (!chat.isPublic) return "not-found";
+
+  // Blocking must survive the channel door too: previously anyone you had
+  // blocked (or who had blocked you) could still subscribe to your channel and
+  // read everything you broadcast.
+  if (chat.createdBy) {
+    const relation = await canInteractWithUser(db, userId, chat.createdBy);
+    if (relation !== "ok") return "not-found";
+  }
 
   const [existing] = await db
     .select({ id: chatParticipants.id })
@@ -3394,6 +3471,7 @@ export async function updateGroupInfo(
     image?: string | null;
     onlyAdminsPost?: boolean;
     allowMembersEdit?: boolean;
+    isPublic?: boolean;
   },
   kind: ChatKind = "group"
 ): Promise<UpdateGroupOutcome> {
@@ -3402,22 +3480,31 @@ export async function updateGroupInfo(
   if (!role) return "not-found";
 
   const touchesPermissions =
-    fields.onlyAdminsPost !== undefined || fields.allowMembersEdit !== undefined;
+    fields.onlyAdminsPost !== undefined ||
+    fields.allowMembersEdit !== undefined ||
+    fields.isPublic !== undefined;
   if (touchesPermissions && role !== "owner") return "forbidden";
-  if (!(await mayEditGroup(db, chatId, role))) return "forbidden";
+  // Channels keep the strict moderator rule; groups may have opted members in.
+  const mayEdit =
+    kind === "group" ? await mayEditGroup(db, chatId, role) : isModerator(role);
+  if (!mayEdit) return "forbidden";
 
   const patch: Record<string, unknown> = {};
   if (fields.description !== undefined) patch.description = fields.description;
   if (fields.image !== undefined) patch.image = fields.image;
   if (fields.onlyAdminsPost !== undefined) patch.onlyAdminsPost = fields.onlyAdminsPost;
   if (fields.allowMembersEdit !== undefined) patch.allowMembersEdit = fields.allowMembersEdit;
+  if (fields.isPublic !== undefined) patch.isPublic = fields.isPublic;
   if (Object.keys(patch).length === 0) return "ok";
 
   patch.updatedAt = new Date();
   await db.update(chats).set(patch).where(eq(chats.id, chatId));
 
   // One notice per kind of change, so "changed the photo and the description"
-  // reads as two honest lines rather than one vague one.
+  // reads as two honest lines rather than one vague one. Channels are a
+  // broadcast feed — injecting housekeeping notices between an owner's posts
+  // would be noise their audience never asked for, so they are group-only.
+  if (kind !== "group") return "ok";
   if (fields.image !== undefined) {
     await recordSystemMessage(db, chatId, { kind: "photo", actor: actorId });
   }
@@ -3501,9 +3588,14 @@ export async function createChatInvite(
   chatId: string,
   actorId: string,
   options: { expiresAt?: Date | null; maxUses?: number | null } = {},
-  kind: ChatKind = "group"
+  kind: ChatKind | "any" = "any"
 ): Promise<CreateInviteOutcome> {
-  if ((await chatType(db, chatId)) !== kind) return { ok: false, reason: "not-found" };
+  const actualType = await chatType(db, chatId);
+  // Invite links work for both groups and channels; a DM has no roster to join.
+  if (actualType !== "group" && actualType !== "channel") {
+    return { ok: false, reason: "not-found" };
+  }
+  if (kind !== "any" && actualType !== kind) return { ok: false, reason: "not-found" };
   const role = await getParticipantRole(db, chatId, actorId);
   if (!role) return { ok: false, reason: "not-found" };
   if (!isModerator(role)) return { ok: false, reason: "forbidden" };
@@ -3656,7 +3748,9 @@ export async function redeemInvite(
   if (existing.some((e) => e.userId === userId)) {
     return { ok: true, chatId, already: true };
   }
-  if (existing.length >= MAX_GROUP_MEMBERS) return { ok: false, reason: "full" };
+  const kind = await chatType(db, chatId);
+  const cap = kind === "channel" ? MAX_CHANNEL_MEMBERS : MAX_GROUP_MEMBERS;
+  if (existing.length >= cap) return { ok: false, reason: "full" };
 
   await db.insert(chatParticipants).values({ chatId, userId, role: "member" }).onConflictDoNothing();
 
@@ -3668,6 +3762,65 @@ export async function redeemInvite(
     .set({ uses: sql`${chatInvites.uses} + 1` })
     .where(eq(chatInvites.id, resolved.invite.id));
 
-  await recordSystemMessage(db, chatId, { kind: "joined", actor: userId });
+  // Groups narrate arrivals; a broadcast channel does not (see updateGroupInfo).
+  if ((await chatType(db, chatId)) === "group") {
+    await recordSystemMessage(db, chatId, { kind: "joined", actor: userId });
+  }
   return { ok: true, chatId, already: false };
+}
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Phase 9 — advanced channels: post view counts.
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/**
+ * Record that a user has seen some channel posts.
+ *
+ * Idempotent by construction: the unique (message, user) index means reporting
+ * the same view repeatedly cannot inflate the number. Only genuine participants
+ * of the chat are counted, so a view cannot be manufactured for a channel the
+ * caller cannot even read.
+ */
+export async function recordMessageViews(
+  db: Db,
+  chatId: string,
+  userId: string,
+  messageIds: string[]
+): Promise<number> {
+  const unique = Array.from(new Set(messageIds)).filter(Boolean);
+  if (unique.length === 0) return 0;
+  if (!(await isParticipant(db, chatId, userId))) return 0;
+
+  // Never trust the ids: only messages that really belong to this chat count.
+  const own = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(eq(messages.chatId, chatId), inArray(messages.id, unique)));
+  if (own.length === 0) return 0;
+
+  const inserted = await db
+    .insert(messageViews)
+    .values(own.map((m) => ({ messageId: m.id, userId })))
+    .onConflictDoNothing()
+    .returning({ id: messageViews.id });
+  return inserted.length;
+}
+
+/** View counts for a page of messages, keyed by message id. */
+export async function messageViewCounts(
+  db: Db,
+  messageIds: string[]
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const unique = Array.from(new Set(messageIds)).filter(Boolean);
+  if (unique.length === 0) return out;
+
+  const rows = await db
+    .select({ messageId: messageViews.messageId, n: sql<number>`count(*)::int` })
+    .from(messageViews)
+    .where(inArray(messageViews.messageId, unique))
+    .groupBy(messageViews.messageId);
+  for (const r of rows) out.set(r.messageId, Number(r.n));
+  return out;
 }

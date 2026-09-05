@@ -9,9 +9,11 @@ import {
   useDeleteMessage,
   useDiscardMessage,
   useEditMessage,
+  useChannelDetail,
   useGroupDetail,
   useLoadMessageContext,
   useMarkChatRead,
+  useRecordViews,
   useMe,
   usePinnedMessage,
   useMessages,
@@ -21,7 +23,11 @@ import {
   useToggleReaction,
   type SenderInfo,
 } from "@/lib/chat-queries";
-import { MAX_MESSAGE_LENGTH, maxBytesFor } from "@/lib/constants";
+import {
+  MAX_MESSAGE_LENGTH,
+  MAX_MESSAGES_PER_PAGE,
+  maxBytesFor,
+} from "@/lib/constants";
 import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
@@ -192,23 +198,34 @@ export function ChatWindow({
     : baseSubtitle;
   const hasVisibleMessages = messages.some((message) => !message.deletedAt);
 
-  // In a broadcast channel only the owner can post; subscribers read/react.
+  // Mentions only resolve against real members, matching the server's rule.
+  // DMs need no roster: the two usernames present are the only ones possible,
+  // and asking the groups API about a DM would 404.
+  const isGroupish = chat?.type === "group" || chat?.type === "channel";
+  const isChannel = chat?.type === "channel";
+  const { data: groupDetail } = useGroupDetail(isChannel ? null : isGroupish ? chatId : null);
+  // Channels have their own detail endpoint; the groups one 404s for them.
+  const { data: channelDetail } = useChannelDetail(isChannel ? chatId : null);
+
+  // In a broadcast channel the owner and admins post; subscribers read/react.
+  // Owner AND admins may broadcast; everyone else reads. Falls back to the
+  // owner check until the roster loads, which keeps the composer hidden rather
+  // than briefly offering a send that the server would reject.
+  const myChannelRole = channelDetail?.myRole ?? null;
   const readOnlyChannel =
-    chat?.type === "channel" && chat.createdBy !== currentUserId;
+    chat?.type === "channel" &&
+    (myChannelRole
+      ? myChannelRole !== "owner" && myChannelRole !== "admin"
+      : chat.createdBy !== currentUserId);
   // Anyone who may post can pin a message (any member of a group, channel owner).
   const canPin = !!chat && !readOnlyChannel;
 
   const { data: pinnedMessage } = usePinnedMessage(chatId);
   const loadMessageContext = useLoadMessageContext(chatId);
 
-  // Mentions only resolve against real members, matching the server's rule.
-  // DMs need no roster: the two usernames present are the only ones possible,
-  // and asking the groups API about a DM would 404.
-  const isGroupish = chat?.type === "group" || chat?.type === "channel";
-  const { data: groupDetail } = useGroupDetail(isGroupish ? chatId : null);
   const peerUsername = chat?.peer?.username ?? null;
   const myUsername = me?.username ?? null;
-  const groupMembers = groupDetail?.members;
+  const groupMembers = (groupDetail ?? channelDetail)?.members;
   const memberUsernames = useMemo(() => {
     const names = new Set<string>();
     if (groupMembers) {
@@ -322,6 +339,35 @@ export function ChatWindow({
     markedUpTo.current = newest.createdAt;
     markReadMutate({ chatId, readAt: newest.createdAt });
   }, [chatId, atBottom, messages, markReadMutate]);
+
+  /**
+   * Channel posts additionally report a view, which is what lets the author see
+   * how many people read each broadcast. Mirrors the read-marking rule above:
+   * only while the tab is visible, and `viewedIds` stops the same posts being
+   * re-reported on every poll. Failures are ignored by the hook — a missed view
+   * is not worth interrupting the reader for.
+   */
+  const viewedIds = useRef<Set<string>>(new Set());
+  const recordViews = useRecordViews(chatId);
+  const recordViewsMutate = recordViews.mutate;
+
+  useEffect(() => {
+    viewedIds.current = new Set();
+  }, [chatId]);
+
+  useEffect(() => {
+    if (!chatId || chat?.type !== "channel") return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+
+    const seen = viewedIds.current;
+    const fresh = messages
+      .filter((m) => !isTempId(m.id) && !m.deletedAt && !seen.has(m.id))
+      .map((m) => m.id);
+    if (fresh.length === 0) return;
+
+    for (const id of fresh) seen.add(id);
+    recordViewsMutate(fresh.slice(0, MAX_MESSAGES_PER_PAGE));
+  }, [chatId, chat?.type, messages, recordViewsMutate]);
 
   // Returning to the tab with the thread already at the bottom counts as
   // reading it, so re-run the check when visibility changes.
@@ -1747,6 +1793,22 @@ function SystemNotice({ text }: { text: string }) {
   );
 }
 
+/** Compact view counts: 1.2K rather than 1243. */
+function formatViews(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0).replace(/\.0$/, "")}K`;
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+}
+
+function EyeGlyph() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
 function DayPill({ iso }: { iso: string }) {
   return (
     <div className="my-3 flex justify-center">
@@ -1930,6 +1992,7 @@ const Bubble = React.memo(function Bubble({
               editedAt={editedAt}
               status={status}
               onRetry={handleRetry}
+              viewCount={message.viewCount ?? null}
             />
           </div>
         </div>
@@ -2330,12 +2393,15 @@ function TimeRow({
   editedAt,
   status = "sent",
   onRetry,
+  viewCount = null,
 }: {
   mine: boolean;
   createdAt: string;
   editedAt: string | null;
   status?: DeliveryStatus;
   onRetry?: () => void;
+  /** Channel posts only; null elsewhere. */
+  viewCount?: number | null;
 }) {
   return (
     <span
@@ -2343,6 +2409,12 @@ function TimeRow({
         mine ? "text-white/70" : "text-mist/75"
       }`}
     >
+      {viewCount !== null && viewCount > 0 ? (
+        <span className="inline-flex items-center gap-0.5" title={`${viewCount} views`}>
+          <EyeGlyph />
+          {formatViews(viewCount)}
+        </span>
+      ) : null}
       {formatTime(createdAt)}
       {mine && <DeliveryMark status={status} onRetry={onRetry} />}
       {editedAt ? <em className="not-italic opacity-70">· edited</em> : null}

@@ -196,3 +196,12 @@ export const MAX_INVITES_PER_CHAT = 5;
 
 /** Longest group description we accept. */
 export const MAX_GROUP_DESCRIPTION = 500;
+
+/**
+ * Subscriber ceiling for a broadcast channel.
+ *
+ * Much higher than MAX_GROUP_MEMBERS: a group is a room where everyone talks
+ * and 50 is already unwieldy, whereas a channel is an audience, and capping an
+ * audience at 50 would defeat the point of having channels at all.
+ */
+export const MAX_CHANNEL_MEMBERS = 5000;

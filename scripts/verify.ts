@@ -53,6 +53,11 @@ import {
   updateGroupInfo,
   pruneSystemMessages,
   createChatInvite,
+  getGroupDetail,
+  listDiscoverableChannels,
+  joinChat,
+  recordMessageViews,
+  messageViewCounts,
   listChatInvites,
   revokeChatInvite,
   previewInvite,
@@ -2569,6 +2574,233 @@ async function main() {
     // An unknown code must not leak whether any group exists.
     const bogus = await previewInvite(db, "definitelynotarealcode", gwen);
     check(!bogus.ok && bogus.reason === "not-found", "an unknown invite code resolves to nothing");
+  }
+
+
+  // ══ 13. ADVANCED CHANNELS (Phase 9) ════════════════════════════════════════
+  section("13. Advanced channels: privacy, admin posting, views, discovery");
+
+  {
+    const mk = async (name: string) => {
+      const username = `c9${name}`;
+      const [u] = await db
+        .insert(schema.users)
+        .values({ email: `${username}@example.com`, username, name } as any)
+        .returning({ id: schema.users.id });
+      return u.id;
+    };
+    const nia = await mk("nia");     // channel owner
+    const omar = await mk("omar");   // admin
+    const pia = await mk("pia");     // subscriber
+    const quinn = await mk("quinn"); // outsider
+
+    const pub = await createGroupChat(db, nia, "Public Signal", [omar, pia], "channel", "daily notes");
+    await setMemberRole(db, pub, nia, omar, "admin", "channel");
+
+    // ── admins may broadcast; subscribers may not ────────────────────────────
+    check(
+      (await mayPostInChat(db, pub, nia)) === "ok",
+      "the channel owner may post"
+    );
+    check(
+      (await mayPostInChat(db, pub, omar)) === "ok",
+      "a channel admin may post — the role now carries real power"
+    );
+    check(
+      (await mayPostInChat(db, pub, pia)) === "read-only-channel",
+      "an ordinary subscriber still may not post"
+    );
+    check(
+      (await mayPostInChat(db, pub, quinn)) === "no-member",
+      "an outsider is not a member at all"
+    );
+
+    // ── discovery lists public channels only ─────────────────────────────────
+    const seenByQuinn = await listDiscoverableChannels(db, quinn, 50);
+    check(
+      seenByQuinn.some((c) => c.id === pub),
+      "a public channel appears in the discovery directory"
+    );
+    check(
+      !(await listDiscoverableChannels(db, pia, 50)).some((c) => c.id === pub),
+      "…but not to someone already subscribed"
+    );
+
+    check(
+      (await updateGroupInfo(db, pub, pia, { isPublic: false }, "channel")) === "forbidden",
+      "a subscriber cannot flip a channel to private"
+    );
+    check(
+      (await updateGroupInfo(db, pub, omar, { isPublic: false }, "channel")) === "forbidden",
+      "nor can an admin — visibility is the owner's alone"
+    );
+    check(
+      (await updateGroupInfo(db, pub, nia, { isPublic: false }, "channel")) === "ok",
+      "the owner can make the channel private"
+    );
+    check(
+      !(await listDiscoverableChannels(db, quinn, 50)).some((c) => c.id === pub),
+      "a private channel vanishes from discovery"
+    );
+    check(
+      (await joinChat(db, pub, quinn)) === "not-found",
+      "…and cannot be joined by walking up to it"
+    );
+    check(
+      (await getParticipantRole(db, pub, quinn)) === null,
+      "…so the outsider really is still outside"
+    );
+    await updateGroupInfo(db, pub, nia, { isPublic: true }, "channel");
+    check(
+      (await joinChat(db, pub, quinn)) === "ok",
+      "a public channel can be joined again once visibility is restored"
+    );
+
+    // ── blocking survives the channel door ───────────────────────────────────
+    const rex = await mk("rex");
+    await blockUser(db, nia, rex);
+    const shut = await createGroupChat(db, nia, "Blocked Out", [], "channel");
+    check(
+      (await joinChat(db, shut, rex)) === "not-found",
+      "someone the owner blocked cannot subscribe to their channel"
+    );
+    check(
+      !(await listDiscoverableChannels(db, rex, 50)).some((c) => c.id === shut),
+      "…and does not even see it listed"
+    );
+    await unblockUser(db, nia, rex);
+    check(
+      (await joinChat(db, shut, rex)) === "ok",
+      "unblocking restores the ability to subscribe"
+    );
+
+    // ── description editing ──────────────────────────────────────────────────
+    check(
+      (await updateGroupInfo(db, pub, pia, { description: "hijacked" }, "channel")) ===
+        "forbidden",
+      "a subscriber cannot rewrite the channel description"
+    );
+    check(
+      (await updateGroupInfo(db, pub, omar, { description: "notes and links" }, "channel")) ===
+        "ok",
+      "an admin can edit the channel description"
+    );
+    const chDetail = await getGroupDetail(db, pub, nia, "channel");
+    check(chDetail?.description === "notes and links", "…and the change sticks");
+    check(chDetail?.isPublic === true, "channel detail reports its visibility");
+
+    // A channel must NOT accumulate group-style service messages.
+    const chSystem = (
+      await db.select().from(schema.messages).where(eq(schema.messages.chatId, pub))
+    ).filter((m: any) => m.type === "system");
+    check(
+      chSystem.length === 0,
+      "channels stay free of service messages — a broadcast is not a group chat",
+      `found=${chSystem.length}`
+    );
+
+    // ── view counts ──────────────────────────────────────────────────────────
+    const post = await createMessage(db, pub, nia, "first broadcast");
+    check(
+      (await recordMessageViews(db, pub, pia, [post.id])) === 1,
+      "a subscriber's view is recorded"
+    );
+    check(
+      (await recordMessageViews(db, pub, pia, [post.id])) === 0,
+      "…and re-reporting the same view changes nothing (idempotent)"
+    );
+    check(
+      (await messageViewCounts(db, [post.id])).get(post.id) === 1,
+      "the view count reflects one viewer"
+    );
+    await recordMessageViews(db, pub, omar, [post.id]);
+    check(
+      (await messageViewCounts(db, [post.id])).get(post.id) === 2,
+      "a second viewer increments the count"
+    );
+
+    const intruder = await mk("sven");
+    check(
+      (await recordMessageViews(db, pub, intruder, [post.id])) === 0,
+      "a non-member cannot register a view"
+    );
+    check(
+      (await messageViewCounts(db, [post.id])).get(post.id) === 2,
+      "…and the count is untouched by the attempt"
+    );
+
+    // Ids from another chat must not be counted against this one.
+    const elsewhere = await createDirectChat(db, nia, pia);
+    const foreign = await createMessage(db, elsewhere, nia, "unrelated");
+    check(
+      (await recordMessageViews(db, pub, pia, [foreign.id])) === 0,
+      "a message id from another chat cannot be viewed through this one"
+    );
+
+    // Channel messages carry the count; a DM never does.
+    const chPage = await listMessages(db, pub, nia);
+    const posted = chPage.find((m) => m.id === post.id);
+    check(posted?.viewCount === 2, "channel messages expose their view count", `v=${posted?.viewCount}`);
+    const dmPage = await listMessages(db, elsewhere, nia);
+    check(
+      dmPage.every((m) => m.viewCount === null),
+      "DM messages never expose view counts — that would be surveillance"
+    );
+
+    // ── directory search ─────────────────────────────────────────────────────
+    await createGroupChat(db, nia, "Rust Weekly", [], "channel", "systems programming");
+    await createGroupChat(db, nia, "Baking Club", [], "channel", "sourdough and rye");
+    const hits = await listDiscoverableChannels(db, quinn, 50, "rust");
+    check(
+      hits.length === 1 && hits[0].name === "Rust Weekly",
+      "the directory can be searched by name, case-insensitively",
+      hits.map((h) => h.name).join(",")
+    );
+    const byDesc = await listDiscoverableChannels(db, quinn, 50, "SOURDOUGH");
+    check(
+      byDesc.length === 1 && byDesc[0].name === "Baking Club",
+      "…and by description, also case-insensitively"
+    );
+    check(
+      (await listDiscoverableChannels(db, quinn, 50, "zzzznope")).length === 0,
+      "a search with no matches returns nothing rather than everything"
+    );
+
+    // ── invite links work for channels too ───────────────────────────────────
+    const chInvite = await createChatInvite(db, pub, nia, {}, "channel");
+    check(chInvite.ok, "a channel owner can mint an invite link");
+    if (chInvite.ok) {
+      const newcomer = await mk("tess");
+      const r = await redeemInvite(db, chInvite.invite.code, newcomer);
+      check(r.ok && r.chatId === pub, "an invite link admits someone to a channel");
+      check(
+        (await getParticipantRole(db, pub, newcomer)) === "member",
+        "…as a subscriber, not a broadcaster"
+      );
+      check(
+        (await mayPostInChat(db, pub, newcomer)) === "read-only-channel",
+        "…who still cannot post"
+      );
+      const chSys2 = (
+        await db.select().from(schema.messages).where(eq(schema.messages.chatId, pub))
+      ).filter((m: any) => m.type === "system");
+      check(
+        chSys2.length === 0,
+        "joining a channel by link posts no service message either"
+      );
+    }
+
+    // A private channel's link still works — that is the point of it.
+    await updateGroupInfo(db, pub, nia, { isPublic: false }, "channel");
+    const privLink = await createChatInvite(db, pub, nia, {}, "channel");
+    if (privLink.ok) {
+      const viaLink = await mk("ugo");
+      const r = await redeemInvite(db, privLink.invite.code, viaLink);
+      check(
+        r.ok && (await getParticipantRole(db, pub, viaLink)) === "member",
+        "a private channel is still reachable by its invite link"
+      );
+    }
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

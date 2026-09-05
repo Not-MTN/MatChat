@@ -17,9 +17,17 @@ export async function GET(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
 
-  const limitRaw = new URL(req.url).searchParams.get("limit");
+  const params = new URL(req.url).searchParams;
+  const limitRaw = params.get("limit");
   const limit = limitRaw ? Number(limitRaw) : 20;
-  const directory = await listDiscoverableChannels(db, user.id, Number.isFinite(limit) ? limit : 20);
+  // Free-text filter over name and description; absent/blank means "browse".
+  const q = params.get("q")?.trim() || undefined;
+  const directory = await listDiscoverableChannels(
+    db,
+    user.id,
+    Number.isFinite(limit) ? limit : 20,
+    q
+  );
   return NextResponse.json(directory);
 }
 

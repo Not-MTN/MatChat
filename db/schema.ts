@@ -140,6 +140,12 @@ export const chats = pgTable("chats", {
    */
   onlyAdminsPost: boolean("only_admins_post").default(false).notNull(),
   allowMembersEdit: boolean("allow_members_edit").default(false).notNull(),
+  /**
+   * Channels only. A public channel appears in the discovery directory and can
+   * be joined by anyone; a private one is reachable by invite link alone.
+   * Defaults to true, which is how every existing channel already behaves.
+   */
+  isPublic: boolean("is_public").default(true).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
@@ -255,6 +261,25 @@ export const attachments = pgTable("attachments", {
 }, (table) => ({
   // Attachments are always fetched by their parent message(s).
   messageIdx: index("attachments_message_id_idx").on(table.messageId),
+}));
+
+/**
+ * Who has seen a channel post.
+ *
+ * One row per (message, viewer). Channels are broadcasts, so the interesting
+ * number is how many people saw a post — unlike a DM, where per-person read
+ * receipts matter. The unique index makes recording a view idempotent, so the
+ * client can report freely without inflating the count.
+ */
+export const messageViews = pgTable("message_views", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  messageId: uuid("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  viewedAt: timestamp("viewed_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  unique: uniqueIndex("message_views_unique").on(table.messageId, table.userId),
+  // Counting views for a page of messages.
+  messageIdx: index("message_views_message_idx").on(table.messageId),
 }));
 
 export const reactions = pgTable("reactions", {

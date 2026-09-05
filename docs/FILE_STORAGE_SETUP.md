@@ -3,20 +3,42 @@
 MatChat lets you send **photos, videos, voice messages, video messages, songs/audio
 and any document**. The rule that keeps your database small is simple:
 
-> **File bytes never touch the database.** Postgres stores one tiny metadata row
-> per file (type, URL, size, mime, duration). The actual bytes live in **object
-> storage**.
+Attachments keep one tiny metadata row in Postgres (type, URL, size, mime,
+duration). The **bytes** live in an object store, picked automatically from
+whatever the environment offers — most capable first:
 
-Two storage backends are supported, chosen automatically:
+| # | Backend | Used when | Where bytes live | Per-file limit |
+|---|---|---|---|---|
+| 1 | **S3-compatible** | `STORAGE_*` vars set | AWS S3 / Cloudflare R2 / MinIO / Supabase | 20–200 MB by type |
+| 2 | **Vercel Blob** | `BLOB_READ_WRITE_TOKEN` set | Vercel Blob store | 20–200 MB by type |
+| 3 | **Local disk** (dev / demo) | the upload folder is writable | `.data/uploads` (or `STORAGE_UPLOAD_DIR`) | 20–200 MB by type |
+| 4 | **Postgres** `file_objects` | none of the above | a `bytea` row in your existing DB | **4 MB** |
 
-| Backend | When it's used | Where bytes live |
-|---|---|---|
-| **Local** (dev / demo) | No `STORAGE_*` env vars set | a folder on disk (`.data/uploads`) |
-| **S3-compatible cloud** | `STORAGE_*` vars are set | AWS S3 / Cloudflare R2 / MinIO / Supabase Storage |
+So the feature works **out of the box everywhere**, with no storage account:
 
-So the feature already works in the demo with local storage — nothing depends on
-cloud credentials. When you're ready, adding ~6 environment variables on Vercel
-switches the whole app to cloud storage with **no code changes**.
+* in local dev / the demo it writes to disk (fast, and files survive restarts);
+* on a serverless host (Vercel, Lambda, …) the filesystem is read-only — and even
+  a writable `/tmp` is thrown away between invocations — so it falls back to the
+  `file_objects` table instead of failing. **This is what used to break every
+  upload**: the local-disk backend was the only fallback, so `POST /api/uploads`
+  returned `500 Upload failed` on Vercel and images/voice notes never sent.
+
+The Postgres fallback is capped at 4 MB per file (serverless platforms reject
+larger request bodies anyway, before your code ever runs). To send big videos,
+connect backend 1 or 2 — it is an env-var change, no code changes.
+
+`GET /api/uploads` reports the active backend and its limits, and the client asks
+it before uploading so an oversized file is refused with a useful message instead
+of after a slow upload. Force a backend for testing with
+`STORAGE_BACKEND=s3|blob|local|db`.
+
+---
+
+## Recommended on Vercel: Vercel Blob (one click)
+
+1. Vercel dashboard → **Storage** → **Create Database / Blob store** → Blob.
+2. Connect it to this project. Vercel adds `BLOB_READ_WRITE_TOKEN` automatically.
+3. Redeploy. Uploads now go straight to the blob store and load from its CDN URL.
 
 ---
 
@@ -52,7 +74,8 @@ For **MinIO / self-hosted** add `STORAGE_ENDPOINT` plus `STORAGE_FORCE_PATH_STYL
 
 For local dev with a real DB (not demo), files go to `STORAGE_UPLOAD_DIR`
 (default `.data/uploads`) and are served back through the authenticated
-`GET /api/files/...` route.
+`GET /api/files/...` route — which also serves the Postgres fallback backend
+(and proxies remote stores, so rows written before you connected one still load).
 
 ---
 
@@ -61,8 +84,13 @@ For local dev with a real DB (not demo), files go to `STORAGE_UPLOAD_DIR`
 - **📎 paperclip** → attach: *Photo/video*, *Document/file*, *Music/audio*, or
   *Record video message*.
 - **🎤 mic** → hold-free voice recorder (tap to start, tap **Send** to finish).
-- Multiple files upload in parallel and are grouped into one message; each shows
-  a small *sending* spinner while uploading.
+- Multiple files upload together in one message, with a progress strip showing
+  the current file and percentage (uploads report real progress via XHR).
+- **Photos are shrunk in the browser first** (longest edge 1920px, quality 0.85)
+  so a 9 MB phone photo uploads as ~300 KB.
+- **Profile photos** are uploaded the same way — *Edit profile* → tap the avatar
+  (or drop a file on it). Those are downscaled to 512px. Pasting a URL is still
+  available behind "Use a picture link instead".
 
 Recorded clips and uploaded files are first POSTed to `/api/uploads` (bytes →
 object storage), which returns metadata. Only that metadata is then sent with
@@ -76,12 +104,24 @@ your bucket or on your database. This is best-effort: a deletion never fails jus
 because storage cleanup hit a transient error (the removed rows/objects just get
 retried the next time, and any leftover is a harmless orphan).
 
-## Re-adding the migration later
+## Migrations
 
-The schema change is migration `db/migrations/0001_*.sql` (adds `key`, `width`,
-`height`, `duration` to `attachments`). To apply it to a real Postgres/Neon
-database, run:
+Attachment metadata columns came in `db/migrations/0001_*.sql`; the Postgres
+fallback store is `db/migrations/0005_file_objects.sql`:
 
-```bash
-npm run db:push   # or: drizzle-kit migrate
+```sql
+CREATE TABLE "file_objects" (
+  "key" text PRIMARY KEY NOT NULL,
+  "content_type" text NOT NULL,
+  "size" integer NOT NULL,
+  "data" bytea NOT NULL,
+  "created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
 ```
+
+`npm run build` applies every file in `db/migrations` to `DATABASE_URL` (that is
+how Vercel migrates on deploy). Locally: `npm run db:push`.
+
+> Watching database size? `SELECT pg_size_pretty(sum(size)) FROM file_objects;`
+> shows what the fallback store is holding, and connecting S3/Blob stops it
+> growing — new uploads go to the object store from then on.

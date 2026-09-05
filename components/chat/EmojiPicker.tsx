@@ -1,17 +1,21 @@
 "use client";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import { EMOJI_CATEGORIES, searchEmojis } from "@/lib/emoji-data";
 
 /**
  * The reusable, categorized emoji picker.
  *
- * Improvements over the old picker:
  *   • emoji are grouped into browsable categories with a tab strip,
  *   • a search box understands meaning ("love", "party", "food"), not just glyphs,
  *   • the grid is built with CSS auto-fill so cells stay a comfortable tap size on
  *     every screen and reflow instead of overflowing,
  *   • it only renders the emoji that actually exist (no gaps / tofu from "range"
  *     dumps), which is also why it looks consistent across devices.
+ *
+ * 873 emoji is a lot of DOM, so the grid leans on two things to stay instant:
+ * memoized sections/buttons (typing in the search box must not rebuild the
+ * browsable grid) and `content-visibility: auto` per section, which lets the
+ * browser skip painting the sections that are below the fold.
  */
 
 const CATEGORY_GLYPHS: Record<string, string> = {
@@ -35,7 +39,7 @@ function uniqueEmojis(list: string[]): string[] {
   return Array.from(new Set(list));
 }
 
-export function EmojiButton({
+export const EmojiButton = React.memo(function EmojiButton({
   char,
   label,
   onClick,
@@ -43,14 +47,14 @@ export function EmojiButton({
 }: {
   char: string;
   label?: string;
-  onClick: () => void;
+  onClick: (char: string) => void;
   size?: "sm" | "md";
 }) {
   const dim = size === "sm" ? "h-8 w-8 text-xl" : "h-10 w-10 text-2xl";
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={() => onClick(char)}
       title={label || char}
       aria-label={label || char}
       className={`emoji-btn flex select-none items-center justify-center rounded-xl leading-none transition-transform duration-100 hover:scale-110 hover:bg-white/[0.06] active:scale-95 ${dim}`}
@@ -58,7 +62,36 @@ export function EmojiButton({
       <span className="leading-none">{char}</span>
     </button>
   );
-}
+});
+
+const EmojiSection = React.memo(function EmojiSection({
+  id,
+  name,
+  emojis,
+  onPick,
+}: {
+  id: string;
+  name: string;
+  emojis: string[];
+  onPick: (char: string) => void;
+}) {
+  return (
+    <section
+      data-emojicat={id}
+      className="mb-2 last:mb-0"
+      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 260px" }}
+    >
+      <h3 className="sticky -top-1.5 z-[1] mb-1 rounded-lg bg-panel-2/95 px-1 py-1 text-[11px] font-semibold uppercase tracking-wide text-fog backdrop-blur-sm">
+        {name}
+      </h3>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(40px,1fr))] justify-items-center gap-0.5">
+        {emojis.map((e) => (
+          <EmojiButton key={e} char={e} onClick={onPick} />
+        ))}
+      </div>
+    </section>
+  );
+});
 
 export function EmojiPickerPanel({
   onPick,
@@ -77,10 +110,17 @@ export function EmojiPickerPanel({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(EMOJI_CATEGORIES[0].id);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const rafRef = useRef<number | null>(null);
 
   const searching = query.trim().length > 0;
 
   const results = useMemo(() => (searching ? searchTerms(query) : []), [query, searching]);
+
+  /** Precomputed once: each category's glyphs with duplicates removed. */
+  const sections = useMemo(
+    () => EMOJI_CATEGORIES.map((cat) => ({ id: cat.id, name: cat.name, emojis: uniqueEmojis(cat.emojis) })),
+    []
+  );
 
   const changeQuery = (value: string) => {
     setQuery(value);
@@ -92,24 +132,49 @@ export function EmojiPickerPanel({
     setActive(EMOJI_CATEGORIES[0].id);
   };
 
+  /** Offset of a category header inside the scroll body's content. */
+  const offsetInBody = useCallback((body: HTMLElement, el: HTMLElement) => {
+    const bodyRect = body.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    return elRect.top - bodyRect.top + body.scrollTop;
+  }, []);
+
+  /**
+   * Scroll the grid to a category. `scrollTo({behavior})` is not implemented
+   * everywhere (older Safari accepts only scrollTo(x, y)), so fall back to
+   * assigning scrollTop rather than throwing inside a click handler.
+   */
+  const smoothScrollTo = (el: HTMLElement, top: number) => {
+    try {
+      el.scrollTo({ top, behavior: "smooth" });
+    } catch {
+      el.scrollTop = top;
+    }
+  };
+
   const scrollToCategory = (id: string) => {
     const body = bodyRef.current;
     const el = body?.querySelector<HTMLElement>(`[data-emojicat="${id}"]`);
     if (body && el) {
       setActive(id);
-      body.scrollTo({ top: Math.max(0, el.offsetTop - 4), behavior: "smooth" });
+      smoothScrollTo(body, Math.max(0, offsetInBody(body, el) - 4));
     }
   };
 
+  // Keep the highlighted tab in sync with the grid, at most once per frame.
   const handleScroll = () => {
-    const body = bodyRef.current;
-    if (!body) return;
-    let current = EMOJI_CATEGORIES[0].id;
-    for (const cat of EMOJI_CATEGORIES) {
-      const el = body.querySelector<HTMLElement>(`[data-emojicat="${cat.id}"]`);
-      if (el && el.offsetTop - body.scrollTop <= 12) current = cat.id;
-    }
-    setActive(current);
+    if (rafRef.current != null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const body = bodyRef.current;
+      if (!body) return;
+      let current = EMOJI_CATEGORIES[0].id;
+      for (const cat of EMOJI_CATEGORIES) {
+        const el = body.querySelector<HTMLElement>(`[data-emojicat="${cat.id}"]`);
+        if (el && offsetInBody(body, el) - body.scrollTop <= 12) current = cat.id;
+      }
+      setActive((prev) => (prev === current ? prev : current));
+    });
   };
 
   return (
@@ -170,16 +235,16 @@ export function EmojiPickerPanel({
             Quick
           </span>
           {quick.map((e) => (
-            <EmojiButton key={e} char={e} size="sm" onClick={() => onPick(e)} />
+            <EmojiButton key={e} char={e} size="sm" onClick={onPick} />
           ))}
         </div>
       )}
 
-      {/* Grid body */}
+      {/* Grid body — this is the scroller; scrolling inside it must not close the popover */}
       <div
         ref={bodyRef}
         onScroll={handleScroll}
-        className="overflow-y-auto overscroll-contain px-2 py-1.5"
+        className="emoji-scroll overflow-y-auto overscroll-contain px-2 py-1.5 [touch-action:pan-y]"
         style={{ maxHeight: bodyHeight }}
       >
         {searching ? (
@@ -196,24 +261,21 @@ export function EmojiPickerPanel({
                 </div>
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(40px,1fr))] justify-items-center gap-0.5">
                   {results.map(({ char }) => (
-                    <EmojiButton key={char} char={char} onClick={() => onPick(char)} />
+                    <EmojiButton key={char} char={char} onClick={onPick} />
                   ))}
                 </div>
               </>
             )}
           </>
         ) : (
-          EMOJI_CATEGORIES.map((cat) => (
-            <section key={cat.id} data-emojicat={cat.id} className="mb-2 last:mb-0">
-              <h3 className="sticky -top-1.5 z-[1] mb-1 rounded-lg bg-panel-2/95 px-1 py-1 text-[11px] font-semibold uppercase tracking-wide text-fog backdrop-blur-sm">
-                {cat.name}
-              </h3>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(40px,1fr))] justify-items-center gap-0.5">
-                {uniqueEmojis(cat.emojis).map((e) => (
-                  <EmojiButton key={e} char={e} onClick={() => onPick(e)} />
-                ))}
-              </div>
-            </section>
+          sections.map((section) => (
+            <EmojiSection
+              key={section.id}
+              id={section.id}
+              name={section.name}
+              emojis={section.emojis}
+              onPick={onPick}
+            />
           ))
         )}
       </div>

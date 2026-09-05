@@ -15,7 +15,9 @@
  * (e.g. the O(n) chat lookup that used to scan every direct chat on the
  * platform) fail the suite rather than just running slowly.
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -34,7 +36,9 @@ import {
   listMessages,
   listMessagesSince,
   removeGroupMember,
+  restoreMessage,
   searchUsers,
+  softDeleteMessage,
   userExists,
 } from "../lib/queries";
 import { chatTitle, mergeMessages } from "../lib/chat-format";
@@ -42,8 +46,10 @@ import {
   MAX_MESSAGE_LENGTH,
   createChatSchema,
   listMessagesQuerySchema,
+  restoreMessageSchema,
   searchUsersQuerySchema,
   sendMessageSchema,
+  updateProfileSchema,
 } from "../lib/validation";
 import { readBody, readQuery } from "../lib/api";
 import {
@@ -123,7 +129,7 @@ const CREDS = {
 async function main() {
   section("Building Postgres (PGlite) from drizzle-kit DDL");
   const { client, db, counter } = await buildDb();
-  console.log("  ✓ schema applied (11 tables)");
+  console.log("  ✓ schema applied (14 tables)");
 
   // ══ 1. AUTH ════════════════════════════════════════════════════════════════
   section("1. Auth (Better Auth + Drizzle + Postgres)");
@@ -482,6 +488,133 @@ async function main() {
     "a cursor from another chat returns nothing (chats stay isolated)"
   );
 
+  // ══ 4c. DELETE + UNDO ══════════════════════════════════════════════════════
+  // The UI deletes optimistically and offers an Undo instead of a blocking
+  // confirm dialog, so the restore path is a real code path, not a nicety.
+  section("4c. Delete and undo (soft delete / restore)");
+
+  const doomed = await createMessage(db, chatAB, aliceId, "delete me");
+  const deleted = await softDeleteMessage(db, doomed.id, aliceId);
+  check(!!deleted?.deletedAt, "soft delete stamps deletedAt");
+  check(deleted?.content === null, "soft delete clears the stored text");
+  // listMessages deliberately keeps tombstones so the thread can show
+  // "message deleted" in place; the UI filters them out of the render.
+  const tombstone = (await listMessages(db, chatAB)).find((m) => m.id === doomed.id);
+  check(
+    !!tombstone?.deletedAt && tombstone.content === null,
+    "the thread keeps a tombstone (no blank gap) with the text gone"
+  );
+  check(
+    !(await listMessages(db, chatAB)).filter((m) => !m.deletedAt).some((m) => m.id === doomed.id),
+    "a deleted message is filtered out of what actually renders"
+  );
+  check(
+    (await softDeleteMessage(db, doomed.id, aliceId)) === null,
+    "deleting an already-deleted message is a no-op, not a second tombstone"
+  );
+  check(
+    (await softDeleteMessage(db, m1.id, bob.id)) === null,
+    "you cannot delete someone else's message"
+  );
+
+  const restored = await restoreMessage(db, doomed.id, aliceId, "delete me");
+  check(!!restored && restored.deletedAt === null, "undo clears the tombstone");
+  check(restored?.content === "delete me", "undo brings the text back");
+  check(
+    (await listMessages(db, chatAB)).some((m) => m.id === doomed.id),
+    "the restored message is visible in the thread again"
+  );
+  check(
+    (await restoreMessage(db, m1.id, aliceId, "nope")) === null,
+    "restore refuses a message that is not deleted"
+  );
+  check(
+    (await restoreMessage(db, doomed.id, bob.id, "nope")) === null,
+    "restore is limited to the sender"
+  );
+
+  // ══ 4d. STORAGE BACKENDS ═══════════════════════════════════════════════════
+  // Uploads used to 500 on any host with a read-only filesystem, because the
+  // local-disk backend was the only fallback. These checks pin the chain.
+  section("4d. Attachment storage backend selection");
+
+  const storage = await import("../lib/storage");
+  const prevEnv = { ...process.env };
+  const resetBackendCache = () => {
+    delete process.env.STORAGE_BACKEND;
+    delete process.env.STORAGE_BUCKET;
+    delete process.env.STORAGE_ACCESS_KEY_ID;
+    delete process.env.STORAGE_SECRET_ACCESS_KEY;
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+    delete process.env.VERCEL;
+    delete process.env.STORAGE_UPLOAD_DIR;
+    storage.__resetStorageCache();
+  };
+
+  resetBackendCache();
+  process.env.STORAGE_BUCKET = "matchat";
+  process.env.STORAGE_ACCESS_KEY_ID = "id";
+  process.env.STORAGE_SECRET_ACCESS_KEY = "secret";
+  const s3Url = storage.objectUrl(storage.newObjectKey("image/png", "photo"));
+  check(
+    s3Url.startsWith("https://matchat.s3.us-east-1.amazonaws.com/attachments/photo/"),
+    "S3 credentials produce a direct bucket URL",
+    s3Url
+  );
+  check(
+    (await storage.maxObjectBytes(200 * 1024 * 1024)) === 200 * 1024 * 1024,
+    "object storage keeps the full 200 MB video ceiling"
+  );
+
+  resetBackendCache();
+  process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
+  check(
+    storage.objectUrl("attachments/photo/x.png") === "https://blob.vercel-storage.com/attachments/photo/x.png",
+    "a Vercel Blob token produces a blob URL"
+  );
+  check((await storage.activeBackend()) === "blob", "a blob token is preferred over the database");
+
+  // This is the bug that made every upload fail on Vercel: the local-disk
+  // backend was the only fallback and a serverless filesystem is read-only.
+  resetBackendCache();
+  process.env.VERCEL = "1";
+  check(
+    (await storage.activeBackend()) === "db",
+    "a serverless host with no storage account falls back to Postgres, not to a 500"
+  );
+
+  resetBackendCache();
+  // A real read-only directory: mkdir inside it fails fast with EACCES, which is
+  // exactly what a read-only serverless filesystem does.
+  const roRoot = mkdtempSync(join(tmpdir(), "matchat-ro-"));
+  chmodSync(roRoot, 0o500);
+  process.env.STORAGE_UPLOAD_DIR = join(roRoot, "uploads");
+  check(
+    (await storage.activeBackend()) === "db",
+    "an unwritable upload directory falls back instead of throwing EACCES"
+  );
+  chmodSync(roRoot, 0o700);
+  rmSync(roRoot, { recursive: true, force: true });
+
+  resetBackendCache();
+  process.env.STORAGE_BACKEND = "db";
+  check(
+    (await storage.maxObjectBytes(200 * 1024 * 1024)) === storage.DB_OBJECT_LIMIT,
+    "the Postgres fallback caps files at its own limit"
+  );
+  check(
+    storage.objectUrl("attachments/photo/x.png").startsWith("/api/files/"),
+    "Postgres/local objects are served through the authenticated files route"
+  );
+  check(
+    !storage.isValidObjectKey("../etc/passwd") && storage.isValidObjectKey("attachments/photo/a-b_c.png"),
+    "object keys reject path traversal"
+  );
+
+  for (const key of Object.keys(process.env)) if (!(key in prevEnv)) delete process.env[key];
+  for (const [k, v] of Object.entries(prevEnv)) process.env[k] = v;
+  storage.__resetStorageCache();
+
   // ══ 5. USER SEARCH ═════════════════════════════════════════════════════════
   section("5. User search");
 
@@ -625,6 +758,29 @@ async function main() {
   // lib/api.ts is the glue between an HTTP request and the query layer. It runs
   // here on real Request/Response objects, so a regression in parameter coercion
   // or error shaping fails the suite rather than only showing up in production.
+  const goodImage = updateProfileSchema.safeParse({ image: "/api/files/attachments%2Favatar%2Fx.jpg" });
+  check(goodImage.success, "an uploaded profile photo path is accepted");
+  check(
+    !updateProfileSchema.safeParse({ image: "javascript:alert(1)" }).success,
+    "a javascript: profile photo URL is rejected, not rendered into <img src>"
+  );
+  check(
+    !updateProfileSchema.safeParse({ image: "data:text/html,<script>alert(1)</script>" }).success,
+    "a data: profile photo URL is rejected"
+  );
+  check(
+    updateProfileSchema.safeParse({ image: null }).success,
+    "image: null clears the profile photo"
+  );
+  check(
+    !restoreMessageSchema.safeParse({ content: "" }).success,
+    "undo needs the text to restore"
+  );
+  check(
+    restoreMessageSchema.safeParse({ content: "  back again  " }).data?.content === "back again",
+    "the restore payload is trimmed like an edit"
+  );
+
   section("7. Route request parsing (lib/api.ts)");
 
   const pollUrl =

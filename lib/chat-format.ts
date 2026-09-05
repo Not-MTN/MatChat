@@ -265,6 +265,23 @@ export interface MessageRow {
   senderUsername: string | null;
   senderName: string | null;
   senderImage: string | null;
+  /**
+   * Client-only flags for optimistic rows. A message you just sent is spliced
+   * into the thread immediately (so it appears the instant you hit send) and
+   * replaced by the server's row when it lands. Neither flag is ever sent by
+   * the API — they only ever exist in the React Query cache.
+   */
+  pending?: boolean;
+  /** Sending failed; the row stays visible and can be retried or discarded. */
+  failed?: boolean;
+}
+
+/** Id prefix for optimistic rows that have no server id yet. */
+export const TEMP_ID_PREFIX = "temp-";
+
+/** Is this a client-side optimistic row (no server id yet)? */
+export function isTempId(id: string): boolean {
+  return typeof id === "string" && id.startsWith(TEMP_ID_PREFIX);
 }
 
 /** A human-friendly one-line description of a message (for reply quotes etc). */

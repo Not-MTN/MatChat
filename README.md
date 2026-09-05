@@ -8,6 +8,9 @@ A private messaging web app — Telegram-style dark chat UI on Next.js.
 npm install
 npm run dev          # needs DATABASE_URL
 npm run dev:demo     # runs fully in-browser with a seeded in-memory DB
+
+npm run verify       # query layer + validation against real Postgres (PGlite)
+npm run verify:ui    # components in a DOM: popover/emoji-scroll behaviour
 ```
 
 Demo sign-in (only in demo mode): `demo@matchat.app` / `demo1234`
@@ -32,7 +35,14 @@ Demo sign-in (only in demo mode): `demo@matchat.app` / `demo1234`
 
 ## Sending media & storage
 
-File bytes are kept **out of the database** and stored in object storage (cloud
-or a local backend). The DB only holds small metadata rows. See
-[`docs/FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md) to connect AWS S3,
-Cloudflare R2, MinIO or Supabase Storage — copy `.env.example` for all variables.
+Uploads work with **no storage account configured**: the backend is chosen
+automatically — S3-compatible → Vercel Blob → local disk (dev) → a Postgres
+`file_objects` table for serverless hosts, where the filesystem is read-only.
+The database keeps only small metadata rows for attachments; add
+`BLOB_READ_WRITE_TOKEN` (one click on Vercel) or the `STORAGE_*` variables to
+move the bytes into a real object store and lift the 4 MB fallback cap.
+
+See [`docs/FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md).
+
+Profile photos are uploaded the same way (Edit profile → tap the avatar); images
+are downscaled in the browser before they are sent.

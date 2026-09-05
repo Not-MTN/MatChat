@@ -1,15 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
 import { maxBytesFor } from "@/lib/constants";
-import { newObjectKey, objectUrl, putObject } from "@/lib/storage";
+import {
+  ObjectTooLargeError,
+  maxObjectBytes,
+  newObjectKey,
+  putObject,
+  type StorageBackend,
+} from "@/lib/storage";
 import { requireUser, unauthorized } from "@/lib/api";
 
+/** Uploads can carry a video; give the function room instead of the 10s default. */
+export const maxDuration = 60;
+
 /**
- * POST /api/uploads — stores one file in object storage (never the DB) and
- * returns the metadata the client later attaches to a message.
+ * POST /api/uploads — stores one file in object storage (never in a message row)
+ * and returns the metadata the client later attaches to a message.
+ *
+ * The backend is chosen automatically (S3 → Vercel Blob → local disk → the
+ * Postgres fallback table), so this endpoint works with no storage account
+ * connected. See lib/storage.ts for the precedence and the size ceiling that
+ * comes with each backend.
  *
  * Form fields:
  *   • file     – the binary (required)
- *   • kind     – optional override: photo|video|audio|document|voice|video_message
+ *   • kind     – optional override: photo|video|audio|document|voice|video_message|avatar
  *   • width/height/duration – optional intrinsic media metadata (ms for duration)
  *
  * Authorization is required; the caller must be a signed-in participant of the
@@ -32,9 +46,7 @@ export async function POST(req: NextRequest) {
   }
 
   const kindRaw = typeof form.get("kind") === "string" ? (form.get("kind") as string) : "";
-  const kind = ["photo", "video", "audio", "voice", "video_message", "document"].includes(kindRaw)
-    ? (kindRaw as "photo" | "video" | "audio" | "voice" | "video_message" | "document")
-    : undefined;
+  const kind = UPLOAD_KINDS.includes(kindRaw) ? (kindRaw as UploadKind) : undefined;
 
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (bytes.byteLength === 0) {
@@ -42,14 +54,16 @@ export async function POST(req: NextRequest) {
   }
 
   // Effective kind drives the size ceiling.
-  const effKind = kind ?? (file.type.startsWith("image/") ? "photo"
+  const effKind: UploadKind =
+    kind ?? (file.type.startsWith("image/") ? "photo"
     : file.type.startsWith("video/") ? "video"
     : file.type.startsWith("audio/") ? "audio"
     : "document");
-  const limit = maxBytesFor(effKind);
+
+  const limit = await maxObjectBytes(maxBytesFor(effKind));
   if (bytes.byteLength > limit) {
     return NextResponse.json(
-      { error: `File is too large (max ${Math.round(limit / 1024 / 1024)} MB for this type)` },
+      { error: `File is too large (max ${formatLimit(limit)} for this type)` },
       { status: 413 }
     );
   }
@@ -57,11 +71,21 @@ export async function POST(req: NextRequest) {
   const contentType = file.type || "application/octet-stream";
   const key = newObjectKey(contentType, effKind);
 
+  let backend: StorageBackend;
+  let url: string;
   try {
-    await putObject({ key, body: bytes, contentType });
+    const stored = await putObject({ key, body: bytes, contentType });
+    backend = stored.backend;
+    url = stored.url;
   } catch (err) {
+    if (err instanceof ObjectTooLargeError) {
+      return NextResponse.json({ error: `File is too large (max ${formatLimit(err.limit)})` }, { status: 413 });
+    }
     console.error("upload failed:", err);
-    return NextResponse.json({ error: "Upload failed" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Upload failed — storage is unavailable. Check the STORAGE_*/BLOB_READ_WRITE_TOKEN configuration." },
+      { status: 502 }
+    );
   }
 
   const num = (f: string | null): number | null => {
@@ -72,7 +96,8 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     key,
-    url: objectUrl(key),
+    url,
+    backend,
     type: effKind,
     filename: sanitizeName(file.name),
     size: bytes.byteLength,
@@ -81,6 +106,37 @@ export async function POST(req: NextRequest) {
     height: num(typeof form.get("height") === "string" ? (form.get("height") as string) : null),
     duration: num(typeof form.get("duration") === "string" ? (form.get("duration") as string) : null),
   });
+}
+
+/**
+ * GET /api/uploads — the limits and active backend, so the client can warn
+ * before starting a big upload instead of after it fails.
+ */
+export async function GET() {
+  const { activeBackend } = await import("@/lib/storage");
+  const backend = await activeBackend();
+  const { maxObjectBytes: cap } = await import("@/lib/storage");
+  return NextResponse.json({
+    backend,
+    limits: {
+      photo: await cap(maxBytesFor("photo")),
+      video: await cap(maxBytesFor("video")),
+      audio: await cap(maxBytesFor("audio")),
+      voice: await cap(maxBytesFor("voice")),
+      video_message: await cap(maxBytesFor("video_message")),
+      document: await cap(maxBytesFor("document")),
+      avatar: await cap(maxBytesFor("avatar")),
+    },
+  });
+}
+
+const UPLOAD_KINDS = ["photo", "video", "audio", "voice", "video_message", "document", "avatar"];
+
+type UploadKind = "photo" | "video" | "audio" | "voice" | "video_message" | "document" | "avatar";
+
+function formatLimit(bytes: number): string {
+  const mb = bytes / 1024 / 1024;
+  return `${mb >= 1 ? Math.round(mb) : (bytes / 1024).toFixed(0) + " KB"}${mb >= 1 ? " MB" : ""}`;
 }
 
 function sanitizeName(name: string): string {

@@ -862,6 +862,32 @@ export async function softDeleteMessage(
 }
 
 /**
+ * Undo a soft delete (used by the "Undo" action on the delete toast).
+ *
+ * Deleting clears `content` and removes the attachment rows, so the caller has
+ * to hand the text back: it is the sender's own message, they can only restore
+ * it while it is still soft-deleted, and the payload goes through the same
+ * length validation as an edit. Messages that had attachments are not offered
+ * an undo in the UI — their bytes are already gone from storage.
+ */
+export async function restoreMessage(
+  db: Db,
+  messageId: string,
+  userId: string,
+  content: string
+): Promise<MessageRow | null> {
+  const existing = await getMessageForUser(db, messageId, userId);
+  if (!existing || existing.senderId !== userId || !existing.deletedAt) return null;
+
+  await db
+    .update(messages)
+    .set({ content, deletedAt: null, editedAt: null })
+    .where(and(eq(messages.id, messageId), eq(messages.senderId, userId)));
+
+  return getMessageForUser(db, messageId, userId);
+}
+
+/**
  * Remove a message's attachment metadata rows and return the object-storage keys
  * they pointed at, so callers can then delete the underlying bytes from storage.
  *

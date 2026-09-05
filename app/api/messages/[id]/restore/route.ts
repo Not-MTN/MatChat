@@ -1,0 +1,34 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { db } from "@/lib/db";
+import { getMessageForUser, restoreMessage } from "@/lib/queries";
+import { forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { restoreMessageSchema } from "@/lib/validation";
+
+/**
+ * POST /api/messages/[id]/restore — undo a soft delete of your own message.
+ *
+ * Deleting clears the stored text (and removes attachment bytes), so the client
+ * supplies the text it is restoring. Only the sender can do this, and only
+ * while the message is still soft-deleted.
+ */
+export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
+
+  const { id } = await ctx.params;
+  const parsedId = z.uuid().safeParse(id);
+  if (!parsedId.success) return notFound("Message");
+
+  const parsed = await readBody(req, restoreMessageSchema);
+  if (!parsed.ok) return parsed.response;
+
+  const existing = await getMessageForUser(db, parsedId.data, user.id);
+  if (!existing) return notFound("Message");
+  if (existing.senderId !== user.id) return forbidden();
+  if (!existing.deletedAt) return NextResponse.json({ error: "Message is not deleted" }, { status: 409 });
+
+  const message = await restoreMessage(db, parsedId.data, user.id, parsed.data.content);
+  if (!message) return notFound("Message");
+  return NextResponse.json(message);
+}

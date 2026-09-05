@@ -1,4 +1,44 @@
-import { pgTable, text, timestamp, boolean, integer, uuid, index, uniqueIndex } from "drizzle-orm/pg-core";
+import { customType, pgTable, text, timestamp, boolean, integer, uuid, index, uniqueIndex } from "drizzle-orm/pg-core";
+
+/**
+ * A Postgres `bytea` column. Drizzle has no built-in binary column type, so the
+ * conversion is declared once here: JS sees a Uint8Array, the driver sees a
+ * Buffer. Used only by `file_objects` — the fallback object store below.
+ */
+const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+  fromDriver(value) {
+    return value instanceof Uint8Array ? value : new Uint8Array(value as unknown as ArrayBuffer);
+  },
+  toDriver(value) {
+    return Buffer.from(value as unknown as Uint8Array);
+  },
+});
+
+/**
+ * The zero-config object store: raw file bytes for deployments where no
+ * S3-compatible bucket or Vercel Blob store is connected.
+ *
+ * This is deliberately the LAST backend lib/storage.ts picks (see the
+ * precedence list there). Platform object storage is always preferred because
+ * it is cheaper, has no per-file size ceiling and keeps the database small —
+ * this table exists so that sending a photo or a voice note works out of the
+ * box on a serverless host whose filesystem is read-only, instead of failing.
+ *
+ * One row per stored object, keyed by the same object key the attachment
+ * metadata row carries, so `attachments` stays a tiny metadata table.
+ */
+export const fileObjects = pgTable("file_objects", {
+  /** Object key, e.g. `attachments/photo/<uuid>.jpg`. */
+  key: text("key").primaryKey(),
+  contentType: text("content_type").notNull(),
+  /** Stored byte length (kept so size can be read without loading `data`). */
+  size: integer("size").notNull(),
+  data: bytea("data").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),

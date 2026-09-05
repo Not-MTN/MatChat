@@ -1,7 +1,7 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { DEFAULT_PRIVACY, mergeMessages } from "@/lib/chat-format";
+import { DEFAULT_PRIVACY, TEMP_ID_PREFIX, isTempId, mergeMessages } from "@/lib/chat-format";
 import type {
   ActiveSession,
   ChannelDirectoryEntry,
@@ -108,7 +108,7 @@ export function useImportContacts() {
   });
 }
 
-const FULL_THREAD_REFRESH_MS = 15_000;
+const FULL_THREAD_REFRESH_MS = 60_000;
 const lastFullMessageRefresh = new Map<string, number>();
 
 export class ApiError extends Error {
@@ -201,6 +201,9 @@ export function useChats() {
     queryFn: () => getJson<ChatSummary[]>("/api/chats"),
     refetchInterval: CHATS_POLL_MS,
     refetchIntervalInBackground: false,
+    // The list is kept fresh by the poll above and by optimistic bumps, so a
+    // remount or a tab switch should not trigger another full round trip.
+    staleTime: CHATS_POLL_MS,
   });
 }
 
@@ -209,25 +212,45 @@ export function useChats() {
  *
  * The first fetch loads the most recent page; every subsequent poll passes the
  * newest message it has as the cursor and appends whatever comes back.
+ *
+ * A full re-read (which also picks up other people's edits, deletions and
+ * reactions, not just new rows) happens on mount, when the tab regains focus,
+ * and at most once a minute otherwise — re-downloading the whole thread on a
+ * short timer made every conversation stutter.
  */
+const fullRefreshRequested = new Map<string, boolean>();
+
 export function useMessages(chatId: string | null) {
   const queryClient = useQueryClient();
   const key = chatKeys.messages(chatId ?? "");
 
-  return useQuery({
+  const query = useQuery({
     queryKey: key,
     enabled: !!chatId,
     refetchInterval: MESSAGES_POLL_MS,
     refetchIntervalInBackground: false,
+    // Handled below, where we can also ask for a full refresh at the same time.
+    refetchOnWindowFocus: false,
     queryFn: async () => {
       if (!chatId) return [];
 
       const existing = queryClient.getQueryData<MessageRow[]>(key) ?? [];
-      const last = existing[existing.length - 1];
+      // Optimistic rows carry client-only ids (not uuids); using one as the
+      // keyset cursor would make the API reject the poll with a 400.
+      let last: MessageRow | undefined;
+      for (let i = existing.length - 1; i >= 0; i--) {
+        if (!isTempId(existing[i].id)) {
+          last = existing[i];
+          break;
+        }
+      }
 
       const baseUrl = `/api/messages?chatId=${encodeURIComponent(chatId)}`;
       const now = Date.now();
-      const needsFullRefresh = !last || now - (lastFullMessageRefresh.get(chatId) ?? 0) > FULL_THREAD_REFRESH_MS;
+      const wanted = fullRefreshRequested.get(chatId) ?? false;
+      if (wanted) fullRefreshRequested.delete(chatId);
+      const needsFullRefresh =
+        !last || wanted || now - (lastFullMessageRefresh.get(chatId) ?? 0) > FULL_THREAD_REFRESH_MS;
       const url =
         last && !needsFullRefresh
           ? baseUrl +
@@ -238,10 +261,39 @@ export function useMessages(chatId: string | null) {
       const fresh = await getJson<MessageRow[]>(url);
       if (needsFullRefresh) lastFullMessageRefresh.set(chatId, now);
 
-      // Initial/full refreshes replace recent metadata; cursor polls merge in new rows.
-      return last && !needsFullRefresh ? mergeMessages(existing, fresh) : fresh;
+      // Re-read the cache *after* the await: a poll that started before you
+      // pressed send would otherwise merge back the optimistic row that the
+      // mutation's onSuccess has already replaced, showing the message twice.
+      const current = queryClient.getQueryData<MessageRow[]>(key) ?? [];
+
+      // Initial/full refreshes replace recent metadata; cursor polls merge in
+      // new rows. Rows still in flight are kept either way.
+      if (!last || needsFullRefresh) {
+        const inFlight = current.filter((m) => isTempId(m.id));
+        return inFlight.length ? mergeMessages(fresh, inFlight) : fresh;
+      }
+      return mergeMessages(current, fresh);
     },
   });
+
+  // Coming back to the tab: catch up on anything that changed while away.
+  const refetch = query.refetch;
+  useEffect(() => {
+    if (!chatId) return;
+    const onFocus = () => {
+      if (document.visibilityState !== "visible") return;
+      fullRefreshRequested.set(chatId, true);
+      void refetch();
+    };
+    document.addEventListener("visibilitychange", onFocus);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", onFocus);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [chatId, refetch]);
+
+  return query;
 }
 
 /** Send a message and splice it into the thread without waiting for a poll. */
@@ -264,7 +316,44 @@ export type SendMessageInput = string | {
   attachments?: AttachmentPayload[];
 };
 
-export function useSendMessage(chatId: string | null) {
+/** Who the optimistic copy of an outgoing message is from. */
+export type SenderInfo = {
+  id: string;
+  username: string | null;
+  name: string | null;
+  image: string | null;
+};
+
+/** Recency key used to order the sidebar, mirroring the server's ORDER BY. */
+const chatActivity = (c: ChatSummary) => c.lastMessageAt ?? c.createdAt;
+
+/**
+ * Move a chat to the top of the cached list and stamp it with the new message
+ * time. The list re-sorts itself, so the sidebar reacts instantly instead of
+ * waiting for a full /api/chats round trip after every message.
+ */
+function bumpChat(queryClient: ReturnType<typeof useQueryClient>, chatId: string, at: string) {
+  queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) => {
+    if (!prev || prev.length === 0) return prev;
+    const idx = prev.findIndex((c) => c.id === chatId);
+    if (idx === -1) return prev;
+    const updated = { ...prev[idx], lastMessageAt: at };
+    const next = prev.filter((_, i) => i !== idx);
+    next.unshift(updated);
+    next.sort((a, b) => chatActivity(b).localeCompare(chatActivity(a)));
+    return next;
+  });
+}
+
+/**
+ * Send a message.
+ *
+ * The message is spliced into the thread **immediately** (marked `pending`) so
+ * it appears the moment you hit send; the server's row then replaces it in
+ * place. If the request fails the row stays put, flagged `failed`, so it can be
+ * retried or discarded instead of silently vanishing.
+ */
+export function useSendMessage(chatId: string | null, sender?: SenderInfo | null) {
   const queryClient = useQueryClient();
 
   return useMutation({
@@ -272,14 +361,87 @@ export function useSendMessage(chatId: string | null) {
       const payload = typeof input === "string" ? { chatId, content: input } : { chatId, ...input };
       return postJson<MessageRow>("/api/messages", payload);
     },
-    onSuccess: (message) => {
-      if (!chatId) return;
+    onMutate: async (input) => {
+      if (!chatId) return { tempId: undefined as string | undefined, previous: undefined };
       const key = chatKeys.messages(chatId);
-      queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(prev ?? [], [message]));
-      // The chat's position and preview in the sidebar just changed.
-      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<MessageRow[]>(key);
+
+      const draft = typeof input === "string" ? { content: input } : input;
+      const tempId = TEMP_ID_PREFIX + crypto.randomUUID();
+      const now = new Date().toISOString();
+      const attachments = draft.attachments ?? [];
+      const optimistic: MessageRow = {
+        id: tempId,
+        chatId,
+        senderId: sender?.id ?? "",
+        content: draft.content?.trim() ? draft.content.trim() : null,
+        type: draft.type ?? (attachments.length ? attachments[0].type : "text"),
+        replyToId: draft.replyToId ?? null,
+        replyTo: null,
+        reactions: [],
+        attachments: attachments.map((a, i) => ({
+          id: `${tempId}-a${i}`,
+          type: a.type,
+          url: a.url,
+          key: a.key ?? null,
+          filename: a.filename ?? null,
+          size: a.size ?? null,
+          mimeType: a.mimeType ?? null,
+          width: a.width ?? null,
+          height: a.height ?? null,
+          duration: a.duration ?? null,
+        })),
+        editedAt: null,
+        deletedAt: null,
+        pinnedAt: null,
+        createdAt: now,
+        senderUsername: sender?.username ?? null,
+        senderName: sender?.name ?? null,
+        senderImage: sender?.image ?? null,
+        pending: true,
+      };
+
+      queryClient.setQueryData<MessageRow[]>(key, (prev) => [...(prev ?? []), optimistic]);
+      bumpChat(queryClient, chatId, now);
+      return { tempId, previous };
+    },
+    onError: (_err, _input, context) => {
+      if (!chatId || !context?.tempId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+        updateMessageLocally(prev, context.tempId!, (message) => ({
+          ...message,
+          pending: false,
+          failed: true,
+        }))
+      );
+    },
+    onSuccess: (message, _input, context) => {
+      if (!chatId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+        mergeMessages((prev ?? []).filter((m) => m.id !== context?.tempId), [message])
+      );
+      bumpChat(queryClient, chatId, message.createdAt);
     },
   });
+}
+
+/**
+ * Drop a failed optimistic row from the thread (used by "discard" and "retry").
+ * The callback is stable so the memoized message list is not rebuilt when the
+ * composer re-renders.
+ */
+export function useDiscardMessage(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useCallback(
+    (messageId: string) => {
+      if (!chatId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+        (prev ?? []).filter((m) => m.id !== messageId)
+      );
+    },
+    [queryClient, chatId]
+  );
 }
 
 export function useEditMessage(chatId: string | null) {
@@ -344,6 +506,38 @@ export function useDeleteMessage(chatId: string | null) {
   });
 }
 
+/** Undo a delete: bring the message (and its text) back, optimistically. */
+export function useRestoreMessage(chatId: string | null) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ messageId, content }: { messageId: string; content: string }) =>
+      postJson<MessageRow>(`/api/messages/${encodeURIComponent(messageId)}/restore`, { content }),
+    onMutate: async ({ messageId, content }) => {
+      if (!chatId) return { previous: undefined };
+      const key = chatKeys.messages(chatId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<MessageRow[]>(key);
+      queryClient.setQueryData<MessageRow[]>(key, (prev) =>
+        updateMessageLocally(prev, messageId, (message) => ({
+          ...message,
+          content,
+          deletedAt: null,
+        }))
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      if (!chatId || !context?.previous) return;
+      queryClient.setQueryData(chatKeys.messages(chatId), context.previous);
+    },
+    onSuccess: (message) => {
+      if (!chatId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) => replaceMessage(prev, message));
+    },
+  });
+}
+
 export function useToggleReaction(chatId: string | null) {
   const queryClient = useQueryClient();
 
@@ -379,14 +573,30 @@ export function useMe() {
   });
 }
 
+/** Every field the profile editor can change. */
+export type UpdateMeFields = {
+  displayName?: string;
+  bio?: string;
+  image?: string | null;
+  status?: string;
+  pronouns?: string;
+  location?: string;
+  website?: string;
+};
+
 /** Update my display name / bio / avatar. Refetches /api/me on success. */
 export function useUpdateMe() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (fields: { displayName?: string; bio?: string; image?: string | null }) =>
+    mutationFn: (fields: UpdateMeFields) =>
       patchJson<ProfileSummary>("/api/me", fields),
-    onSuccess: () => {
+    // Show the new profile everywhere at once: the menu, the sidebar avatars
+    // and any open profile sheet.
+    onSuccess: (profile) => {
+      queryClient.setQueryData<ProfileSummary>(chatKeys.me, profile);
       queryClient.invalidateQueries({ queryKey: chatKeys.me });
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      queryClient.invalidateQueries({ queryKey: ["user-profile"] });
     },
   });
 }

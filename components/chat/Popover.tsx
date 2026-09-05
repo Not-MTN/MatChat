@@ -121,29 +121,47 @@ export function Popover({
     return () => cancelAnimationFrame(raf);
   }, [open, anchor, alignX, preferY, gap, width]);
 
-  // Dismiss on outside click, viewport resize, or relevant scroll.
+  // Dismiss on outside click, viewport resize, or a scroll that happens *outside*
+  // the popover.
   useEffect(() => {
     if (!open || !anchor) return;
+    const inside = (node: Node | null) => {
+      if (!node) return false;
+      const box = boxRef.current;
+      const trigger = triggerRef?.current;
+      return (!!box && (box === node || box.contains(node))) || (!!trigger && trigger.contains(node));
+    };
+
     const onPointerDown = (e: PointerEvent) => {
-      const t = e.target as Node;
-      if (boxRef.current && boxRef.current.contains(t)) return;
-      if (triggerRef?.current && triggerRef.current.contains(t)) return;
+      if (inside(e.target as Node)) return;
       onClose();
     };
-    const onAny = () => onClose();
+
+    /**
+     * Scroll events never bubble, but a capture-phase listener on `window` sees
+     * every scroller in the document — including this popover's own emoji grid.
+     * Closing on those made the grid impossible to scroll: the first pixel of
+     * scroll dismissed the picker. Only scroll activity *outside* the popover
+     * (the message thread, the page) is a reason to dismiss.
+     */
+    const onScroll = (e: Event) => {
+      if (inside(e.target as Node)) return;
+      onClose();
+    };
+
     document.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("resize", onAny);
-    window.addEventListener("scroll", onAny, true);
+    window.addEventListener("resize", onScroll);
+    window.addEventListener("scroll", onScroll, true);
     const scrollEls: HTMLElement[] = [];
     for (const ref of closeOnScrollEls) {
       if (ref && ref.current) scrollEls.push(ref.current);
     }
-    scrollEls.forEach((el) => el.addEventListener("scroll", onAny, true));
+    scrollEls.forEach((el) => el.addEventListener("scroll", onScroll, true));
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("resize", onAny);
-      window.removeEventListener("scroll", onAny, true);
-      scrollEls.forEach((el) => el.removeEventListener("scroll", onAny, true));
+      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("scroll", onScroll, true);
+      scrollEls.forEach((el) => el.removeEventListener("scroll", onScroll, true));
     };
   }, [open, anchor, onClose, closeOnScrollEls, triggerRef]);
 

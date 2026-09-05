@@ -88,6 +88,19 @@ export const updateMessageSchema = z.object({
     .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
 });
 
+/**
+ * Undoing a delete restores the sender's own text. A delete blanks `content`,
+ * so the client hands it back here; the same length cap as a normal message
+ * applies (an empty body would restore an empty bubble).
+ */
+export const restoreMessageSchema = z.object({
+  content: z
+    .string()
+    .trim()
+    .min(1, "Nothing to restore")
+    .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`),
+});
+
 export const reactionSchema = z.object({
   emoji: z.string().trim().min(1, "Emoji is required").max(24, "Emoji is too long"),
 });
@@ -255,7 +268,17 @@ export const updateProfileSchema = z.object({
       z.literal("").transform(() => null),
     ])
     .optional(),
-});
+})
+  /**
+   * `image` is rendered straight into <img src> everywhere the profile appears.
+   * An upload produces a same-origin /api/files/… path or an https object-store
+   * URL; anything else (javascript:, data:) is rejected here rather than
+   * trusted from the client.
+   */
+  .refine((v) => v.image == null || v.image === "" || isSafeMediaUrl(v.image), {
+    message: "Profile photo must be an http(s) URL or an uploaded file",
+    path: ["image"],
+  });
 
 /* ── Contacts ────────────────────────────────────────────────────────────── */
 

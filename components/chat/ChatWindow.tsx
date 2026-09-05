@@ -1,17 +1,21 @@
 "use client";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
-import { attachmentLabel, chatTitle, lastSeenText } from "@/lib/chat-format";
+import { attachmentLabel, chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
 import {
   useDeleteMessage,
+  useDiscardMessage,
   useEditMessage,
+  useMe,
   useMessages,
   usePinMessage,
+  useRestoreMessage,
   useSendMessage,
   useToggleReaction,
+  type SenderInfo,
 } from "@/lib/chat-queries";
-import { MAX_MESSAGE_LENGTH } from "@/lib/constants";
+import { MAX_MESSAGE_LENGTH, maxBytesFor } from "@/lib/constants";
 import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
@@ -19,7 +23,24 @@ import { Popover, type RectLike, type XAlign } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import { MessageAttachments } from "./MessageMedia";
 import { RecorderBar, type RecordingMode } from "./RecorderBar";
-import { uploadFile, probeFile, type UploadKind, type UploadMeta } from "./uploads";
+import {
+  compressImage,
+  fetchUploadLimits,
+  formatLimit,
+  probeFile,
+  uploadFile,
+  type UploadKind,
+  type UploadMeta,
+} from "./uploads";
+
+/** What is currently being uploaded, shown as a progress strip in the composer. */
+interface MediaProgress {
+  label: string;
+  index: number;
+  total: number;
+  /** 0..1 of the current file. */
+  fraction: number;
+}
 
 /** Best subtitle for the chat header: presence, a last-seen line, or member/subscriber counts. */
 function headerSubtitle(chat: ChatSummary | null): { text: string; online: boolean } | null {
@@ -55,9 +76,26 @@ export function ChatWindow({
   onOpenProfile?: () => void;
 }) {
   const { data: messages = [], isLoading, isError, error } = useMessages(chatId);
-  const sendMessage = useSendMessage(chatId);
+  const { data: me } = useMe();
+
+  // Who optimistic (not-yet-sent) rows belong to, so they render on your side of
+  // the thread immediately instead of appearing incoming for a moment.
+  const sender = useMemo<SenderInfo | null>(() => {
+    const id = me?.id ?? currentUserId ?? null;
+    if (!id) return null;
+    return {
+      id,
+      username: me?.username ?? null,
+      name: me?.displayName || me?.name || null,
+      image: me?.image ?? null,
+    };
+  }, [me, currentUserId]);
+
+  const sendMessage = useSendMessage(chatId, sender);
   const editMessage = useEditMessage(chatId);
   const deleteMessage = useDeleteMessage(chatId);
+  const discardMessage = useDiscardMessage(chatId);
+  const restoreMessage = useRestoreMessage(chatId);
   const toggleReaction = useToggleReaction(chatId);
   const pinMessage = usePinMessage(chatId);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -72,7 +110,8 @@ export function ChatWindow({
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachAnchor, setAttachAnchor] = useState<RectLike | null>(null);
   const [recording, setRecording] = useState<RecordingMode | null>(null);
-  const [sendingMedia, setSendingMedia] = useState(false);
+  const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
+  const sendingMedia = mediaProgress !== null;
   const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
   const [editing, setEditing] = useState<MessageRow | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
@@ -102,19 +141,18 @@ export function ChatWindow({
   // Anyone who may post can pin a message (any member of a group, channel owner).
   const canPin = !!chat && !readOnlyChannel;
 
-  const stickToBottom = () => {
+  const stickToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  };
+  }, []);
 
   // Auto-scroll on load and when a new message arrives, but only if the user
   // hasn't scrolled up to read history.
   useEffect(() => {
     if (atBottom) stickToBottom();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages.length]);
+  }, [messages.length, stickToBottom, atBottom]);
 
-  const closeAllPopovers = () => {
+  const closeAllPopovers = useCallback(() => {
     setEmojiOpen(false);
     setEmojiAnchor(null);
     setReactionFor(null);
@@ -123,7 +161,7 @@ export function ChatWindow({
     setMoreAnchor(null);
     setAttachOpen(false);
     setAttachAnchor(null);
-  };
+  }, []);
 
   const toggleAttach = () => {
     if (attachOpen) {
@@ -150,22 +188,22 @@ export function ChatWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, [closeAllPopovers]);
 
-  const onScroll = () => {
+  const onScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-    if (near !== atBottom) setAtBottom(near);
-  };
+    setAtBottom((prev) => (prev === near ? prev : near));
+  }, []);
 
   /** Resolve a live rectangle for an element inside the message thread. */
-  const rectOf = (selector: string): RectLike | null => {
+  const rectOf = useCallback((selector: string): RectLike | null => {
     const el = scrollRef.current?.querySelector<HTMLElement>(selector);
     if (!el) return null;
     const r = el.getBoundingClientRect();
     return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
-  };
+  }, []);
 
   const toggleEmoji = () => {
     if (emojiOpen) {
@@ -181,37 +219,51 @@ export function ChatWindow({
     setReactionFor(null);
   };
 
-  const openReaction = (messageId: string) => {
-    if (reactionFor === messageId) {
+  // Read-current refs so the popover handlers below can stay referentially
+  // stable (the memoized message list is compared against them). Synced in an
+  // effect — writing a ref during render is not safe in concurrent React.
+  const reactionForRef = useRef<string | null>(null);
+  const moreForRef = useRef<string | null>(null);
+  useEffect(() => {
+    reactionForRef.current = reactionFor;
+    moreForRef.current = moreFor;
+  }, [reactionFor, moreFor]);
+
+  const openReaction = useCallback((messageId: string) => {
+    if (reactionForRef.current === messageId) {
       setReactionFor(null);
       setReactionAnchor(null);
       return;
     }
     setMoreFor(null);
+    setMoreAnchor(null);
     const anchor = rectOf(`[data-react-trigger="${messageId}"]`);
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-react-trigger="${messageId}"]`);
     if (!anchor || !el) return;
+    const r = el.getBoundingClientRect();
     reactionTriggerRef.current = el;
-    setReactionAlign(el.getBoundingClientRect().left + el.getBoundingClientRect().width / 2 > window.innerWidth / 2 ? "end" : "start");
+    setReactionAlign(r.left + r.width / 2 > window.innerWidth / 2 ? "end" : "start");
     setReactionAnchor(anchor);
     setReactionFor(messageId);
-  };
+  }, [rectOf]);
 
-  const openMore = (messageId: string) => {
-    if (moreFor === messageId) {
+  const openMore = useCallback((messageId: string) => {
+    if (moreForRef.current === messageId) {
       setMoreFor(null);
       setMoreAnchor(null);
       return;
     }
     setReactionFor(null);
+    setReactionAnchor(null);
     const anchor = rectOf(`[data-more-trigger="${messageId}"]`);
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-more-trigger="${messageId}"]`);
     if (!anchor || !el) return;
+    const r = el.getBoundingClientRect();
     moreTriggerRef.current = el;
-    setMoreAlign(el.getBoundingClientRect().left + el.getBoundingClientRect().width / 2 > window.innerWidth / 2 ? "end" : "start");
+    setMoreAlign(r.left + r.width / 2 > window.innerWidth / 2 ? "end" : "start");
     setMoreAnchor(anchor);
     setMoreFor(messageId);
-  };
+  }, [rectOf]);
 
   const submit = () => {
     const content = draft.trim();
@@ -259,20 +311,20 @@ export function ChatWindow({
       description: "This isn't wired up yet — coming soon.",
     });
 
-  const startReply = (message: MessageRow) => {
+  const startReply = useCallback((message: MessageRow) => {
     closeAllPopovers();
     setEditing(null);
     setReplyTo(message);
     inputRef.current?.focus();
-  };
+  }, [closeAllPopovers]);
 
-  const startEdit = (message: MessageRow) => {
+  const startEdit = useCallback((message: MessageRow) => {
     closeAllPopovers();
     setReplyTo(null);
     setEditing(message);
     setDraft(message.content ?? "");
     inputRef.current?.focus();
-  };
+  }, [closeAllPopovers]);
 
   const clearComposerMode = () => {
     closeAllPopovers();
@@ -281,13 +333,13 @@ export function ChatWindow({
     setEditing(null);
   };
 
-  const reactToMessage = (messageId: string, emoji: string) => {
+  const reactToMessage = useCallback((messageId: string, emoji: string) => {
     toggleReaction.mutate({ messageId, emoji });
     setReactionFor(null);
     setReactionAnchor(null);
     setMoreFor(null);
     setMoreAnchor(null);
-  };
+  }, [toggleReaction]);
 
   const togglePin = (messageId: string) => {
     const target = messages.find((m) => m.id === messageId);
@@ -298,8 +350,8 @@ export function ChatWindow({
   };
 
   /** Send a media/attachment message after its bytes were uploaded to storage. */
-  const sendMedia = (attachments: UploadMeta[], caption = "") => {
-    if (!attachments.length || sendMessage.isPending) return;
+  const sendMedia = useCallback((attachments: UploadMeta[], caption = "") => {
+    if (!attachments.length) return;
     const first = attachments[0];
     sendMessage.mutate(
       { content: caption.trim(), replyToId: replyTo?.id ?? null, type: first.type, attachments },
@@ -313,32 +365,61 @@ export function ChatWindow({
         },
         onError: (err) => {
           console.error("send media failed:", err);
-          toast("Couldn't send attachment");
         },
       }
     );
+  }, [sendMessage, replyTo, closeAllPopovers, stickToBottom]);
+
+  /** Reject files the active storage backend cannot take, before uploading them. */
+  const checkSizes = async (files: File[], kind?: UploadKind): Promise<File[]> => {
+    const limits = await fetchUploadLimits();
+    const allowed: File[] = [];
+    for (const file of files) {
+      const effective = kind ?? (file.type.startsWith("image/") ? "photo"
+        : file.type.startsWith("video/") ? "video"
+        : file.type.startsWith("audio/") ? "audio"
+        : "document");
+      const limit = limits[effective] ?? maxBytesFor(effective);
+      if (file.size > limit) {
+        toast(`${file.name} is too large`, {
+          description: `Max ${formatLimit(limit)} for this type.`,
+        });
+        continue;
+      }
+      allowed.push(file);
+    }
+    return allowed;
   };
 
   /** Upload the chosen files to storage, then attach them to a new message. */
   const sendFiles = async (files: File[], kind?: UploadKind) => {
-    const list = Array.from(files).filter((f) => f.size > 0);
+    const list = (await checkSizes(Array.from(files), kind)).filter((f) => f.size > 0);
     if (!list.length) return;
-    setSendingMedia(true);
     try {
       const metas: UploadMeta[] = [];
-      for (const f of list) {
+      for (let i = 0; i < list.length; i++) {
+        const original = list[i];
+        // Shrink photos in the browser first: a phone photo is often 5–12 MB and
+        // nobody needs that in a chat bubble.
+        const f = original.type.startsWith("image/")
+          ? await compressImage(original, { maxEdge: 1920, quality: 0.85 })
+          : original;
+        setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction: 0 });
         const probe =
           f.type.startsWith("image/") || f.type.startsWith("video/")
             ? await probeFile(f)
             : { width: null, height: null, duration: null };
-        metas.push(await uploadFile(f, { kind, ...probe }));
+        metas.push(
+          await uploadFile(f, { kind, ...probe, onProgress: (fraction) => setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction }) })
+        );
       }
+      setMediaProgress(null);
       sendMedia(metas);
     } catch (err) {
       console.error(err);
       toast("Upload failed", { description: (err as Error)?.message });
     } finally {
-      setSendingMedia(false);
+      setMediaProgress(null);
     }
   };
 
@@ -355,19 +436,25 @@ export function ChatWindow({
   /** Called by the recorder once the user finalises a clip (audio/video). */
   const submitRecording = async (blob: Blob, durationMs: number) => {
     setRecording(null);
-    setSendingMedia(true);
     try {
       const kind: UploadKind = blob.type.startsWith("video/") ? "video_message" : "voice";
       const file = new File([blob], kind === "voice" ? "voice-message.webm" : "video-message.webm", {
         type: blob.type || (kind === "voice" ? "audio/webm" : "video/webm"),
       });
-      const meta = await uploadFile(file, { kind, duration: durationMs });
+      setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction: 0 });
+      const meta = await uploadFile(file, {
+        kind,
+        duration: durationMs,
+        onProgress: (fraction) =>
+          setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction }),
+      });
+      setMediaProgress(null);
       sendMedia([meta]);
     } catch (err) {
       console.error(err);
       toast("Couldn't send your recording", { description: (err as Error)?.message });
     } finally {
-      setSendingMedia(false);
+      setMediaProgress(null);
     }
   };
 
@@ -378,7 +465,7 @@ export function ChatWindow({
     toast("Message copied");
   };
 
-  const jumpToMessage = (messageId: string) => {
+  const jumpToMessage = useCallback((messageId: string) => {
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
     if (!el) {
       toast("Original message is outside the loaded history");
@@ -387,12 +474,63 @@ export function ChatWindow({
     el.scrollIntoView({ block: "center", behavior: "smooth" });
     setHighlightedMessageId(messageId);
     window.setTimeout(() => setHighlightedMessageId((current) => (current === messageId ? null : current)), 1400);
-  };
+  }, []);
 
-  const requestDelete = (message: MessageRow) => {
+  /**
+   * Delete immediately (the mutation is optimistic) and offer an Undo, instead
+   * of a blocking native confirm dialog that stalls the whole tab.
+   *
+   * Undo is only offered for plain text: deleting also removes the attachment
+   * bytes from storage, so a media message genuinely cannot come back.
+   */
+  const requestDelete = useCallback((message: MessageRow) => {
     closeAllPopovers();
-    if (window.confirm("Delete this message?")) deleteMessage.mutate(message.id);
-  };
+    if (isTempId(message.id)) {
+      discardMessage(message.id);
+      return;
+    }
+    deleteMessage.mutate(message.id, {
+      onError: (err) => {
+        toast("Couldn't delete that message", { description: (err as Error)?.message });
+      },
+    });
+
+    const canUndo = message.attachments.length === 0 && !!message.content;
+    toast("Message deleted", {
+      description: canUndo ? "It's gone for everyone in this chat." : "Attachments were removed too.",
+      ...(canUndo
+        ? {
+            action: {
+              label: "Undo",
+              onClick: () => restoreMessage.mutate({ messageId: message.id, content: message.content ?? "" }),
+            },
+          }
+        : {}),
+    });
+  }, [closeAllPopovers, deleteMessage, discardMessage, restoreMessage]);
+
+  /** Re-send a message whose upload failed; the failed row goes away with it. */
+  const retryMessage = useCallback((messageId: string) => {
+    const message = messages.find((m) => m.id === messageId);
+    if (!message) return;
+    discardMessage(messageId);
+    sendMessage.mutate({
+      content: message.content ?? "",
+      replyToId: message.replyToId,
+      type: message.type,
+      attachments: message.attachments.map((a) => ({
+        type: a.type,
+        key: a.key,
+        url: a.url,
+        filename: a.filename,
+        size: a.size,
+        mimeType: a.mimeType,
+        width: a.width,
+        height: a.height,
+        duration: a.duration,
+      })),
+    });
+  }, [discardMessage, sendMessage, messages]);
 
   const moreMessage = moreFor ? messages.find((m) => m.id === moreFor) ?? null : null;
   const moreMsgDeleted = moreMessage?.deletedAt ? true : false;
@@ -503,6 +641,7 @@ export function ChatWindow({
           onToggleMoreMenu={openMore}
           onReact={reactToMessage}
           onJumpToMessage={jumpToMessage}
+          onRetryMessage={retryMessage}
         />
       </div>
 
@@ -613,6 +752,29 @@ export function ChatWindow({
           readOnlyChannel ? "hidden" : ""
         }`}
       >
+        {mediaProgress && (
+          <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line bg-panel-2/95 px-3 py-2 shadow-sm">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
+              <Spinner className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-baseline justify-between gap-2">
+                <span className="truncate text-sm text-ink">{mediaProgress.label}</span>
+                <span className="shrink-0 text-xs tabular-nums text-mist">
+                  {mediaProgress.total > 1 ? `${mediaProgress.index + 1}/${mediaProgress.total} · ` : ""}
+                  {Math.round(mediaProgress.fraction * 100)}%
+                </span>
+              </span>
+              <span className="mt-1 block h-1 overflow-hidden rounded-full bg-white/[0.08]">
+                <span
+                  className="block h-full rounded-full bg-accent transition-[width] duration-150 ease-out"
+                  style={{ width: `${Math.max(3, mediaProgress.fraction * 100)}%` }}
+                />
+              </span>
+            </span>
+          </div>
+        )}
+
         {(replyTo || editing) && (
           <div className="mb-1.5 flex items-center gap-2 rounded-2xl border border-line bg-panel-2/95 px-3 py-2 text-left shadow-sm">
             <span className="h-8 w-1 rounded-full bg-accent" />
@@ -818,7 +980,7 @@ export function ChatWindow({
  * exactly one sender avatar at the bottom of each received cluster, and a small
  * centered pill whenever the date changes.
  */
-function MessageGroup({
+const MessageGroup = React.memo(function MessageGroup({
   messages,
   currentUserId,
   group,
@@ -832,6 +994,7 @@ function MessageGroup({
   onToggleMoreMenu,
   onReact,
   onJumpToMessage,
+  onRetryMessage,
 }: {
   messages: MessageRow[];
   currentUserId?: string;
@@ -846,6 +1009,7 @@ function MessageGroup({
   onToggleMoreMenu: (messageId: string) => void;
   onReact: (messageId: string, emoji: string) => void;
   onJumpToMessage: (messageId: string) => void;
+  onRetryMessage: (messageId: string) => void;
 }) {
   const avatarSize = 30;
 
@@ -918,10 +1082,11 @@ function MessageGroup({
                 senderName={showName ? senderLabelText : null}
                 reactActive={reactionPickerFor === m.id}
                 moreActive={moreMenuFor === m.id}
-                onToggleReactionPicker={() => onToggleReactionPicker(m.id)}
-                onToggleMoreMenu={() => onToggleMoreMenu(m.id)}
-                onReact={(emoji) => onReact(m.id, emoji)}
+                onToggleReactionPicker={onToggleReactionPicker}
+                onToggleMoreMenu={onToggleMoreMenu}
+                onReact={onReact}
                 onJumpToMessage={onJumpToMessage}
+                onRetry={onRetryMessage}
               />
             </div>
           </React.Fragment>
@@ -929,7 +1094,7 @@ function MessageGroup({
       })}
     </div>
   );
-}
+});
 
 function dayKey(iso: string): string {
   return new Date(iso).toDateString();
@@ -960,7 +1125,7 @@ function DayPill({ iso }: { iso: string }) {
 }
 
 /** One message bubble with Telegram-style corner shaping. */
-function Bubble({
+const Bubble = React.memo(function Bubble({
   message,
   mine,
   createdAt,
@@ -974,6 +1139,7 @@ function Bubble({
   onToggleMoreMenu,
   onReact,
   onJumpToMessage,
+  onRetry,
 }: {
   message: MessageRow;
   mine: boolean;
@@ -985,14 +1151,17 @@ function Bubble({
   senderName?: string | null;
   reactActive: boolean;
   moreActive: boolean;
-  onToggleReactionPicker: () => void;
-  onToggleMoreMenu: () => void;
-  onReact: (emoji: string) => void;
+  onToggleReactionPicker: (messageId: string) => void;
+  onToggleMoreMenu: (messageId: string) => void;
+  onReact: (messageId: string, emoji: string) => void;
   onJumpToMessage: (messageId: string) => void;
+  onRetry: (messageId: string) => void;
 }) {
   const OUTER = 18;
   const ATTACHED = 7;
   const deleted = !!message.deletedAt;
+  const status: DeliveryStatus = message.pending ? "pending" : message.failed ? "failed" : "sent";
+  const handleRetry = useCallback(() => onRetry(message.id), [onRetry, message.id]);
 
   const topNear = top ? OUTER : ATTACHED;
   const bottomNear = continuesBelow ? ATTACHED : OUTER;
@@ -1079,7 +1248,13 @@ function Bubble({
             </p>
           ) : null}
           <div className="mt-1 flex justify-end">
-            <TimeRow mine={mine} createdAt={createdAt} editedAt={editedAt} />
+            <TimeRow
+              mine={mine}
+              createdAt={createdAt}
+              editedAt={editedAt}
+              status={status}
+              onRetry={handleRetry}
+            />
           </div>
         </div>
       ) : (
@@ -1093,7 +1268,7 @@ function Bubble({
             }`}
           >
             {formatTime(createdAt)}
-            {mine && !deleted && <Check />}
+            {mine && !deleted && <DeliveryMark status={status} onRetry={handleRetry} />}
             {editedAt && !deleted ? <em className="not-italic opacity-70">· edited</em> : null}
           </span>
         </>
@@ -1104,7 +1279,7 @@ function Bubble({
           {message.reactions.map((r) => (
             <button
               key={r.emoji}
-              onClick={() => onReact(r.emoji)}
+              onClick={() => onReact(message.id, r.emoji)}
               className={`reaction-pill ${r.reactedByMe ? "mine" : ""}`}
               aria-label={`React ${r.emoji}`}
             >
@@ -1132,7 +1307,7 @@ function Bubble({
       )}
     </div>
   );
-}
+});
 
 /** A small circular action button with the corner-tails. */
 function BubbleAction({
@@ -1146,7 +1321,7 @@ function BubbleAction({
   label: string;
   children: React.ReactNode;
   active?: boolean;
-  onTriggerClick: () => void;
+  onTriggerClick: (messageId: string) => void;
   triggerFor: string;
   kind: "react" | "more";
 }) {
@@ -1155,7 +1330,7 @@ function BubbleAction({
     <button
       data-react-trigger={idKey === "react" ? triggerFor : undefined}
       data-more-trigger={idKey === "more" ? triggerFor : undefined}
-      onClick={onTriggerClick}
+      onClick={() => onTriggerClick(triggerFor)}
       aria-label={label}
       title={label}
       className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
@@ -1243,14 +1418,20 @@ function formatTime(iso: string): string {
 }
 
 /** Compact timestamp used below media attachments. */
+type DeliveryStatus = "pending" | "failed" | "sent";
+
 function TimeRow({
   mine,
   createdAt,
   editedAt,
+  status = "sent",
+  onRetry,
 }: {
   mine: boolean;
   createdAt: string;
   editedAt: string | null;
+  status?: DeliveryStatus;
+  onRetry?: () => void;
 }) {
   return (
     <span
@@ -1259,10 +1440,43 @@ function TimeRow({
       }`}
     >
       {formatTime(createdAt)}
-      {mine && <Check />}
+      {mine && <DeliveryMark status={status} onRetry={onRetry} />}
       {editedAt ? <em className="not-italic opacity-70">· edited</em> : null}
     </span>
   );
+}
+
+/**
+ * Delivery mark for your own bubbles: a clock while the request is in flight
+ * (optimistic rows appear instantly), a tappable warning if it failed, and the
+ * usual check once the server has the message.
+ */
+function DeliveryMark({ status, onRetry }: { status: DeliveryStatus; onRetry?: () => void }) {
+  if (status === "pending") {
+    return (
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" className="animate-pulse opacity-70">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </svg>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <button
+        type="button"
+        onClick={onRetry}
+        title="Not sent — tap to retry"
+        aria-label="Message failed to send, tap to retry"
+        className="text-white"
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 8v5M12 16.5v.01" />
+        </svg>
+      </button>
+    );
+  }
+  return <Check />;
 }
 
 function Check() {

@@ -47,7 +47,9 @@ export type AttachmentKind =
   | "audio"
   | "document"
   | "voice"
-  | "video_message";
+  | "video_message"
+  /** A profile picture. Counted against the image ceiling. */
+  | "avatar";
 
 /** Maps a browser File to the attachment kind we treat it as. */
 export function classifyFile(mime: string, isVoice?: boolean): AttachmentKind {
@@ -61,6 +63,7 @@ export function classifyFile(mime: string, isVoice?: boolean): AttachmentKind {
 export function maxBytesFor(kind: AttachmentKind): number {
   switch (kind) {
     case "photo": return MAX_UPLOAD_BYTES.image;
+    case "avatar": return MAX_UPLOAD_BYTES.image;
     case "video": return MAX_UPLOAD_BYTES.video;
     case "audio": return MAX_UPLOAD_BYTES.audio;
     case "voice": return MAX_UPLOAD_BYTES.voice;

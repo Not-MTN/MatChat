@@ -1,10 +1,11 @@
 "use client";
-import React, { useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useMe, useUpdateMe } from "@/lib/chat-queries";
 import { userLabel, type ProfileSummary } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
+import { compressImage, formatLimit, fetchUploadLimits, uploadFile } from "@/components/chat/uploads";
 
 const LIMITS = {
   name: 64,
@@ -183,12 +184,7 @@ function Editor({
         <Counter n={bio.length} max={LIMITS.bio} />
       </Field>
 
-      <Field label="Profile photo URL">
-        <input value={image} onChange={(e) => setImage(e.target.value.slice(0, LIMITS.image))} maxLength={LIMITS.image} placeholder="https://…  (optional)" className="mc-input" />
-        {image.trim() && !isImageUrl(image.trim()) && (
-          <p className="mt-1 text-xs text-danger">That doesn&apos;t look like a valid URL.</p>
-        )}
-      </Field>
+      <PhotoPicker image={image} onImage={setImage} />
 
       <div className="rounded-xl bg-panel-2 px-3.5 py-3 text-sm">
         <div className="text-xs text-fog">Username</div>
@@ -207,6 +203,166 @@ function Editor({
         {saving ? "Saving…" : hasChanges ? "Save changes" : "No changes to save"}
       </button>
     </div>
+  );
+}
+
+/**
+ * Profile picture picker.
+ *
+ * Picking a file uploads it straight away (shrunk to 512px in the browser
+ * first, so a 9 MB phone photo becomes ~40 KB) and the new picture shows up in
+ * the preview above; pressing Save stores it on the profile. Pasting a URL is
+ * still available behind a toggle for anyone who already hosts their avatar.
+ */
+function PhotoPicker({ image, onImage }: { image: string; onImage: (next: string) => void }) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const [showUrl, setShowUrl] = useState(false);
+
+  const take = useCallback(
+    async (file: File | undefined | null) => {
+      if (!file || busy) return;
+      if (!file.type.startsWith("image/")) {
+        toast("Pick an image file", { description: "JPG, PNG, WebP or GIF." });
+        return;
+      }
+      setBusy(true);
+      setProgress(0);
+      try {
+        const small = await compressImage(file, { maxEdge: 512, quality: 0.85 });
+        const limits = await fetchUploadLimits();
+        const limit = limits.avatar;
+        if (limit && small.size > limit) {
+          throw new Error(`That image is too large (max ${formatLimit(limit)} after shrinking).`);
+        }
+        const meta = await uploadFile(small, { kind: "avatar", onProgress: setProgress });
+        onImage(meta.url);
+        toast("Photo ready", { description: "Press Save changes to keep it." });
+      } catch (err) {
+        toast("Couldn't upload that photo", { description: (err as Error)?.message });
+      } finally {
+        setBusy(false);
+        setProgress(0);
+      }
+    },
+    [busy, onImage]
+  );
+
+  const urlValue = image.startsWith("/api/files/") || image.startsWith("blob:") ? "" : image;
+
+  return (
+    <div>
+      <span className="mb-1.5 block text-xs font-medium text-mist">Profile photo</span>
+
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          void take(e.dataTransfer.files?.[0]);
+        }}
+        className={`flex items-center gap-3 rounded-2xl border border-dashed p-3 transition-colors ${
+          dragging ? "border-accent bg-accent/[0.07]" : "border-line bg-panel-2/60"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          disabled={busy}
+          aria-label="Upload a profile photo"
+          className="relative shrink-0 rounded-full transition-transform hover:scale-[1.03] active:scale-95 disabled:opacity-70"
+        >
+          <span className="block rounded-full ring-2 ring-line">
+            <Avatar label="you" src={image || null} size={64} />
+          </span>
+          <span className="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-panel bg-accent text-white">
+            {busy ? (
+              <span className="h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+            ) : (
+              <CameraGlyph />
+            )}
+          </span>
+        </button>
+
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium text-ink">
+            {busy ? `Uploading… ${Math.round(progress * 100)}%` : image ? "Change photo" : "Upload a photo"}
+          </div>
+          <p className="mt-0.5 text-xs leading-snug text-fog">
+            {busy ? "Shrunk to 512px automatically." : "Tap to choose a file, or drop one here."}
+          </p>
+          <div className="mt-1.5 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              disabled={busy}
+              className="rounded-lg bg-accent/15 px-2.5 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/25 disabled:opacity-60"
+            >
+              Choose file
+            </button>
+            {image && !busy ? (
+              <button
+                type="button"
+                onClick={() => onImage("")}
+                className="rounded-lg px-2 py-1 text-xs font-medium text-danger transition-colors hover:bg-danger/10"
+              >
+                Remove
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <input
+          ref={inputRef}
+          type="file"
+          accept="image/*"
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            void take(file);
+          }}
+        />
+      </div>
+
+      <button
+        type="button"
+        onClick={() => setShowUrl((v) => !v)}
+        className="mt-1.5 text-xs text-fog underline-offset-2 transition-colors hover:text-mist hover:underline"
+      >
+        {showUrl ? "Hide the link option" : "Use a picture link instead"}
+      </button>
+
+      {showUrl && (
+        <div className="mt-1.5">
+          <input
+            value={urlValue}
+            onChange={(e) => onImage(e.target.value.slice(0, LIMITS.image))}
+            maxLength={LIMITS.image}
+            placeholder="https://…  (optional)"
+            className="mc-input"
+          />
+          {urlValue.trim() && !isImageUrl(urlValue.trim()) && (
+            <p className="mt-1 text-xs text-danger">That doesn&apos;t look like a valid URL.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CameraGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M14.5 4h-5L8 6H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-4l-1.5-2Z" />
+      <circle cx="12" cy="13" r="3.2" />
+    </svg>
   );
 }
 

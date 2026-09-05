@@ -310,7 +310,7 @@ async function main() {
       },
     ];
 
-    const { host } = await render(
+    const { host, root } = await render(
       el(Providers, null, el(ChatList, { chats, onSelect: () => {}, onOpen: () => {} }))
     );
 
@@ -339,6 +339,87 @@ async function main() {
       !text.includes("last seen") && !text.includes("@ana"),
       "presence no longer squats in the subtitle when a message exists"
     );
+
+    // Providers mounts the realtime bridge, which holds a reference to the
+    // shared stream. Unmount so section 4 starts from a clean refcount —
+    // otherwise this test would leak a subscriber, exactly the bug it checks.
+    await act(async () => {
+      root.unmount();
+    });
+  }
+
+  // ══ 4. REALTIME CLIENT ═══════════════════════════════════════════════════════
+  section("4. Realtime SSE client (lib/realtime-client.ts)");
+
+  {
+    // A minimal EventSource stand-in. jsdom has none, and the point of these
+    // checks is the module's own connection bookkeeping, not the browser's.
+    type Handler = (ev: { data: string }) => void;
+    const opened: string[] = [];
+    let live: FakeSource | null = null;
+    let closes = 0;
+
+    class FakeSource {
+      handlers = new Map<string, Handler[]>();
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        opened.push(url);
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        const self: FakeSource = this;
+        live = self;
+      }
+      addEventListener(type: string, fn: Handler) {
+        const list = this.handlers.get(type) ?? [];
+        list.push(fn);
+        this.handlers.set(type, list);
+      }
+      close() {
+        closes++;
+        if (live === this) live = null;
+      }
+      fire(type: string, data: unknown) {
+        for (const fn of this.handlers.get(type) ?? []) fn({ data: JSON.stringify(data) });
+      }
+    }
+    g.EventSource = FakeSource;
+    (dom.window as unknown as Record<string, unknown>).EventSource = FakeSource;
+
+    const { subscribeRealtime } = await import("../lib/realtime-client");
+
+    const seenA: unknown[] = [];
+    const offA = subscribeRealtime((f) => seenA.push(f));
+    check(opened.length === 1, "subscribing opens exactly one EventSource");
+    check(
+      opened[0] === "/api/events",
+      "the stream URL is relative, so it works behind a proxy or preview host",
+      opened[0]
+    );
+
+    // The connection cap is the reason this module is a singleton.
+    const seenB: unknown[] = [];
+    const offB = subscribeRealtime((f) => seenB.push(f));
+    check(opened.length === 1, "a second subscriber REUSES the one connection");
+
+    live!.fire("message", { type: "message", chatId: "chat-1", at: 1 });
+    check(seenA.length === 1 && seenB.length === 1, "every subscriber receives each frame");
+    check(
+      (seenA[0] as { chatId: string }).chatId === "chat-1",
+      "the frame's chatId survives parsing"
+    );
+
+    // Malformed frames must be dropped, never thrown — one bad frame would
+    // otherwise kill delivery for the rest of the session.
+    for (const fn of live!.handlers.get("message") ?? []) fn({ data: "not json" });
+    check(seenA.length === 1, "a malformed frame is ignored rather than throwing");
+
+    offA();
+    check(closes === 0, "the connection stays open while another subscriber remains");
+    offB();
+    check(closes === 1, "the last unsubscribe closes the connection (no leak)");
+
+    const offC = subscribeRealtime(() => {});
+    check(opened.length === 2, "subscribing again reopens a fresh connection");
+    offC();
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

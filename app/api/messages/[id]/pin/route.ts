@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { setMessagePin } from "@/lib/queries";
 import { badRequest, forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { notifyChat } from "@/lib/realtime";
 
 const pinSchema = z.object({ pinned: z.boolean() });
 
@@ -30,5 +31,6 @@ export async function POST(
   if (outcome === "not-found") return notFound("Message");
   if (outcome === "no-member") return forbidden();
   if (outcome === "forbidden") return forbidden();
+  if (message) await notifyChat(db, message.chatId, "message-update");
   return NextResponse.json({ message });
 }

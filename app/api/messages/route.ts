@@ -12,6 +12,7 @@ import {
 } from "@/lib/queries";
 import { listMessagesQuerySchema, sendMessageSchema } from "@/lib/validation";
 import { forbidden, readBody, readQuery, requireUnlockedUser } from "@/lib/api";
+import { notifyChat } from "@/lib/realtime";
 
 /**
  * GET /api/messages?chatId=… — messages of a chat, oldest-first.
@@ -91,5 +92,11 @@ export async function POST(req: NextRequest) {
     replyToId,
     attachments: attachments?.length ? attachments : undefined,
   });
+
+  // Push to everyone in the chat who is streaming from this instance. Awaited
+  // (it only resolves the participant list) but never able to throw, so a
+  // fan-out problem cannot turn a delivered message into an error response.
+  await notifyChat(db, chatId, "message");
+
   return NextResponse.json(message, { status: 201 });
 }

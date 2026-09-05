@@ -51,7 +51,16 @@ import {
   mayPostInChat,
   totalUnreadCount,
   updatePresence,
+  activityFingerprint,
+  chatParticipantIds,
 } from "../lib/queries";
+import {
+  formatSseFrame,
+  notifyChat,
+  subscribe,
+  subscriberCount,
+  type RealtimeEvent,
+} from "../lib/realtime";
 import { newObjectKey, objectKeyUploader } from "../lib/storage";
 import { PRESENCE_ONLINE_THRESHOLD_MS } from "../lib/constants";
 import { chatTitle, lastMessagePreview, mediaLabel, mergeMessages, unreadBadge } from "../lib/chat-format";
@@ -1049,6 +1058,75 @@ async function main() {
     counter.count <= 6,
     `listChatsForUser stays batched regardless of chat count — ${counter.count} queries`
   );
+
+  // ══ 5g. REALTIME FAN-OUT ═══════════════════════════════════════════════════
+  section("5g. Realtime fan-out (lib/realtime.ts)");
+
+  {
+    const received: Record<string, RealtimeEvent[]> = { gina: [], hank: [], wild: [] };
+    const offGina = subscribe(gina.id, (e) => received.gina.push(e));
+    const offHank = subscribe(hank.id, (e) => received.hank.push(e));
+    const offWild = subscribe(wild.id, (e) => received.wild.push(e));
+
+    check(subscriberCount() === 3, "subscribers register on the bus");
+
+    const members = await chatParticipantIds(db, chatGH);
+    check(
+      members.length === 2 && members.includes(gina.id) && members.includes(hank.id),
+      "chatParticipantIds returns exactly the chat's members",
+      members.join(",")
+    );
+
+    await notifyChat(db, chatGH, "message");
+    check(received.gina.length === 1, "a chat member receives the event");
+    check(received.hank.length === 1, "every member receives it, including the sender's own tabs");
+    check(
+      received.wild.length === 0,
+      "a user who is NOT in the chat receives nothing — audience is resolved server-side"
+    );
+    check(received.gina[0]?.chatId === chatGH, "the event names the chat that changed");
+
+    // The wire frame must not disclose who is in the chat.
+    const frame = formatSseFrame(received.gina[0]);
+    check(frame.startsWith("event: message\n"), "frames carry a typed SSE event name");
+    check(!frame.includes(hank.id), "the serialised frame never leaks the audience list");
+    check(!frame.includes("audience"), "the audience field is stripped from the wire format");
+
+    // Unsubscribing must actually detach: a leaked subscriber holds a dead
+    // stream's controller alive forever.
+    offGina();
+    await notifyChat(db, chatGH, "message-update");
+    check(received.gina.length === 1, "unsubscribing stops delivery");
+    check(received.hank.length === 2, "remaining subscribers keep receiving");
+    check(received.hank[1]?.type === "message-update", "event types are preserved end to end");
+
+    // A throwing listener must not stop delivery to anyone else, or realtime
+    // failures would break message sending.
+    const offBad = subscribe(hank.id, () => {
+      throw new Error("boom");
+    });
+    await notifyChat(db, chatGH, "chat");
+    check(received.hank.length === 3, "a throwing subscriber does not block the others");
+    offBad();
+    offHank();
+    offWild();
+    check(subscriberCount() === 0, "the bus is empty once every stream has closed");
+
+    // Fingerprint: the SSE cross-instance safety net.
+    const before = await activityFingerprint(db, gina.id);
+    await createMessage(db, chatGH, hank.id, "fingerprint probe");
+    const after = await activityFingerprint(db, gina.id);
+    check(after.latest > before.latest, "the activity fingerprint advances when a message arrives");
+    check(
+      (await activityFingerprint(db, wild.id)).chats === 0,
+      "a user with no chats has an empty fingerprint"
+    );
+    const repeat = await activityFingerprint(db, gina.id);
+    check(
+      repeat.latest === after.latest && repeat.chats === after.chats,
+      "the fingerprint is stable when nothing changes (no spurious wakeups)"
+    );
+  }
 
   // ══ 6. REQUEST VALIDATION ══════════════════════════════════════════════════
   section("6. Request validation (400 instead of a Postgres uuid 500)");

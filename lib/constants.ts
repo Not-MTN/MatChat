@@ -73,15 +73,55 @@ export function maxBytesFor(kind: AttachmentKind): number {
 }
 
 /**
- * Polling intervals. These are what make conversations feel live: there is no
- * push transport yet, so an open thread asks for anything new every couple of
- * seconds and the chat list refreshes more lazily.
+ * Polling intervals — the FALLBACK path.
+ *
+ * Realtime now arrives over SSE (/api/events). Polling is kept, not deleted,
+ * because a stream can fail for reasons the app does not control: a corporate
+ * proxy that buffers text/event-stream, a browser at its per-origin connection
+ * limit, or a platform that refuses long responses. When the stream is healthy
+ * the client backs these intervals off to the "idle" values below; when it is
+ * not, it falls back to these, and the app behaves exactly as it did before.
  *
  * Polling pauses automatically when the tab is backgrounded
  * (refetchIntervalInBackground: false), so idle clients cost nothing.
  */
 export const MESSAGES_POLL_MS = 2000;
 export const CHATS_POLL_MS = 5000;
+
+/**
+ * Intervals used WHILE the SSE stream is connected.
+ *
+ * Not zero, deliberately. The stream tells us "something changed", and a missed
+ * event is invisible to the user until something else triggers a refetch, so a
+ * slow background reconcile is cheap insurance against a permanently stale
+ * thread. At these rates it is a correctness backstop, not the update path.
+ */
+export const MESSAGES_IDLE_POLL_MS = 30_000;
+export const CHATS_IDLE_POLL_MS = 60_000;
+
+/* ── Realtime (SSE) ──────────────────────────────────────────────────────── */
+
+/**
+ * How often an open stream re-checks the database for changes made by *another*
+ * server instance (see lib/realtime.ts: the Neon HTTP driver rules out
+ * LISTEN/NOTIFY, so cross-instance fan-out is polled server-side).
+ *
+ * This runs per connected client, so it is the main cost of the design. Kept
+ * well above the old 2s client poll: the in-process bus already covers the
+ * common case instantly, and moving the check server-side means one small
+ * indexed aggregate instead of a full message fetch over the network.
+ */
+export const SSE_DB_TICK_MS = 3_000;
+
+/** Keep-alive comment interval; must stay below typical 60s proxy idle timeouts. */
+export const SSE_HEARTBEAT_MS = 20_000;
+
+/**
+ * Self-imposed stream lifetime. Serverless functions are killed at a hard limit;
+ * closing first turns a truncated response into a clean EventSource reconnect.
+ * Comfortably under the route's maxDuration of 300s.
+ */
+export const SSE_MAX_STREAM_MS = 240_000;
 export const SEARCH_DEBOUNCE_MS = 250;
 
 /* ── Presence ────────────────────────────────────────────────────────────── */

@@ -949,6 +949,53 @@ export async function isParticipant(
   return !!row;
 }
 
+/**
+ * Every member of a chat.
+ *
+ * Used to address realtime events: the publisher resolves the audience from the
+ * database so a client can never widen its own delivery list.
+ */
+export async function chatParticipantIds(db: Db, chatId: string): Promise<string[]> {
+  const rows = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.chatId, chatId));
+  return rows.map((r) => r.userId);
+}
+
+/**
+ * A cheap "has anything changed for me?" fingerprint across a user's chats.
+ *
+ * The SSE stream polls this as its cross-instance safety net (see lib/realtime.ts
+ * for why LISTEN/NOTIFY is unavailable). It must stay a single indexed aggregate:
+ * it runs on a timer for every connected client, so it is the one query whose
+ * cost scales with connection count.
+ *
+ * `chats.last_message_at` is maintained on every send and covered by
+ * chats_last_message_idx; joining participants by user hits
+ * chat_participants_user_id_idx. Returns the newest activity timestamp seen and
+ * how many chats the user is in, so that a chat being added or removed also
+ * changes the fingerprint even when no message arrives.
+ */
+export async function activityFingerprint(
+  db: Db,
+  userId: string
+): Promise<{ latest: number; chats: number }> {
+  const [row] = await db
+    .select({
+      latest: sql<Date | null>`max(greatest(${chats.lastMessageAt}, ${chats.updatedAt}))`,
+      chats: sql<number>`count(*)`,
+    })
+    .from(chatParticipants)
+    .innerJoin(chats, eq(chats.id, chatParticipants.chatId))
+    .where(eq(chatParticipants.userId, userId));
+
+  return {
+    latest: row?.latest ? new Date(row.latest).getTime() : 0,
+    chats: Number(row?.chats ?? 0),
+  };
+}
+
 // ── Messages ─────────────────────────────────────────────────────────────────
 
 // Limits live in lib/constants.ts so client code can share them without

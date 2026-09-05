@@ -15,31 +15,36 @@ import type {
   UserSummary,
 } from "@/lib/chat-format";
 import {
+  CHATS_IDLE_POLL_MS,
   CHATS_POLL_MS,
+  MESSAGES_IDLE_POLL_MS,
   MESSAGES_POLL_MS,
   PRESENCE_HEARTBEAT_MS,
   MIN_SEARCH_QUERY,
   SEARCH_DEBOUNCE_MS,
 } from "@/lib/constants";
+import { useRealtimeStatus } from "@/lib/realtime-client";
 
 /**
  * Client data layer — this is what makes conversations live.
  *
- * There is no push transport yet (pusher and socket.io are dependencies but were
- * never wired up), so liveness comes from cursor-based polling:
+ * Liveness is push-first with a polling floor:
  *
- *   • an open thread asks "anything newer than my last message?" every
- *     MESSAGES_POLL_MS, and the answer is normally an empty array
- *   • the chat list refreshes more lazily on CHATS_POLL_MS
- *   • both pause when the tab is backgrounded, so idle clients cost nothing
+ *   • ONE SSE connection (/api/events, see lib/realtime-client.ts) tells the app
+ *     which chat changed; the hooks below react by refetching through the same
+ *     authorized REST endpoints they always used. The stream never carries
+ *     message content, so nothing about authorization changes.
+ *   • Polling still exists, but backs off to MESSAGES_IDLE_POLL_MS /
+ *     CHATS_IDLE_POLL_MS while the stream is connected, and snaps back to the
+ *     original fast intervals the moment it drops. A proxy that eats
+ *     text/event-stream therefore degrades to exactly the previous behaviour
+ *     instead of a dead app.
+ *   • Everything still pauses when the tab is backgrounded
+ *     (refetchIntervalInBackground: false), so idle clients cost nothing.
  *
- * Polling uses the (createdAt, id) keyset cursor rather than re-fetching the
+ * Refetching uses the (createdAt, id) keyset cursor rather than re-reading the
  * whole thread, which keeps the steady-state payload near zero regardless of how
  * long a conversation runs.
- *
- * Swapping in a real push transport later means calling
- * queryClient.invalidateQueries (or setQueryData) from a socket handler instead
- * of on an interval — the components would not change.
  */
 
 export const chatKeys = {
@@ -198,13 +203,20 @@ function toggleReactionLocally(message: MessageRow, emoji: string): MessageRow {
 
 /** The caller's conversations, most recently active first. */
 export function useChats() {
+  // While the stream is up, the poll is only a reconcile pass (see the module
+  // docblock); when it is down it is the update path again.
+  const live = useRealtimeStatus();
+  const interval = live ? CHATS_IDLE_POLL_MS : CHATS_POLL_MS;
+
   return useQuery({
     queryKey: chatKeys.chats,
     queryFn: () => getJson<ChatSummary[]>("/api/chats"),
-    refetchInterval: CHATS_POLL_MS,
+    refetchInterval: interval,
     refetchIntervalInBackground: false,
-    // The list is kept fresh by the poll above and by optimistic bumps, so a
-    // remount or a tab switch should not trigger another full round trip.
+    // The list is kept fresh by the stream, optimistic bumps and the poll above,
+    // so a remount or tab switch should not trigger another full round trip.
+    // Bounded by the fast interval either way: going stale later than that would
+    // make a reconnect feel sluggish.
     staleTime: CHATS_POLL_MS,
   });
 }
@@ -225,11 +237,12 @@ const fullRefreshRequested = new Map<string, boolean>();
 export function useMessages(chatId: string | null) {
   const queryClient = useQueryClient();
   const key = chatKeys.messages(chatId ?? "");
+  const live = useRealtimeStatus();
 
   const query = useQuery({
     queryKey: key,
     enabled: !!chatId,
-    refetchInterval: MESSAGES_POLL_MS,
+    refetchInterval: live ? MESSAGES_IDLE_POLL_MS : MESSAGES_POLL_MS,
     refetchIntervalInBackground: false,
     // Handled below, where we can also ask for a full refresh at the same time.
     refetchOnWindowFocus: false,

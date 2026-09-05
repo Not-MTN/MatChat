@@ -28,9 +28,10 @@ export const MAX_GROUP_MEMBERS = 50;
 export const MIN_GROUP_NAME = 1;
 
 /* ── Attachments ────────────────────────────────────────────────────────────
-   Bytes are never stored in the database — only small metadata rows. Per-type
-   ceilings keep a single request (and its body held in memory / handed to
-   object storage) from running away. Values are bytes. */
+   Bytes prefer to live outside the database — in S3-compatible object storage
+   or on the local disk. When neither is available (e.g. Vercel without bucket
+   credentials), the Postgres file_blobs fallback takes over, and uploads are
+   capped much lower so giant files can't bloat the database. Values are bytes. */
 export const MAX_UPLOAD_BYTES = {
   image: 20 * 1024 * 1024,
   video: 200 * 1024 * 1024,
@@ -39,6 +40,13 @@ export const MAX_UPLOAD_BYTES = {
   voice: 12 * 1024 * 1024,
   videoMessage: 100 * 1024 * 1024,
 } as const;
+
+/**
+ * Ceiling for uploads stored in the Postgres fallback (no S3 config and a
+ * read-only filesystem). Covers photos, voice notes, songs and documents
+ * comfortably; large videos need object storage — see docs/FILE_STORAGE_SETUP.md.
+ */
+export const MAX_DB_BACKED_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 /** The kind an uploaded file maps to (mirrors message/attachment kinds). */
 export type AttachmentKind =

@@ -36,6 +36,13 @@
       "when": 1788560242935,
       "tag": "0004_profile_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1788604903882,
+      "tag": "0005_wakeful_black_tarantula",
+      "breakpoints": true
     }
   ]
 }

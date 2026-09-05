@@ -32,7 +32,8 @@ Demo sign-in (only in demo mode): `demo@matchat.app` / `demo1234`
 
 ## Sending media & storage
 
-File bytes are kept **out of the database** and stored in object storage (cloud
-or a local backend). The DB only holds small metadata rows. See
+File bytes are kept **out of the hot path** and stored in object storage (cloud
+or a local backend; a size-capped Postgres fallback keeps uploads working on
+read-only serverless filesystems). The DB only holds small metadata rows. See
 [`docs/FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md) to connect AWS S3,
 Cloudflare R2, MinIO or Supabase Storage — copy `.env.example` for all variables.

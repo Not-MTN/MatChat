@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { DEFAULT_PRIVACY, mergeMessages } from "@/lib/chat-format";
+import { DEFAULT_PRIVACY, PENDING_MESSAGE_PREFIX, isPendingMessageId, mergeMessages } from "@/lib/chat-format";
 import type {
   ActiveSession,
   ChannelDirectoryEntry,
@@ -223,7 +223,9 @@ export function useMessages(chatId: string | null) {
       if (!chatId) return [];
 
       const existing = queryClient.getQueryData<MessageRow[]>(key) ?? [];
-      const last = existing[existing.length - 1];
+      // Pending optimistic rows must never become the poll cursor: the server
+      // hasn't seen them, so "anything newer" would silently skip them.
+      const last = [...existing].reverse().find((m) => !isPendingMessageId(m.id));
 
       const baseUrl = `/api/messages?chatId=${encodeURIComponent(chatId)}`;
       const now = Date.now();
@@ -239,7 +241,9 @@ export function useMessages(chatId: string | null) {
       if (needsFullRefresh) lastFullMessageRefresh.set(chatId, now);
 
       // Initial/full refreshes replace recent metadata; cursor polls merge in new rows.
-      return last && !needsFullRefresh ? mergeMessages(existing, fresh) : fresh;
+      // Either way, optimistic pending rows survive until their own mutation settles.
+      const pending = existing.filter((m) => isPendingMessageId(m.id));
+      return last && !needsFullRefresh ? mergeMessages(existing, fresh) : mergeMessages(fresh, pending);
     },
   });
 }
@@ -264,7 +268,7 @@ export type SendMessageInput = string | {
   attachments?: AttachmentPayload[];
 };
 
-export function useSendMessage(chatId: string | null) {
+export function useSendMessage(chatId: string | null, currentUserId?: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
@@ -272,10 +276,71 @@ export function useSendMessage(chatId: string | null) {
       const payload = typeof input === "string" ? { chatId, content: input } : { chatId, ...input };
       return postJson<MessageRow>("/api/messages", payload);
     },
-    onSuccess: (message) => {
+    // Optimistic: the message appears in the thread instantly as a pending row
+    // and is swapped for the server's row (or removed, with the draft
+    // restored by the caller) the moment the request settles.
+    onMutate: async (input) => {
+      if (!chatId) return { tempId: null, previous: undefined };
+      const key = chatKeys.messages(chatId);
+      const previous = queryClient.getQueryData<MessageRow[]>(key);
+
+      // Reuse my own sender identity from an earlier message so the pending
+      // bubble shows the right name/avatar before the server row arrives.
+      const myLast = currentUserId
+        ? [...(previous ?? [])].reverse().find((m) => m.senderId === currentUserId)
+        : undefined;
+      const senderId = currentUserId ?? myLast?.senderId;
+      if (!senderId) return { tempId: null, previous };
+
+      const payload = typeof input === "string" ? { content: input } : input;
+      const tempId = `${PENDING_MESSAGE_PREFIX}${crypto.randomUUID()}`;
+      const pending: MessageRow = {
+        id: tempId,
+        chatId,
+        senderId,
+        content: payload.content ?? null,
+        type: payload.type ?? (payload.attachments?.length ? payload.attachments[0].type : "text"),
+        replyToId: payload.replyToId ?? null,
+        replyTo: null,
+        reactions: [],
+        attachments: (payload.attachments ?? []).map((a, i) => ({
+          id: `${tempId}-a${i}`,
+          type: a.type,
+          key: a.key ?? null,
+          url: a.url,
+          filename: a.filename ?? null,
+          size: a.size ?? null,
+          mimeType: a.mimeType ?? null,
+          width: a.width ?? null,
+          height: a.height ?? null,
+          duration: a.duration ?? null,
+        })),
+        editedAt: null,
+        deletedAt: null,
+        pinnedAt: null,
+        createdAt: new Date().toISOString(),
+        senderUsername: myLast?.senderUsername ?? null,
+        senderName: myLast?.senderName ?? null,
+        senderImage: myLast?.senderImage ?? null,
+      };
+
+      await queryClient.cancelQueries({ queryKey: key });
+      queryClient.setQueryData<MessageRow[]>(key, (prev) => [...(prev ?? []), pending]);
+      return { tempId, previous };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (!chatId || !ctx?.tempId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+        (prev ?? []).filter((m) => m.id !== ctx.tempId)
+      );
+    },
+    onSuccess: (message, _vars, ctx) => {
       if (!chatId) return;
       const key = chatKeys.messages(chatId);
-      queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(prev ?? [], [message]));
+      queryClient.setQueryData<MessageRow[]>(key, (prev) => {
+        const withoutTemp = ctx?.tempId ? (prev ?? []).filter((m) => m.id !== ctx.tempId) : prev ?? [];
+        return mergeMessages(withoutTemp, [message]);
+      });
       // The chat's position and preview in the sidebar just changed.
       queryClient.invalidateQueries({ queryKey: chatKeys.chats });
     },
@@ -379,12 +444,19 @@ export function useMe() {
   });
 }
 
-/** Update my display name / bio / avatar. Refetches /api/me on success. */
+/** Update my public profile fields. Refetches /api/me on success. */
 export function useUpdateMe() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (fields: { displayName?: string; bio?: string; image?: string | null }) =>
-      patchJson<ProfileSummary>("/api/me", fields),
+    mutationFn: (fields: {
+      displayName?: string;
+      bio?: string;
+      image?: string | null;
+      status?: string;
+      pronouns?: string;
+      location?: string;
+      website?: string;
+    }) => patchJson<ProfileSummary>("/api/me", fields),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: chatKeys.me });
     },

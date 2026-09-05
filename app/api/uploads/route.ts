@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { maxBytesFor } from "@/lib/constants";
-import { newObjectKey, objectUrl, putObject } from "@/lib/storage";
+import { MAX_DB_BACKED_UPLOAD_BYTES, maxBytesFor } from "@/lib/constants";
+import { fsWritable, newObjectKey, objectUrl, putObject, readS3Config } from "@/lib/storage";
 import { requireUser, unauthorized } from "@/lib/api";
 
 /**
@@ -46,10 +46,22 @@ export async function POST(req: NextRequest) {
     : file.type.startsWith("video/") ? "video"
     : file.type.startsWith("audio/") ? "audio"
     : "document");
-  const limit = maxBytesFor(effKind);
+  let limit = maxBytesFor(effKind);
+  let dbBacked = false;
+  if (!readS3Config() && !(await fsWritable())) {
+    // No bucket and no writable disk → the Postgres fallback stores the bytes,
+    // which is size-capped to keep the database lean.
+    dbBacked = true;
+    limit = Math.min(limit, MAX_DB_BACKED_UPLOAD_BYTES);
+  }
   if (bytes.byteLength > limit) {
     return NextResponse.json(
-      { error: `File is too large (max ${Math.round(limit / 1024 / 1024)} MB for this type)` },
+      {
+        error:
+          dbBacked && maxBytesFor(effKind) > limit
+            ? `File is too large (max ${Math.round(limit / 1024 / 1024)} MB while built-in storage is in use — connect S3/R2 for big files, see docs/FILE_STORAGE_SETUP.md)`
+            : `File is too large (max ${Math.round(limit / 1024 / 1024)} MB for this type)`,
+      },
       { status: 413 }
     );
   }

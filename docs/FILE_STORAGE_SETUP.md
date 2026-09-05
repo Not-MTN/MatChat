@@ -7,16 +7,24 @@ and any document**. The rule that keeps your database small is simple:
 > per file (type, URL, size, mime, duration). The actual bytes live in **object
 > storage**.
 
-Two storage backends are supported, chosen automatically:
+Three storage backends are supported, chosen automatically in this order:
 
 | Backend | When it's used | Where bytes live |
 |---|---|---|
-| **Local** (dev / demo) | No `STORAGE_*` env vars set | a folder on disk (`.data/uploads`) |
 | **S3-compatible cloud** | `STORAGE_*` vars are set | AWS S3 / Cloudflare R2 / MinIO / Supabase Storage |
+| **Local** (dev / demo / self-host) | No `STORAGE_*` vars, disk writable | a folder on disk (`.data/uploads`) |
+| **Postgres fallback** | No `STORAGE_*` vars, disk read-only (e.g. Vercel) | the size-capped `file_blobs` table |
 
-So the feature already works in the demo with local storage — nothing depends on
-cloud credentials. When you're ready, adding ~6 environment variables on Vercel
+So the feature works out of the box everywhere — in the demo with local storage,
+and on serverless deploys with the built-in Postgres fallback — nothing depends
+on cloud credentials. When you're ready, adding ~6 environment variables on Vercel
 switches the whole app to cloud storage with **no code changes**.
+
+> The Postgres fallback is capped at 25 MB per upload (photos, voice notes,
+> songs and documents all fit comfortably; big videos need object storage).
+> It exists so uploads never hard-fail before a bucket is connected — bytes
+> still prefer S3/the disk, and configuring either migrates new uploads there
+> automatically.
 
 ---
 

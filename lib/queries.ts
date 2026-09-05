@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, like, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, like, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import {
   attachments,
@@ -786,10 +786,27 @@ export async function createMessage(
     .values({ chatId, senderId, content, replyToId, type, createdAt })
     .returning();
 
+  // Attachment metadata rows carry generated ids so the response can be built
+  // from what we already know — no read-back round trip per attachment.
+  const attachmentRows: MessageRow["attachments"] = [];
   if (options.attachments && options.attachments.length > 0) {
     for (const a of options.attachments) {
+      const id = crypto.randomUUID();
       await db.insert(attachments).values({
+        id,
         messageId: row.id,
+        type: a.type,
+        key: a.key ?? null,
+        url: a.url,
+        filename: a.filename ?? null,
+        size: a.size ?? null,
+        mimeType: a.mimeType ?? null,
+        width: a.width ?? null,
+        height: a.height ?? null,
+        duration: a.duration ?? null,
+      });
+      attachmentRows.push({
+        id,
         type: a.type,
         key: a.key ?? null,
         url: a.url,
@@ -806,9 +823,61 @@ export async function createMessage(
   // Keeps chat lists ordered by recency without a second round trip to read it.
   await db.update(chats).set({ lastMessageAt: row.createdAt }).where(eq(chats.id, chatId));
 
-  const message = await getMessageForUser(db, row.id, senderId);
-  if (!message) throw new Error("Created message could not be read");
-  return message;
+  // A brand-new message has no reactions, and its reply preview / sender
+  // identity are one small query each — far cheaper on the Neon HTTP driver
+  // (one network round trip per statement) than re-reading the full row
+  // through getMessageForUser's three hydration queries.
+  const [sender] = await db
+    .select({ username: users.username, name: users.name, image: users.image })
+    .from(users)
+    .where(eq(users.id, senderId))
+    .limit(1);
+
+  let replyPreview: MessageRow["replyTo"] = null;
+  if (replyToId) {
+    const [replied] = await db
+      .select({
+        id: messages.id,
+        senderId: messages.senderId,
+        senderName: users.name,
+        senderUsername: users.username,
+        content: messages.content,
+        deletedAt: messages.deletedAt,
+      })
+      .from(messages)
+      .innerJoin(users, eq(users.id, messages.senderId))
+      .where(eq(messages.id, replyToId))
+      .limit(1);
+    if (replied) {
+      replyPreview = {
+        id: replied.id,
+        senderId: replied.senderId,
+        senderName: replied.senderName,
+        senderUsername: replied.senderUsername,
+        content: replied.content,
+        deletedAt: replied.deletedAt?.toISOString() ?? null,
+      };
+    }
+  }
+
+  return {
+    id: row.id,
+    chatId: row.chatId,
+    senderId: row.senderId,
+    content: row.content,
+    type: row.type,
+    replyToId: row.replyToId,
+    replyTo: replyPreview,
+    reactions: [],
+    attachments: attachmentRows,
+    editedAt: row.editedAt?.toISOString() ?? null,
+    deletedAt: row.deletedAt?.toISOString() ?? null,
+    pinnedAt: row.pinnedAt?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+    senderUsername: sender?.username ?? null,
+    senderName: sender?.name ?? null,
+    senderImage: sender?.image ?? null,
+  };
 }
 
 export async function getMessageForUser(
@@ -828,19 +897,39 @@ export async function getMessageForUser(
   return message ?? null;
 }
 
+/**
+ * Ownership + state metadata for one message, without the full hydration
+ * (reactions/attachments/reply) round trips. Enough for the edit/delete routes
+ * to distinguish 404 (missing/deleted) from 403 (not the sender) in a single
+ * cheap query.
+ */
+export async function getMessageOwnership(
+  db: Db,
+  messageId: string
+): Promise<{ senderId: string; deletedAt: Date | null; chatId: string } | null> {
+  const [row] = await db
+    .select({ senderId: messages.senderId, deletedAt: messages.deletedAt, chatId: messages.chatId })
+    .from(messages)
+    .where(eq(messages.id, messageId))
+    .limit(1);
+  return row ?? null;
+}
+
 export async function updateMessageContent(
   db: Db,
   messageId: string,
   userId: string,
   content: string
 ): Promise<MessageRow | null> {
-  const existing = await getMessageForUser(db, messageId, userId);
-  if (!existing || existing.senderId !== userId || existing.deletedAt) return null;
-
-  await db
+  // The guard lives in the WHERE clause (sender + not already deleted), so a
+  // foreign or deleted message costs exactly one statement instead of a full
+  // read-check-write-reread cycle.
+  const [row] = await db
     .update(messages)
     .set({ content, editedAt: new Date() })
-    .where(and(eq(messages.id, messageId), eq(messages.senderId, userId)));
+    .where(and(eq(messages.id, messageId), eq(messages.senderId, userId), isNull(messages.deletedAt)))
+    .returning({ id: messages.id });
+  if (!row) return null;
 
   return getMessageForUser(db, messageId, userId);
 }
@@ -850,13 +939,12 @@ export async function softDeleteMessage(
   messageId: string,
   userId: string
 ): Promise<MessageRow | null> {
-  const existing = await getMessageForUser(db, messageId, userId);
-  if (!existing || existing.senderId !== userId || existing.deletedAt) return null;
-
-  await db
+  const [row] = await db
     .update(messages)
     .set({ content: null, deletedAt: new Date() })
-    .where(and(eq(messages.id, messageId), eq(messages.senderId, userId)));
+    .where(and(eq(messages.id, messageId), eq(messages.senderId, userId), isNull(messages.deletedAt)))
+    .returning({ id: messages.id });
+  if (!row) return null;
 
   return getMessageForUser(db, messageId, userId);
 }
@@ -892,8 +980,16 @@ export async function toggleReaction(
   userId: string,
   emoji: string
 ): Promise<MessageRow | null> {
-  const existing = await getMessageForUser(db, messageId, userId);
-  if (!existing || existing.deletedAt) return null;
+  // Any participant of the message's chat may react. This existence check
+  // (messages ⋈ chat_participants) replaces the previous full getMessageForUser
+  // pre-read — same authorization, none of the hydration round trips.
+  const [existing] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .innerJoin(chatParticipants, and(eq(chatParticipants.chatId, messages.chatId), eq(chatParticipants.userId, userId)))
+    .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
+    .limit(1);
+  if (!existing) return null;
 
   const [current] = await db
     .select({ id: reactions.id })

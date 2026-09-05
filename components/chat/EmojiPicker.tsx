@@ -77,6 +77,7 @@ export function EmojiPickerPanel({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(EMOJI_CATEGORIES[0].id);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const rafRef = useRef<number | null>(null);
 
   const searching = query.trim().length > 0;
 
@@ -97,19 +98,25 @@ export function EmojiPickerPanel({
     const el = body?.querySelector<HTMLElement>(`[data-emojicat="${id}"]`);
     if (body && el) {
       setActive(id);
+      // offsetTop is relative to the nearest positioned ancestor — the scroll
+      // body is `relative`, so this is the exact in-body offset.
       body.scrollTo({ top: Math.max(0, el.offsetTop - 4), behavior: "smooth" });
     }
   };
 
   const handleScroll = () => {
-    const body = bodyRef.current;
-    if (!body) return;
-    let current = EMOJI_CATEGORIES[0].id;
-    for (const cat of EMOJI_CATEGORIES) {
-      const el = body.querySelector<HTMLElement>(`[data-emojicat="${cat.id}"]`);
-      if (el && el.offsetTop - body.scrollTop <= 12) current = cat.id;
-    }
-    setActive(current);
+    if (rafRef.current != null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const body = bodyRef.current;
+      if (!body) return;
+      let current = EMOJI_CATEGORIES[0].id;
+      for (const cat of EMOJI_CATEGORIES) {
+        const el = body.querySelector<HTMLElement>(`[data-emojicat="${cat.id}"]`);
+        if (el && el.offsetTop - body.scrollTop <= 12) current = cat.id;
+      }
+      setActive(current);
+    });
   };
 
   return (
@@ -175,11 +182,12 @@ export function EmojiPickerPanel({
         </div>
       )}
 
-      {/* Grid body */}
+      {/* Grid body — `relative` so category offsetTop values are measured
+          against the scroll container (the tab sync + jump-to-category math). */}
       <div
         ref={bodyRef}
         onScroll={handleScroll}
-        className="overflow-y-auto overscroll-contain px-2 py-1.5"
+        className="relative overflow-y-auto overscroll-contain px-2 py-1.5"
         style={{ maxHeight: bodyHeight }}
       >
         {searching ? (

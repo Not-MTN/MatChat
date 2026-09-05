@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
   createMessage,
-  getMessageForUser,
+  getMessageOwnership,
   isParticipant,
   listMessages,
   listMessagesSince,
@@ -57,8 +57,10 @@ export async function POST(req: NextRequest) {
   const post = await mayPostInChat(db, chatId, user.id);
   if (post !== "ok") return forbidden();
   if (replyToId) {
-    const replied = await getMessageForUser(db, replyToId, user.id);
-    if (!replied || replied.chatId !== chatId) {
+    // A single metadata read validates the target (exists + belongs to this
+    // chat); the fully hydrated preview is built inside createMessage.
+    const target = await getMessageOwnership(db, replyToId);
+    if (!target || target.chatId !== chatId) {
       return NextResponse.json({ error: "Reply target not found" }, { status: 404 });
     }
   }

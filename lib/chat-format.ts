@@ -315,6 +315,19 @@ export function initials(label: string): string {
 }
 
 /**
+ * Ids used for optimistic ("pending") message rows before the server confirms
+ * them. They never reach the database; every cache consumer treats them like
+ * any other row but styles them as in-flight and excludes them from poll
+ * cursors.
+ */
+export const PENDING_MESSAGE_PREFIX = "pending-";
+
+/** Whether a message id belongs to a not-yet-confirmed optimistic send. */
+export function isPendingMessageId(id: string): boolean {
+  return typeof id === "string" && id.startsWith(PENDING_MESSAGE_PREFIX);
+}
+
+/**
  * Append messages, skipping ids already present.
  *
  * The dedupe is load-bearing, not just tidy: rows written before createMessage

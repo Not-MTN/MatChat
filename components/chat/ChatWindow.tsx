@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
-import { attachmentLabel, chatTitle, lastSeenText } from "@/lib/chat-format";
+import { attachmentLabel, chatTitle, isPendingMessageId, lastSeenText } from "@/lib/chat-format";
 import {
   useDeleteMessage,
   useEditMessage,
@@ -55,7 +55,7 @@ export function ChatWindow({
   onOpenProfile?: () => void;
 }) {
   const { data: messages = [], isLoading, isError, error } = useMessages(chatId);
-  const sendMessage = useSendMessage(chatId);
+  const sendMessage = useSendMessage(chatId, currentUserId);
   const editMessage = useEditMessage(chatId);
   const deleteMessage = useDeleteMessage(chatId);
   const toggleReaction = useToggleReaction(chatId);
@@ -150,7 +150,7 @@ export function ChatWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, []);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -218,30 +218,48 @@ export function ChatWindow({
     if (!content || sendMessage.isPending || editMessage.isPending) return;
 
     if (editing) {
+      // The bubble updates optimistically (see useEditMessage), so the composer
+      // can reset the instant the request leaves.
+      const wasEditing = editing;
+      setDraft("");
+      setEditing(null);
+      setEmojiOpen(false);
       editMessage.mutate(
-        { messageId: editing.id, content },
+        { messageId: wasEditing.id, content },
         {
-          onSuccess: () => {
-            setDraft("");
-            setEditing(null);
-            setEmojiOpen(false);
+          onError: (err) => {
+            console.error("edit failed:", err);
+            // Put the text back so nothing typed is lost.
+            setEditing(wasEditing);
+            setDraft(content);
+            inputRef.current?.focus();
+            toast("Couldn't save your edit", {
+              description: (err as Error)?.message || "Please try again.",
+            });
           },
-          onError: (err) => console.error("edit failed:", err),
         }
       );
       return;
     }
 
+    // Optimistic send: the message shows up immediately as a pending bubble
+    // (useSendMessage) and the composer clears without waiting for the server.
+    const wasReplying = replyTo;
+    setDraft("");
+    setReplyTo(null);
+    setEmojiOpen(false);
+    requestAnimationFrame(stickToBottom);
     sendMessage.mutate(
-      { content, replyToId: replyTo?.id ?? null },
+      { content, replyToId: wasReplying?.id ?? null },
       {
-        onSuccess: () => {
-          setDraft("");
-          setReplyTo(null);
-          setEmojiOpen(false);
-          requestAnimationFrame(stickToBottom);
+        onError: (err) => {
+          console.error("send failed:", err);
+          setDraft(content);
+          if (wasReplying) setReplyTo(wasReplying);
+          toast("Couldn't send your message", {
+            description: (err as Error)?.message || "Please try again.",
+          });
         },
-        onError: (err) => console.error("send failed:", err),
       }
     );
   };
@@ -299,21 +317,22 @@ export function ChatWindow({
 
   /** Send a media/attachment message after its bytes were uploaded to storage. */
   const sendMedia = (attachments: UploadMeta[], caption = "") => {
-    if (!attachments.length || sendMessage.isPending) return;
+    if (!attachments.length) return;
     const first = attachments[0];
+    const wasReplying = replyTo;
+    setDraft("");
+    setReplyTo(null);
+    setEditing(null);
+    closeAllPopovers();
+    requestAnimationFrame(stickToBottom);
     sendMessage.mutate(
-      { content: caption.trim(), replyToId: replyTo?.id ?? null, type: first.type, attachments },
+      { content: caption.trim(), replyToId: wasReplying?.id ?? null, type: first.type, attachments },
       {
-        onSuccess: () => {
-          setDraft("");
-          setReplyTo(null);
-          setEditing(null);
-          closeAllPopovers();
-          requestAnimationFrame(stickToBottom);
-        },
         onError: (err) => {
           console.error("send media failed:", err);
-          toast("Couldn't send attachment");
+          toast("Couldn't send attachment", {
+            description: (err as Error)?.message || "Please try again.",
+          });
         },
       }
     );
@@ -325,14 +344,17 @@ export function ChatWindow({
     if (!list.length) return;
     setSendingMedia(true);
     try {
-      const metas: UploadMeta[] = [];
-      for (const f of list) {
-        const probe =
-          f.type.startsWith("image/") || f.type.startsWith("video/")
-            ? await probeFile(f)
-            : { width: null, height: null, duration: null };
-        metas.push(await uploadFile(f, { kind, ...probe }));
-      }
+      // Probe + upload every file concurrently — a multi-photo burst is no
+      // slower than its largest single upload.
+      const metas = await Promise.all(
+        list.map(async (f) => {
+          const probe =
+            f.type.startsWith("image/") || f.type.startsWith("video/")
+              ? await probeFile(f)
+              : { width: null, height: null, duration: null };
+          return uploadFile(f, { kind, ...probe });
+        })
+      );
       sendMedia(metas);
     } catch (err) {
       console.error(err);
@@ -993,6 +1015,8 @@ function Bubble({
   const OUTER = 18;
   const ATTACHED = 7;
   const deleted = !!message.deletedAt;
+  /** Optimistic rows are dimmed slightly until the server confirms them. */
+  const pending = isPendingMessageId(message.id);
 
   const topNear = top ? OUTER : ATTACHED;
   const bottomNear = continuesBelow ? ATTACHED : OUTER;
@@ -1040,7 +1064,7 @@ function Bubble({
   const bubble = (
     <div
       data-bubble={message.id}
-      className={`${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm`}
+      className={`${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm ${pending ? "opacity-80" : ""}`}
       style={radius}
     >
       {message.pinnedAt && (
@@ -1079,7 +1103,7 @@ function Bubble({
             </p>
           ) : null}
           <div className="mt-1 flex justify-end">
-            <TimeRow mine={mine} createdAt={createdAt} editedAt={editedAt} />
+            <TimeRow mine={mine} createdAt={createdAt} editedAt={editedAt} pending={pending} />
           </div>
         </div>
       ) : (
@@ -1093,7 +1117,7 @@ function Bubble({
             }`}
           >
             {formatTime(createdAt)}
-            {mine && !deleted && <Check />}
+            {mine && !deleted && (pending ? <ClockMini /> : <Check />)}
             {editedAt && !deleted ? <em className="not-italic opacity-70">· edited</em> : null}
           </span>
         </>
@@ -1247,10 +1271,12 @@ function TimeRow({
   mine,
   createdAt,
   editedAt,
+  pending,
 }: {
   mine: boolean;
   createdAt: string;
   editedAt: string | null;
+  pending?: boolean;
 }) {
   return (
     <span
@@ -1259,7 +1285,7 @@ function TimeRow({
       }`}
     >
       {formatTime(createdAt)}
-      {mine && <Check />}
+      {mine && (pending ? <ClockMini /> : <Check />)}
       {editedAt ? <em className="not-italic opacity-70">· edited</em> : null}
     </span>
   );
@@ -1269,6 +1295,16 @@ function Check() {
   return (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="opacity-80">
       <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
+/** Shown instead of the check while a message is still being sent. */
+function ClockMini() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="opacity-80">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
     </svg>
   );
 }

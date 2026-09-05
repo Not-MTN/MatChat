@@ -93,10 +93,20 @@ export function RecorderBar({
         recorder.start();
         startedAtRef.current = Date.now();
         if (!disposed) setState("recording");
-      } catch {
+      } catch (err) {
         if (!disposed) {
           setState("error");
-          setError("Couldn't access your mic/camera. Check permissions.");
+          const name = (err as { name?: string })?.name ?? "";
+          const embedded = typeof window !== "undefined" && window.parent !== window;
+          if (name === "NotAllowedError" || name === "SecurityError") {
+            setError(
+              embedded
+                ? "Microphone/camera access is blocked inside this embedded preview. Open the app in its own tab to record."
+                : "Microphone/camera access was denied. Allow it in your browser's site settings and try again."
+            );
+          } else {
+            setError("Couldn't access your mic/camera. Check that a mic is connected.");
+          }
         }
       }
     })();
@@ -155,7 +165,19 @@ export function RecorderBar({
 
       <div className="min-w-0 flex-1">
         {state === "error" ? (
-          <p className="text-sm text-danger">{error || "Couldn't start recording"}</p>
+          <div className="min-w-0">
+            <p className="text-sm text-danger">{error || "Couldn't start recording"}</p>
+            {typeof window !== "undefined" && window.parent !== window && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-0.5 inline-block text-xs font-semibold text-accent hover:underline"
+              >
+                Open in a new tab ↗
+              </a>
+            )}
+          </div>
         ) : (
           <>
             <div className="flex items-center gap-2 text-sm font-semibold text-ink">

@@ -67,6 +67,8 @@ export function Popover({
   });
   const [boxWidth, setBoxWidth] = useState(0);
   const boxRef = useRef<HTMLDivElement>(null);
+  /** Latest placement callback, so the resize handler can re-run it. */
+  const measureRef = useRef<(() => void) | null>(null);
 
   // Measure and place whenever the popover opens / the anchor moves.
   useLayoutEffect(() => {
@@ -115,13 +117,17 @@ export function Popover({
       setPlaced({ left: Math.max(EDGE, left), top, visible: true });
     };
 
+    measureRef.current = measure;
     measure();
     // Some fonts / emoji can reflow after first paint; re-run once on the next frame.
     const raf = requestAnimationFrame(measure);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      measureRef.current = null;
+    };
   }, [open, anchor, alignX, preferY, gap, width]);
 
-  // Dismiss on outside click, viewport resize, or relevant scroll.
+  // Dismiss on outside click or an outside scroll; re-clamp on viewport resize.
   useEffect(() => {
     if (!open || !anchor) return;
     const onPointerDown = (e: PointerEvent) => {
@@ -130,20 +136,42 @@ export function Popover({
       if (triggerRef?.current && triggerRef.current.contains(t)) return;
       onClose();
     };
-    const onAny = () => onClose();
+    // Scrolling *inside* the popover (e.g. the emoji grid, its search results)
+    // is normal interaction and must not close it — only scrolls that happen
+    // elsewhere (the message thread, the page behind) dismiss, because the
+    // popover would otherwise drift away from its anchor.
+    const onScroll = (e: Event) => {
+      if (boxRef.current && e.target instanceof Node && boxRef.current.contains(e.target)) return;
+      onClose();
+    };
+    // A viewport resize (rotate, split view, mobile keyboard) re-places the
+    // box rather than cancelling the user's interaction mid-tap.
+    const onResize = () => {
+      measureRef.current?.();
+      if (boxRef.current) {
+        // Keep the box inside the viewport even if re-measure shrank it.
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        setPlaced((p) => ({
+          ...p,
+          left: Math.min(Math.max(p.left, EDGE), Math.max(EDGE, vw - EDGE)),
+          top: Math.min(Math.max(p.top, EDGE), Math.max(EDGE, vh - EDGE)),
+        }));
+      }
+    };
     document.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("resize", onAny);
-    window.addEventListener("scroll", onAny, true);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
     const scrollEls: HTMLElement[] = [];
     for (const ref of closeOnScrollEls) {
       if (ref && ref.current) scrollEls.push(ref.current);
     }
-    scrollEls.forEach((el) => el.addEventListener("scroll", onAny, true));
+    scrollEls.forEach((el) => el.addEventListener("scroll", onScroll, true));
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("resize", onAny);
-      window.removeEventListener("scroll", onAny, true);
-      scrollEls.forEach((el) => el.removeEventListener("scroll", onAny, true));
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+      scrollEls.forEach((el) => el.removeEventListener("scroll", onScroll, true));
     };
   }, [open, anchor, onClose, closeOnScrollEls, triggerRef]);
 

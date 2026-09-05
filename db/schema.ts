@@ -1,4 +1,47 @@
-import { pgTable, text, timestamp, boolean, integer, uuid, index, uniqueIndex } from "drizzle-orm/pg-core";
+import { customType, pgTable, text, timestamp, boolean, integer, uuid, index, uniqueIndex } from "drizzle-orm/pg-core";
+
+/**
+ * Postgres `bytea` column mapping.
+ *
+ * `toDriver` passes bytes through as a Uint8Array: the PGlite driver serialises
+ * that natively (`\x…` hex), the Neon HTTP driver hex-encodes it, and node-postgres
+ * binds it in binary — so the same value works on every driver we run.
+ * `fromDriver` tolerates all three read shapes (Uint8Array, Buffer, `\x…` string).
+ */
+export const bytea = customType<{ data: Buffer; driverData: Buffer | Uint8Array }>({
+  dataType() {
+    return "bytea";
+  },
+  toDriver(value: Buffer): Uint8Array {
+    return new Uint8Array(value);
+  },
+  fromDriver(value: unknown): Buffer {
+    if (Buffer.isBuffer(value)) return value;
+    if (value instanceof Uint8Array) return Buffer.from(value);
+    const s = String(value);
+    return Buffer.from(s.startsWith("\\x") ? s.slice(2) : s, "hex");
+  },
+});
+
+/**
+ * Zero-config attachment byte store.
+ *
+ * The preferred backends for file bytes are S3-compatible object storage
+ * (STORAGE_* env vars) and the local filesystem. But on serverless hosts
+ * (Vercel & co.) the filesystem is read-only and many deployments have no
+ * bucket configured yet — previously every upload then failed with a 500.
+ * This table is the always-available fallback: bytes live in Postgres (small
+ * files only, see MAX_DB_BACKED_UPLOAD_BYTES) so photos, voice notes and
+ * documents work before any cloud storage is wired up.
+ */
+export const fileBlobs = pgTable("file_blobs", {
+  /** Same key used by the object-storage backends (attachments/<kind>/<uuid>.<ext>). */
+  key: text("key").primaryKey(),
+  data: bytea("data").notNull(),
+  contentType: text("content_type").notNull(),
+  size: integer("size").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),

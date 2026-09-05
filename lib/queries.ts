@@ -184,6 +184,8 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
       createdBy: chats.createdBy,
       isPinned: chatParticipants.isPinned,
       isMuted: chatParticipants.isMuted,
+      isArchived: chatParticipants.isArchived,
+      folder: chatParticipants.folder,
     })
     .from(chatParticipants)
     .innerJoin(chats, eq(chats.id, chatParticipants.chatId))
@@ -258,6 +260,8 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     createdBy: r.createdBy ?? null,
     isPinned: r.isPinned,
     isMuted: r.isMuted,
+    isArchived: r.isArchived,
+    folder: r.folder,
     memberCount: r.type === "direct" ? null : groupCounts.get(r.id) ?? 0,
     peer: peers.get(r.id) ?? null,
   }));
@@ -403,6 +407,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
       notificationsEnabled: userSettings.notificationsEnabled,
       prefs: userSettings.prefs,
       theme: userSettings.theme,
+      twoStepHash: userSettings.twoStepHash,
     })
     .from(userSettings)
     .where(eq(userSettings.userId, userId))
@@ -442,6 +447,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     privacy: parsePrivacySettings(row.privacySettings),
     notificationsEnabled: settings?.notificationsEnabled ?? true,
     prefs,
+    twoStepEnabled: !!settings?.twoStepHash,
   };
 }
 
@@ -1994,14 +2000,47 @@ export async function listLoginEvents(
   }));
 }
 
-// ── Account deletion ─────────────────────────────────────────────────────────
+export async function setChatArchived(db: Db, chatId: string, userId: string, archived: boolean): Promise<boolean> {
+  const [row] = await db
+    .select({ id: chatParticipants.id })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+  if (!row) return false;
+  await db.update(chatParticipants).set({ isArchived: archived }).where(eq(chatParticipants.id, row.id));
+  return true;
+}
 
-/**
- * Permanently delete a user account. Chats the user created (group/channel
- * owners) are removed first (their FKs aren't cascade), then the user row is
- * deleted and cascade removes the rest (sessions, accounts, contacts, messages
- * they sent, reactions, settings, login history, group memberships).
- */
+export async function setChatFolder(db: Db, chatId: string, userId: string, folder: string | null): Promise<boolean> {
+  const [row] = await db
+    .select({ id: chatParticipants.id })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+  if (!row) return false;
+  await db.update(chatParticipants).set({ folder }).where(eq(chatParticipants.id, row.id));
+  return true;
+}
+
+export async function getTwoStepHash(db: Db, userId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ twoStepHash: userSettings.twoStepHash })
+    .from(userSettings)
+    .where(eq(userSettings.userId, userId))
+    .limit(1);
+  return row?.twoStepHash ?? null;
+}
+
+export async function setTwoStepHash(db: Db, userId: string, hash: string | null): Promise<void> {
+  await db
+    .insert(userSettings)
+    .values({ userId, twoStepHash: hash, theme: "dark" })
+    .onConflictDoUpdate({
+      target: userSettings.userId,
+      set: { twoStepHash: hash },
+    });
+}
+
 export async function deleteUserAccount(db: Db, userId: string): Promise<void> {
   const owned = await db
     .select({ id: chats.id })
@@ -2012,3 +2051,4 @@ export async function deleteUserAccount(db: Db, userId: string): Promise<void> {
   }
   await db.delete(users).where(eq(users.id, userId));
 }
+

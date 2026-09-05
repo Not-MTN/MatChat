@@ -1,0 +1,39 @@
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { getTwoStepHash } from "@/lib/queries";
+import { twoStepVerifySchema } from "@/lib/validation";
+import { badRequest, readBody, requireSession, unauthorized } from "@/lib/api";
+import {
+  TWO_STEP_COOKIE,
+  readTwoStepCookie,
+  signTwoStepCookie,
+  verifyTwoStepPassword,
+} from "@/lib/two-step";
+
+export async function POST(req: NextRequest) {
+  const { user, token } = await requireSession(req);
+  if (!user || !token) return unauthorized();
+  const parsed = await readBody(req, twoStepVerifySchema);
+  if (!parsed.ok) return parsed.response;
+  const hash = await getTwoStepHash(db, user.id);
+  if (!hash) return NextResponse.json({ ok: true, unlocked: true });
+  if (!verifyTwoStepPassword(parsed.data.password, hash)) {
+    return badRequest("Two-step password is incorrect.");
+  }
+  const res = NextResponse.json({ ok: true, unlocked: true });
+  res.cookies.set(TWO_STEP_COOKIE, signTwoStepCookie(user.id, token), {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    maxAge: 12 * 60 * 60,
+  });
+  return res;
+}
+
+export async function GET(req: NextRequest) {
+  const { user, token } = await requireSession(req);
+  if (!user) return unauthorized();
+  const hash = await getTwoStepHash(db, user.id);
+  const unlocked = !hash || readTwoStepCookie(req.cookies.get(TWO_STEP_COOKIE)?.value, user.id, token ?? "");
+  return NextResponse.json({ enabled: !!hash, unlocked });
+}

@@ -1,5 +1,5 @@
 "use client";
-import React, { useRef, useState } from "react";
+import React, { useRef } from "react";
 import { toast } from "sonner";
 import type { ChatSummary } from "@/lib/chat-format";
 import { chatTitle, formatWhen, presenceLabel } from "@/lib/chat-format";
@@ -21,25 +21,23 @@ export function ChatList({
 }) {
   const { prefs } = usePrefs();
   const queryClient = useQueryClient();
-  const [archived, setArchived] = useState<Set<string>>(new Set());
+
+  const patchChat = async (id: string, body: Record<string, unknown>) => {
+    await fetch(`/api/chats/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+  };
 
   const runSwipe = async (chat: ChatSummary) => {
     const action = prefs.swipeAction;
     if (action === "pin") {
-      await fetch(`/api/chats/${chat.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pinned: !chat.isPinned }),
-      });
-      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      await patchChat(chat.id, { pinned: !chat.isPinned });
       toast.success(chat.isPinned ? "Unpinned" : "Pinned");
     } else if (action === "mute") {
-      await fetch(`/api/chats/${chat.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ muted: !chat.isMuted }),
-      });
-      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      await patchChat(chat.id, { muted: !chat.isMuted });
       toast.success(chat.isMuted ? "Unmuted" : "Muted");
     } else if (action === "delete") {
       if (!confirm("Remove this chat from your list?")) return;
@@ -47,14 +45,19 @@ export function ChatList({
       queryClient.invalidateQueries({ queryKey: chatKeys.chats });
       toast.success("Chat removed");
     } else if (action === "archive") {
-      setArchived((prev) => new Set(prev).add(chat.id));
-      toast.success("Archived");
+      await patchChat(chat.id, { archived: !chat.isArchived });
+      toast.success(chat.isArchived ? "Unarchived" : "Archived");
     } else {
-      toast("Change folder", { description: "Folders are coming soon — chat marked." });
+      const current = chat.folder ?? "";
+      const next = window.prompt("Folder name (empty to clear)", current);
+      if (next == null) return;
+      const folder = next.trim() ? next.trim().slice(0, 40) : null;
+      await patchChat(chat.id, { folder });
+      toast.success(folder ? `Moved to ${folder}` : "Removed from folder");
     }
   };
 
-  const visible = chats.filter((c) => !archived.has(c.id));
+  const visible = chats;
 
   if (chats.length === 0) {
     return (
@@ -104,6 +107,11 @@ export function ChatList({
                   <span className={`truncate text-[15px] font-medium ${active ? "text-ink" : "text-ink/90"}`}>
                     {title}
                   </span>
+                  {c.folder ? (
+                    <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-accent">
+                      {c.folder}
+                    </span>
+                  ) : null}
                 </span>
                 <span className="mt-0.5 flex items-center gap-1 text-[13px] text-mist">
                   <span className="truncate">{subtitle || (c.peer?.bio ? c.peer.bio : "\u00a0")}</span>

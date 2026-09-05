@@ -604,10 +604,45 @@ function PrivacyPage({
   onBlocked: () => void;
   onDevices: () => void;
 }) {
-  const { data: me } = useMe();
+  const { data: me, refetch } = useMe();
   const update = useUpdateSettings();
   const { prefs, setPrefs } = usePrefs();
   const privacy = me?.privacy ?? DEFAULT_PRIVACY;
+
+  const toggleTwoStep = async (enable: boolean) => {
+    if (enable) {
+      const password = window.prompt("Choose a two-step password (min 8 characters)");
+      if (!password) return;
+      const res = await fetch("/api/security/two-step", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(body?.error || "Couldn't enable two-step");
+        return;
+      }
+      setPrefs({ twoStep: true });
+      toast.success("Two-step verification enabled");
+    } else {
+      const password = window.prompt("Enter your two-step password to disable it");
+      if (!password) return;
+      const res = await fetch("/api/security/two-step", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(body?.error || "Couldn't disable two-step");
+        return;
+      }
+      setPrefs({ twoStep: false });
+      toast.success("Two-step verification disabled");
+    }
+    void refetch();
+  };
 
   const changeScope = (key: string, scope: PrivacyWho) => {
     if (key === "lastSeen") {
@@ -635,7 +670,12 @@ function PrivacyPage({
       <section>
         <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Security</h3>
         <div className="overflow-hidden rounded-2xl border border-line bg-panel-2">
-          <ToggleRow title="Two-step verification" description="Require a second password after sign-in." checked={prefs.twoStep} onChange={(v) => setPrefs({ twoStep: v })} />
+          <ToggleRow
+            title="Two-step verification"
+            description="Require a second password after sign-in."
+            checked={!!me?.twoStepEnabled}
+            onChange={(v) => void toggleTwoStep(v)}
+          />
           <div className="border-t border-line/60" />
           <ToggleRow title="Auto-delete messages" description="Remove outgoing messages after they are read." checked={prefs.autoDeleteMessages} onChange={(v) => setPrefs({ autoDeleteMessages: v })} />
           <div className="border-t border-line/60" />

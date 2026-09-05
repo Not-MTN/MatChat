@@ -39,17 +39,30 @@ export function ChatListSidebar({
   const createChat = useCreateChat();
   const [tab, setTab] = useState<"chats" | "contacts">("chats");
   const [query, setQuery] = useState("");
+  const [folder, setFolder] = useState<"inbox" | "archive" | string>("inbox");
 
   const q = query.trim().toLowerCase();
 
+  const folders = useMemo(() => {
+    const names = new Set<string>();
+    for (const c of chats) if (c.folder) names.add(c.folder);
+    return Array.from(names).sort();
+  }, [chats]);
+
+  const archivedCount = chats.filter((c) => c.isArchived).length;
+
   const filtered = useMemo(() => {
-    if (!q) return chats;
-    return chats.filter((c) => {
+    let list = chats;
+    if (folder === "archive") list = list.filter((c) => c.isArchived);
+    else if (folder === "inbox") list = list.filter((c) => !c.isArchived);
+    else list = list.filter((c) => c.folder === folder);
+    if (!q) return list;
+    return list.filter((c) => {
       const title = chatTitle(c).toLowerCase();
       const uname = c.peer?.username.toLowerCase() ?? "";
       return title.includes(q) || uname.includes(q);
     });
-  }, [chats, q]);
+  }, [chats, q, folder]);
 
   const contactList = useMemo(() => {
     const list = contacts ?? [];
@@ -108,6 +121,21 @@ export function ChatListSidebar({
           Contacts{contactCount > 0 ? ` (${contactCount})` : ""}
         </TabButton>
       </div>
+      {tab === "chats" && (
+        <div className="flex flex-wrap gap-1 px-3 pb-2">
+          <TabButton active={folder === "inbox"} onClick={() => setFolder("inbox")}>
+            Inbox
+          </TabButton>
+          <TabButton active={folder === "archive"} onClick={() => setFolder("archive")}>
+            Archive{archivedCount ? ` (${archivedCount})` : ""}
+          </TabButton>
+          {folders.map((f) => (
+            <TabButton key={f} active={folder === f} onClick={() => setFolder(f)}>
+              {f}
+            </TabButton>
+          ))}
+        </div>
+      )}
 
       {/* Search */}
       <div className="px-3 pb-2 pt-0">

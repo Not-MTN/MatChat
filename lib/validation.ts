@@ -160,6 +160,21 @@ export const revokeSessionSchema = z.object({
   sessionId: z.string().min(1, "sessionId is required").max(200),
 });
 
+export const twoStepEnableSchema = z.object({
+  password: z
+    .string()
+    .min(PASSWORD_MIN_LENGTH, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`)
+    .max(PASSWORD_MAX_LENGTH),
+});
+
+export const twoStepDisableSchema = z.object({
+  password: z.string().min(1, "Enter your two-step password").max(PASSWORD_MAX_LENGTH),
+});
+
+export const twoStepVerifySchema = z.object({
+  password: z.string().min(1, "Enter your two-step password").max(PASSWORD_MAX_LENGTH),
+});
+
 /**
  * Deleting an account is irreversible and a prized target for an attacker who
  * has stolen a session cookie. Require the account's current password (typed,

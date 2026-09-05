@@ -144,6 +144,9 @@ export const chatParticipants = pgTable("chat_participants", {
   joinedAt: timestamp("joined_at", { withTimezone: true }).defaultNow().notNull(),
   isMuted: boolean("is_muted").default(false),
   isPinned: boolean("is_pinned").default(false),
+  isArchived: boolean("is_archived").default(false),
+  /** Private folder label for this chat (null = inbox). */
+  folder: text("folder"),
   lastReadAt: timestamp("last_read_at", { withTimezone: true }),
 }, (table) => ({
   chatUserUnique: uniqueIndex("chat_participants_chat_user_idx").on(table.chatId, table.userId),
@@ -215,6 +218,8 @@ export const userSettings = pgTable("user_settings", {
   notificationsEnabled: boolean("notifications_enabled").default(true),
   /** JSON blob of ChatPrefs (appearance, gestures, privacy extras). */
   prefs: text("prefs"),
+  /** scrypt hash of the two-step password (`saltHex:hashHex`). Null = off. */
+  twoStepHash: text("two_step_hash"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

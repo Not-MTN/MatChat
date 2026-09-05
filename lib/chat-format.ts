@@ -80,6 +80,7 @@ export interface ProfileSummary {
   /** Privacy + notification preferences — present only on the *own* profile. */
   privacy?: UserPrivacy;
   notificationsEnabled?: boolean;
+  twoStepEnabled?: boolean;
 }
 
 /** Who can see your last-seen / online activity. */
@@ -133,6 +134,8 @@ export interface ChatSummary {
   createdAt: string;
   isPinned: boolean | null;
   isMuted: boolean | null;
+  isArchived: boolean | null;
+  folder: string | null;
   /** How many people are in a group chat (including you). Null for direct chats. */
   memberCount: number | null;
   /** Who created this chat (owner of a group/channel). Null for DMs. */

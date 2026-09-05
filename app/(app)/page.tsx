@@ -224,6 +224,58 @@ export default function ChatApp() {
   );
 }
 
+function TwoStepGate({ enabled }: { enabled: boolean }) {
+  const [needed, setNeeded] = useState(false);
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  React.useEffect(() => {
+    if (!enabled) {
+      setNeeded(false);
+      return;
+    }
+    void fetch("/api/security/two-step")
+      .then((r) => r.json())
+      .then((body) => setNeeded(!!body.enabled && !body.unlocked))
+      .catch(() => setNeeded(false));
+  }, [enabled]);
+  if (!needed) return null;
+  return (
+    <div className="fixed inset-0 z-[85] flex items-center justify-center bg-canvas/95 p-6">
+      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5">
+        <h2 className="text-lg font-bold text-ink">Two-step verification</h2>
+        <p className="mt-1 text-sm text-mist">Enter your extra password to unlock MatChat on this device.</p>
+        {error && <p className="mt-2 text-sm text-danger">{error}</p>}
+        <input
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          className="mc-input mt-4"
+          placeholder="Two-step password"
+        />
+        <button
+          onClick={async () => {
+            setError("");
+            const res = await fetch("/api/security/two-step/verify", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ password }),
+            });
+            const body = await res.json().catch(() => null);
+            if (!res.ok) {
+              setError(body?.error || "Incorrect password");
+              return;
+            }
+            setNeeded(false);
+          }}
+          className="mt-3 w-full rounded-xl bg-accent py-2.5 text-sm font-semibold text-white"
+        >
+          Unlock
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function PasscodeGate() {
   const [open, setOpen] = useState(true);
   const [code, setCode] = useState("");

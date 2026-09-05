@@ -14,8 +14,10 @@ import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
 import { ContactsModal } from "@/components/contacts/ContactsModal";
 import { DiscoverChannelsModal } from "@/components/channels/DiscoverChannelsModal";
-import { useChats, usePresenceHeartbeat } from "@/lib/chat-queries";
+import { useChats, useMe, usePresenceHeartbeat } from "@/lib/chat-queries";
 import { useCurrentUserId } from "@/lib/current-user";
+import { usePrefs } from "@/components/providers";
+import { DEFAULT_CHAT_PREFS, type ChatPrefs } from "@/lib/app-prefs";
 
 export default function ChatApp() {
   // Provided by app/(app)/layout.tsx from the already-validated server session.
@@ -23,6 +25,12 @@ export default function ChatApp() {
 
   // Mark this user online + keep last-seen fresh (privacy settings gate who sees it).
   usePresenceHeartbeat();
+  const { data: me } = useMe();
+  const { replacePrefs, prefs } = usePrefs();
+  React.useEffect(() => {
+    if (!me?.prefs) return;
+    replacePrefs({ ...DEFAULT_CHAT_PREFS, ...(me.prefs as Partial<ChatPrefs>) } as ChatPrefs);
+  }, [me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
@@ -185,6 +193,10 @@ export default function ChatApp() {
         open={!!profileUserId}
         onClose={() => setProfileUserId(null)}
         userId={profileUserId}
+        onOpenChannel={(id) => {
+          setProfileUserId(null);
+          setActiveChatId(id);
+        }}
       />
 
       <ContactsModal

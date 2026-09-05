@@ -57,6 +57,11 @@ export const users = pgTable("users", {
   location: text("location"),
   /** A public website / link. */
   website: text("website"),
+  phone: text("phone"),
+  firstName: text("first_name"),
+  lastName: text("last_name"),
+  birthday: text("birthday"),
+  personalChannelId: uuid("personal_channel_id"),
   lastSeen: timestamp("last_seen", { withTimezone: true }),
   isOnline: boolean("is_online").default(false).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -208,8 +213,30 @@ export const userSettings = pgTable("user_settings", {
   theme: text("theme").default("dark").notNull(),
   language: text("language").default("en").notNull(),
   notificationsEnabled: boolean("notifications_enabled").default(true),
+  /** JSON blob of ChatPrefs (appearance, gestures, privacy extras). */
+  prefs: text("prefs"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const blockedUsers = pgTable(
+  "blocked_users",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    ownerUserId: uuid("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    blockedUserId: uuid("blocked_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    ownerBlockedUnique: uniqueIndex("blocked_users_owner_blocked_idx").on(
+      table.ownerUserId,
+      table.blockedUserId
+    ),
+  })
+);
 
 /**
  * A saved contact. One row per (owner, contact) pair — this is the user's own

@@ -36,6 +36,12 @@ export async function PATCH(req: NextRequest) {
     pronouns?: string | null;
     location?: string | null;
     website?: string | null;
+    phone?: string | null;
+    firstName?: string | null;
+    lastName?: string | null;
+    birthday?: string | null;
+    username?: string;
+    personalChannelId?: string | null;
   } = {};
   if (payload.displayName !== undefined) fields.displayName = payload.displayName.trim() || null;
   if (payload.bio !== undefined) fields.bio = payload.bio.trim() || null;
@@ -44,6 +50,19 @@ export async function PATCH(req: NextRequest) {
   if (payload.pronouns !== undefined) fields.pronouns = payload.pronouns.trim() || null;
   if (payload.location !== undefined) fields.location = payload.location.trim() || null;
   if (payload.website !== undefined) fields.website = payload.website ?? null;
+  if (payload.phone !== undefined) fields.phone = payload.phone.trim() || null;
+  if (payload.firstName !== undefined) fields.firstName = payload.firstName.trim() || null;
+  if (payload.lastName !== undefined) fields.lastName = payload.lastName.trim() || null;
+  if (payload.birthday !== undefined) fields.birthday = payload.birthday.trim() || null;
+  if (payload.personalChannelId !== undefined) fields.personalChannelId = payload.personalChannelId;
+  if (payload.username !== undefined) {
+    const { usernameTaken } = await import("@/lib/queries");
+    const taken = await usernameTaken(db, payload.username, user.id);
+    if (taken) {
+      return NextResponse.json({ error: "That username is already taken" }, { status: 409 });
+    }
+    fields.username = payload.username.toLowerCase();
+  }
 
   const profile = await updateProfile(db, user.id, fields);
   if (!profile) return notFound("Profile");

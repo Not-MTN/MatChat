@@ -102,9 +102,27 @@ button {
 /* Faint, wallpaper-like tint behind messages */
 .chat-backdrop {
   background-color: var(--color-canvas);
-  background-image:
+  background-image: var(--mc-wallpaper,
     radial-gradient(1200px 500px at 85% -10%, rgba(47, 155, 255, 0.06), transparent 60%),
-    radial-gradient(1000px 600px at -10% 110%, rgba(48, 209, 88, 0.045), transparent 55%);
+    radial-gradient(1000px 600px at -10% 110%, rgba(48, 209, 88, 0.045), transparent 55%));
+  background-size: var(--mc-wallpaper-size, auto);
+}
+
+html.day,
+body.day-mode {
+  --color-canvas: #e8eef5;
+  --color-panel: #f6f8fb;
+  --color-panel-2: #ffffff;
+  --color-elev: #e6edf5;
+  --color-bubble-in: #ffffff;
+  --color-ink: #15202f;
+  --color-mist: #4d6278;
+  --color-fog: #7a8ea3;
+  --color-line: rgba(20, 40, 70, 0.12);
+}
+
+.mc-chat-text {
+  font-size: var(--mc-text-size, 15px);
 }
 
 /* Login / marketing gradient orb used on auth screens */

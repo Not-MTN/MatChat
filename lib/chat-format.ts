@@ -61,7 +61,15 @@ export interface ProfileSummary {
   location?: string | null;
   /** A public website/link. */
   website?: string | null;
+  phone?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+  birthday?: string | null;
+  personalChannelId?: string | null;
+  personalChannel?: { id: string; name: string; image: string | null } | null;
   email?: string | null;
+  /** Appearance + chat prefs — present on own profile. */
+  prefs?: Record<string, unknown> | null;
   isOnline: boolean;
   lastSeen: string | null;
   createdAt: string;

@@ -7,6 +7,7 @@ import {
   useDeleteMessage,
   useDiscardMessage,
   useEditMessage,
+  useMarkChatRead,
   useMe,
   useMessages,
   usePinMessage,
@@ -100,6 +101,7 @@ export function ChatWindow({
   const restoreMessage = useRestoreMessage(chatId);
   const toggleReaction = useToggleReaction(chatId);
   const pinMessage = usePinMessage(chatId);
+  const markRead = useMarkChatRead();
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
@@ -153,6 +155,59 @@ export function ChatWindow({
   useEffect(() => {
     if (atBottom) stickToBottom();
   }, [messages.length, stickToBottom, atBottom]);
+
+  /**
+   * Mark the thread read — but only when it is genuinely being looked at.
+   *
+   * "Open" is not the same as "read": a chat left open in a background tab, or
+   * scrolled up in history while new messages land below, has not been seen. So
+   * this requires the tab to be visible AND the view to be at the bottom, and
+   * it marks up to the newest message actually rendered rather than to
+   * wall-clock now (which would silently swallow anything that arrived between
+   * the last render and the request).
+   *
+   * `markedUpTo` keeps the request from firing on every poll: it only re-marks
+   * when a genuinely newer message has been seen.
+   */
+  const markedUpTo = useRef<string | null>(null);
+  const markReadMutate = markRead.mutate;
+
+  useEffect(() => {
+    markedUpTo.current = null;
+  }, [chatId]);
+
+  useEffect(() => {
+    if (!chatId || !atBottom) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+
+    // Newest non-optimistic message: a temp row has no server timestamp to
+    // anchor the marker to.
+    let newest: MessageRow | undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (!isTempId(messages[i].id)) {
+        newest = messages[i];
+        break;
+      }
+    }
+    if (!newest) return;
+    if (markedUpTo.current && markedUpTo.current >= newest.createdAt) return;
+
+    markedUpTo.current = newest.createdAt;
+    markReadMutate({ chatId, readAt: newest.createdAt });
+  }, [chatId, atBottom, messages, markReadMutate]);
+
+  // Returning to the tab with the thread already at the bottom counts as
+  // reading it, so re-run the check when visibility changes.
+  const [, forceVisibilityCheck] = useState(0);
+  useEffect(() => {
+    const onVisible = () => forceVisibilityCheck((n) => n + 1);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, []);
 
   const closeAllPopovers = useCallback(() => {
     setEmojiOpen(false);

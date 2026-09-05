@@ -153,6 +153,9 @@ export const chatParticipants = pgTable("chat_participants", {
   // "Which chats is this user in?" — the unique index above leads with chat_id,
   // so it cannot serve a lookup by user. See migration 0008.
   userIdx: index("chat_participants_user_id_idx").on(table.userId),
+  // Supports the total-unread badge, which walks every chat a user is in and
+  // reads their read marker. See migration 0010.
+  userReadIdx: index("chat_participants_user_read_idx").on(table.userId, table.lastReadAt),
 }));
 
 export const messages = pgTable("messages", {
@@ -172,6 +175,11 @@ export const messages = pgTable("messages", {
   createdAtIdx: index("messages_created_at_idx").on(table.createdAt),
   pinnedChatIdx: index("messages_pinned_chat_idx").on(table.chatId, table.pinnedAt),
   senderIdx: index("messages_sender_id_idx").on(table.senderId),
+  // Unread counting: (chat, sender, created_at) over live messages only. The
+  // partial WHERE lives in migration 0010 — drizzle's index builder does not
+  // express partial indexes, so this declaration is the non-partial shadow of
+  // it and drizzle-kit is not used to generate that migration.
+  unreadIdx: index("messages_unread_idx").on(table.chatId, table.senderId, table.createdAt),
   // Matches the pagination keyset exactly: newest-first within a chat.
   chatCreatedIdIdx: index("messages_chat_created_id_idx").on(
     table.chatId,

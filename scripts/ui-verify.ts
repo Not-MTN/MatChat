@@ -219,6 +219,128 @@ async function main() {
     check(picked.length > 0, "clicking an emoji reports the character", `picked=${picked}`);
   }
 
+  // ══ 3. CHAT LIST: UNREAD BADGES AND LAST-MESSAGE PREVIEWS ════════════════════
+  // The sidebar used to show presence as its subtitle and had no unread state
+  // at all. These assertions render the real ChatList and read the DOM.
+  section("3. Chat list unread badges and previews");
+
+  {
+    const { ChatList } = await import("../components/chat/ChatList");
+    // `Providers` is the real app wrapper (QueryClient + prefs context). Using
+    // it rather than re-implementing the context keeps this a test of the
+    // component as it actually ships.
+    const { Providers } = await import("../components/providers");
+
+    const baseChat = {
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+    };
+    const peer = (username: string) => ({
+      id: `peer-${username}`,
+      username,
+      name: username,
+      displayName: username,
+      image: null,
+      bio: null,
+      isOnline: false,
+      lastSeen: null,
+    });
+
+    const chats = [
+      {
+        ...baseChat,
+        id: "c1",
+        peer: peer("ana"),
+        unreadCount: 3,
+        lastMessage: {
+          id: "m1",
+          senderId: "peer-ana",
+          content: "see you at eight",
+          type: "text",
+          createdAt: "2026-01-01T12:00:00.000Z",
+          deletedAt: null,
+          senderName: "Ana",
+          isMine: false,
+        },
+      },
+      {
+        ...baseChat,
+        id: "c2",
+        peer: peer("ben"),
+        unreadCount: 0,
+        lastMessage: {
+          id: "m2",
+          senderId: "me",
+          content: "on my way",
+          type: "text",
+          createdAt: "2026-01-01T11:00:00.000Z",
+          deletedAt: null,
+          senderName: "Me",
+          isMine: true,
+        },
+      },
+      {
+        ...baseChat,
+        id: "c3",
+        peer: peer("cleo"),
+        unreadCount: 250,
+        isMuted: true,
+        lastMessage: {
+          id: "m3",
+          senderId: "peer-cleo",
+          content: null,
+          type: "photo",
+          createdAt: "2026-01-01T10:30:00.000Z",
+          deletedAt: null,
+          senderName: "Cleo",
+          isMine: false,
+        },
+      },
+    ];
+
+    const { host } = await render(
+      el(Providers, null, el(ChatList, { chats, onSelect: () => {}, onOpen: () => {} }))
+    );
+
+    const text = host.textContent ?? "";
+    check(text.includes("see you at eight"), "the last message is shown as the subtitle");
+    check(text.includes("You: on my way"), "your own last message is prefixed with You:");
+    check(text.includes("Photo"), "a captionless photo renders a typed label");
+
+    const badges = Array.from(
+      host.querySelectorAll("[aria-label]")
+    ).filter((n) => (n.getAttribute("aria-label") ?? "").includes("unread"));
+    check(badges.length === 2, `only chats with unread messages get a badge — ${badges.length}`);
+    check(
+      badges.some((b) => b.textContent === "3"),
+      "a small unread count renders exactly"
+    );
+    check(
+      badges.some((b) => b.textContent === "99+"),
+      "a large unread count is capped at 99+ so the row layout holds"
+    );
+    check(
+      badges.some((b) => (b.getAttribute("aria-label") ?? "").includes("3 unread messages")),
+      "the badge is announced to screen readers"
+    );
+    check(
+      !text.includes("last seen") && !text.includes("@ana"),
+      "presence no longer squats in the subtitle when a message exists"
+    );
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

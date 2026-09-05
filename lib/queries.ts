@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, ilike, inArray, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import {
   attachments,
@@ -50,6 +50,7 @@ import type {
   ActiveSession,
   ChannelDirectoryEntry,
   ChatKind,
+  ChatLastMessage,
   ChatPeer,
   ChatSummary,
   ContactSummary,
@@ -289,6 +290,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
       isMuted: chatParticipants.isMuted,
       isArchived: chatParticipants.isArchived,
       folder: chatParticipants.folder,
+      lastReadAt: chatParticipants.lastReadAt,
     })
     .from(chatParticipants)
     .innerJoin(chats, eq(chats.id, chatParticipants.chatId))
@@ -353,6 +355,14 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     }
   }
 
+  // Unread counts and last-message previews, two batched queries for the whole
+  // list (never one per chat — that is what makes a sidebar slow).
+  const chatIds = rows.map((r) => r.id);
+  const readMarkers = new Map<string, Date | null>();
+  for (const r of rows) readMarkers.set(r.id, r.lastReadAt ?? null);
+  const unread = await unreadCountsFor(db, userId, readMarkers);
+  const lastMessages = await lastMessagesFor(db, chatIds, userId);
+
   return rows.map((r) => ({
     id: r.id,
     type: r.type,
@@ -367,7 +377,169 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     folder: r.folder,
     memberCount: r.type === "direct" ? null : groupCounts.get(r.id) ?? 0,
     peer: peers.get(r.id) ?? null,
+    unreadCount: unread.get(r.id) ?? 0,
+    lastReadAt: r.lastReadAt?.toISOString() ?? null,
+    lastMessage: lastMessages.get(r.id) ?? null,
   }));
+}
+
+/**
+ * Unread message counts for many chats at once.
+ *
+ * "Unread" means: not sent by the viewer, not soft-deleted, and created after
+ * the viewer's `last_read_at` marker for that chat. A null marker means the
+ * chat has never been opened, so everything from other people counts.
+ *
+ * One query for every chat, grouped in SQL. Counting in JS would mean pulling
+ * every message row in every conversation into memory, and a per-chat query
+ * would put the sidebar's cost on a 5-second poll loop.
+ */
+async function unreadCountsFor(
+  db: Db,
+  userId: string,
+  markers: Map<string, Date | null>
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const chatIds = Array.from(markers.keys());
+  if (chatIds.length === 0) return out;
+
+  // `last_read_at` differs per chat, so the comparison is expressed against the
+  // participant row itself rather than as a bound parameter. A null marker is
+  // treated as "beginning of time" so every foreign message counts.
+  const rows = await db
+    .select({
+      chatId: messages.chatId,
+      n: sql<number>`count(*)::int`,
+    })
+    .from(messages)
+    .innerJoin(
+      chatParticipants,
+      and(
+        eq(chatParticipants.chatId, messages.chatId),
+        eq(chatParticipants.userId, userId)
+      )
+    )
+    .where(
+      and(
+        inArray(messages.chatId, chatIds),
+        ne(messages.senderId, userId),
+        isNull(messages.deletedAt),
+        sql`${messages.createdAt} > coalesce(${chatParticipants.lastReadAt}, to_timestamp(0))`
+      )
+    )
+    .groupBy(messages.chatId);
+
+  for (const r of rows) out.set(r.chatId, Number(r.n));
+  return out;
+}
+
+/**
+ * The newest message of each chat, for the list subtitle.
+ *
+ * Uses DISTINCT ON — Postgres's "first row per group" — so this stays a single
+ * query no matter how many chats the user is in. The ORDER BY matches the
+ * composite index added in migration 0008, so it reads straight off the index.
+ *
+ * Soft-deleted messages are included rather than skipped: if the newest message
+ * was deleted, the list should say "This message was deleted", not silently
+ * show the one before it (which would look like the message came back).
+ */
+async function lastMessagesFor(
+  db: Db,
+  chatIds: string[],
+  viewerId: string
+): Promise<Map<string, ChatLastMessage>> {
+  const out = new Map<string, ChatLastMessage>();
+  if (chatIds.length === 0) return out;
+
+  const rows = await db
+    .selectDistinctOn([messages.chatId], {
+      id: messages.id,
+      chatId: messages.chatId,
+      senderId: messages.senderId,
+      content: messages.content,
+      type: messages.type,
+      createdAt: messages.createdAt,
+      deletedAt: messages.deletedAt,
+      senderName: users.name,
+      senderDisplayName: users.displayName,
+    })
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .where(inArray(messages.chatId, chatIds))
+    .orderBy(messages.chatId, desc(messages.createdAt), desc(messages.id));
+
+  for (const r of rows) {
+    out.set(r.chatId, {
+      id: r.id,
+      senderId: r.senderId,
+      // A deleted message must not leak its text through the sidebar.
+      content: r.deletedAt ? null : r.content,
+      type: r.type,
+      createdAt: r.createdAt.toISOString(),
+      deletedAt: r.deletedAt?.toISOString() ?? null,
+      senderName: r.senderDisplayName ?? r.senderName,
+      isMine: r.senderId === viewerId,
+    });
+  }
+  return out;
+}
+
+/**
+ * Move the viewer's read marker for a chat forward.
+ *
+ * Only ever moves forward: an out-of-order request (a slow "mark read" landing
+ * after a newer one, or a stale tab catching up) must not resurrect unread
+ * badges the user already cleared. `readAt` is clamped to now so a client
+ * cannot mark future messages read by sending a timestamp from next year.
+ *
+ * Returns the effective marker, or null when the user is not a participant —
+ * which the route turns into a 404 rather than silently succeeding.
+ */
+export async function markChatRead(
+  db: Db,
+  chatId: string,
+  userId: string,
+  readAt: Date = new Date()
+): Promise<{ lastReadAt: string; unreadCount: number } | null> {
+  const [row] = await db
+    .select({ id: chatParticipants.id, lastReadAt: chatParticipants.lastReadAt })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+  if (!row) return null;
+
+  const now = new Date();
+  const clamped = readAt.getTime() > now.getTime() ? now : readAt;
+  const effective =
+    row.lastReadAt && row.lastReadAt.getTime() >= clamped.getTime() ? row.lastReadAt : clamped;
+
+  if (!row.lastReadAt || effective.getTime() !== row.lastReadAt.getTime()) {
+    await db
+      .update(chatParticipants)
+      .set({ lastReadAt: effective })
+      .where(eq(chatParticipants.id, row.id));
+  }
+
+  const counts = await unreadCountsFor(db, userId, new Map([[chatId, effective]]));
+  return { lastReadAt: effective.toISOString(), unreadCount: counts.get(chatId) ?? 0 };
+}
+
+/** Total unread messages across every chat — used for the app-wide badge. */
+export async function totalUnreadCount(db: Db, userId: string): Promise<number> {
+  const parts = await db
+    .select({ chatId: chatParticipants.chatId, lastReadAt: chatParticipants.lastReadAt })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.userId, userId));
+  if (parts.length === 0) return 0;
+
+  const markers = new Map<string, Date | null>();
+  for (const p of parts) markers.set(p.chatId, p.lastReadAt ?? null);
+  const counts = await unreadCountsFor(db, userId, markers);
+
+  let total = 0;
+  for (const n of counts.values()) total += n;
+  return total;
 }
 
 /**

@@ -5,6 +5,7 @@ import { DEFAULT_PRIVACY, TEMP_ID_PREFIX, isTempId, mergeMessages } from "@/lib/
 import type {
   ActiveSession,
   ChannelDirectoryEntry,
+  ChatLastMessage,
   ChatSummary,
   ContactSummary,
   GroupDetail,
@@ -329,16 +330,69 @@ export type SenderInfo = {
 const chatActivity = (c: ChatSummary) => c.lastMessageAt ?? c.createdAt;
 
 /**
+ * Mark a chat as read up to a point in time.
+ *
+ * The unread badge is cleared in the cache immediately, because waiting up to a
+ * full poll interval to acknowledge "I am looking at this" feels broken. The
+ * server is the authority: its response carries the effective marker and the
+ * recomputed count, which is written back over the optimistic zero.
+ *
+ * Requests are deliberately NOT retried — a failed read-mark is corrected by
+ * the next poll, and retrying would fight with a marker that only moves forward.
+ */
+export function useMarkChatRead() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ chatId, readAt }: { chatId: string; readAt?: string }) =>
+      postJson<{ lastReadAt: string; unreadCount: number }>(
+        `/api/chats/${encodeURIComponent(chatId)}/read`,
+        readAt ? { readAt } : {}
+      ),
+    retry: false,
+    onMutate: ({ chatId, readAt }) => {
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
+        prev?.map((c) =>
+          c.id === chatId
+            ? { ...c, unreadCount: 0, lastReadAt: readAt ?? new Date().toISOString() }
+            : c
+        )
+      );
+    },
+    onSuccess: (result, { chatId }) => {
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
+        prev?.map((c) =>
+          c.id === chatId
+            ? { ...c, unreadCount: result.unreadCount, lastReadAt: result.lastReadAt }
+            : c
+        )
+      );
+    },
+  });
+}
+
+/**
  * Move a chat to the top of the cached list and stamp it with the new message
  * time. The list re-sorts itself, so the sidebar reacts instantly instead of
  * waiting for a full /api/chats round trip after every message.
  */
-function bumpChat(queryClient: ReturnType<typeof useQueryClient>, chatId: string, at: string) {
+function bumpChat(
+  queryClient: ReturnType<typeof useQueryClient>,
+  chatId: string,
+  at: string,
+  preview?: ChatLastMessage
+) {
   queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) => {
     if (!prev || prev.length === 0) return prev;
     const idx = prev.findIndex((c) => c.id === chatId);
     if (idx === -1) return prev;
-    const updated = { ...prev[idx], lastMessageAt: at };
+    // Sending is also reading: your own message must never make the chat you
+    // are looking at appear unread.
+    const updated = {
+      ...prev[idx],
+      lastMessageAt: at,
+      ...(preview ? { lastMessage: preview, unreadCount: 0, lastReadAt: at } : {}),
+    };
     const next = prev.filter((_, i) => i !== idx);
     next.unshift(updated);
     next.sort((a, b) => chatActivity(b).localeCompare(chatActivity(a)));
@@ -404,7 +458,16 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
       };
 
       queryClient.setQueryData<MessageRow[]>(key, (prev) => [...(prev ?? []), optimistic]);
-      bumpChat(queryClient, chatId, now);
+      bumpChat(queryClient, chatId, now, {
+        id: tempId,
+        senderId: sender?.id ?? "",
+        content: optimistic.content,
+        type: optimistic.type,
+        createdAt: now,
+        deletedAt: null,
+        senderName: sender?.name ?? null,
+        isMine: true,
+      });
       return { tempId, previous };
     },
     onError: (_err, _input, context) => {

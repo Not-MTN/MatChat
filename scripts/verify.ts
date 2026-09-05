@@ -47,12 +47,14 @@ import {
   getParticipantRole,
   getUserProfileForViewer,
   isPresenceOnline,
+  markChatRead,
   mayPostInChat,
+  totalUnreadCount,
   updatePresence,
 } from "../lib/queries";
 import { newObjectKey, objectKeyUploader } from "../lib/storage";
 import { PRESENCE_ONLINE_THRESHOLD_MS } from "../lib/constants";
-import { chatTitle, mergeMessages } from "../lib/chat-format";
+import { chatTitle, lastMessagePreview, mediaLabel, mergeMessages, unreadBadge } from "../lib/chat-format";
 import {
   MAX_MESSAGE_LENGTH,
   createChatSchema,
@@ -888,6 +890,164 @@ async function main() {
   check(
     await canReadObjectKey(db, dave.id, "attachments/avatar/whatever.png"),
     "avatars stay readable by any signed-in user (they are shown everywhere)"
+  );
+
+  // ══ 5f. READ STATE / UNREAD / LAST MESSAGE ═════════════════════════════════
+  // chat_participants.last_read_at existed since migration 0000 and was never
+  // read or written by anything. These checks pin the whole feature.
+  section("5f. Read state, unread counts and last-message previews");
+
+  const [gina] = await db
+    .insert(schema.users)
+    .values({ email: "gina@example.com", username: "gina", name: "Gina Gray" } as any)
+    .returning({ id: schema.users.id });
+  const [hank] = await db
+    .insert(schema.users)
+    .values({ email: "hank@example.com", username: "hank", name: "Hank Hill" } as any)
+    .returning({ id: schema.users.id });
+
+  const chatGH = await createDirectChat(db, gina.id, hank.id);
+  const listFor = async (uid: string, chatId: string) =>
+    (await listChatsForUser(db, uid)).find((c) => c.id === chatId)!;
+
+  check((await listFor(gina.id, chatGH)).unreadCount === 0, "a brand-new chat has no unread messages");
+  check((await listFor(gina.id, chatGH)).lastMessage === null, "a chat with no messages has no preview");
+
+  await createMessage(db, chatGH, hank.id, "one");
+  await createMessage(db, chatGH, hank.id, "two");
+
+  check(
+    (await listFor(gina.id, chatGH)).unreadCount === 2,
+    "messages from the other person count as unread"
+  );
+  check(
+    (await listFor(hank.id, chatGH)).unreadCount === 0,
+    "your own messages are never unread for you"
+  );
+
+  const ginaView = await listFor(gina.id, chatGH);
+  check(ginaView.lastMessage?.content === "two", "the preview is the newest message");
+  check(ginaView.lastMessage?.isMine === false, "isMine is false for the other person's message");
+  check(
+    (await listFor(hank.id, chatGH)).lastMessage?.isMine === true,
+    "isMine is true for the sender's own view of the same message"
+  );
+  check(
+    lastMessagePreview(ginaView.lastMessage, "direct") === "two",
+    "a DM preview shows the text with no name prefix"
+  );
+  check(
+    lastMessagePreview((await listFor(hank.id, chatGH)).lastMessage, "direct") === "You: two",
+    "your own message is prefixed with You:"
+  );
+
+  // Marking read.
+  const marked = await markChatRead(db, chatGH, gina.id);
+  check(marked !== null && marked.unreadCount === 0, "marking read clears the count");
+  check((await listFor(gina.id, chatGH)).unreadCount === 0, "the cleared count persists");
+  check(
+    (await listFor(gina.id, chatGH)).lastReadAt !== null,
+    "the read marker is exposed on the chat summary"
+  );
+
+  // A later message becomes unread again.
+  await createMessage(db, chatGH, hank.id, "three");
+  check(
+    (await listFor(gina.id, chatGH)).unreadCount === 1,
+    "a message sent after the marker is unread again"
+  );
+
+  // The marker only ever moves forward.
+  const beforeRewind = (await listFor(gina.id, chatGH)).lastReadAt;
+  const rewound = await markChatRead(db, chatGH, gina.id, new Date(Date.now() - 60 * 60 * 1000));
+  check(
+    rewound?.lastReadAt === beforeRewind,
+    "an older readAt does not rewind the marker (out-of-order requests are safe)"
+  );
+  check(
+    (await listFor(gina.id, chatGH)).unreadCount === 1,
+    "a rewind attempt does not resurrect or change unread state"
+  );
+
+  // A future timestamp is clamped so a client cannot pre-read messages.
+  const future = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  const clamped = await markChatRead(db, chatGH, gina.id, future);
+  check(
+    clamped !== null && new Date(clamped.lastReadAt).getTime() <= Date.now() + 1000,
+    "a future readAt is clamped to now, not stored verbatim"
+  );
+  await createMessage(db, chatGH, hank.id, "four");
+  check(
+    (await listFor(gina.id, chatGH)).unreadCount === 1,
+    "clamping means a later message still arrives unread"
+  );
+
+  // Authorization: a non-participant cannot mark someone else's chat read.
+  check(
+    (await markChatRead(db, chatGH, bob.id)) === null,
+    "a non-participant cannot move a read marker (route turns this into a 404)"
+  );
+  check(
+    (await listFor(gina.id, chatGH)).unreadCount === 1,
+    "the outsider's attempt left the real participant's state untouched"
+  );
+
+  // Deleted messages must not be counted or previewed.
+  const doomedRead = await createMessage(db, chatGH, hank.id, "delete me");
+  check((await listFor(gina.id, chatGH)).unreadCount === 2, "a new message counts before deletion");
+  await softDeleteMessage(db, doomedRead.id, hank.id);
+  check(
+    (await listFor(gina.id, chatGH)).unreadCount === 1,
+    "a soft-deleted message stops counting as unread"
+  );
+  const afterDelete = await listFor(gina.id, chatGH);
+  check(
+    afterDelete.lastMessage?.deletedAt !== null && afterDelete.lastMessage?.content === null,
+    "a deleted newest message is previewed as deleted, with its text withheld"
+  );
+  check(
+    lastMessagePreview(afterDelete.lastMessage, "direct") === "This message was deleted",
+    "the deleted preview renders as a tombstone rather than the old text"
+  );
+
+  // Group previews carry the sender's name; media gets a typed label.
+  const groupGH = await createGroupChat(db, gina.id, "Read test", [hank.id]);
+  await createMessage(db, groupGH, hank.id, "hi all");
+  const groupView = await listFor(gina.id, groupGH);
+  check(
+    lastMessagePreview(groupView.lastMessage, "group") === "Hank Hill: hi all",
+    "group previews are prefixed with the sender's name"
+  );
+  await createMessage(db, groupGH, hank.id, null, {
+    type: "photo",
+    attachments: [{ type: "photo", key: null, url: "https://example.com/p.png" }],
+  });
+  check(
+    lastMessagePreview((await listFor(gina.id, groupGH)).lastMessage, "group") ===
+      "Hank Hill: Photo",
+    "a captionless photo previews as a typed label, not an empty line"
+  );
+  check(mediaLabel("voice") === "Voice message", "media labels cover voice notes");
+
+  // Badge formatting.
+  check(unreadBadge(0) === "", "no badge is rendered at zero");
+  check(unreadBadge(7) === "7", "small counts render exactly");
+  check(unreadBadge(100) === "99+", "large counts are capped so the row layout holds");
+
+  // Total across chats, for the app-wide badge.
+  const total = await totalUnreadCount(db, gina.id);
+  check(total >= 2, `totalUnreadCount aggregates every chat — got ${total}`);
+  check(
+    (await totalUnreadCount(db, wild.id)) === 0,
+    "a user with no chats has no unread messages"
+  );
+
+  // Query-count guard: the sidebar must not issue per-chat queries.
+  counter.reset();
+  await listChatsForUser(db, gina.id);
+  check(
+    counter.count <= 6,
+    `listChatsForUser stays batched regardless of chat count — ${counter.count} queries`
   );
 
   // ══ 6. REQUEST VALIDATION ══════════════════════════════════════════════════

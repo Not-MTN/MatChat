@@ -150,6 +150,92 @@ export interface ChatSummary {
   createdBy: string | null;
   /** Counterpart of a direct chat, or null for groups. */
   peer: ChatPeer | null;
+  /**
+   * Messages in this chat that arrived after the viewer's last read marker and
+   * were not sent by them. Server-computed — the client must never derive this,
+   * because it only holds the pages it has fetched.
+   */
+  unreadCount: number;
+  /** The viewer's read marker for this chat (ISO-8601), or null if never read. */
+  lastReadAt: string | null;
+  /** A one-line preview of the most recent message, for the list subtitle. */
+  lastMessage: ChatLastMessage | null;
+}
+
+/**
+ * Enough of the newest message to render a chat-list subtitle without loading
+ * the thread. Deliberately small: the list renders dozens of these.
+ */
+export interface ChatLastMessage {
+  id: string;
+  senderId: string;
+  /** Null for media with no caption, or when the message was deleted. */
+  content: string | null;
+  /** text | photo | video | audio | voice | video_message | document */
+  type: string;
+  createdAt: string;
+  deletedAt: string | null;
+  /** Display name of the sender, for the "Name: message" prefix in groups. */
+  senderName: string | null;
+  /** True when the viewer sent it (renders as "You: …"). */
+  isMine: boolean;
+}
+
+/**
+ * The subtitle text for a chat row: the last message, prefixed with who sent it
+ * where that is useful.
+ *
+ * Media messages have no text to show, so they get a typed label ("Photo",
+ * "Voice message") the way every messenger does. Kept here next to the other
+ * formatting helpers so the list and any future search result render identically.
+ */
+export function lastMessagePreview(
+  last: ChatLastMessage | null,
+  chatType: string
+): string | null {
+  if (!last) return null;
+  if (last.deletedAt) return "This message was deleted";
+
+  const body = last.content?.trim()
+    ? last.content.replace(/\s+/g, " ").trim()
+    : mediaLabel(last.type);
+  if (!body) return null;
+
+  // A DM has only one other person, so naming them adds nothing. Groups and
+  // channels need the attribution.
+  if (last.isMine) return `You: ${body}`;
+  if (chatType === "direct") return body;
+  const who = last.senderName?.trim();
+  return who ? `${who}: ${body}` : body;
+}
+
+/** Human label for a message that carries no text of its own. */
+export function mediaLabel(type: string): string {
+  switch (type) {
+    case "photo":
+      return "Photo";
+    case "video":
+      return "Video";
+    case "voice":
+      return "Voice message";
+    case "video_message":
+      return "Video message";
+    case "audio":
+      return "Audio";
+    case "document":
+      return "Document";
+    default:
+      return "";
+  }
+}
+
+/**
+ * Badge text for an unread count. Counts stop being useful once they are large,
+ * and an unbounded number breaks the row layout.
+ */
+export function unreadBadge(count: number): string {
+  if (count <= 0) return "";
+  return count > 99 ? "99+" : String(count);
 }
 
 /** A participant's permission level in a group or channel. */

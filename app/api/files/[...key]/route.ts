@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getObject, isValidObjectKey } from "@/lib/storage";
+import { getObject, isValidObjectKey, safeServingType } from "@/lib/storage";
 import { canReadObjectKey } from "@/lib/queries";
 import { forbidden, requireUser, unauthorized } from "@/lib/api";
 
@@ -41,11 +41,23 @@ export async function GET(
   const obj = await getObject(joined);
   if (!obj) return NextResponse.json({ error: "File not found" }, { status: 404 });
 
+  // An SVG served as image/svg+xml from our own origin executes its own
+  // <script> with our cookies — stored XSS dressed up as a profile picture.
+  // safeServingType downgrades those to an opaque download instead.
+  const { contentType, inline } = safeServingType(obj.contentType);
+
   return new NextResponse(Buffer.from(obj.body), {
     headers: {
-      "Content-Type": obj.contentType,
+      "Content-Type": contentType,
       "Content-Length": String(obj.body.byteLength),
       "Cache-Control": "private, max-age=31536000, immutable",
+      // Belt and braces: without nosniff a browser may ignore the declared type
+      // and sniff the bytes back into something executable.
+      "X-Content-Type-Options": "nosniff",
+      "Content-Disposition": inline ? "inline" : "attachment",
+      // Nothing served from here should ever run script or embed a frame, even
+      // if a future content type slips past the list above.
+      "Content-Security-Policy": "default-src 'none'; sandbox",
     },
   });
 }

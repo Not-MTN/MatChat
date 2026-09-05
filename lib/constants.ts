@@ -45,6 +45,14 @@ export const MAX_UPLOAD_BYTES = {
   videoMessage: 100 * 1024 * 1024,
 } as const;
 
+/**
+ * The largest upload any kind permits. Used as a cheap pre-flight bound on a
+ * request body before it is parsed; the per-kind limit still applies after.
+ */
+export const MAX_ANY_UPLOAD_BYTES = Math.max(
+  ...Object.values(MAX_UPLOAD_BYTES)
+);
+
 /** The kind an uploaded file maps to (mirrors message/attachment kinds). */
 export type AttachmentKind =
   | "photo"

@@ -34,6 +34,7 @@ import { usePrefs } from "@/components/providers";
 import {
   compressImage,
   fetchUploadLimits,
+  formatBytes,
   formatLimit,
   probeFile,
   uploadFile,
@@ -162,6 +163,12 @@ export function ChatWindow({
   const [forwarding, setForwarding] = useState<MessageRow[] | null>(null);
   /** Index of the highlighted row in the @mention autocomplete. */
   const [mentionIndex, setMentionIndex] = useState(0);
+  /** Files picked but not yet sent, awaiting an optional caption. */
+  const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
+  const [pendingKind, setPendingKind] = useState<UploadKind | undefined>(undefined);
+  const [pendingCaption, setPendingCaption] = useState("");
+  /** True while a file is being dragged over the thread. */
+  const [dragging, setDragging] = useState(false);
 
   // ── popovers (portal-rendered & viewport-clamped) ─────────────────────────
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -611,8 +618,29 @@ export function ChatWindow({
     return allowed;
   };
 
+  /**
+   * Stage picked files instead of sending them straight away.
+   *
+   * Previously choosing a photo uploaded and sent it in one motion, so there
+   * was no way to add a caption and no chance to back out after picking the
+   * wrong file. The confirm step is where both of those live.
+   */
+  const stageFiles = async (files: File[], kind?: UploadKind) => {
+    const list = (await checkSizes(Array.from(files), kind)).filter((f) => f.size > 0);
+    if (!list.length) return;
+    setPendingKind(kind);
+    setPendingCaption("");
+    setPendingFiles(list);
+  };
+
+  const cancelPending = useCallback(() => {
+    setPendingFiles(null);
+    setPendingKind(undefined);
+    setPendingCaption("");
+  }, []);
+
   /** Upload the chosen files to storage, then attach them to a new message. */
-  const sendFiles = async (files: File[], kind?: UploadKind) => {
+  const sendFiles = async (files: File[], kind?: UploadKind, caption = "") => {
     const list = (await checkSizes(Array.from(files), kind)).filter((f) => f.size > 0);
     if (!list.length) return;
     try {
@@ -634,7 +662,7 @@ export function ChatWindow({
         );
       }
       setMediaProgress(null);
-      sendMedia(metas);
+      sendMedia(metas, caption);
     } catch (err) {
       console.error(err);
       toast("Upload failed", { description: (err as Error)?.message });
@@ -840,7 +868,29 @@ export function ChatWindow({
   const moreMsgDeleted = moreMessage?.deletedAt ? true : false;
 
   return (
-    <div className="relative flex h-full min-w-0 flex-1 flex-col bg-canvas">
+    <div
+      className="relative flex h-full min-w-0 flex-1 flex-col bg-canvas"
+      onDragOver={(e) => {
+        // Only react to an actual file drag — dragging selected text over the
+        // thread should not put the composer into "drop a file" mode.
+        if (!Array.from(e.dataTransfer.types).includes("Files")) return;
+        e.preventDefault();
+        if (!readOnlyChannel) setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        // Fires for every child too; ignore the ones that stay inside.
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!Array.from(e.dataTransfer.types).includes("Files")) return;
+        e.preventDefault();
+        setDragging(false);
+        if (readOnlyChannel) return;
+        const files = Array.from(e.dataTransfer.files);
+        if (files.length) void stageFiles(files);
+      }}
+    >
       {/* Header */}
       <header className="z-10 flex h-16 shrink-0 items-center gap-1 border-b border-line bg-panel/80 px-2 backdrop-blur-xl">
         {onBack && (
@@ -1137,6 +1187,38 @@ export function ChatWindow({
         </div>
       </Popover>
 
+      {/* Drag-and-drop target hint */}
+      {dragging && !readOnlyChannel && (
+        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-sm">
+          <span className="rounded-full bg-panel px-4 py-2 text-[14px] font-semibold text-ink shadow-lg">
+            Drop files to attach
+          </span>
+        </div>
+      )}
+
+      {/* Confirm-and-caption sheet for staged files */}
+      {pendingFiles && pendingFiles.length > 0 && (
+        <AttachmentComposer
+          files={pendingFiles}
+          caption={pendingCaption}
+          onCaptionChange={setPendingCaption}
+          onRemove={(index) => {
+            setPendingFiles((prev) => {
+              const next = (prev ?? []).filter((_, i) => i !== index);
+              return next.length ? next : null;
+            });
+          }}
+          onCancel={cancelPending}
+          onSend={() => {
+            const files = pendingFiles;
+            const kind = pendingKind;
+            const caption = pendingCaption;
+            cancelPending();
+            void sendFiles(files, kind, caption);
+          }}
+        />
+      )}
+
       <ForwardModal
         open={!!forwarding && forwarding.length > 0}
         onClose={() => setForwarding(null)}
@@ -1299,7 +1381,7 @@ export function ChatWindow({
           hidden
           onChange={(e) => {
             const files = e.target.files;
-            if (files && files.length) void sendFiles(Array.from(files));
+            if (files && files.length) void stageFiles(Array.from(files));
             e.target.value = "";
           }}
         />
@@ -1310,7 +1392,7 @@ export function ChatWindow({
           hidden
           onChange={(e) => {
             const files = e.target.files;
-            if (files && files.length) void sendFiles(Array.from(files));
+            if (files && files.length) void stageFiles(Array.from(files));
             e.target.value = "";
           }}
         />
@@ -1322,7 +1404,7 @@ export function ChatWindow({
           hidden
           onChange={(e) => {
             const files = e.target.files;
-            if (files && files.length) void sendFiles(Array.from(files), "audio");
+            if (files && files.length) void stageFiles(Array.from(files), "audio");
             e.target.value = "";
           }}
         />
@@ -1386,6 +1468,13 @@ export function ChatWindow({
                 setEmojiOpen(false);
                 setEmojiAnchor(null);
               }
+            }}
+            onPaste={(e) => {
+              // Pasting a screenshot should attach it, not silently do nothing.
+              const files = Array.from(e.clipboardData.files);
+              if (files.length === 0) return;
+              e.preventDefault();
+              void stageFiles(files);
             }}
             onKeyDown={(e) => {
               // The mention list owns the arrows/Enter/Escape while it is open,
@@ -1796,7 +1885,11 @@ const Bubble = React.memo(function Bubble({
       )}
       {message.attachments.length > 0 ? (
         <div className="flex flex-col">
-          <MessageAttachments attachments={message.attachments} mine={mine} />
+          <MessageAttachments
+            attachments={message.attachments}
+            mine={mine}
+            caption={message.content}
+          />
           {message.content ? (
             <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
               <MessageText
@@ -1908,6 +2001,140 @@ const Bubble = React.memo(function Bubble({
     </div>
   );
 });
+
+/**
+ * Review staged attachments before they are sent, and add a caption.
+ *
+ * Object URLs are created for the previews and revoked when the list changes,
+ * so picking a large album and cancelling does not leak the blobs.
+ */
+function AttachmentComposer({
+  files,
+  caption,
+  onCaptionChange,
+  onRemove,
+  onCancel,
+  onSend,
+}: {
+  files: File[];
+  caption: string;
+  onCaptionChange: (value: string) => void;
+  onRemove: (index: number) => void;
+  onCancel: () => void;
+  onSend: () => void;
+}) {
+  // Derived from the files, so a memo rather than state-in-an-effect. The
+  // effect below exists purely to revoke them once they are no longer rendered.
+  const previews = useMemo(
+    () =>
+      files.map((f) =>
+        f.type.startsWith("image/") || f.type.startsWith("video/")
+          ? URL.createObjectURL(f)
+          : null
+      ),
+    [files]
+  );
+
+  useEffect(() => {
+    return () => {
+      for (const u of previews) if (u) URL.revokeObjectURL(u);
+    };
+  }, [previews]);
+
+  const total = files.reduce((sum, f) => sum + f.size, 0);
+
+  return (
+    <div className="absolute inset-x-0 bottom-0 z-40 border-t border-line bg-panel/97 px-3 pb-3 pt-2.5 backdrop-blur-xl sm:px-4">
+      <div className="mb-2 flex items-center gap-2">
+        <span className="flex-1 text-[13px] font-semibold text-ink">
+          {files.length === 1 ? files[0].name : `${files.length} files`}
+          <span className="ml-2 font-normal text-mist">{formatBytes(total)}</span>
+        </span>
+        <IconButton label="Cancel attachment" onClick={onCancel}>
+          <XMini />
+        </IconButton>
+      </div>
+
+      <div className="mb-2 flex gap-2 overflow-x-auto pb-1">
+        {files.map((file, i) => (
+          <div key={`${file.name}-${i}`} className="relative shrink-0">
+            {previews[i] && file.type.startsWith("image/") ? (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                src={previews[i]!}
+                alt={file.name}
+                className="h-[68px] w-[68px] rounded-xl object-cover ring-1 ring-line"
+              />
+            ) : previews[i] ? (
+              <video
+                src={previews[i]!}
+                muted
+                className="h-[68px] w-[68px] rounded-xl object-cover ring-1 ring-line"
+              />
+            ) : (
+              <span className="flex h-[68px] w-[68px] flex-col items-center justify-center gap-1 rounded-xl bg-panel-2 px-1 ring-1 ring-line">
+                <span className="text-accent">
+                  <PaperclipMini />
+                </span>
+                <span className="w-full truncate px-1 text-center text-[9px] text-mist">
+                  {file.name}
+                </span>
+              </span>
+            )}
+            <button
+              onClick={() => onRemove(i)}
+              aria-label={`Remove ${file.name}`}
+              className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-panel text-mist ring-1 ring-line transition-colors hover:text-ink"
+            >
+              <XTiny />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex items-end gap-2">
+        <input
+          value={caption}
+          onChange={(e) => onCaptionChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              onSend();
+            }
+          }}
+          placeholder="Add a caption…"
+          maxLength={MAX_MESSAGE_LENGTH}
+          aria-label="Caption"
+          autoFocus
+          className="mc-chat-text min-w-0 flex-1 rounded-2xl bg-panel-2 px-3.5 py-2.5 text-ink placeholder:text-fog focus:outline-none focus:ring-2 focus:ring-accent/60"
+        />
+        <button
+          onClick={onSend}
+          aria-label="Send attachment"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-transform hover:scale-105 active:scale-95"
+        >
+          <Send />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PaperclipMini() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    </svg>
+  );
+}
+
+function XTiny() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  );
+}
 
 /**
  * Message body with @mentions and #hashtags highlighted.

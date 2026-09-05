@@ -76,6 +76,9 @@ async function main() {
 
   const scrollEvent = () => new dom.window.Event("scroll");
 
+  /** querySelector helper that keeps the media-viewer checks readable. */
+  const fm_query = (root: HTMLElement, sel: string) => root.querySelector(sel) as HTMLElement | null;
+
   // ══ 1. POPOVER SCROLL HANDLING ═══════════════════════════════════════════════
   section("1. Popover scroll handling (the emoji picker bug)");
 
@@ -1115,6 +1118,149 @@ async function main() {
       fm.root.unmount();
     });
     g.fetch = realFetch;
+  }
+
+  // ══ 11. MEDIA VIEWER ════════════════════════════════════════════════════════
+  section("11. Full-screen media viewer");
+
+  {
+    const { MediaViewer } = await import("../components/chat/MediaViewer");
+
+    const photo = (id: string, name: string) => ({
+      id,
+      type: "photo",
+      url: `/api/files/attachments/photo/${id}.png`,
+      key: `attachments/photo/${id}.png`,
+      filename: name,
+      size: 2048,
+      mimeType: "image/png",
+      width: 800,
+      height: 600,
+      duration: null,
+    });
+
+    const items = [photo("a", "one.png"), photo("b", "two.png"), photo("c", "three.png")];
+
+    let index = 0;
+    let closed = false;
+    const Harness = () => {
+      const [i, setI] = React.useState(0);
+      index = i;
+      return el(MediaViewer, {
+        items,
+        index: i,
+        onIndexChange: setI,
+        onClose: () => {
+          closed = true;
+        },
+        caption: "a caption under the photo",
+      });
+    };
+
+    const mv = await render(el(Harness, null));
+
+    check(
+      !!fm_query(mv.host, '[role="dialog"]'),
+      "the viewer renders as a modal dialog"
+    );
+    check(
+      fm_query(mv.host, '[role="dialog"]')?.getAttribute("aria-modal") === "true",
+      "it is marked aria-modal for screen readers"
+    );
+    check(
+      (mv.host.textContent ?? "").includes("1 / 3"),
+      "the position within the album is shown"
+    );
+    check(
+      (mv.host.textContent ?? "").includes("a caption under the photo"),
+      "the message caption is shown under the media"
+    );
+    check(
+      (mv.host.querySelector("img") as HTMLImageElement | null)?.getAttribute("src") === items[0].url,
+      "the first item is displayed"
+    );
+
+    const press = async (key: string) => {
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+      });
+    };
+
+    await press("ArrowRight");
+    check(index === 1, "ArrowRight advances to the next item", `index=${index}`);
+    check(
+      (mv.host.querySelector("img") as HTMLImageElement | null)?.getAttribute("src") === items[1].url,
+      "the displayed image follows the index"
+    );
+
+    await press("ArrowLeft");
+    check(index === 0, "ArrowLeft goes back");
+
+    await press("ArrowLeft");
+    check(index === 2, "paging back from the first item wraps to the last", `index=${index}`);
+    await press("ArrowRight");
+    check(index === 0, "and forward from the last wraps to the first");
+
+    const nextBtn = Array.from(mv.host.querySelectorAll("button")).find(
+      (b) => b.getAttribute("aria-label") === "Next"
+    )!;
+    await act(async () => {
+      nextBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(index === 1, "the Next button moves through the album too");
+
+    check(!closed, "nothing has closed the viewer yet");
+    await press("Escape");
+    check(closed, "Escape closes the viewer");
+
+    // Clicking the image must NOT close it — that is the zoom toggle, and a
+    // mis-wired stopPropagation here would make photos impossible to inspect.
+    closed = false;
+    await act(async () => {
+      (mv.host.querySelector("img") as HTMLElement).dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true })
+      );
+    });
+    check(!closed, "clicking the image zooms rather than closing");
+
+    // The backdrop, however, should close.
+    await act(async () => {
+      fm_query(mv.host, '[role="dialog"]')!.dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true })
+      );
+    });
+    check(closed, "clicking the backdrop closes the viewer");
+
+    await act(async () => {
+      mv.root.unmount();
+    });
+    check(
+      dom.window.document.body.style.overflow !== "hidden",
+      "body scrolling is restored when the viewer unmounts"
+    );
+
+    // A single item should not offer navigation at all.
+    const single = await render(
+      el(MediaViewer, {
+        items: [items[0]],
+        index: 0,
+        onIndexChange: () => {},
+        onClose: () => {},
+      })
+    );
+    check(
+      !Array.from(single.host.querySelectorAll("button")).some(
+        (b) => b.getAttribute("aria-label") === "Next"
+      ),
+      "a lone photo has no next/previous controls"
+    );
+    check(
+      !(single.host.textContent ?? "").includes("1 / 1"),
+      "and no album counter"
+    );
+    await act(async () => {
+      single.root.unmount();
+    });
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

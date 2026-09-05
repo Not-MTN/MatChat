@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { maxBytesFor } from "@/lib/constants";
+import { MAX_ANY_UPLOAD_BYTES, maxBytesFor } from "@/lib/constants";
 import {
   ObjectTooLargeError,
   maxObjectBytes,
   newObjectKey,
   putObject,
+  sniffContentType,
   type StorageBackend,
 } from "@/lib/storage";
 import { requireUser, unauthorized } from "@/lib/api";
@@ -13,6 +14,12 @@ import { enforceLimit } from "@/lib/rate-limit";
 
 /** Uploads can carry a video; give the function room instead of the 10s default. */
 export const maxDuration = 60;
+
+/**
+ * Bodies above this are reported as "too large" when the runtime itself
+ * refuses to parse them, rather than as malformed multipart.
+ */
+const MIN_LIKELY_TOO_LARGE = 4 * 1024 * 1024;
 
 /**
  * POST /api/uploads — stores one file in object storage (never in a message row)
@@ -40,10 +47,33 @@ export async function POST(req: NextRequest) {
   const limited = await enforceLimit(db, "upload", `user:${user.id}`);
   if (limited) return limited;
 
+  // A body that overruns the platform's request cap makes formData() throw
+  // before we can weigh the file ourselves, so check the declared length first
+  // and answer with a truthful 413 instead of a confusing "not multipart" 400.
+  const declaredLength = Number(req.headers.get("content-length") ?? "");
+  if (Number.isFinite(declaredLength) && declaredLength > 0) {
+    const hardCap = await maxObjectBytes(MAX_ANY_UPLOAD_BYTES);
+    if (declaredLength > hardCap) {
+      return NextResponse.json(
+        { error: `File is too large (max ${formatLimit(hardCap)})` },
+        { status: 413 }
+      );
+    }
+  }
+
   let form: FormData;
   try {
     form = await req.formData();
   } catch {
+    // The runtime also refuses bodies past its own cap, which surfaces here as
+    // a parse failure. If the client announced a sizeable body, that — not a
+    // malformed request — is overwhelmingly the cause, so say so truthfully.
+    if (Number.isFinite(declaredLength) && declaredLength > MIN_LIKELY_TOO_LARGE) {
+      return NextResponse.json(
+        { error: "File is too large to upload" },
+        { status: 413 }
+      );
+    }
     return NextResponse.json({ error: "Expected a multipart request body" }, { status: 400 });
   }
 
@@ -60,12 +90,50 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "File is empty" }, { status: 400 });
   }
 
-  // Effective kind drives the size ceiling.
+  /*
+   * Decide the real content type from the BYTES, not from what the client said.
+   *
+   * `file.type` is attacker-controlled: an SVG (which can carry script) can
+   * claim to be image/png, and the claim would otherwise be what we store, what
+   * /api/files serves, and what the <img> tag trusts. Sniffing first means the
+   * stored type describes the actual file.
+   *
+   * The declared type is still used, but only to refine a sniff that is
+   * genuinely ambiguous (WebM holds both audio and video) or to label formats
+   * with no magic number of their own (plain text, most documents).
+   */
+  const declared = (file.type || "").split(";")[0].trim().toLowerCase();
+  const sniffed = sniffContentType(bytes);
+
+  let contentType: string;
+  if (sniffed === "video/webm" && declared.startsWith("audio/")) {
+    contentType = "audio/webm";
+  } else if (sniffed) {
+    contentType = sniffed;
+  } else if (declared && !declared.startsWith("image/") && !declared.startsWith("video/")) {
+    // Unrecognised bytes cannot be claimed as media — that claim is exactly
+    // what would make a browser try to render them.
+    contentType = declared;
+  } else {
+    contentType = "application/octet-stream";
+  }
+
+  // Effective kind follows the verified type, so the size ceiling cannot be
+  // widened by mislabelling a video as a document.
   const effKind: UploadKind =
-    kind ?? (file.type.startsWith("image/") ? "photo"
-    : file.type.startsWith("video/") ? "video"
-    : file.type.startsWith("audio/") ? "audio"
-    : "document");
+    contentType.startsWith("image/") && contentType !== "image/svg+xml"
+      ? kind === "avatar"
+        ? "avatar"
+        : "photo"
+      : contentType.startsWith("video/")
+        ? kind === "video_message"
+          ? "video_message"
+          : "video"
+        : contentType.startsWith("audio/")
+          ? kind === "voice"
+            ? "voice"
+            : "audio"
+          : "document";
 
   const limit = await maxObjectBytes(maxBytesFor(effKind));
   if (bytes.byteLength > limit) {
@@ -75,7 +143,6 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const contentType = file.type || "application/octet-stream";
   const key = newObjectKey(contentType, effKind, user.id);
 
   let backend: StorageBackend;

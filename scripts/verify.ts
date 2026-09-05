@@ -41,6 +41,9 @@ import {
   resolveMentions,
   forwardMessage,
   getPinnedMessage,
+  deleteMessageAttachments,
+  getMessageForUser,
+  unreferencedObjectKeys,
   setMessagePin,
   removeGroupMember,
   restoreMessage,
@@ -733,6 +736,72 @@ async function main() {
   check(
     !storage.isValidObjectKey("../etc/passwd") && storage.isValidObjectKey("attachments/photo/a-b_c.png"),
     "object keys reject path traversal"
+  );
+
+  // ── Content-type sniffing (the declared type is attacker-controlled) ──
+  const bytesOf = (...v: number[]) => new Uint8Array(v);
+  const textBytes = (t: string) => new TextEncoder().encode(t);
+
+  check(
+    storage.sniffContentType(bytesOf(0xff, 0xd8, 0xff, 0xe0)) === "image/jpeg",
+    "a JPEG is identified by its magic number"
+  );
+  check(
+    storage.sniffContentType(bytesOf(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) === "image/png",
+    "a PNG is identified by its magic number"
+  );
+  check(
+    storage.sniffContentType(textBytes("%PDF-1.7\n")) === "application/pdf",
+    "a PDF is identified"
+  );
+  // The one that matters: an SVG renamed .png and declared image/png is still
+  // an SVG, and an SVG can carry <script>.
+  check(
+    storage.sniffContentType(textBytes('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>')) ===
+      "image/svg+xml",
+    "an SVG is detected from its bytes no matter what it claims to be"
+  );
+  check(
+    storage.sniffContentType(textBytes("<!DOCTYPE html><html><body>hi")) === "text/html",
+    "an HTML file is detected rather than trusted as an image"
+  );
+  check(
+    storage.sniffContentType(textBytes("just some prose")) === null,
+    "unrecognised bytes return null so the caller decides, rather than guessing"
+  );
+
+  // ── Serving rules: what may render inline from our own origin ──
+  check(
+    storage.safeServingType("image/png").inline === true &&
+      storage.safeServingType("image/png").contentType === "image/png",
+    "a real image is served inline unchanged"
+  );
+  const svgServe = storage.safeServingType("image/svg+xml");
+  check(
+    svgServe.inline === false && svgServe.contentType === "application/octet-stream",
+    "an SVG is downgraded to an opaque download — it cannot execute in our origin",
+    JSON.stringify(svgServe)
+  );
+  check(
+    storage.safeServingType("text/html").inline === false,
+    "HTML is never served inline"
+  );
+  check(
+    storage.safeServingType("IMAGE/SVG+XML; charset=utf-8").inline === false,
+    "the inline rule is case- and parameter-insensitive (no trivial bypass)"
+  );
+  check(
+    storage.safeServingType("application/pdf").inline === true,
+    "a PDF still opens inline"
+  );
+  check(
+    storage.safeServingType("application/octet-stream").inline === false,
+    "an opaque/unrecognised file is a download, never an inline render"
+  );
+  check(
+    storage.safeServingType("video/mp4").inline === true &&
+      storage.safeServingType("audio/mpeg").inline === true,
+    "real media still plays inline"
   );
 
   for (const key of Object.keys(process.env)) if (!(key in prevEnv)) delete process.env[key];
@@ -1781,6 +1850,106 @@ async function main() {
     check(
       !fwdDeleted.ok,
       "a deleted message cannot be forwarded — retracted text stays retracted"
+    );
+  }
+
+  section("5m. Attachment lifetime with shared storage objects");
+
+  {
+    const mk = async (username: string) => {
+      const [u] = await db
+        .insert(schema.users)
+        .values({ email: `${username}@example.com`, username, name: username } as any)
+        .returning({ id: schema.users.id });
+      return u.id;
+    };
+    const sam = await mk("sam");
+    const tara = await mk("tara");
+    const uma = await mk("uma");
+
+    const srcChat = await createDirectChat(db, sam, tara);
+    const destChat = await createDirectChat(db, sam, uma);
+
+    const sharedKey = "attachments/photo/shared-object.png";
+    const original = await createMessage(db, srcChat, sam, "look at this", {
+      type: "photo",
+      attachments: [{ type: "photo", key: sharedKey, url: `/api/files/${sharedKey}` }],
+    });
+
+    // Phase 6 forwards re-point at the SAME object rather than copying bytes.
+    const fwd = await forwardMessage(db, original.id, sam, [destChat]);
+    check(fwd.ok, "the media message forwards");
+    const copyId = fwd.ok ? fwd.delivered[0].message.id : "";
+    check(
+      fwd.ok && fwd.delivered[0].message.attachments[0].key === sharedKey,
+      "the forwarded copy points at the same stored object"
+    );
+
+    // THE REGRESSION THIS GUARDS: deleting the original must not delete bytes
+    // that the forwarded copy — someone else's message — still needs.
+    const orphaned = await deleteMessageAttachments(db, original.id);
+    check(
+      orphaned.length === 0,
+      "deleting the original reports NO orphaned keys while a forward still uses the object",
+      JSON.stringify(orphaned)
+    );
+    const copyRow = await getMessageForUser(db, copyId, uma);
+    check(
+      copyRow?.attachments[0]?.key === sharedKey,
+      "the forwarded copy still has its attachment after the original was deleted"
+    );
+
+    // Once the last reference goes, the bytes are finally collectable.
+    const nowOrphaned = await deleteMessageAttachments(db, copyId);
+    check(
+      nowOrphaned.length === 1 && nowOrphaned[0] === sharedKey,
+      "deleting the last referencing message DOES report the key for cleanup",
+      JSON.stringify(nowOrphaned)
+    );
+
+    // A key used twice by one message must still be collected when it goes.
+    const twiceKey = "attachments/photo/twice.png";
+    const twice = await createMessage(db, srcChat, sam, "double", {
+      type: "photo",
+      attachments: [
+        { type: "photo", key: twiceKey, url: `/api/files/${twiceKey}` },
+        { type: "photo", key: twiceKey, url: `/api/files/${twiceKey}` },
+      ],
+    });
+    check(
+      JSON.stringify(await deleteMessageAttachments(db, twice.id)) === JSON.stringify([twiceKey]),
+      "a key referenced twice by the SAME message is collected exactly once"
+    );
+
+    check(
+      (await deleteMessageAttachments(db, original.id)).length === 0,
+      "a message with no attachments left reports nothing"
+    );
+
+    const liveKey = "attachments/photo/live.png";
+    await createMessage(db, srcChat, sam, "still here", {
+      type: "photo",
+      attachments: [{ type: "photo", key: liveKey, url: `/api/files/${liveKey}` }],
+    });
+    check(
+      (await unreferencedObjectKeys(db, [liveKey, "attachments/photo/gone.png"])).join(",") ===
+        "attachments/photo/gone.png",
+      "unreferencedObjectKeys reports only the keys nothing points at any more"
+    );
+    check(
+      (await unreferencedObjectKeys(db, [])).length === 0,
+      "asking about no keys costs nothing and returns nothing"
+    );
+
+    // Private media stays private: the forward recipient can read the object,
+    // an unrelated account cannot.
+    check(
+      await canReadObjectKey(db, uma, liveKey) === false,
+      "someone outside the chat cannot read its attachment object"
+    );
+    check(
+      await canReadObjectKey(db, tara, liveKey),
+      "a participant of the chat the object was sent in can read it"
     );
   }
 

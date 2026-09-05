@@ -1847,12 +1847,19 @@ export async function restoreMessage(
 
 /**
  * Remove a message's attachment metadata rows and return the object-storage keys
- * they pointed at, so callers can then delete the underlying bytes from storage.
+ * whose bytes are now genuinely unreferenced, so callers can delete them.
  *
- * Deleting a message should not leave orphaned files behind, so this runs right
- * after a message is deleted. Attachment rows are tiny metadata, but dropping
- * them too keeps the DB clean rather than hoarding rows that reference files
- * that no longer exist.
+ * Deleting a message should not leave orphaned files behind — but it must also
+ * not delete bytes somebody else is still using. Forwarding (Phase 6) points a
+ * new attachment row at the SAME storage key rather than copying the bytes, so
+ * a key can be referenced several times over. Returning every key here would
+ * mean deleting the original also blanked every forwarded copy, in other
+ * people's chats, which is exactly the kind of collateral damage the account
+ * deletion work in Phase 0 set out to prevent.
+ *
+ * So: drop this message's rows first, then report only the keys that no
+ * remaining row references. Doing the check after the delete is what makes it
+ * correct — a key used twice by this same message must still be collected.
  */
 export async function deleteMessageAttachments(
   db: Db,
@@ -1863,11 +1870,39 @@ export async function deleteMessageAttachments(
     .from(attachments)
     .where(eq(attachments.messageId, messageId));
 
-  if (rows.length > 0) {
-    await db.delete(attachments).where(eq(attachments.messageId, messageId));
-  }
+  if (rows.length === 0) return [];
 
-  return rows.map((r) => r.key).filter((k): k is string => !!k);
+  await db.delete(attachments).where(eq(attachments.messageId, messageId));
+
+  const keys = [...new Set(rows.map((r) => r.key).filter((k): k is string => !!k))];
+  if (keys.length === 0) return [];
+
+  const stillUsed = await db
+    .select({ key: attachments.key })
+    .from(attachments)
+    .where(inArray(attachments.key, keys));
+
+  const referenced = new Set(stillUsed.map((r) => r.key));
+  return keys.filter((k) => !referenced.has(k));
+}
+
+/**
+ * Keys among `keys` that no attachment row references any more.
+ *
+ * Exposed for the account-deletion path, which removes many messages at once
+ * and needs the same "is anyone else still using this?" question answered.
+ */
+export async function unreferencedObjectKeys(db: Db, keys: string[]): Promise<string[]> {
+  const wanted = [...new Set(keys.filter(Boolean))];
+  if (wanted.length === 0) return [];
+
+  const stillUsed = await db
+    .select({ key: attachments.key })
+    .from(attachments)
+    .where(inArray(attachments.key, wanted));
+
+  const referenced = new Set(stillUsed.map((r) => r.key));
+  return wanted.filter((k) => !referenced.has(k));
 }
 
 export type ReactOutcome = "ok" | "not-found" | "blocked";

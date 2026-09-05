@@ -552,6 +552,7 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
         pinnedAt: null,
         forwardedFrom: null,
         forwardedFromName: null,
+        isForwarded: false,
         createdAt: now,
         senderUsername: sender?.username ?? null,
         senderName: sender?.name ?? null,
@@ -777,7 +778,13 @@ export type SettingsPayload = {
   lastSeen?: "everyone" | "contacts" | "nobody";
   readReceipts?: boolean;
   notificationsEnabled?: boolean;
-  privacyExtra?: Record<string, "everyone" | "contacts" | "nobody">;
+  /** Server-enforced per-field scopes; the key set matches updateSettingsSchema. */
+  privacyExtra?: Partial<
+    Record<
+      "photo" | "bio" | "phone" | "birthday" | "forwards" | "invites",
+      "everyone" | "contacts" | "nobody"
+    >
+  >;
   prefs?: Record<string, unknown>;
 };
 

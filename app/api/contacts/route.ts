@@ -3,7 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { addContact, importContacts, listContacts } from "@/lib/queries";
 import { addContactSchema, importContactsSchema } from "@/lib/validation";
-import { badRequest, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, forbidden, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 /**
  * GET /api/contacts — your saved contacts (your address book on MatChat).
@@ -56,6 +56,10 @@ export async function POST(req: NextRequest) {
         return badRequest("You can't add yourself to your contacts");
       case "not-found":
         return notFound("User");
+      case "blocked":
+        // Same wording either direction: revealing which side blocked whom
+        // would leak the other person's action.
+        return forbidden();
     }
   }
 

@@ -1941,7 +1941,7 @@ const Bubble = React.memo(function Bubble({
           Pinned
         </div>
       )}
-      {message.forwardedFrom && (
+      {(message.isForwarded || message.forwardedFrom) && (
         <div
           className={`mb-0.5 flex items-center gap-1 text-[11px] italic ${
             mine ? "text-white/70" : "text-mist"

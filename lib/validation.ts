@@ -156,7 +156,28 @@ export const updateSettingsSchema = z.object({
   lastSeen: z.enum(["everyone", "contacts", "nobody"]).optional(),
   readReceipts: z.boolean().optional(),
   notificationsEnabled: z.boolean().optional(),
-  privacyExtra: z.record(z.string(), z.enum(["everyone", "contacts", "nobody"])).optional(),
+  /**
+   * Extra per-field privacy scopes. The key set is closed: an open record let
+   * a client write arbitrary keys into the stored privacy JSON, which nothing
+   * would ever read — silently accepting a setting that cannot be enforced.
+   * These are exactly the fields the server gates.
+   */
+  //
+  // NOTE: z.record() with an enum key requires EVERY key to be present in Zod
+  // v4, which would reject the single-key patches the settings UI sends. A
+  // partial object is the shape that actually matches the request.
+  privacyExtra: z
+    .object({
+      photo: z.enum(["everyone", "contacts", "nobody"]),
+      bio: z.enum(["everyone", "contacts", "nobody"]),
+      phone: z.enum(["everyone", "contacts", "nobody"]),
+      birthday: z.enum(["everyone", "contacts", "nobody"]),
+      forwards: z.enum(["everyone", "contacts", "nobody"]),
+      invites: z.enum(["everyone", "contacts", "nobody"]),
+    })
+    .partial()
+    .strict()
+    .optional(),
   prefs: z.record(z.string(), z.unknown()).optional(),
 });
 

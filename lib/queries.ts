@@ -218,6 +218,49 @@ export function revealActivity(scope: string, isContact: boolean): boolean {
   return true; // everyone, or anything unrecognised → safest public default is true
 }
 
+/**
+ * The scope a user has chosen for one privacy-controlled field.
+ *
+ * `getProfile` grew its own inline copy of this lookup, which meant every other
+ * surface that returns the same columns (search results, the contact list, the
+ * forward attribution) silently ignored the setting. Setting "Photo → Nobody"
+ * hid your picture on your profile page while search results still showed it,
+ * so the control was only half true. This is the single definition those
+ * surfaces now share.
+ *
+ * Defaults matter: a field nobody has configured falls back to `fallback`,
+ * which is "everyone" for things that were always public (photo, bio) and
+ * "contacts" for personal details (phone, birthday).
+ */
+export type PrivacyWhoScope = "everyone" | "contacts" | "nobody";
+
+export function privacyScope(
+  privacy: UserPrivacy,
+  key: string,
+  fallback: PrivacyWhoScope = "everyone"
+): PrivacyWhoScope {
+  const raw = (privacy as unknown as Record<string, unknown>)[key];
+  if (raw === "everyone" || raw === "contacts" || raw === "nobody") return raw;
+  return fallback;
+}
+
+/**
+ * Resolve one field's visibility for a specific viewer.
+ *
+ * `blockedBy` overrides everything: someone whose target has blocked them sees
+ * no more than a "nobody" scope would allow.
+ */
+export function fieldVisible(
+  privacy: UserPrivacy,
+  key: string,
+  opts: { isSelf: boolean; isContact: boolean; blockedBy?: boolean },
+  fallback: PrivacyWhoScope = "everyone"
+): boolean {
+  if (opts.isSelf) return true;
+  if (opts.blockedBy) return false;
+  return revealActivity(privacyScope(privacy, key, fallback), opts.isContact);
+}
+
 /** Whether two users share at least one chat (i.e. they are contacts). */
 export async function areContacts(db: Db, userA: string, userB: string): Promise<boolean> {
   if (userA === userB) return true;
@@ -734,29 +777,26 @@ export async function getUserProfileForViewer(
     (!blockedBy && revealActivity(parsePrivacySettings(row.privacySettings).lastSeen, contact));
   const sharedChatCount = isSelf ? undefined : await countSharedChats(db, userId, viewerId);
   const privacy = parsePrivacySettings(row.privacySettings);
-  type Who = "everyone" | "contacts" | "nobody";
-  const who = (key: string, fallback: Who = "everyone"): Who => {
-    const extra = (privacy as unknown as Record<string, unknown>)[key];
-    if (extra === "everyone" || extra === "contacts" || extra === "nobody") return extra;
-    return fallback;
-  };
-  const show = (scope: Who) => isSelf || (!blockedBy && revealActivity(scope, contact));
+  // Shared with search, the contact list and forward attribution so one setting
+  // means the same thing everywhere.
+  const show = (key: string, fallback: PrivacyWhoScope = "everyone") =>
+    fieldVisible(privacy, key, { isSelf, isContact: contact, blockedBy }, fallback);
 
   return {
     id: row.id,
     username: row.username,
     name: row.name,
     displayName: row.displayName,
-    image: show(who("photo")) ? row.image : null,
-    bio: show(who("bio")) ? row.bio : null,
+    image: show("photo") ? row.image : null,
+    bio: show("bio") ? row.bio : null,
     status: row.status,
     pronouns: row.pronouns,
     location: row.location,
     website: row.website,
-    phone: show(who("phone", "contacts")) ? row.phone : null,
+    phone: show("phone", "contacts") ? row.phone : null,
     firstName: row.firstName,
     lastName: row.lastName,
-    birthday: show(who("birthday", "contacts")) ? row.birthday : null,
+    birthday: show("birthday", "contacts") ? row.birthday : null,
     personalChannelId: row.personalChannelId,
     personalChannel: await resolvePersonalChannel(db, row.personalChannelId),
     isOnline: revealed ? isPresenceOnline(row.lastSeen) : false,
@@ -1316,6 +1356,7 @@ const messageSelect = {
   pinnedAt: messages.pinnedAt,
   forwardedFrom: messages.forwardedFrom,
   forwardedFromName: messages.forwardedFromName,
+  isForwarded: messages.isForwarded,
   createdAt: messages.createdAt,
   senderUsername: users.username,
   senderName: users.name,
@@ -1338,6 +1379,7 @@ type RawMessageRow = {
   pinnedAt: Date | null;
   forwardedFrom: string | null;
   forwardedFromName: string | null;
+  isForwarded: boolean;
   createdAt: Date;
   senderUsername: string | null;
   senderName: string | null;
@@ -1400,6 +1442,7 @@ function toMessageRow(
     pinnedAt: m.pinnedAt?.toISOString() ?? null,
     forwardedFrom: m.forwardedFrom ?? null,
     forwardedFromName: m.forwardedFromName ?? null,
+    isForwarded: m.isForwarded ?? !!m.forwardedFrom,
   };
 }
 
@@ -1751,6 +1794,8 @@ export type CreateMessageOptions = {
   attachments?: NewAttachment[];
   /** Original author, when this row is a forwarded copy. */
   forwardedFrom?: string | null;
+  /** Marks the row as a forward even when attribution is withheld. */
+  isForwarded?: boolean;
   /** Original author's name at forward time (survives their deletion). */
   forwardedFromName?: string | null;
 };
@@ -1784,6 +1829,7 @@ export async function createMessage(
       createdAt,
       forwardedFrom: options.forwardedFrom ?? null,
       forwardedFromName: options.forwardedFromName ?? null,
+      isForwarded: options.isForwarded ?? !!options.forwardedFrom,
     })
     .returning();
 
@@ -2031,7 +2077,7 @@ export async function searchUsers(
   // ILIKE, not LIKE: usernames and names are stored with their original casing,
   // so a case-sensitive match made "Alice" unfindable by typing "alice" — the
   // way virtually everyone types a search. Ordering by username is unchanged.
-  return db
+  const rows = await db
     .select({
       id: users.id,
       username: users.username,
@@ -2039,6 +2085,7 @@ export async function searchUsers(
       displayName: users.displayName,
       image: users.image,
       bio: users.bio,
+      privacySettings: users.privacySettings,
     })
     .from(users)
     .where(
@@ -2054,6 +2101,62 @@ export async function searchUsers(
     )
     .orderBy(users.username)
     .limit(capped);
+
+  if (rows.length === 0) return [];
+
+  // Apply the SAME photo/bio scopes the profile page applies. Without this a
+  // "Photo → Nobody" setting hid the picture on the profile while search
+  // results happily rendered it — the setting was only half enforced, which is
+  // worse than not offering it.
+  //
+  // "Contacts" here means sharing a chat, matching areContacts(). It is
+  // resolved for the whole page in ONE query rather than per row, so search
+  // stays a constant number of round trips.
+  const contactIds = await sharedChatUserIds(
+    db,
+    excludeUserId,
+    rows.map((r) => r.id)
+  );
+
+  return rows.map((r) => {
+    const privacy = parsePrivacySettings(r.privacySettings);
+    const opts = { isSelf: false, isContact: contactIds.has(r.id) };
+    return {
+      id: r.id,
+      username: r.username,
+      name: r.name,
+      displayName: r.displayName,
+      image: fieldVisible(privacy, "photo", opts) ? r.image : null,
+      bio: fieldVisible(privacy, "bio", opts) ? r.bio : null,
+    };
+  });
+}
+
+/**
+ * Of `candidateIds`, which ones share at least one chat with `viewerId`.
+ *
+ * The set-based counterpart to areContacts(), for list surfaces that would
+ * otherwise run one membership query per row.
+ */
+export async function sharedChatUserIds(
+  db: Db,
+  viewerId: string,
+  candidateIds: string[]
+): Promise<Set<string>> {
+  const wanted = [...new Set(candidateIds)].filter((id) => id && id !== viewerId);
+  if (wanted.length === 0) return new Set();
+
+  const mine = db
+    .select({ chatId: chatParticipants.chatId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.userId, viewerId));
+
+  const rows = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(and(inArray(chatParticipants.chatId, mine), inArray(chatParticipants.userId, wanted)));
+
+  return new Set(rows.map((r) => r.userId));
 }
 
 // ── Attachment access control ────────────────────────────────────────────────
@@ -2241,6 +2344,45 @@ function toRole(raw: string): GroupRole {
  * caller must already have validated names, membership count and that every id
  * is a real, distinct user.
  */
+/**
+ * Of `candidateIds`, which ones consent to being added to a chat by `actorId`.
+ *
+ * Enforces two things that were previously unchecked on every add path:
+ *   • blocking in either direction, and
+ *   • the invitee's "Invites" privacy scope.
+ *
+ * Filtering silently (rather than erroring) is deliberate: reporting which
+ * specific person refused would disclose that they blocked the actor or
+ * restricted their settings.
+ */
+export async function invitableUserIds(
+  db: Db,
+  actorId: string,
+  candidateIds: string[]
+): Promise<Set<string>> {
+  const wanted = [...new Set(candidateIds)].filter((id) => id && id !== actorId);
+  if (wanted.length === 0) return new Set();
+
+  const rows = await db
+    .select({ id: users.id, privacySettings: users.privacySettings })
+    .from(users)
+    .where(inArray(users.id, wanted));
+  const barred = await blockedUserIds(db, actorId);
+  const known = await sharedChatUserIds(db, actorId, wanted);
+
+  return new Set(
+    rows
+      .filter((u) => !barred.has(u.id))
+      .filter((u) =>
+        fieldVisible(parsePrivacySettings(u.privacySettings), "invites", {
+          isSelf: false,
+          isContact: known.has(u.id),
+        })
+      )
+      .map((u) => u.id)
+  );
+}
+
 export async function createGroupChat(
   db: Db,
   creatorId: string,
@@ -2254,7 +2396,10 @@ export async function createGroupChat(
     .values({ type: kind, name, createdBy: creatorId, description: description ?? null })
     .returning({ id: chats.id });
 
-  const unique = Array.from(new Set([creatorId, ...memberIds]));
+  // Creating a group is another add path, so it honours blocking and the
+  // invitees' "Invites" scope exactly as addGroupMembers does.
+  const consenting = await invitableUserIds(db, creatorId, memberIds);
+  const unique = Array.from(new Set([creatorId, ...memberIds.filter((id) => consenting.has(id))]));
   await db.insert(chatParticipants).values(
     unique.map((userId) => ({
       chatId: chat.id,
@@ -2382,7 +2527,19 @@ export async function addGroupMembers(
     .where(eq(chatParticipants.chatId, chatId));
   const have = new Set(existing.map((e) => e.userId));
 
-  const toAdd = Array.from(new Set(memberIds)).filter((id) => !have.has(id));
+  let toAdd = Array.from(new Set(memberIds)).filter((id) => !have.has(id));
+  if (toAdd.length === 0) return "no-op";
+
+  // Two consent rules that nothing enforced before, so anybody could be pulled
+  // into any group by anyone:
+  //   1. Blocking — being added to a group by someone you blocked put you back
+  //      in a room with them, defeating the block.
+  //   2. The "Invites" privacy scope — "Nobody" means nobody may add you to a
+  //      group; "My contacts" means only people you already share a chat with.
+  // Both are silent filters rather than errors: telling the adder *which*
+  // person refused would leak that person's block or setting.
+  const allowed = await invitableUserIds(db, actorId, toAdd);
+  toAdd = toAdd.filter((id) => allowed.has(id));
   if (toAdd.length === 0) return "no-op";
   const memberCap = kind === "channel" ? MAX_CHANNEL_MEMBERS : MAX_GROUP_MEMBERS;
   if (have.size + toAdd.length > memberCap) return "full";
@@ -2668,14 +2825,19 @@ export async function listContacts(db: Db, viewerId: string): Promise<ContactSum
 
   return rows.map((r) => {
     const isContact = shared.has(r.userId) || r.userId === viewerId;
-    const revealed = revealActivity(parsePrivacySettings(r.privacySettings).lastSeen, isContact);
+    const privacy = parsePrivacySettings(r.privacySettings);
+    const revealed = revealActivity(privacy.lastSeen, isContact);
+    // Saving someone as a contact does not entitle you to fields they have
+    // restricted, so the photo/bio scopes apply here exactly as in search and
+    // on the profile page.
+    const opts = { isSelf: r.userId === viewerId, isContact };
     return {
       userId: r.userId,
       username: r.username,
       name: r.name,
       displayName: r.displayName,
-      image: r.image,
-      bio: r.bio,
+      image: fieldVisible(privacy, "photo", opts) ? r.image : null,
+      bio: fieldVisible(privacy, "bio", opts) ? r.bio : null,
       isOnline: revealed ? isPresenceOnline(r.lastSeen) : false,
       lastSeen: revealed ? r.lastSeen?.toISOString() ?? null : null,
       addedAt: r.addedAt.toISOString(),
@@ -2686,7 +2848,7 @@ export async function listContacts(db: Db, viewerId: string): Promise<ContactSum
   });
 }
 
-export type AddContactOutcome = "added" | "exists" | "self" | "not-found";
+export type AddContactOutcome = "added" | "exists" | "self" | "not-found" | "blocked";
 
 /** Save a user to your contacts. */
 export async function addContact(
@@ -2697,6 +2859,12 @@ export async function addContact(
   if (ownerId === contactId) return "self";
   const active = await existingActiveUsers(db, [contactId]);
   if (!active.has(contactId)) return "not-found";
+
+  // Blocking has to hold here too. Saving a contact is how the app decides who
+  // counts as a "contact" for privacy scopes and how someone reappears in your
+  // lists, so letting a blocked pair save each other would quietly re-open a
+  // relationship the block was meant to end.
+  if ((await canInteractWithUser(db, ownerId, contactId)) !== "ok") return "blocked";
 
   const [existing] = await db
     .select({ id: contacts.id })
@@ -2994,6 +3162,29 @@ export async function forwardMessage(
     }
   }
 
+  // The original author's "Forwarded messages" scope decides whether their name
+  // travels with the copy. Restricted means the forward still happens but is
+  // attributed to nobody — the recipient sees "Forwarded message" with no link
+  // back to a person who did not agree to be quoted onward.
+  //
+  // Resolved once against the FORWARDER (the person whose chats the copy lands
+  // in decides nothing here; the author's own setting governs).
+  let attributedName: string | null = source.senderName ?? source.senderUsername ?? null;
+  let attributedId: string | null = source.senderId;
+  if (source.senderId && source.senderId !== senderId) {
+    const [author] = await db
+      .select({ privacySettings: users.privacySettings })
+      .from(users)
+      .where(eq(users.id, source.senderId))
+      .limit(1);
+    const privacy = parsePrivacySettings(author?.privacySettings ?? null);
+    const isContact = await areContacts(db, source.senderId, senderId);
+    if (!fieldVisible(privacy, "forwards", { isSelf: false, isContact })) {
+      attributedName = null;
+      attributedId = null;
+    }
+  }
+
   const delivered: { chatId: string; message: MessageRow }[] = [];
   for (const chatId of targets) {
     const message = await createMessage(db, chatId, senderId, source.content, {
@@ -3013,8 +3204,9 @@ export async function forwardMessage(
             duration: a.duration ?? null,
           }))
         : undefined,
-      forwardedFrom: source.senderId,
-      forwardedFromName: source.senderName ?? source.senderUsername ?? null,
+      forwardedFrom: attributedId,
+      forwardedFromName: attributedName,
+      isForwarded: true,
     });
     delivered.push({ chatId, message });
   }

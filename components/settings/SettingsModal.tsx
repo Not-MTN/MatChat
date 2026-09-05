@@ -663,22 +663,31 @@ function PrivacyPage({
   const changeScope = (key: string, scope: PrivacyWho) => {
     if (key === "lastSeen") {
       update.mutate({ lastSeen: scope as PrivacyScope });
+    } else {
+      update.mutate({ privacyExtra: { [key]: scope } });
     }
+    // Mirror into local prefs so the control responds instantly; the server
+    // copy above is the one that is actually enforced.
     setPrefs({ privacy: { ...prefs.privacy, [key]: scope } });
-    update.mutate({ privacyExtra: { [key]: scope } });
   };
 
-  const items: { key: string; title: string }[] = [
-    { key: "phone", title: "Phone number" },
-    { key: "lastSeen", title: "Last seen & online" },
-    { key: "photo", title: "Profile photo" },
-    { key: "forwards", title: "Forwarded messages" },
-    { key: "calls", title: "Calls" },
-    { key: "birthday", title: "Birthday" },
-    { key: "gifts", title: "Gifts" },
-    { key: "bio", title: "Bio" },
-    { key: "music", title: "Saved music" },
-    { key: "invites", title: "Invites" },
+  /**
+   * Only scopes the server actually enforces are offered. Rows for Calls,
+   * Gifts and Saved music were removed rather than left in place: those
+   * features do not exist, so the control could not deny anything and only
+   * suggested a protection the app does not provide.
+   *
+   * `hint` states plainly what each scope governs, since "Invites" and
+   * "Forwarded messages" are otherwise easy to misread.
+   */
+  const items: { key: string; title: string; hint: string; fallback: PrivacyWho }[] = [
+    { key: "lastSeen", title: "Last seen & online", hint: "Who can see when you were last active.", fallback: "everyone" },
+    { key: "photo", title: "Profile photo", hint: "Who can see your picture, here and in search results.", fallback: "everyone" },
+    { key: "bio", title: "Bio", hint: "Who can read your bio.", fallback: "everyone" },
+    { key: "phone", title: "Phone number", hint: "Who can see your number on your profile.", fallback: "contacts" },
+    { key: "birthday", title: "Birthday", hint: "Who can see your date of birth.", fallback: "contacts" },
+    { key: "forwards", title: "Forwarded messages", hint: "Who may be shown as the author when your message is forwarded on. Restricting this keeps the forward but removes your name.", fallback: "everyone" },
+    { key: "invites", title: "Group invites", hint: "Who may add you to groups and channels.", fallback: "everyone" },
   ];
 
   return (
@@ -737,10 +746,18 @@ function PrivacyPage({
         <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Who can see</h3>
         <div className="space-y-3">
           {items.map((item) => {
-            const value = (item.key === "lastSeen" ? privacy.lastSeen : prefs.privacy[item.key]) ?? "everyone";
+            // The server's stored privacy is the source of truth — local prefs
+            // are only an optimistic mirror, and reading them first meant a
+            // second device showed a scope that was never actually in effect.
+            const stored = (privacy as unknown as Record<string, unknown>)[item.key];
+            const value =
+              (typeof stored === "string" ? (stored as PrivacyWho) : undefined) ??
+              prefs.privacy[item.key] ??
+              item.fallback;
             return (
               <div key={item.key} className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
-                <div className="mb-2 text-sm font-medium text-ink">{item.title}</div>
+                <div className="text-sm font-medium text-ink">{item.title}</div>
+                <div className="mb-2 mt-0.5 text-[12px] leading-snug text-mist">{item.hint}</div>
                 <div className="grid grid-cols-3 gap-1 rounded-xl bg-black/20 p-1">
                   {(["everyone", "contacts", "nobody"] as PrivacyWho[]).map((scope) => (
                     <button

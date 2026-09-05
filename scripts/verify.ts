@@ -65,6 +65,9 @@ import {
   redeemInvite,
   restoreMessage,
   searchUsers,
+  getUserProfileForViewer,
+  listContacts,
+  addContact,
   softDeleteMessage,
   userExists,
   blockedUserIds,
@@ -72,7 +75,6 @@ import {
   canReadObjectKey,
   deleteUserAccount,
   getParticipantRole,
-  getUserProfileForViewer,
   isPresenceOnline,
   markChatRead,
   mayPostInChat,
@@ -111,6 +113,7 @@ import {
   messageContextQuerySchema,
   sendMessageSchema,
   updateProfileSchema,
+  updateSettingsSchema,
 } from "../lib/validation";
 import { readBody, readQuery } from "../lib/api";
 import { hashtagsIn, mentionedUsernames, tokenizeMessage } from "../lib/message-entities";
@@ -2963,6 +2966,207 @@ async function main() {
     check(
       src("lib/queries.ts").includes("unreferencedObjectKeys(db, orphanKeys)"),
       "deleteUserAccount removes the storage objects, not just the database rows"
+    );
+  }
+
+  // ══ §15. Privacy completion (Phase 11) ═════════════════════════════════════
+  section("15. Privacy: scopes enforced everywhere, invite consent, forwards");
+  {
+    const mk = async (name: string) => {
+      const username = `p11${name}`;
+      const [u] = await db
+        .insert(schema.users)
+        .values({ email: `${username}@example.com`, username, name } as any)
+        .returning({ id: schema.users.id });
+      return u.id;
+    };
+    const ana = await mk("ana");     // the private one
+    const ben = await mk("ben");     // shares a chat with ana → "contact"
+    const cy = await mk("cy");       // a stranger
+    const dee = await mk("dee");     // blocked by ana
+
+    await db
+      .update(schema.users)
+      .set({ image: "/ana.png", bio: "ana bio" })
+      .where(eq(schema.users.id, ana));
+
+    // ben shares a chat with ana; cy does not.
+    await createDirectChat(db, ana, ben);
+
+    const setScope = async (key: string, scope: string) => {
+      await updateUserSettings(db, ana, { privacyExtra: { [key]: scope } as any });
+    };
+
+    // ── 15a. photo/bio scopes hold in SEARCH, not just on the profile ───────
+    const findAna = async (viewer: string) =>
+      (await searchUsers(db, "p11ana", viewer, 10))[0];
+
+    await setScope("photo", "nobody");
+    await setScope("bio", "nobody");
+    check(
+      (await getUserProfileForViewer(db, ana, cy))?.image === null,
+      "a 'nobody' photo scope hides the picture on the profile"
+    );
+    check(
+      (await findAna(cy))?.image === null,
+      "…and in search results, which used to leak it regardless of the setting"
+    );
+    check((await findAna(cy))?.bio === null, "a 'nobody' bio scope also holds in search");
+    check(
+      (await findAna(cy))?.username === "p11ana",
+      "the person is still findable — the fields are hidden, not the account"
+    );
+
+    await setScope("photo", "contacts");
+    check(
+      (await findAna(ben))?.image === "/ana.png",
+      "'my contacts' reveals the photo to someone sharing a chat"
+    );
+    check(
+      (await findAna(cy))?.image === null,
+      "'my contacts' still hides the photo from a stranger"
+    );
+
+    await setScope("photo", "everyone");
+    check((await findAna(cy))?.image === "/ana.png", "'everyone' shows the photo to anyone");
+
+    // ── 15b. the contact list honours the same scopes ───────────────────────
+    await setScope("photo", "nobody");
+    await addContact(db, cy, ana);
+    const cyContacts = await listContacts(db, cy);
+    const anaRow = cyContacts.find((c) => c.userId === ana);
+    check(
+      !!anaRow && anaRow.image === null,
+      "saving someone as a contact does not bypass their photo scope"
+    );
+    await setScope("photo", "everyone");
+
+    // ── 15c. blocking blocks contact-saving in both directions ──────────────
+    await blockUser(db, ana, dee);
+    check(
+      (await addContact(db, dee, ana)) === "blocked",
+      "someone you blocked cannot save you as a contact"
+    );
+    check(
+      (await addContact(db, ana, dee)) === "blocked",
+      "…and you cannot save them either"
+    );
+    check(
+      (await addContact(db, ben, ana)) === "added",
+      "an unblocked pair can still save each other"
+    );
+
+    // ── 15d. the "invites" scope decides who may add you to a group ─────────
+    await setScope("invites", "nobody");
+    const g1 = await createGroupChat(db, cy, "Uninvited", [ana, ben]);
+    const g1members = await db
+      .select({ userId: schema.chatParticipants.userId })
+      .from(schema.chatParticipants)
+      .where(eq(schema.chatParticipants.chatId, g1));
+    const g1ids = g1members.map((m) => m.userId);
+    check(
+      !g1ids.includes(ana),
+      "'Invites → nobody' keeps you out of a group someone builds around you"
+    );
+    check(g1ids.includes(ben), "…while everyone else is still added normally");
+
+    check(
+      (await addGroupMembers(db, g1, cy, [ana])) === "no-op",
+      "adding a non-consenting person afterwards is a silent no-op, not an error"
+    );
+
+    await setScope("invites", "contacts");
+    check(
+      (await addGroupMembers(db, g1, cy, [ana])) === "no-op",
+      "'my contacts' still refuses someone who shares no chat with the adder"
+    );
+    const g2 = await createGroupChat(db, ben, "Ben's room", [ana]);
+    const g2ids = (
+      await db
+        .select({ userId: schema.chatParticipants.userId })
+        .from(schema.chatParticipants)
+        .where(eq(schema.chatParticipants.chatId, g2))
+    ).map((m) => m.userId);
+    check(g2ids.includes(ana), "'my contacts' lets someone you share a chat with add you");
+
+    await setScope("invites", "everyone");
+    check(
+      (await addGroupMembers(db, g1, cy, [ana])) === "ok",
+      "'everyone' restores normal group invites"
+    );
+
+    // Blocking overrides the scope entirely.
+    const g3 = await createGroupChat(db, dee, "Dee's room", [ana]);
+    const g3ids = (
+      await db
+        .select({ userId: schema.chatParticipants.userId })
+        .from(schema.chatParticipants)
+        .where(eq(schema.chatParticipants.chatId, g3))
+    ).map((m) => m.userId);
+    check(
+      !g3ids.includes(ana),
+      "someone you blocked cannot pull you into a group, whatever your invite scope"
+    );
+
+    // ── 15e. the "forwards" scope strips attribution but keeps the label ────
+    const home = await createDirectChat(db, ana, ben);
+    const elsewhere = await createGroupChat(db, ben, "Repost", []);
+    const original = await createMessage(db, home, ana, "quote me");
+
+    await setScope("forwards", "everyone");
+    const openFwd = await forwardMessage(db, original.id, ben, [elsewhere]);
+    check(
+      openFwd.ok && openFwd.delivered[0].message.forwardedFromName !== null,
+      "by default a forward carries the original author's name"
+    );
+
+    await setScope("forwards", "nobody");
+    const shyFwd = await forwardMessage(db, original.id, ben, [elsewhere]);
+    check(
+      shyFwd.ok && shyFwd.delivered[0].message.forwardedFrom === null,
+      "'forwards → nobody' removes the link back to the author"
+    );
+    check(
+      shyFwd.ok && shyFwd.delivered[0].message.forwardedFromName === null,
+      "…and the snapshotted name with it"
+    );
+    check(
+      shyFwd.ok && shyFwd.delivered[0].message.isForwarded === true,
+      "…but the copy is still marked a forward, not passed off as the sender's own words"
+    );
+    check(
+      shyFwd.ok && shyFwd.delivered[0].message.content === "quote me",
+      "the forward itself still goes through — only the attribution is withheld"
+    );
+
+    // ── 15f. only enforceable scope keys are accepted ───────────────────────
+    check(
+      updateSettingsSchema.safeParse({ privacyExtra: { photo: "nobody" } }).success,
+      "an enforceable scope key is accepted"
+    );
+    check(
+      !updateSettingsSchema.safeParse({ privacyExtra: { gifts: "nobody" } }).success,
+      "a scope key nothing enforces is rejected rather than silently stored"
+    );
+    check(
+      !updateSettingsSchema.safeParse({ privacyExtra: { photo: "maybe" } }).success,
+      "an unknown scope value is rejected"
+    );
+
+    // ── 15g. the settings UI offers only enforced rows ──────────────────────
+    const settingsSrc = readFileSync(
+      join(process.cwd(), "components/settings/SettingsModal.tsx"),
+      "utf8"
+    );
+    for (const gone of ["Saved music", "Gifts"]) {
+      check(
+        !settingsSrc.includes(`title: "${gone}"`),
+        `the unbacked "${gone}" privacy row is gone from Settings`
+      );
+    }
+    check(
+      settingsSrc.includes('key: "invites"') && settingsSrc.includes('key: "forwards"'),
+      "the rows that ARE enforced remain offered"
     );
   }
 

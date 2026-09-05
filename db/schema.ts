@@ -221,6 +221,14 @@ export const messages = pgTable("messages", {
    * "Forwarded from …" label readable after the account is gone.
    */
   forwardedFromName: text("forwarded_from_name"),
+  /**
+   * True when this row is a forwarded copy. Needed because the original
+   * author's privacy scope can strip forwardedFrom/forwardedFromName, and
+   * without a separate marker an unattributed forward would be
+   * indistinguishable from an ordinary message — the recipient would be shown
+   * someone else's words as if the sender had written them.
+   */
+  isForwarded: boolean("is_forwarded").default(false).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   chatIdx: index("messages_chat_idx").on(table.chatId),

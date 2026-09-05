@@ -427,6 +427,13 @@ export interface MessageRow {
   forwardedFrom: string | null;
   /** Original author's display name, snapshotted when it was forwarded. */
   forwardedFromName: string | null;
+  /**
+   * Whether this is a forwarded copy at all. Distinct from `forwardedFrom`,
+   * which the original author's privacy scope can withhold: an unattributed
+   * forward still has to be labelled as a forward rather than passed off as the
+   * sender's own words.
+   */
+  isForwarded: boolean;
   createdAt: string;
   senderUsername: string | null;
   senderName: string | null;

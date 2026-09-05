@@ -53,7 +53,15 @@ import {
   updatePresence,
   activityFingerprint,
   chatParticipantIds,
+  deletePushSubscription,
+  pushTargetsForChat,
+  savePushSubscription,
+  blockUser,
+  unblockUser,
+  setChatMuted,
+  updateUserSettings,
 } from "../lib/queries";
+import { pushEnabled, pushNewMessage } from "../lib/push";
 import {
   formatSseFrame,
   notifyChat,
@@ -1125,6 +1133,135 @@ async function main() {
     check(
       repeat.latest === after.latest && repeat.chats === after.chats,
       "the fingerprint is stable when nothing changes (no spurious wakeups)"
+    );
+  }
+
+  // ══ 5h. NOTIFICATION TARGETING ═════════════════════════════════════════════
+  section("5h. Push notification targeting (policy is enforced in SQL)");
+
+  {
+    const sub = async (uid: string, tag: string) =>
+      savePushSubscription(db, uid, {
+        endpoint: `https://push.example.com/${tag}`,
+        p256dh: "key-" + tag,
+        auth: "auth-" + tag,
+      });
+
+    await sub(gina.id, "gina-laptop");
+    await sub(gina.id, "gina-phone");
+    await sub(hank.id, "hank-laptop");
+
+    const targetsFor = async (senderId: string) => {
+      const rows = await pushTargetsForChat(db, chatGH, senderId);
+      return new Map(rows.map((r) => [r.userId, r.targets]));
+    };
+
+    let t = await targetsFor(hank.id);
+    check(t.has(gina.id), "the recipient of a message is targeted");
+    check(
+      t.get(gina.id)?.length === 2,
+      "every device a user registered is targeted",
+      String(t.get(gina.id)?.length)
+    );
+    check(!t.has(hank.id), "the SENDER is never pushed their own message");
+
+    // Re-registering the same endpoint must update, not duplicate — otherwise a
+    // browser that renews its subscription would get doubled notifications.
+    await sub(gina.id, "gina-phone");
+    t = await targetsFor(hank.id);
+    check(t.get(gina.id)?.length === 2, "re-subscribing the same endpoint does not duplicate it");
+
+    // A shared browser signing in as someone else must MOVE the endpoint.
+    await savePushSubscription(db, hank.id, {
+      endpoint: "https://push.example.com/gina-phone",
+      p256dh: "rekeyed",
+      auth: "rekeyed",
+    });
+    t = await targetsFor(hank.id);
+    check(
+      t.get(gina.id)?.length === 1,
+      "an endpoint claimed by another user stops notifying the previous owner"
+    );
+    // Put it back for the remaining checks.
+    await sub(gina.id, "gina-phone");
+
+    // Mute must actually silence: it was documented as doing this and did not.
+    await setChatMuted(db, chatGH, gina.id, true);
+    t = await targetsFor(hank.id);
+    check(!t.has(gina.id), "muting a chat silences its push notifications");
+    await setChatMuted(db, chatGH, gina.id, false);
+    t = await targetsFor(hank.id);
+    check(t.has(gina.id), "unmuting restores them");
+
+    // The global preference must win over everything else.
+    await updateUserSettings(db, gina.id, { notificationsEnabled: false });
+    t = await targetsFor(hank.id);
+    check(!t.has(gina.id), "notifications turned off globally suppresses push");
+    await updateUserSettings(db, gina.id, { notificationsEnabled: true });
+    t = await targetsFor(hank.id);
+    check(t.has(gina.id), "turning notifications back on restores push");
+
+    // Blocking must hold for notifications too, in both directions.
+    await blockUser(db, gina.id, hank.id);
+    t = await targetsFor(hank.id);
+    check(
+      !t.has(gina.id),
+      "a blocked sender cannot raise a notification on the blocker's device"
+    );
+    await unblockUser(db, gina.id, hank.id);
+
+    await blockUser(db, hank.id, gina.id);
+    t = await targetsFor(hank.id);
+    check(!t.has(gina.id), "blocking is symmetric for notifications as well");
+    await unblockUser(db, hank.id, gina.id);
+
+    // A non-participant must never be targeted, even with a subscription.
+    await sub(wild.id, "wild-laptop");
+    t = await targetsFor(hank.id);
+    check(!t.has(wild.id), "someone who is not in the chat is never targeted");
+
+    // Unsubscribing is scoped to the owner.
+    await deletePushSubscription(db, hank.id, "https://push.example.com/gina-laptop");
+    t = await targetsFor(hank.id);
+    check(
+      t.get(gina.id)?.length === 2,
+      "you cannot unsubscribe another user's device by guessing its endpoint"
+    );
+    await deletePushSubscription(db, gina.id, "https://push.example.com/gina-laptop");
+    t = await targetsFor(hank.id);
+    check(t.get(gina.id)?.length === 1, "unsubscribing your own device works");
+
+    // Account deletion must take the endpoints with it (FK cascade).
+    const [ghost] = await db
+      .insert(schema.users)
+      .values({ email: "ghost@example.com", username: "ghost", name: "Ghost" } as any)
+      .returning({ id: schema.users.id });
+    await savePushSubscription(db, ghost.id, {
+      endpoint: "https://push.example.com/ghost",
+      p256dh: "k",
+      auth: "a",
+    });
+    await db.delete(schema.users).where(eq(schema.users.id, ghost.id));
+    const orphan = await db
+      .select({ id: schema.pushSubscriptions.id })
+      .from(schema.pushSubscriptions)
+      .where(eq(schema.pushSubscriptions.endpoint, "https://push.example.com/ghost"));
+    check(orphan.length === 0, "deleting a user removes their push endpoints (FK cascade)");
+
+    // Without VAPID keys the sender must be inert rather than throwing.
+    check(
+      pushEnabled() === false,
+      "push reports itself disabled when VAPID keys are absent (no invented credentials)"
+    );
+    const result = await pushNewMessage(db, {
+      chatId: chatGH,
+      senderId: hank.id,
+      title: "t",
+      body: "b",
+    });
+    check(
+      result.sent === 0 && result.pruned === 0,
+      "sending with push disabled is a no-op, not an error"
     );
   }
 

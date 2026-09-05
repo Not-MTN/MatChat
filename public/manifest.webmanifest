@@ -1,0 +1,17 @@
+{
+  "name": "MatChat",
+  "short_name": "MatChat",
+  "description": "Premium real-time messaging platform",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#2f9bff",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

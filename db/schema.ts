@@ -341,3 +341,29 @@ export const rateLimits = pgTable("rate_limits", {
 }, (table) => ({
   updatedAtIdx: index("rate_limits_updated_at_idx").on(table.updatedAt),
 }));
+
+/**
+ * Web Push endpoints — one row per browser a user has allowed notifications on.
+ *
+ * Keyed by `endpoint` (unique) rather than by user: a push service reissues the
+ * same endpoint for the same browser profile, so if that browser signs in as
+ * someone else the row must MOVE to the new owner rather than duplicate, or the
+ * previous account's messages would keep arriving on it. See migration 0011.
+ */
+export const pushSubscriptions = pgTable("push_subscriptions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  /** Push service URL to POST the encrypted payload to. Globally unique. */
+  endpoint: text("endpoint").notNull(),
+  /** Client public key used to encrypt the payload for this device. */
+  p256dh: text("p256dh").notNull(),
+  /** Client auth secret, part of the same encryption handshake. */
+  auth: text("auth").notNull(),
+  /** Shown in a future "your devices" list; purely informational. */
+  userAgent: text("user_agent"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+}, (table) => ({
+  endpointUnique: uniqueIndex("push_subscriptions_endpoint_idx").on(table.endpoint),
+  userIdx: index("push_subscriptions_user_idx").on(table.userId),
+}));

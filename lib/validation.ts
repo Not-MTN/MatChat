@@ -138,6 +138,37 @@ export const updateSettingsSchema = z.object({
   prefs: z.record(z.string(), z.unknown()).optional(),
 });
 
+/**
+ * A Web Push subscription as produced by PushManager.subscribe().
+ *
+ * The endpoint must be an https URL: it is a URL this server will POST to, so
+ * accepting an arbitrary string would let a caller aim our sender at anything
+ * (SSRF). Lengths are bounded because these strings are stored verbatim.
+ */
+export const pushSubscriptionSchema = z.object({
+  endpoint: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2048)
+    .refine((v) => {
+      try {
+        return new URL(v).protocol === "https:";
+      } catch {
+        return false;
+      }
+    }, "Endpoint must be an https URL"),
+  keys: z.object({
+    p256dh: z.string().trim().min(1).max(512),
+    auth: z.string().trim().min(1).max(512),
+  }),
+});
+
+/** Unsubscribing needs only the endpoint; ownership is checked server-side. */
+export const pushUnsubscribeSchema = z.object({
+  endpoint: z.string().trim().min(1).max(2048),
+});
+
 /** Minimum password length (must match Better Auth's default of 8). */
 export const PASSWORD_MIN_LENGTH = 8;
 /** Maximum password length (must match Better Auth's default of 128). */

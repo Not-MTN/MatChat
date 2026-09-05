@@ -422,6 +422,168 @@ async function main() {
     offC();
   }
 
+  // ══ 5. NOTIFICATIONS ═════════════════════════════════════════════════════════
+  section("5. Notifications (title badge + suppression rules)");
+
+  {
+    const { useUnreadBadge, useMessageNotifications } = await import("../lib/use-notifications");
+
+    // Title badge.
+    function BadgeProbe({ total }: { total: number }) {
+      useUnreadBadge(total);
+      return null;
+    }
+
+    const b1 = await render(el(BadgeProbe, { total: 0 }));
+    check(dom.window.document.title === "MatChat", "no badge in the title when nothing is unread");
+    await act(async () => {
+      b1.root.render(el(BadgeProbe, { total: 5 }));
+    });
+    check(dom.window.document.title === "(5) MatChat", "the unread total shows in the tab title");
+    await act(async () => {
+      b1.root.render(el(BadgeProbe, { total: 250 }));
+    });
+    check(
+      dom.window.document.title === "(99+) MatChat",
+      "a huge unread total is capped so the title stays readable",
+      dom.window.document.title
+    );
+    const icon = dom.window.document.querySelector("link[rel='icon']");
+    check(!!icon && (icon.getAttribute("href") ?? "").startsWith("data:image/svg+xml"),
+      "the favicon is redrawn with a count badge");
+    await act(async () => {
+      b1.root.unmount();
+    });
+
+    // Suppression rules. Notification is stubbed so no permission is needed.
+    const shown: { title: string; body: string }[] = [];
+    class FakeNotification {
+      static permission = "granted";
+      static requestPermission = async () => "granted";
+      constructor(title: string, opts: { body?: string }) {
+        shown.push({ title, body: opts?.body ?? "" });
+      }
+    }
+    g.Notification = FakeNotification;
+    (dom.window as unknown as Record<string, unknown>).Notification = FakeNotification;
+
+    const chat = (over: Record<string, unknown>) => ({
+      id: "c1",
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: {
+        id: "m1",
+        content: "ping",
+        type: "text",
+        createdAt: "2026-01-01T12:00:00.000Z",
+        senderId: "u2",
+        senderName: "Ana",
+        isMine: false,
+        deletedAt: null,
+      },
+      peer: {
+        id: "u2",
+        username: "ana",
+        name: "Ana",
+        displayName: "Ana",
+        image: null,
+        bio: null,
+        isOnline: false,
+        lastSeen: null,
+      },
+      ...over,
+    });
+
+    function NotifyProbe(props: {
+      chats: unknown[];
+      activeChatId: string | null;
+      enabled: boolean;
+    }) {
+      useMessageNotifications(props as never);
+      return null;
+    }
+
+    const wait = async () => {
+      // showLocalNotification is async (it checks for a service worker first).
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    };
+
+    // First render seeds the baseline; existing unread must NOT notify.
+    const n = await render(
+      el(NotifyProbe, { chats: [chat({ unreadCount: 3 })], activeChatId: null, enabled: true })
+    );
+    await wait();
+    check(shown.length === 0, "opening the app does not notify for already-unread chats");
+
+    // A genuine increase notifies.
+    await act(async () => {
+      n.root.render(
+        el(NotifyProbe, { chats: [chat({ unreadCount: 4 })], activeChatId: null, enabled: true })
+      );
+    });
+    await wait();
+    check(shown.length === 1, "a newly arrived message raises a notification");
+    check(shown[0]?.title === "Ana", "the notification is titled with the sender");
+    check(shown[0]?.body === "ping", "the notification body is the message preview");
+
+    // Muted chats stay silent.
+    await act(async () => {
+      n.root.render(
+        el(NotifyProbe, {
+          chats: [chat({ unreadCount: 5, isMuted: true })],
+          activeChatId: null,
+          enabled: true,
+        })
+      );
+    });
+    await wait();
+    check(shown.length === 1, "a muted chat does not notify");
+
+    // The chat you are reading in a focused tab stays silent.
+    await act(async () => {
+      n.root.render(
+        el(NotifyProbe, { chats: [chat({ unreadCount: 6 })], activeChatId: "c1", enabled: true })
+      );
+    });
+    await wait();
+    check(shown.length === 1, "the chat you are currently reading does not notify");
+
+    // Global preference off.
+    await act(async () => {
+      n.root.render(
+        el(NotifyProbe, { chats: [chat({ unreadCount: 7 })], activeChatId: null, enabled: false })
+      );
+    });
+    await wait();
+    check(shown.length === 1, "notifications turned off in settings suppresses them");
+
+    // Count going DOWN (reading elsewhere) must not notify.
+    await act(async () => {
+      n.root.render(
+        el(NotifyProbe, { chats: [chat({ unreadCount: 0 })], activeChatId: null, enabled: true })
+      );
+    });
+    await wait();
+    check(shown.length === 1, "a falling unread count never notifies");
+
+    await act(async () => {
+      n.root.unmount();
+    });
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

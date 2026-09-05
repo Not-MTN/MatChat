@@ -32,6 +32,15 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // The service worker and the manifest must stay publicly fetchable. A browser
+  // re-fetches /sw.js on its own schedule, outside any page context, and if that
+  // request is redirected to an HTML login page the worker fails to update (and
+  // registration fails outright when the session has lapsed). Neither file
+  // contains anything private.
+  if (pathname === "/sw.js" || pathname === "/manifest.webmanifest") {
+    return NextResponse.next();
+  }
+
   const publicRoutes = ["/", "/login", "/register", "/forgot-password", "/reset-password"];
   const isPublic = publicRoutes.some((r) => pathname === r || pathname.startsWith(r + "/"));
 

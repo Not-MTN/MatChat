@@ -4,6 +4,7 @@ import { enforceLimit } from "@/lib/rate-limit";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
   createMessage,
+  getChatBrief,
   getMessageForUser,
   isParticipant,
   listMessages,
@@ -13,6 +14,8 @@ import {
 import { listMessagesQuerySchema, sendMessageSchema } from "@/lib/validation";
 import { forbidden, readBody, readQuery, requireUnlockedUser } from "@/lib/api";
 import { notifyChat } from "@/lib/realtime";
+import { pushNewMessage } from "@/lib/push";
+import { lastMessagePreview, userLabel } from "@/lib/chat-format";
 
 /**
  * GET /api/messages?chatId=… — messages of a chat, oldest-first.
@@ -97,6 +100,43 @@ export async function POST(req: NextRequest) {
   // (it only resolves the participant list) but never able to throw, so a
   // fan-out problem cannot turn a delivered message into an error response.
   await notifyChat(db, chatId, "message");
+
+  // Web Push for devices with no tab open. Fire-and-forget on purpose: waiting
+  // on third-party push services would add their latency to every send, and a
+  // notification that fails is not a message that failed. pushNewMessage never
+  // throws and enforces mute / notifications-off / blocking itself.
+  void (async () => {
+    const chat = await getChatBrief(db, chatId).catch(() => null);
+    const sender = userLabel({
+      name: user.name ?? null,
+      displayName: user.displayName ?? null,
+      username: user.username ?? "",
+    });
+    // In a DM the sender IS the subject; a group needs both names.
+    const isDirect = (chat?.type ?? "direct") === "direct";
+    const title = isDirect ? sender : chat?.name || "New message";
+    const preview =
+      lastMessagePreview(
+        {
+          id: message.id,
+          content: content?.trim() || null,
+          type: message.type,
+          createdAt: message.createdAt,
+          senderId: user.id,
+          senderName: sender,
+          isMine: false,
+          deletedAt: null,
+        },
+        isDirect ? "direct" : "group"
+      ) ?? "New message";
+
+    await pushNewMessage(db, {
+      chatId,
+      senderId: user.id,
+      title,
+      body: preview,
+    });
+  })();
 
   return NextResponse.json(message, { status: 201 });
 }

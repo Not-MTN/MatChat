@@ -9,6 +9,15 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 import { usePrefs } from "@/components/providers";
 import {
+  disablePush,
+  enablePush,
+  isPushSubscribed,
+  permissionState,
+  pushSupported,
+  requestPermission,
+  type PermissionState,
+} from "@/lib/notifications";
+import {
   APP_ICON_HUES,
   MAX_SAVED_ACCOUNTS,
   NAME_COLORS,
@@ -28,7 +37,7 @@ import {
   type WallpaperId,
 } from "@/lib/app-prefs";
 
-type Page = "home" | "account" | "chat" | "privacy" | "blocked" | "devices" | "themes";
+type Page = "home" | "account" | "chat" | "privacy" | "blocked" | "devices" | "themes" | "notifications";
 
 export function SettingsModal({
   open,
@@ -59,7 +68,9 @@ export function SettingsModal({
               ? "Blocked users"
               : page === "devices"
                 ? "Devices"
-                : "Themes";
+                : page === "notifications"
+                  ? "Notifications"
+                  : "Themes";
 
   return (
     <Modal open={open} onClose={onClose} size="sm">
@@ -91,6 +102,7 @@ export function SettingsModal({
               onAccount={() => setPage("account")}
               onChat={() => setPage("chat")}
               onPrivacy={() => setPage("privacy")}
+              onNotifications={() => setPage("notifications")}
               onOpenEditProfile={onOpenEditProfile}
             />
           )}
@@ -104,6 +116,7 @@ export function SettingsModal({
               onDevices={() => setPage("devices")}
             />
           )}
+          {page === "notifications" && <NotificationsPage />}
           {page === "blocked" && <BlockedPage />}
           {page === "devices" && <DevicesPage />}
         </div>
@@ -116,11 +129,13 @@ function HomePage({
   onAccount,
   onChat,
   onPrivacy,
+  onNotifications,
   onOpenEditProfile,
 }: {
   onAccount: () => void;
   onChat: () => void;
   onPrivacy: () => void;
+  onNotifications: () => void;
   onOpenEditProfile?: () => void;
 }) {
   const { data: me } = useMe();
@@ -139,6 +154,7 @@ function HomePage({
       </button>
       <NavRow label="Account" hint="Profile, phone, accounts" onClick={onAccount} />
       <NavRow label="Chat settings" hint="Appearance, gestures, media" onClick={onChat} />
+      <NavRow label="Notifications" hint="Alerts, sounds, devices" onClick={onNotifications} />
       <NavRow label="Privacy & security" hint="Who can see you, devices" onClick={onPrivacy} />
     </div>
   );
@@ -889,6 +905,159 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       <span className="mb-1 block text-xs font-medium text-mist">{label}</span>
       {children}
     </label>
+  );
+}
+
+/**
+ * Notifications.
+ *
+ * Every control here is real or absent — no switch that does nothing:
+ *   • the master toggle writes user_settings.notifications_enabled, which the
+ *     server consults before sending any push;
+ *   • the browser-permission row reflects the actual Notification.permission and
+ *     cannot be toggled back on once the user has blocked it at browser level
+ *     (only the browser UI can undo that), so it says so instead of pretending;
+ *   • the background-push row is HIDDEN entirely when the deployment has no
+ *     VAPID keys, because subscribing would be impossible.
+ */
+function NotificationsPage() {
+  const { data: me } = useMe();
+  // notificationsEnabled lives in user_settings, so it goes through the settings
+  // mutation rather than the profile one.
+  const update = useUpdateSettings();
+
+  const [permission, setPermission] = useState<PermissionState>("unsupported");
+  const [pushAvailable, setPushAvailable] = useState(false);
+  const [subscribed, setSubscribed] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const enabled = me?.notificationsEnabled ?? true;
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const state = permissionState();
+      if (alive) setPermission(state);
+
+      // Ask the server whether push is configured at all before offering it.
+      const config = await fetch("/api/push/subscribe")
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+      if (!alive) return;
+      setPushAvailable(!!config?.enabled && pushSupported());
+      setSubscribed(await isPushSubscribed());
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const togglePush = async (want: boolean) => {
+    setBusy(true);
+    try {
+      if (want) {
+        const ok = await enablePush();
+        setSubscribed(ok);
+        setPermission(permissionState());
+        if (!ok) toast.error("Couldn't enable background notifications");
+        else toast.success("Background notifications on");
+      } else {
+        await disablePush();
+        setSubscribed(false);
+        toast.success("Background notifications off");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const askPermission = async () => {
+    const next = await requestPermission();
+    setPermission(next);
+    if (next === "denied") toast.error("Notifications are blocked in your browser settings");
+  };
+
+  return (
+    <div className="space-y-1">
+      <ToggleRow
+        title="Notifications"
+        description="Alert me about new messages. Muted chats stay silent either way."
+        checked={enabled}
+        onChange={(v) => update.mutate({ notificationsEnabled: v })}
+      />
+
+      <div className="h-px bg-line" />
+
+      {permission === "unsupported" ? (
+        <p className="py-3 text-[13px] leading-snug text-mist">
+          This browser cannot show notifications. Unread counts still appear in the chat list and
+          the tab title.
+        </p>
+      ) : permission === "granted" ? (
+        <div className="flex items-center justify-between gap-3 py-3">
+          <div className="min-w-0">
+            <div className="text-[14px] font-medium text-ink">Browser permission</div>
+            <p className="mt-0.5 text-[13px] leading-snug text-mist">Allowed.</p>
+          </div>
+          <span className="shrink-0 rounded-full bg-accent/15 px-2.5 py-1 text-[12px] font-medium text-accent">
+            Granted
+          </span>
+        </div>
+      ) : permission === "denied" ? (
+        <div className="py-3">
+          <div className="text-[14px] font-medium text-ink">Browser permission</div>
+          <p className="mt-0.5 text-[13px] leading-snug text-mist">
+            Blocked. Only your browser can undo this — allow notifications for this site in its
+            site settings.
+          </p>
+        </div>
+      ) : (
+        <div className="flex items-center justify-between gap-3 py-3">
+          <div className="min-w-0">
+            <div className="text-[14px] font-medium text-ink">Browser permission</div>
+            <p className="mt-0.5 text-[13px] leading-snug text-mist">
+              Needed to show alerts outside the app.
+            </p>
+          </div>
+          <button
+            onClick={askPermission}
+            className="shrink-0 rounded-full bg-accent px-3 py-1.5 text-[13px] font-semibold text-white hover:opacity-90"
+          >
+            Allow
+          </button>
+        </div>
+      )}
+
+      {pushAvailable && (
+        <>
+          <div className="h-px bg-line" />
+          <div className="flex items-center gap-3 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] font-medium text-ink">Background notifications</div>
+              <p className="mt-0.5 text-[13px] leading-snug text-mist">
+                Get alerts on this device even when MatChat is closed.
+              </p>
+            </div>
+            <button
+              onClick={() => togglePush(!subscribed)}
+              disabled={busy || !enabled}
+              role="switch"
+              aria-checked={subscribed}
+              aria-label="Background notifications"
+              className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-40 ${
+                subscribed ? "bg-accent" : "bg-white/[0.12]"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
+                  subscribed ? "left-[22px]" : "left-0.5"
+                }`}
+              />
+            </button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 

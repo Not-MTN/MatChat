@@ -18,6 +18,11 @@ import { useChats, useMe, usePresenceHeartbeat } from "@/lib/chat-queries";
 import { useCurrentUserId } from "@/lib/current-user";
 import { usePrefs } from "@/components/providers";
 import { DEFAULT_CHAT_PREFS, type ChatPrefs } from "@/lib/app-prefs";
+import {
+  useMessageNotifications,
+  useUnreadBadge,
+  useUnreadTotal,
+} from "@/lib/use-notifications";
 
 export default function ChatApp() {
   // Provided by app/(app)/layout.tsx from the already-validated server session.
@@ -49,6 +54,36 @@ export default function ChatApp() {
   const { data: chats = [], isLoading, isError, error, refetch } = useChats();
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
+
+  // Unread badge in the tab title/favicon, and desktop notifications for chats
+  // the user is not currently reading. Both ride the chat list, which the SSE
+  // stream already keeps current — no extra polling.
+  const unreadTotal = useUnreadTotal(chats);
+  useUnreadBadge(unreadTotal);
+  useMessageNotifications({
+    chats,
+    activeChatId,
+    enabled: me?.notificationsEnabled ?? true,
+  });
+
+  // Deep link from a clicked notification: /?chat=<id> opens that thread once
+  // the list has loaded, then the query param is dropped so a refresh does not
+  // yank the user back.
+  const deepLinked = React.useRef(false);
+  React.useEffect(() => {
+    if (deepLinked.current || chats.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const wanted = params.get("chat");
+    if (!wanted) return;
+    deepLinked.current = true;
+    window.history.replaceState({}, "", window.location.pathname);
+    // Deferred out of the effect body: opening a thread is a reaction to the
+    // URL, not state the render depends on, and setting it synchronously here
+    // would cascade a second render pass.
+    if (chats.some((c) => c.id === wanted)) {
+      queueMicrotask(() => setActiveChatId(wanted));
+    }
+  }, [chats]);
 
   // Responsive: on phones the list is replaced by the thread once one is open.
   const showList = !activeChatId;

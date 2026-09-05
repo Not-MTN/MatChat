@@ -8,6 +8,7 @@ import {
   contacts,
   loginEvents,
   messages,
+  pushSubscriptions,
   reactions,
   sessions,
   userSettings,
@@ -994,6 +995,159 @@ export async function activityFingerprint(
     latest: row?.latest ? new Date(row.latest).getTime() : 0,
     chats: Number(row?.chats ?? 0),
   };
+}
+
+/**
+ * Minimal chat identity for composing a notification title.
+ *
+ * Deliberately not the full ChatSummary: that runs several joins per call and
+ * this is on the send path, where the notification is a side effect.
+ */
+export async function getChatBrief(
+  db: Db,
+  chatId: string
+): Promise<{ id: string; name: string | null; type: string } | null> {
+  const [row] = await db
+    .select({ id: chats.id, name: chats.name, type: chats.type })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  return row ?? null;
+}
+
+// ── Push subscriptions ───────────────────────────────────────────────────────
+
+/**
+ * Store (or re-own) a browser's push endpoint.
+ *
+ * Upsert on `endpoint`, not on (user, endpoint): a push service reissues the
+ * same endpoint for the same browser profile, so signing in as someone else on
+ * a shared browser must MOVE the row, otherwise the previous account's
+ * notifications would keep being delivered to whoever is sitting there now.
+ * The encryption keys are refreshed at the same time because a browser may
+ * rotate them when it renews a subscription.
+ */
+export async function savePushSubscription(
+  db: Db,
+  userId: string,
+  sub: { endpoint: string; p256dh: string; auth: string; userAgent?: string | null }
+): Promise<void> {
+  await db
+    .insert(pushSubscriptions)
+    .values({
+      userId,
+      endpoint: sub.endpoint,
+      p256dh: sub.p256dh,
+      auth: sub.auth,
+      userAgent: sub.userAgent ?? null,
+    })
+    .onConflictDoUpdate({
+      target: pushSubscriptions.endpoint,
+      set: {
+        userId,
+        p256dh: sub.p256dh,
+        auth: sub.auth,
+        userAgent: sub.userAgent ?? null,
+        lastUsedAt: new Date(),
+      },
+    });
+}
+
+/**
+ * Forget one endpoint.
+ *
+ * Scoped to the owner so a caller cannot unsubscribe somebody else's device by
+ * guessing an endpoint URL. Also used to prune endpoints the push service has
+ * reported as gone (404/410).
+ */
+export async function deletePushSubscription(
+  db: Db,
+  userId: string,
+  endpoint: string
+): Promise<void> {
+  await db
+    .delete(pushSubscriptions)
+    .where(and(eq(pushSubscriptions.userId, userId), eq(pushSubscriptions.endpoint, endpoint)));
+}
+
+/** Drop an endpoint the push service says no longer exists, whoever owns it. */
+export async function deletePushEndpoint(db: Db, endpoint: string): Promise<void> {
+  await db.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, endpoint));
+}
+
+export type PushTarget = {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+};
+
+/**
+ * Every push endpoint that should be notified about a new message in a chat.
+ *
+ * This is where notification POLICY is enforced, server-side, in one place:
+ *
+ *   • never the sender — you do not get pushed your own message;
+ *   • only chat participants;
+ *   • not if the user turned notifications off (user_settings.notifications_enabled);
+ *   • not if the user muted THIS chat (chat_participants.is_muted) — muting has
+ *     always been documented as "silences notifications", and until now it did
+ *     nothing at all;
+ *   • not if either party has blocked the other, so a blocked user cannot ring
+ *     someone's phone even if a message row somehow exists.
+ *
+ * Returns endpoints grouped per user so the caller can render a per-recipient
+ * payload without re-querying.
+ */
+export async function pushTargetsForChat(
+  db: Db,
+  chatId: string,
+  senderId: string
+): Promise<{ userId: string; targets: PushTarget[] }[]> {
+  const rows = await db
+    .select({
+      userId: pushSubscriptions.userId,
+      endpoint: pushSubscriptions.endpoint,
+      p256dh: pushSubscriptions.p256dh,
+      auth: pushSubscriptions.auth,
+    })
+    .from(chatParticipants)
+    .innerJoin(pushSubscriptions, eq(pushSubscriptions.userId, chatParticipants.userId))
+    .leftJoin(userSettings, eq(userSettings.userId, chatParticipants.userId))
+    .where(
+      and(
+        eq(chatParticipants.chatId, chatId),
+        ne(chatParticipants.userId, senderId),
+        // is_muted is nullable; NULL means "never touched the mute button".
+        or(eq(chatParticipants.isMuted, false), isNull(chatParticipants.isMuted)),
+        or(eq(userSettings.notificationsEnabled, true), isNull(userSettings.notificationsEnabled))
+      )
+    );
+
+  if (rows.length === 0) return [];
+
+  // Blocking is symmetric for interaction, so check both directions in one pass
+  // rather than per recipient.
+  const candidateIds = [...new Set(rows.map((r) => r.userId))];
+  const blocks = await db
+    .select({ owner: blockedUsers.ownerUserId, blocked: blockedUsers.blockedUserId })
+    .from(blockedUsers)
+    .where(
+      or(
+        and(eq(blockedUsers.ownerUserId, senderId), inArray(blockedUsers.blockedUserId, candidateIds)),
+        and(eq(blockedUsers.blockedUserId, senderId), inArray(blockedUsers.ownerUserId, candidateIds))
+      )
+    );
+  const blocked = new Set<string>();
+  for (const b of blocks) blocked.add(b.owner === senderId ? b.blocked : b.owner);
+
+  const byUser = new Map<string, PushTarget[]>();
+  for (const r of rows) {
+    if (blocked.has(r.userId)) continue;
+    const list = byUser.get(r.userId) ?? [];
+    list.push({ endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth });
+    byUser.set(r.userId, list);
+  }
+  return [...byUser.entries()].map(([userId, targets]) => ({ userId, targets }));
 }
 
 // ── Messages ─────────────────────────────────────────────────────────────────

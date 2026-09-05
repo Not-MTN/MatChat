@@ -1161,8 +1161,8 @@ const Bubble = React.memo(function Bubble({
   onJumpToMessage: (messageId: string) => void;
   onRetry: (messageId: string) => void;
 }) {
-  const OUTER = 18;
-  const ATTACHED = 7;
+  const OUTER = "var(--radius-bubble, 16px)";
+  const ATTACHED = "7px";
   const deleted = !!message.deletedAt;
   const status: DeliveryStatus = message.pending ? "pending" : message.failed ? "failed" : "sent";
   const handleRetry = useCallback(() => onRetry(message.id), [onRetry, message.id]);
@@ -1229,7 +1229,7 @@ const Bubble = React.memo(function Bubble({
       {senderName && !mine && (
         <div
           className="mb-0.5 max-w-[92%] truncate text-[13px] font-semibold leading-tight"
-          style={{ color: senderNameColor(message.senderId) }}
+          style={{ color: "var(--mc-name-color, " + senderNameColor(message.senderId) + ")" }}
         >
           {senderName}
         </div>

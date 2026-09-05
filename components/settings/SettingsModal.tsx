@@ -193,20 +193,20 @@ function AccountPage({ onOpenEditProfile }: { onOpenEditProfile?: () => void }) 
   };
 
   const saveProfile = () => {
-    update.mutate(
-      {
-        username: username.trim() !== me?.username ? username.trim() : undefined,
-        phone,
-        firstName,
-        lastName,
-        birthday,
-        bio,
-      } as Parameters<typeof update.mutate>[0],
-      {
-        onSuccess: () => toast.success("Account updated"),
-        onError: (err) => toast.error((err as Error).message || "Couldn't save"),
-      }
-    );
+    const fields: Parameters<typeof update.mutate>[0] = {
+      phone,
+      firstName,
+      lastName,
+      birthday,
+      bio,
+    };
+    if (username.trim() && username.trim() !== me?.username) {
+      fields.username = username.trim();
+    }
+    update.mutate(fields, {
+      onSuccess: () => toast.success("Account updated"),
+      onError: (err) => toast.error((err as Error).message || "Couldn't save"),
+    });
   };
 
   const setChannel = (id: string | null) => {
@@ -639,7 +639,22 @@ function PrivacyPage({
           <div className="border-t border-line/60" />
           <ToggleRow title="Auto-delete messages" description="Remove outgoing messages after they are read." checked={prefs.autoDeleteMessages} onChange={(v) => setPrefs({ autoDeleteMessages: v })} />
           <div className="border-t border-line/60" />
-          <ToggleRow title="Passcode lock" description="Lock MatChat when you leave the tab." checked={prefs.passcodeLock} onChange={(v) => setPrefs({ passcodeLock: v })} />
+          <ToggleRow
+            title="Passcode lock"
+            description="Lock MatChat when you open the app."
+            checked={prefs.passcodeLock}
+            onChange={(v) => {
+              if (v) {
+                const code = window.prompt("Choose a 4-digit passcode", "0000");
+                if (!code || !/^\d{4}$/.test(code)) {
+                  toast.error("Passcode must be 4 digits");
+                  return;
+                }
+                window.localStorage.setItem("matchat.passcode", code);
+              }
+              setPrefs({ passcodeLock: v });
+            }}
+          />
           <div className="border-t border-line/60 px-4 py-3">
             <Field label="Login email">
               <input

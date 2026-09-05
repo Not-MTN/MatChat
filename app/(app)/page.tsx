@@ -195,7 +195,12 @@ export default function ChatApp() {
         userId={profileUserId}
         onOpenChannel={(id) => {
           setProfileUserId(null);
-          setActiveChatId(id);
+          void fetch(`/api/channels/${encodeURIComponent(id)}/join`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+            .catch(() => {})
+            .finally(() => {
+              setActiveChatId(id);
+              void refetch();
+            });
         }}
       />
 
@@ -213,7 +218,40 @@ export default function ChatApp() {
         onClose={() => setDiscoverOpen(false)}
         onJoined={(id) => setActiveChatId(id)}
       />
+
+      {prefs.passcodeLock && <PasscodeGate />}
     </>
+  );
+}
+
+function PasscodeGate() {
+  const [open, setOpen] = useState(true);
+  const [code, setCode] = useState("");
+  if (!open) return null;
+  const expected = typeof window !== "undefined" ? window.localStorage.getItem("matchat.passcode") || "0000" : "0000";
+  return (
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-canvas/95 p-6">
+      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5">
+        <h2 className="text-lg font-bold text-ink">Passcode lock</h2>
+        <p className="mt-1 text-sm text-mist">Enter your 4-digit MatChat passcode to continue.</p>
+        <input
+          value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 4))}
+          inputMode="numeric"
+          className="mc-input mt-4 tracking-[0.4em]"
+          placeholder="••••"
+        />
+        <button
+          onClick={() => {
+            if (code === expected) setOpen(false);
+            else setCode("");
+          }}
+          className="mt-3 w-full rounded-xl bg-accent py-2.5 text-sm font-semibold text-white"
+        >
+          Unlock
+        </button>
+      </div>
+    </div>
   );
 }
 

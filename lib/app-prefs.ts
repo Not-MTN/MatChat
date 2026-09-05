@@ -197,6 +197,9 @@ export function applyPrefsToDocument(prefs: ChatPrefs) {
   root.classList.toggle("day", !night);
   root.classList.toggle("dark", night);
   document.body?.classList.toggle("day-mode", !night);
+  root.dataset.tapNext = prefs.tapNextMedia ? "1" : "0";
+  root.dataset.pauseMusicMedia = prefs.pauseMusicMedia ? "1" : "0";
+  root.dataset.pauseMusicRecording = prefs.pauseMusicRecording ? "1" : "0";
 }
 
 export function shouldUseNight(prefs: ChatPrefs): boolean {

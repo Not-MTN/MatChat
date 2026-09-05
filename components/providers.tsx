@@ -44,16 +44,26 @@ const PrefsContext = createContext<{
 
 function PrefsProvider({ children }: { children: React.ReactNode }) {
   const [prefs, setState] = useState<ChatPrefs>(DEFAULT_CHAT_PREFS);
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     const loaded = loadLocalPrefs();
     setState(loaded);
     applyPrefsToDocument(loaded);
+    setReady(true);
   }, []);
 
   useEffect(() => {
+    if (!ready) return;
     applyPrefsToDocument(prefs);
     saveLocalPrefs(prefs);
+    applyAppIcon(prefs.appIcon);
+  }, [prefs, ready]);
+
+  useEffect(() => {
+    if (!prefs.autoNight) return;
+    const id = window.setInterval(() => applyPrefsToDocument(prefs), 60_000);
+    return () => window.clearInterval(id);
   }, [prefs]);
 
   const setPrefs = useCallback((patch: Partial<ChatPrefs>) => {
@@ -82,4 +92,19 @@ function PrefsProvider({ children }: { children: React.ReactNode }) {
 
 export function usePrefs() {
   return useContext(PrefsContext);
+}
+
+function applyAppIcon(id: ChatPrefs["appIcon"]) {
+  if (typeof document === "undefined") return;
+  const hue =
+    id === "vintage" ? "#c4a574" : id === "aqua" ? "#3ad7c8" : id === "dark" ? "#1a2737" : "#2f9bff";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="${hue}"/><text x="16" y="22" text-anchor="middle" font-size="16" font-family="sans-serif" fill="white">M</text></svg>`;
+  let link = document.querySelector<HTMLLinkElement>("link[rel='icon']");
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "icon";
+    document.head.appendChild(link);
+  }
+  link.type = "image/svg+xml";
+  link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }

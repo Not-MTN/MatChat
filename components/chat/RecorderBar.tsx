@@ -67,6 +67,15 @@ export function RecorderBar({
         return;
       }
       try {
+        if (document.documentElement.dataset.pauseMusicRecording === "1") {
+          document.querySelectorAll("audio,video").forEach((el) => {
+            try {
+              (el as HTMLMediaElement).pause();
+            } catch {
+              /* ignore */
+            }
+          });
+        }
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
         if (disposed) {
           stream.getTracks().forEach((t) => t.stop());

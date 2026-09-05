@@ -45,11 +45,27 @@ export type SessionIdentity = {
 };
 
 async function resolveSession(req: Request): Promise<SessionIdentity> {
-  const session = await auth.api.getSession({ headers: req.headers });
-  return {
-    user: (session?.user as AuthUser | undefined) ?? null,
-    token: (session?.session as { token?: string } | undefined)?.token ?? null,
-  };
+  try {
+    const session = await auth.api.getSession({ headers: req.headers });
+    return {
+      user: (session?.user as AuthUser | undefined) ?? null,
+      token: (session?.session as { token?: string } | undefined)?.token ?? null,
+    };
+  } catch (err) {
+    // Database failures (missing DATABASE_URL, Neon down, tables not migrated)
+    // previously bubbled as unhandled rejections and turned every /api/* into
+    // a 500 with no body. Treat them as unauthenticated, but log so Vercel
+    // runtime logs show the root cause.
+    console.error("[api] auth.api.getSession failed (returning 401):", err);
+    if (!process.env.DATABASE_URL) {
+      console.error("[api] DATABASE_URL is not set — every authenticated request will be 401 until it is configured.");
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/relation .* does not exist/i.test(msg)) {
+      console.error("[api] Hint: database tables missing — run `npm run db:push` against the Neon DATABASE_URL.");
+    }
+    return { user: null, token: null };
+  }
 }
 
 /** Current user from the session cookie, or null. Full DB-backed validation. */

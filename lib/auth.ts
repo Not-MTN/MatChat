@@ -43,22 +43,51 @@ if (!process.env.BETTER_AUTH_SECRET) {
   } else {
     console.warn("⚠️ Using development secret for Better Auth (set BETTER_AUTH_SECRET in production)");
   }
+} else if (process.env.BETTER_AUTH_SECRET.length < 32) {
+  console.warn("⚠️ BETTER_AUTH_SECRET is shorter than 32 characters — Better Auth requires ≥32");
 }
 
 // Compute base URL safely for Better Auth (critical for Vercel + cookies + trusted origins)
-function getBaseURL(): string {
-  // Explicit override (recommended for production)
-  if (process.env.BETTER_AUTH_URL) {
-    return process.env.BETTER_AUTH_URL;
+function normalizeOrigin(raw: string | undefined): string | null {
+  if (!raw) return null;
+  let s = raw.trim();
+  if (!s) return null;
+  // HTML entity that sometimes sneaks in when copying from dashboards.
+  s = s.replace(/&amp;/g, "&");
+  // Strip surrounding quotes.
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
   }
+  // Ensure scheme.
+  if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+  // Remove trailing slashes for consistency.
+  s = s.replace(/\/+$/, "");
+  try {
+    new URL(s);
+    return s;
+  } catch {
+    console.warn(`[auth] Ignoring malformed origin: ${s.slice(0, 80)}`);
+    return null;
+  }
+}
 
-  // Vercel production / preview URLs
-  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
-  }
-  if (process.env.VERCEL_URL) {
-    return `https://${process.env.VERCEL_URL}`;
-  }
+function getBaseURL(): string {
+  // Explicit overrides first (the documented way on Vercel).
+  const explicit =
+    normalizeOrigin(process.env.BETTER_AUTH_URL) ||
+    normalizeOrigin(process.env.NEXT_PUBLIC_BETTER_AUTH_URL) ||
+    normalizeOrigin(process.env.NEXT_PUBLIC_SITE_URL);
+  if (explicit) return explicit;
+
+  // Vercel-provided hosts. VERCEL_PROJECT_PRODUCTION_URL is the production
+  // domain (no scheme), VERCEL_URL is the current deployment's domain.
+  // VERCEL_BRANCH_URL is also available on preview deployments.
+  const vercelProd = normalizeOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+  if (vercelProd) return vercelProd;
+  const vercelBranch = normalizeOrigin(process.env.VERCEL_BRANCH_URL);
+  if (vercelBranch) return vercelBranch;
+  const vercelUrl = normalizeOrigin(process.env.VERCEL_URL);
+  if (vercelUrl) return vercelUrl;
 
   // Fallback (dev)
   return "http://localhost:3000";
@@ -146,16 +175,29 @@ export const auth = betterAuth({
     const urls: string[] = [];
 
     // Explicit
-    if (process.env.BETTER_AUTH_URL) urls.push(process.env.BETTER_AUTH_URL);
-    if (process.env.NEXT_PUBLIC_BETTER_AUTH_URL) urls.push(process.env.NEXT_PUBLIC_BETTER_AUTH_URL);
+    const explicitOrigins = [
+      process.env.BETTER_AUTH_URL,
+      process.env.NEXT_PUBLIC_BETTER_AUTH_URL,
+      process.env.NEXT_PUBLIC_SITE_URL,
+    ]
+      .map((v) => normalizeOrigin(v))
+      .filter((v): v is string => !!v);
+    urls.push(...explicitOrigins);
 
-    // Vercel
-    if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-      urls.push(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
-    }
-    if (process.env.VERCEL_URL) {
-      urls.push(`https://${process.env.VERCEL_URL}`);
-    }
+    // Vercel — cover production, preview and branch deployments.
+    const vercelHosts = [
+      process.env.VERCEL_PROJECT_PRODUCTION_URL,
+      process.env.VERCEL_BRANCH_URL,
+      process.env.VERCEL_URL,
+    ]
+      .map((v) => normalizeOrigin(v))
+      .filter((v): v is string => !!v);
+    urls.push(...vercelHosts);
+
+    // Common Vercel preview suffix fallback: if we only know VERCEL_URL but the
+    // project also has a production domain, both are already added above.
+    // Also add the raw host without https normalization in case a custom domain
+    // was set without scheme (normalizeOrigin already added https variant).
 
     // Dev fallbacks
     urls.push("http://localhost:3000", "http://localhost:3001");

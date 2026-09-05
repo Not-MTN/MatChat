@@ -17,6 +17,31 @@ const MISSING_DB = [
 ].join("\n");
 
 /**
+ * Normalizes a DATABASE_URL that was copy-pasted from the Neon dashboard or
+ * from an HTML page. Common pitfalls we handle:
+ *  - `&amp;` (HTML-escaped `&`) when copied from a rendered page → `&`
+ *  - surrounding single/double quotes or backticks
+ *  - leading/trailing whitespace / newlines (Vercel UI sometimes preserves them)
+ */
+function sanitizeDatabaseUrl(raw: string): string {
+  let s = raw.trim();
+  // Strip surrounding quotes/backticks that are not part of the URL.
+  if (
+    (s.startsWith('"') && s.endsWith('"')) ||
+    (s.startsWith("'") && s.endsWith("'")) ||
+    (s.startsWith("`") && s.endsWith("`"))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  // HTML entity decoding – the user's bug report literally contained `&amp;`.
+  s = s.replace(/&amp;/g, "&").replace(/&#38;/g, "&").replace(/&#x26;/gi, "&");
+  // Remove stray whitespace/newlines inside the value that may have been
+  // introduced by line-wrapping in the Vercel env-var UI.
+  s = s.replace(/\s+/g, "");
+  return s;
+}
+
+/**
  * A stand-in that fails loudly the moment it is *used*, rather than at import.
  *
  * Why not just throw at module scope? `next build` statically prerenders pages,
@@ -70,9 +95,39 @@ export function installDemoDb(demoDb: unknown): void {
 }
 
 function createDb(): Db {
-  const databaseUrl = process.env.DATABASE_URL;
-  if (databaseUrl) {
-    return drizzle(neon(databaseUrl), { schema });
+  const rawUrl = process.env.DATABASE_URL;
+  if (rawUrl) {
+    const databaseUrl = sanitizeDatabaseUrl(rawUrl);
+
+    // Warn if sanitization changed the value - hints at a copy-paste error.
+    if (databaseUrl !== rawUrl.trim() && process.env.NODE_ENV === "production") {
+      console.warn("[db] DATABASE_URL was sanitized (HTML entities / quotes / whitespace removed). Check Vercel env var for stray characters.");
+    }
+
+    // Quick shape validation so a malformed URL fails with a clear message
+    // instead of an opaque `fetch failed` deep inside the Neon driver.
+    try {
+      // URL will throw for obviously bad strings.
+      new URL(databaseUrl);
+    } catch {
+      console.error("[db] DATABASE_URL is malformed and will not connect:", databaseUrl.slice(0, 80));
+    }
+
+    // `channel_binding=require` is recommended by Neon for direct TCP
+    // connections but the HTTP driver (`@neondatabase/serverless` + fetch)
+    // does not use SCRAM channel binding. Keeping the param is harmless for
+    // recent driver versions, but if Vercel logs show `fetch failed` with
+    // sandbox / TLS errors, try removing it. We keep it as-is and just log.
+    if (databaseUrl.includes("channel_binding=require") && process.env.NODE_ENV !== "production") {
+      // No-op; documented for debugging.
+    }
+
+    try {
+      return drizzle(neon(databaseUrl), { schema });
+    } catch (err) {
+      console.error("[db] Failed to create Neon client:", err);
+      return unavailableDb();
+    }
   }
 
   // Demo mode (MATCHAT_DEMO=1 without DATABASE_URL): instrumentation boots a

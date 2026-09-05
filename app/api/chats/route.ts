@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { createDirectChat, findDirectChat, listChatsForUser, userExists } from "@/lib/queries";
+import {
+  canInteractWithUser,
+  createDirectChat,
+  findDirectChat,
+  listChatsForUser,
+  userExists,
+} from "@/lib/queries";
 import { createChatSchema } from "@/lib/validation";
-import { badRequest, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, notFound, readBody, requireUnlockedUser } from "@/lib/api";
 
 /**
  * GET /api/chats — the caller's conversations, most recently active first.
@@ -12,8 +18,9 @@ import { badRequest, notFound, readBody, requireUser, unauthorized } from "@/lib
  * conversation rendered as "Direct chat".
  */
 export async function GET(req: NextRequest) {
-  const user = await requireUser(req);
-  if (!user) return unauthorized();
+  const gate = await requireUnlockedUser(req);
+  if (!gate.ok) return gate.response;
+  const user = gate.user;
 
   const chatsForUser = await listChatsForUser(db, user.id);
   return NextResponse.json(chatsForUser);
@@ -27,8 +34,9 @@ export async function GET(req: NextRequest) {
  * single query (lib/queries.ts findDirectChat).
  */
 export async function POST(req: NextRequest) {
-  const user = await requireUser(req);
-  if (!user) return unauthorized();
+  const gate = await requireUnlockedUser(req);
+  if (!gate.ok) return gate.response;
+  const user = gate.user;
 
   const parsed = await readBody(req, createChatSchema);
   if (!parsed.ok) return parsed.response;
@@ -39,6 +47,20 @@ export async function POST(req: NextRequest) {
   // Without this the participant insert fails on the users FK and surfaces as a
   // 500 instead of a meaningful 404.
   if (!(await userExists(db, targetUserId))) return notFound("User");
+
+  // Blocking must stop a new line of contact from being opened at all — in
+  // either direction. Checked server-side because the client can call this
+  // endpoint directly with any user id.
+  const interaction = await canInteractWithUser(db, user.id, targetUserId);
+  if (interaction === "blocked") {
+    return NextResponse.json(
+      { error: "You have blocked this person. Unblock them to start a chat." },
+      { status: 403 }
+    );
+  }
+  if (interaction === "blocked-by") {
+    return NextResponse.json({ error: "You can't start a chat with this person." }, { status: 403 });
+  }
 
   const existing = await findDirectChat(db, user.id, targetUserId);
   if (existing) return NextResponse.json({ id: existing, existed: true });

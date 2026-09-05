@@ -120,11 +120,28 @@ function extFor(mime: string | null, fallback = "bin"): string {
 /**
  * Build a unique object key for an upload. The mime type lets us choose a sane
  * extension; kind is only used as a folder hint, never as an authority.
+ *
+ * When `uploaderId` is supplied the key embeds it as a path segment. That is
+ * what lets GET /api/files authorize a file the uploader has not attached to a
+ * message yet (between the upload response and the send there is no attachment
+ * row to check against, and it must still be their own file and nobody else's).
+ * The id is never trusted from the client — it comes from the server session.
  */
-export function newObjectKey(mime: string, kind?: string): string {
+export function newObjectKey(mime: string, kind?: string, uploaderId?: string): string {
   const folder = kind && /^[a-z_]+$/.test(kind) ? kind : "document";
   const id = crypto.randomUUID();
-  return `attachments/${folder}/${id}.${extFor(mime)}`;
+  const owner = uploaderId && /^[0-9a-f-]{36}$/i.test(uploaderId) ? `${uploaderId.toLowerCase()}/` : "";
+  return `attachments/${folder}/${owner}${id}.${extFor(mime)}`;
+}
+
+/**
+ * The uploader encoded in a key by newObjectKey, or null for keys written
+ * before that was introduced (those are authorized purely by attachment
+ * ownership; see the /api/files route).
+ */
+export function objectKeyUploader(key: string): string | null {
+  const m = /^attachments\/[a-z_]+\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//.exec(key);
+  return m ? m[1] : null;
 }
 
 /** Whether a key looks like one of ours (no traversal / path surprises). */

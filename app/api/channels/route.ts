@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { createGroupChat, existingActiveUsers, listDiscoverableChannels } from "@/lib/queries";
+import {
+  blockedUserIds,
+  createGroupChat,
+  existingActiveUsers,
+  listDiscoverableChannels,
+} from "@/lib/queries";
 import { createChannelSchema } from "@/lib/validation";
 import { readBody, requireUser, unauthorized } from "@/lib/api";
 
@@ -35,7 +40,8 @@ export async function POST(req: NextRequest) {
   let toInvite: string[] = [];
   if (others.length > 0) {
     const valid = await existingActiveUsers(db, others);
-    toInvite = others.filter((id) => valid.has(id));
+    const barred = await blockedUserIds(db, user.id);
+    toInvite = others.filter((id) => valid.has(id) && !barred.has(id));
   }
 
   const id = await createGroupChat(db, user.id, name, toInvite, "channel", description);

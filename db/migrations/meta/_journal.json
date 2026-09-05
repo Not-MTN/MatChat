@@ -57,6 +57,20 @@
       "when": 1788800000000,
       "tag": "0007_archive_two_step",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1788900000000,
+      "tag": "0008_phase0_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1788900001000,
+      "tag": "0009_rate_limits",
+      "breakpoints": true
     }
   ]
 }

@@ -77,6 +77,14 @@ export interface ProfileSummary {
   isSelf?: boolean;
   /** How many chats the viewer and this person are both in (mutual). Only on others. */
   sharedChatCount?: number;
+  /** The viewer has blocked this person. Only present on other people's profiles. */
+  blocked?: boolean;
+  /**
+   * This person has blocked the viewer. Presence and gated profile fields are
+   * already withheld server-side when true; the flag lets the UI explain why
+   * messaging is unavailable instead of failing silently.
+   */
+  blockedBy?: boolean;
   /** Privacy + notification preferences — present only on the *own* profile. */
   privacy?: UserPrivacy;
   notificationsEnabled?: boolean;

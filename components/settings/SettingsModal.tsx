@@ -678,23 +678,21 @@ function PrivacyPage({
           />
           <div className="border-t border-line/60" />
           <ToggleRow title="Auto-delete messages" description="Remove outgoing messages after they are read." checked={prefs.autoDeleteMessages} onChange={(v) => setPrefs({ autoDeleteMessages: v })} />
-          <div className="border-t border-line/60" />
-          <ToggleRow
-            title="Passcode lock"
-            description="Lock MatChat when you open the app."
-            checked={prefs.passcodeLock}
-            onChange={(v) => {
-              if (v) {
-                const code = window.prompt("Choose a 4-digit passcode", "0000");
-                if (!code || !/^\d{4}$/.test(code)) {
-                  toast.error("Passcode must be 4 digits");
-                  return;
-                }
-                window.localStorage.setItem("matchat.passcode", code);
-              }
-              setPrefs({ passcodeLock: v });
-            }}
-          />
+          {/*
+            "Passcode lock" was removed rather than kept as a toggle.
+
+            It stored a 4-digit code in plaintext localStorage, defaulted to
+            "0000", and the gate it controlled was a React component the user
+            could dismiss by clearing one localStorage key or opening dev tools.
+            It protected nothing while telling people their app was locked,
+            which is exactly the kind of security theatre this codebase must not
+            ship. Two-step verification (above) is the real control: its secret
+            is scrypt-hashed server-side and enforced by the API, not the UI.
+
+            A genuine device lock would need to encrypt local state behind a
+            key derived from the passcode, or use WebAuthn — a real feature, not
+            a checkbox, and out of scope here.
+          */}
           <div className="border-t border-line/60 px-4 py-3">
             <Field label="Login email">
               <input

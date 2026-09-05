@@ -40,7 +40,18 @@ import {
   searchUsers,
   softDeleteMessage,
   userExists,
+  blockedUserIds,
+  canInteractWithUser,
+  canReadObjectKey,
+  deleteUserAccount,
+  getParticipantRole,
+  getUserProfileForViewer,
+  isPresenceOnline,
+  mayPostInChat,
+  updatePresence,
 } from "../lib/queries";
+import { newObjectKey, objectKeyUploader } from "../lib/storage";
+import { PRESENCE_ONLINE_THRESHOLD_MS } from "../lib/constants";
 import { chatTitle, mergeMessages } from "../lib/chat-format";
 import {
   MAX_MESSAGE_LENGTH,
@@ -58,6 +69,7 @@ import {
   resetRateLimits,
   __rateLimitConfig,
 } from "../lib/auth-rate-limit";
+import { LIMITS, consume } from "../lib/rate-limit";
 
 // ── Tiny assertion harness ───────────────────────────────────────────────────
 
@@ -648,6 +660,236 @@ async function main() {
   const underscore = await searchUsers(db, "_", aliceId);
   check(underscore.length === 0, "'_' does not act as a single-char wildcard");
 
+  // Case-insensitive matching (ILIKE). Stored casing is "bob" / "Bob Brown" /
+  // "Bobby"; a case-sensitive LIKE made the natural lowercase query miss.
+  check(
+    (await searchUsers(db, "BOB", aliceId)).some((u) => u.id === bob.id),
+    "search is case-insensitive on username (BOB finds bob)"
+  );
+  check(
+    (await searchUsers(db, "bob brown", aliceId)).some((u) => u.id === bob.id),
+    "search is case-insensitive on name (bob brown finds Bob Brown)"
+  );
+  check(
+    (await searchUsers(db, "bOBBY", aliceId)).some((u) => u.id === bob.id),
+    "search is case-insensitive on displayName"
+  );
+  const ordered = await searchUsers(db, "o", aliceId);
+  check(
+    ordered.every((u, i) => i === 0 || (ordered[i - 1].username ?? "") <= (u.username ?? "")),
+    "results stay ordered by username"
+  );
+
+  // ══ 5b. BLOCKING ═══════════════════════════════════════════════════════════
+  // Blocking used to be stored and never consulted by a single query. These
+  // checks pin the enforcement to behaviour, not to the presence of a row.
+  section("5b. Blocking (canInteractWithUser and friends)");
+
+  // `dave` was seeded in section 3b and shares no DM with alice yet.
+  check(
+    (await canInteractWithUser(db, aliceId, dave.id)) === "ok",
+    "two unrelated users may interact"
+  );
+
+  await db
+    .insert(schema.blockedUsers)
+    .values({ ownerUserId: aliceId, blockedUserId: dave.id } as any);
+
+  check(
+    (await canInteractWithUser(db, aliceId, dave.id)) === "blocked",
+    "the blocker cannot start an interaction with the person they blocked"
+  );
+  check(
+    (await canInteractWithUser(db, dave.id, aliceId)) === "blocked-by",
+    "blocking is symmetric for interaction — the blocked user is stopped too"
+  );
+  check(
+    (await canInteractWithUser(db, aliceId, aliceId)) === "ok",
+    "a user is never blocked from themselves"
+  );
+  check(
+    (await blockedUserIds(db, aliceId)).has(dave.id) &&
+      (await blockedUserIds(db, dave.id)).has(aliceId),
+    "blockedUserIds reports the relationship from both sides"
+  );
+  check(
+    !(await searchUsers(db, "dave", aliceId)).some((u) => u.id === dave.id),
+    "blocked users are filtered out of search results"
+  );
+  check(
+    !(await searchUsers(db, "alice", dave.id)).some((u) => u.id === aliceId),
+    "the blocker is hidden from the blocked user's search too"
+  );
+
+  // A DM that already exists must stop accepting messages from both sides.
+  const chatAD = await createDirectChat(db, aliceId, dave.id);
+  check(
+    (await mayPostInChat(db, chatAD, aliceId)) === "blocked",
+    "the blocker cannot post into an existing DM"
+  );
+  check(
+    (await mayPostInChat(db, chatAD, dave.id)) === "blocked-by",
+    "the blocked user cannot post into an existing DM"
+  );
+  check(
+    (await mayPostInChat(db, chatAB, aliceId)) === "ok",
+    "an unrelated DM is unaffected by the block"
+  );
+
+  // Profile reads hide presence and gated fields from someone you blocked.
+  const daveSeesAlice = await getUserProfileForViewer(db, aliceId, dave.id);
+  check(
+    daveSeesAlice?.blockedBy === true && daveSeesAlice?.isOnline === false,
+    "a blocked viewer sees no presence on the blocker's profile"
+  );
+  const aliceSeesDave = await getUserProfileForViewer(db, dave.id, aliceId);
+  check(
+    aliceSeesDave?.blocked === true && aliceSeesDave?.blockedBy === false,
+    "the blocker's own view reports blocked=true so the UI can offer Unblock"
+  );
+
+  // Unblocking restores everything — blocking is not deletion.
+  await db.delete(schema.blockedUsers).where(eq(schema.blockedUsers.ownerUserId, aliceId));
+  check(
+    (await canInteractWithUser(db, aliceId, dave.id)) === "ok" &&
+      (await mayPostInChat(db, chatAD, dave.id)) === "ok",
+    "unblocking restores the conversation"
+  );
+
+  // ══ 5c. PRESENCE ═══════════════════════════════════════════════════════════
+  // Presence is derived from last_seen, never read from the is_online flag,
+  // so a client that vanishes without a goodbye still goes offline.
+  section("5c. Presence (timestamp-derived)");
+
+  check(!isPresenceOnline(null), "a user who has never been seen is offline");
+  check(isPresenceOnline(new Date()), "a heartbeat right now means online");
+  check(
+    isPresenceOnline(new Date(Date.now() - PRESENCE_ONLINE_THRESHOLD_MS + 5_000)),
+    "a recent heartbeat within the threshold is still online"
+  );
+  check(
+    !isPresenceOnline(new Date(Date.now() - PRESENCE_ONLINE_THRESHOLD_MS - 1_000)),
+    "a heartbeat older than the threshold is offline"
+  );
+
+  // The stuck-flag scenario: is_online=true but the last heartbeat is ancient.
+  await db
+    .update(schema.users)
+    .set({ isOnline: true, lastSeen: new Date(Date.now() - 24 * 60 * 60 * 1000) })
+    .where(eq(schema.users.id, dave.id));
+  const staleProfile = await getUserProfileForViewer(db, dave.id, aliceId);
+  check(
+    staleProfile?.isOnline === false,
+    "a stale heartbeat reads as offline even though is_online is still true"
+  );
+  await updatePresence(db, dave.id);
+  const freshProfile = await getUserProfileForViewer(db, dave.id, aliceId);
+  check(freshProfile?.isOnline === true, "a fresh heartbeat brings the user back online");
+
+  // ══ 5d. ACCOUNT DELETION ═══════════════════════════════════════════════════
+  // Deleting your account must not destroy conversations belonging to others.
+  section("5d. Account deletion preserves other people's data");
+
+  const [erin] = await db
+    .insert(schema.users)
+    .values({ email: "erin@example.com", username: "erin", name: "Erin Ellis" } as any)
+    .returning({ id: schema.users.id });
+  const [frank] = await db
+    .insert(schema.users)
+    .values({ email: "frank@example.com", username: "frank", name: "Frank Fox" } as any)
+    .returning({ id: schema.users.id });
+
+  // Erin starts the DM, so chats.created_by = erin — the exact case that used
+  // to wipe Frank's history when Erin deleted her account.
+  const chatEF = await createDirectChat(db, erin.id, frank.id);
+  await createMessage(db, chatEF, erin.id, "from erin");
+  const frankMsg = await createMessage(db, chatEF, frank.id, "from frank");
+  // Erin also owns a group that Frank is in.
+  const groupEF = await createGroupChat(db, erin.id, "Erin's group", [frank.id]);
+  // And a chat nobody else is in.
+  const soloChat = await createGroupChat(db, erin.id, "Solo", []);
+
+  await deleteUserAccount(db, erin.id);
+
+  check(!(await userExists(db, erin.id)), "the account itself is gone");
+  check(
+    (await db.select().from(schema.chats).where(eq(schema.chats.id, chatEF))).length === 1,
+    "the DM survives — it is Frank's history too, not only Erin's"
+  );
+  const survivingMessages = await db
+    .select()
+    .from(schema.messages)
+    .where(eq(schema.messages.chatId, chatEF));
+  check(
+    survivingMessages.some((m) => m.id === frankMsg.id),
+    "Frank's own messages are still there"
+  );
+  check(
+    survivingMessages.every((m) => m.senderId !== erin.id),
+    "Erin's messages are removed (her data, her deletion)"
+  );
+  check(
+    (await getParticipantRole(db, groupEF, frank.id)) === "owner",
+    "ownership of Erin's group passes to the remaining member"
+  );
+  const groupRow = await db.select().from(schema.chats).where(eq(schema.chats.id, groupEF));
+  check(
+    groupRow[0]?.createdBy === frank.id,
+    "chats.created_by is repointed so the FK stays valid"
+  );
+  check(
+    (await db.select().from(schema.chats).where(eq(schema.chats.id, soloChat))).length === 0,
+    "a chat with no remaining participants is cleaned up"
+  );
+  check(
+    (await isParticipant(db, chatEF, frank.id)) === true,
+    "Frank is still a participant of the surviving DM"
+  );
+
+  // ══ 5e. ATTACHMENT ACCESS ══════════════════════════════════════════════════
+  // Being signed in is not authorization: only participants of the chat an
+  // attachment was sent in may fetch its bytes.
+  section("5e. Private file access (canReadObjectKey)");
+
+  const secretKey = newObjectKey("image/png", "photo", aliceId);
+  const carolKey = newObjectKey("image/png", "photo", bob.id);
+  check(objectKeyUploader(secretKey) === aliceId, "the uploader is recoverable from the key");
+
+  check(
+    await canReadObjectKey(db, aliceId, secretKey),
+    "the uploader can read their own not-yet-sent upload"
+  );
+  check(
+    !(await canReadObjectKey(db, bob.id, secretKey)),
+    "another user cannot read someone else's unsent upload"
+  );
+
+  const mediaMsg = await createMessage(db, chatAB, aliceId, null, {
+    type: "photo",
+    attachments: [{ type: "photo", key: secretKey, url: `/api/files/${secretKey}` }],
+  });
+  check(!!mediaMsg.id, "a message with an attachment was created");
+  check(
+    await canReadObjectKey(db, aliceId, secretKey),
+    "the sender can still read the attachment after sending"
+  );
+  check(
+    await canReadObjectKey(db, bob.id, secretKey),
+    "the other participant of the chat can read it"
+  );
+  check(
+    !(await canReadObjectKey(db, dave.id, secretKey)),
+    "a signed-in non-participant is refused — this was the IDOR"
+  );
+  check(
+    !(await canReadObjectKey(db, dave.id, carolKey)),
+    "a stranger cannot read an unrelated unsent upload either"
+  );
+  check(
+    await canReadObjectKey(db, dave.id, "attachments/avatar/whatever.png"),
+    "avatars stay readable by any signed-in user (they are shown everywhere)"
+  );
+
   // ══ 6. REQUEST VALIDATION ══════════════════════════════════════════════════
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
@@ -842,7 +1084,9 @@ async function main() {
   // account-keyed (not IP-keyed) so a room behind one proxy IP doesn't share a
   // lockout bucket — see lib/auth-rate-limit.ts for the reasoning.
   section("8. Auth rate limiting (lib/auth-rate-limit.ts)");
-  resetRateLimits();
+  // Counters now live in a shared Postgres table (lib/rate-limit.ts) instead of
+  // a per-process Map, so the harness passes its own PGlite handle in.
+  await resetRateLimits(db);
 
   const mkReq = (path: string, body?: string, ip?: string) => {
     const headers: Record<string, string> = { "content-type": "application/json" };
@@ -871,7 +1115,7 @@ async function main() {
   let signInAllowed = 0;
   let signInBlocked = 0;
   for (let i = 0; i < SIGN_IN_MAX_PER_ACCOUNT + 2; i++) {
-    const res = await enforceAuthRateLimit(signInReq("target@example.com"));
+    const res = await enforceAuthRateLimit(signInReq("target@example.com"), db);
     if (res === null) signInAllowed++;
     else signInBlocked++;
   }
@@ -886,13 +1130,11 @@ async function main() {
   );
 
   // A different account on the same IP is unaffected (account-keyed, not IP).
-  const freshRes = await enforceAuthRateLimit(signInReq("other@example.com"));
+  const freshRes = await enforceAuthRateLimit(signInReq("other@example.com"), db);
   check(freshRes === null, "an untouched account on the same IP is not blocked");
 
   // Case/whitespace-normalised email shares the same bucket.
-  const upper = await enforceAuthRateLimit(
-    signInReq("TARGET@example.com")
-  );
+  const upper = await enforceAuthRateLimit(signInReq("TARGET@example.com"), db);
   check(upper !== null, "the same account keyed case-insensitively is throttled too");
 
   // Sign-up is throttled per IP to stop mass account creation.
@@ -904,7 +1146,8 @@ async function main() {
         "/api/auth/sign-up/email",
         JSON.stringify({ email: `spam${i}@example.com`, password: "x" }),
         "203.0.113.9"
-      )
+      ),
+      db
     );
     if (res === null) signUps++;
     else signUpBlocked++;
@@ -916,15 +1159,50 @@ async function main() {
   );
   check(
     (await enforceAuthRateLimit(
-      mkReq("/api/auth/sign-up/email", JSON.stringify({ email: "real@example.com", password: "x" }), "198.51.100.7")
+      mkReq("/api/auth/sign-up/email", JSON.stringify({ email: "real@example.com", password: "x" }), "198.51.100.7"),
+      db
     )) === null,
     "a different IP is still free to sign up"
   );
 
-  resetRateLimits();
+  await resetRateLimits(db);
   check(
-    (await enforceAuthRateLimit(signInReq("target@example.com"))) === null,
+    (await enforceAuthRateLimit(signInReq("target@example.com"), db)) === null,
     "resetting clears the buckets (harness isolation)"
+  );
+
+  // The counter is shared state, not per-process state: a second "instance"
+  // (a distinct call path using the same database) sees the same bucket. This
+  // is the property the in-memory Map could not provide.
+  await resetRateLimits(db);
+  for (let i = 0; i < SIGN_IN_MAX_PER_ACCOUNT; i++) {
+    await enforceAuthRateLimit(signInReq("shared@example.com"), db);
+  }
+  check(
+    (await consume(db, "signIn", "account:shared@example.com")).allowed === false,
+    "the limit is shared across callers (Postgres-backed, not per-process)"
+  );
+
+  // Non-auth limits are enforced by the same shared counter.
+  await resetRateLimits(db);
+  const sendRule = LIMITS.messageSend;
+  let sendAllowed = 0;
+  for (let i = 0; i < sendRule.max + 1; i++) {
+    if ((await consume(db, "messageSend", "user:abc")).allowed) sendAllowed++;
+  }
+  check(
+    sendAllowed === sendRule.max,
+    `message sending is capped at ${sendRule.max} per ${sendRule.windowSeconds}s per user`,
+    `allowed=${sendAllowed}`
+  );
+  check(
+    (await consume(db, "messageSend", "user:different")).allowed,
+    "a different user has their own message-send bucket"
+  );
+  check(
+    (await consume(db, "messageSend", "user:abc", Date.now() + sendRule.windowSeconds * 1000 + 1))
+      .allowed,
+    "the bucket resets once the window has elapsed"
   );
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

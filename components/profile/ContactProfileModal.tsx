@@ -5,6 +5,7 @@ import {
   useAddContact,
   useContacts,
   useRemoveContact,
+  useSetBlocked,
   useUserProfile,
 } from "@/lib/chat-queries";
 import { lastSeenText, userLabel } from "@/lib/chat-format";
@@ -31,6 +32,7 @@ export function ContactProfileModal({
   const { data: contacts } = useContacts();
   const addContact = useAddContact();
   const removeContact = useRemoveContact();
+  const setBlocked = useSetBlocked();
 
   const name = profile ? userLabel(profile) : "Loading…";
   const online = !!profile?.isOnline;
@@ -127,13 +129,55 @@ export function ContactProfileModal({
             )}
 
             {profile && !profile.isSelf && (
-              <button
-                onClick={toggleSaved}
-                disabled={toggling}
-                className="mt-3 w-full rounded-xl bg-accent py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
-              >
-                {isSaved ? "Remove from contacts" : "Add to contacts"}
-              </button>
+              <>
+                <button
+                  onClick={toggleSaved}
+                  disabled={toggling || !!profile.blocked}
+                  className="mt-3 w-full rounded-xl bg-accent py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
+                >
+                  {isSaved ? "Remove from contacts" : "Add to contacts"}
+                </button>
+
+                {/*
+                  Blocking is enforced server-side (DM creation, sending,
+                  reactions, group adds and search all consult it). This is
+                  simply the control that lets a user reach it.
+                */}
+                <button
+                  onClick={() => {
+                    if (!userId) return;
+                    const blocking = !profile.blocked;
+                    setBlocked.mutate(
+                      { userId, blocked: blocking },
+                      {
+                        onSuccess: () =>
+                          toast.success(blocking ? "Blocked" : "Unblocked"),
+                        onError: (err) =>
+                          toast.error((err as Error)?.message || "Couldn't update block"),
+                      }
+                    );
+                  }}
+                  disabled={setBlocked.isPending}
+                  className={`mt-2 w-full rounded-xl border py-2 text-sm font-semibold transition-colors disabled:opacity-50 ${
+                    profile.blocked
+                      ? "border-line text-ink hover:bg-white/[0.06]"
+                      : "border-danger/40 text-danger hover:bg-danger/10"
+                  }`}
+                >
+                  {setBlocked.isPending
+                    ? "Saving…"
+                    : profile.blocked
+                      ? "Unblock"
+                      : "Block user"}
+                </button>
+
+                {profile.blocked && (
+                  <p className="mt-2 text-center text-xs text-fog">
+                    You blocked this person. You can&apos;t message each other until you unblock
+                    them.
+                  </p>
+                )}
+              </>
             )}
           </div>
         </div>

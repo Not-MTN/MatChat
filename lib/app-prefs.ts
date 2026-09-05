@@ -46,6 +46,12 @@ export interface ChatPrefs {
   distanceUnits: DistanceUnits;
   twoStep: boolean;
   autoDeleteMessages: boolean;
+  /**
+   * @deprecated Removed in Phase 0. The passcode was stored in plaintext
+   * localStorage with a "0000" default and gated only a dismissible React
+   * overlay, so it secured nothing while claiming to lock the app. The key is
+   * kept in the type so previously-saved prefs still parse; nothing reads it.
+   */
   passcodeLock: boolean;
   loginEmail: string;
   autoDeleteAway: AutoDeleteAway;

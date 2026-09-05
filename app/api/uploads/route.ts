@@ -8,6 +8,8 @@ import {
   type StorageBackend,
 } from "@/lib/storage";
 import { requireUser, unauthorized } from "@/lib/api";
+import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 
 /** Uploads can carry a video; give the function room instead of the 10s default. */
 export const maxDuration = 60;
@@ -32,6 +34,11 @@ export const maxDuration = 60;
 export async function POST(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+
+  // Uploads consume storage and bandwidth, so they are capped per user before
+  // the (potentially large) body is even read.
+  const limited = await enforceLimit(db, "upload", `user:${user.id}`);
+  if (limited) return limited;
 
   let form: FormData;
   try {
@@ -69,7 +76,7 @@ export async function POST(req: NextRequest) {
   }
 
   const contentType = file.type || "application/octet-stream";
-  const key = newObjectKey(contentType, effKind);
+  const key = newObjectKey(contentType, effKind, user.id);
 
   let backend: StorageBackend;
   let url: string;

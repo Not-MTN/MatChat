@@ -1,23 +1,61 @@
 import { NextRequest, NextResponse } from "next/server";
+import { timingSafeEqual } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const dynamic = "force-dynamic";
 
-// POST /api/migrate?secret=XXX  or  header x-migrate-secret: XXX
-// Secret must match BETTER_AUTH_SECRET or MIGRATION_SECRET (if set).
-// This runs the drizzle migrations against the Neon DATABASE_URL.
-// It's idempotent — re-running is safe (already-exists errors are skipped).
-// Protected so not triggerable by anonymous users.
+/**
+ * POST /api/migrate — applies db/migrations against DATABASE_URL. Idempotent.
+ *
+ * Security notes (this endpoint mutates the production schema, so it is the
+ * most dangerous route in the app):
+ *
+ *  • POST only. It used to answer GET as well, which meant the secret was
+ *    pasted into a URL — landing in browser history, proxy logs and Referer
+ *    headers — and made the route reachable by a bare <img src> or a link,
+ *    i.e. trivially CSRF-able.
+ *  • The secret is read from a header only, never from the query string, and
+ *    compared with a constant-time comparison.
+ *  • Requires an explicit MIGRATION_SECRET. Falling back to BETTER_AUTH_SECRET
+ *    meant one leaked value both forged sessions and rewrote the schema; the
+ *    two now have separate blast radii.
+ *  • Disabled entirely unless ALLOW_RUNTIME_MIGRATIONS=1. Deploy-time
+ *    migrations (scripts/vercel-migrate.mjs) are the supported path; a live
+ *    HTTP schema-rewrite endpoint should not simply be sitting there in
+ *    production.
+ *  • Responses no longer enumerate the schema. The table list was a free map of
+ *    the database for anyone probing the endpoint; the route reports counts and
+ *    a boolean readiness flag instead.
+ */
+
+function migrationsEnabled(): boolean {
+  return process.env.ALLOW_RUNTIME_MIGRATIONS === "1";
+}
+
+/** Constant-time string compare that does not leak length via early exit. */
+function secretMatches(got: string, expected: string): boolean {
+  const a = Buffer.from(got);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) {
+    // Still burn a comparison so the timing profile does not distinguish
+    // "wrong length" from "wrong value".
+    timingSafeEqual(a, a);
+    return false;
+  }
+  return timingSafeEqual(a, b);
+}
 
 function isAuthorized(req: NextRequest): boolean {
-  const expected = process.env.MIGRATION_SECRET || process.env.BETTER_AUTH_SECRET;
+  const expected = process.env.MIGRATION_SECRET;
   if (!expected) return false;
-  const got = req.nextUrl.searchParams.get("secret") || req.headers.get("x-migrate-secret") || req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-  if (!got) return false;
-  // Constant-time-ish compare (not crypto-critical, but avoid timing leak)
-  return got === expected;
+  const header =
+    req.headers.get("x-migrate-secret") ||
+    req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ||
+    "";
+  if (!header) return false;
+  return secretMatches(header, expected);
 }
 
 function sanitizeUrl(raw: string): string {
@@ -28,21 +66,20 @@ function sanitizeUrl(raw: string): string {
   return s.replace(/&amp;/g, "&").replace(/&#38;/g, "&").replace(/\s+/g, "");
 }
 
-export async function GET(req: NextRequest) {
-  return handle(req);
-}
-
 export async function POST(req: NextRequest) {
-  return handle(req);
-}
-
-async function handle(req: NextRequest) {
-  if (!isAuthorized(req)) {
+  // Off unless explicitly switched on for this deployment.
+  if (!migrationsEnabled()) {
     return NextResponse.json(
-      {
-        error: "Unauthorized. Pass ?secret=<BETTER_AUTH_SECRET> or header x-migrate-secret. Set MIGRATION_SECRET in Vercel if you want a separate secret.",
-        hint: "GET /api/migrate?secret=YOUR_SECRET",
-      },
+      { error: "Not found" },
+      { status: 404, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  if (!isAuthorized(req)) {
+    // No hint about how to authenticate: an unauthenticated caller has no
+    // business learning the header name or which env var gates it.
+    return NextResponse.json(
+      { error: "Unauthorized" },
       { status: 401, headers: { "Cache-Control": "no-store" } }
     );
   }
@@ -125,25 +162,26 @@ async function handle(req: NextRequest) {
       }
     }
 
-    let tables: string[] = [];
+    // Readiness is checked without returning a map of the schema: only the
+    // three tables the app cannot start without are probed, and only as a
+    // boolean.
+    let okOverall = false;
     try {
-      const verify = await client.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename");
-      tables = verify.rows.map((r: { tablename: string }) => r.tablename);
-      log(`Tables after: ${tables.join(", ")}`);
+      const verify = await client.query(
+        "SELECT count(*)::int AS n FROM pg_tables WHERE schemaname='public' AND tablename IN ('users','sessions','accounts')"
+      );
+      okOverall = (verify.rows[0]?.n ?? 0) === 3;
     } catch (e) {
-      log(`Could not list tables: ${String(e).slice(0, 200)}`);
+      log(`Could not verify core tables: ${String(e).slice(0, 200)}`);
     }
-
-    const okOverall = tables.includes("users") && tables.includes("sessions") && tables.includes("accounts");
 
     return NextResponse.json(
       {
         ok: okOverall && failed === 0,
         summary: { ok, skipped, failed, total },
-        tables,
+        coreTablesPresent: okOverall,
         failures,
         logs,
-        hint: okOverall ? "Migrations applied. Try logging in again." : "Some tables still missing. Check failures.",
       },
       { headers: { "Cache-Control": "no-store" } }
     );

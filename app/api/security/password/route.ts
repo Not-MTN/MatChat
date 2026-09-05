@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { badRequest, readBody, requireUser, unauthorized } from "@/lib/api";
+import { db } from "@/lib/db";
 import { changePasswordSchema } from "@/lib/validation";
+import { enforceLimit } from "@/lib/rate-limit";
 
 /**
  * POST /api/security/password — change the signed-in user's password.
@@ -14,6 +16,11 @@ import { changePasswordSchema } from "@/lib/validation";
 export async function POST(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+
+  // Each attempt verifies the current password, so this is a password oracle
+  // for anyone holding a stolen session cookie. Throttled per account.
+  const limited = await enforceLimit(db, "passwordChange", `user:${user.id}`);
+  if (limited) return limited;
 
   const parsed = await readBody(req, changePasswordSchema);
   if (!parsed.ok) return parsed.response;

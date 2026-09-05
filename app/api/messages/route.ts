@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
   createMessage,
@@ -10,7 +11,7 @@ import {
   mayPostInChat,
 } from "@/lib/queries";
 import { listMessagesQuerySchema, sendMessageSchema } from "@/lib/validation";
-import { forbidden, readBody, readQuery, requireUser, unauthorized } from "@/lib/api";
+import { forbidden, readBody, readQuery, requireUnlockedUser } from "@/lib/api";
 
 /**
  * GET /api/messages?chatId=… — messages of a chat, oldest-first.
@@ -23,8 +24,9 @@ import { forbidden, readBody, readQuery, requireUser, unauthorized } from "@/lib
  * belonging to someone else must not leak history.
  */
 export async function GET(req: NextRequest) {
-  const user = await requireUser(req);
-  if (!user) return unauthorized();
+  const gate = await requireUnlockedUser(req);
+  if (!gate.ok) return gate.response;
+  const user = gate.user;
 
   const parsed = readQuery(req, listMessagesQuerySchema);
   if (!parsed.ok) return parsed.response;
@@ -45,16 +47,37 @@ export async function GET(req: NextRequest) {
  * POST /api/messages — send a message into a chat the caller belongs to.
  */
 export async function POST(req: NextRequest) {
-  const user = await requireUser(req);
-  if (!user) return unauthorized();
+  const gate = await requireUnlockedUser(req);
+  if (!gate.ok) return gate.response;
+  const user = gate.user;
+
+  // Per-user send ceiling: comfortably above human typing speed, far below what
+  // a script needs to flood a chat.
+  const limited = await enforceLimit(db, "messageSend", `user:${user.id}`);
+  if (limited) return limited;
 
   const parsed = await readBody(req, sendMessageSchema);
   if (!parsed.ok) return parsed.response;
 
   const { chatId, content, type, replyToId, attachments } = parsed.data;
 
-  // Members of a DM/group may post; in a broadcast channel only the owner may.
+  // Members of a DM/group may post; in a broadcast channel only the owner may;
+  // a DM where either side has blocked the other accepts nothing from either.
   const post = await mayPostInChat(db, chatId, user.id);
+  if (post === "blocked") {
+    return NextResponse.json(
+      { error: "You have blocked this person. Unblock them to send a message." },
+      { status: 403 }
+    );
+  }
+  if (post === "blocked-by") {
+    // Deliberately vague: confirming "they blocked you" is information the
+    // blocker did not choose to share.
+    return NextResponse.json(
+      { error: "You can't send messages to this person." },
+      { status: 403 }
+    );
+  }
   if (post !== "ok") return forbidden();
   if (replyToId) {
     const replied = await getMessageForUser(db, replyToId, user.id);

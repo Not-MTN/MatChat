@@ -1,8 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { leaveChat, setChatArchived, setChatFolder, setChatMuted, setChatPinned } from "@/lib/queries";
-import { requireUser, unauthorized, notFound, readBody } from "@/lib/api";
+import { badRequest, requireUnlockedUser, notFound, readBody } from "@/lib/api";
 import { z } from "zod";
+
+/**
+ * Route params are user input just like a body is. Without this, a non-UUID
+ * chat id reached Postgres and blew up as an unhandled `invalid input syntax
+ * for type uuid` — a 500 that leaks the driver error shape for what is simply a
+ * malformed request. Validated up front, it is a clean 400.
+ */
+async function readChatId(ctx: { params: Promise<{ chatId: string }> }): Promise<string | null> {
+  const { chatId } = await ctx.params;
+  return z.uuid().safeParse(chatId).success ? chatId : null;
+}
 
 const patchSchema = z.object({
   pinned: z.boolean().optional(),
@@ -15,9 +26,11 @@ export async function PATCH(
   req: NextRequest,
   ctx: { params: Promise<{ chatId: string }> }
 ) {
-  const user = await requireUser(req);
-  if (!user) return unauthorized();
-  const { chatId } = await ctx.params;
+  const gate = await requireUnlockedUser(req);
+  if (!gate.ok) return gate.response;
+  const user = gate.user;
+  const chatId = await readChatId(ctx);
+  if (!chatId) return badRequest("Invalid chat id");
   const parsed = await readBody(req, patchSchema);
   if (!parsed.ok) return parsed.response;
   if (parsed.data.pinned !== undefined) {
@@ -43,9 +56,11 @@ export async function DELETE(
   req: NextRequest,
   ctx: { params: Promise<{ chatId: string }> }
 ) {
-  const user = await requireUser(req);
-  if (!user) return unauthorized();
-  const { chatId } = await ctx.params;
+  const gate = await requireUnlockedUser(req);
+  if (!gate.ok) return gate.response;
+  const user = gate.user;
+  const chatId = await readChatId(ctx);
+  if (!chatId) return badRequest("Invalid chat id");
   const ok = await leaveChat(db, chatId, user.id);
   if (!ok) return notFound("Chat");
   return NextResponse.json({ ok: true });

@@ -16,6 +16,7 @@ import type {
 import {
   CHATS_POLL_MS,
   MESSAGES_POLL_MS,
+  PRESENCE_HEARTBEAT_MS,
   MIN_SEARCH_QUERY,
   SEARCH_DEBOUNCE_MS,
 } from "@/lib/constants";
@@ -829,7 +830,9 @@ export function useRemoveChannelMember(chatId: string | null) {
 }
 
 /** Presence heartbeat interval. */
-const PRESENCE_INTERVAL_MS = 25_000;
+// The offline threshold in lib/constants.ts is expressed as a multiple of this
+// interval, so the two must not drift apart — hence one shared constant.
+const PRESENCE_INTERVAL_MS = PRESENCE_HEARTBEAT_MS;
 
 /**
  * While the authenticated shell is mounted, ping /api/presence now, on window
@@ -856,6 +859,35 @@ export function usePresenceHeartbeat() {
 }
 
 /** A contact's public profile for the profile drawer. */
+/**
+ * Block or unblock someone.
+ *
+ * Blocking already had storage and a settings list, but no way to actually
+ * block a person from their profile — so the enforcement added in Phase 0 was
+ * unreachable for a normal user. Both the profile and the chat list depend on
+ * the outcome, so both are invalidated.
+ */
+export function useSetBlocked() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ userId, blocked }: { userId: string; blocked: boolean }) => {
+      const res = await fetch("/api/blocked", {
+        method: blocked ? "POST" : "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new ApiError(res.status, body?.error ?? "Couldn't update block");
+      return body as { ok?: boolean; removed?: boolean };
+    },
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.userProfile(vars.userId) });
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      queryClient.invalidateQueries({ queryKey: chatKeys.contacts });
+    },
+  });
+}
+
 export function useUserProfile(userId: string | null) {
   return useQuery({
     queryKey: chatKeys.userProfile(userId ?? ""),

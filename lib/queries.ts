@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, like, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import {
   attachments,
@@ -62,6 +62,8 @@ import type {
   UserPrivacy,
 } from "@/lib/chat-format";
 import { DEFAULT_PRIVACY } from "@/lib/chat-format";
+import { PRESENCE_ONLINE_THRESHOLD_MS } from "@/lib/constants";
+import { objectKeyUploader } from "@/lib/storage";
 
 // ── Privacy ──────────────────────────────────────────────────────────────────
 // Privacy preferences live in the users.privacy_settings JSON column. The value
@@ -84,15 +86,116 @@ export function parsePrivacySettings(raw: string | null): UserPrivacy {
 
 /**
  * Record that a user is active right now. Called by a light presence heartbeat
- * from the client so that isOnline/lastSeen stay current — which is what the
- * last-seen privacy settings actually gate. No automatic offline here; apps
- * that need it flip isOnline off after a stale heartbeat or on sign-out.
+ * from the client so that last-seen stays current — which is what the last-seen
+ * privacy settings actually gate.
+ *
+ * Only the timestamp matters. See isPresenceOnline: "online" is DERIVED from
+ * how recent this value is, never read from the boolean column, because a
+ * closed tab / crashed browser / dropped connection never sends a goodbye and
+ * would otherwise leave the flag stuck at true forever. `is_online` is still
+ * written so the column does not drift into nonsense for anything reading the
+ * table directly, but no application read path depends on it.
  */
 export async function updatePresence(db: Db, userId: string): Promise<void> {
   await db
     .update(users)
     .set({ isOnline: true, lastSeen: new Date() })
     .where(eq(users.id, userId));
+}
+
+/**
+ * Whether a user counts as online, derived purely from their last heartbeat.
+ *
+ * This is the single definition used by every read path (chat list, profiles,
+ * contacts), so all of them agree and none of them can go stale. It needs no
+ * background sweep and gives the same answer on every server instance.
+ */
+export function isPresenceOnline(
+  lastSeen: Date | string | null | undefined,
+  now: number = Date.now()
+): boolean {
+  if (!lastSeen) return false;
+  const then = lastSeen instanceof Date ? lastSeen.getTime() : new Date(lastSeen).getTime();
+  if (Number.isNaN(then)) return false;
+  return now - then < PRESENCE_ONLINE_THRESHOLD_MS;
+}
+
+// ── Blocking ─────────────────────────────────────────────────────────────────
+
+/**
+ * The blocking relationship between two users, resolved in ONE query.
+ *
+ * `blocked`   — the actor has blocked the target (the actor's own choice).
+ * `blockedBy` — the target has blocked the actor (the actor must be stopped).
+ *
+ * Everything that needs a blocking decision goes through this or the
+ * canInteractWithUser wrapper below, rather than re-implementing the lookup, so
+ * there is exactly one place where the rule lives.
+ */
+export type BlockRelation = { blocked: boolean; blockedBy: boolean };
+
+export async function getBlockRelation(
+  db: Db,
+  actorId: string,
+  targetId: string
+): Promise<BlockRelation> {
+  if (actorId === targetId) return { blocked: false, blockedBy: false };
+  const rows = await db
+    .select({ owner: blockedUsers.ownerUserId, blocked: blockedUsers.blockedUserId })
+    .from(blockedUsers)
+    .where(
+      or(
+        and(eq(blockedUsers.ownerUserId, actorId), eq(blockedUsers.blockedUserId, targetId)),
+        and(eq(blockedUsers.ownerUserId, targetId), eq(blockedUsers.blockedUserId, actorId))
+      )
+    );
+  return {
+    blocked: rows.some((r) => r.owner === actorId),
+    blockedBy: rows.some((r) => r.owner === targetId),
+  };
+}
+
+/** Outcome of an interaction authorization check. */
+export type InteractOutcome = "ok" | "blocked" | "blocked-by";
+
+/**
+ * Central authorization gate for one user acting on another: starting a DM,
+ * sending into a DM, saving a contact, adding someone to a group, subscribing
+ * to their channel.
+ *
+ * Blocking is symmetric for *interaction* even though it is one-directional as
+ * a setting: if either side has blocked the other, neither may open a new line
+ * of contact. A blocker who could still be messaged by the person they blocked
+ * would make the feature pointless, and a blocker who could still message their
+ * target would make it a harassment vector.
+ */
+export async function canInteractWithUser(
+  db: Db,
+  actorId: string,
+  targetId: string
+): Promise<InteractOutcome> {
+  if (actorId === targetId) return "ok";
+  const rel = await getBlockRelation(db, actorId, targetId);
+  if (rel.blockedBy) return "blocked-by";
+  if (rel.blocked) return "blocked";
+  return "ok";
+}
+
+/**
+ * Every user id that `viewerId` has blocked or been blocked by, in one query.
+ *
+ * Used where a *set* of people has to be filtered at once (user search, adding
+ * group members, listing DM peers) so those paths stay at one round trip
+ * instead of one per candidate.
+ */
+export async function blockedUserIds(db: Db, viewerId: string): Promise<Set<string>> {
+  const rows = await db
+    .select({ owner: blockedUsers.ownerUserId, blocked: blockedUsers.blockedUserId })
+    .from(blockedUsers)
+    .where(or(eq(blockedUsers.ownerUserId, viewerId), eq(blockedUsers.blockedUserId, viewerId)));
+  const out = new Set<string>();
+  for (const r of rows) out.add(r.owner === viewerId ? r.blocked : r.owner);
+  return out;
 }
 
 /** Whether a scope is revealed to someone who is (or isn't) a contact. */
@@ -244,7 +347,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         displayName: p.displayName,
         image: p.image,
         bio: p.bio,
-        isOnline: revealed ? p.isOnline : false,
+        isOnline: revealed ? isPresenceOnline(p.lastSeen) : false,
         lastSeen: revealed ? p.lastSeen?.toISOString() ?? null : null,
       });
     }
@@ -339,9 +442,20 @@ export async function getUserProfileForViewer(
   if (!row) return null;
 
   const isSelf = userId === viewerId;
-  const contact = isSelf || (await areContacts(db, userId, viewerId));
+
+  // Blocking outranks every other visibility rule. `blockedBy` (the profile's
+  // owner has blocked the viewer) hides presence and personal detail exactly as
+  // a "nobody" privacy scope would — someone you blocked should not keep
+  // watching you come online. `blocked` (the viewer blocked them) hides nothing
+  // extra; it is surfaced so the UI can show "Unblock" instead of "Message".
+  const { blocked, blockedBy } = isSelf
+    ? { blocked: false, blockedBy: false }
+    : await getBlockRelation(db, viewerId, userId);
+
+  const contact = isSelf || (blockedBy ? false : await areContacts(db, userId, viewerId));
   const revealed =
-    isSelf || revealActivity(parsePrivacySettings(row.privacySettings).lastSeen, contact);
+    isSelf ||
+    (!blockedBy && revealActivity(parsePrivacySettings(row.privacySettings).lastSeen, contact));
   const sharedChatCount = isSelf ? undefined : await countSharedChats(db, userId, viewerId);
   const privacy = parsePrivacySettings(row.privacySettings);
   type Who = "everyone" | "contacts" | "nobody";
@@ -350,7 +464,7 @@ export async function getUserProfileForViewer(
     if (extra === "everyone" || extra === "contacts" || extra === "nobody") return extra;
     return fallback;
   };
-  const show = (scope: Who) => isSelf || revealActivity(scope, contact);
+  const show = (scope: Who) => isSelf || (!blockedBy && revealActivity(scope, contact));
 
   return {
     id: row.id,
@@ -369,11 +483,13 @@ export async function getUserProfileForViewer(
     birthday: show(who("birthday", "contacts")) ? row.birthday : null,
     personalChannelId: row.personalChannelId,
     personalChannel: await resolvePersonalChannel(db, row.personalChannelId),
-    isOnline: revealed ? row.isOnline : false,
+    isOnline: revealed ? isPresenceOnline(row.lastSeen) : false,
     lastSeen: revealed ? row.lastSeen?.toISOString() ?? null : null,
     createdAt: row.createdAt.toISOString(),
     isSelf,
     sharedChatCount,
+    blocked,
+    blockedBy,
   };
 }
 
@@ -440,7 +556,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     personalChannelId: row.personalChannelId,
     personalChannel: await resolvePersonalChannel(db, row.personalChannelId),
     email: row.email,
-    isOnline: row.isOnline,
+    isOnline: isPresenceOnline(row.lastSeen),
     lastSeen: row.lastSeen?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     isSelf: true,
@@ -1091,6 +1207,26 @@ export async function deleteMessageAttachments(
   return rows.map((r) => r.key).filter((k): k is string => !!k);
 }
 
+export type ReactOutcome = "ok" | "not-found" | "blocked";
+
+/**
+ * Whether `userId` may still interact with the chat a message belongs to.
+ *
+ * Reacting to (or pinning) a message in a DM is an interaction with the other
+ * person, so it has to respect blocking the same way sending does. Group and
+ * channel messages are unaffected — see the reasoning in mayPostInChat.
+ */
+export async function mayInteractWithChat(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<boolean> {
+  if ((await chatType(db, chatId)) !== "direct") return true;
+  const peer = await directChatPeer(db, chatId, userId);
+  if (!peer) return true;
+  return (await canInteractWithUser(db, userId, peer)) === "ok";
+}
+
 export async function toggleReaction(
   db: Db,
   messageId: string,
@@ -1099,6 +1235,7 @@ export async function toggleReaction(
 ): Promise<MessageRow | null> {
   const existing = await getMessageForUser(db, messageId, userId);
   if (!existing || existing.deletedAt) return null;
+  if (!(await mayInteractWithChat(db, existing.chatId, userId))) return null;
 
   const [current] = await db
     .select({ id: reactions.id })
@@ -1142,6 +1279,16 @@ export async function searchUsers(
   const capped = normalizeLimit(limit, 10, MAX_SEARCH_RESULTS);
   const pattern = `%${term}%`;
 
+  // People the searcher has blocked, or who blocked them, are excluded: search
+  // is the entry point to starting a chat, and offering a result that every
+  // write path will then refuse is worse than not showing it. Fetched first so
+  // the exclusion happens in SQL and the LIMIT still returns a full page.
+  const barred = await blockedUserIds(db, excludeUserId);
+  const excluded = [excludeUserId, ...barred];
+
+  // ILIKE, not LIKE: usernames and names are stored with their original casing,
+  // so a case-sensitive match made "Alice" unfindable by typing "alice" — the
+  // way virtually everyone types a search. Ordering by username is unchanged.
   return db
     .select({
       id: users.id,
@@ -1155,12 +1302,67 @@ export async function searchUsers(
     .where(
       and(
         eq(users.accountStatus, "active"),
-        ne(users.id, excludeUserId),
-        or(like(users.username, pattern), like(users.name, pattern), like(users.displayName, pattern))
+        notInArray(users.id, excluded),
+        or(
+          ilike(users.username, pattern),
+          ilike(users.name, pattern),
+          ilike(users.displayName, pattern)
+        )
       )
     )
     .orderBy(users.username)
     .limit(capped);
+}
+
+// ── Attachment access control ────────────────────────────────────────────────
+
+/**
+ * Whether `viewerId` is allowed to download the stored object `key`.
+ *
+ * Being signed in is NOT enough. Attachment keys are unguessable UUIDs, but
+ * "unguessable" is not an authorization model: keys travel through message
+ * payloads, logs, and browser history, and anyone who obtains one could
+ * previously fetch someone else's private photo from any account.
+ *
+ * The chain enforced here is: key → attachment → message → chat → the viewer is
+ * a participant of that chat. If several attachments share a key (they don't,
+ * but the schema does not forbid it), access to any one of them is enough.
+ *
+ * Two extra allowances, both deliberate:
+ *   • A key that is not attached to any message yet is readable only by the
+ *     user who uploaded it (encoded in the key by newObjectKey). This covers
+ *     the upload-preview window before the message is sent.
+ *   • Avatars are public by design — they are shown next to every message and
+ *     in search results — so `attachments/avatar/...` is readable by any signed
+ *     in user. This is the one intentional exception, not an oversight.
+ */
+export async function canReadObjectKey(
+  db: Db,
+  viewerId: string,
+  key: string
+): Promise<boolean> {
+  if (key.startsWith("attachments/avatar/")) return true;
+
+  const rows = await db
+    .select({ chatId: messages.chatId })
+    .from(attachments)
+    .innerJoin(messages, eq(messages.id, attachments.messageId))
+    .where(eq(attachments.key, key));
+
+  if (rows.length === 0) {
+    // Not referenced by any message: only the uploader may read it.
+    return objectKeyUploader(key) === viewerId;
+  }
+
+  const chatIds = Array.from(new Set(rows.map((r) => r.chatId)));
+  const [member] = await db
+    .select({ id: chatParticipants.id })
+    .from(chatParticipants)
+    .where(
+      and(inArray(chatParticipants.chatId, chatIds), eq(chatParticipants.userId, viewerId))
+    )
+    .limit(1);
+  return !!member;
 }
 
 // ── Security / active sessions ───────────────────────────────────────────────
@@ -1585,7 +1787,7 @@ export async function mayPostInChat(
   db: Db,
   chatId: string,
   userId: string
-): Promise<"ok" | "no-member" | "read-only-channel"> {
+): Promise<"ok" | "no-member" | "read-only-channel" | "blocked" | "blocked-by"> {
   const type = await chatType(db, chatId);
   if (!type) return "no-member";
 
@@ -1593,7 +1795,37 @@ export async function mayPostInChat(
   if (!role) return "no-member";
 
   if (type === "channel") return role === "owner" ? "ok" : "read-only-channel";
+
+  // A direct chat between two people who have blocked each other must not
+  // accept new messages from either side. The DM row still exists (blocking is
+  // not deletion, and unblocking restores the conversation), so the check has
+  // to happen on write rather than by removing membership. Group chats are
+  // deliberately unaffected: blocking is a personal boundary, not a veto over
+  // shared rooms — Telegram behaves the same way.
+  if (type === "direct") {
+    const peer = await directChatPeer(db, chatId, userId);
+    if (peer) {
+      const relation = await canInteractWithUser(db, userId, peer);
+      if (relation === "blocked") return "blocked";
+      if (relation === "blocked-by") return "blocked-by";
+    }
+  }
+
   return "ok";
+}
+
+/** The other participant of a direct chat, or null if it isn't a 1:1 chat. */
+export async function directChatPeer(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<string | null> {
+  const [row] = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), ne(chatParticipants.userId, userId)))
+    .limit(1);
+  return row?.userId ?? null;
 }
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
@@ -1664,7 +1896,7 @@ export async function listContacts(db: Db, viewerId: string): Promise<ContactSum
       displayName: r.displayName,
       image: r.image,
       bio: r.bio,
-      isOnline: revealed ? r.isOnline : false,
+      isOnline: revealed ? isPresenceOnline(r.lastSeen) : false,
       lastSeen: revealed ? r.lastSeen?.toISOString() ?? null : null,
       addedAt: r.addedAt.toISOString(),
       chatId: directChat.get(r.userId) ?? null,
@@ -2041,14 +2273,84 @@ export async function setTwoStepHash(db: Db, userId: string, hash: string | null
     });
 }
 
+/**
+ * Permanently delete an account.
+ *
+ * The previous implementation deleted every chat where `chats.created_by`
+ * pointed at the departing user. Because `createDirectChat` records the
+ * *initiator* as the creator, deleting your account wiped whole conversations
+ * out from under the people you had messaged first — their own messages, sent
+ * from their own account, vanished from their history. That is other people's
+ * data, and destroying it is not something a user consents to when they delete
+ * their own account.
+ *
+ * What happens now:
+ *   • The user's rows cascade away via existing FKs — their sessions, accounts,
+ *     settings, contacts, blocks, login events, reactions, read receipts, their
+ *     participant rows, and the messages they sent (with their attachments).
+ *     Removing their own messages is the intended, privacy-correct outcome.
+ *   • Chats that still have other participants SURVIVE. Ownership of
+ *     `created_by` is handed to the longest-serving remaining participant so
+ *     the row keeps a valid reference (the FK is ON DELETE NO ACTION, so it
+ *     must be repointed before the user row can go) and so groups/channels stay
+ *     administrable.
+ *   • Chats left with no other participant are deleted, exactly as the
+ *     "last member leaves" path in removeGroupMember does — nobody could ever
+ *     reach them again, so they would linger forever.
+ *
+ * Ordering matters and there is no transaction available (the Neon HTTP driver
+ * has no multi-statement transactions), so the steps are individually safe and
+ * idempotent: repoint/delete chats first, then delete the user. A failure part
+ * way through leaves a consistent database that a retry finishes.
+ */
 export async function deleteUserAccount(db: Db, userId: string): Promise<void> {
-  const owned = await db
-    .select({ id: chats.id })
-    .from(chats)
-    .where(eq(chats.createdBy, userId));
-  if (owned.length > 0) {
-    await db.delete(chats).where(inArray(chats.id, owned.map((c) => c.id)));
+  // Every chat the user participates in, plus any they created (they may have
+  // already left a group whose created_by still points at them).
+  const memberships = await db
+    .select({ chatId: chatParticipants.chatId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.userId, userId));
+  const created = await db.select({ id: chats.id }).from(chats).where(eq(chats.createdBy, userId));
+
+  const candidates = Array.from(
+    new Set([...memberships.map((m) => m.chatId), ...created.map((c) => c.id)])
+  );
+
+  const emptied: string[] = [];
+  for (const chatId of candidates) {
+    // Longest-serving participant who is NOT the departing user.
+    const [heir] = await db
+      .select({ userId: chatParticipants.userId })
+      .from(chatParticipants)
+      .where(and(eq(chatParticipants.chatId, chatId), ne(chatParticipants.userId, userId)))
+      .orderBy(asc(chatParticipants.joinedAt))
+      .limit(1);
+
+    if (!heir) {
+      // Nobody else is in this chat — it becomes unreachable, so remove it.
+      // Cascades take its participants, messages, attachments and reactions.
+      emptied.push(chatId);
+      continue;
+    }
+
+    // Someone remains: keep the conversation and repoint the creator reference.
+    await db.update(chats).set({ createdBy: heir.userId }).where(eq(chats.id, chatId));
+
+    // If the departing user held the owner role, promote the heir so groups and
+    // channels are not left without anyone who can administer them.
+    const role = await getParticipantRole(db, chatId, userId);
+    if (role === "owner") {
+      await db
+        .update(chatParticipants)
+        .set({ role: "owner" })
+        .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, heir.userId)));
+    }
   }
+
+  if (emptied.length > 0) {
+    await db.delete(chats).where(inArray(chats.id, emptied));
+  }
+
   await db.delete(users).where(eq(users.id, userId));
 }
 

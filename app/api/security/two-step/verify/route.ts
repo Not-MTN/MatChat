@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { getTwoStepHash } from "@/lib/queries";
 import { twoStepVerifySchema } from "@/lib/validation";
 import { badRequest, readBody, requireSession, unauthorized } from "@/lib/api";
@@ -13,6 +14,12 @@ import {
 export async function POST(req: NextRequest) {
   const { user, token } = await requireSession(req);
   if (!user || !token) return unauthorized();
+
+  // This endpoint checks a secret, so it is guessable by repetition. The
+  // two-step password is short by design, which makes throttling essential.
+  const limited = await enforceLimit(db, "securityOp", `user:${user.id}`);
+  if (limited) return limited;
+
   const parsed = await readBody(req, twoStepVerifySchema);
   if (!parsed.ok) return parsed.response;
   const hash = await getTwoStepHash(db, user.id);

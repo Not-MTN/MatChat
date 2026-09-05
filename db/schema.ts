@@ -1,4 +1,4 @@
-import { customType, pgTable, text, timestamp, boolean, integer, uuid, index, uniqueIndex } from "drizzle-orm/pg-core";
+import { bigint, customType, pgTable, text, timestamp, boolean, integer, uuid, index, uniqueIndex } from "drizzle-orm/pg-core";
 
 /**
  * A Postgres `bytea` column. Drizzle has no built-in binary column type, so the
@@ -150,6 +150,9 @@ export const chatParticipants = pgTable("chat_participants", {
   lastReadAt: timestamp("last_read_at", { withTimezone: true }),
 }, (table) => ({
   chatUserUnique: uniqueIndex("chat_participants_chat_user_idx").on(table.chatId, table.userId),
+  // "Which chats is this user in?" — the unique index above leads with chat_id,
+  // so it cannot serve a lookup by user. See migration 0008.
+  userIdx: index("chat_participants_user_id_idx").on(table.userId),
 }));
 
 export const messages = pgTable("messages", {
@@ -168,6 +171,13 @@ export const messages = pgTable("messages", {
   chatIdx: index("messages_chat_idx").on(table.chatId),
   createdAtIdx: index("messages_created_at_idx").on(table.createdAt),
   pinnedChatIdx: index("messages_pinned_chat_idx").on(table.chatId, table.pinnedAt),
+  senderIdx: index("messages_sender_id_idx").on(table.senderId),
+  // Matches the pagination keyset exactly: newest-first within a chat.
+  chatCreatedIdIdx: index("messages_chat_created_id_idx").on(
+    table.chatId,
+    table.createdAt.desc(),
+    table.id.desc()
+  ),
 }));
 
 export const attachments = pgTable("attachments", {
@@ -188,7 +198,10 @@ export const attachments = pgTable("attachments", {
   /** Playback length in milliseconds for audio/video attachments. */
   duration: integer("duration"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+}, (table) => ({
+  // Attachments are always fetched by their parent message(s).
+  messageIdx: index("attachments_message_id_idx").on(table.messageId),
+}));
 
 export const reactions = pgTable("reactions", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -298,4 +311,25 @@ export const loginEvents = pgTable("login_events", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   userIdx: index("login_events_user_idx").on(table.userId),
+}));
+
+/**
+ * Shared rate-limit counters.
+ *
+ * The limiter used to keep its window in a per-process Map, which on serverless
+ * gives every instance its own independent allowance and resets whenever an
+ * instance is recycled. These rows put the counter in the one place all
+ * instances already agree on. Each bucket is a fixed window: `windowStart` plus
+ * a hit count, advanced by a single atomic upsert (the Neon HTTP driver has no
+ * multi-statement transactions, so read-then-write would race).
+ */
+export const rateLimits = pgTable("rate_limits", {
+  /** Bucket identity, e.g. "signin:account:a@b.com" or "send:<userId>". */
+  key: text("key").primaryKey(),
+  /** Start of the current window, epoch milliseconds. */
+  windowStart: bigint("window_start", { mode: "number" }).notNull(),
+  hits: integer("hits").default(0).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  updatedAtIdx: index("rate_limits_updated_at_idx").on(table.updatedAt),
 }));

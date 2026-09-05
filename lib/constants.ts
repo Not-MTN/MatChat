@@ -83,3 +83,28 @@ export function maxBytesFor(kind: AttachmentKind): number {
 export const MESSAGES_POLL_MS = 2000;
 export const CHATS_POLL_MS = 5000;
 export const SEARCH_DEBOUNCE_MS = 250;
+
+/* ── Presence ────────────────────────────────────────────────────────────── */
+
+/**
+ * How often an open client pings POST /api/presence.
+ *
+ * Shared with lib/chat-queries.ts (the heartbeat) so the threshold below can be
+ * expressed as a multiple of it instead of being guessed in two places.
+ */
+export const PRESENCE_HEARTBEAT_MS = 25_000;
+
+/**
+ * How recent `users.last_seen` must be for a user to count as online.
+ *
+ * Presence is DERIVED from this timestamp, never from a stored boolean: a
+ * browser that is closed, crashes, or loses its network sends no "goodbye", so
+ * any flag-based model leaves people online forever (which is exactly the bug
+ * this replaces). A timestamp comparison self-heals, needs no background job,
+ * and gives every server instance the same answer.
+ *
+ * Two missed heartbeats plus a margin — long enough that a slow request or a
+ * brief tab freeze does not flicker someone offline, short enough that closing
+ * a tab clears presence in about a minute.
+ */
+export const PRESENCE_ONLINE_THRESHOLD_MS = PRESENCE_HEARTBEAT_MS * 2 + 10_000;

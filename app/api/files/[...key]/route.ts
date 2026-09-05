@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getObject } from "@/lib/storage";
-import { requireUser, unauthorized } from "@/lib/api";
+import { db } from "@/lib/db";
+import { getObject, isValidObjectKey } from "@/lib/storage";
+import { canReadObjectKey } from "@/lib/queries";
+import { forbidden, requireUser, unauthorized } from "@/lib/api";
 
 /**
  * GET /api/files/[...key] — streams a stored attachment back to the browser.
@@ -9,7 +11,12 @@ import { requireUser, unauthorized } from "@/lib/api";
  * When S3-compatible storage or Vercel Blob is configured, attachment URLs
  * point straight at the object store instead and this route is rarely hit
  * (it still works, by proxying the object, so rows written before a backend was
- * connected keep loading). Access is authenticated like every other endpoint.
+ * connected keep loading).
+ *
+ * Being signed in is not sufficient: the caller must be a participant of a chat
+ * where the object was actually sent (or be the person who uploaded it and has
+ * not sent it yet). See canReadObjectKey for the full rule. Without that check
+ * any account could stream any other account's private media by key alone.
  */
 export async function GET(
   req: NextRequest,
@@ -20,6 +27,16 @@ export async function GET(
 
   const { key } = await ctx.params;
   const joined = key.map(decodeURIComponent).join("/");
+  if (!isValidObjectKey(joined)) {
+    return NextResponse.json({ error: "File not found" }, { status: 404 });
+  }
+
+  if (!(await canReadObjectKey(db, user.id, joined))) {
+    // 403 rather than 404: the key space is not a secret we are protecting, the
+    // content is, and a distinct status keeps genuine "deleted file" 404s
+    // meaningful for the client.
+    return forbidden();
+  }
 
   const obj = await getObject(joined);
   if (!obj) return NextResponse.json({ error: "File not found" }, { status: 404 });

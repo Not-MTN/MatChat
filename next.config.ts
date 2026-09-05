@@ -15,6 +15,17 @@ const nextConfig: NextConfig = {
     "*.e2b.app",
     ...(process.env.MATCHAT_DEV_ORIGINS ? process.env.MATCHAT_DEV_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean) : []),
   ],
+
+  experimental: {
+    /**
+     * Because this app routes requests through proxy.ts, Next buffers request
+     * bodies and truncates them past 10MB by default — which silently capped
+     * every upload far below the per-kind limits in lib/constants.ts (video is
+     * 200MB). Keep this at or above MAX_ANY_UPLOAD_BYTES so /api/uploads gets
+     * the whole body and can enforce its own limits honestly.
+     */
+    proxyClientMaxBodySize: 200 * 1024 * 1024,
+  },
 };
 
 export default nextConfig;

@@ -15,6 +15,11 @@ export const MIN_SEARCH_QUERY = 2;
 export const MAX_SEARCH_RESULTS = 20;
 export const DEFAULT_SEARCH_RESULTS = 10;
 
+/** A single message can notify at most this many mentioned people. */
+export const MAX_MENTIONS_PER_MESSAGE = 20;
+/** How many chats one forward action may target at once. */
+export const MAX_FORWARD_TARGETS = 10;
+
 /** Hard cap on a single message body. Stored in a `text` column, so this is a
  *  product/abuse limit rather than a database one. */
 export const MAX_MESSAGE_LENGTH = 4000;

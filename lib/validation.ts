@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  MAX_FORWARD_TARGETS,
   MAX_GROUP_MEMBERS,
   MAX_GROUP_NAME,
   MAX_MESSAGE_LENGTH,
@@ -391,6 +392,26 @@ export const MAX_IMPORT_CONTACTS = 500;
 /** Import an address book (vCard/CSV) and save the people who are on MatChat. */
 export const importContactsSchema = z.object({
   people: z.array(importContactSchema).min(1, "No contacts to import").max(MAX_IMPORT_CONTACTS),
+});
+
+/**
+ * Forward a message into other chats.
+ *
+ * Targets are uuids and capped; the route still checks membership on every one
+ * of them — this only rejects the obviously malformed before touching the DB.
+ */
+export const forwardMessageSchema = z.object({
+  chatIds: z
+    .array(z.uuid("Each target must be a valid chat id"))
+    .min(1, "Pick at least one chat")
+    .max(MAX_FORWARD_TARGETS, `You can forward to at most ${MAX_FORWARD_TARGETS} chats at once`),
+});
+
+/** Query for the window of messages surrounding one message (jump-to). */
+export const messageContextQuerySchema = z.object({
+  chatId: z.uuid("chatId must be a valid chat id"),
+  messageId: z.uuid("messageId must be a valid message id"),
+  radius: z.coerce.number().int().min(1).max(MAX_MESSAGES_PER_PAGE).optional(),
 });
 
 /** Edit a saved contact's private nickname/note. */

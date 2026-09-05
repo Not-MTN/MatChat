@@ -1,5 +1,5 @@
 "use client";
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import type { ChatSummary, ContactSummary } from "@/lib/chat-format";
 import { chatTitle, formatWhen, presenceLabel, userLabel } from "@/lib/chat-format";
 import type { MessageSearchHit } from "@/lib/chat-queries";
@@ -26,6 +26,8 @@ export function ChatListSidebar({
   onMenu,
   onMyProfile,
   loading,
+  searchTerm,
+  onSearchTermChange,
 }: {
   chats: ChatSummary[];
   activeId?: string;
@@ -35,12 +37,27 @@ export function ChatListSidebar({
   onMenu: () => void;
   onMyProfile: () => void;
   loading?: boolean;
+  /**
+   * Optional controlled search term. The sidebar keeps its own state when this
+   * is omitted; the app shell passes it so tapping a #hashtag in a message can
+   * drop the tag straight into this box.
+   */
+  searchTerm?: string;
+  onSearchTermChange?: (term: string) => void;
 }) {
   const { data: me } = useMe();
   const { data: contacts } = useContacts();
   const createChat = useCreateChat();
   const [tab, setTab] = useState<"chats" | "contacts">("chats");
-  const [query, setQuery] = useState("");
+  const [ownQuery, setOwnQuery] = useState("");
+  const query = searchTerm ?? ownQuery;
+  const setQuery = useCallback(
+    (term: string) => {
+      setOwnQuery(term);
+      onSearchTermChange?.(term);
+    },
+    [onSearchTermChange]
+  );
   const [folder, setFolder] = useState<"inbox" | "archive" | string>("inbox");
 
   const q = query.trim().toLowerCase();

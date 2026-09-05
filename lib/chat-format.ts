@@ -387,6 +387,10 @@ export interface MessageRow {
   deletedAt: string | null;
   /** Set when this message is pinned to the top of its chat (ISO-8601). */
   pinnedAt: string | null;
+  /** Original author id when this message is a forwarded copy, else null. */
+  forwardedFrom: string | null;
+  /** Original author's display name, snapshotted when it was forwarded. */
+  forwardedFromName: string | null;
   createdAt: string;
   senderUsername: string | null;
   senderName: string | null;

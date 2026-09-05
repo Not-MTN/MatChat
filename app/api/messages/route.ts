@@ -8,6 +8,7 @@ import {
   getMessageForUser,
   isParticipant,
   listMessages,
+  resolveMentions,
   listMessagesBefore,
   listMessagesSince,
   mayPostInChat,
@@ -17,6 +18,7 @@ import { forbidden, readBody, readQuery, requireUnlockedUser } from "@/lib/api";
 import { notifyChat } from "@/lib/realtime";
 import { pushNewMessage } from "@/lib/push";
 import { lastMessagePreview, userLabel } from "@/lib/chat-format";
+import { mentionedUsernames } from "@/lib/message-entities";
 
 /**
  * GET /api/messages?chatId=… — messages of a chat, oldest-first.
@@ -112,6 +114,14 @@ export async function POST(req: NextRequest) {
   // throws and enforces mute / notifications-off / blocking itself.
   void (async () => {
     const chat = await getChatBrief(db, chatId).catch(() => null);
+    // @mentions are resolved against this chat's actual membership, so message
+    // text can only ever ping someone already in the room.
+    const mentioned = await resolveMentions(
+      db,
+      chatId,
+      user.id,
+      mentionedUsernames(content)
+    ).catch(() => []);
     const sender = userLabel({
       name: user.name ?? null,
       displayName: user.displayName ?? null,
@@ -140,6 +150,7 @@ export async function POST(req: NextRequest) {
       senderId: user.id,
       title,
       body: preview,
+      mentionedUserIds: mentioned.map((m) => m.userId),
     });
   })();
 

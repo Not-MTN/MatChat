@@ -78,6 +78,8 @@ export async function pushNewMessage(
     senderId: string;
     title: string;
     body: string;
+    /** Ids of people @mentioned, who are notified even in a muted chat. */
+    mentionedUserIds?: string[];
   }
 ): Promise<{ sent: number; pruned: number }> {
   if (!pushEnabled()) return { sent: 0, pruned: 0 };
@@ -87,7 +89,12 @@ export async function pushNewMessage(
   let pruned = 0;
 
   try {
-    const recipients = await pushTargetsForChat(db, args.chatId, args.senderId);
+    const recipients = await pushTargetsForChat(
+      db,
+      args.chatId,
+      args.senderId,
+      args.mentionedUserIds ?? []
+    );
     if (recipients.length === 0) return { sent: 0, pruned: 0 };
 
     const payload: PushPayload = {

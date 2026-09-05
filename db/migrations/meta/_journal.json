@@ -92,6 +92,13 @@
       "when": 1788900004000,
       "tag": "0012_message_search",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1788900005000,
+      "tag": "0013_message_forwarding",
+      "breakpoints": true
     }
   ]
 }

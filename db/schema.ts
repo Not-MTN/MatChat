@@ -169,6 +169,17 @@ export const messages = pgTable("messages", {
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
   /** When the message was pinned (null = not pinned). Set by the chat's owner. */
   pinnedAt: timestamp("pinned_at", { withTimezone: true }),
+  /**
+   * Set on a forwarded copy: who wrote the original. Nulled on user deletion
+   * rather than cascading — the forward is the recipient's message and must not
+   * vanish from their history because the original author left.
+   */
+  forwardedFrom: uuid("forwarded_from").references(() => users.id, { onDelete: "set null" }),
+  /**
+   * The original author's display name, snapshotted at forward time. Keeps the
+   * "Forwarded from …" label readable after the account is gone.
+   */
+  forwardedFromName: text("forwarded_from_name"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   chatIdx: index("messages_chat_idx").on(table.chatId),

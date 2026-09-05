@@ -3,13 +3,17 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { attachmentLabel, chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
+import { tokenizeMessage } from "@/lib/message-entities";
 import { useTypingIndicator, useTypingSignal, type TypingPerson } from "@/lib/use-typing";
 import {
   useDeleteMessage,
   useDiscardMessage,
   useEditMessage,
+  useGroupDetail,
+  useLoadMessageContext,
   useMarkChatRead,
   useMe,
+  usePinnedMessage,
   useMessages,
   usePinMessage,
   useRestoreMessage,
@@ -21,6 +25,7 @@ import { MAX_MESSAGE_LENGTH, maxBytesFor } from "@/lib/constants";
 import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
+import { ForwardModal } from "@/components/chat/ForwardModal";
 import { Popover, type RectLike, type XAlign } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import { MessageAttachments } from "./MessageMedia";
@@ -81,12 +86,18 @@ export function ChatWindow({
   currentUserId,
   onBack,
   onOpenProfile,
+  onOpenMemberProfile,
+  onSearch,
 }: {
   chatId: string;
   chat: ChatSummary | null;
   currentUserId?: string;
   onBack?: () => void;
   onOpenProfile?: () => void;
+  /** Open the profile of a specific person (tapping an @mention in a group). */
+  onOpenMemberProfile?: (userId: string) => void;
+  /** Put a term into the app's search box (tapping a #hashtag). */
+  onSearch?: (term: string) => void;
 }) {
   const {
     data: messages = [],
@@ -145,6 +156,12 @@ export function ChatWindow({
   const [editing, setEditing] = useState<MessageRow | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
+  /** Ids of messages ticked for a bulk action; empty set = normal mode. */
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  /** Messages queued for the "forward to…" picker. */
+  const [forwarding, setForwarding] = useState<MessageRow[] | null>(null);
+  /** Index of the highlighted row in the @mention autocomplete. */
+  const [mentionIndex, setMentionIndex] = useState(0);
 
   // ── popovers (portal-rendered & viewport-clamped) ─────────────────────────
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -173,6 +190,80 @@ export function ChatWindow({
     chat?.type === "channel" && chat.createdBy !== currentUserId;
   // Anyone who may post can pin a message (any member of a group, channel owner).
   const canPin = !!chat && !readOnlyChannel;
+
+  const { data: pinnedMessage } = usePinnedMessage(chatId);
+  const loadMessageContext = useLoadMessageContext(chatId);
+
+  // Mentions only resolve against real members, matching the server's rule.
+  // DMs need no roster: the two usernames present are the only ones possible,
+  // and asking the groups API about a DM would 404.
+  const isGroupish = chat?.type === "group" || chat?.type === "channel";
+  const { data: groupDetail } = useGroupDetail(isGroupish ? chatId : null);
+  const peerUsername = chat?.peer?.username ?? null;
+  const myUsername = me?.username ?? null;
+  const groupMembers = groupDetail?.members;
+  const memberUsernames = useMemo(() => {
+    const names = new Set<string>();
+    if (groupMembers) {
+      for (const m of groupMembers) names.add(m.username.toLowerCase());
+    }
+    if (peerUsername) names.add(peerUsername.toLowerCase());
+    if (myUsername) names.add(myUsername.toLowerCase());
+    return names;
+  }, [groupMembers, peerUsername, myUsername]);
+
+  /**
+   * The partial "@word" immediately before the caret, if the composer is in a
+   * position where a mention makes sense. Anchoring to the END of the draft
+   * keeps this simple and predictable; mid-text mentions still work by typing
+   * the username out.
+   */
+  const mentionQuery = useMemo(() => {
+    if (!isGroupish) return null;
+    const match = /(?:^|\s)@([a-zA-Z0-9_]*)$/.exec(draft);
+    return match ? match[1].toLowerCase() : null;
+  }, [draft, isGroupish]);
+
+  const mentionSuggestions = useMemo(() => {
+    if (mentionQuery === null || !groupMembers) return [];
+    return groupMembers
+      .filter((m) => m.userId !== currentUserId)
+      .filter((m) => m.username.toLowerCase().startsWith(mentionQuery))
+      .slice(0, 6);
+  }, [mentionQuery, groupMembers, currentUserId]);
+
+  const applyMention = useCallback(
+    (username: string) => {
+      setDraft((prev) => prev.replace(/@([a-zA-Z0-9_]*)$/, `@${username} `));
+      setMentionIndex(0);
+      inputRef.current?.focus();
+    },
+    []
+  );
+
+  const selectable = selectedIds.size > 0;
+  const selectedMessages = useMemo(
+    () => messages.filter((m) => selectedIds.has(m.id)),
+    [messages, selectedIds]
+  );
+
+  const toggleSelect = useCallback((messageId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(messageId)) next.delete(messageId);
+      else next.add(messageId);
+      return next;
+    });
+  }, []);
+
+  const clearSelection = useCallback(() => setSelectedIds(new Set()), []);
+
+  // Leaving the conversation must not carry a selection into the next one.
+  const [selectionChatId, setSelectionChatId] = useState(chatId);
+  if (selectionChatId !== chatId) {
+    setSelectionChatId(chatId);
+    if (selectedIds.size > 0) setSelectedIds(new Set());
+  }
 
   const stickToBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -594,16 +685,100 @@ export function ChatWindow({
     toast("Message copied");
   };
 
-  const jumpToMessage = useCallback((messageId: string) => {
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
-    if (!el) {
-      toast("Original message is outside the loaded history");
+  /**
+   * Copy every selected message as plain text, oldest-first, each prefixed with
+   * its author the way a chat export reads.
+   */
+  const copySelected = useCallback(async () => {
+    const lines = selectedMessages
+      .filter((m) => !m.deletedAt && m.content)
+      .map((m) => `${senderLabel(m)}: ${m.content}`);
+    if (lines.length === 0) {
+      toast("Nothing to copy");
       return;
     }
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
-    setHighlightedMessageId(messageId);
-    window.setTimeout(() => setHighlightedMessageId((current) => (current === messageId ? null : current)), 1400);
-  }, []);
+    await navigator.clipboard.writeText(lines.join("\n"));
+    toast(`${lines.length} ${lines.length === 1 ? "message" : "messages"} copied`);
+    clearSelection();
+  }, [selectedMessages, clearSelection]);
+
+  /** Only your own messages can be deleted, so the bulk button hides otherwise. */
+  const canDeleteSelected =
+    selectedMessages.length > 0 &&
+    selectedMessages.every((m) => m.senderId === currentUserId && !m.deletedAt);
+
+  const deleteSelected = useCallback(() => {
+    const targets = selectedMessages.filter((m) => m.senderId === currentUserId);
+    clearSelection();
+    for (const m of targets) {
+      if (isTempId(m.id)) {
+        discardMessage(m.id);
+        continue;
+      }
+      deleteMessage.mutate(m.id);
+    }
+    toast(`${targets.length} ${targets.length === 1 ? "message" : "messages"} deleted`, {
+      description: "They're gone for everyone in this chat.",
+    });
+  }, [selectedMessages, currentUserId, clearSelection, deleteMessage, discardMessage]);
+
+  /**
+   * Scroll to a message and flash it.
+   *
+   * If it is not in the loaded page (a reply to something from last month, or
+   * the pinned banner), fetch the window around it first — previously this just
+   * gave up with a toast.
+   */
+  const jumpToMessage = useCallback(
+    async (messageId: string) => {
+      const find = () =>
+        scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
+
+      let el = find();
+      if (!el) {
+        const loaded = await loadMessageContext(messageId);
+        if (!loaded) {
+          toast("Couldn't find that message");
+          return;
+        }
+        // Let React paint the spliced-in rows before looking for the node.
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
+        el = find();
+        if (!el) return;
+      }
+
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      setHighlightedMessageId(messageId);
+      window.setTimeout(
+        () => setHighlightedMessageId((current) => (current === messageId ? null : current)),
+        1400
+      );
+    },
+    [loadMessageContext]
+  );
+
+  /** Tapping @someone opens their profile — the same place the header goes. */
+  const handleMention = useCallback(
+    (username: string) => {
+      const member = groupMembers?.find((m) => m.username.toLowerCase() === username);
+      if (member) {
+        onOpenMemberProfile?.(member.userId);
+        return;
+      }
+      if (peerUsername && peerUsername.toLowerCase() === username) {
+        onOpenProfile?.();
+      }
+    },
+    [groupMembers, peerUsername, onOpenMemberProfile, onOpenProfile]
+  );
+
+  /** Tapping #tag searches for it, reusing the existing message search. */
+  const handleHashtag = useCallback(
+    (tag: string) => {
+      onSearch?.(`#${tag}`);
+    },
+    [onSearch]
+  );
 
   /**
    * Delete immediately (the mutation is optimistic) and offer an Undo, instead
@@ -704,6 +879,67 @@ export function ChatWindow({
         </IconButton>
       </header>
 
+      {/*
+        Pinned banner. Sits between the header and the thread, like Telegram's:
+        the pin already existed in the database but nothing ever displayed it,
+        so a pinned message was invisible unless you scrolled onto it.
+      */}
+      {pinnedMessage && !selectable && (
+        <div className="flex items-center gap-2 border-b border-line bg-panel/80 px-3 py-1.5 backdrop-blur sm:px-6">
+          <span className="text-accent">
+            <PinMini />
+          </span>
+          <button
+            onClick={() => void jumpToMessage(pinnedMessage.id)}
+            className="min-w-0 flex-1 text-left"
+          >
+            <span className="block text-[11px] font-semibold uppercase tracking-wide text-accent">
+              Pinned message
+            </span>
+            <span className="block truncate text-[13px] text-mist">
+              {previewText(pinnedMessage)}
+            </span>
+          </button>
+          {canPin && (
+            <IconButton label="Unpin message" onClick={() => togglePin(pinnedMessage.id)}>
+              <XMini />
+            </IconButton>
+          )}
+        </div>
+      )}
+
+      {/* Bulk-selection bar, replacing the pinned banner while it is active. */}
+      {selectable && (
+        <div className="flex items-center gap-2 border-b border-line bg-panel/90 px-3 py-1.5 backdrop-blur sm:px-6">
+          <IconButton label="Cancel selection" onClick={clearSelection}>
+            <XMini />
+          </IconButton>
+          <span className="flex-1 text-[13px] font-semibold text-ink">
+            {selectedIds.size} selected
+          </span>
+          <button
+            onClick={copySelected}
+            className="rounded-full px-3 py-1.5 text-[13px] font-semibold text-mist transition hover:text-ink"
+          >
+            Copy
+          </button>
+          <button
+            onClick={() => setForwarding(selectedMessages)}
+            className="rounded-full bg-accent px-3 py-1.5 text-[13px] font-semibold text-white transition hover:brightness-110"
+          >
+            Forward
+          </button>
+          {canDeleteSelected && (
+            <button
+              onClick={deleteSelected}
+              className="rounded-full px-3 py-1.5 text-[13px] font-semibold text-danger transition hover:brightness-110"
+            >
+              Delete
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Messages */}
       <div
         ref={scrollRef}
@@ -790,6 +1026,12 @@ export function ChatWindow({
           reactionPickerFor={reactionFor}
           moreMenuFor={moreFor}
           highlightedMessageId={highlightedMessageId}
+          memberUsernames={memberUsernames}
+          onMention={handleMention}
+          onHashtag={handleHashtag}
+          selectable={selectable}
+          selectedIds={selectedIds}
+          onToggleSelect={toggleSelect}
           onToggleReactionPicker={openReaction}
           onToggleMoreMenu={openMore}
           onReact={reactToMessage}
@@ -844,9 +1086,32 @@ export function ChatWindow({
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
                 Reply
               </MenuItem>
+              {!moreMsgDeleted && (
+                <MenuItem
+                  icon={<ForwardIcon />}
+                  onClick={() => {
+                    closeAllPopovers();
+                    if (moreMessage) setForwarding([moreMessage]);
+                  }}
+                >
+                  Forward
+                </MenuItem>
+              )}
               {!moreMsgDeleted && moreMessage.content && (
                 <MenuItem icon={<CopyIcon />} onClick={() => moreMessage && copyMessage(moreMessage)}>
                   Copy text
+                </MenuItem>
+              )}
+              {!moreMsgDeleted && (
+                <MenuItem
+                  icon={<CheckIcon />}
+                  onClick={() => {
+                    const id = moreMessage?.id;
+                    closeAllPopovers();
+                    if (id) setSelectedIds(new Set([id]));
+                  }}
+                >
+                  Select
                 </MenuItem>
               )}
               {canPin && !moreMsgDeleted && (
@@ -871,6 +1136,14 @@ export function ChatWindow({
           )}
         </div>
       </Popover>
+
+      <ForwardModal
+        open={!!forwarding && forwarding.length > 0}
+        onClose={() => setForwarding(null)}
+        messages={forwarding ?? []}
+        currentUserId={currentUserId}
+        onForwarded={() => clearSelection()}
+      />
 
       {!atBottom && hasVisibleMessages && (
         <button
@@ -902,6 +1175,37 @@ export function ChatWindow({
           Only the owner can post — you can read and react.
         </div>
       )}
+      {/* @mention autocomplete, anchored just above the composer. */}
+      {mentionSuggestions.length > 0 && !readOnlyChannel && (
+        <div className="relative z-20 px-2 sm:px-4">
+          <ul
+            role="listbox"
+            aria-label="Mention someone"
+            className="mb-1 overflow-hidden rounded-2xl border border-line bg-panel-2/95 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.7)] backdrop-blur-xl"
+          >
+            {mentionSuggestions.map((m, i) => (
+              <li key={m.userId}>
+                <button
+                  role="option"
+                  aria-selected={i === mentionIndex}
+                  onClick={() => applyMention(m.username)}
+                  onMouseEnter={() => setMentionIndex(i)}
+                  className={`flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors ${
+                    i === mentionIndex ? "bg-white/[0.06]" : "hover:bg-white/[0.04]"
+                  }`}
+                >
+                  <Avatar label={m.name || m.username} src={m.image} size={28} />
+                  <span className="min-w-0 flex-1 truncate text-[14px] text-ink">
+                    {m.displayName || m.name || m.username}
+                  </span>
+                  <span className="shrink-0 text-xs text-mist">@{m.username}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div
         className={`relative z-10 shrink-0 px-2 pb-2 sm:px-4 sm:pb-3 ${
           readOnlyChannel ? "hidden" : ""
@@ -1084,6 +1388,33 @@ export function ChatWindow({
               }
             }}
             onKeyDown={(e) => {
+              // The mention list owns the arrows/Enter/Escape while it is open,
+              // otherwise Enter would send "@ana" instead of completing it.
+              if (mentionSuggestions.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i + 1) % mentionSuggestions.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setMentionIndex(
+                    (i) => (i - 1 + mentionSuggestions.length) % mentionSuggestions.length
+                  );
+                  return;
+                }
+                if (e.key === "Enter" || e.key === "Tab") {
+                  e.preventDefault();
+                  const pick = mentionSuggestions[mentionIndex] ?? mentionSuggestions[0];
+                  applyMention(pick.username);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setDraft((prev) => prev.replace(/@([a-zA-Z0-9_]*)$/, ""));
+                  return;
+                }
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 if (prefs.sendWithEnter) {
                   e.preventDefault();
@@ -1151,6 +1482,12 @@ const MessageGroup = React.memo(function MessageGroup({
   reactionPickerFor,
   moreMenuFor,
   highlightedMessageId,
+  memberUsernames,
+  onMention,
+  onHashtag,
+  selectable,
+  selectedIds,
+  onToggleSelect,
   onToggleReactionPicker,
   onToggleMoreMenu,
   onReact,
@@ -1172,6 +1509,12 @@ const MessageGroup = React.memo(function MessageGroup({
   reactionPickerFor: string | null;
   moreMenuFor: string | null;
   highlightedMessageId: string | null;
+  memberUsernames: Set<string>;
+  onMention: (username: string) => void;
+  onHashtag: (tag: string) => void;
+  selectable: boolean;
+  selectedIds: Set<string>;
+  onToggleSelect: (messageId: string) => void;
   onToggleReactionPicker: (messageId: string) => void;
   onToggleMoreMenu: (messageId: string) => void;
   onReact: (messageId: string, emoji: string) => void;
@@ -1259,6 +1602,12 @@ const MessageGroup = React.memo(function MessageGroup({
                   !!othersReadAt &&
                   new Date(m.createdAt).getTime() <= new Date(othersReadAt).getTime()
                 }
+                memberUsernames={memberUsernames}
+                onMention={onMention}
+                onHashtag={onHashtag}
+                selectable={selectable}
+                selected={selectedIds.has(m.id)}
+                onToggleSelect={onToggleSelect}
               />
             </div>
           </React.Fragment>
@@ -1313,6 +1662,12 @@ const Bubble = React.memo(function Bubble({
   onJumpToMessage,
   onRetry,
   seen,
+  memberUsernames,
+  onMention,
+  onHashtag,
+  selectable,
+  selected,
+  onToggleSelect,
 }: {
   message: MessageRow;
   mine: boolean;
@@ -1331,6 +1686,14 @@ const Bubble = React.memo(function Bubble({
   onRetry: (messageId: string) => void;
   /** This message has been read by everyone else in the chat. */
   seen?: boolean;
+  /** Usernames actually in this chat — only these render as live mentions. */
+  memberUsernames: Set<string>;
+  onMention: (username: string) => void;
+  onHashtag: (tag: string) => void;
+  /** Selection mode is active, so a tap toggles instead of opening actions. */
+  selectable: boolean;
+  selected: boolean;
+  onToggleSelect: (messageId: string) => void;
 }) {
   const OUTER = "var(--radius-bubble, 16px)";
   const ATTACHED = "7px";
@@ -1404,6 +1767,16 @@ const Bubble = React.memo(function Bubble({
           Pinned
         </div>
       )}
+      {message.forwardedFrom && (
+        <div
+          className={`mb-0.5 flex items-center gap-1 text-[11px] italic ${
+            mine ? "text-white/70" : "text-mist"
+          }`}
+        >
+          <ForwardMini />
+          Forwarded{message.forwardedFromName ? ` from ${message.forwardedFromName}` : ""}
+        </div>
+      )}
       {senderName && !mine && (
         <div
           className="mb-0.5 max-w-[92%] truncate text-[13px] font-semibold leading-tight"
@@ -1426,7 +1799,12 @@ const Bubble = React.memo(function Bubble({
           <MessageAttachments attachments={message.attachments} mine={mine} />
           {message.content ? (
             <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
-              {message.content}
+              <MessageText
+                text={message.content}
+                memberUsernames={memberUsernames}
+                onMention={onMention}
+                onHashtag={onHashtag}
+              />
             </p>
           ) : null}
           <div className="mt-1 flex justify-end">
@@ -1442,7 +1820,14 @@ const Bubble = React.memo(function Bubble({
       ) : (
         <>
           <p className={`mc-chat-text whitespace-pre-wrap break-words leading-snug ${deleted ? "italic opacity-70" : ""}`}>
-            {deleted ? "" : message.content}
+            {deleted ? "" : message.content ? (
+              <MessageText
+                text={message.content}
+                memberUsernames={memberUsernames}
+                onMention={onMention}
+                onHashtag={onHashtag}
+              />
+            ) : null}
           </p>
           <span
             className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
@@ -1474,6 +1859,39 @@ const Bubble = React.memo(function Bubble({
     </div>
   );
 
+  // In selection mode the whole row becomes one big toggle and the hover
+  // actions are suppressed — otherwise tapping a message to select it would
+  // race with the reaction/more buttons sitting on top of it.
+  if (selectable) {
+    return (
+      <div
+        role="checkbox"
+        aria-checked={selected}
+        tabIndex={0}
+        onClick={() => onToggleSelect(message.id)}
+        onKeyDown={(e) => {
+          if (e.key === " " || e.key === "Enter") {
+            e.preventDefault();
+            onToggleSelect(message.id);
+          }
+        }}
+        className={`relative inline-flex max-w-[82%] cursor-pointer items-end gap-2 rounded-2xl p-1 transition-colors sm:max-w-[70%] ${
+          selected ? "bg-accent/15 ring-1 ring-accent/50" : "hover:bg-white/[0.03]"
+        }`}
+      >
+        <span
+          aria-hidden
+          className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center self-center rounded-full border transition-colors ${
+            selected ? "border-accent bg-accent text-white" : "border-line text-transparent"
+          }`}
+        >
+          <CheckMini />
+        </span>
+        <div className="pointer-events-none min-w-0">{bubble}</div>
+      </div>
+    );
+  }
+
   return (
     <div className="group relative inline-flex max-w-[82%] items-end gap-1 sm:max-w-[70%] sm:gap-1.5">
       {mine ? (
@@ -1490,6 +1908,60 @@ const Bubble = React.memo(function Bubble({
     </div>
   );
 });
+
+/**
+ * Message body with @mentions and #hashtags highlighted.
+ *
+ * Uses the same tokenizer the server uses to decide who gets a mention
+ * notification, so what is highlighted and what actually pings can never
+ * disagree. A mention is only clickable when that person is really in this
+ * chat — otherwise "@someone" is just text, matching the server's rule.
+ */
+function MessageText({
+  text,
+  memberUsernames,
+  onMention,
+  onHashtag,
+}: {
+  text: string;
+  memberUsernames: Set<string>;
+  onMention: (username: string) => void;
+  onHashtag: (tag: string) => void;
+}) {
+  const tokens = useMemo(() => tokenizeMessage(text), [text]);
+
+  return (
+    <>
+      {tokens.map((token, i) => {
+        if (token.kind === "mention" && memberUsernames.has(token.username)) {
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => onMention(token.username)}
+              className="font-semibold text-accent underline-offset-2 hover:underline"
+            >
+              {token.value}
+            </button>
+          );
+        }
+        if (token.kind === "hashtag") {
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => onHashtag(token.tag)}
+              className="font-semibold text-accent underline-offset-2 hover:underline"
+            >
+              {token.value}
+            </button>
+          );
+        }
+        return <React.Fragment key={i}>{token.value}</React.Fragment>;
+      })}
+    </>
+  );
+}
 
 /** A small circular action button with the corner-tails. */
 function BubbleAction({
@@ -1892,6 +2364,49 @@ function TrashIcon() {
     </svg>
   );
 }
+function ForwardIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m15 17 5-5-5-5" />
+      <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="9" />
+      <path d="m8.5 12 2.5 2.5 4.5-4.5" />
+    </svg>
+  );
+}
+
+function XMini() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  );
+}
+
+function CheckMini() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
+function ForwardMini() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m15 17 5-5-5-5" />
+      <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
+    </svg>
+  );
+}
+
 function PinMini() {
   return (
     <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 21 8l-2.2 2.2a3 3 0 0 1-3.6.4l-1 .9 3 3-1.4 1.4-3-3-.9 1a3 3 0 0 1-.4 3.6L9 20l-5-5 2.5-2.5a3 3 0 0 1 3.6-.4l1-.9-3-3 1.4-1.4 3 3 .9-1a3 3 0 0 1-.4-3.6Z"/></svg>

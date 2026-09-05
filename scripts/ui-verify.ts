@@ -946,6 +946,177 @@ async function main() {
     g.fetch = realFetch;
   }
 
+  // ══ 9. MESSAGE ENTITIES ═════════════════════════════════════════════════════
+  section("9. Mention and hashtag rendering");
+
+  {
+    const { tokenizeMessage } = await import("../lib/message-entities");
+
+    // The renderer and the notifier share this tokenizer; section 5k in
+    // scripts/verify.ts covers the extraction rules, so this checks the shape
+    // the UI depends on.
+    const tokens = tokenizeMessage("ping @ana about #release");
+    check(
+      tokens.map((t) => t.kind).join(",") === "text,mention,text,hashtag",
+      "a line with both entity kinds tokenizes in order",
+      tokens.map((t) => t.kind).join(",")
+    );
+    check(
+      tokens.map((t) => t.value).join("") === "ping @ana about #release",
+      "the tokens reassemble into the original line exactly"
+    );
+  }
+
+  // ══ 10. FORWARD PICKER ══════════════════════════════════════════════════════
+  section("10. Forward picker");
+
+  {
+    const { ForwardModal } = await import("../components/chat/ForwardModal");
+    const { Providers } = await import("../components/providers");
+
+    const chat = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      type: "group",
+      name,
+      image: null,
+      peer: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: 3,
+      createdBy: "me",
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      ...extra,
+    });
+
+    const chats = [
+      chat("c-a", "Team A"),
+      chat("c-b", "Team B"),
+      // A channel owned by someone else: the user can read but not post, so it
+      // must not be offered as a forward target.
+      chat("c-ch", "Announcements", { type: "channel", createdBy: "someone-else" }),
+    ];
+
+    let posted: { url: string; body: unknown } | null = null;
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string, init?: { body?: string }) => {
+      const u = String(url);
+      if (u.includes("/forward")) {
+        posted = { url: u, body: JSON.parse(init?.body ?? "{}") };
+        return { ok: true, status: 201, json: async () => ({ forwarded: [] }) };
+      }
+      return { ok: true, status: 200, json: async () => (u === "/api/chats" ? chats : []) };
+    }) as unknown as typeof fetch;
+
+    const message = {
+      id: "m-1",
+      chatId: "c-src",
+      senderId: "u2",
+      content: "forward me",
+      type: "text",
+      replyToId: null,
+      replyTo: null,
+      reactions: [],
+      attachments: [],
+      editedAt: null,
+      deletedAt: null,
+      pinnedAt: null,
+      forwardedFrom: null,
+      forwardedFromName: null,
+      createdAt: "2026-01-01T12:00:00.000Z",
+      senderUsername: "ana",
+      senderName: "Ana",
+      senderImage: null,
+    };
+
+    let closed = false;
+    const fm = await render(
+      el(
+        Providers,
+        null,
+        el(ForwardModal, {
+          open: true,
+          onClose: () => {
+            closed = true;
+          },
+          messages: [message],
+          currentUserId: "me",
+        })
+      )
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    const rows = () =>
+      Array.from(fm.host.querySelectorAll('[role="checkbox"]')) as HTMLElement[];
+    check(rows().length === 2, "only chats the user can post in are offered", `n=${rows().length}`);
+    check(
+      !(fm.host.textContent ?? "").includes("Announcements"),
+      "a channel the user only subscribes to is not a forward target"
+    );
+
+    const sendButton = () =>
+      Array.from(fm.host.querySelectorAll("button")).find((b) =>
+        (b.textContent ?? "").startsWith("Send")
+      ) as HTMLButtonElement;
+    check(sendButton().disabled, "Send is disabled until a target is picked");
+
+    await act(async () => {
+      rows()[0].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(rows()[0].getAttribute("aria-checked") === "true", "picking a chat ticks it");
+    check(!sendButton().disabled, "Send enables once something is selected");
+    check(
+      (sendButton().textContent ?? "").includes("(1)"),
+      "the button shows how many chats are selected",
+      sendButton().textContent ?? ""
+    );
+
+    await act(async () => {
+      rows()[1].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(
+      (sendButton().textContent ?? "").includes("(2)"),
+      "a second target adds to the selection rather than replacing it"
+    );
+    await act(async () => {
+      rows()[1].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(
+      (sendButton().textContent ?? "").includes("(1)"),
+      "clicking a picked chat again unpicks it"
+    );
+
+    await act(async () => {
+      sendButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const sent = posted as { url: string; body: { chatIds: string[] } } | null;
+    check(!!sent, "sending posts to the forward endpoint");
+    check(
+      sent!.url === "/api/messages/m-1/forward",
+      "the request targets the message being forwarded",
+      sent!.url
+    );
+    check(
+      JSON.stringify(sent!.body.chatIds) === JSON.stringify(["c-a"]),
+      "only the picked chat ids are sent",
+      JSON.stringify(sent!.body)
+    );
+    check(closed, "the picker closes after a successful forward");
+
+    await act(async () => {
+      fm.root.unmount();
+    });
+    g.fetch = realFetch;
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

@@ -1189,7 +1189,15 @@ export type PushTarget = {
 export async function pushTargetsForChat(
   db: Db,
   chatId: string,
-  senderId: string
+  senderId: string,
+  /**
+   * People explicitly @mentioned in this message. A mention punches through a
+   * MUTED CHAT (that is the point of mentioning someone) but deliberately not
+   * through the global notifications-off switch or a block — those are the
+   * user's own account-level decisions, not a per-chat preference, and letting
+   * message text override them would make "notifications off" a lie.
+   */
+  mentionedUserIds: string[] = []
 ): Promise<{ userId: string; targets: PushTarget[] }[]> {
   const rows = await db
     .select({
@@ -1206,7 +1214,13 @@ export async function pushTargetsForChat(
         eq(chatParticipants.chatId, chatId),
         ne(chatParticipants.userId, senderId),
         // is_muted is nullable; NULL means "never touched the mute button".
-        or(eq(chatParticipants.isMuted, false), isNull(chatParticipants.isMuted)),
+        mentionedUserIds.length
+          ? or(
+              eq(chatParticipants.isMuted, false),
+              isNull(chatParticipants.isMuted),
+              inArray(chatParticipants.userId, mentionedUserIds)
+            )
+          : or(eq(chatParticipants.isMuted, false), isNull(chatParticipants.isMuted)),
         or(eq(userSettings.notificationsEnabled, true), isNull(userSettings.notificationsEnabled))
       )
     );
@@ -1245,6 +1259,8 @@ export async function pushTargetsForChat(
 export {
   DEFAULT_MESSAGES_PER_PAGE,
   DEFAULT_SEARCH_RESULTS,
+  MAX_FORWARD_TARGETS,
+  MAX_MENTIONS_PER_MESSAGE,
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
   MIN_SEARCH_QUERY,
@@ -1253,6 +1269,7 @@ import {
   DEFAULT_MESSAGES_PER_PAGE,
   DEFAULT_SEARCH_RESULTS,
   MAX_GROUP_MEMBERS,
+  MAX_MENTIONS_PER_MESSAGE,
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
   MIN_SEARCH_QUERY,
@@ -1282,6 +1299,8 @@ const messageSelect = {
   editedAt: messages.editedAt,
   deletedAt: messages.deletedAt,
   pinnedAt: messages.pinnedAt,
+  forwardedFrom: messages.forwardedFrom,
+  forwardedFromName: messages.forwardedFromName,
   createdAt: messages.createdAt,
   senderUsername: users.username,
   senderName: users.name,
@@ -1298,6 +1317,8 @@ type RawMessageRow = {
   editedAt: Date | null;
   deletedAt: Date | null;
   pinnedAt: Date | null;
+  forwardedFrom: string | null;
+  forwardedFromName: string | null;
   createdAt: Date;
   senderUsername: string | null;
   senderName: string | null;
@@ -1352,6 +1373,8 @@ function toMessageRow(
     editedAt: m.editedAt?.toISOString() ?? null,
     deletedAt: m.deletedAt?.toISOString() ?? null,
     pinnedAt: m.pinnedAt?.toISOString() ?? null,
+    forwardedFrom: m.forwardedFrom ?? null,
+    forwardedFromName: m.forwardedFromName ?? null,
   };
 }
 
@@ -1466,20 +1489,6 @@ export async function listMessages(
  * `createdAt > $1` comparison would skip whichever one the client already had
  * last — or, with `>=`, return it again forever. Comparing the pair with the id
  * as tiebreak is exact in both directions.
- */
-/**
- * Messages OLDER than a cursor, oldest-first — the "load earlier history" page.
- *
- * The mirror image of listMessagesSince. Until now the thread could only ever
- * show the newest DEFAULT_MESSAGES_PER_PAGE messages: anything before that was
- * in the database but unreachable from the UI.
- *
- * Scans backwards with the same keyset comparison the forward path uses, so it
- * rides `messages_chat_created_id_idx` (chat_id, created_at DESC, id DESC) and
- * costs the same whether you are 50 messages back or 50,000. Rows come out of
- * Postgres newest-first (that is the direction the index runs) and are reversed
- * before hydration so callers always receive oldest-first, matching every other
- * message query.
  */
 export type MessageSearchHit = {
   id: string;
@@ -1605,6 +1614,20 @@ export async function searchMessages(
   });
 }
 
+/**
+ * Messages OLDER than a cursor, oldest-first — the "load earlier history" page.
+ *
+ * The mirror image of listMessagesSince. Until now the thread could only ever
+ * show the newest DEFAULT_MESSAGES_PER_PAGE messages: anything before that was
+ * in the database but unreachable from the UI.
+ *
+ * Scans backwards with the same keyset comparison the forward path uses, so it
+ * rides `messages_chat_created_id_idx` (chat_id, created_at DESC, id DESC) and
+ * costs the same whether you are 50 messages back or 50,000. Rows come out of
+ * Postgres newest-first (that is the direction the index runs) and are reversed
+ * before hydration so callers always receive oldest-first, matching every other
+ * message query.
+ */
 export async function listMessagesBefore(
   db: Db,
   chatId: string,
@@ -1683,6 +1706,10 @@ export type CreateMessageOptions = {
   type?: string;
   replyToId?: string | null;
   attachments?: NewAttachment[];
+  /** Original author, when this row is a forwarded copy. */
+  forwardedFrom?: string | null;
+  /** Original author's name at forward time (survives their deletion). */
+  forwardedFromName?: string | null;
 };
 
 export async function createMessage(
@@ -1705,7 +1732,16 @@ export async function createMessage(
 
   const [row] = await db
     .insert(messages)
-    .values({ chatId, senderId, content, replyToId, type, createdAt })
+    .values({
+      chatId,
+      senderId,
+      content,
+      replyToId,
+      type,
+      createdAt,
+      forwardedFrom: options.forwardedFrom ?? null,
+      forwardedFromName: options.forwardedFromName ?? null,
+    })
     .returning();
 
   if (options.attachments && options.attachments.length > 0) {
@@ -2705,6 +2741,166 @@ export async function getPinnedMessage(
   if (!row) return null;
   const [hydrated] = await hydrateMessages(db, [row], userId);
   return hydrated ?? null;
+}
+
+// ── Mentions, jump-to-message and forwarding ─────────────────────────────────
+
+/**
+ * Resolve @usernames to the ids of people who are ACTUALLY IN this chat.
+ *
+ * Mentioning someone does not grant them anything, so this is not a security
+ * boundary in itself — but it is the list used to punch through mute for a
+ * mention notification, and that must never be steerable from message text.
+ * Restricting resolution to current participants means writing "@someone" can
+ * only ever ping a person who is already in the room with you.
+ *
+ * The sender is excluded: you cannot notify yourself.
+ */
+export async function resolveMentions(
+  db: Db,
+  chatId: string,
+  senderId: string,
+  usernames: string[]
+): Promise<{ userId: string; username: string }[]> {
+  if (usernames.length === 0) return [];
+  // Cap the fan-out: a message stuffed with hundreds of mentions must not turn
+  // into hundreds of notification targets. Lower-cased here rather than trusting
+  // the caller to have done it — the comparison below is against lower(username),
+  // so a stray capital would silently resolve to nobody.
+  const wanted = [...new Set(usernames.map((u) => u.toLowerCase()))].slice(
+    0,
+    MAX_MENTIONS_PER_MESSAGE
+  );
+
+  const rows = await db
+    .select({ userId: users.id, username: users.username })
+    .from(chatParticipants)
+    .innerJoin(users, eq(users.id, chatParticipants.userId))
+    .where(
+      and(
+        eq(chatParticipants.chatId, chatId),
+        ne(chatParticipants.userId, senderId),
+        inArray(sql`lower(${users.username})`, wanted)
+      )
+    );
+
+  return rows.map((r) => ({ userId: r.userId, username: r.username }));
+}
+
+/**
+ * A window of messages centred on one message, for "jump to this message".
+ *
+ * Two keyset scans around the target rather than an OFFSET: the same index
+ * serves both halves, and the cost does not grow with how far back the target
+ * is. Returns null when the message does not exist, is not in this chat, or
+ * the viewer is not a participant — the caller then has nothing to leak.
+ */
+export async function listMessagesAround(
+  db: Db,
+  chatId: string,
+  currentUserId: string,
+  messageId: string,
+  radius: number = DEFAULT_MESSAGES_PER_PAGE
+): Promise<MessageRow[] | null> {
+  if (!(await isParticipant(db, chatId, currentUserId))) return null;
+
+  const [target] = await db
+    .select({ id: messages.id, chatId: messages.chatId, createdAt: messages.createdAt })
+    .from(messages)
+    .where(eq(messages.id, messageId))
+    .limit(1);
+  if (!target || target.chatId !== chatId) return null;
+
+  const half = normalizeLimit(radius, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
+  const cursor = { createdAt: target.createdAt.toISOString(), id: target.id };
+
+  const [older, newer] = await Promise.all([
+    listMessagesBefore(db, chatId, currentUserId, cursor, half),
+    listMessagesSince(db, chatId, currentUserId, cursor, half),
+  ]);
+
+  const [self] = await hydrateMessages(
+    db,
+    await db
+      .select(messageSelect)
+      .from(messages)
+      .innerJoin(users, eq(users.id, messages.senderId))
+      .where(eq(messages.id, messageId))
+      .limit(1),
+    currentUserId
+  );
+
+  return self ? [...older, self, ...newer] : [...older, ...newer];
+}
+
+export type ForwardOutcome =
+  | { ok: true; delivered: { chatId: string; message: MessageRow }[] }
+  | { ok: false; reason: "source-forbidden" | "source-not-found" | "target-forbidden" };
+
+/**
+ * Copy a message into one or more other chats.
+ *
+ * Forwarding is TWO authorization questions, and both are answered here rather
+ * than in the route so they cannot drift apart:
+ *   1. may the caller READ the source? (they must be a participant of its chat)
+ *   2. may the caller POST into every target? (mayPostInChat, which also covers
+ *      read-only channels and blocked DMs)
+ *
+ * Nothing is written unless every target passes: a partial forward that silently
+ * skipped a chat would be worse than a clean refusal, because the sender would
+ * believe the message went everywhere.
+ *
+ * The copy re-points attachments at the SAME storage objects instead of
+ * duplicating bytes. Deleting the original does not remove the forward's row,
+ * but it does delete the shared object — a known trade-off recorded in the
+ * phase report rather than silently accepted.
+ */
+export async function forwardMessage(
+  db: Db,
+  messageId: string,
+  senderId: string,
+  targetChatIds: string[]
+): Promise<ForwardOutcome> {
+  const source = await getMessageForUser(db, messageId, senderId);
+  if (!source) return { ok: false, reason: "source-not-found" };
+  if (source.deletedAt) return { ok: false, reason: "source-not-found" };
+  if (!(await isParticipant(db, source.chatId, senderId))) {
+    return { ok: false, reason: "source-forbidden" };
+  }
+
+  const targets = [...new Set(targetChatIds)];
+  for (const chatId of targets) {
+    if ((await mayPostInChat(db, chatId, senderId)) !== "ok") {
+      return { ok: false, reason: "target-forbidden" };
+    }
+  }
+
+  const delivered: { chatId: string; message: MessageRow }[] = [];
+  for (const chatId of targets) {
+    const message = await createMessage(db, chatId, senderId, source.content, {
+      type: source.type,
+      // A forward is not a reply: the original's reply target lives in another
+      // conversation and pointing at it would dangle.
+      attachments: source.attachments.length
+        ? source.attachments.map((a) => ({
+            type: a.type as NewAttachment["type"],
+            key: a.key ?? null,
+            url: a.url,
+            filename: a.filename ?? null,
+            size: a.size ?? null,
+            mimeType: a.mimeType ?? null,
+            width: a.width ?? null,
+            height: a.height ?? null,
+            duration: a.duration ?? null,
+          }))
+        : undefined,
+      forwardedFrom: source.senderId,
+      forwardedFromName: source.senderName ?? source.senderUsername ?? null,
+    });
+    delivered.push({ chatId, message });
+  }
+
+  return { ok: true, delivered };
 }
 
 // ── Channel directory & joining ──────────────────────────────────────────────

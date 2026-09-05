@@ -36,7 +36,12 @@ import {
   listMessages,
   listMessagesSince,
   listMessagesBefore,
+  listMessagesAround,
   searchMessages,
+  resolveMentions,
+  forwardMessage,
+  getPinnedMessage,
+  setMessagePin,
   removeGroupMember,
   restoreMessage,
   searchUsers,
@@ -82,10 +87,13 @@ import {
   restoreMessageSchema,
   searchUsersQuerySchema,
   searchMessagesQuerySchema,
+  forwardMessageSchema,
+  messageContextQuerySchema,
   sendMessageSchema,
   updateProfileSchema,
 } from "../lib/validation";
 import { readBody, readQuery } from "../lib/api";
+import { hashtagsIn, mentionedUsernames, tokenizeMessage } from "../lib/message-entities";
 import {
   enforceAuthRateLimit,
   isCredentialEndpoint,
@@ -1577,6 +1585,205 @@ async function main() {
     );
   }
 
+  section("5k. Message entities (@mentions and #hashtags)");
+
+  {
+    check(
+      mentionedUsernames("hey @ana and @bo_1, look").join(",") === "ana,bo_1",
+      "mentions are extracted, lower-cased and de-duplicated",
+      mentionedUsernames("hey @ana and @bo_1, look").join(",")
+    );
+    check(
+      mentionedUsernames("@Ana @ana").length === 1,
+      "the same person mentioned twice counts once"
+    );
+    check(
+      mentionedUsernames("mail me at bob@example.com").length === 0,
+      "an email address is not a mention"
+    );
+    check(
+      hashtagsIn("shipping #Phase6 today #phase6").join(",") === "phase6",
+      "hashtags are lower-cased and de-duplicated",
+      hashtagsIn("shipping #Phase6 today #phase6").join(",")
+    );
+    check(
+      hashtagsIn("colour #fff inside x#fff").join(",") === "fff",
+      "a # that is glued to a word is not a hashtag",
+      hashtagsIn("colour #fff inside x#fff").join(",")
+    );
+    check(
+      tokenizeMessage("hi @ana").map((t) => t.kind).join(",") === "text,mention",
+      "the tokenizer preserves surrounding text so the renderer can rebuild the line"
+    );
+    check(
+      tokenizeMessage("@ana").map((t) => t.kind).join(",") === "mention",
+      "a mention at the very start of a message is recognised"
+    );
+    const round = tokenizeMessage("a @b #c d").map((t) => t.value ?? "").join("");
+    check(round === "a @b #c d", "tokenizing is lossless — no text is dropped", round);
+  }
+
+  section("5l. Mention resolution, pinning, jump-to and forwarding");
+
+  {
+    const mk = async (username: string) => {
+      const [u] = await db
+        .insert(schema.users)
+        .values({ email: `${username}@example.com`, username, name: username } as any)
+        .returning({ id: schema.users.id });
+      return u.id;
+    };
+    const pia = await mk("pia");
+    const quinn = await mk("quinn");
+    const rex = await mk("rex");
+    const outsider = await mk("outsider");
+
+    const room = await createGroupChat(db, pia, "Phase 6 room", [quinn, rex]);
+
+    // ── mentions ──
+    const resolved = await resolveMentions(db, room, pia, ["quinn", "rex"]);
+    check(resolved.length === 2, "mentions of two members resolve to two ids");
+    check(
+      (await resolveMentions(db, room, pia, ["outsider"])).length === 0,
+      "mentioning someone who is NOT in the chat resolves to nobody — text cannot ping strangers"
+    );
+    check(
+      (await resolveMentions(db, room, pia, ["pia"])).length === 0,
+      "you cannot mention yourself into a notification"
+    );
+    check(
+      (await resolveMentions(db, room, pia, ["QUINN"])).length === 1,
+      "mention matching is case-insensitive"
+    );
+    check(
+      (await resolveMentions(db, room, pia, [])).length === 0,
+      "no mentions means no query and no targets"
+    );
+    check(
+      (await resolveMentions(db, room, pia, Array.from({ length: 60 }, (_, i) => `u${i}`))).length ===
+        0,
+      "a message stuffed with mentions is capped and still resolves only real members"
+    );
+
+    // ── pinned banner ──
+    const m1 = await createMessage(db, room, pia, "first thing");
+    const m2 = await createMessage(db, room, quinn, "second thing");
+
+    check(
+      (await getPinnedMessage(db, room, pia)) === null,
+      "a chat with nothing pinned has no banner"
+    );
+    await setMessagePin(db, m1.id, pia, true);
+    check(
+      (await getPinnedMessage(db, room, pia))?.id === m1.id,
+      "the pinned message is readable — previously nothing ever read it back"
+    );
+    await setMessagePin(db, m2.id, quinn, true);
+    check(
+      (await getPinnedMessage(db, room, pia))?.id === m2.id,
+      "the newest pin wins when two messages are pinned"
+    );
+    await setMessagePin(db, m2.id, quinn, false);
+    check(
+      (await getPinnedMessage(db, room, pia))?.id === m1.id,
+      "unpinning falls back to the previous pin rather than clearing the banner"
+    );
+    check(
+      (await getPinnedMessage(db, room, outsider)) === null,
+      "a non-member cannot read a chat's pinned message"
+    );
+
+    // ── jump-to-message context ──
+    const many: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      many.push((await createMessage(db, room, pia, `ctx-${i}`)).id);
+    }
+    const around = await listMessagesAround(db, room, pia, many[6], 2);
+    check(!!around, "context loads for a member");
+    check(
+      around!.some((m) => m.id === many[6]),
+      "the window contains the target message itself"
+    );
+    check(
+      around!.length === 5,
+      "radius 2 gives 2 older + target + 2 newer",
+      `n=${around!.length}`
+    );
+    const order = around!.map((m) => m.content).join(",");
+    check(
+      order === "ctx-4,ctx-5,ctx-6,ctx-7,ctx-8",
+      "the window is contiguous and oldest-first",
+      order
+    );
+    check(
+      (await listMessagesAround(db, room, outsider, many[6], 2)) === null,
+      "a non-participant gets nothing back for a message in someone else's chat"
+    );
+    const otherChat = await createDirectChat(db, pia, quinn);
+    check(
+      (await listMessagesAround(db, otherChat, pia, many[6], 2)) === null,
+      "claiming a message belongs to a different chat returns nothing"
+    );
+
+    // ── forwarding ──
+    const dm = await createDirectChat(db, pia, rex);
+    const fwd = await forwardMessage(db, m1.id, pia, [dm]);
+    check(fwd.ok, "a member can forward a message they can read");
+    if (fwd.ok) {
+      const copy = fwd.delivered[0].message;
+      check(copy.content === "first thing", "the forwarded copy carries the original text");
+      check(copy.chatId === dm, "the copy lands in the target chat");
+      check(copy.senderId === pia, "the forwarder is the sender of the copy");
+      check(
+        copy.forwardedFrom === pia && copy.forwardedFromName !== null,
+        "provenance is recorded so the UI can say who wrote it originally"
+      );
+      check(copy.id !== m1.id, "the copy is a new message, not a move");
+    }
+    check(
+      (await listMessages(db, room, pia)).some((m) => m.id === m1.id),
+      "forwarding leaves the original in place"
+    );
+
+    // Authorization: the source must be readable by the forwarder.
+    const stranger = await forwardMessage(db, m1.id, outsider, [
+      await createDirectChat(db, outsider, quinn),
+    ]);
+    check(
+      !stranger.ok && stranger.reason === "source-not-found",
+      "you cannot forward a message out of a chat you are not in",
+      JSON.stringify(stranger)
+    );
+
+    // Authorization: every target must accept a post from the forwarder.
+    const notMine = await createGroupChat(db, quinn, "Quinn only", []);
+    const badTarget = await forwardMessage(db, m1.id, pia, [dm, notMine]);
+    check(
+      !badTarget.ok && badTarget.reason === "target-forbidden",
+      "forwarding into a chat you do not belong to is refused"
+    );
+    check(
+      (await listMessages(db, dm, pia)).filter((m) => m.content === "first thing").length === 1,
+      "a refused multi-target forward writes NOTHING — not even to the valid target"
+    );
+
+    // A read-only channel is a target the server must refuse.
+    const channel = await createGroupChat(db, quinn, "Broadcast", [pia], "channel");
+    const toChannel = await forwardMessage(db, m1.id, pia, [channel]);
+    check(
+      !toChannel.ok && toChannel.reason === "target-forbidden",
+      "a channel subscriber cannot forward into the channel"
+    );
+
+    const deletedSrc = await createMessage(db, room, pia, "delete me then forward");
+    await softDeleteMessage(db, deletedSrc.id, pia);
+    const fwdDeleted = await forwardMessage(db, deletedSrc.id, pia, [dm]);
+    check(
+      !fwdDeleted.ok,
+      "a deleted message cannot be forwarded — retracted text stays retracted"
+    );
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");
@@ -1618,6 +1825,33 @@ async function main() {
   check(
     !searchMessagesQuerySchema.safeParse({ q: "x".repeat(201) }).success,
     "an absurdly long search term is rejected"
+  );
+
+  check(
+    forwardMessageSchema.safeParse({ chatIds: [chatAB] }).success,
+    "forwardMessageSchema accepts one target"
+  );
+  check(
+    !forwardMessageSchema.safeParse({ chatIds: [] }).success,
+    "forwarding to nothing is rejected"
+  );
+  check(
+    !forwardMessageSchema.safeParse({ chatIds: ["not-a-uuid"] }).success,
+    "a malformed target id is a 400, not a Postgres cast error"
+  );
+  check(
+    !forwardMessageSchema.safeParse({
+      chatIds: Array.from({ length: 40 }, () => chatAB),
+    }).success,
+    "a mass-forward beyond the cap is rejected"
+  );
+  check(
+    messageContextQuerySchema.safeParse({ chatId: chatAB, messageId: m1.id }).success,
+    "messageContextQuerySchema accepts a chat + message pair"
+  );
+  check(
+    !messageContextQuerySchema.safeParse({ chatId: chatAB }).success,
+    "asking for context without a message id is rejected"
   );
 
   check(

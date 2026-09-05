@@ -53,6 +53,7 @@ export const chatKeys = {
   messages: (chatId: string) => ["messages", chatId] as const,
   userSearch: (term: string) => ["user-search", term] as const,
   messageSearch: (term: string) => ["message-search", term] as const,
+  pinned: (chatId: string) => ["pinned", chatId] as const,
   me: ["me"] as const,
   userProfile: (userId: string) => ["user-profile", userId] as const,
   sessions: ["security", "sessions"] as const,
@@ -533,6 +534,8 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
         editedAt: null,
         deletedAt: null,
         pinnedAt: null,
+        forwardedFrom: null,
+        forwardedFromName: null,
         createdAt: now,
         senderUsername: sender?.username ?? null,
         senderName: sender?.name ?? null,
@@ -1200,12 +1203,93 @@ export function usePinMessage(chatId: string | null) {
       queryClient.setQueryData(chatKeys.messages(chatId), context.previous);
     },
     onSuccess: (data) => {
-      if (!chatId || !data.message) return;
-      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
-        replaceMessage(prev, data.message!)
-      );
+      if (!chatId) return;
+      if (data.message) {
+        queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+          replaceMessage(prev, data.message!)
+        );
+      }
+      // The banner reads its own endpoint (unpinning has to fall back to the
+      // next-newest pin, which only the server knows).
+      queryClient.invalidateQueries({ queryKey: chatKeys.pinned(chatId) });
     },
   });
+}
+
+/**
+ * The chat's pinned message, for the banner above the thread.
+ *
+ * Invalidated by usePinMessage rather than polled: pinning is rare, and the
+ * realtime "message-update" frame already nudges the thread.
+ */
+export function usePinnedMessage(chatId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.pinned(chatId ?? ""),
+    enabled: !!chatId,
+    queryFn: () =>
+      getJson<{ message: MessageRow | null }>(
+        `/api/chats/${encodeURIComponent(chatId!)}/pinned`
+      ).then((r) => r.message),
+    staleTime: 30_000,
+  });
+}
+
+/**
+ * Copy a message into other chats.
+ *
+ * The affected threads are invalidated rather than patched: the forward lands
+ * in conversations that are not on screen, and the server row (with its
+ * forwarded-from provenance) is the one worth showing when the user gets there.
+ */
+export function useForwardMessage() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ messageId, chatIds }: { messageId: string; chatIds: string[] }) =>
+      postJson<{ forwarded: { chatId: string; message: MessageRow }[] }>(
+        `/api/messages/${encodeURIComponent(messageId)}/forward`,
+        { chatIds }
+      ),
+    onSuccess: (data) => {
+      for (const f of data.forwarded) {
+        queryClient.invalidateQueries({ queryKey: chatKeys.messages(f.chatId) });
+      }
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/**
+ * Fetch the window of messages around `messageId` and splice it into the
+ * thread cache, so jumping to an old message works even when it is far outside
+ * the loaded history.
+ *
+ * Returns whether the target is now present; the caller scrolls to it.
+ */
+export function useLoadMessageContext(chatId: string | null) {
+  const queryClient = useQueryClient();
+
+  return useCallback(
+    async (messageId: string): Promise<boolean> => {
+      if (!chatId) return false;
+      const key = chatKeys.messages(chatId);
+
+      const existing = queryClient.getQueryData<MessageRow[]>(key) ?? [];
+      if (existing.some((m) => m.id === messageId)) return true;
+
+      try {
+        const rows = await getJson<MessageRow[]>(
+          `/api/messages/context?chatId=${encodeURIComponent(chatId)}` +
+            `&messageId=${encodeURIComponent(messageId)}`
+        );
+        if (rows.length === 0) return false;
+        queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(rows, prev ?? []));
+        return rows.some((m) => m.id === messageId);
+      } catch {
+        return false;
+      }
+    },
+    [chatId, queryClient]
+  );
 }
 
 // ── Contacts: editing ────────────────────────────────────────────────────────

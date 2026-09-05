@@ -50,6 +50,8 @@ export default function ChatApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
+  /** Lifted so a #hashtag tapped inside a message can drive the sidebar search. */
+  const [searchTerm, setSearchTerm] = useState("");
 
   const { data: chats = [], isLoading, isError, error, refetch } = useChats();
 
@@ -104,6 +106,8 @@ export default function ChatApp() {
           onMenu={() => setMenuOpen(true)}
           onMyProfile={() => setEditProfile(true)}
           loading={isLoading}
+          searchTerm={searchTerm}
+          onSearchTermChange={setSearchTerm}
         />
       </div>
 
@@ -132,6 +136,12 @@ export default function ChatApp() {
               else if (activeChat.type === "channel") setChannelInfoChatId(activeChat.id);
               else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
               else setEditProfile(true);
+            }}
+            onOpenMemberProfile={(userId) => setProfileUserId(userId)}
+            onSearch={(term) => {
+              setSearchTerm(term);
+              // On a phone the thread covers the sidebar; show the results.
+              setActiveChatId(null);
             }}
           />
         ) : !activeChatId ? (

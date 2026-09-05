@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "dev:demo": "NEXT_PUBLIC_MATCHAT_DEMO=1 MATCHAT_DEMO=1 BETTER_AUTH_SECRET=dev-demo-secret-0123456789abcdefghijklmnopqrst next dev -H 0.0.0.0",
-    "build": "next build; node scripts/vercel-migrate.mjs || echo \"[migrate] skipped (sandbox or missing DB)\"",
+    "build": "next build && node scripts/vercel-migrate.mjs",
     "start": "next start",
     "lint": "eslint",
     "verify": "tsx scripts/verify.ts",
@@ -50,6 +50,7 @@
     "@electric-sql/pglite": "^0.5.8",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",

@@ -2,8 +2,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
-import { attachmentLabel, chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
-import { tokenizeMessage } from "@/lib/message-entities";
+import { chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
 import { useTypingIndicator, useTypingSignal, type TypingPerson } from "@/lib/use-typing";
 import {
   useDeleteMessage,
@@ -32,9 +31,47 @@ import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
-import { Popover, type RectLike, type XAlign } from "./Popover";
+import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
-import { MessageAttachments } from "./MessageMedia";
+import { useMessageSelection } from "./use-message-selection";
+import { useChatPopovers } from "./use-chat-popovers";
+import {
+  MenuGroup,
+  MenuItem,
+  MessageGroup,
+  previewText,
+  senderLabel,
+} from "./MessageList";
+import {
+  ArrowBack,
+  CheckIcon,
+  Close,
+  CopyIcon,
+  Dots,
+  Down,
+  EditIcon,
+  FileBoxIcon,
+  ForwardIcon,
+  Mic,
+  MoreVert,
+  MusicIcon,
+  Paperclip,
+  PaperclipMini,
+  Phone,
+  PhotoIcon,
+  PinIcon,
+  PinMini,
+  ReplyIcon,
+  Send,
+  Smile,
+  Spinner,
+  TrashIcon,
+  Video,
+  VideoIcon,
+  XMini,
+  XTiny,
+} from "./icons";
+
 import { RecorderBar, type RecordingMode } from "./RecorderBar";
 import { usePrefs } from "@/components/providers";
 import {
@@ -154,8 +191,6 @@ export function ChatWindow({
   // Typing: who else is typing here, and how we announce our own keystrokes.
   const typingPeople = useTypingIndicator(chatId);
   const { onKeystroke, stopTyping } = useTypingSignal(chatId);
-  const [attachOpen, setAttachOpen] = useState(false);
-  const [attachAnchor, setAttachAnchor] = useState<RectLike | null>(null);
   const [recording, setRecording] = useState<RecordingMode | null>(null);
   const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
   const sendingMedia = mediaProgress !== null;
@@ -163,8 +198,6 @@ export function ChatWindow({
   const [editing, setEditing] = useState<MessageRow | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
-  /** Ids of messages ticked for a bulk action; empty set = normal mode. */
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   /** Messages queued for the "forward to…" picker. */
   const [forwarding, setForwarding] = useState<MessageRow[] | null>(null);
   /** Index of the highlighted row in the @mention autocomplete. */
@@ -176,19 +209,27 @@ export function ChatWindow({
   /** True while a file is being dragged over the thread. */
   const [dragging, setDragging] = useState(false);
 
-  // ── popovers (portal-rendered & viewport-clamped) ─────────────────────────
-  const [emojiOpen, setEmojiOpen] = useState(false);
-  const [emojiAnchor, setEmojiAnchor] = useState<RectLike | null>(null);
-
-  const [reactionFor, setReactionFor] = useState<string | null>(null);
-  const [reactionAnchor, setReactionAnchor] = useState<RectLike | null>(null);
-  const [reactionAlign, setReactionAlign] = useState<XAlign>("start");
-  const reactionTriggerRef = useRef<HTMLElement | null>(null);
-
-  const [moreFor, setMoreFor] = useState<string | null>(null);
-  const [moreAnchor, setMoreAnchor] = useState<RectLike | null>(null);
-  const [moreAlign, setMoreAlign] = useState<XAlign>("start");
-  const moreTriggerRef = useRef<HTMLElement | null>(null);
+  // Popovers: emoji picker, attachment menu, reaction strip, "more" menu.
+  // One hook owns all four because at most one may be open at a time.
+  const {
+    emojiOpen,
+    emojiAnchor,
+    attachOpen,
+    attachAnchor,
+    reactionFor,
+    reactionAnchor,
+    reactionAlign,
+    reactionTriggerRef,
+    moreFor,
+    moreAnchor,
+    moreAlign,
+    moreTriggerRef,
+    closeAll: closeAllPopovers,
+    toggleEmoji: toggleEmojiAt,
+    toggleAttach: toggleAttachAt,
+    toggleReactionFor,
+    toggleMoreFor,
+  } = useChatPopovers();
 
   const title = chat ? chatTitle(chat) : "Chat";
   const baseSubtitle = headerSubtitle(chat);
@@ -265,29 +306,14 @@ export function ChatWindow({
     []
   );
 
-  const selectable = selectedIds.size > 0;
-  const selectedMessages = useMemo(
-    () => messages.filter((m) => selectedIds.has(m.id)),
-    [messages, selectedIds]
-  );
-
-  const toggleSelect = useCallback((messageId: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(messageId)) next.delete(messageId);
-      else next.add(messageId);
-      return next;
-    });
-  }, []);
-
-  const clearSelection = useCallback(() => setSelectedIds(new Set()), []);
-
-  // Leaving the conversation must not carry a selection into the next one.
-  const [selectionChatId, setSelectionChatId] = useState(chatId);
-  if (selectionChatId !== chatId) {
-    setSelectionChatId(chatId);
-    if (selectedIds.size > 0) setSelectedIds(new Set());
-  }
+  const {
+    selectedIds,
+    selectable,
+    selectedMessages,
+    toggleSelect,
+    clearSelection,
+    selectOnly,
+  } = useMessageSelection(chatId, messages);
 
   const stickToBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -382,31 +408,7 @@ export function ChatWindow({
     };
   }, []);
 
-  const closeAllPopovers = useCallback(() => {
-    setEmojiOpen(false);
-    setEmojiAnchor(null);
-    setReactionFor(null);
-    setReactionAnchor(null);
-    setMoreFor(null);
-    setMoreAnchor(null);
-    setAttachOpen(false);
-    setAttachAnchor(null);
-  }, []);
-
-  const toggleAttach = () => {
-    if (attachOpen) {
-      closeAllPopovers();
-      return;
-    }
-    const btn = attachBtnRef.current;
-    if (!btn) return;
-    const r = btn.getBoundingClientRect();
-    setAttachAnchor({ top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
-    setAttachOpen(true);
-    setEmojiOpen(false);
-    setMoreFor(null);
-    setReactionFor(null);
-  };
+  const toggleAttach = () => toggleAttachAt(attachBtnRef.current);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -466,73 +468,29 @@ export function ChatWindow({
     if (el.scrollTop < 240) void fetchOlder();
   }, [fetchOlder]);
 
-  /** Resolve a live rectangle for an element inside the message thread. */
-  const rectOf = useCallback((selector: string): RectLike | null => {
-    const el = scrollRef.current?.querySelector<HTMLElement>(selector);
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
-  }, []);
+  const toggleEmoji = () => toggleEmojiAt(emojiBtnRef.current);
 
-  const toggleEmoji = () => {
-    if (emojiOpen) {
-      closeAllPopovers();
-      return;
-    }
-    const btn = emojiBtnRef.current;
-    if (!btn) return;
-    const r = btn.getBoundingClientRect();
-    setEmojiAnchor({ top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
-    setEmojiOpen(true);
-    setMoreFor(null);
-    setReactionFor(null);
-  };
+  // Stable identities: these are handed to the memoized message list, so a new
+  // function each render would re-render every bubble.
+  const openReaction = useCallback(
+    (messageId: string) => {
+      toggleReactionFor(
+        messageId,
+        scrollRef.current?.querySelector<HTMLElement>(`[data-react-trigger="${messageId}"]`) ?? null
+      );
+    },
+    [toggleReactionFor]
+  );
 
-  // Read-current refs so the popover handlers below can stay referentially
-  // stable (the memoized message list is compared against them). Synced in an
-  // effect — writing a ref during render is not safe in concurrent React.
-  const reactionForRef = useRef<string | null>(null);
-  const moreForRef = useRef<string | null>(null);
-  useEffect(() => {
-    reactionForRef.current = reactionFor;
-    moreForRef.current = moreFor;
-  }, [reactionFor, moreFor]);
-
-  const openReaction = useCallback((messageId: string) => {
-    if (reactionForRef.current === messageId) {
-      setReactionFor(null);
-      setReactionAnchor(null);
-      return;
-    }
-    setMoreFor(null);
-    setMoreAnchor(null);
-    const anchor = rectOf(`[data-react-trigger="${messageId}"]`);
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-react-trigger="${messageId}"]`);
-    if (!anchor || !el) return;
-    const r = el.getBoundingClientRect();
-    reactionTriggerRef.current = el;
-    setReactionAlign(r.left + r.width / 2 > window.innerWidth / 2 ? "end" : "start");
-    setReactionAnchor(anchor);
-    setReactionFor(messageId);
-  }, [rectOf]);
-
-  const openMore = useCallback((messageId: string) => {
-    if (moreForRef.current === messageId) {
-      setMoreFor(null);
-      setMoreAnchor(null);
-      return;
-    }
-    setReactionFor(null);
-    setReactionAnchor(null);
-    const anchor = rectOf(`[data-more-trigger="${messageId}"]`);
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-more-trigger="${messageId}"]`);
-    if (!anchor || !el) return;
-    const r = el.getBoundingClientRect();
-    moreTriggerRef.current = el;
-    setMoreAlign(r.left + r.width / 2 > window.innerWidth / 2 ? "end" : "start");
-    setMoreAnchor(anchor);
-    setMoreFor(messageId);
-  }, [rectOf]);
+  const openMore = useCallback(
+    (messageId: string) => {
+      toggleMoreFor(
+        messageId,
+        scrollRef.current?.querySelector<HTMLElement>(`[data-more-trigger="${messageId}"]`) ?? null
+      );
+    },
+    [toggleMoreFor]
+  );
 
   const submit = () => {
     const content = draft.trim();
@@ -549,7 +507,7 @@ export function ChatWindow({
           onSuccess: () => {
             setDraft("");
             setEditing(null);
-            setEmojiOpen(false);
+            closeAllPopovers();
           },
           onError: (err) => console.error("edit failed:", err),
         }
@@ -563,7 +521,7 @@ export function ChatWindow({
         onSuccess: () => {
           setDraft("");
           setReplyTo(null);
-          setEmojiOpen(false);
+          closeAllPopovers();
           requestAnimationFrame(stickToBottom);
         },
         onError: (err) => console.error("send failed:", err),
@@ -608,18 +566,14 @@ export function ChatWindow({
 
   const reactToMessage = useCallback((messageId: string, emoji: string) => {
     toggleReaction.mutate({ messageId, emoji });
-    setReactionFor(null);
-    setReactionAnchor(null);
-    setMoreFor(null);
-    setMoreAnchor(null);
-  }, [toggleReaction]);
+    closeAllPopovers();
+  }, [toggleReaction, closeAllPopovers]);
 
   const togglePin = (messageId: string) => {
     const target = messages.find((m) => m.id === messageId);
     if (!target) return;
     pinMessage.mutate({ messageId, pinned: !target.pinnedAt });
-    setMoreFor(null);
-    setMoreAnchor(null);
+    closeAllPopovers();
   };
 
   /** Send a media/attachment message after its bytes were uploaded to storage. */
@@ -1142,10 +1096,7 @@ export function ChatWindow({
       <Popover
         open={!!reactionFor && !!reactionAnchor}
         anchor={reactionAnchor}
-        onClose={() => {
-          setReactionFor(null);
-          setReactionAnchor(null);
-        }}
+        onClose={closeAllPopovers}
         triggerRef={reactionTriggerRef}
         closeOnScrollEls={[scrollRef]}
         alignX={reactionAlign}
@@ -1166,8 +1117,7 @@ export function ChatWindow({
         open={!!moreFor && !!moreAnchor && !!moreMessage}
         anchor={moreAnchor}
         onClose={() => {
-          setMoreFor(null);
-          setMoreAnchor(null);
+          closeAllPopovers();
         }}
         triggerRef={moreTriggerRef}
         closeOnScrollEls={[scrollRef]}
@@ -1204,7 +1154,7 @@ export function ChatWindow({
                   onClick={() => {
                     const id = moreMessage?.id;
                     closeAllPopovers();
-                    if (id) setSelectedIds(new Set([id]));
+                    if (id) selectOnly(id);
                   }}
                 >
                   Select
@@ -1388,8 +1338,7 @@ export function ChatWindow({
           open={emojiOpen && !!emojiAnchor}
           anchor={emojiAnchor}
           onClose={() => {
-            setEmojiOpen(false);
-            setEmojiAnchor(null);
+            closeAllPopovers();
           }}
           triggerRef={emojiBtnRef}
           alignX="start"
@@ -1460,8 +1409,7 @@ export function ChatWindow({
           open={attachOpen && !!attachAnchor}
           anchor={attachAnchor}
           onClose={() => {
-            setAttachOpen(false);
-            setAttachAnchor(null);
+            closeAllPopovers();
           }}
           triggerRef={attachBtnRef}
           alignX="start"
@@ -1511,8 +1459,7 @@ export function ChatWindow({
               else stopTyping();
               if (e.target.value.trim() && emojiOpen) {
                 // Don't let the picker hover over an actively typed message.
-                setEmojiOpen(false);
-                setEmojiAnchor(null);
+                closeAllPopovers();
               }
             }}
             onPaste={(e) => {
@@ -1601,492 +1548,13 @@ export function ChatWindow({
   );
 }
 
-/**
- * Render the thread: contiguous same-side messages are grouped into clusters
- * with the classic chat look — a slightly-rounded attachment between bubbles,
- * exactly one sender avatar at the bottom of each received cluster, and a small
- * centered pill whenever the date changes.
- */
-const MessageGroup = React.memo(function MessageGroup({
-  messages,
-  currentUserId,
-  group,
-  showAvatars,
-  avatarLabel,
-  avatarSrc,
-  reactionPickerFor,
-  moreMenuFor,
-  highlightedMessageId,
-  memberUsernames,
-  onMention,
-  onHashtag,
-  selectable,
-  selectedIds,
-  onToggleSelect,
-  onToggleReactionPicker,
-  onToggleMoreMenu,
-  onReact,
-  onJumpToMessage,
-  onRetryMessage,
-  othersReadAt,
-  receiptsVisible,
-}: {
-  messages: MessageRow[];
-  currentUserId?: string;
-  /** Everyone else has read up to this instant (ISO). Null = nobody has. */
-  othersReadAt?: string | null;
-  /** Whether receipts may be displayed at all (mutual privacy setting). */
-  receiptsVisible?: boolean;
-  group?: boolean;
-  showAvatars: boolean;
-  avatarLabel?: string;
-  avatarSrc?: string | null;
-  reactionPickerFor: string | null;
-  moreMenuFor: string | null;
-  highlightedMessageId: string | null;
-  memberUsernames: Set<string>;
-  onMention: (username: string) => void;
-  onHashtag: (tag: string) => void;
-  selectable: boolean;
-  selectedIds: Set<string>;
-  onToggleSelect: (messageId: string) => void;
-  onToggleReactionPicker: (messageId: string) => void;
-  onToggleMoreMenu: (messageId: string) => void;
-  onReact: (messageId: string, emoji: string) => void;
-  onJumpToMessage: (messageId: string) => void;
-  onRetryMessage: (messageId: string) => void;
-}) {
-  const avatarSize = 30;
 
-  const visibleMessages = messages.filter((message) => !message.deletedAt);
 
-  return (
-    <div className="flex flex-col">
-      {visibleMessages.map((m, idx) => {
-        const mine = currentUserId ? m.senderId === currentUserId : false;
-        const prev = visibleMessages[idx - 1];
-        const prevMine = prev ? (currentUserId ? prev.senderId === currentUserId : false) : null;
 
-        const newCluster = !prev || prevMine !== mine || m.senderId !== prev.senderId;
-        const prevTs = prev ? new Date(prev.createdAt).getTime() : 0;
-        const gapMins = prev ? (new Date(m.createdAt).getTime() - prevTs) / 60_000 : 0;
-        const isBurst = newCluster || gapMins > 8;
-        const dayChanged = !prev || dayKey(prev.createdAt) !== dayKey(m.createdAt);
-        const next = visibleMessages[idx + 1];
-        const nextMine = next ? (currentUserId ? next.senderId === currentUserId : false) : null;
-        const nextSameBurst =
-          next &&
-          next.senderId === m.senderId &&
-          nextMine === mine &&
-          (new Date(next.createdAt).getTime() - new Date(m.createdAt).getTime()) / 60_000 <= 8 &&
-          dayKey(next.createdAt) === dayKey(m.createdAt);
-        const continuesBelow = !!nextSameBurst;
 
-        const showAvatar =
-          showAvatars && !mine && !nextSameBurst && nextMine !== mine;
 
-        // In a group every sender has their own avatar and a coloured name shown
-        // at the start of their burst; in a DM the single peer avatar/name is
-        // used for the whole thread.
-        const senderImage = group ? m.senderImage : (avatarSrc ?? null);
-        const senderLabelText = group
-          ? m.senderName || (m.senderUsername ? `@${m.senderUsername}` : null)
-          : avatarLabel ?? null;
-        const showName = group && !mine && isBurst && !!senderLabelText;
 
-        // Service notices are narration, not correspondence: centred, no
-        // bubble, avatar, author or actions. They are still real messages, so
-        // they take part in day grouping like everything else.
-        if (m.type === "system") {
-          return (
-            <React.Fragment key={m.id}>
-              {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
-              <SystemNotice text={m.content ?? ""} />
-            </React.Fragment>
-          );
-        }
 
-        return (
-          <React.Fragment key={m.id}>
-            {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
-            <div
-              data-message-id={m.id}
-              className={`message-enter flex w-full transition-all ${mine ? "justify-end" : "justify-start"} ${
-                isBurst ? "mt-2.5" : "mt-[3px]"
-              } ${highlightedMessageId === m.id ? "rounded-2xl bg-accent/10 py-1 ring-1 ring-accent/40" : ""}`}
-            >
-              {!mine && (
-                <span className="mr-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
-                  {showAvatar ? (
-                    <span className="mb-0.5">
-                      <Avatar
-                        label={group ? m.senderName || `@${m.senderUsername ?? "?"}` : avatarLabel ?? "?"}
-                        src={senderImage}
-                        size={avatarSize}
-                      />
-                    </span>
-                  ) : null}
-                </span>
-              )}
-
-              <Bubble
-                message={m}
-                mine={mine}
-                createdAt={m.createdAt}
-                editedAt={m.editedAt}
-                top={isBurst}
-                continuesBelow={continuesBelow}
-                senderName={showName ? senderLabelText : null}
-                reactActive={reactionPickerFor === m.id}
-                moreActive={moreMenuFor === m.id}
-                onToggleReactionPicker={onToggleReactionPicker}
-                onToggleMoreMenu={onToggleMoreMenu}
-                onReact={onReact}
-                onJumpToMessage={onJumpToMessage}
-                onRetry={onRetryMessage}
-                seen={
-                  !!receiptsVisible &&
-                  !!othersReadAt &&
-                  new Date(m.createdAt).getTime() <= new Date(othersReadAt).getTime()
-                }
-                memberUsernames={memberUsernames}
-                onMention={onMention}
-                onHashtag={onHashtag}
-                selectable={selectable}
-                selected={selectedIds.has(m.id)}
-                onToggleSelect={onToggleSelect}
-              />
-            </div>
-          </React.Fragment>
-        );
-      })}
-    </div>
-  );
-});
-
-function dayKey(iso: string): string {
-  return new Date(iso).toDateString();
-}
-
-function dayLabel(iso: string, now = Date.now()): string {
-  const d = new Date(iso);
-  const today = new Date(now);
-  if (d.toDateString() === today.toDateString()) return "Today";
-  const y = new Date(now - 86_400_000);
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
-  const sameYear = d.getFullYear() === today.getFullYear();
-  return d.toLocaleDateString(undefined, {
-    month: "long",
-    day: "numeric",
-    ...(sameYear ? {} : { year: "numeric" }),
-  });
-}
-
-/** A centred, non-interactive line describing something that happened. */
-function SystemNotice({ text }: { text: string }) {
-  return (
-    <div className="my-2 flex justify-center px-6">
-      <span className="rounded-full bg-panel/70 px-3 py-1 text-center text-[12px] leading-snug text-mist ring-1 ring-line">
-        {text}
-      </span>
-    </div>
-  );
-}
-
-/** Compact view counts: 1.2K rather than 1243. */
-function formatViews(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0).replace(/\.0$/, "")}K`;
-  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-}
-
-function EyeGlyph() {
-  return (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  );
-}
-
-function DayPill({ iso }: { iso: string }) {
-  return (
-    <div className="my-3 flex justify-center">
-      <span className="rounded-full bg-panel/90 px-3.5 py-1 text-[11px] font-medium uppercase tracking-wide text-mist shadow-sm ring-1 ring-line">
-        {dayLabel(iso)}
-      </span>
-    </div>
-  );
-}
-
-/** One message bubble with Telegram-style corner shaping. */
-const Bubble = React.memo(function Bubble({
-  message,
-  mine,
-  createdAt,
-  editedAt,
-  top,
-  continuesBelow,
-  senderName,
-  reactActive,
-  moreActive,
-  onToggleReactionPicker,
-  onToggleMoreMenu,
-  onReact,
-  onJumpToMessage,
-  onRetry,
-  seen,
-  memberUsernames,
-  onMention,
-  onHashtag,
-  selectable,
-  selected,
-  onToggleSelect,
-}: {
-  message: MessageRow;
-  mine: boolean;
-  createdAt: string;
-  editedAt: string | null;
-  top: boolean;
-  continuesBelow: boolean;
-  /** Coloured sender name shown above a group bubble (start of a burst). */
-  senderName?: string | null;
-  reactActive: boolean;
-  moreActive: boolean;
-  onToggleReactionPicker: (messageId: string) => void;
-  onToggleMoreMenu: (messageId: string) => void;
-  onReact: (messageId: string, emoji: string) => void;
-  onJumpToMessage: (messageId: string) => void;
-  onRetry: (messageId: string) => void;
-  /** This message has been read by everyone else in the chat. */
-  seen?: boolean;
-  /** Usernames actually in this chat — only these render as live mentions. */
-  memberUsernames: Set<string>;
-  onMention: (username: string) => void;
-  onHashtag: (tag: string) => void;
-  /** Selection mode is active, so a tap toggles instead of opening actions. */
-  selectable: boolean;
-  selected: boolean;
-  onToggleSelect: (messageId: string) => void;
-}) {
-  const OUTER = "var(--radius-bubble, 16px)";
-  const ATTACHED = "7px";
-  const deleted = !!message.deletedAt;
-  // "read" only ever applies to a message that actually reached the server.
-  const status: DeliveryStatus = message.pending
-    ? "pending"
-    : message.failed
-      ? "failed"
-      : seen
-        ? "read"
-        : "sent";
-  const handleRetry = useCallback(() => onRetry(message.id), [onRetry, message.id]);
-
-  const topNear = top ? OUTER : ATTACHED;
-  const bottomNear = continuesBelow ? ATTACHED : OUTER;
-
-  const radius = mine
-    ? {
-        borderTopLeftRadius: OUTER,
-        borderBottomLeftRadius: OUTER,
-        borderTopRightRadius: topNear,
-        borderBottomRightRadius: bottomNear,
-      }
-    : {
-        borderTopRightRadius: OUTER,
-        borderBottomRightRadius: OUTER,
-        borderTopLeftRadius: topNear,
-        borderBottomLeftRadius: bottomNear,
-      };
-
-  // The action cluster sits on the inward-facing edge of the bubble so it never
-  // runs off the side of the screen. (incoming bubble on the left → icons to the
-  // right; outgoing bubble on the right → icons to the left)
-  const actions = !deleted && (
-    <div className="bubble-actions flex shrink-0 flex-col gap-0.5 self-end pb-0.5">
-      <BubbleAction
-        label="React"
-        active={reactActive}
-        onTriggerClick={onToggleReactionPicker}
-        triggerFor={message.id}
-        kind="react"
-      >
-        <SmileMini />
-      </BubbleAction>
-      <BubbleAction
-        label="More actions"
-        active={moreActive}
-        onTriggerClick={onToggleMoreMenu}
-        triggerFor={message.id}
-        kind="more"
-      >
-        <MoreSmall />
-      </BubbleAction>
-    </div>
-  );
-
-  const bubble = (
-    <div
-      data-bubble={message.id}
-      className={`${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm`}
-      style={radius}
-    >
-      {message.pinnedAt && (
-        <div
-          className={`mb-0.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider ${
-            mine ? "text-white/70" : "text-accent"
-          }`}
-        >
-          <PinMini />
-          Pinned
-        </div>
-      )}
-      {(message.isForwarded || message.forwardedFrom) && (
-        <div
-          className={`mb-0.5 flex items-center gap-1 text-[11px] italic ${
-            mine ? "text-white/70" : "text-mist"
-          }`}
-        >
-          <ForwardMini />
-          Forwarded{message.forwardedFromName ? ` from ${message.forwardedFromName}` : ""}
-        </div>
-      )}
-      {senderName && !mine && (
-        <div
-          className="mb-0.5 max-w-[92%] truncate text-[13px] font-semibold leading-tight"
-          style={{ color: "var(--mc-name-color, " + senderNameColor(message.senderId) + ")" }}
-        >
-          {senderName}
-        </div>
-      )}
-      {message.replyTo && (
-        <button
-          onClick={() => onJumpToMessage(message.replyTo!.id)}
-          className="mb-1.5 block w-full rounded-xl bg-black/10 px-2 py-1 text-left text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
-        >
-          <div className="font-semibold text-accent">{senderLabel(message.replyTo)}</div>
-          <div className="truncate opacity-80">{previewText(message.replyTo)}</div>
-        </button>
-      )}
-      {message.attachments.length > 0 ? (
-        <div className="flex flex-col">
-          <MessageAttachments
-            attachments={message.attachments}
-            mine={mine}
-            caption={message.content}
-          />
-          {message.content ? (
-            <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
-              <MessageText
-                text={message.content}
-                memberUsernames={memberUsernames}
-                onMention={onMention}
-                onHashtag={onHashtag}
-              />
-            </p>
-          ) : null}
-          <div className="mt-1 flex justify-end">
-            <TimeRow
-              mine={mine}
-              createdAt={createdAt}
-              editedAt={editedAt}
-              status={status}
-              onRetry={handleRetry}
-              viewCount={message.viewCount ?? null}
-            />
-          </div>
-        </div>
-      ) : (
-        <>
-          <p className={`mc-chat-text whitespace-pre-wrap break-words leading-snug ${deleted ? "italic opacity-70" : ""}`}>
-            {deleted ? "" : message.content ? (
-              <MessageText
-                text={message.content}
-                memberUsernames={memberUsernames}
-                onMention={onMention}
-                onHashtag={onHashtag}
-              />
-            ) : null}
-          </p>
-          <span
-            className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
-              mine ? "text-white/70" : "text-mist/75"
-            }`}
-          >
-            {formatTime(createdAt)}
-            {mine && !deleted && <DeliveryMark status={status} onRetry={handleRetry} />}
-            {editedAt && !deleted ? <em className="not-italic opacity-70">· edited</em> : null}
-          </span>
-        </>
-      )}
-
-      {message.reactions.length > 0 && (
-        <div className="clear-both mt-1.5 flex flex-wrap gap-1">
-          {message.reactions.map((r) => (
-            <button
-              key={r.emoji}
-              onClick={() => onReact(message.id, r.emoji)}
-              className={`reaction-pill ${r.reactedByMe ? "mine" : ""}`}
-              aria-label={`React ${r.emoji}`}
-            >
-              <span className="emoji-text">{r.emoji}</span>
-              <span className="pill-count">{r.count}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-
-  // In selection mode the whole row becomes one big toggle and the hover
-  // actions are suppressed — otherwise tapping a message to select it would
-  // race with the reaction/more buttons sitting on top of it.
-  if (selectable) {
-    return (
-      <div
-        role="checkbox"
-        aria-checked={selected}
-        tabIndex={0}
-        onClick={() => onToggleSelect(message.id)}
-        onKeyDown={(e) => {
-          if (e.key === " " || e.key === "Enter") {
-            e.preventDefault();
-            onToggleSelect(message.id);
-          }
-        }}
-        className={`relative inline-flex max-w-[82%] cursor-pointer items-end gap-2 rounded-2xl p-1 transition-colors sm:max-w-[70%] ${
-          selected ? "bg-accent/15 ring-1 ring-accent/50" : "hover:bg-white/[0.03]"
-        }`}
-      >
-        <span
-          aria-hidden
-          className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center self-center rounded-full border transition-colors ${
-            selected ? "border-accent bg-accent text-white" : "border-line text-transparent"
-          }`}
-        >
-          <CheckMini />
-        </span>
-        <div className="pointer-events-none min-w-0">{bubble}</div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="group relative inline-flex max-w-[82%] items-end gap-1 sm:max-w-[70%] sm:gap-1.5">
-      {mine ? (
-        <>
-          {actions}
-          <div className="min-w-0">{bubble}</div>
-        </>
-      ) : (
-        <>
-          <div className="min-w-0">{bubble}</div>
-          {actions}
-        </>
-      )}
-    </div>
-  );
-});
 
 /**
  * Review staged attachments before they are sent, and add a caption.
@@ -2206,538 +1674,26 @@ function AttachmentComposer({
   );
 }
 
-function PaperclipMini() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-    </svg>
-  );
-}
 
-function XTiny() {
-  return (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
-      <path d="M18 6 6 18M6 6l12 12" />
-    </svg>
-  );
-}
 
-/**
- * Message body with @mentions and #hashtags highlighted.
- *
- * Uses the same tokenizer the server uses to decide who gets a mention
- * notification, so what is highlighted and what actually pings can never
- * disagree. A mention is only clickable when that person is really in this
- * chat — otherwise "@someone" is just text, matching the server's rule.
- */
-function MessageText({
-  text,
-  memberUsernames,
-  onMention,
-  onHashtag,
-}: {
-  text: string;
-  memberUsernames: Set<string>;
-  onMention: (username: string) => void;
-  onHashtag: (tag: string) => void;
-}) {
-  const tokens = useMemo(() => tokenizeMessage(text), [text]);
 
-  return (
-    <>
-      {tokens.map((token, i) => {
-        if (token.kind === "mention" && memberUsernames.has(token.username)) {
-          return (
-            <button
-              key={i}
-              type="button"
-              onClick={() => onMention(token.username)}
-              className="font-semibold text-accent underline-offset-2 hover:underline"
-            >
-              {token.value}
-            </button>
-          );
-        }
-        if (token.kind === "hashtag") {
-          return (
-            <button
-              key={i}
-              type="button"
-              onClick={() => onHashtag(token.tag)}
-              className="font-semibold text-accent underline-offset-2 hover:underline"
-            >
-              {token.value}
-            </button>
-          );
-        }
-        return <React.Fragment key={i}>{token.value}</React.Fragment>;
-      })}
-    </>
-  );
-}
 
-/** A small circular action button with the corner-tails. */
-function BubbleAction({
-  label,
-  children,
-  active,
-  onTriggerClick,
-  triggerFor,
-  kind,
-}: {
-  label: string;
-  children: React.ReactNode;
-  active?: boolean;
-  onTriggerClick: (messageId: string) => void;
-  triggerFor: string;
-  kind: "react" | "more";
-}) {
-  const idKey = kind === "react" ? "react" : "more";
-  return (
-    <button
-      data-react-trigger={idKey === "react" ? triggerFor : undefined}
-      data-more-trigger={idKey === "more" ? triggerFor : undefined}
-      onClick={() => onTriggerClick(triggerFor)}
-      aria-label={label}
-      title={label}
-      className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
-        active
-          ? "bg-white/[0.12] text-accent"
-          : "text-mist hover:bg-white/[0.08] hover:text-ink active:bg-white/[0.12]"
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
 
-function MenuGroup({ children }: { children: React.ReactNode }) {
-  return <div className="flex flex-col gap-0.5">{children}</div>;
-}
 
-function MenuItem({
-  children,
-  danger = false,
-  icon,
-  onClick,
-}: {
-  children: React.ReactNode;
-  danger?: boolean;
-  icon?: React.ReactNode;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-white/[0.06] ${
-        danger ? "text-danger" : "text-ink"
-      }`}
-    >
-      {icon && <span className="shrink-0 opacity-80">{icon}</span>}
-      <span className="whitespace-nowrap">{children}</span>
-    </button>
-  );
-}
 
-function previewText(message: {
-  content?: string | null;
-  type?: string | null;
-  attachments?: MessageRow["attachments"] | null;
-  deletedAt?: string | null;
-} | null): string {
-  if (!message) return "";
-  if (message.deletedAt) return "Message";
-  if (message.content) return message.content;
-  const first = message.attachments?.[0];
-  if (first) return attachmentLabel(first);
-  if (message.type && message.type !== "text") return message.type;
-  return "Message";
-}
 
-function senderLabel(sender: { senderName: string | null; senderUsername: string | null }): string {
-  return sender.senderName || (sender.senderUsername ? `@${sender.senderUsername}` : "Message");
-}
 
-/** Deterministic accent colour for a sender's name in a group (matches avatar hues). */
-function senderNameColor(id: string): string {
-  const palette = [
-    "#5b8cff",
-    "#00c9b8",
-    "#ff7d4d",
-    "#ff9f43",
-    "#b18cff",
-    "#38b2ff",
-    "#ff5fa2",
-    "#5ddb6d",
-    "#f6c344",
-    "#8a7bff",
-  ];
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return palette[h % palette.length];
-}
 
-function formatTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
-/** Compact timestamp used below media attachments. */
-type DeliveryStatus = "pending" | "failed" | "sent" | "read";
 
-function TimeRow({
-  mine,
-  createdAt,
-  editedAt,
-  status = "sent",
-  onRetry,
-  viewCount = null,
-}: {
-  mine: boolean;
-  createdAt: string;
-  editedAt: string | null;
-  status?: DeliveryStatus;
-  onRetry?: () => void;
-  /** Channel posts only; null elsewhere. */
-  viewCount?: number | null;
-}) {
-  return (
-    <span
-      className={`inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
-        mine ? "text-white/70" : "text-mist/75"
-      }`}
-    >
-      {viewCount !== null && viewCount > 0 ? (
-        <span className="inline-flex items-center gap-0.5" title={`${viewCount} views`}>
-          <EyeGlyph />
-          {formatViews(viewCount)}
-        </span>
-      ) : null}
-      {formatTime(createdAt)}
-      {mine && <DeliveryMark status={status} onRetry={onRetry} />}
-      {editedAt ? <em className="not-italic opacity-70">· edited</em> : null}
-    </span>
-  );
-}
 
-/**
- * Delivery mark for your own bubbles: a clock while the request is in flight
- * (optimistic rows appear instantly), a tappable warning if it failed, and the
- * usual check once the server has the message.
- */
-function DeliveryMark({ status, onRetry }: { status: DeliveryStatus; onRetry?: () => void }) {
-  if (status === "pending") {
-    return (
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" className="animate-pulse opacity-70">
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 7v5l3 2" />
-      </svg>
-    );
-  }
-  if (status === "failed") {
-    return (
-      <button
-        type="button"
-        onClick={onRetry}
-        title="Not sent — tap to retry"
-        aria-label="Message failed to send, tap to retry"
-        className="text-white"
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="12" cy="12" r="9" />
-          <path d="M12 8v5M12 16.5v.01" />
-        </svg>
-      </button>
-    );
-  }
-  // Ticks are the only indication of delivery state, so they must be readable
-  // by a screen reader rather than being purely decorative glyphs.
-  if (status === "read") {
-    return (
-      <span role="img" aria-label="Seen">
-        <DoubleCheck />
-      </span>
-    );
-  }
-  return (
-    <span role="img" aria-label="Sent">
-      <Check />
-    </span>
-  );
-}
 
-function Check() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="opacity-80">
-      <path d="M20 6 9 17l-5-5" />
-    </svg>
-  );
-}
 
-/**
- * "Seen" tick. Two overlapping checks, the second offset, matching the single
- * Check's stroke so the pair reads as one glyph rather than two icons.
- */
-function DoubleCheck() {
-  return (
-    <svg
-      width="17"
-      height="13"
-      viewBox="0 0 28 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.4"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="opacity-90"
-      aria-hidden="true"
-    >
-      <path d="M15 6 6.5 17l-4-4" />
-      <path d="M25.5 6 17 17l-1.6-1.6" />
-    </svg>
-  );
-}
 
-function Dots() {
-  return (
-    <div className="flex gap-1">
-      {[0, 1, 2].map((i) => (
-        <span
-          key={i}
-          className="typing-dot h-1.5 w-1.5 rounded-full bg-mist"
-          style={{ animationDelay: `${i * 0.15}s` }}
-        />
-      ))}
-    </div>
-  );
-}
 
-function ArrowBack() {
-  return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m12 19-7-7 7-7M5 12h14" />
-    </svg>
-  );
-}
-function Phone() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z" />
-    </svg>
-  );
-}
-function Video() {
-  return (
-    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m16 13 5.2 3.1a.7.7 0 0 0 1.05-.6V8.5a.7.7 0 0 0-1.05-.6L16 11" />
-      <rect x="2" y="6" width="14" height="12" rx="2.5" />
-    </svg>
-  );
-}
-function MoreVert() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-      <circle cx="12" cy="5" r="1.7" />
-      <circle cx="12" cy="12" r="1.7" />
-      <circle cx="12" cy="19" r="1.7" />
-    </svg>
-  );
-}
-function Send() {
-  return (
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" className="ml-0.5">
-      <path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z" />
-    </svg>
-  );
-}
-function Paperclip() {
-  return (
-    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-    </svg>
-  );
-}
-function Smile() {
-  return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="9" />
-      <path d="M8 14s1.5 2 4 2 4-2 4-2" />
-      <line x1="9" y1="9" x2="9.01" y2="9" />
-      <line x1="15" y1="9" x2="15.01" y2="9" />
-    </svg>
-  );
-}
-function Mic() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-      <line x1="12" y1="19" x2="12" y2="22" />
-    </svg>
-  );
-}
-function Down() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m6 9 6 6 6-6" />
-    </svg>
-  );
-}
 
-function CopyIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="9" y="9" width="13" height="13" rx="2" />
-      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-    </svg>
-  );
-}
-function MoreSmall() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-      <circle cx="5" cy="12" r="1.8" />
-      <circle cx="12" cy="12" r="1.8" />
-      <circle cx="19" cy="12" r="1.8" />
-    </svg>
-  );
-}
 
-function Close() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M18 6 6 18M6 6l12 12" />
-    </svg>
-  );
-}
-function SmileMini() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="9" />
-      <path d="M8 14s1.5 2 4 2 4-2 4-2" />
-      <line x1="9" y1="9" x2="9.01" y2="9" />
-      <line x1="15" y1="9" x2="15.01" y2="9" />
-    </svg>
-  );
-}
-function ReplyIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m9 17-5-5 5-5" />
-      <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
-    </svg>
-  );
-}
-function PhotoIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="3" y="3" width="18" height="18" rx="2" />
-      <circle cx="8.5" cy="8.5" r="1.5" />
-      <path d="m21 15-5-5L5 21" />
-    </svg>
-  );
-}
-function VideoIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m22 8-6 4 6 4V8Z" />
-      <rect x="2" y="6" width="14" height="12" rx="2" />
-    </svg>
-  );
-}
-function FileBoxIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <path d="M14 2v6h6" />
-    </svg>
-  );
-}
-function MusicIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
-    </svg>
-  );
-}
-function Spinner({ className = "" }: { className?: string }) {
-  return (
-    <svg className={`animate-spin ${className}`} viewBox="0 0 24 24" fill="none">
-      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
-      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-    </svg>
-  );
-}
-function EditIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 20h9" />
-      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-    </svg>
-  );
-}
-function TrashIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M3 6h18" />
-      <path d="M8 6V4h8v2" />
-      <path d="M19 6l-1 14H6L5 6" />
-    </svg>
-  );
-}
-function ForwardIcon() {
-  return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m15 17 5-5-5-5" />
-      <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
-    </svg>
-  );
-}
 
-function CheckIcon() {
-  return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="9" />
-      <path d="m8.5 12 2.5 2.5 4.5-4.5" />
-    </svg>
-  );
-}
 
-function XMini() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-      <path d="M18 6 6 18M6 6l12 12" />
-    </svg>
-  );
-}
 
-function CheckMini() {
-  return (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M20 6 9 17l-5-5" />
-    </svg>
-  );
-}
 
-function ForwardMini() {
-  return (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m15 17 5-5-5-5" />
-      <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
-    </svg>
-  );
-}
-
-function PinMini() {
-  return (
-    <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 21 8l-2.2 2.2a3 3 0 0 1-3.6.4l-1 .9 3 3-1.4 1.4-3-3-.9 1a3 3 0 0 1-.4 3.6L9 20l-5-5 2.5-2.5a3 3 0 0 1 3.6-.4l1-.9-3-3 1.4-1.4 3 3 .9-1a3 3 0 0 1-.4-3.6Z"/></svg>
-  );
-}
-function PinIcon({ filled }: { filled?: boolean }) {
-  return filled ? (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 21 8l-2.2 2.2a3 3 0 0 1-3.6.4l-1 .9 3 3-1.4 1.4-3-3-.9 1a3 3 0 0 1-.4 3.6L9 20l-5-5 2.5-2.5a3 3 0 0 1 3.6-.4l1-.9-3-3 1.4-1.4 3 3 .9-1a3 3 0 0 1-.4-3.6Z"/></svg>
-  ) : (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 4 6 2v5l3 3v2H6v-2l3-3V6Z"/><path d="M12 15v5"/></svg>
-  );
-}

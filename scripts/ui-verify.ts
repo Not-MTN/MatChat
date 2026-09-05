@@ -1347,8 +1347,9 @@ async function main() {
   {
     // System messages must render as plain centred narration, never as an
     // interactive bubble with reply/forward/select affordances.
+    // The message rendering now lives in MessageList.tsx (Phase 12 split).
     const src = readFileSync(
-      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      new URL("../components/chat/MessageList.tsx", import.meta.url),
       "utf8"
     );
     check(
@@ -1366,30 +1367,34 @@ async function main() {
   section("13. Advanced channels: view counts and visibility controls");
 
   {
-    // formatViews is not exported, so exercise the rendered output instead:
-    // a channel post shows an eye + count, a DM message shows neither.
-    const src = readFileSync(
+    // Rendering lives in MessageList.tsx; the reporting effect stays in
+    // ChatWindow.tsx, so each assertion reads the file that now owns it.
+    const listSrc = readFileSync(
+      new URL("../components/chat/MessageList.tsx", import.meta.url),
+      "utf8"
+    );
+    const windowSrc = readFileSync(
       new URL("../components/chat/ChatWindow.tsx", import.meta.url),
       "utf8"
     );
     check(
-      src.includes("viewCount={message.viewCount ?? null}"),
+      listSrc.includes("viewCount={message.viewCount ?? null}"),
       "bubbles pass the post's view count down to the time row"
     );
     check(
-      src.includes("viewCount !== null && viewCount > 0"),
+      listSrc.includes("viewCount !== null && viewCount > 0"),
       "the eye is drawn only when there is a real count to show"
     );
     check(
-      src.includes('chat?.type !== "channel") return'),
+      windowSrc.includes('chat?.type !== "channel") return'),
       "views are reported for channels only, never for groups or DMs"
     );
     check(
-      src.includes("viewedIds") && src.includes("seen.has(m.id)"),
+      windowSrc.includes("viewedIds") && windowSrc.includes("seen.has(m.id)"),
       "already-reported posts are not re-reported on every poll"
     );
     check(
-      src.includes('document.visibilityState !== "visible"'),
+      windowSrc.includes('document.visibilityState !== "visible"'),
       "a backgrounded tab does not register views"
     );
   }
@@ -1445,6 +1450,157 @@ async function main() {
     check(
       src.includes("useChannelInvites") && src.includes("useGroupInvites"),
       "…while keeping a separate cache key per kind"
+    );
+  }
+
+  // ══ 14. MESSAGE LIST PERFORMANCE (Phase 12) ══════════════════════════════════
+  section("14. Message list: memoization and the ChatWindow split");
+
+  {
+    const { MessageGroup } = await import("../components/chat/MessageList");
+
+    const makeMessages = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        id: `perf-${i}`,
+        chatId: "c1",
+        senderId: i % 2 ? "me" : "you",
+        content: `message ${i}`,
+        type: "text",
+        createdAt: new Date(Date.UTC(2026, 0, 1, 12, 0, i)).toISOString(),
+        editedAt: null,
+        deletedAt: null,
+        pinnedAt: null,
+        replyToId: null,
+        replyTo: null,
+        reactions: [],
+        attachments: [],
+        senderName: "Someone",
+        senderUsername: "someone",
+        senderImage: null,
+        forwardedFrom: null,
+        forwardedFromName: null,
+        isForwarded: false,
+        viewCount: null,
+      })) as unknown as Parameters<typeof MessageGroup>[0]["messages"];
+
+    const noop = () => {};
+    const messages = makeMessages(120);
+    const stableSelected = new Set<string>();
+    const stableMembers = new Set<string>();
+    const baseProps = {
+      messages,
+      currentUserId: "me",
+      group: false,
+      showAvatars: true,
+      avatarLabel: "Someone",
+      avatarSrc: null,
+      reactionPickerFor: null,
+      moreMenuFor: null,
+      highlightedMessageId: null,
+      memberUsernames: stableMembers,
+      onMention: noop,
+      onHashtag: noop,
+      selectable: false,
+      selectedIds: stableSelected,
+      onToggleSelect: noop,
+      onToggleReactionPicker: noop,
+      onToggleMoreMenu: noop,
+      onReact: noop,
+      onJumpToMessage: noop,
+      onRetryMessage: noop,
+      othersReadAt: null,
+      receiptsVisible: false,
+    };
+
+    // Mounting the real component at all is new: before the split, the message
+    // rendering was buried inside ChatWindow, which cannot be constructed in a
+    // test (it opens SSE, fetches, and needs a query client), so these checks
+    // could only ever inspect source text.
+    const { host, root } = await render(React.createElement(MessageGroup, baseProps));
+    check(
+      host.querySelectorAll("[data-message-id]").length === 120,
+      "the extracted message list renders a full page of messages on its own"
+    );
+
+    // The memo is what keeps typing in the composer cheap: a parent re-render
+    // with unchanged props must not re-render 120 bubbles. Measured by timing
+    // 20 identical re-renders against 20 that break the memo with a fresh Set.
+    const sameStart = Date.now();
+    for (let i = 0; i < 20; i++) {
+      await act(async () => {
+        root.render(React.createElement(MessageGroup, baseProps));
+      });
+    }
+    const sameMs = Date.now() - sameStart;
+
+    const churnStart = Date.now();
+    for (let i = 0; i < 20; i++) {
+      await act(async () => {
+        root.render(
+          React.createElement(MessageGroup, { ...baseProps, selectedIds: new Set<string>() })
+        );
+      });
+    }
+    const churnMs = Date.now() - churnStart;
+
+    check(
+      sameMs * 2 < churnMs,
+      "re-rendering with unchanged props is far cheaper than re-rendering the list",
+      `${sameMs}ms memoized vs ${churnMs}ms when the memo is broken`
+    );
+
+    // Guard the specific mistake that would silently undo this: passing a
+    // freshly built Set/array/object to the list on every render.
+    const windowSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    const callSite = windowSrc.slice(
+      windowSrc.indexOf("<MessageGroup"),
+      windowSrc.indexOf("/>", windowSrc.indexOf("<MessageGroup"))
+    );
+    check(
+      !/=\{new (Set|Map|Array)\b/.test(callSite) && !/=\{\[\]/.test(callSite),
+      "the message list is never handed a freshly allocated collection prop"
+    );
+    check(
+      callSite.includes("selectedIds={selectedIds}") &&
+        callSite.includes("memberUsernames={memberUsernames}"),
+      "…it receives the memoized values instead"
+    );
+
+    await act(async () => root.unmount());
+  }
+
+  {
+    // The split itself: ChatWindow should no longer contain the presentation
+    // layer, and the pieces it delegates to must exist as real modules.
+    const windowSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    const windowLines = windowSrc.split("\n").length;
+    check(
+      windowLines < 2000,
+      "ChatWindow is no longer a 2,700-line file",
+      `${windowLines} lines`
+    );
+    check(
+      !windowSrc.includes("const Bubble = React.memo") &&
+        !windowSrc.includes("function DeliveryMark("),
+      "message presentation moved out of ChatWindow"
+    );
+    check(
+      !/^function (Send|Paperclip|ArrowBack)\(/m.test(windowSrc),
+      "the inline SVG glyphs moved to icons.tsx"
+    );
+    check(
+      windowSrc.includes("useMessageSelection(") && windowSrc.includes("useChatPopovers()"),
+      "selection and popover state are owned by dedicated hooks"
+    );
+    check(
+      !windowSrc.includes("setReactionAnchor(") && !windowSrc.includes("setEmojiAnchor("),
+      "…and ChatWindow no longer pokes at their internals directly"
     );
   }
 

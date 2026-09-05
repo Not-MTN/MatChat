@@ -1,0 +1,753 @@
+/**
+ * The message list and everything that renders inside it.
+ *
+ * Split out of ChatWindow.tsx, which had grown to ~2,700 lines mixing data
+ * fetching, effects, popover coordination and this presentation layer. Nothing
+ * here talks to the network or owns chat state: MessageGroup receives a page of
+ * messages plus callbacks and renders it. That separation is what makes the
+ * list mountable in scripts/ui-verify.ts, which previously could only inspect
+ * ChatWindow as source text because the component could not be constructed in
+ * a test.
+ *
+ * Behaviour is unchanged by the move.
+ */
+import React, { useCallback, useMemo } from "react";
+import type { MessageRow } from "@/lib/chat-format";
+import { attachmentLabel } from "@/lib/chat-format";
+import { tokenizeMessage } from "@/lib/message-entities";
+import { Avatar } from "@/components/ui/Avatar";
+import { MessageAttachments } from "./MessageMedia";
+import {
+  Check,
+  CheckMini,
+  DoubleCheck,
+  EyeGlyph,
+  ForwardMini,
+  MoreSmall,
+  PinMini,
+  SmileMini,
+} from "./icons";
+
+/**
+ * Render the thread: contiguous same-side messages are grouped into clusters
+ * with the classic chat look — a slightly-rounded attachment between bubbles,
+ * exactly one sender avatar at the bottom of each received cluster, and a small
+ * centered pill whenever the date changes.
+ */
+export const MessageGroup = React.memo(function MessageGroup({
+  messages,
+  currentUserId,
+  group,
+  showAvatars,
+  avatarLabel,
+  avatarSrc,
+  reactionPickerFor,
+  moreMenuFor,
+  highlightedMessageId,
+  memberUsernames,
+  onMention,
+  onHashtag,
+  selectable,
+  selectedIds,
+  onToggleSelect,
+  onToggleReactionPicker,
+  onToggleMoreMenu,
+  onReact,
+  onJumpToMessage,
+  onRetryMessage,
+  othersReadAt,
+  receiptsVisible,
+}: {
+  messages: MessageRow[];
+  currentUserId?: string;
+  /** Everyone else has read up to this instant (ISO). Null = nobody has. */
+  othersReadAt?: string | null;
+  /** Whether receipts may be displayed at all (mutual privacy setting). */
+  receiptsVisible?: boolean;
+  group?: boolean;
+  showAvatars: boolean;
+  avatarLabel?: string;
+  avatarSrc?: string | null;
+  reactionPickerFor: string | null;
+  moreMenuFor: string | null;
+  highlightedMessageId: string | null;
+  memberUsernames: Set<string>;
+  onMention: (username: string) => void;
+  onHashtag: (tag: string) => void;
+  selectable: boolean;
+  selectedIds: Set<string>;
+  onToggleSelect: (messageId: string) => void;
+  onToggleReactionPicker: (messageId: string) => void;
+  onToggleMoreMenu: (messageId: string) => void;
+  onReact: (messageId: string, emoji: string) => void;
+  onJumpToMessage: (messageId: string) => void;
+  onRetryMessage: (messageId: string) => void;
+}) {
+  const avatarSize = 30;
+
+  const visibleMessages = messages.filter((message) => !message.deletedAt);
+
+  return (
+    <div className="flex flex-col">
+      {visibleMessages.map((m, idx) => {
+        const mine = currentUserId ? m.senderId === currentUserId : false;
+        const prev = visibleMessages[idx - 1];
+        const prevMine = prev ? (currentUserId ? prev.senderId === currentUserId : false) : null;
+
+        const newCluster = !prev || prevMine !== mine || m.senderId !== prev.senderId;
+        const prevTs = prev ? new Date(prev.createdAt).getTime() : 0;
+        const gapMins = prev ? (new Date(m.createdAt).getTime() - prevTs) / 60_000 : 0;
+        const isBurst = newCluster || gapMins > 8;
+        const dayChanged = !prev || dayKey(prev.createdAt) !== dayKey(m.createdAt);
+        const next = visibleMessages[idx + 1];
+        const nextMine = next ? (currentUserId ? next.senderId === currentUserId : false) : null;
+        const nextSameBurst =
+          next &&
+          next.senderId === m.senderId &&
+          nextMine === mine &&
+          (new Date(next.createdAt).getTime() - new Date(m.createdAt).getTime()) / 60_000 <= 8 &&
+          dayKey(next.createdAt) === dayKey(m.createdAt);
+        const continuesBelow = !!nextSameBurst;
+
+        const showAvatar =
+          showAvatars && !mine && !nextSameBurst && nextMine !== mine;
+
+        // In a group every sender has their own avatar and a coloured name shown
+        // at the start of their burst; in a DM the single peer avatar/name is
+        // used for the whole thread.
+        const senderImage = group ? m.senderImage : (avatarSrc ?? null);
+        const senderLabelText = group
+          ? m.senderName || (m.senderUsername ? `@${m.senderUsername}` : null)
+          : avatarLabel ?? null;
+        const showName = group && !mine && isBurst && !!senderLabelText;
+
+        // Service notices are narration, not correspondence: centred, no
+        // bubble, avatar, author or actions. They are still real messages, so
+        // they take part in day grouping like everything else.
+        if (m.type === "system") {
+          return (
+            <React.Fragment key={m.id}>
+              {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
+              <SystemNotice text={m.content ?? ""} />
+            </React.Fragment>
+          );
+        }
+
+        return (
+          <React.Fragment key={m.id}>
+            {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
+            <div
+              data-message-id={m.id}
+              className={`message-enter flex w-full transition-all ${mine ? "justify-end" : "justify-start"} ${
+                isBurst ? "mt-2.5" : "mt-[3px]"
+              } ${highlightedMessageId === m.id ? "rounded-2xl bg-accent/10 py-1 ring-1 ring-accent/40" : ""}`}
+            >
+              {!mine && (
+                <span className="mr-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
+                  {showAvatar ? (
+                    <span className="mb-0.5">
+                      <Avatar
+                        label={group ? m.senderName || `@${m.senderUsername ?? "?"}` : avatarLabel ?? "?"}
+                        src={senderImage}
+                        size={avatarSize}
+                      />
+                    </span>
+                  ) : null}
+                </span>
+              )}
+
+              <Bubble
+                message={m}
+                mine={mine}
+                createdAt={m.createdAt}
+                editedAt={m.editedAt}
+                top={isBurst}
+                continuesBelow={continuesBelow}
+                senderName={showName ? senderLabelText : null}
+                reactActive={reactionPickerFor === m.id}
+                moreActive={moreMenuFor === m.id}
+                onToggleReactionPicker={onToggleReactionPicker}
+                onToggleMoreMenu={onToggleMoreMenu}
+                onReact={onReact}
+                onJumpToMessage={onJumpToMessage}
+                onRetry={onRetryMessage}
+                seen={
+                  !!receiptsVisible &&
+                  !!othersReadAt &&
+                  new Date(m.createdAt).getTime() <= new Date(othersReadAt).getTime()
+                }
+                memberUsernames={memberUsernames}
+                onMention={onMention}
+                onHashtag={onHashtag}
+                selectable={selectable}
+                selected={selectedIds.has(m.id)}
+                onToggleSelect={onToggleSelect}
+              />
+            </div>
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
+});
+
+export function dayKey(iso: string): string {
+  return new Date(iso).toDateString();
+}
+
+function dayLabel(iso: string, now = Date.now()): string {
+  const d = new Date(iso);
+  const today = new Date(now);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  const y = new Date(now - 86_400_000);
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  const sameYear = d.getFullYear() === today.getFullYear();
+  return d.toLocaleDateString(undefined, {
+    month: "long",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
+/** A centred, non-interactive line describing something that happened. */
+export function SystemNotice({ text }: { text: string }) {
+  return (
+    <div className="my-2 flex justify-center px-6">
+      <span className="rounded-full bg-panel/70 px-3 py-1 text-center text-[12px] leading-snug text-mist ring-1 ring-line">
+        {text}
+      </span>
+    </div>
+  );
+}
+
+/** Compact view counts: 1.2K rather than 1243. */
+export function formatViews(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0).replace(/\.0$/, "")}K`;
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+}
+
+function DayPill({ iso }: { iso: string }) {
+  return (
+    <div className="my-3 flex justify-center">
+      <span className="rounded-full bg-panel/90 px-3.5 py-1 text-[11px] font-medium uppercase tracking-wide text-mist shadow-sm ring-1 ring-line">
+        {dayLabel(iso)}
+      </span>
+    </div>
+  );
+}
+
+/** One message bubble with Telegram-style corner shaping. */
+export const Bubble = React.memo(function Bubble({
+  message,
+  mine,
+  createdAt,
+  editedAt,
+  top,
+  continuesBelow,
+  senderName,
+  reactActive,
+  moreActive,
+  onToggleReactionPicker,
+  onToggleMoreMenu,
+  onReact,
+  onJumpToMessage,
+  onRetry,
+  seen,
+  memberUsernames,
+  onMention,
+  onHashtag,
+  selectable,
+  selected,
+  onToggleSelect,
+}: {
+  message: MessageRow;
+  mine: boolean;
+  createdAt: string;
+  editedAt: string | null;
+  top: boolean;
+  continuesBelow: boolean;
+  /** Coloured sender name shown above a group bubble (start of a burst). */
+  senderName?: string | null;
+  reactActive: boolean;
+  moreActive: boolean;
+  onToggleReactionPicker: (messageId: string) => void;
+  onToggleMoreMenu: (messageId: string) => void;
+  onReact: (messageId: string, emoji: string) => void;
+  onJumpToMessage: (messageId: string) => void;
+  onRetry: (messageId: string) => void;
+  /** This message has been read by everyone else in the chat. */
+  seen?: boolean;
+  /** Usernames actually in this chat — only these render as live mentions. */
+  memberUsernames: Set<string>;
+  onMention: (username: string) => void;
+  onHashtag: (tag: string) => void;
+  /** Selection mode is active, so a tap toggles instead of opening actions. */
+  selectable: boolean;
+  selected: boolean;
+  onToggleSelect: (messageId: string) => void;
+}) {
+  const OUTER = "var(--radius-bubble, 16px)";
+  const ATTACHED = "7px";
+  const deleted = !!message.deletedAt;
+  // "read" only ever applies to a message that actually reached the server.
+  const status: DeliveryStatus = message.pending
+    ? "pending"
+    : message.failed
+      ? "failed"
+      : seen
+        ? "read"
+        : "sent";
+  const handleRetry = useCallback(() => onRetry(message.id), [onRetry, message.id]);
+
+  const topNear = top ? OUTER : ATTACHED;
+  const bottomNear = continuesBelow ? ATTACHED : OUTER;
+
+  const radius = mine
+    ? {
+        borderTopLeftRadius: OUTER,
+        borderBottomLeftRadius: OUTER,
+        borderTopRightRadius: topNear,
+        borderBottomRightRadius: bottomNear,
+      }
+    : {
+        borderTopRightRadius: OUTER,
+        borderBottomRightRadius: OUTER,
+        borderTopLeftRadius: topNear,
+        borderBottomLeftRadius: bottomNear,
+      };
+
+  // The action cluster sits on the inward-facing edge of the bubble so it never
+  // runs off the side of the screen. (incoming bubble on the left → icons to the
+  // right; outgoing bubble on the right → icons to the left)
+  const actions = !deleted && (
+    <div className="bubble-actions flex shrink-0 flex-col gap-0.5 self-end pb-0.5">
+      <BubbleAction
+        label="React"
+        active={reactActive}
+        onTriggerClick={onToggleReactionPicker}
+        triggerFor={message.id}
+        kind="react"
+      >
+        <SmileMini />
+      </BubbleAction>
+      <BubbleAction
+        label="More actions"
+        active={moreActive}
+        onTriggerClick={onToggleMoreMenu}
+        triggerFor={message.id}
+        kind="more"
+      >
+        <MoreSmall />
+      </BubbleAction>
+    </div>
+  );
+
+  const bubble = (
+    <div
+      data-bubble={message.id}
+      className={`${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm`}
+      style={radius}
+    >
+      {message.pinnedAt && (
+        <div
+          className={`mb-0.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider ${
+            mine ? "text-white/70" : "text-accent"
+          }`}
+        >
+          <PinMini />
+          Pinned
+        </div>
+      )}
+      {(message.isForwarded || message.forwardedFrom) && (
+        <div
+          className={`mb-0.5 flex items-center gap-1 text-[11px] italic ${
+            mine ? "text-white/70" : "text-mist"
+          }`}
+        >
+          <ForwardMini />
+          Forwarded{message.forwardedFromName ? ` from ${message.forwardedFromName}` : ""}
+        </div>
+      )}
+      {senderName && !mine && (
+        <div
+          className="mb-0.5 max-w-[92%] truncate text-[13px] font-semibold leading-tight"
+          style={{ color: "var(--mc-name-color, " + senderNameColor(message.senderId) + ")" }}
+        >
+          {senderName}
+        </div>
+      )}
+      {message.replyTo && (
+        <button
+          onClick={() => onJumpToMessage(message.replyTo!.id)}
+          className="mb-1.5 block w-full rounded-xl bg-black/10 px-2 py-1 text-left text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
+        >
+          <div className="font-semibold text-accent">{senderLabel(message.replyTo)}</div>
+          <div className="truncate opacity-80">{previewText(message.replyTo)}</div>
+        </button>
+      )}
+      {message.attachments.length > 0 ? (
+        <div className="flex flex-col">
+          <MessageAttachments
+            attachments={message.attachments}
+            mine={mine}
+            caption={message.content}
+          />
+          {message.content ? (
+            <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
+              <MessageText
+                text={message.content}
+                memberUsernames={memberUsernames}
+                onMention={onMention}
+                onHashtag={onHashtag}
+              />
+            </p>
+          ) : null}
+          <div className="mt-1 flex justify-end">
+            <TimeRow
+              mine={mine}
+              createdAt={createdAt}
+              editedAt={editedAt}
+              status={status}
+              onRetry={handleRetry}
+              viewCount={message.viewCount ?? null}
+            />
+          </div>
+        </div>
+      ) : (
+        <>
+          <p className={`mc-chat-text whitespace-pre-wrap break-words leading-snug ${deleted ? "italic opacity-70" : ""}`}>
+            {deleted ? "" : message.content ? (
+              <MessageText
+                text={message.content}
+                memberUsernames={memberUsernames}
+                onMention={onMention}
+                onHashtag={onHashtag}
+              />
+            ) : null}
+          </p>
+          <span
+            className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
+              mine ? "text-white/70" : "text-mist/75"
+            }`}
+          >
+            {formatTime(createdAt)}
+            {mine && !deleted && <DeliveryMark status={status} onRetry={handleRetry} />}
+            {editedAt && !deleted ? <em className="not-italic opacity-70">· edited</em> : null}
+          </span>
+        </>
+      )}
+
+      {message.reactions.length > 0 && (
+        <div className="clear-both mt-1.5 flex flex-wrap gap-1">
+          {message.reactions.map((r) => (
+            <button
+              key={r.emoji}
+              onClick={() => onReact(message.id, r.emoji)}
+              className={`reaction-pill ${r.reactedByMe ? "mine" : ""}`}
+              aria-label={`React ${r.emoji}`}
+            >
+              <span className="emoji-text">{r.emoji}</span>
+              <span className="pill-count">{r.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  // In selection mode the whole row becomes one big toggle and the hover
+  // actions are suppressed — otherwise tapping a message to select it would
+  // race with the reaction/more buttons sitting on top of it.
+  if (selectable) {
+    return (
+      <div
+        role="checkbox"
+        aria-checked={selected}
+        tabIndex={0}
+        onClick={() => onToggleSelect(message.id)}
+        onKeyDown={(e) => {
+          if (e.key === " " || e.key === "Enter") {
+            e.preventDefault();
+            onToggleSelect(message.id);
+          }
+        }}
+        className={`relative inline-flex max-w-[82%] cursor-pointer items-end gap-2 rounded-2xl p-1 transition-colors sm:max-w-[70%] ${
+          selected ? "bg-accent/15 ring-1 ring-accent/50" : "hover:bg-white/[0.03]"
+        }`}
+      >
+        <span
+          aria-hidden
+          className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center self-center rounded-full border transition-colors ${
+            selected ? "border-accent bg-accent text-white" : "border-line text-transparent"
+          }`}
+        >
+          <CheckMini />
+        </span>
+        <div className="pointer-events-none min-w-0">{bubble}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="group relative inline-flex max-w-[82%] items-end gap-1 sm:max-w-[70%] sm:gap-1.5">
+      {mine ? (
+        <>
+          {actions}
+          <div className="min-w-0">{bubble}</div>
+        </>
+      ) : (
+        <>
+          <div className="min-w-0">{bubble}</div>
+          {actions}
+        </>
+      )}
+    </div>
+  );
+});
+
+/**
+ * Message body with @mentions and #hashtags highlighted.
+ *
+ * Uses the same tokenizer the server uses to decide who gets a mention
+ * notification, so what is highlighted and what actually pings can never
+ * disagree. A mention is only clickable when that person is really in this
+ * chat — otherwise "@someone" is just text, matching the server's rule.
+ */
+export function MessageText({
+  text,
+  memberUsernames,
+  onMention,
+  onHashtag,
+}: {
+  text: string;
+  memberUsernames: Set<string>;
+  onMention: (username: string) => void;
+  onHashtag: (tag: string) => void;
+}) {
+  const tokens = useMemo(() => tokenizeMessage(text), [text]);
+
+  return (
+    <>
+      {tokens.map((token, i) => {
+        if (token.kind === "mention" && memberUsernames.has(token.username)) {
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => onMention(token.username)}
+              className="font-semibold text-accent underline-offset-2 hover:underline"
+            >
+              {token.value}
+            </button>
+          );
+        }
+        if (token.kind === "hashtag") {
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => onHashtag(token.tag)}
+              className="font-semibold text-accent underline-offset-2 hover:underline"
+            >
+              {token.value}
+            </button>
+          );
+        }
+        return <React.Fragment key={i}>{token.value}</React.Fragment>;
+      })}
+    </>
+  );
+}
+
+/** A small circular action button with the corner-tails. */
+function BubbleAction({
+  label,
+  children,
+  active,
+  onTriggerClick,
+  triggerFor,
+  kind,
+}: {
+  label: string;
+  children: React.ReactNode;
+  active?: boolean;
+  onTriggerClick: (messageId: string) => void;
+  triggerFor: string;
+  kind: "react" | "more";
+}) {
+  const idKey = kind === "react" ? "react" : "more";
+  return (
+    <button
+      data-react-trigger={idKey === "react" ? triggerFor : undefined}
+      data-more-trigger={idKey === "more" ? triggerFor : undefined}
+      onClick={() => onTriggerClick(triggerFor)}
+      aria-label={label}
+      title={label}
+      className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+        active
+          ? "bg-white/[0.12] text-accent"
+          : "text-mist hover:bg-white/[0.08] hover:text-ink active:bg-white/[0.12]"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function MenuGroup({ children }: { children: React.ReactNode }) {
+  return <div className="flex flex-col gap-0.5">{children}</div>;
+}
+
+export function MenuItem({
+  children,
+  danger = false,
+  icon,
+  onClick,
+}: {
+  children: React.ReactNode;
+  danger?: boolean;
+  icon?: React.ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-white/[0.06] ${
+        danger ? "text-danger" : "text-ink"
+      }`}
+    >
+      {icon && <span className="shrink-0 opacity-80">{icon}</span>}
+      <span className="whitespace-nowrap">{children}</span>
+    </button>
+  );
+}
+
+export function previewText(message: {
+  content?: string | null;
+  type?: string | null;
+  attachments?: MessageRow["attachments"] | null;
+  deletedAt?: string | null;
+} | null): string {
+  if (!message) return "";
+  if (message.deletedAt) return "Message";
+  if (message.content) return message.content;
+  const first = message.attachments?.[0];
+  if (first) return attachmentLabel(first);
+  if (message.type && message.type !== "text") return message.type;
+  return "Message";
+}
+
+export function senderLabel(sender: { senderName: string | null; senderUsername: string | null }): string {
+  return sender.senderName || (sender.senderUsername ? `@${sender.senderUsername}` : "Message");
+}
+
+/** Deterministic accent colour for a sender's name in a group (matches avatar hues). */
+function senderNameColor(id: string): string {
+  const palette = [
+    "#5b8cff",
+    "#00c9b8",
+    "#ff7d4d",
+    "#ff9f43",
+    "#b18cff",
+    "#38b2ff",
+    "#ff5fa2",
+    "#5ddb6d",
+    "#f6c344",
+    "#8a7bff",
+  ];
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
+}
+
+export function formatTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** Compact timestamp used below media attachments. */
+export type DeliveryStatus = "pending" | "failed" | "sent" | "read";
+
+export function TimeRow({
+  mine,
+  createdAt,
+  editedAt,
+  status = "sent",
+  onRetry,
+  viewCount = null,
+}: {
+  mine: boolean;
+  createdAt: string;
+  editedAt: string | null;
+  status?: DeliveryStatus;
+  onRetry?: () => void;
+  /** Channel posts only; null elsewhere. */
+  viewCount?: number | null;
+}) {
+  return (
+    <span
+      className={`inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
+        mine ? "text-white/70" : "text-mist/75"
+      }`}
+    >
+      {viewCount !== null && viewCount > 0 ? (
+        <span className="inline-flex items-center gap-0.5" title={`${viewCount} views`}>
+          <EyeGlyph />
+          {formatViews(viewCount)}
+        </span>
+      ) : null}
+      {formatTime(createdAt)}
+      {mine && <DeliveryMark status={status} onRetry={onRetry} />}
+      {editedAt ? <em className="not-italic opacity-70">· edited</em> : null}
+    </span>
+  );
+}
+
+/**
+ * Delivery mark for your own bubbles: a clock while the request is in flight
+ * (optimistic rows appear instantly), a tappable warning if it failed, and the
+ * usual check once the server has the message.
+ */
+export function DeliveryMark({ status, onRetry }: { status: DeliveryStatus; onRetry?: () => void }) {
+  if (status === "pending") {
+    return (
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" className="animate-pulse opacity-70">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </svg>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <button
+        type="button"
+        onClick={onRetry}
+        title="Not sent — tap to retry"
+        aria-label="Message failed to send, tap to retry"
+        className="text-white"
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 8v5M12 16.5v.01" />
+        </svg>
+      </button>
+    );
+  }
+  // Ticks are the only indication of delivery state, so they must be readable
+  // by a screen reader rather than being purely decorative glyphs.
+  if (status === "read") {
+    return (
+      <span role="img" aria-label="Seen">
+        <DoubleCheck />
+      </span>
+    );
+  }
+  return (
+    <span role="img" aria-label="Sent">
+      <Check />
+    </span>
+  );
+}

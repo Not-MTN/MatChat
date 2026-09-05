@@ -3,7 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { recordMessageViews } from "@/lib/queries";
 import { recordViewsSchema } from "@/lib/validation";
-import { badRequest, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 /**
  * POST /api/chats/[chatId]/views — record that the caller has seen these posts.
@@ -19,6 +19,8 @@ export async function POST(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const raw = Array.isArray((await params).chatId)
     ? ((await params).chatId as string[])[0]

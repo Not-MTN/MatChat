@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { setMessagePin } from "@/lib/queries";
-import { badRequest, forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, forbidden, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 import { notifyChat } from "@/lib/realtime";
 
 const pinSchema = z.object({ pinned: z.boolean() });
@@ -18,6 +18,8 @@ export async function POST(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const resolved = await params;
   const raw = Array.isArray(resolved.id) ? resolved.id[0] : resolved.id;

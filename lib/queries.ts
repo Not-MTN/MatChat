@@ -76,7 +76,7 @@ import {
   PRESENCE_ONLINE_THRESHOLD_MS,
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
-import { objectKeyUploader } from "@/lib/storage";
+import { deleteObject, objectKeyUploader } from "@/lib/storage";
 
 // ── Privacy ──────────────────────────────────────────────────────────────────
 // Privacy preferences live in the users.privacy_settings JSON column. The value
@@ -3328,11 +3328,41 @@ export async function deleteUserAccount(db: Db, userId: string): Promise<void> {
     }
   }
 
+  // Collect the storage keys belonging to the chats that are about to vanish,
+  // BEFORE the delete cascade removes the attachment rows that point at them.
+  // Without this the database forgets the files while the bytes stay on disk /
+  // S3 forever — a deleted account's photos and voice notes would remain
+  // retrievable by anyone who had a key, which is exactly what "delete my
+  // account" is supposed to prevent.
+  let orphanKeys: string[] = [];
   if (emptied.length > 0) {
+    const rows = await db
+      .select({ key: attachments.key })
+      .from(attachments)
+      .innerJoin(messages, eq(messages.id, attachments.messageId))
+      .where(inArray(messages.chatId, emptied));
+    orphanKeys = rows.map((r) => r.key).filter((k): k is string => !!k);
+
     await db.delete(chats).where(inArray(chats.id, emptied));
   }
 
   await db.delete(users).where(eq(users.id, userId));
+
+  // Only remove objects no surviving attachment still references — a forwarded
+  // message can share a key with a copy in a chat that lives on.
+  if (orphanKeys.length > 0) {
+    const removable = await unreferencedObjectKeys(db, orphanKeys);
+    for (const key of removable) {
+      try {
+        await deleteObject(key);
+      } catch (err) {
+        // Never let a storage hiccup abort the deletion: the account rows are
+        // already gone, and a leftover object is a smaller problem than a
+        // half-deleted account.
+        console.error("[deleteUserAccount] could not delete object", key, err);
+      }
+    }
+  }
 }
 
 

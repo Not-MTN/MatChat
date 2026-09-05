@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
-import { requireSession, unauthorized } from "@/lib/api";
+import { gateTwoStep, requireSession, unauthorized } from "@/lib/api";
 import { revokeOtherSessions } from "@/lib/queries";
 
 /**
@@ -15,6 +15,11 @@ export async function POST(req: NextRequest) {
   // One getSession for both the user and the current token.
   const { user, token } = await requireSession(req);
   if (!user) return unauthorized();
+
+  // Destructive and reachable from a stolen cookie, so it waits behind
+  // two-step like the other security operations.
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const limited = await enforceLimit(db, "securityOp", `user:${user.id}`);
   if (limited) return limited;

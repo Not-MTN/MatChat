@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { revokeChatInvite } from "@/lib/queries";
-import { badRequest, forbidden, notFound, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, forbidden, notFound, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 async function uuidParam(
   params: Record<string, string | string[] | undefined>,
@@ -25,6 +25,8 @@ export async function DELETE(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const resolved = await params;
   const chatId = await uuidParam(resolved, "chatId");

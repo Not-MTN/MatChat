@@ -199,6 +199,40 @@ export const twoStepRequired = () =>
   );
 
 /**
+ * Two-step gate for handlers that already resolved their user the plain way.
+ *
+ * `requireUnlockedUser` returns a different shape than `requireUser`, so
+ * retrofitting it into the ~35 handlers that predate two-step would have meant
+ * rewriting every one of them. This helper is the same check as a single extra
+ * line:
+ *
+ *     const user = await requireUser(req);
+ *     if (!user) return unauthorized();
+ *     const locked = await gateTwoStep(req, user.id);
+ *     if (locked) return locked;
+ *
+ * WHAT IS DELIBERATELY *NOT* GATED
+ * A locked session must still be able to unlock itself and render a shell, so
+ * these stay reachable while locked:
+ *   • POST /api/security/two-step/verify  — the unlock itself
+ *   • GET  /api/security/two-step         — reports enabled/unlocked state
+ *   • GET  /api/me, /api/presence, user search — harmless identity reads
+ *   • /api/auth/*                          — sign-out must always work
+ * Everything else (conversations, contacts, files, settings, password change,
+ * account deletion, session revocation) is refused with 423 until unlocked.
+ * Before this, two-step protected only chat routes, so a locked session could
+ * still change the account password or delete the account outright.
+ */
+export async function gateTwoStep(
+  req: Request,
+  userId: string
+): Promise<NextResponse | null> {
+  const { token } = await resolveSession(req);
+  if (await twoStepLocked(req, userId, token)) return twoStepRequired();
+  return null;
+}
+
+/**
  * Like requireUser, but also refuses sessions that have two-step enabled and
  * have not unlocked. Used by the routes that carry actual conversation content.
  *

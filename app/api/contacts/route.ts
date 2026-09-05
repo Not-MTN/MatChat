@@ -3,7 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { addContact, importContacts, listContacts } from "@/lib/queries";
 import { addContactSchema, importContactsSchema } from "@/lib/validation";
-import { badRequest, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 /**
  * GET /api/contacts — your saved contacts (your address book on MatChat).
@@ -17,6 +17,8 @@ import { badRequest, notFound, readBody, requireUser, unauthorized } from "@/lib
 export async function GET(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const contacts = await listContacts(db, user.id);
   return NextResponse.json(contacts);
@@ -35,6 +37,8 @@ const contactsWriteSchema = z.union([addContactSchema, importContactsSchema]);
 export async function POST(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const parsed = await readBody(req, contactsWriteSchema);
   if (!parsed.ok) return parsed.response;

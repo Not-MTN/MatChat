@@ -43,12 +43,8 @@ export default function RegisterPage() {
       if (result.error) {
         setError(result.error.message || "Registration failed");
       } else {
-        void fetch("/api/security/login-events", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ method: "register" }),
-          cache: "no-store",
-        }).catch(() => {});
+        // Login history is recorded server-side at the auth route, so a
+        // sign-in is logged even when it does not come from this page.
         router.push("/");
       }
     } catch (err: unknown) {

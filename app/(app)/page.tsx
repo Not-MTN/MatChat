@@ -273,9 +273,10 @@ export default function ChatApp() {
  * Blocks the app until this session has cleared two-step verification.
  *
  * This is the *presentation* of the lock, not the lock itself: the API refuses
- * chat and message routes with a 423 for a locked session (see
- * requireUnlockedUser in lib/api.ts), so dismissing this overlay in dev tools
- * gains nothing. Previously the component existed but was never rendered, which
+ * a locked session with 423 across conversations, contacts, files, settings and
+ * every security operation (see requireUnlockedUser and gateTwoStep in
+ * lib/api.ts), so dismissing this overlay in dev tools gains nothing — only the
+ * unlock endpoint and a few identity reads answer while locked. Previously the component existed but was never rendered, which
  * meant enabling two-step changed nothing anywhere — the control lied.
  */
 function TwoStepGate({ enabled }: { enabled: boolean }) {

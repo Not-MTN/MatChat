@@ -8,7 +8,7 @@ import {
   sniffContentType,
   type StorageBackend,
 } from "@/lib/storage";
-import { requireUser, unauthorized } from "@/lib/api";
+import { gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 
@@ -41,6 +41,8 @@ const MIN_LIKELY_TOO_LARGE = 4 * 1024 * 1024;
 export async function POST(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   // Uploads consume storage and bandwidth, so they are capped per user before
   // the (potentially large) body is even read.

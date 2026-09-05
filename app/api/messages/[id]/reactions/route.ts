@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { toggleReaction } from "@/lib/queries";
-import { notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 import { notifyChat } from "@/lib/realtime";
 import { reactionSchema } from "@/lib/validation";
 
@@ -16,6 +16,8 @@ async function readMessageId(ctx: { params: Promise<{ id: string }> }): Promise<
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const messageId = await readMessageId(ctx);
   if (!messageId) return notFound("Message");

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { previewInvite, redeemInvite } from "@/lib/queries";
 import { inviteCodeSchema } from "@/lib/validation";
-import { badRequest, notFound, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, notFound, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 import { enforceLimit } from "@/lib/rate-limit";
 import { notifyChat } from "@/lib/realtime";
 
@@ -35,6 +35,8 @@ export async function GET(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const code = codeParam(await params);
   if (!code) return badRequest("Invalid invite code");
@@ -59,6 +61,8 @@ export async function POST(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const code = codeParam(await params);
   if (!code) return badRequest("Invalid invite code");

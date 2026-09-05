@@ -3,12 +3,14 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { removeContact, updateContact } from "@/lib/queries";
 import { updateContactSchema } from "@/lib/validation";
-import { badRequest, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 /** DELETE /api/contacts/[id] — remove a person from your saved contacts. */
 export async function DELETE(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const { id } = await ctx.params;
   // id is a user uuid (contacts.contact_user_id); validate before it reaches a
@@ -30,6 +32,8 @@ export async function DELETE(req: NextRequest, ctx: { params: Promise<{ id: stri
 export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const { id } = await ctx.params;
   const parsed = z.uuid().safeParse(id);

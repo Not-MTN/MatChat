@@ -28,10 +28,24 @@ import { rateLimits } from "@/db/schema";
  * RETURNING`, which is race-free by construction. The trade-off (up to 2× the
  * limit across a window boundary) is irrelevant at these thresholds.
  *
- * FAIL-OPEN
- * If the counter query itself fails, the request is allowed. A database hiccup
- * must not lock every user out of signing in; the endpoints behind this are
- * still authenticated and authorized on their own.
+ * FAILURE MODE — DELIBERATELY SPLIT
+ * If the counter query itself fails we must choose between availability and
+ * protection, and the right answer differs per endpoint:
+ *
+ *   • Ordinary authenticated actions (sending messages, searching, uploading)
+ *     FAIL OPEN. A database hiccup must not stop people from talking, and those
+ *     endpoints are authenticated and authorized on their own — the limit is
+ *     abuse-dampening, not a security boundary.
+ *
+ *   • Credential endpoints (sign-in, registration, password change, account
+ *     deletion, security operations) FAIL CLOSED with a 503. For these the
+ *     limiter IS the brute-force defence, so silently disabling it during an
+ *     outage hands an attacker unlimited password guesses at exactly the moment
+ *     nobody is watching. Refusing logins for the duration of a database
+ *     outage costs little: the login would fail anyway, since verifying a
+ *     password needs the same database.
+ *
+ * `CREDENTIAL_LIMITS` below is the list that fails closed.
  */
 
 /** One rate-limit rule. */
@@ -75,10 +89,33 @@ export const LIMITS = {
 
 export type LimitName = keyof typeof LIMITS;
 
+/**
+ * The limits for which the counter is a security control rather than a comfort
+ * measure. When the counter is unavailable these refuse the request instead of
+ * waving it through. See the FAILURE MODE note above.
+ */
+export const CREDENTIAL_LIMITS = new Set<LimitName>([
+  "signIn",
+  "signUp",
+  "passwordChange",
+  "securityOp",
+  "accountDelete",
+]);
+
+/** True when a failed counter lookup must block the request. */
+export function failsClosed(name: LimitName): boolean {
+  return CREDENTIAL_LIMITS.has(name);
+}
+
 export interface LimitResult {
   allowed: boolean;
   /** Seconds until the window rolls over. 0 when allowed. */
   retryAfterSeconds: number;
+  /**
+   * Set when the counter itself could not be consulted. Callers on credential
+   * endpoints must refuse the request; others may ignore it.
+   */
+  unavailable?: boolean;
 }
 
 /**
@@ -134,8 +171,14 @@ export async function consume(
       retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1000)),
     };
   } catch (err) {
-    // Fail open — see the note at the top of this file.
-    console.error("[rate-limit] counter unavailable, allowing request:", err);
+    // See FAILURE MODE at the top of this file: credential endpoints refuse,
+    // everything else proceeds.
+    const closed = failsClosed(name);
+    console.error(
+      `[rate-limit] counter unavailable for ${name}, ${closed ? "refusing" : "allowing"} request:`,
+      err
+    );
+    if (closed) return { allowed: true, retryAfterSeconds: 0, unavailable: true };
     return { allowed: true, retryAfterSeconds: 0 };
   }
 }
@@ -161,7 +204,22 @@ export async function enforceLimit(
   subject: string
 ): Promise<NextResponse | null> {
   const result = await consume(db, name, subject);
+  if (result.unavailable && failsClosed(name)) return limiterUnavailable();
   return result.allowed ? null : tooManyRequests(result.retryAfterSeconds);
+}
+
+/**
+ * 503 used when a fail-closed limit could not consult its counter. Deliberately
+ * vague: the caller learns to retry, not that our rate-limit store is down.
+ */
+export function limiterUnavailable(): NextResponse {
+  return NextResponse.json(
+    {
+      error: "Service temporarily unavailable. Please try again shortly.",
+      code: "RATE_LIMIT_UNAVAILABLE",
+    },
+    { status: 503, headers: { "Retry-After": "30" } }
+  );
 }
 
 /** The client IP as seen through the proxy, or null when it cannot be determined. */

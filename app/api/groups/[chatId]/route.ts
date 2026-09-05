@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { deleteChat, getGroupDetail, renameGroup, updateGroupInfo } from "@/lib/queries";
 import { renameGroupSchema, updateGroupSchema } from "@/lib/validation";
 import { notifyChat } from "@/lib/realtime";
-import { badRequest, forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, forbidden, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 async function chatIdParam(params: Record<string, string | string[] | undefined>): Promise<string | null> {
   const raw = Array.isArray(params.chatId) ? params.chatId[0] : params.chatId;
@@ -19,6 +19,8 @@ async function chatIdParam(params: Record<string, string | string[] | undefined>
 export async function GET(req: NextRequest, { params }: { params: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid chat id");
@@ -37,6 +39,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<Record
 export async function PATCH(req: NextRequest, { params }: { params: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid chat id");
@@ -69,6 +73,8 @@ export async function PUT(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid chat id");
@@ -98,6 +104,8 @@ export async function DELETE(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid chat id");

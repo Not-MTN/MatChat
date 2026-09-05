@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { getGroupDetail, removeGroupMember, setMemberRole } from "@/lib/queries";
 import { setRoleSchema } from "@/lib/validation";
 import { notifyChat } from "@/lib/realtime";
-import { badRequest, forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, forbidden, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 async function uuidParam(
   params: Record<string, string | string[] | undefined>,
@@ -26,6 +26,8 @@ export async function DELETE(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const resolved = await params;
   const chatId = await uuidParam(resolved, "chatId");
@@ -54,6 +56,8 @@ export async function PATCH(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const resolved = await params;
   const chatId = await uuidParam(resolved, "chatId");

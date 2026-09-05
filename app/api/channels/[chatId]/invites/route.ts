@@ -3,7 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { createChatInvite, getGroupDetail, listChatInvites } from "@/lib/queries";
 import { createInviteSchema } from "@/lib/validation";
-import { badRequest, forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, forbidden, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 async function chatIdParam(
   params: Record<string, string | string[] | undefined>
@@ -25,6 +25,8 @@ export async function GET(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid channel id");
@@ -43,6 +45,8 @@ export async function POST(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid channel id");

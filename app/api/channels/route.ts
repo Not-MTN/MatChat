@@ -7,7 +7,7 @@ import {
   listDiscoverableChannels,
 } from "@/lib/queries";
 import { createChannelSchema } from "@/lib/validation";
-import { readBody, requireUser, unauthorized } from "@/lib/api";
+import { readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 /**
  * GET /api/channels — public broadcast channels you're not subscribed to yet
@@ -16,6 +16,8 @@ import { readBody, requireUser, unauthorized } from "@/lib/api";
 export async function GET(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const params = new URL(req.url).searchParams;
   const limitRaw = params.get("limit");
@@ -39,6 +41,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const parsed = await readBody(req, createChannelSchema);
   if (!parsed.ok) return parsed.response;

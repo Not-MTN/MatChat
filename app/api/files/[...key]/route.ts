@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getObject, isValidObjectKey, safeServingType } from "@/lib/storage";
 import { canReadObjectKey } from "@/lib/queries";
-import { forbidden, requireUser, unauthorized } from "@/lib/api";
+import { forbidden, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 /**
  * GET /api/files/[...key] — streams a stored attachment back to the browser.
@@ -24,6 +24,8 @@ export async function GET(
 ) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const { key } = await ctx.params;
   const joined = key.map(decodeURIComponent).join("/");

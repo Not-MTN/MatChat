@@ -15,7 +15,7 @@
  * (e.g. the O(n) chat lookup that used to scan every direct chat on the
  * platform) fail the suite rather than just running slowly.
  */
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -43,6 +43,7 @@ import {
   getPinnedMessage,
   deleteMessageAttachments,
   getMessageForUser,
+  revokeOtherSessions,
   unreferencedObjectKeys,
   setMessagePin,
   removeGroupMember,
@@ -119,7 +120,7 @@ import {
   resetRateLimits,
   __rateLimitConfig,
 } from "../lib/auth-rate-limit";
-import { LIMITS, consume } from "../lib/rate-limit";
+import { LIMITS, consume, enforceLimit, failsClosed } from "../lib/rate-limit";
 
 // ── Tiny assertion harness ───────────────────────────────────────────────────
 
@@ -2801,6 +2802,168 @@ async function main() {
         "a private channel is still reachable by its invite link"
       );
     }
+  }
+
+  // ══ §14. Account & auth security (Phase 10) ════════════════════════════════
+  section("14. Account & auth security: two-step reach, revocation, cleanup");
+  {
+    const src = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+
+    // ── 14a. The two-step gate actually reaches the routes that matter ───────
+    // The gate used to cover only chat/message routes, so a locked session
+    // could still change the password or delete the account. These are
+    // source-level assertions because the check itself needs a live session
+    // cookie, which this harness does not mint.
+    const mustGate = [
+      "app/api/security/password/route.ts",
+      "app/api/security/account/route.ts",
+      "app/api/security/sessions/revoke/route.ts",
+      "app/api/security/sessions/revoke-others/route.ts",
+      "app/api/settings/route.ts",
+      "app/api/groups/[chatId]/route.ts",
+      "app/api/channels/[chatId]/route.ts",
+      "app/api/messages/[id]/route.ts",
+      "app/api/contacts/route.ts",
+      "app/api/uploads/route.ts",
+      "app/api/files/[...key]/route.ts",
+      "app/api/blocked/route.ts",
+    ];
+    for (const rel of mustGate) {
+      check(src(rel).includes("gateTwoStep"), `${rel} is behind the two-step gate`);
+    }
+
+    // ── 14b. …but the unlock path stays reachable, or you can never unlock ───
+    const mustNotGate = [
+      "app/api/security/two-step/route.ts",
+      "app/api/security/two-step/verify/route.ts",
+      "app/api/me/route.ts",
+      "app/api/presence/route.ts",
+      // Listing sessions is read-only and helps a locked user see what is going
+      // on, so it stays open; revoking them does not.
+      "app/api/security/sessions/route.ts",
+    ];
+    for (const rel of mustNotGate) {
+      check(!src(rel).includes("gateTwoStep"), `${rel} still answers a locked session`);
+    }
+
+    // ── 14c. Changing a password evicts the other sessions ──────────────────
+    const pwSrc = src("app/api/security/password/route.ts");
+    check(
+      pwSrc.includes("revokeOtherSessions"),
+      "changing the password revokes this account's other sessions"
+    );
+
+    const [pu] = await db
+      .insert(schema.users)
+      .values({ email: "p10pw@example.com", username: "p10pw", name: "Pw" } as any)
+      .returning({ id: schema.users.id });
+    const mkSession = async (token: string) => {
+      await db.insert(schema.sessions).values({
+        userId: pu.id,
+        token,
+        expiresAt: new Date(Date.now() + 86_400_000),
+      } as any);
+    };
+    await mkSession("p10-current");
+    await mkSession("p10-stolen-a");
+    await mkSession("p10-stolen-b");
+    const revoked = await revokeOtherSessions(db, pu.id, "p10-current");
+    const left = await db
+      .select({ token: schema.sessions.token })
+      .from(schema.sessions)
+      .where(eq(schema.sessions.userId, pu.id));
+    check(revoked === 2, "revoking others reports the number of evicted sessions");
+    check(
+      left.length === 1 && left[0].token === "p10-current",
+      "the device that changed the password stays signed in, the rest do not"
+    );
+
+    // ── 14d. Login history is written server-side, not by the client ────────
+    const authRoute = src("app/api/auth/[...all]/route.ts");
+    check(
+      authRoute.includes("recordCredentialLogin"),
+      "successful sign-ins are logged at the auth route itself"
+    );
+    check(
+      !existsSync(join(process.cwd(), "app/api/security/login-events/route.ts")),
+      "the client-driven login-events endpoint is gone (it let clients forge history)"
+    );
+    for (const rel of ["app/(auth)/login/page.tsx", "app/(auth)/register/page.tsx"]) {
+      check(!src(rel).includes("login-events"), `${rel} no longer self-reports its login`);
+    }
+
+    // ── 14e. Availability is no longer an anonymous account oracle ──────────
+    const availSrc = src("app/api/users/availability/route.ts");
+    check(
+      availSrc.includes("if (!user) return unauthorized()"),
+      "username/email availability requires a session (no anonymous enumeration)"
+    );
+    check(availSrc.includes("enforceLimit"), "availability lookups are throttled");
+
+    // ── 14f. Credential rate limits fail CLOSED, ordinary ones fail open ────
+    check(failsClosed("signIn"), "sign-in fails closed when the counter is unavailable");
+    check(failsClosed("passwordChange"), "password change fails closed");
+    check(failsClosed("accountDelete"), "account deletion fails closed");
+    check(!failsClosed("messageSend"), "sending a message still fails open");
+    check(!failsClosed("userSearch"), "user search still fails open");
+
+    // A broken counter must refuse a credential endpoint and allow a normal one.
+    const brokenDb = {
+      execute: async () => {
+        throw new Error("counter table unavailable");
+      },
+    } as unknown as typeof db;
+    const credResult = await consume(brokenDb, "signIn", "account:victim@example.com");
+    const normalResult = await consume(brokenDb, "messageSend", "user:someone");
+    check(
+      credResult.unavailable === true,
+      "a counter outage is reported as unavailable for credential limits"
+    );
+    check(
+      normalResult.unavailable !== true,
+      "a counter outage is not fatal for ordinary limits"
+    );
+    check(
+      (await enforceLimit(brokenDb, "signIn", "account:victim@example.com"))?.status === 503,
+      "sign-in returns 503 rather than silently dropping brute-force protection"
+    );
+    check(
+      (await enforceLimit(brokenDb, "messageSend", "user:someone")) === null,
+      "messaging keeps working through a rate-limit outage"
+    );
+
+    // ── 14g. Deleting an account reclaims its orphaned files ────────────────
+    const mkU = async (name: string) => {
+      const [u] = await db
+        .insert(schema.users)
+        .values({ email: `p10${name}@example.com`, username: `p10${name}`, name } as any)
+        .returning({ id: schema.users.id });
+      return u.id;
+    };
+    const solo = await mkU("solo");
+    const soloChat = await createGroupChat(db, solo, "Solo notes", []);
+    const orphanKey = "attachments/photo/p10/orphan.jpg";
+    await createMessage(db, soloChat, solo, "with a file", {
+      type: "photo",
+      attachments: [{ type: "photo", key: orphanKey, url: `/api/files/${orphanKey}` }],
+    });
+
+    const orphansBefore = await unreferencedObjectKeys(db, [orphanKey]);
+    check(
+      orphansBefore.length === 0,
+      "a key referenced by a live attachment is not considered orphaned"
+    );
+
+    await deleteUserAccount(db, solo);
+    const orphansAfter = await unreferencedObjectKeys(db, [orphanKey]);
+    check(
+      orphansAfter.length === 1,
+      "deleting the last participant releases its attachment keys for cleanup"
+    );
+    check(
+      src("lib/queries.ts").includes("unreferencedObjectKeys(db, orphanKeys)"),
+      "deleteUserAccount removes the storage objects, not just the database rows"
+    );
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

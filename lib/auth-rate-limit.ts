@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import type { Db } from "@/lib/db";
-import { LIMITS, clientIp, consume, tooManyRequests } from "@/lib/rate-limit";
+import {
+  LIMITS,
+  clientIp,
+  consume,
+  limiterUnavailable,
+  tooManyRequests,
+} from "@/lib/rate-limit";
 
 /**
  * Brute-force / abuse protection for the credential endpoints that Better Auth
@@ -67,13 +73,74 @@ export async function enforceAuthRateLimit(
   if (isSignUp(req)) {
     const ip = clientIp(req) ?? "unknown";
     const result = await consume(handle, "signUp", `ip:${ip}`);
-    return result.allowed ? null : tooManyRequests(result.retryAfterSeconds);
+    return decide(result);
   }
 
   const email = await readEmail(req);
   if (!email) return null; // Can't identify the account — don't block the request.
   const result = await consume(handle, "signIn", accountKey(email));
+  return decide(result);
+}
+
+/**
+ * Turns a counter result into a response. Credential endpoints fail CLOSED: if
+ * the counter could not be consulted we refuse rather than hand an attacker an
+ * unmetered window of password guesses.
+ */
+function decide(result: {
+  allowed: boolean;
+  retryAfterSeconds: number;
+  unavailable?: boolean;
+}): NextResponse | null {
+  if (result.unavailable) return limiterUnavailable();
   return result.allowed ? null : tooManyRequests(result.retryAfterSeconds);
+}
+
+/**
+ * Record a successful credential sign-in / registration in the login history.
+ *
+ * WHY THIS LIVES HERE AND NOT IN THE CLIENT
+ * Login history used to be written by the login and register pages POSTing to
+ * /api/security/login-events after a successful submit. That records only the
+ * logins that a cooperating client chooses to report — precisely the opposite
+ * of what a security log is for. Anyone signing in by calling
+ * /api/auth/sign-in/email directly (which is exactly what someone using stolen
+ * credentials would do) left no trace at all, so "recent logins" could look
+ * clean while the account was being used by someone else.
+ *
+ * Recording it at the auth choke point instead means every successful password
+ * sign-in is logged, whatever client produced it. IP and user agent come from
+ * the request headers, never from a body field.
+ *
+ * Best-effort: a logging failure must never turn a successful sign-in into an
+ * error, so everything here is swallowed.
+ */
+export async function recordCredentialLogin(
+  req: Request,
+  res: Response,
+  db?: Db
+): Promise<void> {
+  try {
+    if (!isCredentialEndpoint(req)) return;
+    if (!res.ok) return;
+
+    // Read the user id off a CLONE so the real response body stays readable.
+    const body = (await res.clone().json()) as { user?: { id?: unknown } };
+    const userId = body?.user?.id;
+    if (typeof userId !== "string" || !userId) return;
+
+    const handle = db ?? (await import("@/lib/db")).db;
+    const { recordLoginEvent } = await import("@/lib/queries");
+    await recordLoginEvent(
+      handle,
+      userId,
+      isSignUp(req) ? "register" : "password",
+      clientIp(req),
+      req.headers.get("user-agent")
+    );
+  } catch (err) {
+    console.error("[auth] could not record login event:", err);
+  }
 }
 
 /** Test hook: forget every counter (used by the verify harness). */

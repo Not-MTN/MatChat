@@ -699,6 +699,253 @@ async function main() {
     });
   }
 
+  // ══ 7. BACKWARD PAGING ══════════════════════════════════════════════════════
+  section("7. Loading older messages (useMessages.loadOlder)");
+
+  {
+    const { useMessages } = await import("../lib/chat-queries");
+    const { DEFAULT_MESSAGES_PER_PAGE } = await import("../lib/constants");
+    const { Providers } = await import("../components/providers");
+
+    const row = (n: number) => ({
+      id: `m${String(n).padStart(4, "0")}`,
+      chatId: "c1",
+      senderId: "u2",
+      senderName: "Ana",
+      senderUsername: "ana",
+      senderImage: null,
+      content: `msg ${n}`,
+      type: "text",
+      createdAt: new Date(1_700_000_000_000 + n * 1_000).toISOString(),
+      editedAt: null,
+      deletedAt: null,
+      isMine: false,
+      isPinned: false,
+      replyTo: null,
+      attachments: [],
+      reactions: [],
+      readAt: null,
+    });
+
+    // The newest page, then one full older page, then a short one (the top).
+    const newestPage = Array.from({ length: 5 }, (_, i) => row(100 + i));
+    const olderFull = Array.from({ length: DEFAULT_MESSAGES_PER_PAGE }, (_, i) => row(i));
+    const requested: string[] = [];
+    let olderResponse: unknown[] = olderFull;
+
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string) => {
+      requested.push(String(url));
+      const body = String(url).includes("before=") ? olderResponse : newestPage;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => body,
+      };
+    }) as unknown as typeof fetch;
+
+    let api: {
+      data?: unknown[];
+      loadOlder: () => Promise<number>;
+      hasMoreOlder: boolean;
+    } | null = null;
+    function MessagesProbe() {
+      api = useMessages("c1") as never;
+      return null;
+    }
+
+    const m = await render(el(Providers, null, el(MessagesProbe, null)));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    check(api!.data?.length === 5, "the newest page loads first", `rows=${api!.data?.length}`);
+    check(api!.hasMoreOlder === true, "older history is assumed to exist until proven otherwise");
+
+    let added = 0;
+    await act(async () => {
+      added = await api!.loadOlder();
+    });
+    check(added === DEFAULT_MESSAGES_PER_PAGE, "loadOlder reports how many rows arrived", `n=${added}`);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    check(
+      api!.data?.length === 5 + DEFAULT_MESSAGES_PER_PAGE,
+      "older rows are prepended to the same flat cache, not replacing it",
+      `rows=${api!.data?.length}`
+    );
+    const contents = (api!.data as { content: string }[]).map((r) => r.content);
+    check(
+      contents[0] === "msg 0" && contents[contents.length - 1] === "msg 104",
+      "the merged thread stays in chronological order",
+      `${contents[0]} … ${contents[contents.length - 1]}`
+    );
+    const beforeCall = requested.find((u) => u.includes("before="));
+    check(
+      !!beforeCall && beforeCall.includes("beforeId=m0100"),
+      "the cursor is the oldest row on screen, id included",
+      beforeCall ?? "(no request)"
+    );
+    check(api!.hasMoreOlder === true, "a full page means there is probably more");
+
+    // A short page is how the client learns it has hit the start.
+    olderResponse = [row(-1)];
+    await act(async () => {
+      added = await api!.loadOlder();
+    });
+    check(api!.hasMoreOlder === false, "a short page marks the beginning of the conversation");
+
+    const callsBefore = requested.length;
+    await act(async () => {
+      added = await api!.loadOlder();
+    });
+    check(
+      added === 0 && requested.length === callsBefore,
+      "once at the top, further scrolling makes no more requests"
+    );
+
+    await act(async () => {
+      m.root.unmount();
+    });
+    g.fetch = realFetch;
+  }
+
+  // ══ 8. MESSAGE SEARCH IN THE SIDEBAR ════════════════════════════════════════
+  section("8. Message search results in the sidebar");
+
+  {
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { Providers } = await import("../components/providers");
+    const { SEARCH_DEBOUNCE_MS } = await import("../lib/constants");
+
+    const hit = (id: string, content: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      chatId: `chat-${id}`,
+      chatName: null,
+      chatType: "direct",
+      peerUsername: "ana",
+      peerDisplayName: "Ana",
+      peerImage: null,
+      content,
+      createdAt: "2026-01-01T12:00:00.000Z",
+      senderId: "u2",
+      senderName: "Ana",
+      senderUsername: "ana",
+      isMine: false,
+      ...extra,
+    });
+
+    const searchUrls: string[] = [];
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string) => {
+      const u = String(url);
+      let body: unknown = [];
+      if (u.startsWith("/api/search/messages")) {
+        searchUrls.push(u);
+        body = [
+          hit("h1", "meet me at the Harbour tonight"),
+          hit("h2", "harbour is closed", { isMine: true, senderName: "Me" }),
+        ];
+      }
+      return { ok: true, status: 200, json: async () => body };
+    }) as unknown as typeof fetch;
+
+    let selected: string | null = null;
+    const sidebar = await render(
+      el(
+        Providers,
+        null,
+        el(ChatListSidebar, {
+          chats: [],
+          onSelect: (id: string) => {
+            selected = id;
+          },
+          onOpen: () => {},
+          onNewChat: () => {},
+          onMenu: () => {},
+          onMyProfile: () => {},
+        })
+      )
+    );
+
+    const input = sidebar.host.querySelector("input") as HTMLInputElement;
+    check(!!input, "the sidebar renders its search field");
+
+    const type = async (value: string) => {
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(
+          dom.window.HTMLInputElement.prototype,
+          "value"
+        )!.set!;
+        setter.call(input, value);
+        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      // Past the debounce, then let the query resolve.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, SEARCH_DEBOUNCE_MS + 50));
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    };
+
+    await type("h");
+    check(
+      searchUrls.length === 0,
+      "a single character does not hit the search endpoint (below the minimum)"
+    );
+
+    await type("harbour");
+    check(searchUrls.length > 0, "a real term queries the message-search endpoint");
+    check(
+      searchUrls[0].includes("q=harbour"),
+      "the typed term is sent url-encoded",
+      searchUrls[0]
+    );
+    check(
+      searchUrls.length === 1,
+      "the term is debounced into one request, not one per keystroke",
+      `requests=${searchUrls.length}`
+    );
+
+    const text = sidebar.host.textContent ?? "";
+    check(text.includes("Messages"), "results appear under a Messages heading");
+    check(
+      text.includes("meet me at the Harbour tonight"),
+      "the matching message text is shown"
+    );
+    check(
+      text.includes("Ana:") && text.includes("You:"),
+      "each hit says who wrote it, with my own messages labelled You"
+    );
+    const marks = Array.from(sidebar.host.querySelectorAll("mark"));
+    check(marks.length === 2, "the matching term is highlighted in each hit", `marks=${marks.length}`);
+    check(
+      marks[0].textContent === "Harbour",
+      "highlighting preserves the original casing of the match",
+      marks[0]?.textContent ?? ""
+    );
+
+    const hitButtons = Array.from(sidebar.host.querySelectorAll("button")).filter((b) =>
+      (b.textContent ?? "").includes("meet me at the Harbour")
+    );
+    check(hitButtons.length === 1, "each hit is a single clickable row");
+    await act(async () => {
+      hitButtons[0].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(selected === "chat-h1", "clicking a hit opens the chat it belongs to", String(selected));
+    check(
+      (sidebar.host.querySelector("input") as HTMLInputElement).value === "",
+      "opening a result clears the search so the thread list comes back"
+    );
+
+    await act(async () => {
+      sidebar.root.unmount();
+    });
+    g.fetch = realFetch;
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

@@ -113,13 +113,33 @@ export const listMessagesQuerySchema = z
     after: z.iso.datetime("after must be an ISO-8601 timestamp").optional(),
     /** Id of the cursor message; breaks ties when timestamps are identical. */
     afterId: z.uuid("afterId must be a valid message id").optional(),
+    /** Keyset cursor for history: only messages OLDER than this are returned. */
+    before: z.iso.datetime("before must be an ISO-8601 timestamp").optional(),
+    /** Id of the history cursor; breaks ties when timestamps are identical. */
+    beforeId: z.uuid("beforeId must be a valid message id").optional(),
   })
   // A half-supplied cursor would silently fall back to a full reload, so reject
   // it rather than guessing.
   .refine((v) => (v.after == null) === (v.afterId == null), {
     message: "after and afterId must be provided together",
     path: ["after"],
+  })
+  .refine((v) => (v.before == null) === (v.beforeId == null), {
+    message: "before and beforeId must be provided together",
+    path: ["before"],
+  })
+  // Paging forwards and backwards at once is a caller bug, and guessing which
+  // one they meant would silently return the wrong page.
+  .refine((v) => !(v.after != null && v.before != null), {
+    message: "Provide either after or before, not both",
+    path: ["before"],
   });
+
+/** Query for GET /api/search/messages. */
+export const searchMessagesQuerySchema = z.object({
+  q: z.string().max(200).optional().default(""),
+  limit: z.coerce.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
+});
 
 /**
  * Deliberately lenient: a too-short `q` yields an empty result rather than a

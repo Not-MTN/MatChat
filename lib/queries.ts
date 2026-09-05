@@ -1244,12 +1244,14 @@ export async function pushTargetsForChat(
 // importing this module (which pulls in Drizzle). Re-exported for convenience.
 export {
   DEFAULT_MESSAGES_PER_PAGE,
+  DEFAULT_SEARCH_RESULTS,
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
   MIN_SEARCH_QUERY,
 } from "@/lib/constants";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
+  DEFAULT_SEARCH_RESULTS,
   MAX_GROUP_MEMBERS,
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
@@ -1465,6 +1467,170 @@ export async function listMessages(
  * last — or, with `>=`, return it again forever. Comparing the pair with the id
  * as tiebreak is exact in both directions.
  */
+/**
+ * Messages OLDER than a cursor, oldest-first — the "load earlier history" page.
+ *
+ * The mirror image of listMessagesSince. Until now the thread could only ever
+ * show the newest DEFAULT_MESSAGES_PER_PAGE messages: anything before that was
+ * in the database but unreachable from the UI.
+ *
+ * Scans backwards with the same keyset comparison the forward path uses, so it
+ * rides `messages_chat_created_id_idx` (chat_id, created_at DESC, id DESC) and
+ * costs the same whether you are 50 messages back or 50,000. Rows come out of
+ * Postgres newest-first (that is the direction the index runs) and are reversed
+ * before hydration so callers always receive oldest-first, matching every other
+ * message query.
+ */
+export type MessageSearchHit = {
+  id: string;
+  chatId: string;
+  /** Title of the chat the hit belongs to, resolved for the viewer. */
+  chatName: string | null;
+  chatType: string;
+  /** DM counterpart, so the UI can label a direct chat without a second call. */
+  peerUsername: string | null;
+  peerDisplayName: string | null;
+  peerImage: string | null;
+  content: string;
+  createdAt: string;
+  senderId: string;
+  senderName: string | null;
+  senderUsername: string | null;
+  isMine: boolean;
+};
+
+/**
+ * Full-text-ish search across the messages of every chat the viewer is in.
+ *
+ * AUTHORIZATION IS THE WHOLE POINT: the query joins through chat_participants
+ * for THIS viewer, so a chat they do not belong to can never contribute a row.
+ * There is no chatId parameter to forge and no post-filtering in JS that could
+ * be skipped — the membership join is the filter.
+ *
+ * Deleted messages are excluded (a tombstone has no content to match, and
+ * surfacing one would leak text the sender retracted).
+ *
+ * ILIKE with a contains-pattern, matching searchUsers. This is deliberately not
+ * a tsvector/GIN setup: that changes matching semantics (stemming, stop words,
+ * no substring matches), needs a generated column plus a migration, and this
+ * corpus is per-user-scoped and small. The trigram index added in migration
+ * 0012 keeps the contains-pattern fast. If the corpus ever outgrows it, that is
+ * a Phase 12 performance decision, not a correctness one.
+ */
+export async function searchMessages(
+  db: Db,
+  viewerId: string,
+  query: string,
+  limit: number = DEFAULT_SEARCH_RESULTS
+): Promise<MessageSearchHit[]> {
+  const term = escapeLike(query.trim());
+  if (term.length < MIN_SEARCH_QUERY) return [];
+
+  const capped = normalizeLimit(limit, DEFAULT_SEARCH_RESULTS, MAX_SEARCH_RESULTS);
+  const pattern = `%${term}%`;
+
+  const rows = await db
+    .select({
+      id: messages.id,
+      chatId: messages.chatId,
+      chatName: chats.name,
+      chatType: chats.type,
+      content: messages.content,
+      createdAt: messages.createdAt,
+      senderId: messages.senderId,
+      senderName: users.name,
+      senderUsername: users.username,
+    })
+    .from(messages)
+    .innerJoin(
+      chatParticipants,
+      and(
+        eq(chatParticipants.chatId, messages.chatId),
+        eq(chatParticipants.userId, viewerId)
+      )
+    )
+    .innerJoin(chats, eq(chats.id, messages.chatId))
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .where(and(isNull(messages.deletedAt), ilike(messages.content, pattern)))
+    .orderBy(desc(messages.createdAt), desc(messages.id))
+    .limit(capped);
+
+  if (rows.length === 0) return [];
+
+  // Resolve DM counterparts in one batch so a page of hits does not turn into a
+  // query per row.
+  const directIds = [...new Set(rows.filter((r) => r.chatType === "direct").map((r) => r.chatId))];
+  const peers = new Map<string, { username: string; displayName: string | null; name: string | null; image: string | null }>();
+  if (directIds.length > 0) {
+    const peerRows = await db
+      .select({
+        chatId: chatParticipants.chatId,
+        username: users.username,
+        displayName: users.displayName,
+        name: users.name,
+        image: users.image,
+      })
+      .from(chatParticipants)
+      .innerJoin(users, eq(users.id, chatParticipants.userId))
+      .where(
+        and(inArray(chatParticipants.chatId, directIds), ne(chatParticipants.userId, viewerId))
+      );
+    for (const p of peerRows) {
+      peers.set(p.chatId, {
+        username: p.username,
+        displayName: p.displayName,
+        name: p.name,
+        image: p.image,
+      });
+    }
+  }
+
+  return rows.map((r) => {
+    const peer = peers.get(r.chatId);
+    return {
+      id: r.id,
+      chatId: r.chatId,
+      chatName: r.chatName,
+      chatType: r.chatType,
+      peerUsername: peer?.username ?? null,
+      peerDisplayName: peer?.displayName ?? peer?.name ?? null,
+      peerImage: peer?.image ?? null,
+      content: r.content ?? "",
+      createdAt: r.createdAt.toISOString(),
+      senderId: r.senderId,
+      senderName: r.senderName,
+      senderUsername: r.senderUsername,
+      isMine: r.senderId === viewerId,
+    };
+  });
+}
+
+export async function listMessagesBefore(
+  db: Db,
+  chatId: string,
+  currentUserId: string,
+  before: { createdAt: string; id: string },
+  limit: number = DEFAULT_MESSAGES_PER_PAGE
+): Promise<MessageRow[]> {
+  const capped = normalizeLimit(limit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
+  const cursorTime = new Date(before.createdAt);
+
+  const rows = await db
+    .select(messageSelect)
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .where(
+      and(
+        eq(messages.chatId, chatId),
+        sql`(${messages.createdAt}, ${messages.id}) < (${cursorTime}, ${before.id})`
+      )
+    )
+    .orderBy(desc(messages.createdAt), desc(messages.id))
+    .limit(capped);
+
+  return hydrateMessages(db, rows.reverse(), currentUserId);
+}
+
 export async function listMessagesSince(
   db: Db,
   chatId: string,

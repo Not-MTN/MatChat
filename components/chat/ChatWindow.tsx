@@ -1,5 +1,5 @@
 "use client";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { attachmentLabel, chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
@@ -88,7 +88,17 @@ export function ChatWindow({
   onBack?: () => void;
   onOpenProfile?: () => void;
 }) {
-  const { data: messages = [], isLoading, isError, error } = useMessages(chatId);
+  const {
+    data: messages = [],
+    isLoading,
+    isError,
+    error,
+    loadOlder,
+    hasMoreOlder,
+  } = useMessages(chatId);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  /** Scroll position captured before older rows are prepended. */
+  const pendingAnchor = useRef<{ height: number; top: number } | null>(null);
   const { data: me } = useMe();
   const { prefs } = usePrefs();
 
@@ -266,12 +276,51 @@ export function ChatWindow({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [closeAllPopovers]);
 
+  /**
+   * Pull in older history when the user scrolls near the top, keeping their
+   * place.
+   *
+   * Prepending rows grows the scroll container upwards, which would otherwise
+   * yank the viewport away from whatever the reader was looking at. Capturing
+   * scrollHeight before the update and restoring the delta afterwards pins the
+   * content visually still — the standard fix, and the reason this cannot live
+   * in the data layer.
+   */
+  const fetchOlder = useCallback(async () => {
+    const el = scrollRef.current;
+    if (!el || loadingOlder || !hasMoreOlder) return;
+
+    pendingAnchor.current = { height: el.scrollHeight, top: el.scrollTop };
+    setLoadingOlder(true);
+    try {
+      const added = await loadOlder();
+      if (added === 0) pendingAnchor.current = null;
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [loadOlder, loadingOlder, hasMoreOlder]);
+
+  /**
+   * Restore the anchor in a layout effect rather than a rAF: this runs after
+   * React has committed the prepended rows but before the browser paints, so
+   * the jump is never visible.
+   */
+  useLayoutEffect(() => {
+    const anchor = pendingAnchor.current;
+    const el = scrollRef.current;
+    if (!anchor || !el) return;
+    pendingAnchor.current = null;
+    el.scrollTop = el.scrollHeight - anchor.height + anchor.top;
+  }, [messages]);
+
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
     setAtBottom((prev) => (prev === near ? prev : near));
-  }, []);
+    // Start fetching a screen early so history is usually already there.
+    if (el.scrollTop < 240) void fetchOlder();
+  }, [fetchOlder]);
 
   /** Resolve a live rectangle for an element inside the message thread. */
   const rectOf = useCallback((selector: string): RectLike | null => {
@@ -664,6 +713,30 @@ export function ChatWindow({
         {isLoading && (
           <div className="flex items-center justify-center gap-1 py-10 text-mist">
             <Dots />
+          </div>
+        )}
+
+        {/*
+          Older history. The spinner doubles as the affordance for people who
+          scroll with a mouse wheel that outruns the fetch; the manual button is
+          the keyboard-reachable path to the same thing.
+        */}
+        {!isLoading && hasVisibleMessages && hasMoreOlder && (
+          <div className="flex items-center justify-center py-3">
+            {loadingOlder ? (
+              <span className="flex items-center gap-2 text-[13px] text-mist">
+                <Dots />
+                <span className="sr-only">Loading earlier messages</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void fetchOlder()}
+                className="rounded-full bg-panel-2 px-3 py-1.5 text-[13px] text-mist transition hover:text-ink"
+              >
+                Load earlier messages
+              </button>
+            )}
           </div>
         )}
 

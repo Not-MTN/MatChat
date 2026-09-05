@@ -35,6 +35,8 @@ import {
   listChatsForUser,
   listMessages,
   listMessagesSince,
+  listMessagesBefore,
+  searchMessages,
   removeGroupMember,
   restoreMessage,
   searchUsers,
@@ -71,7 +73,7 @@ import {
   type RealtimeEvent,
 } from "../lib/realtime";
 import { newObjectKey, objectKeyUploader } from "../lib/storage";
-import { PRESENCE_ONLINE_THRESHOLD_MS } from "../lib/constants";
+import { MIN_SEARCH_QUERY, PRESENCE_ONLINE_THRESHOLD_MS } from "../lib/constants";
 import { chatTitle, lastMessagePreview, mediaLabel, mergeMessages, unreadBadge } from "../lib/chat-format";
 import {
   MAX_MESSAGE_LENGTH,
@@ -79,6 +81,7 @@ import {
   listMessagesQuerySchema,
   restoreMessageSchema,
   searchUsersQuerySchema,
+  searchMessagesQuerySchema,
   sendMessageSchema,
   updateProfileSchema,
 } from "../lib/validation";
@@ -519,6 +522,87 @@ async function main() {
     (await listMessagesSince(db, chatAC, cursorFrom(m1))).length === 0,
     "a cursor from another chat returns nothing (chats stay isolated)"
   );
+
+  // ══ 4d-pre. BACKWARD PAGING ════════════════════════════════════════════════
+  // listMessages only ever returns the newest page. Without a backward cursor
+  // every older message is in the database but unreachable from the UI, which
+  // is exactly the bug this section pins down.
+  section("4b2. Backward paging (listMessagesBefore)");
+
+  {
+    const pageChat = await createDirectChat(db, aliceId, carol.id);
+    const written: { id: string; createdAt: string; content: string }[] = [];
+    for (let i = 0; i < 7; i++) {
+      const m = await createMessage(db, pageChat, aliceId, `p${i}`);
+      written.push({ id: m.id, createdAt: m.createdAt, content: m.content ?? "" });
+    }
+
+    const newest = await listMessages(db, pageChat, aliceId, 3);
+    check(
+      newest.map((m) => m.content).join(",") === "p4,p5,p6",
+      "listMessages still returns the newest page, oldest-first",
+      newest.map((m) => m.content).join(",")
+    );
+
+    const older = await listMessagesBefore(db, pageChat, aliceId, cursorFrom(newest[0]), 3);
+    check(
+      older.map((m) => m.content).join(",") === "p1,p2,p3",
+      "listMessagesBefore returns the page immediately older, oldest-first",
+      older.map((m) => m.content).join(",")
+    );
+    check(
+      !older.some((m) => m.id === newest[0].id),
+      "the backward cursor row itself is excluded (no duplicate on prepend)"
+    );
+
+    const oldest = await listMessagesBefore(db, pageChat, aliceId, cursorFrom(older[0]), 3);
+    check(
+      oldest.map((m) => m.content).join(",") === "p0",
+      "walking back reaches the very first message",
+      oldest.map((m) => m.content).join(",")
+    );
+    check(
+      (await listMessagesBefore(db, pageChat, aliceId, cursorFrom(oldest[0]), 3)).length === 0,
+      "paging past the start returns nothing (this is how the UI stops asking)"
+    );
+
+    counter.reset();
+    await listMessagesBefore(db, pageChat, aliceId, cursorFrom(newest[0]), 3);
+    // 1 page query + the 2 hydration queries (attachments, reactions) that
+    // every message list pays. The point is that it stays constant, not that
+    // it is one: paging back must not become per-message lookups.
+    check(
+      counter.count === 3,
+      "a backward page costs a constant 3 queries regardless of page size",
+      `queries=${counter.count}`
+    );
+    counter.reset();
+    await listMessagesBefore(db, pageChat, aliceId, cursorFrom(written[6]), 6);
+    check(
+      counter.count === 3,
+      "a 6-row backward page costs the same 3 queries",
+      `queries=${counter.count}`
+    );
+
+    // Same-timestamp tiebreak, mirrored for the backward direction.
+    const ts = new Date();
+    const [lo, hi] = [crypto.randomUUID(), crypto.randomUUID()].sort();
+    await db.insert(schema.messages).values([
+      { id: lo, chatId: pageChat, senderId: aliceId, content: "b-1", type: "text", createdAt: ts },
+      { id: hi, chatId: pageChat, senderId: aliceId, content: "b-2", type: "text", createdAt: ts },
+    ] as any);
+    const beforeHi = await listMessagesBefore(
+      db,
+      pageChat,
+      aliceId,
+      { createdAt: ts.toISOString(), id: hi },
+      1
+    );
+    check(
+      beforeHi.length === 1 && beforeHi[0].id === lo,
+      "id tiebreak returns the earlier of two same-timestamp messages"
+    );
+  }
 
   // ══ 4c. DELETE + UNDO ══════════════════════════════════════════════════════
   // The UI deletes optimistically and offers an Undo instead of a blocking
@@ -1404,6 +1488,95 @@ async function main() {
   }
 
   // ══ 6. REQUEST VALIDATION ══════════════════════════════════════════════════
+  section("5j. Message search (scoped by membership in SQL)");
+
+  {
+    const [nina] = await db
+      .insert(schema.users)
+      .values({ email: "nina@example.com", username: "nina", name: "Nina" } as any)
+      .returning({ id: schema.users.id });
+    const [oscar] = await db
+      .insert(schema.users)
+      .values({ email: "oscar@example.com", username: "oscar", name: "Oscar" } as any)
+      .returning({ id: schema.users.id });
+    const [mallory] = await db
+      .insert(schema.users)
+      .values({ email: "mallory@example.com", username: "mallory", name: "Mallory" } as any)
+      .returning({ id: schema.users.id });
+
+    const chatNO = await createDirectChat(db, nina.id, oscar.id);
+    await createMessage(db, chatNO, nina.id, "the pangolin has landed");
+    const secret = await createMessage(db, chatNO, oscar.id, "PANGOLIN confirmed, over");
+    await createMessage(db, chatNO, nina.id, "unrelated chatter");
+
+    const hits = await searchMessages(db, nina.id, "pangolin");
+    check(hits.length === 2, "search finds every matching message in my chats", `hits=${hits.length}`);
+    check(
+      hits[0].createdAt >= hits[1].createdAt,
+      "search results come back newest-first"
+    );
+    check(
+      hits.every((h) => h.chatId === chatNO),
+      "hits carry the chat id so the UI can jump to the thread"
+    );
+    check(
+      hits.some((h) => h.isMine === true) && hits.some((h) => h.isMine === false),
+      "isMine distinguishes my messages from the other side's"
+    );
+    check(
+      hits.some((h) => h.peerUsername === "oscar"),
+      "a DM hit resolves the peer for the row's title and avatar"
+    );
+
+    // The authorization test: Mallory is in neither chat, so the same term must
+    // return nothing. Scope is a SQL join, not a client-side filter.
+    check(
+      (await searchMessages(db, mallory.id, "pangolin")).length === 0,
+      "a non-participant never sees other people's messages in search results"
+    );
+    check(
+      (await searchMessages(db, oscar.id, "pangolin")).length === 2,
+      "the other participant does see them"
+    );
+
+    check(
+      (await searchMessages(db, nina.id, "PaNgOlIn")).length === 2,
+      "search is case-insensitive"
+    );
+    check(
+      (await searchMessages(db, nina.id, "angoli")).length === 2,
+      "search matches substrings, not just whole words"
+    );
+    check(
+      (await searchMessages(db, nina.id, "p")).length === 0,
+      `queries shorter than ${MIN_SEARCH_QUERY} characters are ignored`
+    );
+    check(
+      (await searchMessages(db, nina.id, "pangolin", 1)).length === 1,
+      "search honours its limit"
+    );
+    check(
+      (await searchMessages(db, nina.id, "%")).length === 0,
+      "a bare LIKE wildcard is escaped and matches nothing"
+    );
+
+    await softDeleteMessage(db, secret.id, oscar.id);
+    check(
+      (await searchMessages(db, nina.id, "pangolin")).length === 1,
+      "deleted messages drop out of search results"
+    );
+
+    // Group chats resolve their own name rather than a DM peer.
+    const groupNO = await createGroupChat(db, nina.id, "Ops room", [oscar.id]);
+    await createMessage(db, groupNO, nina.id, "pangolin logistics");
+    const groupHit = (await searchMessages(db, nina.id, "logistics"))[0];
+    check(
+      groupHit?.chatName === "Ops room" && groupHit.peerUsername === null,
+      "a group hit carries the group name and no peer",
+      JSON.stringify({ name: groupHit?.chatName, peer: groupHit?.peerUsername })
+    );
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");
@@ -1412,6 +1585,40 @@ async function main() {
     "createChatSchema rejects a non-uuid id (would otherwise be a 500)"
   );
   check(!createChatSchema.safeParse({}).success, "createChatSchema rejects a missing id");
+
+  check(
+    listMessagesQuerySchema.safeParse({ chatId: chatAB, before: new Date().toISOString(), beforeId: bob.id })
+      .success,
+    "listMessagesQuerySchema accepts a complete backward cursor"
+  );
+  check(
+    !listMessagesQuerySchema.safeParse({ chatId: chatAB, before: new Date().toISOString() }).success,
+    "a backward cursor without its id is rejected (it would skip or repeat rows)"
+  );
+  check(
+    !listMessagesQuerySchema.safeParse({
+      chatId: chatAB,
+      before: new Date().toISOString(),
+      beforeId: bob.id,
+      after: new Date().toISOString(),
+      afterId: bob.id,
+    }).success,
+    "asking for both directions at once is rejected rather than silently ignored"
+  );
+
+  const searchQ = searchMessagesQuerySchema.safeParse({ q: "hello", limit: "5" });
+  check(
+    searchQ.success && searchQ.data.limit === 5,
+    "searchMessagesQuerySchema coerces the limit"
+  );
+  check(
+    searchMessagesQuerySchema.safeParse({}).success,
+    "an absent query string is valid (the UI sends it on every keystroke)"
+  );
+  check(
+    !searchMessagesQuerySchema.safeParse({ q: "x".repeat(201) }).success,
+    "an absurdly long search term is rejected"
+  );
 
   check(
     sendMessageSchema.safeParse({ chatId: chatAB, content: "hi" }).success,

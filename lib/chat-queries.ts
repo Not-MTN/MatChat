@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, TEMP_ID_PREFIX, isTempId, mergeMessages } from "@/lib/chat-format";
 import type {
@@ -15,6 +15,7 @@ import type {
   UserSummary,
 } from "@/lib/chat-format";
 import {
+  DEFAULT_MESSAGES_PER_PAGE,
   CHATS_IDLE_POLL_MS,
   CHATS_POLL_MS,
   MESSAGES_IDLE_POLL_MS,
@@ -51,6 +52,7 @@ export const chatKeys = {
   chats: ["chats"] as const,
   messages: (chatId: string) => ["messages", chatId] as const,
   userSearch: (term: string) => ["user-search", term] as const,
+  messageSearch: (term: string) => ["message-search", term] as const,
   me: ["me"] as const,
   userProfile: (userId: string) => ["user-profile", userId] as const,
   sessions: ["security", "sessions"] as const,
@@ -285,7 +287,16 @@ export function useMessages(chatId: string | null) {
       // new rows. Rows still in flight are kept either way.
       if (!last || needsFullRefresh) {
         const inFlight = current.filter((m) => isTempId(m.id));
-        return inFlight.length ? mergeMessages(fresh, inFlight) : fresh;
+        // A full refresh only re-reads the most RECENT page. Returning it alone
+        // would silently throw away older pages the user loaded by scrolling
+        // up — the thread would jump back to the last 50 messages every minute.
+        // Merging keeps that history; mergeMessages dedupes by id, so the
+        // freshly-read copies still win for anything in both lists.
+        const older = current.filter(
+          (m) => !isTempId(m.id) && !fresh.some((f) => f.id === m.id)
+        );
+        const base = older.length ? mergeMessages(older, fresh) : fresh;
+        return inFlight.length ? mergeMessages(base, inFlight) : base;
       }
       return mergeMessages(current, fresh);
     },
@@ -308,7 +319,66 @@ export function useMessages(chatId: string | null) {
     };
   }, [chatId, refetch]);
 
-  return query;
+  /**
+   * Load the page of messages older than the oldest one on screen.
+   *
+   * Writes straight into the same flat cache the poll uses, so every other hook
+   * (optimistic sends, edits, reactions) keeps working unchanged — the
+   * alternative, useInfiniteQuery, would have restructured the cache into pages
+   * and rewritten all of them.
+   *
+   * Returns how many rows arrived so the caller can stop asking at the top of
+   * the thread, and is guarded against concurrent calls: scrolling fires far
+   * faster than a request completes.
+   */
+  // Holds the chat whose older page is currently in flight (null when idle),
+  // so switching chats mid-request cannot leave the guard stuck closed.
+  const loadingOlder = useRef<string | null>(null);
+  const [hasMoreOlder, setHasMoreOlder] = useState(true);
+
+  // A different conversation has its own history depth. Adjusting state during
+  // render (React's documented pattern for derived-from-props state) rather
+  // than in an effect avoids rendering one frame with the previous chat's
+  // "no more history" flag still set.
+  const [seenChatId, setSeenChatId] = useState(chatId);
+  if (seenChatId !== chatId) {
+    setSeenChatId(chatId);
+    setHasMoreOlder(true);
+  }
+
+  const loadOlder = useCallback(async (): Promise<number> => {
+    if (!chatId || loadingOlder.current === chatId || !hasMoreOlder) return 0;
+
+    const current = queryClient.getQueryData<MessageRow[]>(key) ?? [];
+    // Oldest real row: optimistic ids are not valid keyset cursors.
+    const oldest = current.find((m) => !isTempId(m.id));
+    if (!oldest) return 0;
+
+    loadingOlder.current = chatId;
+    try {
+      const url =
+        `/api/messages?chatId=${encodeURIComponent(chatId)}` +
+        `&before=${encodeURIComponent(oldest.createdAt)}` +
+        `&beforeId=${encodeURIComponent(oldest.id)}`;
+      const older = await getJson<MessageRow[]>(url);
+
+      // A short page means we reached the beginning of the conversation.
+      if (older.length < DEFAULT_MESSAGES_PER_PAGE) setHasMoreOlder(false);
+      if (older.length === 0) return 0;
+
+      queryClient.setQueryData<MessageRow[]>(key, (prev) =>
+        mergeMessages(older, prev ?? [])
+      );
+      return older.length;
+    } catch {
+      // Leave hasMoreOlder alone so the user can retry by scrolling again.
+      return 0;
+    } finally {
+      if (loadingOlder.current === chatId) loadingOlder.current = null;
+    }
+  }, [chatId, hasMoreOlder, key, queryClient]);
+
+  return { ...query, loadOlder, hasMoreOlder };
 }
 
 /** Send a message and splice it into the thread without waiting for a poll. */
@@ -992,6 +1062,45 @@ export function useSearchUsers(rawQuery: string) {
   return useQuery({
     queryKey: chatKeys.userSearch(term),
     queryFn: () => getJson<UserSummary[]>(`/api/users/search?q=${encodeURIComponent(term)}`),
+    enabled: term.length >= MIN_SEARCH_QUERY,
+    staleTime: 30_000,
+    placeholderData: (previous) => previous,
+  });
+}
+
+/**
+ * One hit from message search. Mirrors MessageSearchHit in lib/queries.ts;
+ * declared here so browser code never imports the Drizzle-bearing module.
+ */
+export type MessageSearchHit = {
+  id: string;
+  chatId: string;
+  chatName: string | null;
+  chatType: string;
+  peerUsername: string | null;
+  peerDisplayName: string | null;
+  peerImage: string | null;
+  content: string;
+  createdAt: string;
+  senderId: string;
+  senderName: string | null;
+  senderUsername: string | null;
+  isMine: boolean;
+};
+
+/**
+ * Debounced search across the text of every message in the caller's chats.
+ *
+ * Same debounce and placeholder behaviour as user search, so typing does not
+ * flash an empty state between keystrokes.
+ */
+export function useSearchMessages(rawQuery: string) {
+  const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);
+
+  return useQuery({
+    queryKey: chatKeys.messageSearch(term),
+    queryFn: () =>
+      getJson<MessageSearchHit[]>(`/api/search/messages?q=${encodeURIComponent(term)}`),
     enabled: term.length >= MIN_SEARCH_QUERY,
     staleTime: 30_000,
     placeholderData: (previous) => previous,

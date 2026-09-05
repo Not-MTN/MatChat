@@ -8,6 +8,7 @@ import {
   getMessageForUser,
   isParticipant,
   listMessages,
+  listMessagesBefore,
   listMessagesSince,
   mayPostInChat,
 } from "@/lib/queries";
@@ -23,6 +24,8 @@ import { lastMessagePreview, userLabel } from "@/lib/chat-format";
  * Two modes:
  *   • no cursor  → the most recent `limit` messages (initial thread load)
  *   • after + afterId → only messages newer than that keyset cursor (polling)
+ *   • before + beforeId → the page of messages OLDER than that cursor, which is
+ *     how the thread loads earlier history when you scroll up
  *
  * Authorization is a participant check before any read: a valid-looking chatId
  * belonging to someone else must not leak history.
@@ -35,14 +38,16 @@ export async function GET(req: NextRequest) {
   const parsed = readQuery(req, listMessagesQuerySchema);
   if (!parsed.ok) return parsed.response;
 
-  const { chatId, limit, after, afterId } = parsed.data;
+  const { chatId, limit, after, afterId, before, beforeId } = parsed.data;
 
   if (!(await isParticipant(db, chatId, user.id))) return forbidden();
 
   const rows =
     after && afterId
       ? await listMessagesSince(db, chatId, user.id, { createdAt: after, id: afterId }, limit)
-      : await listMessages(db, chatId, user.id, limit ?? DEFAULT_MESSAGES_PER_PAGE);
+      : before && beforeId
+        ? await listMessagesBefore(db, chatId, user.id, { createdAt: before, id: beforeId }, limit)
+        : await listMessages(db, chatId, user.id, limit ?? DEFAULT_MESSAGES_PER_PAGE);
 
   return NextResponse.json(rows);
 }

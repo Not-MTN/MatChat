@@ -85,6 +85,13 @@
       "when": 1788900003000,
       "tag": "0011_push_subscriptions",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1788900004000,
+      "tag": "0012_message_search",
+      "breakpoints": true
     }
   ]
 }

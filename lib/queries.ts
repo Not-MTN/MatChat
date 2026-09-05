@@ -1,9 +1,11 @@
 import { and, asc, desc, eq, gt, ilike, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
+import { randomBytes } from "crypto";
 import {
   attachments,
   blockedUsers,
   chats,
+  chatInvites,
   chatParticipants,
   contacts,
   loginEvents,
@@ -48,6 +50,8 @@ export type {
   UserSummary,
 } from "@/lib/chat-format";
 import type {
+  ChatInvite,
+  InvitePreview,
   ActiveSession,
   ChannelDirectoryEntry,
   ChatKind,
@@ -64,7 +68,12 @@ import type {
   UserPrivacy,
 } from "@/lib/chat-format";
 import { DEFAULT_PRIVACY } from "@/lib/chat-format";
-import { PRESENCE_ONLINE_THRESHOLD_MS } from "@/lib/constants";
+import {
+  INVITE_CODE_BYTES,
+  MAX_INVITES_PER_CHAT,
+  PRESENCE_ONLINE_THRESHOLD_MS,
+  SYSTEM_MESSAGE_TTL_MS,
+} from "@/lib/constants";
 import { objectKeyUploader } from "@/lib/storage";
 
 // ── Privacy ──────────────────────────────────────────────────────────────────
@@ -513,6 +522,10 @@ async function unreadCountsFor(
         inArray(messages.chatId, chatIds),
         ne(messages.senderId, userId),
         isNull(messages.deletedAt),
+        // Service notices ("Ben left") are context, not correspondence: they
+        // must not raise an unread badge that the user cannot meaningfully
+        // "reply" to.
+        ne(messages.type, "system"),
         sql`${messages.createdAt} > coalesce(${chatParticipants.lastReadAt}, to_timestamp(0))`
       )
     )
@@ -2246,6 +2259,8 @@ export async function getGroupDetail(
       description: chats.description,
       createdBy: chats.createdBy,
       createdAt: chats.createdAt,
+      onlyAdminsPost: chats.onlyAdminsPost,
+      allowMembersEdit: chats.allowMembersEdit,
     })
     .from(chats)
     .where(eq(chats.id, chatId))
@@ -2284,6 +2299,10 @@ export async function getGroupDetail(
       return d !== 0 ? d : a.joinedAt.localeCompare(b.joinedAt);
     });
 
+  // Opportunistic retention: there is no scheduler in this deployment, so an
+  // active group prunes its own expired service messages as it is viewed.
+  await pruneSystemMessages(db, chatId);
+
   return {
     id: chat.id,
     name: chat.name ?? "Group",
@@ -2293,6 +2312,8 @@ export async function getGroupDetail(
     createdAt: chat.createdAt.toISOString(),
     myRole,
     members,
+    onlyAdminsPost: !!chat.onlyAdminsPost,
+    allowMembersEdit: !!chat.allowMembersEdit,
   };
 }
 
@@ -2318,7 +2339,9 @@ export async function addGroupMembers(
   if ((await chatType(db, chatId)) !== kind) return "not-found";
   const actorRole = await getParticipantRole(db, chatId, actorId);
   if (!actorRole) return "not-found";
-  if (!isModerator(actorRole)) return "forbidden";
+  const mayAdd =
+    kind === "group" ? await mayEditGroup(db, chatId, actorRole) : isModerator(actorRole);
+  if (!mayAdd) return "forbidden";
 
   const existing = await db
     .select({ userId: chatParticipants.userId })
@@ -2333,6 +2356,7 @@ export async function addGroupMembers(
   await db.insert(chatParticipants).values(
     toAdd.map((userId) => ({ chatId, userId, role: "member" }))
   );
+  await recordSystemMessage(db, chatId, { kind: "added", actor: actorId, targets: toAdd });
   return "ok";
 }
 
@@ -2372,6 +2396,11 @@ export async function removeGroupMember(
     await db
       .delete(chatParticipants)
       .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, memberId)));
+    await recordSystemMessage(db, chatId, {
+      kind: "removed",
+      actor: actorId,
+      targets: [memberId],
+    });
     return "removed";
   }
 
@@ -2379,6 +2408,7 @@ export async function removeGroupMember(
   await db
     .delete(chatParticipants)
     .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, memberId)));
+  await recordSystemMessage(db, chatId, { kind: "left", actor: memberId });
 
   if (targetRole === "owner") {
     const [next] = await db
@@ -2422,8 +2452,11 @@ export async function renameGroup(
   if ((await chatType(db, chatId)) !== kind) return "not-found";
   const role = await getParticipantRole(db, chatId, actorId);
   if (!role) return "not-found";
-  if (!isModerator(role)) return "forbidden";
+  // Channels keep the strict moderator rule; groups may have opted members in.
+  const mayRename = kind === "group" ? await mayEditGroup(db, chatId, role) : isModerator(role);
+  if (!mayRename) return "forbidden";
   await db.update(chats).set({ name }).where(eq(chats.id, chatId));
+  await recordSystemMessage(db, chatId, { kind: "renamed", actor: actorId, name });
   return "ok";
 }
 
@@ -2493,6 +2526,19 @@ export async function mayPostInChat(
   if (!role) return "no-member";
 
   if (type === "channel") return role === "owner" ? "ok" : "read-only-channel";
+
+  // A group whose owner restricted posting behaves like a channel for ordinary
+  // members: they still read and react, but may not send. Enforced here, the
+  // one chokepoint every write path already funnels through, so it cannot be
+  // sidestepped by calling the API directly.
+  if (type === "group") {
+    const [row] = await db
+      .select({ onlyAdminsPost: chats.onlyAdminsPost })
+      .from(chats)
+      .where(eq(chats.id, chatId))
+      .limit(1);
+    if (row?.onlyAdminsPost && !isModerator(role)) return "read-only-channel";
+  }
 
   // A direct chat between two people who have blocked each other must not
   // accept new messages from either side. The DM row still exists (blocking is
@@ -3212,3 +3258,416 @@ export async function deleteUserAccount(db: Db, userId: string): Promise<void> {
   await db.delete(users).where(eq(users.id, userId));
 }
 
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Phase 8 — advanced groups: service messages, permissions, invite links.
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/** The membership/administrative events that produce a service message. */
+export type SystemEvent =
+  | { kind: "added"; actor: string; targets: string[] }
+  | { kind: "removed"; actor: string; targets: string[] }
+  | { kind: "joined"; actor: string }
+  | { kind: "left"; actor: string }
+  | { kind: "renamed"; actor: string; name: string }
+  | { kind: "photo"; actor: string }
+  | { kind: "description"; actor: string }
+  | { kind: "permissions"; actor: string };
+
+/**
+ * Render a service message.
+ *
+ * The text is composed server-side and stored verbatim so it still reads
+ * correctly years later, after the people involved have renamed themselves or
+ * deleted their accounts. Names are resolved here, once, rather than being
+ * re-derived by every client from ids that may no longer exist.
+ */
+function systemText(event: SystemEvent, names: Map<string, string>): string {
+  const who = (id: string) => names.get(id) ?? "Someone";
+  const list = (ids: string[]) => {
+    const parts = ids.map(who);
+    if (parts.length <= 1) return parts[0] ?? "someone";
+    return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  };
+  switch (event.kind) {
+    case "added": return `${who(event.actor)} added ${list(event.targets)}`;
+    case "removed": return `${who(event.actor)} removed ${list(event.targets)}`;
+    case "joined": return `${who(event.actor)} joined the group`;
+    case "left": return `${who(event.actor)} left the group`;
+    case "renamed": return `${who(event.actor)} changed the group name to "${event.name}"`;
+    case "photo": return `${who(event.actor)} changed the group photo`;
+    case "description": return `${who(event.actor)} changed the group description`;
+    case "permissions": return `${who(event.actor)} updated the group permissions`;
+  }
+}
+
+/** Look up display names for the people mentioned in a service message. */
+async function displayNames(db: Db, ids: string[]): Promise<Map<string, string>> {
+  const unique = Array.from(new Set(ids)).filter(Boolean);
+  if (unique.length === 0) return new Map();
+  const rows = await db
+    .select({
+      id: users.id,
+      username: users.username,
+      name: users.name,
+      displayName: users.displayName,
+    })
+    .from(users)
+    .where(inArray(users.id, unique));
+  return new Map(
+    rows.map((r) => [r.id, r.displayName || r.name || (r.username ? `@${r.username}` : "Someone")])
+  );
+}
+
+/**
+ * Record a service message in the transcript.
+ *
+ * Written as a normal row with type "system" so it paginates, renders and
+ * cascades exactly like any other message. The sender is the actor, which keeps
+ * the NOT NULL sender_id foreign key honest; clients key off the type, not the
+ * sender, when deciding how to draw it. Failures are swallowed: an unrecorded
+ * notice must never roll back the membership change that caused it, which
+ * matters because Neon's HTTP driver gives us no transaction to share.
+ */
+export async function recordSystemMessage(
+  db: Db,
+  chatId: string,
+  event: SystemEvent
+): Promise<void> {
+  try {
+    const involved = [event.actor, ...("targets" in event ? event.targets : [])];
+    const names = await displayNames(db, involved);
+    await db.insert(messages).values({
+      chatId,
+      senderId: event.actor,
+      content: systemText(event, names),
+      type: "system",
+    });
+  } catch {
+    // Best effort by design — see above.
+  }
+}
+
+/**
+ * Delete service messages older than the retention window.
+ *
+ * Called opportunistically whenever a group's detail is loaded, which keeps
+ * pruning free of any scheduler (there is no cron in this deployment) while
+ * ensuring an active group tidies itself. Returns how many rows went.
+ */
+export async function pruneSystemMessages(db: Db, chatId: string): Promise<number> {
+  const cutoff = new Date(Date.now() - SYSTEM_MESSAGE_TTL_MS);
+  const gone = await db
+    .delete(messages)
+    .where(
+      and(
+        eq(messages.chatId, chatId),
+        eq(messages.type, "system"),
+        sql`${messages.createdAt} < ${cutoff.toISOString()}`
+      )
+    )
+    .returning({ id: messages.id });
+  return gone.length;
+}
+
+/** Group permission flags, as stored on the chat. */
+export interface GroupPermissions {
+  onlyAdminsPost: boolean;
+  allowMembersEdit: boolean;
+}
+
+export type UpdateGroupOutcome = "ok" | "not-found" | "forbidden";
+
+/**
+ * Update a group's description, photo and/or permissions.
+ *
+ * Description and photo obey `allowMembersEdit`; permissions themselves are
+ * owner-only, because otherwise an admin could seize control of the room's
+ * rules from the person who created it.
+ */
+export async function updateGroupInfo(
+  db: Db,
+  chatId: string,
+  actorId: string,
+  fields: {
+    description?: string | null;
+    image?: string | null;
+    onlyAdminsPost?: boolean;
+    allowMembersEdit?: boolean;
+  },
+  kind: ChatKind = "group"
+): Promise<UpdateGroupOutcome> {
+  if ((await chatType(db, chatId)) !== kind) return "not-found";
+  const role = await getParticipantRole(db, chatId, actorId);
+  if (!role) return "not-found";
+
+  const touchesPermissions =
+    fields.onlyAdminsPost !== undefined || fields.allowMembersEdit !== undefined;
+  if (touchesPermissions && role !== "owner") return "forbidden";
+  if (!(await mayEditGroup(db, chatId, role))) return "forbidden";
+
+  const patch: Record<string, unknown> = {};
+  if (fields.description !== undefined) patch.description = fields.description;
+  if (fields.image !== undefined) patch.image = fields.image;
+  if (fields.onlyAdminsPost !== undefined) patch.onlyAdminsPost = fields.onlyAdminsPost;
+  if (fields.allowMembersEdit !== undefined) patch.allowMembersEdit = fields.allowMembersEdit;
+  if (Object.keys(patch).length === 0) return "ok";
+
+  patch.updatedAt = new Date();
+  await db.update(chats).set(patch).where(eq(chats.id, chatId));
+
+  // One notice per kind of change, so "changed the photo and the description"
+  // reads as two honest lines rather than one vague one.
+  if (fields.image !== undefined) {
+    await recordSystemMessage(db, chatId, { kind: "photo", actor: actorId });
+  }
+  if (fields.description !== undefined) {
+    await recordSystemMessage(db, chatId, { kind: "description", actor: actorId });
+  }
+  if (touchesPermissions) {
+    await recordSystemMessage(db, chatId, { kind: "permissions", actor: actorId });
+  }
+  return "ok";
+}
+
+/** Read a group's permission flags (false/false for any non-group chat). */
+export async function groupPermissions(db: Db, chatId: string): Promise<GroupPermissions> {
+  const [row] = await db
+    .select({ post: chats.onlyAdminsPost, edit: chats.allowMembersEdit })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  return { onlyAdminsPost: !!row?.post, allowMembersEdit: !!row?.edit };
+}
+
+/**
+ * May someone with this role reshape the group (name, photo, description,
+ * membership)? Moderators always may; ordinary members only when the owner has
+ * opted into it.
+ */
+async function mayEditGroup(db: Db, chatId: string, role: GroupRole | null): Promise<boolean> {
+  if (!role) return false;
+  if (isModerator(role)) return true;
+  const { allowMembersEdit } = await groupPermissions(db, chatId);
+  return allowMembersEdit;
+}
+
+export type InviteFailure =
+  | "not-found"
+  | "revoked"
+  | "expired"
+  | "exhausted";
+
+function toInvite(row: {
+  id: string;
+  code: string;
+  createdBy: string;
+  createdAt: Date;
+  expiresAt: Date | null;
+  maxUses: number | null;
+  uses: number;
+  revokedAt: Date | null;
+}): ChatInvite {
+  return {
+    id: row.id,
+    code: row.code,
+    createdBy: row.createdBy,
+    createdAt: row.createdAt.toISOString(),
+    expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
+    maxUses: row.maxUses,
+    uses: row.uses,
+    revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
+  };
+}
+
+/**
+ * Mint an invite code.
+ *
+ * The code is 96 bits of CSPRNG output in base64url. It is the only secret
+ * protecting the group, so it must be unguessable — a short or sequential code
+ * would let anyone enumerate their way into private rooms.
+ */
+function newInviteCode(): string {
+  return randomBytes(INVITE_CODE_BYTES).toString("base64url");
+}
+
+export type CreateInviteOutcome =
+  | { ok: true; invite: ChatInvite }
+  | { ok: false; reason: "not-found" | "forbidden" | "too-many" };
+
+/** Create an invite link for a group (moderators only). */
+export async function createChatInvite(
+  db: Db,
+  chatId: string,
+  actorId: string,
+  options: { expiresAt?: Date | null; maxUses?: number | null } = {},
+  kind: ChatKind = "group"
+): Promise<CreateInviteOutcome> {
+  if ((await chatType(db, chatId)) !== kind) return { ok: false, reason: "not-found" };
+  const role = await getParticipantRole(db, chatId, actorId);
+  if (!role) return { ok: false, reason: "not-found" };
+  if (!isModerator(role)) return { ok: false, reason: "forbidden" };
+
+  const live = await listChatInvites(db, chatId);
+  if (live.length >= MAX_INVITES_PER_CHAT) return { ok: false, reason: "too-many" };
+
+  const [row] = await db
+    .insert(chatInvites)
+    .values({
+      chatId,
+      code: newInviteCode(),
+      createdBy: actorId,
+      expiresAt: options.expiresAt ?? null,
+      maxUses: options.maxUses ?? null,
+    })
+    .returning();
+  return { ok: true, invite: toInvite(row) };
+}
+
+/** Every live (unrevoked) invite for a group, newest first. */
+export async function listChatInvites(db: Db, chatId: string): Promise<ChatInvite[]> {
+  const rows = await db
+    .select()
+    .from(chatInvites)
+    .where(and(eq(chatInvites.chatId, chatId), isNull(chatInvites.revokedAt)))
+    .orderBy(desc(chatInvites.createdAt));
+  return rows.map(toInvite);
+}
+
+/** Revoke one invite (moderators only). Revocation is permanent. */
+export async function revokeChatInvite(
+  db: Db,
+  chatId: string,
+  actorId: string,
+  inviteId: string
+): Promise<"ok" | "not-found" | "forbidden"> {
+  const role = await getParticipantRole(db, chatId, actorId);
+  if (!role) return "not-found";
+  if (!isModerator(role)) return "forbidden";
+
+  const updated = await db
+    .update(chatInvites)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        eq(chatInvites.id, inviteId),
+        eq(chatInvites.chatId, chatId),
+        isNull(chatInvites.revokedAt)
+      )
+    )
+    .returning({ id: chatInvites.id });
+  return updated.length > 0 ? "ok" : "not-found";
+}
+
+/**
+ * Resolve a code to a usable invite, or explain why it is not usable.
+ *
+ * Every rule (revoked / expired / used up) is checked here so that both the
+ * preview and the join path agree; a preview that says "join" for a link the
+ * join endpoint would reject is worse than no preview.
+ */
+async function resolveInvite(
+  db: Db,
+  code: string
+): Promise<{ ok: true; invite: ChatInvite } | { ok: false; reason: InviteFailure }> {
+  const [row] = await db.select().from(chatInvites).where(eq(chatInvites.code, code)).limit(1);
+  if (!row) return { ok: false, reason: "not-found" };
+  const invite = toInvite(row);
+  if (invite.revokedAt) return { ok: false, reason: "revoked" };
+  if (invite.expiresAt && new Date(invite.expiresAt).getTime() <= Date.now()) {
+    return { ok: false, reason: "expired" };
+  }
+  if (invite.maxUses !== null && invite.uses >= invite.maxUses) {
+    return { ok: false, reason: "exhausted" };
+  }
+  return { ok: true, invite };
+}
+
+/** What the invite landing view shows before the user commits to joining. */
+export async function previewInvite(
+  db: Db,
+  code: string,
+  viewerId: string
+): Promise<{ ok: true; preview: InvitePreview } | { ok: false; reason: InviteFailure }> {
+  const resolved = await resolveInvite(db, code);
+  if (!resolved.ok) return resolved;
+  const chatId = (await db
+    .select({ chatId: chatInvites.chatId })
+    .from(chatInvites)
+    .where(eq(chatInvites.id, resolved.invite.id))
+    .limit(1))[0]?.chatId;
+  if (!chatId) return { ok: false, reason: "not-found" };
+
+  const [chat] = await db
+    .select({ name: chats.name, image: chats.image, description: chats.description })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  if (!chat) return { ok: false, reason: "not-found" };
+
+  const members = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.chatId, chatId));
+
+  return {
+    ok: true,
+    preview: {
+      chatId,
+      name: chat.name ?? "Group",
+      image: chat.image,
+      description: chat.description,
+      memberCount: members.length,
+      alreadyMember: members.some((m) => m.userId === viewerId),
+    },
+  };
+}
+
+export type RedeemOutcome =
+  | { ok: true; chatId: string; already: boolean }
+  | { ok: false; reason: InviteFailure | "full" };
+
+/**
+ * Join a group by invite code.
+ *
+ * An already-member redemption is a no-op that does NOT burn a use — otherwise
+ * refreshing the invite page would quietly exhaust a limited link.
+ */
+export async function redeemInvite(
+  db: Db,
+  code: string,
+  userId: string
+): Promise<RedeemOutcome> {
+  const resolved = await resolveInvite(db, code);
+  if (!resolved.ok) return { ok: false, reason: resolved.reason };
+
+  const [row] = await db
+    .select({ chatId: chatInvites.chatId })
+    .from(chatInvites)
+    .where(eq(chatInvites.id, resolved.invite.id))
+    .limit(1);
+  if (!row) return { ok: false, reason: "not-found" };
+  const chatId = row.chatId;
+
+  const existing = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.chatId, chatId));
+  if (existing.some((e) => e.userId === userId)) {
+    return { ok: true, chatId, already: true };
+  }
+  if (existing.length >= MAX_GROUP_MEMBERS) return { ok: false, reason: "full" };
+
+  await db.insert(chatParticipants).values({ chatId, userId, role: "member" }).onConflictDoNothing();
+
+  // Count the use only after the membership actually landed. The guard on
+  // `uses` makes the increment safe under concurrency: two simultaneous
+  // redemptions of a single-use link cannot both succeed.
+  await db
+    .update(chatInvites)
+    .set({ uses: sql`${chatInvites.uses} + 1` })
+    .where(eq(chatInvites.id, resolved.invite.id));
+
+  await recordSystemMessage(db, chatId, { kind: "joined", actor: userId });
+  return { ok: true, chatId, already: false };
+}

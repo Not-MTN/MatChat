@@ -13,6 +13,7 @@ import type {
   MessageRow,
   ProfileSummary,
   UserSummary,
+  ChatInvite,
 } from "@/lib/chat-format";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
@@ -58,6 +59,7 @@ export const chatKeys = {
   userProfile: (userId: string) => ["user-profile", userId] as const,
   sessions: ["security", "sessions"] as const,
   groupDetail: (chatId: string) => ["group", chatId] as const,
+  groupInvites: (chatId: string) => ["group", chatId, "invites"] as const,
   channelDetail: (chatId: string) => ["channel", chatId] as const,
   contacts: ["contacts"] as const,
   discoverChannels: ["channels", "discover"] as const,
@@ -142,6 +144,19 @@ async function getJson<T>(url: string): Promise<T> {
 async function patchJson<T>(url: string, payload: unknown): Promise<T> {
   const res = await fetch(url, {
     method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+  }
+  return body as T;
+}
+
+async function putJson<T>(url: string, payload: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
@@ -869,6 +884,8 @@ export function useGroupDetail(chatId: string | null) {
 function invalidateGroup(queryClient: ReturnType<typeof useQueryClient>, chatId: string) {
   queryClient.invalidateQueries({ queryKey: chatKeys.groupDetail(chatId) });
   queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+  // Membership and metadata changes post a service message into the room.
+  queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
 }
 
 /** Rename a group (owner). */
@@ -908,6 +925,79 @@ export function useRemoveMember(chatId: string | null) {
       return { left: !!body?.left };
     },
     onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+  });
+}
+
+/** Update a group's description, photo and/or permissions. */
+export function useUpdateGroup(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: {
+      description?: string | null;
+      image?: string | null;
+      onlyAdminsPost?: boolean;
+      allowMembersEdit?: boolean;
+    }) => putJson<GroupDetail>(`/api/groups/${encodeURIComponent(chatId!)}`, fields),
+    onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+  });
+}
+
+/** Live invite links for a group. Moderators only; the API enforces that. */
+export function useGroupInvites(chatId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: chatKeys.groupInvites(chatId ?? ""),
+    queryFn: () =>
+      getJson<{ invites: ChatInvite[] }>(`/api/groups/${encodeURIComponent(chatId!)}/invites`),
+    enabled: !!chatId && enabled,
+  });
+}
+
+/** Mint a new invite link. */
+export function useCreateInvite(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (options: { expiresInMinutes?: number | null; maxUses?: number | null }) =>
+      postJson<{ invite: ChatInvite }>(
+        `/api/groups/${encodeURIComponent(chatId!)}/invites`,
+        options
+      ),
+    onSuccess: () =>
+      chatId &&
+      queryClient.invalidateQueries({ queryKey: chatKeys.groupInvites(chatId) }),
+  });
+}
+
+/** Revoke an invite link. */
+export function useRevokeInvite(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (inviteId: string) => {
+      const res = await fetch(
+        `/api/groups/${encodeURIComponent(chatId!)}/invites/${encodeURIComponent(inviteId)}`,
+        { method: "DELETE" }
+      );
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+      return body as { ok: true };
+    },
+    onSuccess: () =>
+      chatId &&
+      queryClient.invalidateQueries({ queryKey: chatKeys.groupInvites(chatId) }),
+  });
+}
+
+/** Redeem an invite code and join the group behind it. */
+export function useRedeemInvite() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (code: string) =>
+      postJson<{ chatId: string; already: boolean }>(
+        `/api/invites/${encodeURIComponent(code)}`,
+        {}
+      ),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
   });
 }
 

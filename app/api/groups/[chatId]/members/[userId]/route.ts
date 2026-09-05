@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { getGroupDetail, removeGroupMember, setMemberRole } from "@/lib/queries";
 import { setRoleSchema } from "@/lib/validation";
+import { notifyChat } from "@/lib/realtime";
 import { badRequest, forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
 
 async function uuidParam(
@@ -36,6 +37,9 @@ export async function DELETE(
   if (outcome === "not-found") return notFound("Group");
   if (outcome === "forbidden") return forbidden();
 
+  await notifyChat(db, chatId, "message");
+  await notifyChat(db, chatId, "chat");
+
   const detail = await getGroupDetail(db, chatId, user.id);
   if (!detail) return NextResponse.json({ ok: true, left: user.id === memberId });
   return NextResponse.json(detail);
@@ -67,5 +71,6 @@ export async function PATCH(
 
   const detail = await getGroupDetail(db, chatId, user.id);
   if (!detail) return notFound("Group");
+  await notifyChat(db, chatId, "chat");
   return NextResponse.json(detail);
 }

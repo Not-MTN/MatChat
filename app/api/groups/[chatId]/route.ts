@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { deleteChat, getGroupDetail, renameGroup } from "@/lib/queries";
-import { renameGroupSchema } from "@/lib/validation";
+import { deleteChat, getGroupDetail, renameGroup, updateGroupInfo } from "@/lib/queries";
+import { renameGroupSchema, updateGroupSchema } from "@/lib/validation";
+import { notifyChat } from "@/lib/realtime";
 import { badRequest, forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
 
 async function chatIdParam(params: Record<string, string | string[] | undefined>): Promise<string | null> {
@@ -28,8 +29,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<Record
 }
 
 /**
- * PATCH /api/groups/[chatId] — rename a group (owner or admin, i.e. any
- * moderator; enforced in renameGroup).
+ * PATCH /api/groups/[chatId] — rename a group.
+ *
+ * Kept to renames only so the existing client contract is unchanged; the
+ * description, photo and permissions live on PUT below.
  */
 export async function PATCH(req: NextRequest, { params }: { params: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser(req);
@@ -47,6 +50,40 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<Reco
 
   const detail = await getGroupDetail(db, chatId, user.id);
   if (!detail) return notFound("Group");
+  // The rename posts a service message and changes the header for everyone.
+  await notifyChat(db, chatId, "message");
+  await notifyChat(db, chatId, "chat");
+  return NextResponse.json(detail);
+}
+
+/**
+ * PUT /api/groups/[chatId] — update description, photo and/or permissions.
+ *
+ * Permission changes are owner-only; description/photo follow the group's own
+ * `allowMembersEdit` setting. Both rules are enforced in updateGroupInfo, not
+ * here, so every caller gets them.
+ */
+export async function PUT(
+  req: NextRequest,
+  { params }: { params: Promise<Record<string, string | string[] | undefined>> }
+) {
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
+
+  const chatId = await chatIdParam(await params);
+  if (!chatId) return badRequest("Invalid chat id");
+
+  const parsed = await readBody(req, updateGroupSchema);
+  if (!parsed.ok) return parsed.response;
+
+  const outcome = await updateGroupInfo(db, chatId, user.id, parsed.data);
+  if (outcome === "not-found") return notFound("Group");
+  if (outcome === "forbidden") return forbidden();
+
+  const detail = await getGroupDetail(db, chatId, user.id);
+  if (!detail) return notFound("Group");
+  await notifyChat(db, chatId, "message");
+  await notifyChat(db, chatId, "chat");
   return NextResponse.json(detail);
 }
 

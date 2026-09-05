@@ -7,6 +7,7 @@ import {
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
   MIN_GROUP_NAME,
+  MAX_GROUP_DESCRIPTION,
 } from "@/lib/constants";
 
 /**
@@ -419,3 +420,38 @@ export const updateContactSchema = z.object({
   nickname: z.string().trim().max(64, "Nickname cannot exceed 64 characters").optional(),
   note: z.string().trim().max(500, "Note cannot exceed 500 characters").optional(),
 });
+
+/**
+ * Update a group's description, photo and/or permissions. Every field is
+ * optional; at least one must be present so an empty PATCH is a clear 400
+ * rather than a silent no-op.
+ */
+export const updateGroupSchema = z
+  .object({
+    description: z
+      .string()
+      .trim()
+      .max(MAX_GROUP_DESCRIPTION, `Description cannot exceed ${MAX_GROUP_DESCRIPTION} characters`)
+      .nullable()
+      .optional(),
+    // An object-storage key produced by /api/uploads, or null to clear it.
+    image: z.string().trim().max(512).nullable().optional(),
+    onlyAdminsPost: z.boolean().optional(),
+    allowMembersEdit: z.boolean().optional(),
+  })
+  .refine((d) => Object.keys(d).length > 0, { message: "Nothing to update" });
+
+/** Mint an invite link. Both limits are optional (null = unlimited/never). */
+export const createInviteSchema = z.object({
+  /** Minutes from now until the link stops working. */
+  expiresInMinutes: z.number().int().positive().max(60 * 24 * 365).nullable().optional(),
+  maxUses: z.number().int().positive().max(1000).nullable().optional(),
+});
+
+/** An invite code as it appears in a link. */
+export const inviteCodeSchema = z
+  .string()
+  .trim()
+  .min(8, "Invalid invite code")
+  .max(64, "Invalid invite code")
+  .regex(/^[A-Za-z0-9_-]+$/, "Invalid invite code");

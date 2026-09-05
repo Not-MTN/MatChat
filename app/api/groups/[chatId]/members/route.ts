@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { addGroupMembers, blockedUserIds, existingActiveUsers, getGroupDetail } from "@/lib/queries";
 import { addMembersSchema } from "@/lib/validation";
+import { notifyChat } from "@/lib/realtime";
 import { badRequest, forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
 
 async function chatIdParam(params: Record<string, string | string[] | undefined>): Promise<string | null> {
@@ -43,5 +44,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<Recor
 
   const detail = await getGroupDetail(db, chatId, user.id);
   if (!detail) return notFound("Group");
+  // New members plus the "added" notice: refresh both the roster and history.
+  await notifyChat(db, chatId, "message");
+  await notifyChat(db, chatId, "chat");
   return NextResponse.json(detail);
 }

@@ -46,6 +46,17 @@ import {
   unreferencedObjectKeys,
   setMessagePin,
   removeGroupMember,
+  addGroupMembers,
+  renameGroup,
+  setMemberRole,
+  groupPermissions,
+  updateGroupInfo,
+  pruneSystemMessages,
+  createChatInvite,
+  listChatInvites,
+  revokeChatInvite,
+  previewInvite,
+  redeemInvite,
   restoreMessage,
   searchUsers,
   softDeleteMessage,
@@ -81,7 +92,7 @@ import {
   type RealtimeEvent,
 } from "../lib/realtime";
 import { newObjectKey, objectKeyUploader } from "../lib/storage";
-import { MIN_SEARCH_QUERY, PRESENCE_ONLINE_THRESHOLD_MS } from "../lib/constants";
+import { MIN_SEARCH_QUERY, PRESENCE_ONLINE_THRESHOLD_MS, SYSTEM_MESSAGE_TTL_MS } from "../lib/constants";
 import { chatTitle, lastMessagePreview, mediaLabel, mergeMessages, unreadBadge } from "../lib/chat-format";
 import {
   MAX_MESSAGE_LENGTH,
@@ -2327,6 +2338,238 @@ async function main() {
       .allowed,
     "the bucket resets once the window has elapsed"
   );
+
+
+  // ══ 12. ADVANCED GROUPS (Phase 8) ══════════════════════════════════════════
+  section("12. Advanced groups: permissions, service messages, invite links");
+
+  {
+    // Namespaced so these users cannot collide with earlier sections'.
+    const mk = async (name: string) => {
+      const username = `g8${name}`;
+      const [u] = await db
+        .insert(schema.users)
+        .values({ email: `${username}@example.com`, username, name } as any)
+        .returning({ id: schema.users.id });
+      return u.id;
+    };
+    const gwen = await mk("gwen");   // owner
+    const hal = await mk("hal");     // admin
+    const iris = await mk("iris");   // member
+    const jack = await mk("jack");   // outsider
+
+    const gid = await createGroupChat(db, gwen, "Roasters", [hal, iris]);
+    await setMemberRole(db, gid, gwen, hal, "admin");
+
+    // ── permissions default to today's behaviour ─────────────────────────────
+    const perms0 = await groupPermissions(db, gid);
+    check(
+      perms0.onlyAdminsPost === false && perms0.allowMembersEdit === false,
+      "a new group defaults to open posting and moderator-only editing"
+    );
+    check(
+      (await mayPostInChat(db, gid, iris)) === "ok",
+      "an ordinary member may post in a default group"
+    );
+
+    // ── onlyAdminsPost genuinely blocks members ──────────────────────────────
+    check(
+      (await updateGroupInfo(db, gid, iris, { onlyAdminsPost: true })) === "forbidden",
+      "a member cannot change the group's permissions"
+    );
+    check(
+      (await updateGroupInfo(db, gid, hal, { onlyAdminsPost: true })) === "forbidden",
+      "even an admin cannot change permissions — that is the owner's alone"
+    );
+    check(
+      (await updateGroupInfo(db, gid, gwen, { onlyAdminsPost: true })) === "ok",
+      "the owner can restrict posting to admins"
+    );
+    check(
+      (await mayPostInChat(db, gid, iris)) === "read-only-channel",
+      "with onlyAdminsPost the member can no longer post"
+    );
+    check(
+      (await mayPostInChat(db, gid, hal)) === "ok" &&
+        (await mayPostInChat(db, gid, gwen)) === "ok",
+      "…but the admin and the owner still can"
+    );
+    check(
+      (await mayPostInChat(db, gid, jack)) === "no-member",
+      "a non-member is still simply not a member, not merely read-only"
+    );
+    await updateGroupInfo(db, gid, gwen, { onlyAdminsPost: false });
+
+    // ── allowMembersEdit loosens editing ─────────────────────────────────────
+    check(
+      (await renameGroup(db, gid, iris, "Nope")) === "forbidden",
+      "by default a member cannot rename the group"
+    );
+    check(
+      (await addGroupMembers(db, gid, iris, [jack])) === "forbidden",
+      "by default a member cannot add people"
+    );
+    await updateGroupInfo(db, gid, gwen, { allowMembersEdit: true });
+    check(
+      (await renameGroup(db, gid, iris, "Roasters United")) === "ok",
+      "with allowMembersEdit a member can rename the group"
+    );
+    check(
+      (await addGroupMembers(db, gid, iris, [jack])) === "ok",
+      "with allowMembersEdit a member can add people"
+    );
+    check(
+      (await removeGroupMember(db, gid, iris, jack)) === "forbidden",
+      "removing people stays moderator-only even when editing is open"
+    );
+    // Put jack back outside the group so the invite tests below start from a
+    // genuine non-member (the owner may remove people even when members cannot).
+    check(
+      (await removeGroupMember(db, gid, gwen, jack)) === "removed",
+      "the owner can remove a member that someone else added"
+    );
+    await updateGroupInfo(db, gid, gwen, { allowMembersEdit: false });
+
+    // ── service messages ─────────────────────────────────────────────────────
+    const sys = async () =>
+      (await db.select().from(schema.messages).where(eq(schema.messages.chatId, gid)))
+        .filter((m: any) => m.type === "system");
+    const notices = await sys();
+    check(notices.length > 0, "membership and metadata changes leave service messages");
+    check(
+      notices.some((m: any) => /added jack/i.test(m.content ?? "")),
+      "…including who was added, by name",
+      notices.map((m: any) => m.content).join(" | ").slice(0, 160)
+    );
+    check(
+      notices.some((m: any) => /changed the group name to "Roasters United"/i.test(m.content ?? "")),
+      "…and the new name after a rename"
+    );
+
+    // A service message must not raise an unread badge.
+    const beforeRead = await listChatsForUser(db, hal);
+    const groupRow = beforeRead.find((c) => c.id === gid);
+    check(
+      (groupRow?.unreadCount ?? 0) === 0,
+      "service messages do not count towards unread",
+      `unread=${groupRow?.unreadCount}`
+    );
+
+    // Retention: a notice older than the window is pruned.
+    await db
+      .update(schema.messages)
+      .set({ createdAt: new Date(Date.now() - SYSTEM_MESSAGE_TTL_MS - 60_000) })
+      .where(eq(schema.messages.id, notices[0].id));
+    const pruned = await pruneSystemMessages(db, gid);
+    check(pruned >= 1, "service messages past the retention window are pruned", `pruned=${pruned}`);
+    check(
+      !(await sys()).some((m: any) => m.id === notices[0].id),
+      "…and the expired notice is really gone"
+    );
+    const liveBefore = (await sys()).length;
+    await pruneSystemMessages(db, gid);
+    check(
+      (await sys()).length === liveBefore,
+      "pruning leaves service messages inside the window alone"
+    );
+
+    // ── invite links ─────────────────────────────────────────────────────────
+    check(
+      (await createChatInvite(db, gid, iris)).ok === false,
+      "an ordinary member cannot mint an invite link"
+    );
+    const made = await createChatInvite(db, gid, hal);
+    check(made.ok, "a moderator can mint an invite link");
+    if (!made.ok) throw new Error("invite creation failed");
+    const code = made.invite.code;
+    check(code.length >= 12, "the invite code is long enough to be unguessable", code);
+    check(
+      (await createChatInvite(db, gid, hal)).ok &&
+        (await listChatInvites(db, gid)).length === 2,
+      "live invites are listed for the group"
+    );
+
+    // Preview then redeem.
+    const pv = await previewInvite(db, code, jack);
+    check(pv.ok && pv.preview.name === "Roasters United", "the invite preview names the group");
+    check(pv.ok && pv.preview.alreadyMember === false, "…and knows the viewer is not a member yet");
+    const joined = await redeemInvite(db, code, jack);
+    check(joined.ok && joined.chatId === gid, "redeeming the invite joins the group");
+    check(
+      (await getParticipantRole(db, gid, jack)) === "member",
+      "…as an ordinary member, never an admin"
+    );
+    check(
+      (await sys()).some((m: any) => /jack joined/i.test(m.content ?? "")),
+      "…and posts a 'joined' notice"
+    );
+
+    // Re-redeeming is a harmless no-op that does not burn a use.
+    const usesBefore = (await listChatInvites(db, gid)).find((i) => i.code === code)?.uses ?? -1;
+    const again = await redeemInvite(db, code, jack);
+    check(again.ok && again.already === true, "re-using a link you already redeemed is a no-op");
+    check(
+      (await listChatInvites(db, gid)).find((i) => i.code === code)?.uses === usesBefore,
+      "…and does not consume another use",
+      `uses=${usesBefore}`
+    );
+
+    // Revocation.
+    const inviteId = made.invite.id;
+    check(
+      (await revokeChatInvite(db, gid, iris, inviteId)) === "forbidden",
+      "a member cannot revoke an invite link"
+    );
+    check((await revokeChatInvite(db, gid, gwen, inviteId)) === "ok", "the owner can revoke a link");
+    const afterRevoke = await previewInvite(db, code, gwen);
+    check(
+      !afterRevoke.ok && afterRevoke.reason === "revoked",
+      "a revoked link stops previewing immediately"
+    );
+    const kelly = await mk("kelly");
+    const blocked = await redeemInvite(db, code, kelly);
+    check(
+      !blocked.ok && blocked.reason === "revoked",
+      "…and can no longer be redeemed"
+    );
+    check(
+      (await getParticipantRole(db, gid, kelly)) === null,
+      "…so nobody joins through it"
+    );
+    check(
+      (await listChatInvites(db, gid)).every((i) => i.id !== inviteId),
+      "a revoked link disappears from the live list"
+    );
+
+    // Expiry and use limits are honoured.
+    const expired = await createChatInvite(db, gid, gwen, {
+      expiresAt: new Date(Date.now() - 1000),
+    });
+    check(expired.ok, "an already-expired link can be created (clock skew is not our business)");
+    if (expired.ok) {
+      const r = await redeemInvite(db, expired.invite.code, kelly);
+      check(!r.ok && r.reason === "expired", "an expired link is refused");
+    }
+    const single = await createChatInvite(db, gid, gwen, { maxUses: 1 });
+    if (single.ok) {
+      const first = await redeemInvite(db, single.invite.code, kelly);
+      check(first.ok, "a single-use link works once");
+      const leo = await mk("leo");
+      const second = await redeemInvite(db, single.invite.code, leo);
+      check(
+        !second.ok && second.reason === "exhausted",
+        "…and is refused the second time"
+      );
+      check(
+        (await getParticipantRole(db, gid, leo)) === null,
+        "…leaving the second person outside the group"
+      );
+    }
+
+    // An unknown code must not leak whether any group exists.
+    const bogus = await previewInvite(db, "definitelynotarealcode", gwen);
+    check(!bogus.ok && bogus.reason === "not-found", "an unknown invite code resolves to nothing");
+  }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");

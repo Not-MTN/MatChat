@@ -217,6 +217,14 @@ export function lastMessagePreview(
   if (!last) return null;
   if (last.deletedAt) return "This message was deleted";
 
+  // A service notice already reads as a full sentence about the room ("Ana
+  // added Ben"), so it is shown verbatim — never attributed to a sender, which
+  // would produce nonsense like "You: You left the group".
+  if (last.type === "system") {
+    const notice = last.content?.replace(/\s+/g, " ").trim();
+    return notice || null;
+  }
+
   const body = last.content?.trim()
     ? last.content.replace(/\s+/g, " ").trim()
     : mediaLabel(last.type);
@@ -279,6 +287,28 @@ export interface GroupMember {
  * Group chat detail for the info screen. `members` is ordered with the owner
  * first, then by when they joined.
  */
+/** A revocable invite link, as shown to a moderator managing the group. */
+export interface ChatInvite {
+  id: string;
+  code: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string | null;
+  maxUses: number | null;
+  uses: number;
+  revokedAt: string | null;
+}
+
+/** What someone sees about a group before accepting its invite. */
+export interface InvitePreview {
+  chatId: string;
+  name: string;
+  image: string | null;
+  description: string | null;
+  memberCount: number;
+  alreadyMember: boolean;
+}
+
 export interface GroupDetail {
   id: string;
   name: string;
@@ -288,6 +318,10 @@ export interface GroupDetail {
   createdAt: string;
   myRole: GroupRole;
   members: GroupMember[];
+  /** Only owner/admins may post (groups only; false for channels). */
+  onlyAdminsPost?: boolean;
+  /** Ordinary members may also change name, photo, description and membership. */
+  allowMembersEdit?: boolean;
 }
 
 /** A full group chat title used by the empty-state / header before detail loads. */

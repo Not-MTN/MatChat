@@ -180,3 +180,19 @@ export const PRESENCE_HEARTBEAT_MS = 25_000;
  * a tab clears presence in about a minute.
  */
 export const PRESENCE_ONLINE_THRESHOLD_MS = PRESENCE_HEARTBEAT_MS * 2 + 10_000;
+
+/**
+ * How long a service message ("Ana added Ben", "Ben left") stays in the
+ * transcript. These are useful immediately after the fact and only clutter
+ * history afterwards, so they are pruned rather than kept forever.
+ */
+export const SYSTEM_MESSAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Length of the random half of an invite code. */
+export const INVITE_CODE_BYTES = 12;
+
+/** Cap on live (unrevoked) invite links per group. */
+export const MAX_INVITES_PER_CHAT = 5;
+
+/** Longest group description we accept. */
+export const MAX_GROUP_DESCRIPTION = 500;

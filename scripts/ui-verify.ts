@@ -10,6 +10,7 @@
  * they are checked here against real rendered React in a DOM (jsdom), driving
  * the actual components — not a copy of their logic.
  */
+import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 
 // ── DOM first: React and the components read these at import time ────────────
@@ -1261,6 +1262,104 @@ async function main() {
     await act(async () => {
       single.root.unmount();
     });
+  }
+
+
+  section("12. Advanced groups: service messages and permissions");
+
+  {
+    const { lastMessagePreview } = await import("../lib/chat-format");
+
+    // A service notice is a full sentence about the room, never attributed.
+    check(
+      lastMessagePreview(
+        {
+          id: "s1",
+          content: "Gwen added Hal",
+          type: "system",
+          senderName: "Gwen",
+          isMine: true,
+          deletedAt: null,
+          createdAt: new Date().toISOString(),
+        } as never,
+        "group"
+      ) === "Gwen added Hal",
+      "a service notice previews verbatim, with no 'You:' prefix"
+    );
+    check(
+      lastMessagePreview(
+        {
+          id: "s2",
+          content: "Hal left the group",
+          type: "system",
+          senderName: "Hal",
+          isMine: false,
+          deletedAt: null,
+          createdAt: new Date().toISOString(),
+        } as never,
+        "group"
+      ) === "Hal left the group",
+      "…and is not prefixed with the sender's name either"
+    );
+    check(
+      lastMessagePreview(
+        {
+          id: "m1",
+          content: "hello",
+          type: "text",
+          senderName: "Gwen",
+          isMine: true,
+          deletedAt: null,
+          createdAt: new Date().toISOString(),
+        } as never,
+        "group"
+      ) === "You: hello",
+      "an ordinary message still gets its normal attribution"
+    );
+  }
+
+  {
+    // The group info modal must expose permissions to the owner only, and must
+    // never render a control that the API would reject.
+    const src = readFileSync(
+      new URL("../components/groups/GroupInfoModal.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      src.includes("{owner && (") && src.includes("Permissions"),
+      "the permissions section is gated on being the owner"
+    );
+    check(
+      src.includes("Only admins can send messages") &&
+        src.includes("Members can edit group info"),
+      "both permission toggles are present and labelled"
+    );
+    check(
+      src.includes("(owner || admin) && <InviteLinks"),
+      "invite-link management is limited to moderators"
+    );
+    check(
+      src.includes("canEdit = owner || admin || !!group?.allowMembersEdit"),
+      "the edit affordances follow the group's allowMembersEdit setting"
+    );
+  }
+
+  {
+    // System messages must render as plain centred narration, never as an
+    // interactive bubble with reply/forward/select affordances.
+    const src = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      src.includes('if (m.type === "system")') && src.includes("<SystemNotice"),
+      "system messages take a dedicated, non-interactive render path"
+    );
+    const notice = src.slice(src.indexOf("function SystemNotice"));
+    check(
+      !notice.slice(0, 400).includes("onClick"),
+      "the service notice itself carries no click handlers"
+    );
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

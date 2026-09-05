@@ -1648,6 +1648,18 @@ const MessageGroup = React.memo(function MessageGroup({
           : avatarLabel ?? null;
         const showName = group && !mine && isBurst && !!senderLabelText;
 
+        // Service notices are narration, not correspondence: centred, no
+        // bubble, avatar, author or actions. They are still real messages, so
+        // they take part in day grouping like everything else.
+        if (m.type === "system") {
+          return (
+            <React.Fragment key={m.id}>
+              {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
+              <SystemNotice text={m.content ?? ""} />
+            </React.Fragment>
+          );
+        }
+
         return (
           <React.Fragment key={m.id}>
             {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
@@ -1722,6 +1734,17 @@ function dayLabel(iso: string, now = Date.now()): string {
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),
   });
+}
+
+/** A centred, non-interactive line describing something that happened. */
+function SystemNotice({ text }: { text: string }) {
+  return (
+    <div className="my-2 flex justify-center px-6">
+      <span className="rounded-full bg-panel/70 px-3 py-1 text-center text-[12px] leading-snug text-mist ring-1 ring-line">
+        {text}
+      </span>
+    </div>
+  );
 }
 
 function DayPill({ iso }: { iso: string }) {

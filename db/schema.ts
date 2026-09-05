@@ -129,11 +129,46 @@ export const chats = pgTable("chats", {
   description: text("description"),
   image: text("image"),
   createdBy: uuid("created_by").references(() => users.id),
+  /**
+   * Group permissions. Both default to false, which is exactly today's
+   * behaviour: everyone may post, and only moderators may reshape the room.
+   *
+   * `onlyAdminsPost` tightens posting to moderators; `allowMembersEdit`
+   * loosens editing (name, photo, description, adding people) to ordinary
+   * members. They are deliberately phrased in opposite directions so that
+   * false/false is the current, safe status quo.
+   */
+  onlyAdminsPost: boolean("only_admins_post").default(false).notNull(),
+  allowMembersEdit: boolean("allow_members_edit").default(false).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
 }, (table) => ({
   lastMessageIdx: index("chats_last_message_idx").on(table.lastMessageAt),
+}));
+
+/**
+ * Revocable invite links. A code grants membership of one group to whoever
+ * follows it, subject to expiry and a use count, so a link that leaks can be
+ * turned off without disturbing the group.
+ */
+export const chatInvites = pgTable("chat_invites", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  chatId: uuid("chat_id").notNull().references(() => chats.id, { onDelete: "cascade" }),
+  /** URL-safe opaque code; the secret half of the link. */
+  code: text("code").notNull(),
+  createdBy: uuid("created_by").notNull().references(() => users.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  /** Null = never expires. */
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  /** Null = unlimited uses. */
+  maxUses: integer("max_uses"),
+  uses: integer("uses").default(0).notNull(),
+  /** Set when a moderator revokes the link; revoked links never resolve. */
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+}, (table) => ({
+  codeUnique: uniqueIndex("chat_invites_code_idx").on(table.code),
+  chatIdx: index("chat_invites_chat_idx").on(table.chatId),
 }));
 
 export const chatParticipants = pgTable("chat_participants", {

@@ -61,7 +61,15 @@ export interface ProfileSummary {
   location?: string | null;
   /** A public website/link. */
   website?: string | null;
+  phone?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+  birthday?: string | null;
+  personalChannelId?: string | null;
+  personalChannel?: { id: string; name: string; image: string | null } | null;
   email?: string | null;
+  /** Appearance + chat prefs — present on own profile. */
+  prefs?: Record<string, unknown> | null;
   isOnline: boolean;
   lastSeen: string | null;
   createdAt: string;
@@ -72,6 +80,7 @@ export interface ProfileSummary {
   /** Privacy + notification preferences — present only on the *own* profile. */
   privacy?: UserPrivacy;
   notificationsEnabled?: boolean;
+  twoStepEnabled?: boolean;
 }
 
 /** Who can see your last-seen / online activity. */
@@ -125,6 +134,8 @@ export interface ChatSummary {
   createdAt: string;
   isPinned: boolean | null;
   isMuted: boolean | null;
+  isArchived: boolean | null;
+  folder: string | null;
   /** How many people are in a group chat (including you). Null for direct chats. */
   memberCount: number | null;
   /** Who created this chat (owner of a group/channel). Null for DMs. */

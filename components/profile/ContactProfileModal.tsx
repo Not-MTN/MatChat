@@ -20,10 +20,12 @@ export function ContactProfileModal({
   open,
   onClose,
   userId,
+  onOpenChannel,
 }: {
   open: boolean;
   onClose: () => void;
   userId: string | null;
+  onOpenChannel?: (chatId: string) => void;
 }) {
   const { data: profile, isLoading, isError } = useUserProfile(userId);
   const { data: contacts } = useContacts();
@@ -164,6 +166,21 @@ export function ContactProfileModal({
               <Row label="Username" icon={<AtIcon />}>
                 @{profile.username}
               </Row>
+              {profile.personalChannel ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = profile.personalChannel!.id;
+                    onOpenChannel?.(id);
+                    onClose();
+                  }}
+                  className="w-full text-left"
+                >
+                  <Row label="Personal channel" icon={<AtIcon />}>
+                    <span className="text-accent">{profile.personalChannel.name}</span>
+                  </Row>
+                </button>
+              ) : null}
               <Row
                 label="Member since"
                 icon={<CalendarIcon />}

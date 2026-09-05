@@ -1,18 +1,35 @@
 "use client";
-import React from "react";
-import { useMe, useUpdateSettings } from "@/lib/chat-queries";
-import { userLabel } from "@/lib/chat-format";
-import { DEFAULT_PRIVACY, PRIVACY_LABELS, type PrivacyScope } from "@/lib/chat-format";
+import React, { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { useRouter } from "next/navigation";
+import { useMe, useUpdateMe, useUpdateSettings, useSessions, useRevokeSession, useChats } from "@/lib/chat-queries";
+import { userLabel, type PrivacyScope, PRIVACY_LABELS, DEFAULT_PRIVACY } from "@/lib/chat-format";
+import { signOut } from "@/lib/auth-client";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
+import { usePrefs } from "@/components/providers";
+import {
+  APP_ICON_HUES,
+  MAX_SAVED_ACCOUNTS,
+  NAME_COLORS,
+  WALLPAPERS,
+  removeSavedAccount,
+  upsertSavedAccount,
+  type AppIconId,
+  type AutoDeleteAway,
+  type ChatListView,
+  type DistanceUnits,
+  type MessageCorners,
+  type MicDevice,
+  type NameColorId,
+  type PrivacyWho,
+  type SavedAccount,
+  type SwipeAction,
+  type WallpaperId,
+} from "@/lib/app-prefs";
 
-/**
- * Settings — privacy, notifications and account.
- *
- * Privacy preferences are enforced server-side (a "nobody"/"contacts" last-seen
- * scope hides your presence from people who shouldn't see it), so toggling here
- * actually changes what other users are shown.
- */
+type Page = "home" | "account" | "chat" | "privacy" | "blocked" | "devices" | "themes";
+
 export function SettingsModal({
   open,
   onClose,
@@ -24,25 +41,42 @@ export function SettingsModal({
   onOpenEditProfile?: () => void;
   onOpenSecurity?: () => void;
 }) {
-  const { data: me } = useMe();
-  const update = useUpdateSettings();
+  const [page, setPage] = useState<Page>("home");
+  useEffect(() => {
+    if (!open) setPage("home");
+  }, [open]);
 
-  const privacy = me?.privacy ?? DEFAULT_PRIVACY;
-  const notifications = me?.notificationsEnabled ?? true;
-
-  const change = (fields: Parameters<typeof update.mutate>[0]) => {
-    update.mutate(fields, {
-      onError: () => {
-        /* optimistic cache is rolled back by the mutation hook */
-      },
-    });
-  };
+  const title =
+    page === "home"
+      ? "Settings"
+      : page === "account"
+        ? "Account"
+        : page === "chat"
+          ? "Chat settings"
+          : page === "privacy"
+            ? "Privacy & security"
+            : page === "blocked"
+              ? "Blocked users"
+              : page === "devices"
+                ? "Devices"
+                : "Themes";
 
   return (
     <Modal open={open} onClose={onClose} size="sm">
-      <div className="flex max-h-[82vh] flex-col overflow-hidden rounded-2xl">
-        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
-          <h2 className="text-[16px] font-bold text-ink">Settings</h2>
+      <div className="flex max-h-[86vh] flex-col overflow-hidden rounded-2xl">
+        <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
+          <div className="flex items-center gap-2">
+            {page !== "home" && (
+              <button
+                onClick={() => setPage(page === "blocked" || page === "devices" ? "privacy" : page === "themes" ? "chat" : "home")}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-mist hover:bg-white/[0.06] hover:text-ink"
+                aria-label="Back"
+              >
+                <BackGlyph />
+              </button>
+            )}
+            <h2 className="text-[16px] font-bold text-ink">{title}</h2>
+          </div>
           <button
             onClick={onClose}
             aria-label="Close settings"
@@ -51,126 +85,813 @@ export function SettingsModal({
             <XGlyph />
           </button>
         </div>
-
         <div className="flex-1 overflow-y-auto p-4">
-          {/* Account */}
-          <section className="mb-5">
-            <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
-              Account
-            </h3>
-            {onOpenEditProfile && (
-              <button
-                onClick={onOpenEditProfile}
-                className="flex w-full items-center gap-3 rounded-2xl border border-line bg-panel-2 px-3 py-3 text-left transition-colors hover:bg-white/[0.04]"
-              >
-                <Avatar label={me ? userLabel(me) : "me"} src={me?.image} size={48} online={me?.isOnline} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[15px] font-semibold text-ink">
-                    {me ? userLabel(me) : "…"}
-                  </span>
-                  <span className="block truncate text-[13px] text-accent">
-                    {me ? `@${me.username}` : ""}
-                  </span>
-                </span>
-                <ChevronGlyph />
-              </button>
-            )}
-          </section>
-
-          {/* Privacy & Security */}
-          <section className="mb-5">
-            <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
-              Privacy & security
-            </h3>
-            <div className="overflow-hidden rounded-2xl border border-line bg-panel-2">
-              <div className="px-4 py-3">
-                <div className="text-[14px] font-medium text-ink">Last seen & online</div>
-                <p className="mt-0.5 text-[13px] leading-snug text-mist">
-                  Who can see when you were last online and your online status.
-                </p>
-                <div className="mt-3 grid grid-cols-3 gap-1 rounded-xl bg-black/20 p-1">
-                  {(["everyone", "contacts", "nobody"] as PrivacyScope[]).map((scope) => (
-                    <button
-                      key={scope}
-                      onClick={() => change({ lastSeen: scope })}
-                      aria-pressed={privacy.lastSeen === scope}
-                      className={`rounded-lg px-2 py-1.5 text-[13px] font-medium transition-colors ${
-                        privacy.lastSeen === scope
-                          ? "bg-accent text-white shadow"
-                          : "text-mist hover:text-ink"
-                      }`}
-                    >
-                      {PRIVACY_LABELS[scope]}
-                    </button>
-                  ))}
-                </div>
-                <p className="mt-2 text-xs text-fog">{privacyHint(privacy.lastSeen)}</p>
-              </div>
-
-              <div className="border-t border-line/60 px-4 py-3">
-                <ToggleRow
-                  title="Read receipts"
-                  description="Let people you message see when you've read their messages."
-                  checked={privacy.readReceipts}
-                  onChange={(v) => change({ readReceipts: v })}
-                />
-              </div>
-
-              {onOpenSecurity && (
-                <div className="border-t border-line/60 px-2 py-1">
-                  <button
-                    onClick={onOpenSecurity}
-                    className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left transition-colors hover:bg-white/[0.04]"
-                  >
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/12 text-accent">
-                      <ShieldGlyph />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[15px] font-medium text-ink">Password & sessions</span>
-                      <span className="block text-xs text-fog">Change password, manage active devices</span>
-                    </span>
-                    <ChevronGlyph />
-                  </button>
-                </div>
-              )}
-            </div>
-          </section>
-
-          {/* Notifications */}
-          <section className="mb-5">
-            <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
-              Notifications
-            </h3>
-            <div className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
-              <ToggleRow
-                title="Notifications"
-                description="Receive notifications for new messages."
-                checked={notifications}
-                onChange={(v) => change({ notificationsEnabled: v })}
-              />
-            </div>
-          </section>
-
-          {/* Roadmap note (only 2FA remains deferred) */}
-          <p className="px-1 text-xs leading-relaxed text-fog">
-            🔒 Two-step verification (2FA) is coming in a future update. Password changes
-            and active-session management are available above.
-          </p>
+          {page === "home" && (
+            <HomePage
+              onAccount={() => setPage("account")}
+              onChat={() => setPage("chat")}
+              onPrivacy={() => setPage("privacy")}
+              onOpenEditProfile={onOpenEditProfile}
+            />
+          )}
+          {page === "account" && <AccountPage onOpenEditProfile={onOpenEditProfile} />}
+          {page === "chat" && <ChatSettingsPage onThemes={() => setPage("themes")} />}
+          {page === "themes" && <ThemesPage />}
+          {page === "privacy" && (
+            <PrivacyPage
+              onOpenSecurity={onOpenSecurity}
+              onBlocked={() => setPage("blocked")}
+              onDevices={() => setPage("devices")}
+            />
+          )}
+          {page === "blocked" && <BlockedPage />}
+          {page === "devices" && <DevicesPage />}
         </div>
       </div>
     </Modal>
   );
 }
 
-function privacyHint(scope: PrivacyScope): string {
-  switch (scope) {
-    case "everyone":
-      return "Any MatChat user who finds you can see your last-seen and online status.";
-    case "contacts":
-      return "Only people you've messaged can see your activity. Everyone else sees no presence.";
-    case "nobody":
-      return "No one can see when you're online or your last-seen time.";
-  }
+function HomePage({
+  onAccount,
+  onChat,
+  onPrivacy,
+  onOpenEditProfile,
+}: {
+  onAccount: () => void;
+  onChat: () => void;
+  onPrivacy: () => void;
+  onOpenEditProfile?: () => void;
+}) {
+  const { data: me } = useMe();
+  return (
+    <div className="space-y-3">
+      <button
+        onClick={onOpenEditProfile}
+        className="flex w-full items-center gap-3 rounded-2xl border border-line bg-panel-2 px-3 py-3 text-left hover:bg-white/[0.04]"
+      >
+        <Avatar label={me ? userLabel(me) : "me"} src={me?.image} size={52} online={me?.isOnline} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[15px] font-semibold text-ink">{me ? userLabel(me) : "…"}</span>
+          <span className="block truncate text-[13px] text-accent">{me ? `@${me.username}` : ""}</span>
+        </span>
+        <ChevronGlyph />
+      </button>
+      <NavRow label="Account" hint="Profile, phone, accounts" onClick={onAccount} />
+      <NavRow label="Chat settings" hint="Appearance, gestures, media" onClick={onChat} />
+      <NavRow label="Privacy & security" hint="Who can see you, devices" onClick={onPrivacy} />
+    </div>
+  );
+}
+
+function AccountPage({ onOpenEditProfile }: { onOpenEditProfile?: () => void }) {
+  const { data: me } = useMe();
+  const update = useUpdateMe();
+  const { data: chats = [] } = useChats();
+  const router = useRouter();
+  const [accounts, setAccounts] = useState<SavedAccount[]>([]);
+  const [username, setUsername] = useState("");
+  const [phone, setPhone] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [birthday, setBirthday] = useState("");
+  const [bio, setBio] = useState("");
+  const [userAvail, setUserAvail] = useState<boolean | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [newUser, setNewUser] = useState("");
+  const [newEmail, setNewEmail] = useState("");
+  const [avail, setAvail] = useState<{ username?: boolean; email?: boolean }>({});
+
+  useEffect(() => {
+    if (!me) return;
+    setUsername(me.username ?? "");
+    setPhone(me.phone ?? "");
+    setFirstName(me.firstName ?? "");
+    setLastName(me.lastName ?? "");
+    setBirthday(me.birthday ?? "");
+    setBio(me.bio ?? "");
+    const next = upsertSavedAccount({
+      id: me.id,
+      username: me.username,
+      email: me.email ?? "",
+      displayName: me.displayName ?? me.name,
+      image: me.image,
+    });
+    setAccounts(next);
+  }, [me]);
+
+  const channels = chats.filter((c) => c.type === "channel" && c.createdBy === me?.id);
+
+  const checkUsername = async (value: string) => {
+    if (value.length < 3 || value === me?.username) {
+      setUserAvail(null);
+      return;
+    }
+    const res = await fetch(`/api/users/availability?username=${encodeURIComponent(value)}`);
+    const body = await res.json().catch(() => null);
+    setUserAvail(body?.username?.available ?? null);
+  };
+
+  const saveProfile = () => {
+    const fields: Parameters<typeof update.mutate>[0] = {
+      phone,
+      firstName,
+      lastName,
+      birthday,
+      bio,
+    };
+    if (username.trim() && username.trim() !== me?.username) {
+      fields.username = username.trim();
+    }
+    update.mutate(fields, {
+      onSuccess: () => toast.success("Account updated"),
+      onError: (err) => toast.error((err as Error).message || "Couldn't save"),
+    });
+  };
+
+  const setChannel = (id: string | null) => {
+    update.mutate({ personalChannelId: id } as Parameters<typeof update.mutate>[0], {
+      onSuccess: () => toast.success(id ? "Personal channel linked" : "Personal channel removed"),
+    });
+  };
+
+  const startAddAccount = async () => {
+    if (accounts.length >= MAX_SAVED_ACCOUNTS) {
+      toast.error("You can have at most 3 accounts on this device");
+      return;
+    }
+    if (!newUser || !newEmail) {
+      toast.error("Enter a username and email to check availability");
+      return;
+    }
+    const res = await fetch(
+      `/api/users/availability?username=${encodeURIComponent(newUser)}&email=${encodeURIComponent(newEmail)}`
+    );
+    const body = await res.json().catch(() => null);
+    const uOk = body?.username?.available !== false;
+    const eOk = body?.email?.available !== false;
+    setAvail({ username: uOk, email: eOk });
+    if (!uOk || !eOk) {
+      toast.error(!uOk && !eOk ? "Username and email are already in use" : !uOk ? "That username is already in use" : "That email is already in use");
+      return;
+    }
+    await signOut({ fetchOptions: { cache: "no-store" } }).catch(() => {});
+    router.push(`/register?add=1&username=${encodeURIComponent(newUser)}&email=${encodeURIComponent(newEmail)}`);
+  };
+
+  const removeAccount = (id: string) => {
+    if (!confirm("Remove this account from this device? You can sign in again later.")) return;
+    const next = removeSavedAccount(id);
+    setAccounts(next);
+    if (id === me?.id) {
+      void signOut({ fetchOptions: { cache: "no-store" } }).then(() => {
+        router.push("/login");
+        router.refresh();
+      });
+    } else {
+      toast.success("Account removed from this device");
+    }
+  };
+
+  const logOut = async () => {
+    await signOut({ fetchOptions: { cache: "no-store" } }).catch(() => {});
+    router.push("/login");
+    router.refresh();
+  };
+
+  return (
+    <div className="space-y-5">
+      <section>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Profile information</h3>
+        <div className="space-y-3 rounded-2xl border border-line bg-panel-2 p-4">
+          <Field label="Username">
+            <input
+              value={username}
+              onChange={(e) => {
+                const v = e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase();
+                setUsername(v);
+                void checkUsername(v);
+              }}
+              className="mc-input"
+            />
+            {userAvail === false && <p className="mt-1 text-xs text-danger">That username is already taken.</p>}
+            {userAvail === true && <p className="mt-1 text-xs text-online">Username is available.</p>}
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="First name">
+              <input value={firstName} onChange={(e) => setFirstName(e.target.value)} className="mc-input" />
+            </Field>
+            <Field label="Last name">
+              <input value={lastName} onChange={(e) => setLastName(e.target.value)} className="mc-input" />
+            </Field>
+          </div>
+          <Field label="Phone number">
+            <input value={phone} onChange={(e) => setPhone(e.target.value)} className="mc-input" placeholder="+1 555 0100" />
+          </Field>
+          <Field label="Birthday">
+            <input type="date" value={birthday} onChange={(e) => setBirthday(e.target.value)} className="mc-input" />
+          </Field>
+          <Field label="Bio">
+            <textarea value={bio} onChange={(e) => setBio(e.target.value.slice(0, 320))} rows={3} className="mc-textarea resize-none" />
+          </Field>
+          <Field label="Personal channel">
+            {me?.personalChannel ? (
+              <div className="flex items-center justify-between rounded-xl bg-black/20 px-3 py-2">
+                <span className="text-sm text-ink">{me.personalChannel.name}</span>
+                <button onClick={() => setChannel(null)} className="text-xs text-danger">
+                  Remove
+                </button>
+              </div>
+            ) : (
+              <select
+                className="mc-input"
+                defaultValue=""
+                onChange={(e) => e.target.value && setChannel(e.target.value)}
+              >
+                <option value="">Add a channel you own…</option>
+                {channels.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name ?? "Channel"}
+                  </option>
+                ))}
+              </select>
+            )}
+            {channels.length === 0 && !me?.personalChannel && (
+              <p className="mt-1 text-xs text-fog">Create a channel first, then link it here.</p>
+            )}
+          </Field>
+          <button
+            onClick={saveProfile}
+            disabled={update.isPending}
+            className="w-full rounded-xl bg-accent py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {update.isPending ? "Saving…" : "Save profile"}
+          </button>
+          {onOpenEditProfile && (
+            <button onClick={onOpenEditProfile} className="w-full text-center text-xs text-accent">
+              Open full profile editor
+            </button>
+          )}
+        </div>
+      </section>
+
+      <section>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Account management</h3>
+        <div className="overflow-hidden rounded-2xl border border-line bg-panel-2">
+          {accounts.map((a) => (
+            <div key={a.id} className="flex items-center gap-3 border-b border-line/60 px-4 py-3 last:border-0">
+              <Avatar label={a.displayName || a.username} src={a.image} size={36} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-sm font-medium text-ink">@{a.username}</span>
+                  {a.id === me?.id && (
+                    <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-accent">
+                      Active
+                    </span>
+                  )}
+                </div>
+                <div className="truncate text-xs text-fog">{a.email}</div>
+              </div>
+              <button onClick={() => removeAccount(a.id)} className="text-xs font-semibold text-danger">
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+        <p className="mt-1 px-1 text-xs text-fog">{accounts.length}/{MAX_SAVED_ACCOUNTS} accounts on this device</p>
+        {!addOpen ? (
+          <button
+            onClick={() => {
+              if (accounts.length >= MAX_SAVED_ACCOUNTS) {
+                toast.error("Maximum of 3 accounts reached");
+                return;
+              }
+              setAddOpen(true);
+            }}
+            className="mt-3 w-full rounded-xl border border-line py-2.5 text-sm font-semibold text-ink hover:bg-white/[0.04]"
+          >
+            Add account
+          </button>
+        ) : (
+          <div className="mt-3 space-y-2 rounded-2xl border border-line bg-panel-2 p-3">
+            <Field label="New username">
+              <input value={newUser} onChange={(e) => setNewUser(e.target.value.toLowerCase())} className="mc-input" />
+              {avail.username === false && <p className="text-xs text-danger">Username already in use</p>}
+            </Field>
+            <Field label="New email">
+              <input value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="mc-input" />
+              {avail.email === false && <p className="text-xs text-danger">Email already in use</p>}
+            </Field>
+            <button onClick={() => void startAddAccount()} className="w-full rounded-xl bg-accent py-2 text-sm font-semibold text-white">
+              Check & continue to register
+            </button>
+          </div>
+        )}
+        <button onClick={() => void logOut()} className="mt-2 w-full rounded-xl border border-danger/40 py-2.5 text-sm font-semibold text-danger">
+          Log out
+        </button>
+      </section>
+    </div>
+  );
+}
+
+function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
+  const { prefs, setPrefs } = usePrefs();
+  return (
+    <div className="space-y-5">
+      <section>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Appearance</h3>
+        <div className="space-y-4 rounded-2xl border border-line bg-panel-2 p-4">
+          <div>
+            <div className="mb-1 flex justify-between text-sm text-ink">
+              <span>Text size</span>
+              <span className="text-fog">{prefs.textSize}px</span>
+            </div>
+            <input
+              type="range"
+              min={12}
+              max={20}
+              value={prefs.textSize}
+              onChange={(e) => setPrefs({ textSize: Number(e.target.value) })}
+              className="w-full accent-[var(--color-accent)]"
+            />
+          </div>
+          <div>
+            <div className="mb-2 text-sm font-medium text-ink">Chat wallpaper</div>
+            <div className="grid grid-cols-3 gap-2">
+              {WALLPAPERS.map((w) => (
+                <button
+                  key={w.id}
+                  onClick={() => setPrefs({ wallpaper: w.id as WallpaperId })}
+                  className={`h-14 rounded-xl border ${prefs.wallpaper === w.id ? "border-accent ring-2 ring-accent/40" : "border-line"}`}
+                  style={{ backgroundImage: w.css, backgroundSize: w.id === "dots" ? "12px 12px" : "cover" }}
+                  title={w.label}
+                />
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="mb-2 text-sm font-medium text-ink">Name color</div>
+            <div className="flex gap-2">
+              {(Object.keys(NAME_COLORS) as NameColorId[]).map((id) => (
+                <button
+                  key={id}
+                  onClick={() => setPrefs({ nameColor: id })}
+                  className={`h-8 w-8 rounded-full ${prefs.nameColor === id ? "ring-2 ring-white" : ""}`}
+                  style={{ background: NAME_COLORS[id] }}
+                  aria-label={id}
+                />
+              ))}
+            </div>
+          </div>
+          <button
+            onClick={() => setPrefs({ theme: prefs.theme === "day" ? "dark" : "day" })}
+            className="w-full rounded-xl bg-white/[0.06] py-2 text-sm font-medium text-ink"
+          >
+            Switch to {prefs.theme === "day" ? "Night" : "Day"} mode
+          </button>
+          <button onClick={onThemes} className="w-full text-left text-sm text-accent">
+            Browse themes
+          </button>
+          <SelectRow
+            label="Message corners"
+            value={prefs.messageCorners}
+            options={[
+              { id: "rounded", label: "Rounded" },
+              { id: "soft", label: "Soft" },
+              { id: "sharp", label: "Sharp" },
+            ]}
+            onChange={(v) => setPrefs({ messageCorners: v as MessageCorners })}
+          />
+          <SelectRow
+            label="Chat list view"
+            value={prefs.chatListView}
+            options={[
+              { id: "two", label: "Two-line" },
+              { id: "three", label: "Three-line" },
+            ]}
+            onChange={(v) => setPrefs({ chatListView: v as ChatListView })}
+          />
+          <div>
+            <div className="mb-2 text-sm font-medium text-ink">App icon</div>
+            <div className="flex gap-2">
+              {(Object.keys(APP_ICON_HUES) as AppIconId[]).map((id) => (
+                <button
+                  key={id}
+                  onClick={() => setPrefs({ appIcon: id })}
+                  className={`flex h-12 w-12 items-center justify-center rounded-2xl text-white ${prefs.appIcon === id ? "ring-2 ring-accent" : ""}`}
+                  style={{ background: APP_ICON_HUES[id] }}
+                  title={id}
+                >
+                  M
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Chat list gestures</h3>
+        <div className="rounded-2xl border border-line bg-panel-2 p-4">
+          <SelectRow
+            label="Swipe action"
+            value={prefs.swipeAction}
+            options={[
+              { id: "archive", label: "Archive" },
+              { id: "pin", label: "Pin" },
+              { id: "delete", label: "Delete" },
+              { id: "mute", label: "Mute" },
+              { id: "folder", label: "Change folder" },
+            ]}
+            onChange={(v) => setPrefs({ swipeAction: v as SwipeAction })}
+          />
+          <p className="mt-2 text-xs text-fog">Swipe a chat in the list to {prefs.swipeAction} it.</p>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Night mode</h3>
+        <div className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
+          <ToggleRow
+            title="Auto night mode"
+            description="Switch to night theme after 7pm and back at 7am."
+            checked={prefs.autoNight}
+            onChange={(v) => setPrefs({ autoNight: v })}
+          />
+        </div>
+      </section>
+
+      <section>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Media and sound</h3>
+        <div className="overflow-hidden rounded-2xl border border-line bg-panel-2 px-4">
+          <ToggleRow title="Tap to show next media" description="Advance through albums with a tap." checked={prefs.tapNextMedia} onChange={(v) => setPrefs({ tapNextMedia: v })} />
+          <div className="border-t border-line/60" />
+          <ToggleRow title="Raise to listen" description="Play voice notes when you lift the device." checked={prefs.raiseToListen} onChange={(v) => setPrefs({ raiseToListen: v })} />
+          <div className="border-t border-line/60" />
+          <ToggleRow title="Raise to speak" description="Start recording when you lift the device." checked={prefs.raiseToSpeak} onChange={(v) => setPrefs({ raiseToSpeak: v })} />
+          <div className="border-t border-line/60" />
+          <ToggleRow title="Pause music while recording" checked={prefs.pauseMusicRecording} onChange={(v) => setPrefs({ pauseMusicRecording: v })} />
+          <div className="border-t border-line/60" />
+          <ToggleRow title="Pause music while playing media" checked={prefs.pauseMusicMedia} onChange={(v) => setPrefs({ pauseMusicMedia: v })} />
+          <div className="border-t border-line/60 py-3">
+            <SelectRow
+              label="Microphone for voice messages"
+              value={prefs.microphone}
+              options={[
+                { id: "default", label: "Default" },
+                { id: "communications", label: "Communications" },
+              ]}
+              onChange={(v) => setPrefs({ microphone: v as MicDevice })}
+            />
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Other settings</h3>
+        <div className="overflow-hidden rounded-2xl border border-line bg-panel-2 px-4">
+          <ToggleRow title="Direct share" description="Offer MatChat in the system share sheet." checked={prefs.directShare} onChange={(v) => setPrefs({ directShare: v })} />
+          <div className="border-t border-line/60" />
+          <ToggleRow title="Show 18+ content" checked={prefs.showAdult} onChange={(v) => setPrefs({ showAdult: v })} />
+          <div className="border-t border-line/60" />
+          <ToggleRow title="Send with Enter" description="Shift+Enter still inserts a new line." checked={prefs.sendWithEnter} onChange={(v) => setPrefs({ sendWithEnter: v })} />
+          <div className="border-t border-line/60 py-3">
+            <SelectRow
+              label="Distance units"
+              value={prefs.distanceUnits}
+              options={[
+                { id: "km", label: "Kilometers" },
+                { id: "mi", label: "Miles" },
+              ]}
+              onChange={(v) => setPrefs({ distanceUnits: v as DistanceUnits })}
+            />
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function ThemesPage() {
+  const { prefs, setPrefs } = usePrefs();
+  const themes: { id: WallpaperId; label: string }[] = WALLPAPERS.map((w) => ({ id: w.id, label: w.label }));
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      {themes.map((t) => (
+        <button
+          key={t.id}
+          onClick={() => setPrefs({ wallpaper: t.id })}
+          className={`overflow-hidden rounded-2xl border p-2 text-left ${prefs.wallpaper === t.id ? "border-accent" : "border-line"}`}
+        >
+          <div
+            className="mb-2 h-16 rounded-xl"
+            style={{ backgroundImage: WALLPAPERS.find((w) => w.id === t.id)?.css }}
+          />
+          <div className="text-sm font-medium text-ink">{t.label}</div>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function PrivacyPage({
+  onOpenSecurity,
+  onBlocked,
+  onDevices,
+}: {
+  onOpenSecurity?: () => void;
+  onBlocked: () => void;
+  onDevices: () => void;
+}) {
+  const { data: me, refetch } = useMe();
+  const update = useUpdateSettings();
+  const { prefs, setPrefs } = usePrefs();
+  const privacy = me?.privacy ?? DEFAULT_PRIVACY;
+
+  const toggleTwoStep = async (enable: boolean) => {
+    if (enable) {
+      const password = window.prompt("Choose a two-step password (min 8 characters)");
+      if (!password) return;
+      const res = await fetch("/api/security/two-step", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(body?.error || "Couldn't enable two-step");
+        return;
+      }
+      setPrefs({ twoStep: true });
+      toast.success("Two-step verification enabled");
+    } else {
+      const password = window.prompt("Enter your two-step password to disable it");
+      if (!password) return;
+      const res = await fetch("/api/security/two-step", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(body?.error || "Couldn't disable two-step");
+        return;
+      }
+      setPrefs({ twoStep: false });
+      toast.success("Two-step verification disabled");
+    }
+    void refetch();
+  };
+
+  const changeScope = (key: string, scope: PrivacyWho) => {
+    if (key === "lastSeen") {
+      update.mutate({ lastSeen: scope as PrivacyScope });
+    }
+    setPrefs({ privacy: { ...prefs.privacy, [key]: scope } });
+    update.mutate({ privacyExtra: { [key]: scope } });
+  };
+
+  const items: { key: string; title: string }[] = [
+    { key: "phone", title: "Phone number" },
+    { key: "lastSeen", title: "Last seen & online" },
+    { key: "photo", title: "Profile photo" },
+    { key: "forwards", title: "Forwarded messages" },
+    { key: "calls", title: "Calls" },
+    { key: "birthday", title: "Birthday" },
+    { key: "gifts", title: "Gifts" },
+    { key: "bio", title: "Bio" },
+    { key: "music", title: "Saved music" },
+    { key: "invites", title: "Invites" },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <section>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Security</h3>
+        <div className="overflow-hidden rounded-2xl border border-line bg-panel-2">
+          <ToggleRow
+            title="Two-step verification"
+            description="Require a second password after sign-in."
+            checked={!!me?.twoStepEnabled}
+            onChange={(v) => void toggleTwoStep(v)}
+          />
+          <div className="border-t border-line/60" />
+          <ToggleRow title="Auto-delete messages" description="Remove outgoing messages after they are read." checked={prefs.autoDeleteMessages} onChange={(v) => setPrefs({ autoDeleteMessages: v })} />
+          <div className="border-t border-line/60" />
+          <ToggleRow
+            title="Passcode lock"
+            description="Lock MatChat when you open the app."
+            checked={prefs.passcodeLock}
+            onChange={(v) => {
+              if (v) {
+                const code = window.prompt("Choose a 4-digit passcode", "0000");
+                if (!code || !/^\d{4}$/.test(code)) {
+                  toast.error("Passcode must be 4 digits");
+                  return;
+                }
+                window.localStorage.setItem("matchat.passcode", code);
+              }
+              setPrefs({ passcodeLock: v });
+            }}
+          />
+          <div className="border-t border-line/60 px-4 py-3">
+            <Field label="Login email">
+              <input
+                value={prefs.loginEmail || me?.email || ""}
+                onChange={(e) => setPrefs({ loginEmail: e.target.value })}
+                className="mc-input"
+              />
+            </Field>
+          </div>
+          <button onClick={onBlocked} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-ink hover:bg-white/[0.04]">
+            Blocked users <ChevronGlyph />
+          </button>
+          <button onClick={onDevices} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-ink hover:bg-white/[0.04]">
+            Devices <ChevronGlyph />
+          </button>
+          {onOpenSecurity && (
+            <button onClick={onOpenSecurity} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-accent hover:bg-white/[0.04]">
+              Password & sessions
+              <ChevronGlyph />
+            </button>
+          )}
+        </div>
+      </section>
+
+      <section>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Who can see</h3>
+        <div className="space-y-3">
+          {items.map((item) => {
+            const value = (item.key === "lastSeen" ? privacy.lastSeen : prefs.privacy[item.key]) ?? "everyone";
+            return (
+              <div key={item.key} className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
+                <div className="mb-2 text-sm font-medium text-ink">{item.title}</div>
+                <div className="grid grid-cols-3 gap-1 rounded-xl bg-black/20 p-1">
+                  {(["everyone", "contacts", "nobody"] as PrivacyWho[]).map((scope) => (
+                    <button
+                      key={scope}
+                      onClick={() => changeScope(item.key, scope)}
+                      className={`rounded-lg px-2 py-1.5 text-[12px] font-medium ${
+                        value === scope ? "bg-accent text-white" : "text-mist hover:text-ink"
+                      }`}
+                    >
+                      {PRIVACY_LABELS[scope as PrivacyScope] ?? scope}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+          <div className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
+            <ToggleRow
+              title="Read receipts"
+              description="Let people you message see when you've read their messages."
+              checked={privacy.readReceipts}
+              onChange={(v) => update.mutate({ readReceipts: v })}
+            />
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Account deletion</h3>
+        <div className="rounded-2xl border border-danger/30 bg-panel-2 p-4">
+          <p className="mb-2 text-sm text-mist">Delete my account if I was away for…</p>
+          <select
+            className="mc-input"
+            value={prefs.autoDeleteAway}
+            onChange={(e) => {
+              const v = e.target.value as AutoDeleteAway;
+              if (v !== "never" && !confirm("If you stay inactive for this period, your account may be deleted. Continue?")) return;
+              setPrefs({ autoDeleteAway: v });
+            }}
+          >
+            <option value="never">Never</option>
+            <option value="1m">1 month</option>
+            <option value="3m">3 months</option>
+            <option value="6m">6 months</option>
+            <option value="12m">12 months</option>
+            <option value="18m">18 months</option>
+          </select>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Contacts</h3>
+        <div className="overflow-hidden rounded-2xl border border-line bg-panel-2 px-4">
+          <ToggleRow title="Sync contacts" checked={prefs.syncContacts} onChange={(v) => setPrefs({ syncContacts: v })} />
+          <div className="border-t border-line/60" />
+          <ToggleRow title="Suggest frequent contacts" checked={prefs.suggestFrequent} onChange={(v) => setPrefs({ suggestFrequent: v })} />
+          <div className="border-t border-line/60 py-3">
+            <button
+              onClick={async () => {
+                if (!confirm("Delete all synced contacts from MatChat? This cannot be undone.")) return;
+                const res = await fetch("/api/contacts/synced", { method: "DELETE" });
+                if (res.ok) toast.success("Synced contacts deleted");
+                else toast.error("Couldn't delete contacts");
+              }}
+              className="w-full rounded-xl border border-danger/40 py-2 text-sm font-semibold text-danger"
+            >
+              Delete synced contacts
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function BlockedPage() {
+  const [list, setList] = useState<{ id: string; username: string; displayName: string | null; name: string | null; image: string | null }[] | null>(null);
+  const load = () => {
+    fetch("/api/blocked")
+      .then((r) => r.json())
+      .then(setList)
+      .catch(() => setList([]));
+  };
+  useEffect(load, []);
+  if (!list) return <p className="py-8 text-center text-sm text-fog">Loading…</p>;
+  if (list.length === 0) return <p className="py-8 text-center text-sm text-fog">No blocked users.</p>;
+  return (
+    <ul className="overflow-hidden rounded-2xl border border-line bg-panel-2">
+      {list.map((u) => (
+        <li key={u.id} className="flex items-center gap-3 border-b border-line/60 px-4 py-3 last:border-0">
+          <Avatar label={u.displayName || u.username} src={u.image} size={36} />
+          <span className="min-w-0 flex-1 truncate text-sm text-ink">{u.displayName || `@${u.username}`}</span>
+          <button
+            onClick={async () => {
+              await fetch("/api/blocked", {
+                method: "DELETE",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ userId: u.id }),
+              });
+              load();
+            }}
+            className="text-xs font-semibold text-accent"
+          >
+            Unblock
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function DevicesPage() {
+  const { data, isLoading, refetch } = useSessions();
+  const revoke = useRevokeSession();
+  const sessions = data?.sessions ?? [];
+  if (isLoading) return <p className="py-8 text-center text-sm text-fog">Loading devices…</p>;
+  if (sessions.length === 0) return <p className="py-8 text-center text-sm text-fog">No active devices.</p>;
+  return (
+    <ul className="overflow-hidden rounded-2xl border border-line bg-panel-2">
+      {sessions.map((s) => (
+        <li key={s.id} className="flex items-center gap-3 border-b border-line/60 px-4 py-3 last:border-0">
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm text-ink">{s.isCurrent ? "This device" : s.userAgent?.slice(0, 40) || "Device"}</span>
+            <span className="block text-xs text-fog">{s.ipAddress ?? "Unknown IP"}</span>
+          </span>
+          {!s.isCurrent && (
+            <button
+              onClick={() =>
+                revoke.mutate(s.id, {
+                  onSuccess: () => {
+                    toast.success("Device signed out");
+                    void refetch();
+                  },
+                })
+              }
+              className="text-xs font-semibold text-danger"
+            >
+              Sign out
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function NavRow({ label, hint, onClick }: { label: string; hint: string; onClick: () => void }) {
+  return (
+    <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line bg-panel-2 px-4 py-3 text-left hover:bg-white/[0.04]">
+      <span className="min-w-0 flex-1">
+        <span className="block text-[15px] font-medium text-ink">{label}</span>
+        <span className="block text-xs text-fog">{hint}</span>
+      </span>
+      <ChevronGlyph />
+    </button>
+  );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="block">
+      <span className="mb-1 block text-xs font-medium text-mist">{label}</span>
+      {children}
+    </label>
+  );
 }
 
 function ToggleRow({
@@ -180,31 +901,50 @@ function ToggleRow({
   onChange,
 }: {
   title: string;
-  description: string;
+  description?: string;
   checked: boolean;
   onChange: (v: boolean) => void;
 }) {
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3 py-3">
       <div className="min-w-0 flex-1">
         <div className="text-[14px] font-medium text-ink">{title}</div>
-        <p className="mt-0.5 text-[13px] leading-snug text-mist">{description}</p>
+        {description && <p className="mt-0.5 text-[13px] leading-snug text-mist">{description}</p>}
       </div>
       <button
         onClick={() => onChange(!checked)}
         role="switch"
         aria-checked={checked}
         aria-label={title}
-        className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${
-          checked ? "bg-accent" : "bg-white/[0.12]"
-        }`}
+        className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-white/[0.12]"}`}
       >
-        <span
-          className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
-            checked ? "left-[22px]" : "left-0.5"
-          }`}
-        />
+        <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? "left-[22px]" : "left-0.5"}`} />
       </button>
+    </div>
+  );
+}
+
+function SelectRow({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: { id: string; label: string }[];
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div>
+      <div className="mb-1 text-sm font-medium text-ink">{label}</div>
+      <select className="mc-input" value={value} onChange={(e) => onChange(e.target.value)}>
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.label}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }
@@ -223,11 +963,10 @@ function ChevronGlyph() {
     </svg>
   );
 }
-function ShieldGlyph() {
+function BackGlyph() {
   return (
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
-      <path d="m9 12 2 2 4-4" />
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+      <path d="m15 18-6-6 6-6" />
     </svg>
   );
 }

@@ -1,0 +1,46 @@
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { getTwoStepHash, setTwoStepHash } from "@/lib/queries";
+import { twoStepDisableSchema, twoStepEnableSchema } from "@/lib/validation";
+import { badRequest, readBody, requireSession, unauthorized } from "@/lib/api";
+import {
+  TWO_STEP_COOKIE,
+  hashTwoStepPassword,
+  readTwoStepCookie,
+  verifyTwoStepPassword,
+} from "@/lib/two-step";
+
+export async function GET(req: NextRequest) {
+  const { user, token } = await requireSession(req);
+  if (!user) return unauthorized();
+  const hash = await getTwoStepHash(db, user.id);
+  const unlocked = !hash || readTwoStepCookie(req.cookies.get(TWO_STEP_COOKIE)?.value, user.id, token ?? "");
+  return NextResponse.json({ enabled: !!hash, unlocked });
+}
+
+export async function POST(req: NextRequest) {
+  const user = (await requireSession(req)).user;
+  if (!user) return unauthorized();
+  const parsed = await readBody(req, twoStepEnableSchema);
+  if (!parsed.ok) return parsed.response;
+  const existing = await getTwoStepHash(db, user.id);
+  if (existing) return badRequest("Two-step is already enabled. Disable it first to change the password.");
+  await setTwoStepHash(db, user.id, hashTwoStepPassword(parsed.data.password));
+  return NextResponse.json({ ok: true, enabled: true });
+}
+
+export async function DELETE(req: NextRequest) {
+  const user = (await requireSession(req)).user;
+  if (!user) return unauthorized();
+  const parsed = await readBody(req, twoStepDisableSchema);
+  if (!parsed.ok) return parsed.response;
+  const hash = await getTwoStepHash(db, user.id);
+  if (!hash) return NextResponse.json({ ok: true, enabled: false });
+  if (!verifyTwoStepPassword(parsed.data.password, hash)) {
+    return badRequest("Two-step password is incorrect.");
+  }
+  await setTwoStepHash(db, user.id, null);
+  const res = NextResponse.json({ ok: true, enabled: false });
+  res.cookies.delete(TWO_STEP_COOKIE);
+  return res;
+}

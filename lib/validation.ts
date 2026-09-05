@@ -134,6 +134,8 @@ export const updateSettingsSchema = z.object({
   lastSeen: z.enum(["everyone", "contacts", "nobody"]).optional(),
   readReceipts: z.boolean().optional(),
   notificationsEnabled: z.boolean().optional(),
+  privacyExtra: z.record(z.string(), z.enum(["everyone", "contacts", "nobody"])).optional(),
+  prefs: z.record(z.string(), z.unknown()).optional(),
 });
 
 /** Minimum password length (must match Better Auth's default of 8). */
@@ -156,6 +158,21 @@ export const changePasswordSchema = z
 
 export const revokeSessionSchema = z.object({
   sessionId: z.string().min(1, "sessionId is required").max(200),
+});
+
+export const twoStepEnableSchema = z.object({
+  password: z
+    .string()
+    .min(PASSWORD_MIN_LENGTH, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`)
+    .max(PASSWORD_MAX_LENGTH),
+});
+
+export const twoStepDisableSchema = z.object({
+  password: z.string().min(1, "Enter your two-step password").max(PASSWORD_MAX_LENGTH),
+});
+
+export const twoStepVerifySchema = z.object({
+  password: z.string().min(1, "Enter your two-step password").max(PASSWORD_MAX_LENGTH),
 });
 
 /**
@@ -267,6 +284,20 @@ export const updateProfileSchema = z.object({
       z.string().trim().max(200, "Website cannot exceed 200 characters"),
       z.literal("").transform(() => null),
     ])
+    .optional(),
+  phone: z.string().trim().max(32, "Phone number is too long").optional(),
+  firstName: z.string().trim().max(64).optional(),
+  lastName: z.string().trim().max(64).optional(),
+  birthday: z.string().trim().max(32).optional(),
+  username: z
+    .string()
+    .trim()
+    .min(3, "Username must be at least 3 characters")
+    .max(32, "Username cannot exceed 32 characters")
+    .regex(/^[a-zA-Z0-9_.]+$/, "Usernames can only use letters, numbers, _ and .")
+    .optional(),
+  personalChannelId: z
+    .union([z.uuid(), z.literal("").transform(() => null), z.null()])
     .optional(),
 })
   /**

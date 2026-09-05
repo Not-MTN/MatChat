@@ -14,8 +14,10 @@ import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
 import { ContactsModal } from "@/components/contacts/ContactsModal";
 import { DiscoverChannelsModal } from "@/components/channels/DiscoverChannelsModal";
-import { useChats, usePresenceHeartbeat } from "@/lib/chat-queries";
+import { useChats, useMe, usePresenceHeartbeat } from "@/lib/chat-queries";
 import { useCurrentUserId } from "@/lib/current-user";
+import { usePrefs } from "@/components/providers";
+import { DEFAULT_CHAT_PREFS, type ChatPrefs } from "@/lib/app-prefs";
 
 export default function ChatApp() {
   // Provided by app/(app)/layout.tsx from the already-validated server session.
@@ -23,6 +25,12 @@ export default function ChatApp() {
 
   // Mark this user online + keep last-seen fresh (privacy settings gate who sees it).
   usePresenceHeartbeat();
+  const { data: me } = useMe();
+  const { replacePrefs, prefs } = usePrefs();
+  React.useEffect(() => {
+    if (!me?.prefs) return;
+    replacePrefs({ ...DEFAULT_CHAT_PREFS, ...(me.prefs as Partial<ChatPrefs>) } as ChatPrefs);
+  }, [me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
@@ -185,6 +193,15 @@ export default function ChatApp() {
         open={!!profileUserId}
         onClose={() => setProfileUserId(null)}
         userId={profileUserId}
+        onOpenChannel={(id) => {
+          setProfileUserId(null);
+          void fetch(`/api/channels/${encodeURIComponent(id)}/join`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+            .catch(() => {})
+            .finally(() => {
+              setActiveChatId(id);
+              void refetch();
+            });
+        }}
       />
 
       <ContactsModal
@@ -201,7 +218,92 @@ export default function ChatApp() {
         onClose={() => setDiscoverOpen(false)}
         onJoined={(id) => setActiveChatId(id)}
       />
+
+      {prefs.passcodeLock && <PasscodeGate />}
     </>
+  );
+}
+
+function TwoStepGate({ enabled }: { enabled: boolean }) {
+  const [needed, setNeeded] = useState(false);
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  React.useEffect(() => {
+    if (!enabled) {
+      setNeeded(false);
+      return;
+    }
+    void fetch("/api/security/two-step")
+      .then((r) => r.json())
+      .then((body) => setNeeded(!!body.enabled && !body.unlocked))
+      .catch(() => setNeeded(false));
+  }, [enabled]);
+  if (!needed) return null;
+  return (
+    <div className="fixed inset-0 z-[85] flex items-center justify-center bg-canvas/95 p-6">
+      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5">
+        <h2 className="text-lg font-bold text-ink">Two-step verification</h2>
+        <p className="mt-1 text-sm text-mist">Enter your extra password to unlock MatChat on this device.</p>
+        {error && <p className="mt-2 text-sm text-danger">{error}</p>}
+        <input
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          className="mc-input mt-4"
+          placeholder="Two-step password"
+        />
+        <button
+          onClick={async () => {
+            setError("");
+            const res = await fetch("/api/security/two-step/verify", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ password }),
+            });
+            const body = await res.json().catch(() => null);
+            if (!res.ok) {
+              setError(body?.error || "Incorrect password");
+              return;
+            }
+            setNeeded(false);
+          }}
+          className="mt-3 w-full rounded-xl bg-accent py-2.5 text-sm font-semibold text-white"
+        >
+          Unlock
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PasscodeGate() {
+  const [open, setOpen] = useState(true);
+  const [code, setCode] = useState("");
+  if (!open) return null;
+  const expected = typeof window !== "undefined" ? window.localStorage.getItem("matchat.passcode") || "0000" : "0000";
+  return (
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-canvas/95 p-6">
+      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5">
+        <h2 className="text-lg font-bold text-ink">Passcode lock</h2>
+        <p className="mt-1 text-sm text-mist">Enter your 4-digit MatChat passcode to continue.</p>
+        <input
+          value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 4))}
+          inputMode="numeric"
+          className="mc-input mt-4 tracking-[0.4em]"
+          placeholder="••••"
+        />
+        <button
+          onClick={() => {
+            if (code === expected) setOpen(false);
+            else setCode("");
+          }}
+          className="mt-3 w-full rounded-xl bg-accent py-2.5 text-sm font-semibold text-white"
+        >
+          Unlock
+        </button>
+      </div>
+    </div>
   );
 }
 

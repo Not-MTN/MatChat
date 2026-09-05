@@ -23,6 +23,7 @@ import { Popover, type RectLike, type XAlign } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import { MessageAttachments } from "./MessageMedia";
 import { RecorderBar, type RecordingMode } from "./RecorderBar";
+import { usePrefs } from "@/components/providers";
 import {
   compressImage,
   fetchUploadLimits,
@@ -77,6 +78,7 @@ export function ChatWindow({
 }) {
   const { data: messages = [], isLoading, isError, error } = useMessages(chatId);
   const { data: me } = useMe();
+  const { prefs } = usePrefs();
 
   // Who optimistic (not-yet-sent) rows belong to, so they render on your side of
   // the thread immediately instead of appearing incoming for a moment.
@@ -926,15 +928,17 @@ export function ChatWindow({
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                submit();
+                if (prefs.sendWithEnter) {
+                  e.preventDefault();
+                  submit();
+                }
               }
             }}
             rows={1}
             placeholder="Message"
             maxLength={MAX_MESSAGE_LENGTH}
             aria-label="Message"
-            className="max-h-[132px] min-w-0 flex-1 resize-none self-center overflow-y-auto bg-transparent px-1 py-[9px] text-[15px] leading-snug text-ink placeholder:text-fog"
+            className="mc-chat-text max-h-[132px] min-w-0 flex-1 resize-none self-center overflow-y-auto bg-transparent px-1 py-[9px] leading-snug text-ink placeholder:text-fog"
           />
 
           {draft.trim() ? (
@@ -1157,8 +1161,8 @@ const Bubble = React.memo(function Bubble({
   onJumpToMessage: (messageId: string) => void;
   onRetry: (messageId: string) => void;
 }) {
-  const OUTER = 18;
-  const ATTACHED = 7;
+  const OUTER = "var(--radius-bubble, 16px)";
+  const ATTACHED = "7px";
   const deleted = !!message.deletedAt;
   const status: DeliveryStatus = message.pending ? "pending" : message.failed ? "failed" : "sent";
   const handleRetry = useCallback(() => onRetry(message.id), [onRetry, message.id]);
@@ -1225,7 +1229,7 @@ const Bubble = React.memo(function Bubble({
       {senderName && !mine && (
         <div
           className="mb-0.5 max-w-[92%] truncate text-[13px] font-semibold leading-tight"
-          style={{ color: senderNameColor(message.senderId) }}
+          style={{ color: "var(--mc-name-color, " + senderNameColor(message.senderId) + ")" }}
         >
           {senderName}
         </div>
@@ -1259,7 +1263,7 @@ const Bubble = React.memo(function Bubble({
         </div>
       ) : (
         <>
-          <p className={`whitespace-pre-wrap break-words text-[15px] leading-snug ${deleted ? "italic opacity-70" : ""}`}>
+          <p className={`mc-chat-text whitespace-pre-wrap break-words leading-snug ${deleted ? "italic opacity-70" : ""}`}>
             {deleted ? "" : message.content}
           </p>
           <span

@@ -1,5 +1,6 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
+import { usePrefs } from "@/components/providers";
 
 export type RecordingMode = "voice" | "video_message";
 
@@ -32,6 +33,7 @@ export function RecorderBar({
   onSend: (blob: Blob, durationMs: number) => void;
 }) {
   const isVideo = mode === "video_message";
+  const { prefs } = usePrefs();
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const mediaRef = useRef<MediaStream | null>(null);
@@ -48,9 +50,13 @@ export function RecorderBar({
   useEffect(() => {
     let disposed = false;
 
+    const audio: MediaTrackConstraints | boolean =
+      prefs.microphone === "communications"
+        ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        : true;
     const constraints: MediaStreamConstraints = isVideo
-      ? { video: { facingMode: "user", width: { ideal: 640 } }, audio: true }
-      : { audio: true };
+      ? { video: { facingMode: "user", width: { ideal: 640 } }, audio }
+      : { audio };
 
     (async () => {
       if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
@@ -61,6 +67,15 @@ export function RecorderBar({
         return;
       }
       try {
+        if (document.documentElement.dataset.pauseMusicRecording === "1") {
+          document.querySelectorAll("audio,video").forEach((el) => {
+            try {
+              (el as HTMLMediaElement).pause();
+            } catch {
+              /* ignore */
+            }
+          });
+        }
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
         if (disposed) {
           stream.getTracks().forEach((t) => t.stop());

@@ -1,14 +1,13 @@
 "use client";
-import React from "react";
+import React, { useRef } from "react";
+import { toast } from "sonner";
 import type { ChatSummary } from "@/lib/chat-format";
 import { chatTitle, formatWhen, presenceLabel } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
+import { usePrefs } from "@/components/providers";
+import { useQueryClient } from "@tanstack/react-query";
+import { chatKeys } from "@/lib/chat-queries";
 
-/**
- * Conversation list — one polished row per chat, Telegram-style: a round avatar
- * with a presence dot, the contact's name, a secondary presence line and the
- * relative time on the right.
- */
 export function ChatList({
   chats,
   activeId,
@@ -20,14 +19,49 @@ export function ChatList({
   onSelect: (id: string) => void;
   onOpen: (chat: ChatSummary) => void;
 }) {
+  const { prefs } = usePrefs();
+  const queryClient = useQueryClient();
+
+  const patchChat = async (id: string, body: Record<string, unknown>) => {
+    await fetch(`/api/chats/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+  };
+
+  const runSwipe = async (chat: ChatSummary) => {
+    const action = prefs.swipeAction;
+    if (action === "pin") {
+      await patchChat(chat.id, { pinned: !chat.isPinned });
+      toast.success(chat.isPinned ? "Unpinned" : "Pinned");
+    } else if (action === "mute") {
+      await patchChat(chat.id, { muted: !chat.isMuted });
+      toast.success(chat.isMuted ? "Unmuted" : "Muted");
+    } else if (action === "delete") {
+      if (!confirm("Remove this chat from your list?")) return;
+      await fetch(`/api/chats/${chat.id}`, { method: "DELETE" });
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      toast.success("Chat removed");
+    } else if (action === "archive") {
+      await patchChat(chat.id, { archived: !chat.isArchived });
+      toast.success(chat.isArchived ? "Unarchived" : "Archived");
+    } else {
+      const current = chat.folder ?? "";
+      const next = window.prompt("Folder name (empty to clear)", current);
+      if (next == null) return;
+      const folder = next.trim() ? next.trim().slice(0, 40) : null;
+      await patchChat(chat.id, { folder });
+      toast.success(folder ? `Moved to ${folder}` : "Removed from folder");
+    }
+  };
+
+  const visible = chats;
+
   if (chats.length === 0) {
     return (
       <div className="flex flex-col items-center gap-2 px-6 py-14 text-center">
-        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-panel-2 text-mist">
-          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-          </svg>
-        </div>
         <p className="mt-1 text-sm font-medium text-ink">No conversations yet</p>
         <p className="text-sm text-fog">Tap the pencil above to message someone.</p>
       </div>
@@ -36,7 +70,7 @@ export function ChatList({
 
   return (
     <div className="pb-2">
-      {chats.map((c) => {
+      {visible.map((c) => {
         const title = chatTitle(c);
         const presence = c.peer ? presenceLabel(c.peer) : { text: "", online: false };
         const subtitle = c.peer
@@ -51,68 +85,70 @@ export function ChatList({
               ? channelSubtitle(c.memberCount)
               : "";
         const active = activeId === c.id;
+        const three = prefs.chatListView === "three";
 
         return (
-          <button
-            key={c.id}
-            onClick={() => onSelect(c.id)}
-            onDoubleClick={() => onOpen(c)}
-            className={`group mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors ${
-              active
-                ? "bg-accent/[0.13] shadow-[inset_0_0_0_1px_rgba(47,155,255,0.22)]"
-                : "hover:bg-white/[0.04] active:bg-white/[0.06]"
-            }`}
-            aria-pressed={active}
-          >
-            <span className="relative shrink-0 pl-1">
-              <Avatar
-                label={title}
-                src={c.peer?.image}
-                size={52}
-                online={c.peer?.isOnline}
-              />
-              {c.isMuted && (
-                <span className="absolute -right-1 top-7 flex h-4 w-4 items-center justify-center rounded-full bg-panel text-mist ring-2 ring-panel">
-                  <BellIcon className="h-2.5 w-2.5" />
-                </span>
-              )}
-            </span>
-
-            <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-1.5">
-                <span
-                  className={`truncate text-[15px] font-medium ${
-                    active ? "text-ink" : "text-ink/90"
-                  }`}
-                >
-                  {title}
-                </span>
+          <SwipeRow key={c.id} onSwipe={() => void runSwipe(c)} label={prefs.swipeAction}>
+            <button
+              onClick={() => onSelect(c.id)}
+              onDoubleClick={() => onOpen(c)}
+              className={`group mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors ${
+                active
+                  ? "bg-accent/[0.13] shadow-[inset_0_0_0_1px_rgba(47,155,255,0.22)]"
+                  : "hover:bg-white/[0.04] active:bg-white/[0.06]"
+              }`}
+              aria-pressed={active}
+            >
+              <span className="relative shrink-0 pl-1">
+                <Avatar label={title} src={c.peer?.image} size={52} online={c.peer?.isOnline} />
               </span>
-              <span className="mt-0.5 flex items-center gap-1 text-[13px] text-mist">
-                <span className="truncate">
-                  {subtitle || (c.peer?.bio ? c.peer.bio : "\u00a0")}
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5">
+                  <span className={`truncate text-[15px] font-medium ${active ? "text-ink" : "text-ink/90"}`}>
+                    {title}
+                  </span>
+                  {c.folder ? (
+                    <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-accent">
+                      {c.folder}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="mt-0.5 flex items-center gap-1 text-[13px] text-mist">
+                  <span className="truncate">{subtitle || (c.peer?.bio ? c.peer.bio : "\u00a0")}</span>
+                </span>
+                {three && c.peer?.bio ? (
+                  <span className="mt-0.5 block truncate text-[12px] text-fog">{c.peer.bio}</span>
+                ) : null}
+              </span>
+              <span className="flex shrink-0 flex-col items-end gap-1 pr-1">
+                <span className={`text-[11px] font-medium ${presence.online ? "text-accent" : "text-fog"}`}>
+                  {formatWhen(c.lastMessageAt ?? c.createdAt)}
                 </span>
               </span>
-            </span>
-
-            <span className="flex shrink-0 flex-col items-end gap-1 pr-1">
-              <span
-                className={`text-[11px] font-medium ${
-                  presence.online ? "text-accent" : "text-fog"
-                }`}
-              >
-                {formatWhen(c.lastMessageAt ?? c.createdAt)}
-              </span>
-              {c.isPinned && (
-                <svg width="12" height="12" viewBox="0 0 24 24" className="text-fog" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 17v5" />
-                  <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z" />
-                </svg>
-              )}
-            </span>
-          </button>
+            </button>
+          </SwipeRow>
         );
       })}
+    </div>
+  );
+}
+
+function SwipeRow({ children, onSwipe, label }: { children: React.ReactNode; onSwipe: () => void; label: string }) {
+  const startX = useRef<number | null>(null);
+  return (
+    <div
+      title={`Swipe left to ${label}`}
+      onTouchStart={(e) => {
+        startX.current = e.touches[0].clientX;
+      }}
+      onTouchEnd={(e) => {
+        if (startX.current == null) return;
+        const dx = e.changedTouches[0].clientX - startX.current;
+        startX.current = null;
+        if (dx < -72) onSwipe();
+      }}
+    >
+      {children}
     </div>
   );
 }
@@ -125,13 +161,4 @@ function groupSubtitle(count: number | null): string {
 function channelSubtitle(count: number | null): string {
   if (count == null || count <= 0) return "Channel";
   return `${count} ${count === 1 ? "subscriber" : "subscribers"}`;
-}
-
-function BellIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
-      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
-    </svg>
-  );
 }

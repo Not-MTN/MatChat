@@ -43,6 +43,20 @@
       "when": 1788609352927,
       "tag": "0005_file_objects",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1788700000000,
+      "tag": "0006_settings_prefs",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1788800000000,
+      "tag": "0007_archive_two_step",
+      "breakpoints": true
     }
   ]
 }

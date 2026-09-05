@@ -2,6 +2,7 @@ import { and, asc, desc, eq, gt, inArray, like, ne, notInArray, or, sql } from "
 import type { Db } from "@/lib/db";
 import {
   attachments,
+  blockedUsers,
   chats,
   chatParticipants,
   contacts,
@@ -75,7 +76,7 @@ export function parsePrivacySettings(raw: string | null): UserPrivacy {
     const lastSeen =
       obj.lastSeen === "contacts" || obj.lastSeen === "nobody" ? obj.lastSeen : "everyone";
     const readReceipts = typeof obj.readReceipts === "boolean" ? obj.readReceipts : DEFAULT_PRIVACY.readReceipts;
-    return { lastSeen, readReceipts };
+    return { lastSeen, readReceipts, ...obj } as UserPrivacy;
   } catch {
     return { ...DEFAULT_PRIVACY };
   }
@@ -137,7 +138,26 @@ const profileIdentitySelect = {
   pronouns: users.pronouns,
   location: users.location,
   website: users.website,
+  phone: users.phone,
+  firstName: users.firstName,
+  lastName: users.lastName,
+  birthday: users.birthday,
+  personalChannelId: users.personalChannelId,
 } as const;
+
+async function resolvePersonalChannel(
+  db: Db,
+  channelId: string | null | undefined
+): Promise<{ id: string; name: string; image: string | null } | null> {
+  if (!channelId) return null;
+  const [row] = await db
+    .select({ id: chats.id, name: chats.name, image: chats.image, type: chats.type })
+    .from(chats)
+    .where(eq(chats.id, channelId))
+    .limit(1);
+  if (!row || row.type !== "channel") return null;
+  return { id: row.id, name: row.name ?? "Channel", image: row.image };
+}
 
 // ── Chats ────────────────────────────────────────────────────────────────────
 
@@ -164,6 +184,8 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
       createdBy: chats.createdBy,
       isPinned: chatParticipants.isPinned,
       isMuted: chatParticipants.isMuted,
+      isArchived: chatParticipants.isArchived,
+      folder: chatParticipants.folder,
     })
     .from(chatParticipants)
     .innerJoin(chats, eq(chats.id, chatParticipants.chatId))
@@ -238,6 +260,8 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     createdBy: r.createdBy ?? null,
     isPinned: r.isPinned,
     isMuted: r.isMuted,
+    isArchived: r.isArchived,
+    folder: r.folder,
     memberCount: r.type === "direct" ? null : groupCounts.get(r.id) ?? 0,
     peer: peers.get(r.id) ?? null,
   }));
@@ -319,18 +343,32 @@ export async function getUserProfileForViewer(
   const revealed =
     isSelf || revealActivity(parsePrivacySettings(row.privacySettings).lastSeen, contact);
   const sharedChatCount = isSelf ? undefined : await countSharedChats(db, userId, viewerId);
+  const privacy = parsePrivacySettings(row.privacySettings);
+  type Who = "everyone" | "contacts" | "nobody";
+  const who = (key: string, fallback: Who = "everyone"): Who => {
+    const extra = (privacy as unknown as Record<string, unknown>)[key];
+    if (extra === "everyone" || extra === "contacts" || extra === "nobody") return extra;
+    return fallback;
+  };
+  const show = (scope: Who) => isSelf || revealActivity(scope, contact);
 
   return {
     id: row.id,
     username: row.username,
     name: row.name,
     displayName: row.displayName,
-    image: row.image,
-    bio: row.bio,
+    image: show(who("photo")) ? row.image : null,
+    bio: show(who("bio")) ? row.bio : null,
     status: row.status,
     pronouns: row.pronouns,
     location: row.location,
     website: row.website,
+    phone: show(who("phone", "contacts")) ? row.phone : null,
+    firstName: row.firstName,
+    lastName: row.lastName,
+    birthday: show(who("birthday", "contacts")) ? row.birthday : null,
+    personalChannelId: row.personalChannelId,
+    personalChannel: await resolvePersonalChannel(db, row.personalChannelId),
     isOnline: revealed ? row.isOnline : false,
     lastSeen: revealed ? row.lastSeen?.toISOString() ?? null : null,
     createdAt: row.createdAt.toISOString(),
@@ -364,12 +402,25 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
 
   if (!row) return null;
 
-  // Notification pref lives in user_settings; default to enabled when missing.
   const [settings] = await db
-    .select({ notificationsEnabled: userSettings.notificationsEnabled })
+    .select({
+      notificationsEnabled: userSettings.notificationsEnabled,
+      prefs: userSettings.prefs,
+      theme: userSettings.theme,
+      twoStepHash: userSettings.twoStepHash,
+    })
     .from(userSettings)
     .where(eq(userSettings.userId, userId))
     .limit(1);
+
+  let prefs: Record<string, unknown> | null = null;
+  if (settings?.prefs) {
+    try {
+      prefs = JSON.parse(settings.prefs) as Record<string, unknown>;
+    } catch {
+      prefs = null;
+    }
+  }
 
   return {
     id: row.id,
@@ -382,6 +433,12 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     pronouns: row.pronouns,
     location: row.location,
     website: row.website,
+    phone: row.phone,
+    firstName: row.firstName,
+    lastName: row.lastName,
+    birthday: row.birthday,
+    personalChannelId: row.personalChannelId,
+    personalChannel: await resolvePersonalChannel(db, row.personalChannelId),
     email: row.email,
     isOnline: row.isOnline,
     lastSeen: row.lastSeen?.toISOString() ?? null,
@@ -389,6 +446,8 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     isSelf: true,
     privacy: parsePrivacySettings(row.privacySettings),
     notificationsEnabled: settings?.notificationsEnabled ?? true,
+    prefs,
+    twoStepEnabled: !!settings?.twoStepHash,
   };
 }
 
@@ -405,6 +464,8 @@ export async function updateUserSettings(
     lastSeen?: "everyone" | "contacts" | "nobody";
     readReceipts?: boolean;
     notificationsEnabled?: boolean;
+    privacyExtra?: Record<string, string>;
+    prefs?: Record<string, unknown>;
   }
 ): Promise<ProfileSummary | null> {
   const [existing] = await db
@@ -414,22 +475,36 @@ export async function updateUserSettings(
     .limit(1);
   if (!existing) return null;
 
-  const next = parsePrivacySettings(existing.privacySettings);
+  const next = parsePrivacySettings(existing.privacySettings) as UserPrivacy & Record<string, unknown>;
   if (fields.lastSeen) next.lastSeen = fields.lastSeen;
   if (fields.readReceipts !== undefined) next.readReceipts = fields.readReceipts;
+  if (fields.privacyExtra) {
+    for (const [k, v] of Object.entries(fields.privacyExtra)) next[k] = v;
+  }
 
   await db
     .update(users)
     .set({ privacySettings: JSON.stringify(next) })
     .where(eq(users.id, userId));
 
-  if (fields.notificationsEnabled !== undefined) {
+  if (fields.notificationsEnabled !== undefined || fields.prefs !== undefined) {
+    const patch: { notificationsEnabled?: boolean; prefs?: string; theme?: string } = {};
+    if (fields.notificationsEnabled !== undefined) patch.notificationsEnabled = fields.notificationsEnabled;
+    if (fields.prefs !== undefined) {
+      patch.prefs = JSON.stringify(fields.prefs);
+      if (typeof fields.prefs.theme === "string") patch.theme = fields.prefs.theme;
+    }
     await db
       .insert(userSettings)
-      .values({ userId, notificationsEnabled: fields.notificationsEnabled })
+      .values({
+        userId,
+        notificationsEnabled: fields.notificationsEnabled ?? true,
+        prefs: patch.prefs,
+        theme: patch.theme ?? "dark",
+      })
       .onConflictDoUpdate({
         target: userSettings.userId,
-        set: { notificationsEnabled: fields.notificationsEnabled },
+        set: patch,
       });
   }
 
@@ -448,10 +523,114 @@ export async function updateProfile(
     pronouns?: string | null;
     location?: string | null;
     website?: string | null;
+    phone?: string | null;
+    firstName?: string | null;
+    lastName?: string | null;
+    birthday?: string | null;
+    username?: string;
+    personalChannelId?: string | null;
   }
 ): Promise<ProfileSummary | null> {
   await db.update(users).set(fields).where(eq(users.id, userId));
   return getSelfProfile(db, userId);
+}
+
+export async function usernameTaken(db: Db, username: string, exceptUserId?: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(sql`lower(${users.username}) = lower(${username})`)
+    .limit(1);
+  if (!row) return false;
+  return exceptUserId ? row.id !== exceptUserId : true;
+}
+
+export async function emailTaken(db: Db, email: string, exceptUserId?: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(sql`lower(${users.email}) = lower(${email})`)
+    .limit(1);
+  if (!row) return false;
+  return exceptUserId ? row.id !== exceptUserId : true;
+}
+
+export async function listBlockedUsers(db: Db, ownerId: string): Promise<UserSummary[]> {
+  return db
+    .select({
+      id: users.id,
+      username: users.username,
+      name: users.name,
+      displayName: users.displayName,
+      image: users.image,
+      bio: users.bio,
+    })
+    .from(blockedUsers)
+    .innerJoin(users, eq(users.id, blockedUsers.blockedUserId))
+    .where(eq(blockedUsers.ownerUserId, ownerId));
+}
+
+export async function blockUser(db: Db, ownerId: string, targetId: string): Promise<"ok" | "self" | "exists"> {
+  if (ownerId === targetId) return "self";
+  const [existing] = await db
+    .select({ id: blockedUsers.id })
+    .from(blockedUsers)
+    .where(and(eq(blockedUsers.ownerUserId, ownerId), eq(blockedUsers.blockedUserId, targetId)))
+    .limit(1);
+  if (existing) return "exists";
+  await db.insert(blockedUsers).values({ ownerUserId: ownerId, blockedUserId: targetId });
+  return "ok";
+}
+
+export async function unblockUser(db: Db, ownerId: string, targetId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: blockedUsers.id })
+    .from(blockedUsers)
+    .where(and(eq(blockedUsers.ownerUserId, ownerId), eq(blockedUsers.blockedUserId, targetId)))
+    .limit(1);
+  if (!row) return false;
+  await db.delete(blockedUsers).where(eq(blockedUsers.id, row.id));
+  return true;
+}
+
+export async function setChatPinned(db: Db, chatId: string, userId: string, pinned: boolean): Promise<boolean> {
+  const [row] = await db
+    .select({ id: chatParticipants.id })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+  if (!row) return false;
+  await db.update(chatParticipants).set({ isPinned: pinned }).where(eq(chatParticipants.id, row.id));
+  return true;
+}
+
+export async function setChatMuted(db: Db, chatId: string, userId: string, muted: boolean): Promise<boolean> {
+  const [row] = await db
+    .select({ id: chatParticipants.id })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+  if (!row) return false;
+  await db.update(chatParticipants).set({ isMuted: muted }).where(eq(chatParticipants.id, row.id));
+  return true;
+}
+
+export async function leaveChat(db: Db, chatId: string, userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: chatParticipants.id })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+  if (!row) return false;
+  await db.delete(chatParticipants).where(eq(chatParticipants.id, row.id));
+  return true;
+}
+
+export async function deleteAllContacts(db: Db, ownerId: string): Promise<number> {
+  const rows = await db.select({ id: contacts.id }).from(contacts).where(eq(contacts.ownerUserId, ownerId));
+  if (rows.length === 0) return 0;
+  await db.delete(contacts).where(eq(contacts.ownerUserId, ownerId));
+  return rows.length;
 }
 
 export async function createDirectChat(db: Db, userA: string, userB: string): Promise<string> {
@@ -1821,14 +2000,47 @@ export async function listLoginEvents(
   }));
 }
 
-// ── Account deletion ─────────────────────────────────────────────────────────
+export async function setChatArchived(db: Db, chatId: string, userId: string, archived: boolean): Promise<boolean> {
+  const [row] = await db
+    .select({ id: chatParticipants.id })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+  if (!row) return false;
+  await db.update(chatParticipants).set({ isArchived: archived }).where(eq(chatParticipants.id, row.id));
+  return true;
+}
 
-/**
- * Permanently delete a user account. Chats the user created (group/channel
- * owners) are removed first (their FKs aren't cascade), then the user row is
- * deleted and cascade removes the rest (sessions, accounts, contacts, messages
- * they sent, reactions, settings, login history, group memberships).
- */
+export async function setChatFolder(db: Db, chatId: string, userId: string, folder: string | null): Promise<boolean> {
+  const [row] = await db
+    .select({ id: chatParticipants.id })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+  if (!row) return false;
+  await db.update(chatParticipants).set({ folder }).where(eq(chatParticipants.id, row.id));
+  return true;
+}
+
+export async function getTwoStepHash(db: Db, userId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ twoStepHash: userSettings.twoStepHash })
+    .from(userSettings)
+    .where(eq(userSettings.userId, userId))
+    .limit(1);
+  return row?.twoStepHash ?? null;
+}
+
+export async function setTwoStepHash(db: Db, userId: string, hash: string | null): Promise<void> {
+  await db
+    .insert(userSettings)
+    .values({ userId, twoStepHash: hash, theme: "dark" })
+    .onConflictDoUpdate({
+      target: userSettings.userId,
+      set: { twoStepHash: hash },
+    });
+}
+
 export async function deleteUserAccount(db: Db, userId: string): Promise<void> {
   const owned = await db
     .select({ id: chats.id })
@@ -1839,3 +2051,4 @@ export async function deleteUserAccount(db: Db, userId: string): Promise<void> {
   }
   await db.delete(users).where(eq(users.id, userId));
 }
+

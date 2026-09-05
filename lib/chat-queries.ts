@@ -582,6 +582,12 @@ export type UpdateMeFields = {
   pronouns?: string;
   location?: string;
   website?: string;
+  phone?: string;
+  firstName?: string;
+  lastName?: string;
+  birthday?: string;
+  username?: string;
+  personalChannelId?: string | null;
 };
 
 /** Update my display name / bio / avatar. Refetches /api/me on success. */
@@ -605,6 +611,8 @@ export type SettingsPayload = {
   lastSeen?: "everyone" | "contacts" | "nobody";
   readReceipts?: boolean;
   notificationsEnabled?: boolean;
+  privacyExtra?: Record<string, "everyone" | "contacts" | "nobody">;
+  prefs?: Record<string, unknown>;
 };
 
 /**

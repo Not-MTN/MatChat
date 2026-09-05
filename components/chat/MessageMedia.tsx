@@ -9,10 +9,24 @@ import { formatBytes, formatDuration } from "./uploads";
  */
 
 export function MessageAttachments({ attachments, mine }: { attachments: MessageAttachment[]; mine: boolean }) {
+  const [idx, setIdx] = useState(0);
   if (attachments.length === 0) return null;
 
   if (attachments.length === 1) {
     return <AttachmentView a={attachments[0]} mine={mine} />;
+  }
+
+  const tapNext = typeof document !== "undefined" && document.documentElement.dataset.tapNext !== "0";
+  if (tapNext && attachments.every((a) => a.type === "photo" || a.type === "video")) {
+    const a = attachments[idx % attachments.length];
+    return (
+      <button type="button" className="block w-full text-left" onClick={() => setIdx((n) => (n + 1) % attachments.length)}>
+        <AttachmentView a={a} mine={mine} />
+        <span className="mt-1 block text-center text-[11px] opacity-70">
+          {idx + 1}/{attachments.length} · tap for next
+        </span>
+      </button>
+    );
   }
 
   const allImages = attachments.every((a) => a.type === "photo");
@@ -114,6 +128,11 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
       el.pause();
       setPlaying(false);
     } else {
+      if (document.documentElement.dataset.pauseMusicMedia === "1") {
+        document.querySelectorAll("audio").forEach((other) => {
+          if (other !== el) other.pause();
+        });
+      }
       void el.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
     }
   };

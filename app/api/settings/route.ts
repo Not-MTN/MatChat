@@ -4,9 +4,6 @@ import { getSelfProfile, updateUserSettings } from "@/lib/queries";
 import { updateSettingsSchema } from "@/lib/validation";
 import { notFound, readBody, requireUser, unauthorized } from "@/lib/api";
 
-/**
- * GET /api/settings — the signed-in user's privacy + notification preferences.
- */
 export async function GET(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
@@ -17,13 +14,10 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     privacy: profile.privacy ?? { lastSeen: "everyone", readReceipts: true },
     notificationsEnabled: profile.notificationsEnabled ?? true,
+    prefs: profile.prefs ?? null,
   });
 }
 
-/**
- * PATCH /api/settings — update privacy (last-seen scope, read receipts) and the
- * notifications flag. Fields are optional; only those provided are changed.
- */
 export async function PATCH(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
@@ -37,5 +31,6 @@ export async function PATCH(req: NextRequest) {
   return NextResponse.json({
     privacy: profile.privacy ?? { lastSeen: "everyone", readReceipts: true },
     notificationsEnabled: profile.notificationsEnabled ?? true,
+    prefs: profile.prefs ?? null,
   });
 }

@@ -7,6 +7,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { usePrefs } from "@/components/providers";
 import { useQueryClient } from "@tanstack/react-query";
 import { chatKeys } from "@/lib/chat-queries";
+import { useChatActivityMap, activityLabel } from "@/lib/use-typing";
 
 export function ChatList({
   chats,
@@ -21,6 +22,7 @@ export function ChatList({
 }) {
   const { prefs } = usePrefs();
   const queryClient = useQueryClient();
+  const activities = useChatActivityMap();
 
   const patchChat = async (id: string, body: Record<string, unknown>) => {
     await fetch(`/api/chats/${id}`, {
@@ -89,7 +91,9 @@ export function ChatList({
             : c.type === "channel"
               ? channelSubtitle(c.memberCount)
               : "";
-        const subtitle = preview ?? fallback;
+        const activityPeople = activities.get(c.id);
+        const activity = activityPeople?.length ? activityLabel(activityPeople, c.type) : null;
+        const subtitle = activity ?? preview ?? fallback;
         const unread = c.unreadCount > 0;
         const badge = unreadBadge(c.unreadCount);
         const active = activeId === c.id;
@@ -123,7 +127,13 @@ export function ChatList({
                 </span>
                 <span className="mt-0.5 flex items-center gap-1 text-[13px]">
                   <span
-                    className={`truncate ${unread ? "font-medium text-ink/80" : "text-mist"}`}
+                    className={`truncate ${
+                      activity
+                        ? "font-medium text-accent"
+                        : unread
+                          ? "font-medium text-ink/80"
+                          : "text-mist"
+                    }`}
                   >
                     {subtitle || (c.peer?.bio ? c.peer.bio : "\u00a0")}
                   </span>

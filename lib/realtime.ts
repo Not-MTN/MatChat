@@ -47,6 +47,9 @@ export type RealtimeEventType =
   /** Someone started or stopped typing. Ephemeral — never stored. */
   | "typing";
 
+/** The ephemeral activity a `typing` frame can describe. */
+export type ActivityKind = "typing" | "recording";
+
 export type RealtimeEvent = {
   type: RealtimeEventType;
   /**
@@ -60,6 +63,8 @@ export type RealtimeEvent = {
   actorName?: string | null;
   /** For typing: true = started, false = stopped. */
   active?: boolean;
+  /** Whether this is a typing or recording indicator. Defaults to typing. */
+  kind?: ActivityKind;
   /** Chat the change belongs to. Clients scope their refetch with it. */
   chatId: string;
   /**
@@ -144,12 +149,13 @@ export function subscriberCount(): number {
  * sending it would disclose chat membership over the wire.
  */
 export function formatSseFrame(event: RealtimeEvent): string {
-  const { type, chatId, at, actorId, actorName, active } = event;
+  const { type, chatId, at, actorId, actorName, active, kind } = event;
   const data: Record<string, unknown> = { type, chatId, at };
   if (type === "typing") {
     data.actorId = actorId;
     data.actorName = actorName ?? null;
     data.active = active === true;
+    data.kind = kind ?? "typing";
   }
   return `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 }
@@ -194,7 +200,8 @@ export async function notifyTyping(
   db: Db,
   chatId: string,
   actor: { id: string; name: string | null },
-  active: boolean
+  active: boolean,
+  kind: ActivityKind = "typing"
 ): Promise<void> {
   try {
     const audience = (await chatParticipantIds(db, chatId)).filter((id) => id !== actor.id);
@@ -207,6 +214,7 @@ export async function notifyTyping(
       actorId: actor.id,
       actorName: actor.name,
       active,
+      kind,
     });
   } catch {
     // A cosmetic hint must never break the request that triggered it.

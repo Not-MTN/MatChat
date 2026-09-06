@@ -1,8 +1,28 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
 import { usePrefs } from "@/components/providers";
+import type { MicDevice } from "@/lib/app-prefs";
 
 export type RecordingMode = "voice" | "video_message";
+
+/**
+ * The getUserMedia constraints for a capture mode. Exported so the composer can
+ * acquire the stream inside the user's click handler (iOS requires the
+ * permission prompt to originate from a user gesture) and hand it to the bar
+ * rather than forcing the prompt on mount after React re-renders.
+ */
+export function recordingConstraints(
+  mode: RecordingMode,
+  microphone: MicDevice
+): MediaStreamConstraints {
+  const audio: MediaTrackConstraints | boolean =
+    microphone === "communications"
+      ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      : true;
+  return mode === "video_message"
+    ? { video: { facingMode: "user", width: { ideal: 640 } }, audio }
+    : { audio };
+}
 
 /**
  * In-browser recorder for voice and video messages using MediaRecorder.
@@ -11,8 +31,8 @@ export type RecordingMode = "voice" | "video_message";
  * which uploads it to object storage (never the DB).
  */
 
-const pickMime = (wanted: string[], fallback: string): string => {
-  if (typeof MediaRecorder === "undefined") return fallback;
+const pickMime = (wanted: string[]): string => {
+  if (typeof MediaRecorder === "undefined") return "";
   for (const m of wanted) {
     try {
       if (MediaRecorder.isTypeSupported(m)) return m;
@@ -20,15 +40,20 @@ const pickMime = (wanted: string[], fallback: string): string => {
       /* ignore */
     }
   }
-  return fallback;
+  // No candidate is supported: leave the browser's default rather than forcing
+  // an unsupported MIME (which throws in MediaRecorder and breaks iOS Safari).
+  return "";
 };
 
 export function RecorderBar({
   mode,
+  initialStream,
   onCancel,
   onSend,
 }: {
   mode: RecordingMode;
+  /** Acquired in the click handler (see recordingConstraints). Optional. */
+  initialStream?: MediaStream | null;
   onCancel: () => void;
   onSend: (blob: Blob, durationMs: number) => void;
 }) {
@@ -76,7 +101,12 @@ export function RecorderBar({
             }
           });
         }
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        // On iOS the permission prompt must originate in the user's tap, so the
+        // composer acquires the stream first and hands it to us. Fall back to
+        // acquiring it here when no stream was passed (or tests mount us alone).
+        const stream = initialStream
+          ? initialStream
+          : await navigator.mediaDevices.getUserMedia(constraints);
         if (disposed) {
           stream.getTracks().forEach((t) => t.stop());
           return;
@@ -88,8 +118,19 @@ export function RecorderBar({
         }
 
         const mimeType = isVideo
-          ? pickMime(["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"], "video/webm")
-          : pickMime(["audio/webm;codecs=opus", "audio/webm"], "audio/webm");
+          ? pickMime([
+              "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+              "video/mp4",
+              "video/webm;codecs=vp9,opus",
+              "video/webm;codecs=vp8,opus",
+              "video/webm",
+            ])
+          : pickMime([
+              "audio/mp4;codecs=mp4a.40.2",
+              "audio/mp4",
+              "audio/webm;codecs=opus",
+              "audio/webm",
+            ]);
 
         const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
         recorderRef.current = recorder;
@@ -122,7 +163,7 @@ export function RecorderBar({
       mediaRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode]);
+  }, [mode, initialStream]);
 
   // Elapsed timer while recording.
   useEffect(() => {

@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
-import { useTypingIndicator, useTypingSignal, type TypingPerson } from "@/lib/use-typing";
+import { useTypingIndicator, useActivitySignal, activityLabel } from "@/lib/use-typing";
 import {
   useDeleteMessage,
   useDiscardMessage,
@@ -72,7 +72,7 @@ import {
   XTiny,
 } from "./icons";
 
-import { RecorderBar, type RecordingMode } from "./RecorderBar";
+import { RecorderBar, recordingConstraints, type RecordingMode } from "./RecorderBar";
 import { usePrefs } from "@/components/providers";
 import {
   compressImage,
@@ -92,16 +92,6 @@ interface MediaProgress {
   total: number;
   /** 0..1 of the current file. */
   fraction: number;
-}
-
-/** "typing…" / "Ana is typing…" / "Ana and 2 others are typing…" */
-function typingLabel(people: TypingPerson[], chatType: string): string {
-  if (people.length === 0) return "";
-  // A DM has only one possible typist, so naming them adds nothing.
-  if (chatType === "direct") return "typing…";
-  if (people.length === 1) return `${people[0].name} is typing…`;
-  if (people.length === 2) return `${people[0].name} and ${people[1].name} are typing…`;
-  return `${people[0].name} and ${people.length - 1} others are typing…`;
 }
 
 /** Best subtitle for the chat header: presence, a last-seen line, or member/subscriber counts. */
@@ -185,13 +175,24 @@ export function ChatWindow({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
+  /** Mic/camera stream acquired inside the user's tap, handed to RecorderBar. */
+  const initialMediaRef = useRef<MediaStream | null>(null);
 
   const [draft, setDraft] = useState("");
 
-  // Typing: who else is typing here, and how we announce our own keystrokes.
+  // Typing/recording: who else is active here, and how we announce our own.
   const typingPeople = useTypingIndicator(chatId);
-  const { onKeystroke, stopTyping } = useTypingSignal(chatId);
+  const { onKeystroke, stopTyping, onActivity } = useActivitySignal(chatId);
   const [recording, setRecording] = useState<RecordingMode | null>(null);
+  /** Stream acquired in the tap, handed to RecorderBar and kept for cleanup. */
+  const [initialStream, setInitialStream] = useState<MediaStream | null>(null);
+  // Tell the other side while the mic/camera is actually open, not just while
+  // the composer is in "starting" state. False is sent even on a fresh mount,
+  // but the signal layer ignores it unless we had already announced activity.
+  useEffect(() => {
+    onActivity("recording", !!recording);
+    return () => onActivity("recording", false);
+  }, [recording, onActivity]);
   const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
   const sendingMedia = mediaProgress !== null;
   const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
@@ -233,9 +234,10 @@ export function ChatWindow({
 
   const title = chat ? chatTitle(chat) : "Chat";
   const baseSubtitle = headerSubtitle(chat);
-  // "typing…" replaces presence while it lasts — it is strictly newer news.
-  const subtitle: { text: string; online: boolean } | null = typingPeople.length
-    ? { text: typingLabel(typingPeople, chat?.type ?? "direct"), online: true }
+  // "typing…"/"recording…" replaces presence while it lasts — strictly newer news.
+  const activityText = typingPeople.length ? activityLabel(typingPeople, chat?.type ?? "direct") : null;
+  const subtitle: { text: string; online: boolean } | null = activityText
+    ? { text: activityText, online: true }
     : baseSubtitle;
   const hasVisibleMessages = messages.some((message) => !message.deletedAt);
 
@@ -683,20 +685,53 @@ export function ChatWindow({
   const pickDocument = () => docInputRef.current?.click();
   const pickMusic = () => musicInputRef.current?.click();
 
-  const startRecording = (mode: RecordingMode) => {
+  /** Stop and release the stream captured in the recorder (if still held). */
+  const releaseInitialMedia = useCallback(() => {
+    const stream = initialMediaRef.current;
+    if (stream) {
+      stream.getTracks().forEach((t) => t.stop());
+      initialMediaRef.current = null;
+    }
+    setInitialStream(null);
+  }, []);
+
+  const startRecording = async (mode: RecordingMode) => {
     closeAllPopovers();
     setDraft("");
-    setRecording(mode);
+    try {
+      if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+        toast("Recording isn't supported in this browser");
+        return;
+      }
+      // iOS Safari will only show the mic/camera permission prompt when the
+      // getUserMedia call happens in the user's tap, not in an effect that runs
+      // after React re-renders the recorder into the tree.
+      const stream = await navigator.mediaDevices.getUserMedia(
+        recordingConstraints(mode, prefs.microphone)
+      );
+      if (initialMediaRef.current) releaseInitialMedia();
+      initialMediaRef.current = stream;
+      setInitialStream(stream);
+      setRecording(mode);
+    } catch {
+      toast("Couldn't access your mic/camera. Check permissions.");
+    }
+  };
+
+  const cancelRecording = () => {
+    releaseInitialMedia();
+    setRecording(null);
   };
 
   /** Called by the recorder once the user finalises a clip (audio/video). */
   const submitRecording = async (blob: Blob, durationMs: number) => {
+    releaseInitialMedia();
     setRecording(null);
     try {
       const kind: UploadKind = blob.type.startsWith("video/") ? "video_message" : "voice";
-      const file = new File([blob], kind === "voice" ? "voice-message.webm" : "video-message.webm", {
-        type: blob.type || (kind === "voice" ? "audio/webm" : "video/webm"),
-      });
+      const type = blob.type || (kind === "voice" ? "audio/webm" : "video/webm");
+      const name = recordingFilename(kind, type);
+      const file = new File([blob], name, { type });
       setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction: 0 });
       const meta = await uploadFile(file, {
         kind,
@@ -1378,7 +1413,8 @@ export function ChatWindow({
           <div className="mb-1.5">
             <RecorderBar
               mode={recording}
-              onCancel={() => setRecording(null)}
+              initialStream={initialStream}
+              onCancel={cancelRecording}
               onSend={(blob, duration) => submitRecording(blob, duration)}
             />
           </div>
@@ -1714,3 +1750,12 @@ function AttachmentComposer({
 
 
 
+
+/** A sensible filename for a browser-recorded clip, matching the real MIME. */
+function recordingFilename(kind: UploadKind, mime: string): string {
+  const base = kind === "voice" ? "voice-message" : "video-message";
+  const type = mime.split(";")[0].trim().toLowerCase();
+  if (type === "audio/mp4" || type === "audio/aac") return `${base}.m4a`;
+  if (type === "video/mp4" || type === "video/quicktime") return `${base}.mp4`;
+  return `${base}.webm`;
+}

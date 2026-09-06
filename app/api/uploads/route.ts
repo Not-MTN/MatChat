@@ -109,7 +109,14 @@ export async function POST(req: NextRequest) {
 
   let contentType: string;
   if (sniffed === "video/webm" && declared.startsWith("audio/")) {
+    // WebM carries both audio-only and audio+video; the client's declared type
+    // tells us which one this is.
     contentType = "audio/webm";
+  } else if (sniffed === "video/mp4" && declared.startsWith("audio/")) {
+    // iOS Safari records voice notes as an audio-only MP4/AAC file. It shares
+    // the ISO-BMFF signature with video, so trust the declared audio type here
+    // or the file would be stored as video and become unplayable for everyone.
+    contentType = "audio/mp4";
   } else if (sniffed) {
     contentType = sniffed;
   } else if (declared && !declared.startsWith("image/") && !declared.startsWith("video/")) {

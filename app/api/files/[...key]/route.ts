@@ -48,18 +48,48 @@ export async function GET(
   // safeServingType downgrades those to an opaque download instead.
   const { contentType, inline } = safeServingType(obj.contentType);
 
+  const baseHeaders: Record<string, string> = {
+    "Content-Type": contentType,
+    "Cache-Control": "private, max-age=31536000, immutable",
+    // Belt and braces: without nosniff a browser may ignore the declared type
+    // and sniff the bytes back into something executable.
+    "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": inline ? "inline" : "attachment",
+    // Nothing served from here should ever run script or embed a frame, even
+    // if a future content type slips past the list above.
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Accept-Ranges": "bytes",
+  };
+
+  // iOS audio/video playback issues byte-range requests. Serving full bodies
+  // only makes some browsers refuse to start a seekable media player, so honour
+  // a simple single `bytes=start-end` range.
+  const range = req.headers.get("range");
+  const match = range ? /^bytes=(\d*)-(\d*)$/.exec(range.trim()) : null;
+  if (match) {
+    const total = obj.body.byteLength;
+    const start = match[1] ? Number(match[1]) : 0;
+    const requestedEnd = match[2] ? Number(match[2]) : total - 1;
+    const end = Math.min(requestedEnd, total - 1);
+    if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start < total && end >= start) {
+      const slice = obj.body.subarray(start, end + 1);
+      return new NextResponse(Buffer.from(slice), {
+        status: 206,
+        headers: {
+          ...baseHeaders,
+          "Content-Length": String(slice.byteLength),
+          "Content-Range": `bytes ${start}-${end}/${total}`,
+        },
+      });
+    }
+    return new NextResponse(null, { status: 416, headers: { ...baseHeaders, "Content-Range": `bytes */${total}` } });
+  }
+
   return new NextResponse(Buffer.from(obj.body), {
+    status: 200,
     headers: {
-      "Content-Type": contentType,
+      ...baseHeaders,
       "Content-Length": String(obj.body.byteLength),
-      "Cache-Control": "private, max-age=31536000, immutable",
-      // Belt and braces: without nosniff a browser may ignore the declared type
-      // and sniff the bytes back into something executable.
-      "X-Content-Type-Options": "nosniff",
-      "Content-Disposition": inline ? "inline" : "attachment",
-      // Nothing served from here should ever run script or embed a frame, even
-      // if a future content type slips past the list above.
-      "Content-Security-Policy": "default-src 'none'; sandbox",
     },
   });
 }

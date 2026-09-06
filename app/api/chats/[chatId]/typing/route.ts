@@ -7,19 +7,22 @@ import { notifyTyping } from "@/lib/realtime";
 import { userLabel } from "@/lib/chat-format";
 
 const typingSchema = z.object({
-  /** true = still typing, false = stopped/sent. */
+  /** true = still active, false = stopped/sent. */
   active: z.boolean(),
+  /** Whether the user is typing or recording a voice/video note. */
+  kind: z.enum(["typing", "recording"]).optional().default("typing"),
 });
 
 /**
- * POST /api/chats/[chatId]/typing — tell the other participants you are typing.
+ * POST /api/chats/[chatId]/typing — tell the other participants you are typing
+ * (or recording a voice/video note).
  *
  * Writes nothing. The signal is fanned out over the in-process realtime bus and
  * expires on its own in the client (see TYPING_TTL_MS); there is no state to
  * store and nothing to clean up if a browser disappears mid-keystroke.
  *
- * Still fully authorized: a non-participant must not be able to make a typing
- * indicator appear in a conversation they are not part of.
+ * Still fully authorized: a non-participant must not be able to make an
+ * activity indicator appear in a conversation they are not part of.
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ chatId: string }> }) {
   const gate = await requireUnlockedUser(req);
@@ -47,7 +50,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ chatId: st
         username: user.username ?? "",
       }),
     },
-    body.data.active
+    body.data.active,
+    body.data.kind
   );
 
   return NextResponse.json({ ok: true });

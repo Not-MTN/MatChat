@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
+import type { ActivityKind } from "./realtime";
 
 /**
  * Browser side of realtime: ONE EventSource for the whole tab.
@@ -23,10 +24,12 @@ type RealtimeFrame = {
   /** null on the cross-instance fallback tick, which knows only "something". */
   chatId: string | null;
   at: number;
-  /** Typing only: who, and whether they started or stopped. */
+  /** Typing/recording only: who, and whether they started or stopped. */
   actorId?: string;
   actorName?: string | null;
   active?: boolean;
+  /** typing | recording — defaults to typing for older frames. */
+  kind?: ActivityKind;
 };
 
 type Listener = (frame: RealtimeFrame) => void;
@@ -57,6 +60,7 @@ function parse(raw: string, fallbackType: RealtimeFrame["type"]): RealtimeFrame 
       actorId: typeof data.actorId === "string" ? data.actorId : undefined,
       actorName: typeof data.actorName === "string" ? data.actorName : null,
       active: data.active === true,
+      kind: data.kind === "recording" ? "recording" : "typing",
     };
   } catch {
     return null;

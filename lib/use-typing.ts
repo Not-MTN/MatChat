@@ -4,68 +4,90 @@ import { subscribeRealtime } from "@/lib/realtime-client";
 import { TYPING_PING_MS, TYPING_TTL_MS } from "@/lib/constants";
 
 /**
- * Typing indicators.
+ * Activity indicators ("typing…" / "recording…").
  *
- * Nothing here is persisted. Signals arrive on the Phase 2 SSE stream and each
- * one is given an expiry; the indicator disappears on its own if the other side
- * goes quiet, closes the tab, or loses the network. That self-healing property
- * is why there is no "stopped typing" cleanup path to get wrong — the same
+ * Nothing here is persisted. Signals arrive on the SSE stream and each one is
+ * given an expiry; the indicator disappears on its own if the other side goes
+ * quiet, closes the tab, or loses the network. That self-healing property is
+ * why there is no "stopped typing" cleanup path to get wrong — the same
  * reasoning as timestamp-derived presence in Phase 0.
  */
 
-export type TypingPerson = { id: string; name: string };
+export type ChatActivityKind = "typing" | "recording";
+
+export type ActivityPerson = {
+  id: string;
+  name: string;
+  kind: ChatActivityKind;
+};
+
+/** Kept for compatibility with existing UI/tests. */
+export type TypingPerson = ActivityPerson;
 
 /**
- * Who is currently typing in this chat.
- *
- * Entries expire on a timer rather than only on the next event, otherwise the
- * last person to type would appear stuck typing forever.
+ * A tab-wide map of every chat's current activity, so the chat list can show
+ * "typing…"/"recording…" while the thread itself is closed. Multiple hooks may
+ * read the same map; each uses one SSE subscription.
  */
-export function useTypingIndicator(chatId: string | null): TypingPerson[] {
-  const [people, setPeople] = useState<TypingPerson[]>([]);
-  // id → {name, expiresAt}. A ref so incoming pings don't re-render unless the
-  // visible set actually changes.
-  const active = useRef(new Map<string, { name: string; expiresAt: number }>());
+type StoredActivity = ActivityPerson & { expiresAt: number };
+
+export function useChatActivityMap(): ReadonlyMap<string, ActivityPerson[]> {
+  const [activities, setActivities] = useState<ReadonlyMap<string, ActivityPerson[]>>(new Map());
+  // chatId → actorId → {name, kind, expiresAt}. A ref so incoming pings don't
+  // re-render unless the visible set actually changes.
+  const active = useRef(new Map<string, Map<string, StoredActivity>>());
 
   useEffect(() => {
-    // Copy the ref once: the cleanup below must operate on the same Map this
-    // effect populated, even if the ref is repointed by a later render.
     const entries = active.current;
     entries.clear();
-    if (!chatId) return;
 
     const sync = () => {
       const now = Date.now();
-      let changed = false;
-      for (const [id, entry] of entries) {
-        if (entry.expiresAt <= now) {
-          entries.delete(id);
-          changed = true;
+      const next = new Map<string, ActivityPerson[]>();
+      for (const [chatId, people] of entries) {
+        const live: ActivityPerson[] = [];
+        for (const person of people.values()) {
+          if (person.expiresAt > now) live.push({ id: person.id, name: person.name, kind: person.kind });
         }
+        if (live.length > 0) next.set(chatId, live);
+        else entries.delete(chatId);
       }
-      const next = [...entries.entries()].map(([id, v]) => ({ id, name: v.name }));
-      setPeople((prev) => {
+      setActivities((prev) => {
+        // Same content — avoid a pointless render on every 1s heartbeat.
         if (
-          !changed &&
-          prev.length === next.length &&
-          prev.every((p, i) => p.id === next[i].id)
+          prev.size === next.size &&
+          [...next.entries()].every(([chatId, people]) => {
+            const prevPeople = prev.get(chatId);
+            return (
+              prevPeople?.length === people.length &&
+              people.every((p, i) => p.id === prevPeople[i].id && p.kind === prevPeople[i].kind)
+            );
+          })
         ) {
-          return prev; // Same set — avoid a pointless render.
+          return prev;
         }
         return next;
       });
     };
 
     const off = subscribeRealtime((frame) => {
-      if (frame.type !== "typing" || frame.chatId !== chatId || !frame.actorId) return;
+      if (frame.type !== "typing" || !frame.chatId || !frame.actorId) return;
+      let people = entries.get(frame.chatId);
+      if (!people) {
+        people = new Map<string, StoredActivity>();
+        entries.set(frame.chatId, people);
+      }
       if (frame.active) {
-        entries.set(frame.actorId, {
+        people.set(frame.actorId, {
+          id: frame.actorId,
           name: frame.actorName || "Someone",
+          kind: frame.kind ?? "typing",
           expiresAt: Date.now() + TYPING_TTL_MS,
         });
       } else {
-        entries.delete(frame.actorId);
+        people.delete(frame.actorId);
       }
+      if (people.size === 0) entries.delete(frame.chatId);
       sync();
     });
 
@@ -76,64 +98,153 @@ export function useTypingIndicator(chatId: string | null): TypingPerson[] {
       clearInterval(timer);
       entries.clear();
     };
-  }, [chatId]);
+  }, []);
 
-  return people;
+  return activities;
 }
 
 /**
- * Announce that the local user is typing.
+ * Who is currently typing/recording in this chat.
  *
- * Returns a function to call on each keystroke. It throttles to one request per
- * TYPING_PING_MS — a POST per character would be absurd — and sends a single
- * "stopped" when the user goes quiet or the composer is cleared/sent.
+ * Entries expire on a timer rather than only on the next event, otherwise the
+ * last person to type would appear stuck typing forever.
  */
-export function useTypingSignal(chatId: string | null) {
-  const lastPing = useRef(0);
-  const stopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isTyping = useRef(false);
+export function useTypingIndicator(chatId: string | null): ActivityPerson[] {
+  const activities = useChatActivityMap();
+  return chatId ? (activities.get(chatId) ?? []) : [];
+}
 
-  const post = useCallback(
-    (id: string, active: boolean) => {
-      void fetch(`/api/chats/${encodeURIComponent(id)}/typing`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ active }),
-        // A typing hint must never delay or fail anything the user cares about.
-        keepalive: true,
-      }).catch(() => {});
+/**
+ * A short label for the header / chat-list subtitle, e.g. "typing…",
+ * "Ana is typing…", "recording…" or "Ana is recording…".
+ */
+export function activityLabel(people: ActivityPerson[], chatType: string): string | null {
+  if (!people.length) return null;
+
+  const recording = people.filter((p) => p.kind === "recording");
+  if (recording.length > 0) {
+    if (chatType === "direct") return "recording…";
+    if (recording.length === 1) return `${recording[0].name} is recording…`;
+    if (recording.length === 2) return `${recording[0].name} and ${recording[1].name} are recording…`;
+    return `${recording[0].name} and ${recording.length - 1} others are recording…`;
+  }
+
+  const typing = people.filter((p) => p.kind === "typing");
+  if (typing.length === 0) return null;
+  if (chatType === "direct") return "typing…";
+  if (typing.length === 1) return `${typing[0].name} is typing…`;
+  if (typing.length === 2) return `${typing[0].name} and ${typing[1].name} are typing…`;
+  return `${typing[0].name} and ${typing.length - 1} others are typing…`;
+}
+
+/**
+ * Announce that the local user is doing something in a chat.
+ *
+ * Returns a function to call when the activity starts and a false/stop variant.
+ * It throttles to one request per TYPING_PING_MS — a POST per character would
+ * be absurd — and sends a single "stopped" when the user goes quiet, sends, or
+ * cancels a recording.
+ */
+export function useActivitySignal(chatId: string | null) {
+  const active = useRef<Record<ChatActivityKind, boolean>>({ typing: false, recording: false });
+  const lastPing = useRef<Record<ChatActivityKind, number>>({ typing: 0, recording: 0 });
+  const pings = useRef<Record<ChatActivityKind, ReturnType<typeof setInterval> | null>>({
+    typing: null,
+    recording: null,
+  });
+  const stopTimers = useRef<Record<ChatActivityKind, ReturnType<typeof setTimeout> | null>>({
+    typing: null,
+    recording: null,
+  });
+
+  const post = useCallback((id: string, kind: ChatActivityKind, isActive: boolean) => {
+    void fetch(`/api/chats/${encodeURIComponent(id)}/typing`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ active: isActive, kind }),
+      // A typing/recording hint must never delay or fail anything the user
+      // cares about.
+      keepalive: true,
+    }).catch(() => {});
+  }, []);
+
+  const stopKind = useCallback(
+    (kind: ChatActivityKind) => {
+      if (pings.current[kind]) {
+        clearInterval(pings.current[kind]);
+        pings.current[kind] = null;
+      }
+      if (stopTimers.current[kind]) {
+        clearTimeout(stopTimers.current[kind]);
+        stopTimers.current[kind] = null;
+      }
+      if (active.current[kind] && chatId) {
+        active.current[kind] = false;
+        lastPing.current[kind] = 0;
+        post(chatId, kind, false);
+      }
     },
-    []
+    [chatId, post]
   );
 
-  const stop = useCallback(() => {
-    if (stopTimer.current) {
-      clearTimeout(stopTimer.current);
-      stopTimer.current = null;
-    }
-    if (isTyping.current && chatId) {
-      isTyping.current = false;
-      lastPing.current = 0;
-      post(chatId, false);
-    }
-  }, [chatId, post]);
+  const sendPing = useCallback(
+    (kind: ChatActivityKind) => {
+      if (!chatId || !active.current[kind]) return;
+      const now = Date.now();
+      if (lastPing.current[kind] === 0 || now - lastPing.current[kind] >= TYPING_PING_MS) {
+        lastPing.current[kind] = now;
+        post(chatId, kind, true);
+      }
+    },
+    [chatId, post]
+  );
 
-  const onKeystroke = useCallback(() => {
-    if (!chatId) return;
-    const now = Date.now();
-    if (now - lastPing.current > TYPING_PING_MS) {
-      lastPing.current = now;
-      isTyping.current = true;
-      post(chatId, true);
-    }
-    // Auto-stop shortly after the last keystroke, so simply walking away clears
-    // the indicator without waiting for the TTL.
-    if (stopTimer.current) clearTimeout(stopTimer.current);
-    stopTimer.current = setTimeout(stop, TYPING_PING_MS + 500);
-  }, [chatId, post, stop]);
+  const onActivity = useCallback(
+    (kind: ChatActivityKind, isActive: boolean) => {
+      if (!chatId) return;
+      if (!isActive) {
+        stopKind(kind);
+        return;
+      }
+
+      active.current[kind] = true;
+      sendPing(kind);
+      if (!pings.current[kind]) {
+        // Keep a long recording alive. A live indicator must refresh every few
+        // seconds or its TTL would clear it while the mic is still open.
+        pings.current[kind] = setInterval(() => sendPing(kind), TYPING_PING_MS);
+      }
+
+      // Typing should also clear on its own if the user types once and leaves:
+      // the periodic refresh only stops when we decide to stop.
+      if (kind === "typing") {
+        if (stopTimers.current[kind]) clearTimeout(stopTimers.current[kind]);
+        stopTimers.current[kind] = setTimeout(() => stopKind(kind), TYPING_PING_MS + 500);
+      }
+    },
+    [chatId, sendPing, stopKind]
+  );
 
   // Switching chats or unmounting must not leave a stale indicator behind.
-  useEffect(() => stop, [chatId, stop]);
+  useEffect(() => {
+    return () => {
+      for (const kind of ["typing", "recording"] as const) {
+        stopKind(kind);
+      }
+    };
+  }, [chatId, stopKind]);
 
-  return { onKeystroke, stopTyping: stop };
+  const stopActivity = useCallback((kind: ChatActivityKind) => onActivity(kind, false), [onActivity]);
+  const onKeystroke = useCallback(() => onActivity("typing", true), [onActivity]);
+  const stopTyping = useCallback(() => stopActivity("typing"), [stopActivity]);
+
+  return { onKeystroke, stopTyping, onActivity, stopActivity };
+}
+
+/**
+ * Backwards-compatible wrapper around useActivitySignal for typing only.
+ */
+export function useTypingSignal(chatId: string | null) {
+  const signal = useActivitySignal(chatId);
+  return { onKeystroke: signal.onKeystroke, stopTyping: signal.stopTyping };
 }

@@ -592,7 +592,7 @@ async function main() {
   section("6. Typing indicator (expiry and fan-out handling)");
 
   {
-    const { useTypingIndicator } = await import("../lib/use-typing");
+    const { useTypingIndicator, activityLabel } = await import("../lib/use-typing");
     const { TYPING_TTL_MS } = await import("../lib/constants");
 
     // Drive the hook through the real realtime-client module by faking frames
@@ -623,7 +623,7 @@ async function main() {
     g.EventSource = FakeSource;
     (dom.window as unknown as Record<string, unknown>).EventSource = FakeSource;
 
-    let seen: { id: string; name: string }[] = [];
+    let seen: { id: string; name: string; kind: string }[] = [];
     function TypingProbe({ chatId }: { chatId: string | null }) {
       seen = useTypingIndicator(chatId);
       return null;
@@ -682,6 +682,32 @@ async function main() {
       });
     });
     check(seen.length === 1, "a second typist appears");
+
+    // A recording signal uses the same ephemeral channel but is labelled so the
+    // UI can say "recording…"/"is recording…" instead of only "typing…".
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "c1",
+        actorId: "u4",
+        actorName: "Cal",
+        active: true,
+        kind: "recording",
+        at: Date.now(),
+      });
+    });
+    check(
+      seen.length === 2 && seen.some((p) => p.kind === "recording"),
+      "a recording signal is kept and labelled, not treated as typing"
+    );
+    check(
+      activityLabel([{ id: "u4", name: "Cal", kind: "recording" }], "direct") === "recording…",
+      "the direct-chat word is recording…"
+    );
+    check(
+      activityLabel([{ id: "u4", name: "Cal", kind: "recording" }], "group") === "Cal is recording…",
+      "a group shows who is recording"
+    );
 
     const realNow = Date.now;
     try {
@@ -1641,9 +1667,11 @@ async function main() {
       !existsSync(new URL("../app/api/calls", import.meta.url)),
       "no calling API exists while its prerequisites are unmet"
     );
+    // getUserMedia here is the voice/video-note recorder, not a call. Any
+    // WebRTC *call* must still be absent.
     check(
-      !/new RTCPeerConnection|getUserMedia\(/.test(windowSrc),
-      "no WebRTC media code is wired into the chat window"
+      !/new RTCPeerConnection|RTCPeerConnection\(/.test(windowSrc),
+      "no WebRTC call media code is wired into the chat window"
     );
 
     // The decision has to be written down, or it reads as an oversight.

@@ -2619,6 +2619,18 @@ async function main() {
       return {
         scroller,
         shown,
+        rerender: (n: number) =>
+          root.render(
+            el(
+              Providers,
+              null,
+              el(ChatList, {
+                chats: Array.from({ length: n }, (_, i) => mk(i)),
+                onSelect: () => {},
+                onOpen: () => {},
+              })
+            )
+          ),
         scrollTo: async (px: number) => {
           (scroller as unknown as { scrollTop: number }).scrollTop = px;
           await act(async () => {
@@ -2681,6 +2693,72 @@ async function main() {
       "scrolling back to the top restores the first rows"
     );
     await long.cleanup();
+
+    // The list length changes underneath the window all the time — a realtime
+    // delete, an archive, a folder switch, a search narrowing the results — and
+    // none of those fire a scroll event. A range measured against the old
+    // length must not survive into the new one.
+    {
+      const shrinking = await mountList(500);
+      await shrinking.scrollTo(ROW_HEIGHT_TWO_LINE * 400);
+      check(
+        shrinking.shown().length > 10,
+        `baseline: scrolled deep into a long list — ${shrinking.shown().length} rows`
+      );
+
+      const relist = async (n: number) => {
+        (shrinking.scroller as unknown as { scrollTop: number }).scrollTop = 0;
+        await act(async () => {
+          shrinking.rerender(n);
+        });
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 30));
+        });
+      };
+
+      // Still above the windowing threshold, so this is the windowed path.
+      await relist(120);
+      check(
+        shrinking.shown().length > 10,
+        `a list that shrinks under the window still renders a full window — ${shrinking.shown().length} rows`
+      );
+      check(
+        shrinking.shown()[0] === "Person 0",
+        "…starting from the top, which is what a shrunk list actually shows"
+      );
+
+      await relist(300);
+      check(
+        shrinking.shown().length > 10,
+        `and growing again keeps a full window — ${shrinking.shown().length} rows`
+      );
+      await shrinking.cleanup();
+
+      // The mounted assertions above pass either way, because the effect
+      // re-measures on a count change and repairs the range before anything is
+      // asserted. The damage is confined to the frame rendered BETWEEN the
+      // count changing and that re-measure, so the slice function is checked
+      // directly — this is the assertion that actually fails without the fix.
+      const { resolveWindow } = await import("../components/chat/use-list-window");
+      const stale = { start: 392, end: 418 }; // measured against a 500-row list
+      for (const count of [120, 300, 80]) {
+        const w = resolveWindow(stale, count, ROW_HEIGHT_TWO_LINE);
+        check(
+          w.end - w.start > 10,
+          `a range measured against a longer list does not collapse the render at count=${count} — ${w.end - w.start} rows`
+        );
+        check(
+          w.padTop + (w.end - w.start) * ROW_HEIGHT_TWO_LINE + w.padBottom ===
+            count * ROW_HEIGHT_TWO_LINE,
+          `…and the spacers still add up to the full scroll height at count=${count}`
+        );
+      }
+      const fresh = resolveWindow({ start: 100, end: 130 }, 500, ROW_HEIGHT_TWO_LINE);
+      check(
+        fresh.start === 100 && fresh.end === 130,
+        "a range that still fits the list is used unchanged"
+      );
+    }
   }
 
   // ══ 22. PROFILE FORM DOES NOT CLOBBER IN-PROGRESS EDITS ═════════════════════

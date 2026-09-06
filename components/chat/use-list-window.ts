@@ -31,6 +31,31 @@ export const WINDOW_THRESHOLD = 60;
 type Window = { start: number; end: number; padTop: number; padBottom: number };
 
 /**
+ * Turn a measured range into the slice actually rendered.
+ *
+ * Pure and exported so the awkward case can be tested directly: the range is
+ * state, so it outlives the count it was measured against. Between a list
+ * changing length and the effect re-measuring, this function renders one frame
+ * from a stale range — clamping it (start -> count-1) collapses the list to a
+ * single row for that frame, which is a visible flash.
+ */
+export function resolveWindow(
+  range: { start: number; end: number },
+  count: number,
+  rowHeight: number
+): Window {
+  const usable = range.start < count && range.end <= count;
+  const start = usable ? range.start : 0;
+  const end = usable ? range.end : Math.min(count, WINDOW_THRESHOLD);
+  return {
+    start,
+    end,
+    padTop: start * rowHeight,
+    padBottom: Math.max(0, (count - end) * rowHeight),
+  };
+}
+
+/**
  * Windowed slice of a long chat list.
  *
  * Only the visible rows (plus overscan) are rendered; the rest is replaced by
@@ -114,15 +139,9 @@ export function useListWindow(
 
   const window: Window = useMemo(() => {
     if (!enabled) return { start: 0, end: count, padTop: 0, padBottom: 0 };
-    const start = Math.min(range.start, Math.max(0, count - 1));
-    const end = Math.min(range.end, count);
-    return {
-      start,
-      end,
-      padTop: start * rowHeight,
-      padBottom: Math.max(0, (count - end) * rowHeight),
-    };
-  }, [enabled, range.start, range.end, count, rowHeight]);
+
+    return resolveWindow(range, count, rowHeight);
+  }, [enabled, range, count, rowHeight]);
 
   return { enabled, ...window };
 }

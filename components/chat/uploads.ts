@@ -61,12 +61,19 @@ export function uploadFile(file: File, opts: UploadOptions = {}): Promise<Upload
     xhr.onerror = () => reject(new Error("Network error — check your connection"));
     xhr.ontimeout = () => reject(new Error("Upload timed out"));
     xhr.onload = () => {
-      const json = (xhr.response ?? null) as (UploadMeta & { error?: string }) | null;
+      const json = (xhr.response ?? null) as
+        | (UploadMeta & { error?: string; detail?: string })
+        | null;
       if (xhr.status >= 200 && xhr.status < 300 && json) {
         resolve(json);
         return;
       }
-      reject(new Error(json?.error || `Upload failed (${xhr.status})`));
+      // Keep the server's `detail` (the underlying storage/database reason).
+      // Without it the toast shows only the generic "every storage backend is
+      // unavailable" line, which is exactly what made the original failure so
+      // hard to pin down.
+      const base = json?.error || `Upload failed (${xhr.status})`;
+      reject(new Error(json?.detail ? `${base} (${json.detail})` : base));
     };
     xhr.send(body);
   });

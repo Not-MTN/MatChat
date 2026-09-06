@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { enforceAuthRateLimit } from "@/lib/auth-rate-limit";
+import { enforceAuthRateLimit, recordCredentialLogin } from "@/lib/auth-rate-limit";
 import { toNextJsHandler } from "better-auth/next-js";
 
 // Better Auth handles its own error logging (see `logger` in lib/auth.ts), so
@@ -45,7 +45,12 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
   try {
     const limited = await enforceAuthRateLimit(req);
     if (limited) return limited;
-    return await authPost(req);
+    const res = await authPost(req);
+    // Server-side login history: see recordCredentialLogin for why this is not
+    // left to the client. Awaited so it cannot be cut short when a serverless
+    // invocation is frozen right after the response is returned.
+    await recordCredentialLogin(req, res);
+    return res;
   } catch (err) {
     console.error("[auth][POST] unhandled error (returning 500):", err);
     const message = err instanceof Error ? err.message : "Authentication failed";

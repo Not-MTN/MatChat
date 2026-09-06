@@ -10,9 +10,16 @@ import {
   useRenameGroup,
   useSearchUsers,
   useSetMemberRole,
+  useUpdateGroup,
 } from "@/lib/chat-queries";
-import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME, MIN_SEARCH_QUERY } from "@/lib/constants";
+import {
+  MAX_GROUP_DESCRIPTION,
+  MAX_GROUP_MEMBERS,
+  MAX_GROUP_NAME,
+  MIN_SEARCH_QUERY,
+} from "@/lib/constants";
 import { userLabel } from "@/lib/chat-format";
+import { InviteLinks } from "@/components/groups/InviteLinks";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 
@@ -68,6 +75,7 @@ function Body({
   const renameGroup = useRenameGroup(chatId);
   const setRole = useSetMemberRole(chatId);
   const deleteChat = useDeleteChat("group");
+  const updateGroup = useUpdateGroup(chatId);
 
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
@@ -80,10 +88,16 @@ function Body({
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const [editingDesc, setEditingDesc] = useState(false);
+  const [descDraft, setDescDraft] = useState("");
+  const [descSaving, setDescSaving] = useState(false);
+
   const myRole = group?.myRole ?? null;
   const owner = myRole === "owner";
   const admin = myRole === "admin";
-  const canInvite = owner || admin;
+  // The owner may loosen editing to ordinary members; moderators always may.
+  const canEdit = owner || admin || !!group?.allowMembersEdit;
+  const canInvite = canEdit;
   const memberIds = group ? new Set(group.members.map((m) => m.userId)) : new Set<string>();
   const maxOthers = MAX_GROUP_MEMBERS - (group?.members.length ?? 1);
   const candidates = (addSearch.data ?? []).filter((u) => !memberIds.has(u.id) && u.id !== myId);
@@ -108,6 +122,38 @@ function Body({
         toast((err as Error)?.message || "Couldn't rename the group");
       },
     });
+  };
+
+  const beginDescription = () => {
+    if (!group) return;
+    setDescDraft(group.description ?? "");
+    setEditingDesc(true);
+  };
+  const saveDescription = () => {
+    if (!group) return;
+    const next = descDraft.trim();
+    setDescSaving(true);
+    updateGroup.mutate(
+      { description: next ? next : null },
+      {
+        onSuccess: () => {
+          setDescSaving(false);
+          setEditingDesc(false);
+          toast.success("Description updated");
+        },
+        onError: (err) => {
+          setDescSaving(false);
+          toast((err as Error)?.message || "Couldn't update the description");
+        },
+      }
+    );
+  };
+
+  const togglePermission = (field: "onlyAdminsPost" | "allowMembersEdit", value: boolean) => {
+    updateGroup.mutate(
+      { [field]: value },
+      { onError: (err) => toast((err as Error)?.message || "Couldn't change that setting") }
+    );
   };
 
   const doRemove = (memberId: string, memberName: string) => {
@@ -221,6 +267,85 @@ function Body({
                 </>
               )}
             </div>
+
+            <section className="mb-5 rounded-2xl border border-line bg-panel-2 px-4 py-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[13px] font-semibold uppercase tracking-wide text-fog">
+                  Description
+                </h3>
+                {canEdit && !editingDesc && (
+                  <button
+                    onClick={beginDescription}
+                    className="rounded-lg px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/12"
+                  >
+                    {group.description ? "Edit" : "Add"}
+                  </button>
+                )}
+              </div>
+
+              {editingDesc ? (
+                <div className="mt-2">
+                  <textarea
+                    value={descDraft}
+                    onChange={(e) => setDescDraft(e.target.value.slice(0, MAX_GROUP_DESCRIPTION))}
+                    rows={3}
+                    autoFocus
+                    placeholder="What is this group about?"
+                    className="mc-input w-full resize-none"
+                  />
+                  <div className="mt-1 flex items-center justify-between">
+                    <span className="text-[11px] text-fog">
+                      {descDraft.length}/{MAX_GROUP_DESCRIPTION}
+                    </span>
+                    <span className="flex gap-2">
+                      <button
+                        onClick={() => setEditingDesc(false)}
+                        className="rounded-lg px-3 py-1.5 text-sm text-mist hover:bg-white/[0.05]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        onClick={saveDescription}
+                        disabled={descSaving}
+                        className="rounded-lg bg-accent px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
+                      >
+                        {descSaving ? "Saving…" : "Save"}
+                      </button>
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-1.5 whitespace-pre-wrap text-[14px] leading-relaxed text-mist">
+                  {group.description || (
+                    <span className="text-fog">No description yet.</span>
+                  )}
+                </p>
+              )}
+            </section>
+
+            {owner && (
+              <section className="mb-5 overflow-hidden rounded-2xl border border-line bg-panel-2">
+                <h3 className="px-4 pt-3 text-[13px] font-semibold uppercase tracking-wide text-fog">
+                  Permissions
+                </h3>
+                <PermissionRow
+                  label="Only admins can send messages"
+                  hint="Members can still read and react."
+                  checked={!!group.onlyAdminsPost}
+                  disabled={updateGroup.isPending}
+                  onChange={(v) => togglePermission("onlyAdminsPost", v)}
+                />
+                <PermissionRow
+                  label="Members can edit group info"
+                  hint="Lets any member change the name, description and add people."
+                  checked={!!group.allowMembersEdit}
+                  disabled={updateGroup.isPending}
+                  onChange={(v) => togglePermission("allowMembersEdit", v)}
+                />
+              </section>
+            )}
+
+            {(owner || admin) && <InviteLinks chatId={chatId} kind="group" />}
 
             {canInvite && (
               <div className="mb-5 overflow-hidden rounded-2xl border border-line bg-panel-2">
@@ -391,6 +516,37 @@ function Body({
         )}
       </div>
     </div>
+  );
+}
+
+/** One labelled on/off group permission. */
+function PermissionRow({
+  label,
+  hint,
+  checked,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <label className="flex cursor-pointer items-start gap-3 px-4 py-3 transition-colors hover:bg-white/[0.03]">
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+        className="mt-0.5 h-4 w-4 shrink-0 accent-accent disabled:opacity-50"
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block text-[15px] text-ink">{label}</span>
+        <span className="block text-xs text-fog">{hint}</span>
+      </span>
+    </label>
   );
 }
 

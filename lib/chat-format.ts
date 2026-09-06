@@ -77,6 +77,14 @@ export interface ProfileSummary {
   isSelf?: boolean;
   /** How many chats the viewer and this person are both in (mutual). Only on others. */
   sharedChatCount?: number;
+  /** The viewer has blocked this person. Only present on other people's profiles. */
+  blocked?: boolean;
+  /**
+   * This person has blocked the viewer. Presence and gated profile fields are
+   * already withheld server-side when true; the flag lets the UI explain why
+   * messaging is unavailable instead of failing silently.
+   */
+  blockedBy?: boolean;
   /** Privacy + notification preferences — present only on the *own* profile. */
   privacy?: UserPrivacy;
   notificationsEnabled?: boolean;
@@ -142,6 +150,121 @@ export interface ChatSummary {
   createdBy: string | null;
   /** Counterpart of a direct chat, or null for groups. */
   peer: ChatPeer | null;
+  /**
+   * Messages in this chat that arrived after the viewer's last read marker and
+   * were not sent by them. Server-computed — the client must never derive this,
+   * because it only holds the pages it has fetched.
+   */
+  unreadCount: number;
+  /** The viewer's read marker for this chat (ISO-8601), or null if never read. */
+  lastReadAt: string | null;
+  /** A one-line preview of the most recent message, for the list subtitle. */
+  lastMessage: ChatLastMessage | null;
+  /**
+   * The earliest read marker among the OTHER participants, ISO-8601.
+   *
+   * This is what powers the "seen" tick on your own messages: any message you
+   * sent at or before this instant has been read by everyone else in the chat.
+   * Null when nobody else has read anything, or when receipts are unavailable
+   * (see `receiptsVisible`).
+   *
+   * Server-computed. One value per chat rather than a row per message, because
+   * read state already lives on chat_participants.last_read_at — a per-message
+   * receipts table would be a second copy of the same fact.
+   */
+  othersReadAt: string | null;
+  /**
+   * Whether read receipts may be shown in this chat at all.
+   *
+   * False when the viewer has switched receipts off (receipts are mutual: if you
+   * will not report yours, you do not get to see other people's) or when a
+   * counterpart has. Groups fall back to the strictest answer among members.
+   */
+  receiptsVisible: boolean;
+}
+
+/**
+ * Enough of the newest message to render a chat-list subtitle without loading
+ * the thread. Deliberately small: the list renders dozens of these.
+ */
+export interface ChatLastMessage {
+  id: string;
+  senderId: string;
+  /** Null for media with no caption, or when the message was deleted. */
+  content: string | null;
+  /** text | photo | video | audio | voice | video_message | document */
+  type: string;
+  createdAt: string;
+  deletedAt: string | null;
+  /** Display name of the sender, for the "Name: message" prefix in groups. */
+  senderName: string | null;
+  /** True when the viewer sent it (renders as "You: …"). */
+  isMine: boolean;
+}
+
+/**
+ * The subtitle text for a chat row: the last message, prefixed with who sent it
+ * where that is useful.
+ *
+ * Media messages have no text to show, so they get a typed label ("Photo",
+ * "Voice message") the way every messenger does. Kept here next to the other
+ * formatting helpers so the list and any future search result render identically.
+ */
+export function lastMessagePreview(
+  last: ChatLastMessage | null,
+  chatType: string
+): string | null {
+  if (!last) return null;
+  if (last.deletedAt) return "This message was deleted";
+
+  // A service notice already reads as a full sentence about the room ("Ana
+  // added Ben"), so it is shown verbatim — never attributed to a sender, which
+  // would produce nonsense like "You: You left the group".
+  if (last.type === "system") {
+    const notice = last.content?.replace(/\s+/g, " ").trim();
+    return notice || null;
+  }
+
+  const body = last.content?.trim()
+    ? last.content.replace(/\s+/g, " ").trim()
+    : mediaLabel(last.type);
+  if (!body) return null;
+
+  // A DM has only one other person, so naming them adds nothing. Groups and
+  // channels need the attribution.
+  if (last.isMine) return `You: ${body}`;
+  if (chatType === "direct") return body;
+  const who = last.senderName?.trim();
+  return who ? `${who}: ${body}` : body;
+}
+
+/** Human label for a message that carries no text of its own. */
+export function mediaLabel(type: string): string {
+  switch (type) {
+    case "photo":
+      return "Photo";
+    case "video":
+      return "Video";
+    case "voice":
+      return "Voice message";
+    case "video_message":
+      return "Video message";
+    case "audio":
+      return "Audio";
+    case "document":
+      return "Document";
+    default:
+      return "";
+  }
+}
+
+/**
+ * Badge text for an unread count. Counts stop being useful once they are large,
+ * and an unbounded number breaks the row layout.
+ */
+export function unreadBadge(count: number): string {
+  if (count <= 0) return "";
+  return count > 99 ? "99+" : String(count);
 }
 
 /** A participant's permission level in a group or channel. */
@@ -164,6 +287,28 @@ export interface GroupMember {
  * Group chat detail for the info screen. `members` is ordered with the owner
  * first, then by when they joined.
  */
+/** A revocable invite link, as shown to a moderator managing the group. */
+export interface ChatInvite {
+  id: string;
+  code: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string | null;
+  maxUses: number | null;
+  uses: number;
+  revokedAt: string | null;
+}
+
+/** What someone sees about a group before accepting its invite. */
+export interface InvitePreview {
+  chatId: string;
+  name: string;
+  image: string | null;
+  description: string | null;
+  memberCount: number;
+  alreadyMember: boolean;
+}
+
 export interface GroupDetail {
   id: string;
   name: string;
@@ -173,6 +318,12 @@ export interface GroupDetail {
   createdAt: string;
   myRole: GroupRole;
   members: GroupMember[];
+  /** Only owner/admins may post (groups only; false for channels). */
+  onlyAdminsPost?: boolean;
+  /** Ordinary members may also change name, photo, description and membership. */
+  allowMembersEdit?: boolean;
+  /** Channels only: listed in the discovery directory and open to anyone. */
+  isPublic?: boolean;
 }
 
 /** A full group chat title used by the empty-state / header before detail loads. */
@@ -272,6 +423,17 @@ export interface MessageRow {
   deletedAt: string | null;
   /** Set when this message is pinned to the top of its chat (ISO-8601). */
   pinnedAt: string | null;
+  /** Original author id when this message is a forwarded copy, else null. */
+  forwardedFrom: string | null;
+  /** Original author's display name, snapshotted when it was forwarded. */
+  forwardedFromName: string | null;
+  /**
+   * Whether this is a forwarded copy at all. Distinct from `forwardedFrom`,
+   * which the original author's privacy scope can withhold: an unattributed
+   * forward still has to be labelled as a forward rather than passed off as the
+   * sender's own words.
+   */
+  isForwarded: boolean;
   createdAt: string;
   senderUsername: string | null;
   senderName: string | null;
@@ -285,6 +447,11 @@ export interface MessageRow {
   pending?: boolean;
   /** Sending failed; the row stays visible and can be retried or discarded. */
   failed?: boolean;
+  /**
+   * How many people have seen this post. Channels only — null everywhere else,
+   * where per-message view tracking would be surveillance rather than a feature.
+   */
+  viewCount?: number | null;
 }
 
 /** Id prefix for optimistic rows that have no server id yet. */

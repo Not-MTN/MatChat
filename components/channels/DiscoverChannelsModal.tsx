@@ -1,5 +1,5 @@
 "use client";
-import React from "react";
+import React, { useState } from "react";
 import { toast } from "sonner";
 import { useDiscoverChannels, useJoinChannel } from "@/lib/chat-queries";
 import { Avatar } from "@/components/ui/Avatar";
@@ -18,7 +18,8 @@ export function DiscoverChannelsModal({
   onClose: () => void;
   onJoined: (chatId: string) => void;
 }) {
-  const discover = useDiscoverChannels();
+  const [query, setQuery] = useState("");
+  const discover = useDiscoverChannels(query);
   const join = useJoinChannel();
   const channels = discover.data ?? [];
 
@@ -50,6 +51,16 @@ export function DiscoverChannelsModal({
           </button>
         </div>
 
+        <div className="border-b border-line px-3 py-2.5">
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search channels"
+            aria-label="Search channels"
+            className="mc-input w-full"
+          />
+        </div>
+
         <div className="flex-1 overflow-y-auto p-2">
           {discover.isLoading ? (
             <p className="px-3 py-10 text-center text-sm text-fog">Loading channels…</p>
@@ -57,8 +68,14 @@ export function DiscoverChannelsModal({
             <p className="px-3 py-10 text-center text-sm text-danger">Couldn&apos;t load channels.</p>
           ) : channels.length === 0 ? (
             <div className="px-6 py-12 text-center">
-              <p className="text-[15px] font-medium text-ink">No channels to discover yet</p>
-              <p className="mt-1 text-sm text-fog">Channels created by other people will show up here.</p>
+              <p className="text-[15px] font-medium text-ink">
+                {query.trim() ? "No channels match that search" : "No channels to discover yet"}
+              </p>
+              <p className="mt-1 text-sm text-fog">
+                {query.trim()
+                  ? "Try a different name or keyword."
+                  : "Public channels created by other people will show up here."}
+              </p>
             </div>
           ) : (
             <ul className="overflow-hidden rounded-2xl border border-line bg-panel-2">

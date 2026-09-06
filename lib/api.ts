@@ -144,3 +144,107 @@ function flattenZod(error: z.ZodError): Record<string, string[]> {
   }
   return out;
 }
+
+/**
+ * Two-step verification enforcement.
+ *
+ * The feature was fully built server-side (hash, verify endpoint, signed
+ * cookie) but nothing ever *checked* it: the gate component existed and was
+ * never rendered, so switching two-step on changed nothing at all. A security
+ * control that does not deny anything is worse than no control, because the
+ * user believes they are protected.
+ *
+ * `twoStepLocked` is the single answer to "has this session cleared two-step?".
+ * It is deliberately fail-closed on the enabled path: if a hash exists and the
+ * cookie is missing, expired, bound to another session token, or tampered with,
+ * the session is locked.
+ */
+export async function twoStepLocked(
+  req: Request,
+  userId: string,
+  sessionToken: string | null
+): Promise<boolean> {
+  const { db } = await import("@/lib/db");
+  const { getTwoStepHash } = await import("@/lib/queries");
+  const { TWO_STEP_COOKIE, readTwoStepCookie } = await import("@/lib/two-step");
+
+  const hash = await getTwoStepHash(db, userId);
+  if (!hash) return false; // Not enabled — nothing to clear.
+
+  // The cookie is bound to the current session token, so it cannot be replayed
+  // into a different session.
+  const raw = readCookie(req, TWO_STEP_COOKIE);
+  return !readTwoStepCookie(raw, userId, sessionToken ?? "");
+}
+
+/** Read one cookie from the raw request header (works in route handlers). */
+function readCookie(req: Request, name: string): string | undefined {
+  const header = req.headers.get("cookie");
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) return decodeURIComponent(rest.join("="));
+  }
+  return undefined;
+}
+
+/** The 423 returned to a session that has not cleared two-step yet. */
+export const twoStepRequired = () =>
+  NextResponse.json(
+    {
+      error: "Two-step verification required.",
+      code: "TWO_STEP_REQUIRED",
+    },
+    { status: 423 }
+  );
+
+/**
+ * Two-step gate for handlers that already resolved their user the plain way.
+ *
+ * `requireUnlockedUser` returns a different shape than `requireUser`, so
+ * retrofitting it into the ~35 handlers that predate two-step would have meant
+ * rewriting every one of them. This helper is the same check as a single extra
+ * line:
+ *
+ *     const user = await requireUser(req);
+ *     if (!user) return unauthorized();
+ *     const locked = await gateTwoStep(req, user.id);
+ *     if (locked) return locked;
+ *
+ * WHAT IS DELIBERATELY *NOT* GATED
+ * A locked session must still be able to unlock itself and render a shell, so
+ * these stay reachable while locked:
+ *   • POST /api/security/two-step/verify  — the unlock itself
+ *   • GET  /api/security/two-step         — reports enabled/unlocked state
+ *   • GET  /api/me, /api/presence, user search — harmless identity reads
+ *   • /api/auth/*                          — sign-out must always work
+ * Everything else (conversations, contacts, files, settings, password change,
+ * account deletion, session revocation) is refused with 423 until unlocked.
+ * Before this, two-step protected only chat routes, so a locked session could
+ * still change the account password or delete the account outright.
+ */
+export async function gateTwoStep(
+  req: Request,
+  userId: string
+): Promise<NextResponse | null> {
+  const { token } = await resolveSession(req);
+  if (await twoStepLocked(req, userId, token)) return twoStepRequired();
+  return null;
+}
+
+/**
+ * Like requireUser, but also refuses sessions that have two-step enabled and
+ * have not unlocked. Used by the routes that carry actual conversation content.
+ *
+ * Returns either the user, or the response the handler should return.
+ */
+export async function requireUnlockedUser(
+  req: Request
+): Promise<{ ok: true; user: AuthUser } | { ok: false; response: NextResponse }> {
+  const { user, token } = await resolveSession(req);
+  if (!user) return { ok: false, response: unauthorized() };
+  if (await twoStepLocked(req, user.id, token)) {
+    return { ok: false, response: twoStepRequired() };
+  }
+  return { ok: true, user };
+}

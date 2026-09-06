@@ -3,7 +3,8 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { deleteUserAccount } from "@/lib/queries";
 import { deleteAccountSchema } from "@/lib/validation";
-import { badRequest, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
+import { enforceLimit } from "@/lib/rate-limit";
 
 /**
  * POST /api/security/account — permanently delete the signed-in account.
@@ -18,6 +19,12 @@ import { badRequest, readBody, requireUser, unauthorized } from "@/lib/api";
 export async function POST(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
+
+  // Irreversible and password-verified: throttle it like a credential endpoint.
+  const limited = await enforceLimit(db, "accountDelete", `user:${user.id}`);
+  if (limited) return limited;
 
   const parsed = await readBody(req, deleteAccountSchema);
   if (!parsed.ok) return parsed.response;

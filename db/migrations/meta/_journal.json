@@ -57,6 +57,69 @@
       "when": 1788800000000,
       "tag": "0007_archive_two_step",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1788900000000,
+      "tag": "0008_phase0_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1788900001000,
+      "tag": "0009_rate_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1788900002000,
+      "tag": "0010_read_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1788900003000,
+      "tag": "0011_push_subscriptions",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1788900004000,
+      "tag": "0012_message_search",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1788900005000,
+      "tag": "0013_message_forwarding",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1788900006000,
+      "tag": "0014_advanced_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1788900007000,
+      "tag": "0015_advanced_channels",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1788900008000,
+      "tag": "0016_forward_privacy",
+      "breakpoints": true
     }
   ]
 }

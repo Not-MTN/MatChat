@@ -2,11 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getSelfProfile, updateUserSettings } from "@/lib/queries";
 import { updateSettingsSchema } from "@/lib/validation";
-import { notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 export async function GET(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const profile = await getSelfProfile(db, user.id);
   if (!profile) return notFound("Profile");
@@ -21,6 +23,8 @@ export async function GET(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const parsed = await readBody(req, updateSettingsSchema);
   if (!parsed.ok) return parsed.response;

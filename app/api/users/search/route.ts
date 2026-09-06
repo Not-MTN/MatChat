@@ -4,6 +4,7 @@ import { searchUsers } from "@/lib/queries";
 import { DEFAULT_SEARCH_RESULTS } from "@/lib/constants";
 import { searchUsersQuerySchema } from "@/lib/validation";
 import { readQuery, requireUser, unauthorized } from "@/lib/api";
+import { enforceLimit } from "@/lib/rate-limit";
 
 /**
  * GET /api/users/search?q=…&limit=… — find people to start a chat with.
@@ -16,6 +17,11 @@ import { readQuery, requireUser, unauthorized } from "@/lib/api";
 export async function GET(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+
+  // The user directory is the natural enumeration target: one authenticated
+  // account can otherwise walk the whole member list with scripted queries.
+  const limited = await enforceLimit(db, "userSearch", `user:${user.id}`);
+  if (limited) return limited;
 
   const parsed = readQuery(req, searchUsersQuerySchema);
   if (!parsed.ok) return parsed.response;

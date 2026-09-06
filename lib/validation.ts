@@ -1,11 +1,13 @@
 import { z } from "zod";
 import {
+  MAX_FORWARD_TARGETS,
   MAX_GROUP_MEMBERS,
   MAX_GROUP_NAME,
   MAX_MESSAGE_LENGTH,
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
   MIN_GROUP_NAME,
+  MAX_GROUP_DESCRIPTION,
 } from "@/lib/constants";
 
 /**
@@ -113,13 +115,33 @@ export const listMessagesQuerySchema = z
     after: z.iso.datetime("after must be an ISO-8601 timestamp").optional(),
     /** Id of the cursor message; breaks ties when timestamps are identical. */
     afterId: z.uuid("afterId must be a valid message id").optional(),
+    /** Keyset cursor for history: only messages OLDER than this are returned. */
+    before: z.iso.datetime("before must be an ISO-8601 timestamp").optional(),
+    /** Id of the history cursor; breaks ties when timestamps are identical. */
+    beforeId: z.uuid("beforeId must be a valid message id").optional(),
   })
   // A half-supplied cursor would silently fall back to a full reload, so reject
   // it rather than guessing.
   .refine((v) => (v.after == null) === (v.afterId == null), {
     message: "after and afterId must be provided together",
     path: ["after"],
+  })
+  .refine((v) => (v.before == null) === (v.beforeId == null), {
+    message: "before and beforeId must be provided together",
+    path: ["before"],
+  })
+  // Paging forwards and backwards at once is a caller bug, and guessing which
+  // one they meant would silently return the wrong page.
+  .refine((v) => !(v.after != null && v.before != null), {
+    message: "Provide either after or before, not both",
+    path: ["before"],
   });
+
+/** Query for GET /api/search/messages. */
+export const searchMessagesQuerySchema = z.object({
+  q: z.string().max(200).optional().default(""),
+  limit: z.coerce.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
+});
 
 /**
  * Deliberately lenient: a too-short `q` yields an empty result rather than a
@@ -134,8 +156,60 @@ export const updateSettingsSchema = z.object({
   lastSeen: z.enum(["everyone", "contacts", "nobody"]).optional(),
   readReceipts: z.boolean().optional(),
   notificationsEnabled: z.boolean().optional(),
-  privacyExtra: z.record(z.string(), z.enum(["everyone", "contacts", "nobody"])).optional(),
+  /**
+   * Extra per-field privacy scopes. The key set is closed: an open record let
+   * a client write arbitrary keys into the stored privacy JSON, which nothing
+   * would ever read — silently accepting a setting that cannot be enforced.
+   * These are exactly the fields the server gates.
+   */
+  //
+  // NOTE: z.record() with an enum key requires EVERY key to be present in Zod
+  // v4, which would reject the single-key patches the settings UI sends. A
+  // partial object is the shape that actually matches the request.
+  privacyExtra: z
+    .object({
+      photo: z.enum(["everyone", "contacts", "nobody"]),
+      bio: z.enum(["everyone", "contacts", "nobody"]),
+      phone: z.enum(["everyone", "contacts", "nobody"]),
+      birthday: z.enum(["everyone", "contacts", "nobody"]),
+      forwards: z.enum(["everyone", "contacts", "nobody"]),
+      invites: z.enum(["everyone", "contacts", "nobody"]),
+    })
+    .partial()
+    .strict()
+    .optional(),
   prefs: z.record(z.string(), z.unknown()).optional(),
+});
+
+/**
+ * A Web Push subscription as produced by PushManager.subscribe().
+ *
+ * The endpoint must be an https URL: it is a URL this server will POST to, so
+ * accepting an arbitrary string would let a caller aim our sender at anything
+ * (SSRF). Lengths are bounded because these strings are stored verbatim.
+ */
+export const pushSubscriptionSchema = z.object({
+  endpoint: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2048)
+    .refine((v) => {
+      try {
+        return new URL(v).protocol === "https:";
+      } catch {
+        return false;
+      }
+    }, "Endpoint must be an https URL"),
+  keys: z.object({
+    p256dh: z.string().trim().min(1).max(512),
+    auth: z.string().trim().min(1).max(512),
+  }),
+});
+
+/** Unsubscribing needs only the endpoint; ownership is checked server-side. */
+export const pushUnsubscribeSchema = z.object({
+  endpoint: z.string().trim().min(1).max(2048),
 });
 
 /** Minimum password length (must match Better Auth's default of 8). */
@@ -342,8 +416,89 @@ export const importContactsSchema = z.object({
   people: z.array(importContactSchema).min(1, "No contacts to import").max(MAX_IMPORT_CONTACTS),
 });
 
+/**
+ * Forward a message into other chats.
+ *
+ * Targets are uuids and capped; the route still checks membership on every one
+ * of them — this only rejects the obviously malformed before touching the DB.
+ */
+export const forwardMessageSchema = z.object({
+  chatIds: z
+    .array(z.uuid("Each target must be a valid chat id"))
+    .min(1, "Pick at least one chat")
+    .max(MAX_FORWARD_TARGETS, `You can forward to at most ${MAX_FORWARD_TARGETS} chats at once`),
+});
+
+/** Query for the window of messages surrounding one message (jump-to). */
+export const messageContextQuerySchema = z.object({
+  chatId: z.uuid("chatId must be a valid chat id"),
+  messageId: z.uuid("messageId must be a valid message id"),
+  radius: z.coerce.number().int().min(1).max(MAX_MESSAGES_PER_PAGE).optional(),
+});
+
 /** Edit a saved contact's private nickname/note. */
 export const updateContactSchema = z.object({
   nickname: z.string().trim().max(64, "Nickname cannot exceed 64 characters").optional(),
   note: z.string().trim().max(500, "Note cannot exceed 500 characters").optional(),
+});
+
+/**
+ * Update a group's description, photo and/or permissions. Every field is
+ * optional; at least one must be present so an empty PATCH is a clear 400
+ * rather than a silent no-op.
+ */
+export const updateGroupSchema = z
+  .object({
+    description: z
+      .string()
+      .trim()
+      .max(MAX_GROUP_DESCRIPTION, `Description cannot exceed ${MAX_GROUP_DESCRIPTION} characters`)
+      .nullable()
+      .optional(),
+    // An object-storage key produced by /api/uploads, or null to clear it.
+    image: z.string().trim().max(512).nullable().optional(),
+    onlyAdminsPost: z.boolean().optional(),
+    allowMembersEdit: z.boolean().optional(),
+  })
+  .refine((d) => Object.keys(d).length > 0, { message: "Nothing to update" });
+
+/** Mint an invite link. Both limits are optional (null = unlimited/never). */
+export const createInviteSchema = z.object({
+  /** Minutes from now until the link stops working. */
+  expiresInMinutes: z.number().int().positive().max(60 * 24 * 365).nullable().optional(),
+  maxUses: z.number().int().positive().max(1000).nullable().optional(),
+});
+
+/** An invite code as it appears in a link. */
+export const inviteCodeSchema = z
+  .string()
+  .trim()
+  .min(8, "Invalid invite code")
+  .max(64, "Invalid invite code")
+  .regex(/^[A-Za-z0-9_-]+$/, "Invalid invite code");
+
+/**
+ * Update a channel's description, photo and/or visibility. Mirrors
+ * updateGroupSchema but swaps the group permissions for the public/private
+ * flag, which is the only setting a broadcast channel has.
+ */
+export const updateChannelSchema = z
+  .object({
+    description: z
+      .string()
+      .trim()
+      .max(MAX_GROUP_DESCRIPTION, `Description cannot exceed ${MAX_GROUP_DESCRIPTION} characters`)
+      .nullable()
+      .optional(),
+    image: z.string().trim().max(512).nullable().optional(),
+    isPublic: z.boolean().optional(),
+  })
+  .refine((d) => Object.keys(d).length > 0, { message: "Nothing to update" });
+
+/** Report which channel posts the reader has seen. */
+export const recordViewsSchema = z.object({
+  messageIds: z
+    .array(z.uuid("Each message must be a valid id"))
+    .min(1, "Nothing to record")
+    .max(MAX_MESSAGES_PER_PAGE, "Too many messages in one report"),
 });

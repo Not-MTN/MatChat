@@ -2,30 +2,76 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { MessageAttachment } from "@/lib/chat-format";
 import { formatBytes, formatDuration } from "./uploads";
+import { MediaViewer } from "./MediaViewer";
 
 /**
  * Renders a message's attachments inside its bubble. Bytes never touch the DB —
  * every src here is the object-storage URL that /api/messages resolved for us.
  */
 
-export function MessageAttachments({ attachments, mine }: { attachments: MessageAttachment[]; mine: boolean }) {
+export function MessageAttachments({
+  attachments,
+  mine,
+  caption,
+}: {
+  attachments: MessageAttachment[];
+  mine: boolean;
+  /** The message text, shown under the image in the full-screen viewer. */
+  caption?: string | null;
+}) {
   const [idx, setIdx] = useState(0);
+  /** Index currently open in the viewer, or null when it is closed. */
+  const [viewing, setViewing] = useState<number | null>(null);
+
+  // Only photos and videos are viewable; audio and documents keep their own
+  // affordances. The viewer pages through THIS message's viewable items, so the
+  // indices it works with are indices into this list, not into `attachments`.
+  const viewable = attachments.filter((a) => a.type === "photo" || a.type === "video");
+  const openViewer = (a: MessageAttachment) => {
+    const at = viewable.findIndex((v) => v.id === a.id);
+    if (at >= 0) setViewing(at);
+  };
+
   if (attachments.length === 0) return null;
 
+  const viewer =
+    viewing !== null && viewable.length > 0 ? (
+      <MediaViewer
+        items={viewable}
+        index={viewing}
+        onIndexChange={setViewing}
+        onClose={() => setViewing(null)}
+        caption={caption}
+      />
+    ) : null;
+
   if (attachments.length === 1) {
-    return <AttachmentView a={attachments[0]} mine={mine} />;
+    return (
+      <>
+        <AttachmentView a={attachments[0]} mine={mine} onOpen={openViewer} />
+        {viewer}
+      </>
+    );
   }
 
   const tapNext = typeof document !== "undefined" && document.documentElement.dataset.tapNext !== "0";
   if (tapNext && attachments.every((a) => a.type === "photo" || a.type === "video")) {
     const a = attachments[idx % attachments.length];
     return (
-      <button type="button" className="block w-full text-left" onClick={() => setIdx((n) => (n + 1) % attachments.length)}>
-        <AttachmentView a={a} mine={mine} />
-        <span className="mt-1 block text-center text-[11px] opacity-70">
-          {idx + 1}/{attachments.length} · tap for next
-        </span>
-      </button>
+      <>
+        <div className="w-full">
+          <AttachmentView a={a} mine={mine} onOpen={openViewer} />
+          <button
+            type="button"
+            onClick={() => setIdx((n) => (n + 1) % attachments.length)}
+            aria-label="Show next attachment"
+            className="mt-1 block w-full text-center text-[11px] opacity-70 transition-opacity hover:opacity-100"
+          >
+            {idx + 1}/{attachments.length} · tap for next
+          </button>
+        </div>
+        {viewer}
+      </>
     );
   }
 
@@ -33,37 +79,62 @@ export function MessageAttachments({ attachments, mine }: { attachments: Message
   if (allImages && attachments.length <= 4) {
     const cols = 2;
     return (
-      <div className="mt-1.5 grid gap-1" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
-        {attachments.map((a) => (
-          <a key={a.id} href={a.url} target="_blank" rel="noreferrer" className="block overflow-hidden">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={a.url}
-              alt={a.filename ?? "photo"}
-              loading="lazy"
-              className="aspect-square w-full rounded-md object-cover"
-            />
-          </a>
-        ))}
-      </div>
+      <>
+        <div className="mt-1.5 grid gap-1" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+          {attachments.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              onClick={() => openViewer(a)}
+              aria-label={`Open ${a.filename ?? "photo"}`}
+              className="block overflow-hidden"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={a.url}
+                alt={a.filename ?? "photo"}
+                loading="lazy"
+                className="aspect-square w-full rounded-md object-cover"
+              />
+            </button>
+          ))}
+        </div>
+        {viewer}
+      </>
     );
   }
 
   return (
-    <div className="mt-1.5 flex flex-col gap-1.5">
-      {attachments.map((a) => (
-        <AttachmentView key={a.id} a={a} mine={mine} />
-      ))}
-    </div>
+    <>
+      <div className="mt-1.5 flex flex-col gap-1.5">
+        {attachments.map((a) => (
+          <AttachmentView key={a.id} a={a} mine={mine} onOpen={openViewer} />
+        ))}
+      </div>
+      {viewer}
+    </>
   );
 }
 
-function AttachmentView({ a, mine }: { a: MessageAttachment; mine: boolean }) {
+function AttachmentView({
+  a,
+  mine,
+  onOpen,
+}: {
+  a: MessageAttachment;
+  mine: boolean;
+  onOpen?: (a: MessageAttachment) => void;
+}) {
   switch (a.type) {
     case "photo":
       return (
         <div className="mt-1.5">
-          <a href={a.url} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl ring-1 ring-white/10">
+          <button
+            type="button"
+            onClick={() => onOpen?.(a)}
+            aria-label={`Open ${a.filename ?? "photo"}`}
+            className="block overflow-hidden rounded-xl ring-1 ring-white/10"
+          >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={a.url}
@@ -71,7 +142,7 @@ function AttachmentView({ a, mine }: { a: MessageAttachment; mine: boolean }) {
               loading="lazy"
               className="max-h-[340px] w-auto max-w-full object-cover"
             />
-          </a>
+          </button>
         </div>
       );
     case "video":
@@ -86,6 +157,18 @@ function AttachmentView({ a, mine }: { a: MessageAttachment; mine: boolean }) {
             preload="metadata"
             className={kind ? "h-full w-full object-cover" : "max-h-[360px] w-full"}
           />
+          {/* A video already has its own controls, so "expand" is a separate,
+              explicitly-labelled affordance rather than a click on the frame. */}
+          {onOpen && (
+            <button
+              type="button"
+              onClick={() => onOpen(a)}
+              aria-label="Open video full screen"
+              className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/50 text-white/85 transition-colors hover:bg-black/70 hover:text-white"
+            >
+              <ExpandGlyph />
+            </button>
+          )}
         </div>
       );
     }
@@ -226,6 +309,14 @@ function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
       </span>
       <DownloadGlyph className="shrink-0 text-white/40" />
     </a>
+  );
+}
+
+function ExpandGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+    </svg>
   );
 }
 

@@ -15,6 +15,11 @@ export const MIN_SEARCH_QUERY = 2;
 export const MAX_SEARCH_RESULTS = 20;
 export const DEFAULT_SEARCH_RESULTS = 10;
 
+/** A single message can notify at most this many mentioned people. */
+export const MAX_MENTIONS_PER_MESSAGE = 20;
+/** How many chats one forward action may target at once. */
+export const MAX_FORWARD_TARGETS = 10;
+
 /** Hard cap on a single message body. Stored in a `text` column, so this is a
  *  product/abuse limit rather than a database one. */
 export const MAX_MESSAGE_LENGTH = 4000;
@@ -39,6 +44,14 @@ export const MAX_UPLOAD_BYTES = {
   voice: 12 * 1024 * 1024,
   videoMessage: 100 * 1024 * 1024,
 } as const;
+
+/**
+ * The largest upload any kind permits. Used as a cheap pre-flight bound on a
+ * request body before it is parsed; the per-kind limit still applies after.
+ */
+export const MAX_ANY_UPLOAD_BYTES = Math.max(
+  ...Object.values(MAX_UPLOAD_BYTES)
+);
 
 /** The kind an uploaded file maps to (mirrors message/attachment kinds). */
 export type AttachmentKind =
@@ -73,13 +86,122 @@ export function maxBytesFor(kind: AttachmentKind): number {
 }
 
 /**
- * Polling intervals. These are what make conversations feel live: there is no
- * push transport yet, so an open thread asks for anything new every couple of
- * seconds and the chat list refreshes more lazily.
+ * Polling intervals — the FALLBACK path.
+ *
+ * Realtime now arrives over SSE (/api/events). Polling is kept, not deleted,
+ * because a stream can fail for reasons the app does not control: a corporate
+ * proxy that buffers text/event-stream, a browser at its per-origin connection
+ * limit, or a platform that refuses long responses. When the stream is healthy
+ * the client backs these intervals off to the "idle" values below; when it is
+ * not, it falls back to these, and the app behaves exactly as it did before.
  *
  * Polling pauses automatically when the tab is backgrounded
  * (refetchIntervalInBackground: false), so idle clients cost nothing.
  */
 export const MESSAGES_POLL_MS = 2000;
 export const CHATS_POLL_MS = 5000;
+
+/**
+ * Intervals used WHILE the SSE stream is connected.
+ *
+ * Not zero, deliberately. The stream tells us "something changed", and a missed
+ * event is invisible to the user until something else triggers a refetch, so a
+ * slow background reconcile is cheap insurance against a permanently stale
+ * thread. At these rates it is a correctness backstop, not the update path.
+ */
+export const MESSAGES_IDLE_POLL_MS = 30_000;
+export const CHATS_IDLE_POLL_MS = 60_000;
+
+/* ── Realtime (SSE) ──────────────────────────────────────────────────────── */
+
+/**
+ * How often an open stream re-checks the database for changes made by *another*
+ * server instance (see lib/realtime.ts: the Neon HTTP driver rules out
+ * LISTEN/NOTIFY, so cross-instance fan-out is polled server-side).
+ *
+ * This runs per connected client, so it is the main cost of the design. Kept
+ * well above the old 2s client poll: the in-process bus already covers the
+ * common case instantly, and moving the check server-side means one small
+ * indexed aggregate instead of a full message fetch over the network.
+ */
+export const SSE_DB_TICK_MS = 3_000;
+
+/** Keep-alive comment interval; must stay below typical 60s proxy idle timeouts. */
+export const SSE_HEARTBEAT_MS = 20_000;
+
+/**
+ * Self-imposed stream lifetime. Serverless functions are killed at a hard limit;
+ * closing first turns a truncated response into a clean EventSource reconnect.
+ * Comfortably under the route's maxDuration of 300s.
+ */
+export const SSE_MAX_STREAM_MS = 240_000;
 export const SEARCH_DEBOUNCE_MS = 250;
+
+/* ── Typing indicators ───────────────────────────────────────────────────── */
+
+/**
+ * How often a continuously-typing client re-announces itself.
+ *
+ * Typing is a heartbeat, not a toggle: a browser that crashes mid-sentence
+ * sends no "stopped", so the indicator has to expire on its own. Re-announcing
+ * at this rate keeps it alive while someone is actually typing.
+ */
+export const TYPING_PING_MS = 3_000;
+
+/**
+ * How long a typing indicator survives without a refresh.
+ *
+ * Comfortably more than one ping interval so a slow request does not make the
+ * indicator flicker, and short enough that a dead tab stops "typing" quickly.
+ */
+export const TYPING_TTL_MS = 7_000;
+
+/* ── Presence ────────────────────────────────────────────────────────────── */
+
+/**
+ * How often an open client pings POST /api/presence.
+ *
+ * Shared with lib/chat-queries.ts (the heartbeat) so the threshold below can be
+ * expressed as a multiple of it instead of being guessed in two places.
+ */
+export const PRESENCE_HEARTBEAT_MS = 25_000;
+
+/**
+ * How recent `users.last_seen` must be for a user to count as online.
+ *
+ * Presence is DERIVED from this timestamp, never from a stored boolean: a
+ * browser that is closed, crashes, or loses its network sends no "goodbye", so
+ * any flag-based model leaves people online forever (which is exactly the bug
+ * this replaces). A timestamp comparison self-heals, needs no background job,
+ * and gives every server instance the same answer.
+ *
+ * Two missed heartbeats plus a margin — long enough that a slow request or a
+ * brief tab freeze does not flicker someone offline, short enough that closing
+ * a tab clears presence in about a minute.
+ */
+export const PRESENCE_ONLINE_THRESHOLD_MS = PRESENCE_HEARTBEAT_MS * 2 + 10_000;
+
+/**
+ * How long a service message ("Ana added Ben", "Ben left") stays in the
+ * transcript. These are useful immediately after the fact and only clutter
+ * history afterwards, so they are pruned rather than kept forever.
+ */
+export const SYSTEM_MESSAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Length of the random half of an invite code. */
+export const INVITE_CODE_BYTES = 12;
+
+/** Cap on live (unrevoked) invite links per group. */
+export const MAX_INVITES_PER_CHAT = 5;
+
+/** Longest group description we accept. */
+export const MAX_GROUP_DESCRIPTION = 500;
+
+/**
+ * Subscriber ceiling for a broadcast channel.
+ *
+ * Much higher than MAX_GROUP_MEMBERS: a group is a room where everyone talks
+ * and 50 is already unwieldy, whereas a channel is an audience, and capping an
+ * audience at 50 would defeat the point of having channels at all.
+ */
+export const MAX_CHANNEL_MEMBERS = 5000;

@@ -120,11 +120,28 @@ function extFor(mime: string | null, fallback = "bin"): string {
 /**
  * Build a unique object key for an upload. The mime type lets us choose a sane
  * extension; kind is only used as a folder hint, never as an authority.
+ *
+ * When `uploaderId` is supplied the key embeds it as a path segment. That is
+ * what lets GET /api/files authorize a file the uploader has not attached to a
+ * message yet (between the upload response and the send there is no attachment
+ * row to check against, and it must still be their own file and nobody else's).
+ * The id is never trusted from the client — it comes from the server session.
  */
-export function newObjectKey(mime: string, kind?: string): string {
+export function newObjectKey(mime: string, kind?: string, uploaderId?: string): string {
   const folder = kind && /^[a-z_]+$/.test(kind) ? kind : "document";
   const id = crypto.randomUUID();
-  return `attachments/${folder}/${id}.${extFor(mime)}`;
+  const owner = uploaderId && /^[0-9a-f-]{36}$/i.test(uploaderId) ? `${uploaderId.toLowerCase()}/` : "";
+  return `attachments/${folder}/${owner}${id}.${extFor(mime)}`;
+}
+
+/**
+ * The uploader encoded in a key by newObjectKey, or null for keys written
+ * before that was introduced (those are authorized purely by attachment
+ * ownership; see the /api/files route).
+ */
+export function objectKeyUploader(key: string): string | null {
+  const m = /^attachments\/[a-z_]+\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//.exec(key);
+  return m ? m[1] : null;
 }
 
 /** Whether a key looks like one of ours (no traversal / path surprises). */
@@ -460,6 +477,111 @@ async function putDb(opts: { key: string; body: Uint8Array; contentType: string 
 /* ── Content type helpers ──────────────────────────────────────────────────── */
 
 /** Coarse type mapping from the key's extension. */
+/**
+ * Identify a file from its leading bytes.
+ *
+ * The multipart `file.type` is whatever the client chose to send, so it decides
+ * nothing on its own: an executable can claim to be image/png, and a real SVG
+ * can claim to be image/jpeg to dodge the inline-serving rules below. Sniffing
+ * the actual magic numbers is what makes the stored contentType trustworthy.
+ *
+ * Returns null for formats we do not recognise — the caller decides whether an
+ * unknown blob is acceptable (it is, for documents) rather than this guessing.
+ */
+export function sniffContentType(bytes: Uint8Array): string | null {
+  const b = bytes;
+  const starts = (...sig: number[]) =>
+    sig.length <= b.length && sig.every((v, i) => b[i] === v);
+  const ascii = (offset: number, text: string) =>
+    offset + text.length <= b.length &&
+    [...text].every((c, i) => b[offset + i] === c.charCodeAt(0));
+
+  if (starts(0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+  if (ascii(0, "GIF87a") || ascii(0, "GIF89a")) return "image/gif";
+  if (ascii(0, "RIFF") && ascii(8, "WEBP")) return "image/webp";
+  if (ascii(4, "ftypavif")) return "image/avif";
+  if (ascii(4, "ftypheic") || ascii(4, "ftypheix") || ascii(4, "ftypmif1")) return "image/heic";
+  if (starts(0x42, 0x4d)) return "image/bmp";
+
+  if (ascii(4, "ftyp")) {
+    // Every ISO-BMFF file shares this header; the brand distinguishes them.
+    if (ascii(8, "qt")) return "video/quicktime";
+    return "video/mp4";
+  }
+  if (starts(0x1a, 0x45, 0xdf, 0xa3)) {
+    // Matroska/WebM. Audio-only .weba shares the container, so the caller's
+    // declared type is allowed to refine this one.
+    return "video/webm";
+  }
+  if (ascii(0, "OggS")) return "audio/ogg";
+  if (ascii(0, "ID3") || starts(0xff, 0xfb) || starts(0xff, 0xf3) || starts(0xff, 0xf2)) {
+    return "audio/mpeg";
+  }
+  if (ascii(0, "RIFF") && ascii(8, "WAVE")) return "audio/wav";
+  if (ascii(0, "fLaC")) return "audio/flac";
+  if (ascii(0, "%PDF-")) return "application/pdf";
+  if (starts(0x50, 0x4b, 0x03, 0x04)) return "application/zip";
+
+  // Anything that looks like markup is treated as markup regardless of what it
+  // was labelled, so an SVG cannot smuggle itself in as a JPEG.
+  const head = new TextDecoder("utf-8", { fatal: false })
+    .decode(b.subarray(0, Math.min(b.length, 1024)))
+    .trimStart()
+    .toLowerCase();
+  if (head.startsWith("<?xml") || head.startsWith("<svg")) {
+    return head.includes("<svg") ? "image/svg+xml" : "application/xml";
+  }
+  if (head.startsWith("<!doctype html") || head.startsWith("<html")) return "text/html";
+
+  return null;
+}
+
+/**
+ * Content types that must never be served inline from our own origin.
+ *
+ * An SVG is a document: it can carry <script>, and a browser will happily run
+ * it in OUR origin if we hand it back as image/svg+xml, turning "upload a
+ * profile picture" into stored XSS against every viewer. HTML is the same
+ * problem without the disguise. Neither is worth supporting inline, so both are
+ * neutralised to a plain download at serve time — the bytes are still stored
+ * and still downloadable, they just cannot execute.
+ */
+const NEVER_INLINE = new Set([
+  "image/svg+xml",
+  "text/html",
+  "application/xhtml+xml",
+  "application/xml",
+  "text/xml",
+]);
+
+/**
+ * The content type to actually send, and whether it may render inline.
+ *
+ * Used by the file route so the decision lives next to the table that produced
+ * the type in the first place.
+ */
+export function safeServingType(contentType: string): {
+  contentType: string;
+  inline: boolean;
+} {
+  const base = contentType.split(";")[0].trim().toLowerCase();
+  if (NEVER_INLINE.has(base)) {
+    return { contentType: "application/octet-stream", inline: false };
+  }
+  // Only types a browser is meant to render get to render. Anything else —
+  // including the opaque application/octet-stream a neutralised or
+  // unrecognised file ends up as — is a download, so nothing can be coaxed
+  // into displaying in our origin by dressing up its file extension.
+  const inline =
+    base.startsWith("image/") ||
+    base.startsWith("video/") ||
+    base.startsWith("audio/") ||
+    base === "application/pdf" ||
+    base === "text/plain";
+  return { contentType, inline };
+}
+
 export function contentTypeForKey(key: string): string {
   const ext = key.split(".").pop()?.toLowerCase() ?? "";
   const map: Record<string, string> = {

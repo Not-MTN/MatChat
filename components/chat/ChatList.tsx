@@ -2,7 +2,7 @@
 import React, { useRef } from "react";
 import { toast } from "sonner";
 import type { ChatSummary } from "@/lib/chat-format";
-import { chatTitle, formatWhen, presenceLabel } from "@/lib/chat-format";
+import { chatTitle, formatWhen, lastMessagePreview, presenceLabel, unreadBadge } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
 import { usePrefs } from "@/components/providers";
 import { useQueryClient } from "@tanstack/react-query";
@@ -73,7 +73,12 @@ export function ChatList({
       {visible.map((c) => {
         const title = chatTitle(c);
         const presence = c.peer ? presenceLabel(c.peer) : { text: "", online: false };
-        const subtitle = c.peer
+        // The subtitle is the conversation itself. It used to show presence
+        // ("last seen 3h ago"), which is duplicated by the avatar dot and tells
+        // you nothing about what was actually said. Presence only fills in when
+        // there is no message yet.
+        const preview = lastMessagePreview(c.lastMessage, c.type);
+        const fallback = c.peer
           ? presence.online
             ? "online"
             : presence.text
@@ -84,6 +89,9 @@ export function ChatList({
             : c.type === "channel"
               ? channelSubtitle(c.memberCount)
               : "";
+        const subtitle = preview ?? fallback;
+        const unread = c.unreadCount > 0;
+        const badge = unreadBadge(c.unreadCount);
         const active = activeId === c.id;
         const three = prefs.chatListView === "three";
 
@@ -113,17 +121,38 @@ export function ChatList({
                     </span>
                   ) : null}
                 </span>
-                <span className="mt-0.5 flex items-center gap-1 text-[13px] text-mist">
-                  <span className="truncate">{subtitle || (c.peer?.bio ? c.peer.bio : "\u00a0")}</span>
+                <span className="mt-0.5 flex items-center gap-1 text-[13px]">
+                  <span
+                    className={`truncate ${unread ? "font-medium text-ink/80" : "text-mist"}`}
+                  >
+                    {subtitle || (c.peer?.bio ? c.peer.bio : "\u00a0")}
+                  </span>
                 </span>
                 {three && c.peer?.bio ? (
                   <span className="mt-0.5 block truncate text-[12px] text-fog">{c.peer.bio}</span>
                 ) : null}
               </span>
               <span className="flex shrink-0 flex-col items-end gap-1 pr-1">
-                <span className={`text-[11px] font-medium ${presence.online ? "text-accent" : "text-fog"}`}>
+                <span className={`text-[11px] font-medium ${unread ? "text-accent" : "text-fog"}`}>
                   {formatWhen(c.lastMessageAt ?? c.createdAt)}
                 </span>
+                {/*
+                  A muted chat still counts its unread messages — muting silences
+                  notifications, it does not mean "pretend nothing happened" — but
+                  the badge is rendered quietly so it does not demand attention.
+                */}
+                {unread ? (
+                  <span
+                    aria-label={`${c.unreadCount} unread ${c.unreadCount === 1 ? "message" : "messages"}`}
+                    className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${
+                      c.isMuted ? "bg-white/[0.14] text-mist" : "bg-accent text-white"
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                ) : (
+                  <span className="h-5" aria-hidden="true" />
+                )}
               </span>
             </button>
           </SwipeRow>

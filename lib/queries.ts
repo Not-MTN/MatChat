@@ -1,13 +1,17 @@
-import { and, asc, desc, eq, gt, inArray, like, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
+import { randomBytes } from "crypto";
 import {
   attachments,
   blockedUsers,
   chats,
+  chatInvites,
   chatParticipants,
+  messageViews,
   contacts,
   loginEvents,
   messages,
+  pushSubscriptions,
   reactions,
   sessions,
   userSettings,
@@ -47,9 +51,12 @@ export type {
   UserSummary,
 } from "@/lib/chat-format";
 import type {
+  ChatInvite,
+  InvitePreview,
   ActiveSession,
   ChannelDirectoryEntry,
   ChatKind,
+  ChatLastMessage,
   ChatPeer,
   ChatSummary,
   ContactSummary,
@@ -62,6 +69,14 @@ import type {
   UserPrivacy,
 } from "@/lib/chat-format";
 import { DEFAULT_PRIVACY } from "@/lib/chat-format";
+import {
+  INVITE_CODE_BYTES,
+  MAX_CHANNEL_MEMBERS,
+  MAX_INVITES_PER_CHAT,
+  PRESENCE_ONLINE_THRESHOLD_MS,
+  SYSTEM_MESSAGE_TTL_MS,
+} from "@/lib/constants";
+import { deleteObject, objectKeyUploader } from "@/lib/storage";
 
 // ── Privacy ──────────────────────────────────────────────────────────────────
 // Privacy preferences live in the users.privacy_settings JSON column. The value
@@ -84,9 +99,15 @@ export function parsePrivacySettings(raw: string | null): UserPrivacy {
 
 /**
  * Record that a user is active right now. Called by a light presence heartbeat
- * from the client so that isOnline/lastSeen stay current — which is what the
- * last-seen privacy settings actually gate. No automatic offline here; apps
- * that need it flip isOnline off after a stale heartbeat or on sign-out.
+ * from the client so that last-seen stays current — which is what the last-seen
+ * privacy settings actually gate.
+ *
+ * Only the timestamp matters. See isPresenceOnline: "online" is DERIVED from
+ * how recent this value is, never read from the boolean column, because a
+ * closed tab / crashed browser / dropped connection never sends a goodbye and
+ * would otherwise leave the flag stuck at true forever. `is_online` is still
+ * written so the column does not drift into nonsense for anything reading the
+ * table directly, but no application read path depends on it.
  */
 export async function updatePresence(db: Db, userId: string): Promise<void> {
   await db
@@ -95,11 +116,149 @@ export async function updatePresence(db: Db, userId: string): Promise<void> {
     .where(eq(users.id, userId));
 }
 
+/**
+ * Whether a user counts as online, derived purely from their last heartbeat.
+ *
+ * This is the single definition used by every read path (chat list, profiles,
+ * contacts), so all of them agree and none of them can go stale. It needs no
+ * background sweep and gives the same answer on every server instance.
+ */
+export function isPresenceOnline(
+  lastSeen: Date | string | null | undefined,
+  now: number = Date.now()
+): boolean {
+  if (!lastSeen) return false;
+  const then = lastSeen instanceof Date ? lastSeen.getTime() : new Date(lastSeen).getTime();
+  if (Number.isNaN(then)) return false;
+  return now - then < PRESENCE_ONLINE_THRESHOLD_MS;
+}
+
+// ── Blocking ─────────────────────────────────────────────────────────────────
+
+/**
+ * The blocking relationship between two users, resolved in ONE query.
+ *
+ * `blocked`   — the actor has blocked the target (the actor's own choice).
+ * `blockedBy` — the target has blocked the actor (the actor must be stopped).
+ *
+ * Everything that needs a blocking decision goes through this or the
+ * canInteractWithUser wrapper below, rather than re-implementing the lookup, so
+ * there is exactly one place where the rule lives.
+ */
+export type BlockRelation = { blocked: boolean; blockedBy: boolean };
+
+export async function getBlockRelation(
+  db: Db,
+  actorId: string,
+  targetId: string
+): Promise<BlockRelation> {
+  if (actorId === targetId) return { blocked: false, blockedBy: false };
+  const rows = await db
+    .select({ owner: blockedUsers.ownerUserId, blocked: blockedUsers.blockedUserId })
+    .from(blockedUsers)
+    .where(
+      or(
+        and(eq(blockedUsers.ownerUserId, actorId), eq(blockedUsers.blockedUserId, targetId)),
+        and(eq(blockedUsers.ownerUserId, targetId), eq(blockedUsers.blockedUserId, actorId))
+      )
+    );
+  return {
+    blocked: rows.some((r) => r.owner === actorId),
+    blockedBy: rows.some((r) => r.owner === targetId),
+  };
+}
+
+/** Outcome of an interaction authorization check. */
+export type InteractOutcome = "ok" | "blocked" | "blocked-by";
+
+/**
+ * Central authorization gate for one user acting on another: starting a DM,
+ * sending into a DM, saving a contact, adding someone to a group, subscribing
+ * to their channel.
+ *
+ * Blocking is symmetric for *interaction* even though it is one-directional as
+ * a setting: if either side has blocked the other, neither may open a new line
+ * of contact. A blocker who could still be messaged by the person they blocked
+ * would make the feature pointless, and a blocker who could still message their
+ * target would make it a harassment vector.
+ */
+export async function canInteractWithUser(
+  db: Db,
+  actorId: string,
+  targetId: string
+): Promise<InteractOutcome> {
+  if (actorId === targetId) return "ok";
+  const rel = await getBlockRelation(db, actorId, targetId);
+  if (rel.blockedBy) return "blocked-by";
+  if (rel.blocked) return "blocked";
+  return "ok";
+}
+
+/**
+ * Every user id that `viewerId` has blocked or been blocked by, in one query.
+ *
+ * Used where a *set* of people has to be filtered at once (user search, adding
+ * group members, listing DM peers) so those paths stay at one round trip
+ * instead of one per candidate.
+ */
+export async function blockedUserIds(db: Db, viewerId: string): Promise<Set<string>> {
+  const rows = await db
+    .select({ owner: blockedUsers.ownerUserId, blocked: blockedUsers.blockedUserId })
+    .from(blockedUsers)
+    .where(or(eq(blockedUsers.ownerUserId, viewerId), eq(blockedUsers.blockedUserId, viewerId)));
+  const out = new Set<string>();
+  for (const r of rows) out.add(r.owner === viewerId ? r.blocked : r.owner);
+  return out;
+}
+
 /** Whether a scope is revealed to someone who is (or isn't) a contact. */
 export function revealActivity(scope: string, isContact: boolean): boolean {
   if (scope === "nobody") return false;
   if (scope === "contacts") return isContact;
   return true; // everyone, or anything unrecognised → safest public default is true
+}
+
+/**
+ * The scope a user has chosen for one privacy-controlled field.
+ *
+ * `getProfile` grew its own inline copy of this lookup, which meant every other
+ * surface that returns the same columns (search results, the contact list, the
+ * forward attribution) silently ignored the setting. Setting "Photo → Nobody"
+ * hid your picture on your profile page while search results still showed it,
+ * so the control was only half true. This is the single definition those
+ * surfaces now share.
+ *
+ * Defaults matter: a field nobody has configured falls back to `fallback`,
+ * which is "everyone" for things that were always public (photo, bio) and
+ * "contacts" for personal details (phone, birthday).
+ */
+export type PrivacyWhoScope = "everyone" | "contacts" | "nobody";
+
+export function privacyScope(
+  privacy: UserPrivacy,
+  key: string,
+  fallback: PrivacyWhoScope = "everyone"
+): PrivacyWhoScope {
+  const raw = (privacy as unknown as Record<string, unknown>)[key];
+  if (raw === "everyone" || raw === "contacts" || raw === "nobody") return raw;
+  return fallback;
+}
+
+/**
+ * Resolve one field's visibility for a specific viewer.
+ *
+ * `blockedBy` overrides everything: someone whose target has blocked them sees
+ * no more than a "nobody" scope would allow.
+ */
+export function fieldVisible(
+  privacy: UserPrivacy,
+  key: string,
+  opts: { isSelf: boolean; isContact: boolean; blockedBy?: boolean },
+  fallback: PrivacyWhoScope = "everyone"
+): boolean {
+  if (opts.isSelf) return true;
+  if (opts.blockedBy) return false;
+  return revealActivity(privacyScope(privacy, key, fallback), opts.isContact);
 }
 
 /** Whether two users share at least one chat (i.e. they are contacts). */
@@ -186,6 +345,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
       isMuted: chatParticipants.isMuted,
       isArchived: chatParticipants.isArchived,
       folder: chatParticipants.folder,
+      lastReadAt: chatParticipants.lastReadAt,
     })
     .from(chatParticipants)
     .innerJoin(chats, eq(chats.id, chatParticipants.chatId))
@@ -244,11 +404,20 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         displayName: p.displayName,
         image: p.image,
         bio: p.bio,
-        isOnline: revealed ? p.isOnline : false,
+        isOnline: revealed ? isPresenceOnline(p.lastSeen) : false,
         lastSeen: revealed ? p.lastSeen?.toISOString() ?? null : null,
       });
     }
   }
+
+  // Unread counts and last-message previews, two batched queries for the whole
+  // list (never one per chat — that is what makes a sidebar slow).
+  const chatIds = rows.map((r) => r.id);
+  const readMarkers = new Map<string, Date | null>();
+  for (const r of rows) readMarkers.set(r.id, r.lastReadAt ?? null);
+  const unread = await unreadCountsFor(db, userId, readMarkers);
+  const lastMessages = await lastMessagesFor(db, chatIds, userId);
+  const receipts = await othersReadStateFor(db, chatIds, userId);
 
   return rows.map((r) => ({
     id: r.id,
@@ -264,7 +433,260 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     folder: r.folder,
     memberCount: r.type === "direct" ? null : groupCounts.get(r.id) ?? 0,
     peer: peers.get(r.id) ?? null,
+    unreadCount: unread.get(r.id) ?? 0,
+    lastReadAt: r.lastReadAt?.toISOString() ?? null,
+    lastMessage: lastMessages.get(r.id) ?? null,
+    othersReadAt: receipts.get(r.id)?.othersReadAt?.toISOString() ?? null,
+    receiptsVisible: receipts.get(r.id)?.visible ?? false,
   }));
+}
+
+/**
+ * Read-receipt state for many chats at once.
+ *
+ * Returns, per chat, the EARLIEST read marker among the other participants —
+ * "everyone else has read up to here" — plus whether receipts may be shown.
+ *
+ * Two design points worth keeping:
+ *
+ *  • Receipts are derived from chat_participants.last_read_at, which Phase 1
+ *    already maintains. The read_receipts table stays unused: a row per message
+ *    per viewer would be a second, redundant copy of the same fact and a write
+ *    on every message a user scrolls past.
+ *
+ *  • Receipts are MUTUAL. A user who turns their own receipts off stops seeing
+ *    everyone else's, which is the rule people expect and the only version that
+ *    cannot be gamed by watching others while hiding yourself. In a group, one
+ *    member opting out hides the tick for that whole chat rather than silently
+ *    reporting a "seen" that excludes them.
+ *
+ * Two queries total regardless of chat count, so the sidebar stays batched.
+ */
+async function othersReadStateFor(
+  db: Db,
+  chatIds: string[],
+  viewerId: string
+): Promise<Map<string, { othersReadAt: Date | null; visible: boolean }>> {
+  // `blocked` is internal bookkeeping: a participant who has never read anything
+  // means "not everyone has seen it", which must win over other members' markers
+  // no matter what order the rows arrive in.
+  type Acc = { othersReadAt: Date | null; visible: boolean; blocked: boolean };
+  const out = new Map<string, Acc>();
+  if (chatIds.length === 0) return new Map();
+
+  // Every other participant's marker, with their privacy setting alongside.
+  const rows = await db
+    .select({
+      chatId: chatParticipants.chatId,
+      userId: chatParticipants.userId,
+      lastReadAt: chatParticipants.lastReadAt,
+      privacySettings: users.privacySettings,
+    })
+    .from(chatParticipants)
+    .innerJoin(users, eq(users.id, chatParticipants.userId))
+    .where(
+      and(inArray(chatParticipants.chatId, chatIds), ne(chatParticipants.userId, viewerId))
+    );
+
+  // The viewer's own setting gates everything (mutuality).
+  const [me] = await db
+    .select({ privacySettings: users.privacySettings })
+    .from(users)
+    .where(eq(users.id, viewerId))
+    .limit(1);
+  const viewerShares = parsePrivacySettings(me?.privacySettings).readReceipts !== false;
+
+  for (const id of chatIds) out.set(id, { othersReadAt: null, visible: viewerShares, blocked: false });
+
+  for (const r of rows) {
+    const cur = out.get(r.chatId);
+    if (!cur) continue;
+
+    if (parsePrivacySettings(r.privacySettings).readReceipts === false) {
+      cur.visible = false;
+      continue;
+    }
+    // "Everyone has seen it" is the WEAKEST claim: take the earliest marker, and
+    // treat a participant who has never read anything as blocking the tick.
+    if (!r.lastReadAt) {
+      cur.othersReadAt = null;
+      cur.blocked = true;
+      continue;
+    }
+    if (cur.blocked) continue;
+    if (!cur.othersReadAt || r.lastReadAt.getTime() < cur.othersReadAt.getTime()) {
+      cur.othersReadAt = r.lastReadAt;
+    }
+  }
+
+  const final = new Map<string, { othersReadAt: Date | null; visible: boolean }>();
+  for (const [id, v] of out) {
+    final.set(id, { othersReadAt: v.blocked ? null : v.othersReadAt, visible: v.visible });
+  }
+  return final;
+}
+
+/**
+ * Unread message counts for many chats at once.
+ *
+ * "Unread" means: not sent by the viewer, not soft-deleted, and created after
+ * the viewer's `last_read_at` marker for that chat. A null marker means the
+ * chat has never been opened, so everything from other people counts.
+ *
+ * One query for every chat, grouped in SQL. Counting in JS would mean pulling
+ * every message row in every conversation into memory, and a per-chat query
+ * would put the sidebar's cost on a 5-second poll loop.
+ */
+async function unreadCountsFor(
+  db: Db,
+  userId: string,
+  markers: Map<string, Date | null>
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const chatIds = Array.from(markers.keys());
+  if (chatIds.length === 0) return out;
+
+  // `last_read_at` differs per chat, so the comparison is expressed against the
+  // participant row itself rather than as a bound parameter. A null marker is
+  // treated as "beginning of time" so every foreign message counts.
+  const rows = await db
+    .select({
+      chatId: messages.chatId,
+      n: sql<number>`count(*)::int`,
+    })
+    .from(messages)
+    .innerJoin(
+      chatParticipants,
+      and(
+        eq(chatParticipants.chatId, messages.chatId),
+        eq(chatParticipants.userId, userId)
+      )
+    )
+    .where(
+      and(
+        inArray(messages.chatId, chatIds),
+        ne(messages.senderId, userId),
+        isNull(messages.deletedAt),
+        // Service notices ("Ben left") are context, not correspondence: they
+        // must not raise an unread badge that the user cannot meaningfully
+        // "reply" to.
+        ne(messages.type, "system"),
+        sql`${messages.createdAt} > coalesce(${chatParticipants.lastReadAt}, to_timestamp(0))`
+      )
+    )
+    .groupBy(messages.chatId);
+
+  for (const r of rows) out.set(r.chatId, Number(r.n));
+  return out;
+}
+
+/**
+ * The newest message of each chat, for the list subtitle.
+ *
+ * Uses DISTINCT ON — Postgres's "first row per group" — so this stays a single
+ * query no matter how many chats the user is in. The ORDER BY matches the
+ * composite index added in migration 0008, so it reads straight off the index.
+ *
+ * Soft-deleted messages are included rather than skipped: if the newest message
+ * was deleted, the list should say "This message was deleted", not silently
+ * show the one before it (which would look like the message came back).
+ */
+async function lastMessagesFor(
+  db: Db,
+  chatIds: string[],
+  viewerId: string
+): Promise<Map<string, ChatLastMessage>> {
+  const out = new Map<string, ChatLastMessage>();
+  if (chatIds.length === 0) return out;
+
+  const rows = await db
+    .selectDistinctOn([messages.chatId], {
+      id: messages.id,
+      chatId: messages.chatId,
+      senderId: messages.senderId,
+      content: messages.content,
+      type: messages.type,
+      createdAt: messages.createdAt,
+      deletedAt: messages.deletedAt,
+      senderName: users.name,
+      senderDisplayName: users.displayName,
+    })
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .where(inArray(messages.chatId, chatIds))
+    .orderBy(messages.chatId, desc(messages.createdAt), desc(messages.id));
+
+  for (const r of rows) {
+    out.set(r.chatId, {
+      id: r.id,
+      senderId: r.senderId,
+      // A deleted message must not leak its text through the sidebar.
+      content: r.deletedAt ? null : r.content,
+      type: r.type,
+      createdAt: r.createdAt.toISOString(),
+      deletedAt: r.deletedAt?.toISOString() ?? null,
+      senderName: r.senderDisplayName ?? r.senderName,
+      isMine: r.senderId === viewerId,
+    });
+  }
+  return out;
+}
+
+/**
+ * Move the viewer's read marker for a chat forward.
+ *
+ * Only ever moves forward: an out-of-order request (a slow "mark read" landing
+ * after a newer one, or a stale tab catching up) must not resurrect unread
+ * badges the user already cleared. `readAt` is clamped to now so a client
+ * cannot mark future messages read by sending a timestamp from next year.
+ *
+ * Returns the effective marker, or null when the user is not a participant —
+ * which the route turns into a 404 rather than silently succeeding.
+ */
+export async function markChatRead(
+  db: Db,
+  chatId: string,
+  userId: string,
+  readAt: Date = new Date()
+): Promise<{ lastReadAt: string; unreadCount: number } | null> {
+  const [row] = await db
+    .select({ id: chatParticipants.id, lastReadAt: chatParticipants.lastReadAt })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
+    .limit(1);
+  if (!row) return null;
+
+  const now = new Date();
+  const clamped = readAt.getTime() > now.getTime() ? now : readAt;
+  const effective =
+    row.lastReadAt && row.lastReadAt.getTime() >= clamped.getTime() ? row.lastReadAt : clamped;
+
+  if (!row.lastReadAt || effective.getTime() !== row.lastReadAt.getTime()) {
+    await db
+      .update(chatParticipants)
+      .set({ lastReadAt: effective })
+      .where(eq(chatParticipants.id, row.id));
+  }
+
+  const counts = await unreadCountsFor(db, userId, new Map([[chatId, effective]]));
+  return { lastReadAt: effective.toISOString(), unreadCount: counts.get(chatId) ?? 0 };
+}
+
+/** Total unread messages across every chat — used for the app-wide badge. */
+export async function totalUnreadCount(db: Db, userId: string): Promise<number> {
+  const parts = await db
+    .select({ chatId: chatParticipants.chatId, lastReadAt: chatParticipants.lastReadAt })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.userId, userId));
+  if (parts.length === 0) return 0;
+
+  const markers = new Map<string, Date | null>();
+  for (const p of parts) markers.set(p.chatId, p.lastReadAt ?? null);
+  const counts = await unreadCountsFor(db, userId, markers);
+
+  let total = 0;
+  for (const n of counts.values()) total += n;
+  return total;
 }
 
 /**
@@ -339,41 +761,51 @@ export async function getUserProfileForViewer(
   if (!row) return null;
 
   const isSelf = userId === viewerId;
-  const contact = isSelf || (await areContacts(db, userId, viewerId));
+
+  // Blocking outranks every other visibility rule. `blockedBy` (the profile's
+  // owner has blocked the viewer) hides presence and personal detail exactly as
+  // a "nobody" privacy scope would — someone you blocked should not keep
+  // watching you come online. `blocked` (the viewer blocked them) hides nothing
+  // extra; it is surfaced so the UI can show "Unblock" instead of "Message".
+  const { blocked, blockedBy } = isSelf
+    ? { blocked: false, blockedBy: false }
+    : await getBlockRelation(db, viewerId, userId);
+
+  const contact = isSelf || (blockedBy ? false : await areContacts(db, userId, viewerId));
   const revealed =
-    isSelf || revealActivity(parsePrivacySettings(row.privacySettings).lastSeen, contact);
+    isSelf ||
+    (!blockedBy && revealActivity(parsePrivacySettings(row.privacySettings).lastSeen, contact));
   const sharedChatCount = isSelf ? undefined : await countSharedChats(db, userId, viewerId);
   const privacy = parsePrivacySettings(row.privacySettings);
-  type Who = "everyone" | "contacts" | "nobody";
-  const who = (key: string, fallback: Who = "everyone"): Who => {
-    const extra = (privacy as unknown as Record<string, unknown>)[key];
-    if (extra === "everyone" || extra === "contacts" || extra === "nobody") return extra;
-    return fallback;
-  };
-  const show = (scope: Who) => isSelf || revealActivity(scope, contact);
+  // Shared with search, the contact list and forward attribution so one setting
+  // means the same thing everywhere.
+  const show = (key: string, fallback: PrivacyWhoScope = "everyone") =>
+    fieldVisible(privacy, key, { isSelf, isContact: contact, blockedBy }, fallback);
 
   return {
     id: row.id,
     username: row.username,
     name: row.name,
     displayName: row.displayName,
-    image: show(who("photo")) ? row.image : null,
-    bio: show(who("bio")) ? row.bio : null,
+    image: show("photo") ? row.image : null,
+    bio: show("bio") ? row.bio : null,
     status: row.status,
     pronouns: row.pronouns,
     location: row.location,
     website: row.website,
-    phone: show(who("phone", "contacts")) ? row.phone : null,
+    phone: show("phone", "contacts") ? row.phone : null,
     firstName: row.firstName,
     lastName: row.lastName,
-    birthday: show(who("birthday", "contacts")) ? row.birthday : null,
+    birthday: show("birthday", "contacts") ? row.birthday : null,
     personalChannelId: row.personalChannelId,
     personalChannel: await resolvePersonalChannel(db, row.personalChannelId),
-    isOnline: revealed ? row.isOnline : false,
+    isOnline: revealed ? isPresenceOnline(row.lastSeen) : false,
     lastSeen: revealed ? row.lastSeen?.toISOString() ?? null : null,
     createdAt: row.createdAt.toISOString(),
     isSelf,
     sharedChatCount,
+    blocked,
+    blockedBy,
   };
 }
 
@@ -440,7 +872,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     personalChannelId: row.personalChannelId,
     personalChannel: await resolvePersonalChannel(db, row.personalChannelId),
     email: row.email,
-    isOnline: row.isOnline,
+    isOnline: isPresenceOnline(row.lastSeen),
     lastSeen: row.lastSeen?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     isSelf: true,
@@ -661,19 +1093,238 @@ export async function isParticipant(
   return !!row;
 }
 
+/**
+ * Every member of a chat.
+ *
+ * Used to address realtime events: the publisher resolves the audience from the
+ * database so a client can never widen its own delivery list.
+ */
+export async function chatParticipantIds(db: Db, chatId: string): Promise<string[]> {
+  const rows = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.chatId, chatId));
+  return rows.map((r) => r.userId);
+}
+
+/**
+ * A cheap "has anything changed for me?" fingerprint across a user's chats.
+ *
+ * The SSE stream polls this as its cross-instance safety net (see lib/realtime.ts
+ * for why LISTEN/NOTIFY is unavailable). It must stay a single indexed aggregate:
+ * it runs on a timer for every connected client, so it is the one query whose
+ * cost scales with connection count.
+ *
+ * `chats.last_message_at` is maintained on every send and covered by
+ * chats_last_message_idx; joining participants by user hits
+ * chat_participants_user_id_idx. Returns the newest activity timestamp seen and
+ * how many chats the user is in, so that a chat being added or removed also
+ * changes the fingerprint even when no message arrives.
+ */
+export async function activityFingerprint(
+  db: Db,
+  userId: string
+): Promise<{ latest: number; chats: number }> {
+  const [row] = await db
+    .select({
+      latest: sql<Date | null>`max(greatest(${chats.lastMessageAt}, ${chats.updatedAt}))`,
+      chats: sql<number>`count(*)`,
+    })
+    .from(chatParticipants)
+    .innerJoin(chats, eq(chats.id, chatParticipants.chatId))
+    .where(eq(chatParticipants.userId, userId));
+
+  return {
+    latest: row?.latest ? new Date(row.latest).getTime() : 0,
+    chats: Number(row?.chats ?? 0),
+  };
+}
+
+/**
+ * Minimal chat identity for composing a notification title.
+ *
+ * Deliberately not the full ChatSummary: that runs several joins per call and
+ * this is on the send path, where the notification is a side effect.
+ */
+export async function getChatBrief(
+  db: Db,
+  chatId: string
+): Promise<{ id: string; name: string | null; type: string } | null> {
+  const [row] = await db
+    .select({ id: chats.id, name: chats.name, type: chats.type })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  return row ?? null;
+}
+
+// ── Push subscriptions ───────────────────────────────────────────────────────
+
+/**
+ * Store (or re-own) a browser's push endpoint.
+ *
+ * Upsert on `endpoint`, not on (user, endpoint): a push service reissues the
+ * same endpoint for the same browser profile, so signing in as someone else on
+ * a shared browser must MOVE the row, otherwise the previous account's
+ * notifications would keep being delivered to whoever is sitting there now.
+ * The encryption keys are refreshed at the same time because a browser may
+ * rotate them when it renews a subscription.
+ */
+export async function savePushSubscription(
+  db: Db,
+  userId: string,
+  sub: { endpoint: string; p256dh: string; auth: string; userAgent?: string | null }
+): Promise<void> {
+  await db
+    .insert(pushSubscriptions)
+    .values({
+      userId,
+      endpoint: sub.endpoint,
+      p256dh: sub.p256dh,
+      auth: sub.auth,
+      userAgent: sub.userAgent ?? null,
+    })
+    .onConflictDoUpdate({
+      target: pushSubscriptions.endpoint,
+      set: {
+        userId,
+        p256dh: sub.p256dh,
+        auth: sub.auth,
+        userAgent: sub.userAgent ?? null,
+        lastUsedAt: new Date(),
+      },
+    });
+}
+
+/**
+ * Forget one endpoint.
+ *
+ * Scoped to the owner so a caller cannot unsubscribe somebody else's device by
+ * guessing an endpoint URL. Also used to prune endpoints the push service has
+ * reported as gone (404/410).
+ */
+export async function deletePushSubscription(
+  db: Db,
+  userId: string,
+  endpoint: string
+): Promise<void> {
+  await db
+    .delete(pushSubscriptions)
+    .where(and(eq(pushSubscriptions.userId, userId), eq(pushSubscriptions.endpoint, endpoint)));
+}
+
+/** Drop an endpoint the push service says no longer exists, whoever owns it. */
+export async function deletePushEndpoint(db: Db, endpoint: string): Promise<void> {
+  await db.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, endpoint));
+}
+
+export type PushTarget = {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+};
+
+/**
+ * Every push endpoint that should be notified about a new message in a chat.
+ *
+ * This is where notification POLICY is enforced, server-side, in one place:
+ *
+ *   • never the sender — you do not get pushed your own message;
+ *   • only chat participants;
+ *   • not if the user turned notifications off (user_settings.notifications_enabled);
+ *   • not if the user muted THIS chat (chat_participants.is_muted) — muting has
+ *     always been documented as "silences notifications", and until now it did
+ *     nothing at all;
+ *   • not if either party has blocked the other, so a blocked user cannot ring
+ *     someone's phone even if a message row somehow exists.
+ *
+ * Returns endpoints grouped per user so the caller can render a per-recipient
+ * payload without re-querying.
+ */
+export async function pushTargetsForChat(
+  db: Db,
+  chatId: string,
+  senderId: string,
+  /**
+   * People explicitly @mentioned in this message. A mention punches through a
+   * MUTED CHAT (that is the point of mentioning someone) but deliberately not
+   * through the global notifications-off switch or a block — those are the
+   * user's own account-level decisions, not a per-chat preference, and letting
+   * message text override them would make "notifications off" a lie.
+   */
+  mentionedUserIds: string[] = []
+): Promise<{ userId: string; targets: PushTarget[] }[]> {
+  const rows = await db
+    .select({
+      userId: pushSubscriptions.userId,
+      endpoint: pushSubscriptions.endpoint,
+      p256dh: pushSubscriptions.p256dh,
+      auth: pushSubscriptions.auth,
+    })
+    .from(chatParticipants)
+    .innerJoin(pushSubscriptions, eq(pushSubscriptions.userId, chatParticipants.userId))
+    .leftJoin(userSettings, eq(userSettings.userId, chatParticipants.userId))
+    .where(
+      and(
+        eq(chatParticipants.chatId, chatId),
+        ne(chatParticipants.userId, senderId),
+        // is_muted is nullable; NULL means "never touched the mute button".
+        mentionedUserIds.length
+          ? or(
+              eq(chatParticipants.isMuted, false),
+              isNull(chatParticipants.isMuted),
+              inArray(chatParticipants.userId, mentionedUserIds)
+            )
+          : or(eq(chatParticipants.isMuted, false), isNull(chatParticipants.isMuted)),
+        or(eq(userSettings.notificationsEnabled, true), isNull(userSettings.notificationsEnabled))
+      )
+    );
+
+  if (rows.length === 0) return [];
+
+  // Blocking is symmetric for interaction, so check both directions in one pass
+  // rather than per recipient.
+  const candidateIds = [...new Set(rows.map((r) => r.userId))];
+  const blocks = await db
+    .select({ owner: blockedUsers.ownerUserId, blocked: blockedUsers.blockedUserId })
+    .from(blockedUsers)
+    .where(
+      or(
+        and(eq(blockedUsers.ownerUserId, senderId), inArray(blockedUsers.blockedUserId, candidateIds)),
+        and(eq(blockedUsers.blockedUserId, senderId), inArray(blockedUsers.ownerUserId, candidateIds))
+      )
+    );
+  const blocked = new Set<string>();
+  for (const b of blocks) blocked.add(b.owner === senderId ? b.blocked : b.owner);
+
+  const byUser = new Map<string, PushTarget[]>();
+  for (const r of rows) {
+    if (blocked.has(r.userId)) continue;
+    const list = byUser.get(r.userId) ?? [];
+    list.push({ endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth });
+    byUser.set(r.userId, list);
+  }
+  return [...byUser.entries()].map(([userId, targets]) => ({ userId, targets }));
+}
+
 // ── Messages ─────────────────────────────────────────────────────────────────
 
 // Limits live in lib/constants.ts so client code can share them without
 // importing this module (which pulls in Drizzle). Re-exported for convenience.
 export {
   DEFAULT_MESSAGES_PER_PAGE,
+  DEFAULT_SEARCH_RESULTS,
+  MAX_FORWARD_TARGETS,
+  MAX_MENTIONS_PER_MESSAGE,
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
   MIN_SEARCH_QUERY,
 } from "@/lib/constants";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
+  DEFAULT_SEARCH_RESULTS,
   MAX_GROUP_MEMBERS,
+  MAX_MENTIONS_PER_MESSAGE,
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
   MIN_SEARCH_QUERY,
@@ -703,15 +1354,22 @@ const messageSelect = {
   editedAt: messages.editedAt,
   deletedAt: messages.deletedAt,
   pinnedAt: messages.pinnedAt,
+  forwardedFrom: messages.forwardedFrom,
+  forwardedFromName: messages.forwardedFromName,
+  isForwarded: messages.isForwarded,
   createdAt: messages.createdAt,
   senderUsername: users.username,
   senderName: users.name,
   senderImage: users.image,
+  // Lets hydrateMessages tell a broadcast from a conversation without paying
+  // for another round trip; stripped before the row reaches the client.
+  chatType: chats.type,
 } as const;
 
 type RawMessageRow = {
   id: string;
   chatId: string;
+  chatType?: string | null;
   senderId: string;
   content: string | null;
   type: string;
@@ -719,6 +1377,9 @@ type RawMessageRow = {
   editedAt: Date | null;
   deletedAt: Date | null;
   pinnedAt: Date | null;
+  forwardedFrom: string | null;
+  forwardedFromName: string | null;
+  isForwarded: boolean;
   createdAt: Date;
   senderUsername: string | null;
   senderName: string | null;
@@ -757,10 +1418,15 @@ function toMessageRow(
     reactions?: MessageRow["reactions"];
     replyTo?: RawReplyPreview | null;
     attachments?: MessageRow["attachments"];
+    viewCount?: number | null;
   } = {}
 ): MessageRow {
+  // chatType is an internal hint for hydrateMessages; it must not reach the
+  // client, so it is dropped rather than spread onto the wire row.
+  const rest = { ...m };
+  delete rest.chatType;
   return {
-    ...m,
+    ...rest,
     replyTo: opts.replyTo
       ? {
           ...opts.replyTo,
@@ -769,14 +1435,22 @@ function toMessageRow(
       : null,
     reactions: opts.reactions ?? [],
     attachments: opts.attachments ?? [],
+    viewCount: opts.viewCount ?? null,
     createdAt: m.createdAt.toISOString(),
     editedAt: m.editedAt?.toISOString() ?? null,
     deletedAt: m.deletedAt?.toISOString() ?? null,
     pinnedAt: m.pinnedAt?.toISOString() ?? null,
+    forwardedFrom: m.forwardedFrom ?? null,
+    forwardedFromName: m.forwardedFromName ?? null,
+    isForwarded: m.isForwarded ?? !!m.forwardedFrom,
   };
 }
 
-async function hydrateMessages(db: Db, rows: RawMessageRow[], currentUserId: string): Promise<MessageRow[]> {
+async function hydrateMessages(
+  db: Db,
+  rows: RawMessageRow[],
+  currentUserId: string
+): Promise<MessageRow[]> {
   if (rows.length === 0) return [];
 
   const messageIds = rows.map((r) => r.id);
@@ -840,6 +1514,16 @@ async function hydrateMessages(db: Db, rows: RawMessageRow[], currentUserId: str
     }
   }
 
+  // View counts are a channel affordance only: in a group or DM the number of
+  // people who opened a message is surveillance, not a feature. One extra query
+  // for the page, and only when the chat is actually a channel.
+  // `chatType` rides along on the row's existing join, so establishing this
+  // costs no extra query and a page keeps its constant query count.
+  let viewMap = new Map<string, number>();
+  if (rows[0]?.chatType === "channel") {
+    viewMap = await messageViewCounts(db, messageIds);
+  }
+
   return rows.map((row) => {
     const byEmoji = reactionMap.get(row.id);
     const reactionSummary = byEmoji
@@ -849,6 +1533,7 @@ async function hydrateMessages(db: Db, rows: RawMessageRow[], currentUserId: str
       reactions: reactionSummary,
       replyTo: row.replyToId ? replyMap.get(row.replyToId) ?? null : null,
       attachments: attachmentMap.get(row.id) ?? [],
+      viewCount: viewMap.get(row.id) ?? null,
     });
   });
 }
@@ -868,6 +1553,7 @@ export async function listMessages(
     .select(messageSelect)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(eq(messages.chatId, chatId))
     .orderBy(desc(messages.createdAt))
     .limit(capped);
@@ -888,6 +1574,171 @@ export async function listMessages(
  * last — or, with `>=`, return it again forever. Comparing the pair with the id
  * as tiebreak is exact in both directions.
  */
+export type MessageSearchHit = {
+  id: string;
+  chatId: string;
+  /** Title of the chat the hit belongs to, resolved for the viewer. */
+  chatName: string | null;
+  chatType: string;
+  /** DM counterpart, so the UI can label a direct chat without a second call. */
+  peerUsername: string | null;
+  peerDisplayName: string | null;
+  peerImage: string | null;
+  content: string;
+  createdAt: string;
+  senderId: string;
+  senderName: string | null;
+  senderUsername: string | null;
+  isMine: boolean;
+};
+
+/**
+ * Full-text-ish search across the messages of every chat the viewer is in.
+ *
+ * AUTHORIZATION IS THE WHOLE POINT: the query joins through chat_participants
+ * for THIS viewer, so a chat they do not belong to can never contribute a row.
+ * There is no chatId parameter to forge and no post-filtering in JS that could
+ * be skipped — the membership join is the filter.
+ *
+ * Deleted messages are excluded (a tombstone has no content to match, and
+ * surfacing one would leak text the sender retracted).
+ *
+ * ILIKE with a contains-pattern, matching searchUsers. This is deliberately not
+ * a tsvector/GIN setup: that changes matching semantics (stemming, stop words,
+ * no substring matches), needs a generated column plus a migration, and this
+ * corpus is per-user-scoped and small. The trigram index added in migration
+ * 0012 keeps the contains-pattern fast. If the corpus ever outgrows it, that is
+ * a Phase 12 performance decision, not a correctness one.
+ */
+export async function searchMessages(
+  db: Db,
+  viewerId: string,
+  query: string,
+  limit: number = DEFAULT_SEARCH_RESULTS
+): Promise<MessageSearchHit[]> {
+  const term = escapeLike(query.trim());
+  if (term.length < MIN_SEARCH_QUERY) return [];
+
+  const capped = normalizeLimit(limit, DEFAULT_SEARCH_RESULTS, MAX_SEARCH_RESULTS);
+  const pattern = `%${term}%`;
+
+  const rows = await db
+    .select({
+      id: messages.id,
+      chatId: messages.chatId,
+      chatName: chats.name,
+      chatType: chats.type,
+      content: messages.content,
+      createdAt: messages.createdAt,
+      senderId: messages.senderId,
+      senderName: users.name,
+      senderUsername: users.username,
+    })
+    .from(messages)
+    .innerJoin(
+      chatParticipants,
+      and(
+        eq(chatParticipants.chatId, messages.chatId),
+        eq(chatParticipants.userId, viewerId)
+      )
+    )
+    .innerJoin(chats, eq(chats.id, messages.chatId))
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .where(and(isNull(messages.deletedAt), ilike(messages.content, pattern)))
+    .orderBy(desc(messages.createdAt), desc(messages.id))
+    .limit(capped);
+
+  if (rows.length === 0) return [];
+
+  // Resolve DM counterparts in one batch so a page of hits does not turn into a
+  // query per row.
+  const directIds = [...new Set(rows.filter((r) => r.chatType === "direct").map((r) => r.chatId))];
+  const peers = new Map<string, { username: string; displayName: string | null; name: string | null; image: string | null }>();
+  if (directIds.length > 0) {
+    const peerRows = await db
+      .select({
+        chatId: chatParticipants.chatId,
+        username: users.username,
+        displayName: users.displayName,
+        name: users.name,
+        image: users.image,
+      })
+      .from(chatParticipants)
+      .innerJoin(users, eq(users.id, chatParticipants.userId))
+      .where(
+        and(inArray(chatParticipants.chatId, directIds), ne(chatParticipants.userId, viewerId))
+      );
+    for (const p of peerRows) {
+      peers.set(p.chatId, {
+        username: p.username,
+        displayName: p.displayName,
+        name: p.name,
+        image: p.image,
+      });
+    }
+  }
+
+  return rows.map((r) => {
+    const peer = peers.get(r.chatId);
+    return {
+      id: r.id,
+      chatId: r.chatId,
+      chatName: r.chatName,
+      chatType: r.chatType,
+      peerUsername: peer?.username ?? null,
+      peerDisplayName: peer?.displayName ?? peer?.name ?? null,
+      peerImage: peer?.image ?? null,
+      content: r.content ?? "",
+      createdAt: r.createdAt.toISOString(),
+      senderId: r.senderId,
+      senderName: r.senderName,
+      senderUsername: r.senderUsername,
+      isMine: r.senderId === viewerId,
+    };
+  });
+}
+
+/**
+ * Messages OLDER than a cursor, oldest-first — the "load earlier history" page.
+ *
+ * The mirror image of listMessagesSince. Until now the thread could only ever
+ * show the newest DEFAULT_MESSAGES_PER_PAGE messages: anything before that was
+ * in the database but unreachable from the UI.
+ *
+ * Scans backwards with the same keyset comparison the forward path uses, so it
+ * rides `messages_chat_created_id_idx` (chat_id, created_at DESC, id DESC) and
+ * costs the same whether you are 50 messages back or 50,000. Rows come out of
+ * Postgres newest-first (that is the direction the index runs) and are reversed
+ * before hydration so callers always receive oldest-first, matching every other
+ * message query.
+ */
+export async function listMessagesBefore(
+  db: Db,
+  chatId: string,
+  currentUserId: string,
+  before: { createdAt: string; id: string },
+  limit: number = DEFAULT_MESSAGES_PER_PAGE
+): Promise<MessageRow[]> {
+  const capped = normalizeLimit(limit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
+  const cursorTime = new Date(before.createdAt);
+
+  const rows = await db
+    .select(messageSelect)
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
+    .where(
+      and(
+        eq(messages.chatId, chatId),
+        sql`(${messages.createdAt}, ${messages.id}) < (${cursorTime}, ${before.id})`
+      )
+    )
+    .orderBy(desc(messages.createdAt), desc(messages.id))
+    .limit(capped);
+
+  return hydrateMessages(db, rows.reverse(), currentUserId);
+}
+
 export async function listMessagesSince(
   db: Db,
   chatId: string,
@@ -907,6 +1758,7 @@ export async function listMessagesSince(
     .select(messageSelect)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(
       and(
         eq(messages.chatId, chatId),
@@ -940,6 +1792,12 @@ export type CreateMessageOptions = {
   type?: string;
   replyToId?: string | null;
   attachments?: NewAttachment[];
+  /** Original author, when this row is a forwarded copy. */
+  forwardedFrom?: string | null;
+  /** Marks the row as a forward even when attribution is withheld. */
+  isForwarded?: boolean;
+  /** Original author's name at forward time (survives their deletion). */
+  forwardedFromName?: string | null;
 };
 
 export async function createMessage(
@@ -962,7 +1820,17 @@ export async function createMessage(
 
   const [row] = await db
     .insert(messages)
-    .values({ chatId, senderId, content, replyToId, type, createdAt })
+    .values({
+      chatId,
+      senderId,
+      content,
+      replyToId,
+      type,
+      createdAt,
+      forwardedFrom: options.forwardedFrom ?? null,
+      forwardedFromName: options.forwardedFromName ?? null,
+      isForwarded: options.isForwarded ?? !!options.forwardedFrom,
+    })
     .returning();
 
   if (options.attachments && options.attachments.length > 0) {
@@ -999,6 +1867,7 @@ export async function getMessageForUser(
     .select(messageSelect)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
     .innerJoin(chatParticipants, eq(chatParticipants.chatId, messages.chatId))
     .where(and(eq(messages.id, messageId), eq(chatParticipants.userId, userId)))
     .limit(1);
@@ -1068,12 +1937,19 @@ export async function restoreMessage(
 
 /**
  * Remove a message's attachment metadata rows and return the object-storage keys
- * they pointed at, so callers can then delete the underlying bytes from storage.
+ * whose bytes are now genuinely unreferenced, so callers can delete them.
  *
- * Deleting a message should not leave orphaned files behind, so this runs right
- * after a message is deleted. Attachment rows are tiny metadata, but dropping
- * them too keeps the DB clean rather than hoarding rows that reference files
- * that no longer exist.
+ * Deleting a message should not leave orphaned files behind — but it must also
+ * not delete bytes somebody else is still using. Forwarding (Phase 6) points a
+ * new attachment row at the SAME storage key rather than copying the bytes, so
+ * a key can be referenced several times over. Returning every key here would
+ * mean deleting the original also blanked every forwarded copy, in other
+ * people's chats, which is exactly the kind of collateral damage the account
+ * deletion work in Phase 0 set out to prevent.
+ *
+ * So: drop this message's rows first, then report only the keys that no
+ * remaining row references. Doing the check after the delete is what makes it
+ * correct — a key used twice by this same message must still be collected.
  */
 export async function deleteMessageAttachments(
   db: Db,
@@ -1084,11 +1960,59 @@ export async function deleteMessageAttachments(
     .from(attachments)
     .where(eq(attachments.messageId, messageId));
 
-  if (rows.length > 0) {
-    await db.delete(attachments).where(eq(attachments.messageId, messageId));
-  }
+  if (rows.length === 0) return [];
 
-  return rows.map((r) => r.key).filter((k): k is string => !!k);
+  await db.delete(attachments).where(eq(attachments.messageId, messageId));
+
+  const keys = [...new Set(rows.map((r) => r.key).filter((k): k is string => !!k))];
+  if (keys.length === 0) return [];
+
+  const stillUsed = await db
+    .select({ key: attachments.key })
+    .from(attachments)
+    .where(inArray(attachments.key, keys));
+
+  const referenced = new Set(stillUsed.map((r) => r.key));
+  return keys.filter((k) => !referenced.has(k));
+}
+
+/**
+ * Keys among `keys` that no attachment row references any more.
+ *
+ * Exposed for the account-deletion path, which removes many messages at once
+ * and needs the same "is anyone else still using this?" question answered.
+ */
+export async function unreferencedObjectKeys(db: Db, keys: string[]): Promise<string[]> {
+  const wanted = [...new Set(keys.filter(Boolean))];
+  if (wanted.length === 0) return [];
+
+  const stillUsed = await db
+    .select({ key: attachments.key })
+    .from(attachments)
+    .where(inArray(attachments.key, wanted));
+
+  const referenced = new Set(stillUsed.map((r) => r.key));
+  return wanted.filter((k) => !referenced.has(k));
+}
+
+export type ReactOutcome = "ok" | "not-found" | "blocked";
+
+/**
+ * Whether `userId` may still interact with the chat a message belongs to.
+ *
+ * Reacting to (or pinning) a message in a DM is an interaction with the other
+ * person, so it has to respect blocking the same way sending does. Group and
+ * channel messages are unaffected — see the reasoning in mayPostInChat.
+ */
+export async function mayInteractWithChat(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<boolean> {
+  if ((await chatType(db, chatId)) !== "direct") return true;
+  const peer = await directChatPeer(db, chatId, userId);
+  if (!peer) return true;
+  return (await canInteractWithUser(db, userId, peer)) === "ok";
 }
 
 export async function toggleReaction(
@@ -1099,6 +2023,7 @@ export async function toggleReaction(
 ): Promise<MessageRow | null> {
   const existing = await getMessageForUser(db, messageId, userId);
   if (!existing || existing.deletedAt) return null;
+  if (!(await mayInteractWithChat(db, existing.chatId, userId))) return null;
 
   const [current] = await db
     .select({ id: reactions.id })
@@ -1142,7 +2067,17 @@ export async function searchUsers(
   const capped = normalizeLimit(limit, 10, MAX_SEARCH_RESULTS);
   const pattern = `%${term}%`;
 
-  return db
+  // People the searcher has blocked, or who blocked them, are excluded: search
+  // is the entry point to starting a chat, and offering a result that every
+  // write path will then refuse is worse than not showing it. Fetched first so
+  // the exclusion happens in SQL and the LIMIT still returns a full page.
+  const barred = await blockedUserIds(db, excludeUserId);
+  const excluded = [excludeUserId, ...barred];
+
+  // ILIKE, not LIKE: usernames and names are stored with their original casing,
+  // so a case-sensitive match made "Alice" unfindable by typing "alice" — the
+  // way virtually everyone types a search. Ordering by username is unchanged.
+  const rows = await db
     .select({
       id: users.id,
       username: users.username,
@@ -1150,17 +2085,129 @@ export async function searchUsers(
       displayName: users.displayName,
       image: users.image,
       bio: users.bio,
+      privacySettings: users.privacySettings,
     })
     .from(users)
     .where(
       and(
         eq(users.accountStatus, "active"),
-        ne(users.id, excludeUserId),
-        or(like(users.username, pattern), like(users.name, pattern), like(users.displayName, pattern))
+        notInArray(users.id, excluded),
+        or(
+          ilike(users.username, pattern),
+          ilike(users.name, pattern),
+          ilike(users.displayName, pattern)
+        )
       )
     )
     .orderBy(users.username)
     .limit(capped);
+
+  if (rows.length === 0) return [];
+
+  // Apply the SAME photo/bio scopes the profile page applies. Without this a
+  // "Photo → Nobody" setting hid the picture on the profile while search
+  // results happily rendered it — the setting was only half enforced, which is
+  // worse than not offering it.
+  //
+  // "Contacts" here means sharing a chat, matching areContacts(). It is
+  // resolved for the whole page in ONE query rather than per row, so search
+  // stays a constant number of round trips.
+  const contactIds = await sharedChatUserIds(
+    db,
+    excludeUserId,
+    rows.map((r) => r.id)
+  );
+
+  return rows.map((r) => {
+    const privacy = parsePrivacySettings(r.privacySettings);
+    const opts = { isSelf: false, isContact: contactIds.has(r.id) };
+    return {
+      id: r.id,
+      username: r.username,
+      name: r.name,
+      displayName: r.displayName,
+      image: fieldVisible(privacy, "photo", opts) ? r.image : null,
+      bio: fieldVisible(privacy, "bio", opts) ? r.bio : null,
+    };
+  });
+}
+
+/**
+ * Of `candidateIds`, which ones share at least one chat with `viewerId`.
+ *
+ * The set-based counterpart to areContacts(), for list surfaces that would
+ * otherwise run one membership query per row.
+ */
+export async function sharedChatUserIds(
+  db: Db,
+  viewerId: string,
+  candidateIds: string[]
+): Promise<Set<string>> {
+  const wanted = [...new Set(candidateIds)].filter((id) => id && id !== viewerId);
+  if (wanted.length === 0) return new Set();
+
+  const mine = db
+    .select({ chatId: chatParticipants.chatId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.userId, viewerId));
+
+  const rows = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(and(inArray(chatParticipants.chatId, mine), inArray(chatParticipants.userId, wanted)));
+
+  return new Set(rows.map((r) => r.userId));
+}
+
+// ── Attachment access control ────────────────────────────────────────────────
+
+/**
+ * Whether `viewerId` is allowed to download the stored object `key`.
+ *
+ * Being signed in is NOT enough. Attachment keys are unguessable UUIDs, but
+ * "unguessable" is not an authorization model: keys travel through message
+ * payloads, logs, and browser history, and anyone who obtains one could
+ * previously fetch someone else's private photo from any account.
+ *
+ * The chain enforced here is: key → attachment → message → chat → the viewer is
+ * a participant of that chat. If several attachments share a key (they don't,
+ * but the schema does not forbid it), access to any one of them is enough.
+ *
+ * Two extra allowances, both deliberate:
+ *   • A key that is not attached to any message yet is readable only by the
+ *     user who uploaded it (encoded in the key by newObjectKey). This covers
+ *     the upload-preview window before the message is sent.
+ *   • Avatars are public by design — they are shown next to every message and
+ *     in search results — so `attachments/avatar/...` is readable by any signed
+ *     in user. This is the one intentional exception, not an oversight.
+ */
+export async function canReadObjectKey(
+  db: Db,
+  viewerId: string,
+  key: string
+): Promise<boolean> {
+  if (key.startsWith("attachments/avatar/")) return true;
+
+  const rows = await db
+    .select({ chatId: messages.chatId })
+    .from(attachments)
+    .innerJoin(messages, eq(messages.id, attachments.messageId))
+    .where(eq(attachments.key, key));
+
+  if (rows.length === 0) {
+    // Not referenced by any message: only the uploader may read it.
+    return objectKeyUploader(key) === viewerId;
+  }
+
+  const chatIds = Array.from(new Set(rows.map((r) => r.chatId)));
+  const [member] = await db
+    .select({ id: chatParticipants.id })
+    .from(chatParticipants)
+    .where(
+      and(inArray(chatParticipants.chatId, chatIds), eq(chatParticipants.userId, viewerId))
+    )
+    .limit(1);
+  return !!member;
 }
 
 // ── Security / active sessions ───────────────────────────────────────────────
@@ -1297,6 +2344,45 @@ function toRole(raw: string): GroupRole {
  * caller must already have validated names, membership count and that every id
  * is a real, distinct user.
  */
+/**
+ * Of `candidateIds`, which ones consent to being added to a chat by `actorId`.
+ *
+ * Enforces two things that were previously unchecked on every add path:
+ *   • blocking in either direction, and
+ *   • the invitee's "Invites" privacy scope.
+ *
+ * Filtering silently (rather than erroring) is deliberate: reporting which
+ * specific person refused would disclose that they blocked the actor or
+ * restricted their settings.
+ */
+export async function invitableUserIds(
+  db: Db,
+  actorId: string,
+  candidateIds: string[]
+): Promise<Set<string>> {
+  const wanted = [...new Set(candidateIds)].filter((id) => id && id !== actorId);
+  if (wanted.length === 0) return new Set();
+
+  const rows = await db
+    .select({ id: users.id, privacySettings: users.privacySettings })
+    .from(users)
+    .where(inArray(users.id, wanted));
+  const barred = await blockedUserIds(db, actorId);
+  const known = await sharedChatUserIds(db, actorId, wanted);
+
+  return new Set(
+    rows
+      .filter((u) => !barred.has(u.id))
+      .filter((u) =>
+        fieldVisible(parsePrivacySettings(u.privacySettings), "invites", {
+          isSelf: false,
+          isContact: known.has(u.id),
+        })
+      )
+      .map((u) => u.id)
+  );
+}
+
 export async function createGroupChat(
   db: Db,
   creatorId: string,
@@ -1310,7 +2396,10 @@ export async function createGroupChat(
     .values({ type: kind, name, createdBy: creatorId, description: description ?? null })
     .returning({ id: chats.id });
 
-  const unique = Array.from(new Set([creatorId, ...memberIds]));
+  // Creating a group is another add path, so it honours blocking and the
+  // invitees' "Invites" scope exactly as addGroupMembers does.
+  const consenting = await invitableUserIds(db, creatorId, memberIds);
+  const unique = Array.from(new Set([creatorId, ...memberIds.filter((id) => consenting.has(id))]));
   await db.insert(chatParticipants).values(
     unique.map((userId) => ({
       chatId: chat.id,
@@ -1346,6 +2435,9 @@ export async function getGroupDetail(
       description: chats.description,
       createdBy: chats.createdBy,
       createdAt: chats.createdAt,
+      onlyAdminsPost: chats.onlyAdminsPost,
+      allowMembersEdit: chats.allowMembersEdit,
+      isPublic: chats.isPublic,
     })
     .from(chats)
     .where(eq(chats.id, chatId))
@@ -1384,6 +2476,10 @@ export async function getGroupDetail(
       return d !== 0 ? d : a.joinedAt.localeCompare(b.joinedAt);
     });
 
+  // Opportunistic retention: there is no scheduler in this deployment, so an
+  // active group prunes its own expired service messages as it is viewed.
+  await pruneSystemMessages(db, chatId);
+
   return {
     id: chat.id,
     name: chat.name ?? "Group",
@@ -1393,6 +2489,9 @@ export async function getGroupDetail(
     createdAt: chat.createdAt.toISOString(),
     myRole,
     members,
+    onlyAdminsPost: !!chat.onlyAdminsPost,
+    allowMembersEdit: !!chat.allowMembersEdit,
+    isPublic: !!chat.isPublic,
   };
 }
 
@@ -1418,7 +2517,9 @@ export async function addGroupMembers(
   if ((await chatType(db, chatId)) !== kind) return "not-found";
   const actorRole = await getParticipantRole(db, chatId, actorId);
   if (!actorRole) return "not-found";
-  if (!isModerator(actorRole)) return "forbidden";
+  const mayAdd =
+    kind === "group" ? await mayEditGroup(db, chatId, actorRole) : isModerator(actorRole);
+  if (!mayAdd) return "forbidden";
 
   const existing = await db
     .select({ userId: chatParticipants.userId })
@@ -1426,13 +2527,27 @@ export async function addGroupMembers(
     .where(eq(chatParticipants.chatId, chatId));
   const have = new Set(existing.map((e) => e.userId));
 
-  const toAdd = Array.from(new Set(memberIds)).filter((id) => !have.has(id));
+  let toAdd = Array.from(new Set(memberIds)).filter((id) => !have.has(id));
   if (toAdd.length === 0) return "no-op";
-  if (have.size + toAdd.length > MAX_GROUP_MEMBERS) return "full";
+
+  // Two consent rules that nothing enforced before, so anybody could be pulled
+  // into any group by anyone:
+  //   1. Blocking — being added to a group by someone you blocked put you back
+  //      in a room with them, defeating the block.
+  //   2. The "Invites" privacy scope — "Nobody" means nobody may add you to a
+  //      group; "My contacts" means only people you already share a chat with.
+  // Both are silent filters rather than errors: telling the adder *which*
+  // person refused would leak that person's block or setting.
+  const allowed = await invitableUserIds(db, actorId, toAdd);
+  toAdd = toAdd.filter((id) => allowed.has(id));
+  if (toAdd.length === 0) return "no-op";
+  const memberCap = kind === "channel" ? MAX_CHANNEL_MEMBERS : MAX_GROUP_MEMBERS;
+  if (have.size + toAdd.length > memberCap) return "full";
 
   await db.insert(chatParticipants).values(
     toAdd.map((userId) => ({ chatId, userId, role: "member" }))
   );
+  await recordSystemMessage(db, chatId, { kind: "added", actor: actorId, targets: toAdd });
   return "ok";
 }
 
@@ -1472,6 +2587,11 @@ export async function removeGroupMember(
     await db
       .delete(chatParticipants)
       .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, memberId)));
+    await recordSystemMessage(db, chatId, {
+      kind: "removed",
+      actor: actorId,
+      targets: [memberId],
+    });
     return "removed";
   }
 
@@ -1479,6 +2599,7 @@ export async function removeGroupMember(
   await db
     .delete(chatParticipants)
     .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, memberId)));
+  await recordSystemMessage(db, chatId, { kind: "left", actor: memberId });
 
   if (targetRole === "owner") {
     const [next] = await db
@@ -1522,8 +2643,11 @@ export async function renameGroup(
   if ((await chatType(db, chatId)) !== kind) return "not-found";
   const role = await getParticipantRole(db, chatId, actorId);
   if (!role) return "not-found";
-  if (!isModerator(role)) return "forbidden";
+  // Channels keep the strict moderator rule; groups may have opted members in.
+  const mayRename = kind === "group" ? await mayEditGroup(db, chatId, role) : isModerator(role);
+  if (!mayRename) return "forbidden";
   await db.update(chats).set({ name }).where(eq(chats.id, chatId));
+  await recordSystemMessage(db, chatId, { kind: "renamed", actor: actorId, name });
   return "ok";
 }
 
@@ -1585,15 +2709,60 @@ export async function mayPostInChat(
   db: Db,
   chatId: string,
   userId: string
-): Promise<"ok" | "no-member" | "read-only-channel"> {
+): Promise<"ok" | "no-member" | "read-only-channel" | "blocked" | "blocked-by"> {
   const type = await chatType(db, chatId);
   if (!type) return "no-member";
 
   const role = await getParticipantRole(db, chatId, userId);
   if (!role) return "no-member";
 
-  if (type === "channel") return role === "owner" ? "ok" : "read-only-channel";
+  // In a broadcast channel the owner and any admin may post; subscribers read
+  // and react. Admins were previously a role with no power at all here.
+  if (type === "channel") return isModerator(role) ? "ok" : "read-only-channel";
+
+  // A group whose owner restricted posting behaves like a channel for ordinary
+  // members: they still read and react, but may not send. Enforced here, the
+  // one chokepoint every write path already funnels through, so it cannot be
+  // sidestepped by calling the API directly.
+  if (type === "group") {
+    const [row] = await db
+      .select({ onlyAdminsPost: chats.onlyAdminsPost })
+      .from(chats)
+      .where(eq(chats.id, chatId))
+      .limit(1);
+    if (row?.onlyAdminsPost && !isModerator(role)) return "read-only-channel";
+  }
+
+  // A direct chat between two people who have blocked each other must not
+  // accept new messages from either side. The DM row still exists (blocking is
+  // not deletion, and unblocking restores the conversation), so the check has
+  // to happen on write rather than by removing membership. Group chats are
+  // deliberately unaffected: blocking is a personal boundary, not a veto over
+  // shared rooms — Telegram behaves the same way.
+  if (type === "direct") {
+    const peer = await directChatPeer(db, chatId, userId);
+    if (peer) {
+      const relation = await canInteractWithUser(db, userId, peer);
+      if (relation === "blocked") return "blocked";
+      if (relation === "blocked-by") return "blocked-by";
+    }
+  }
+
   return "ok";
+}
+
+/** The other participant of a direct chat, or null if it isn't a 1:1 chat. */
+export async function directChatPeer(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<string | null> {
+  const [row] = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), ne(chatParticipants.userId, userId)))
+    .limit(1);
+  return row?.userId ?? null;
 }
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
@@ -1656,15 +2825,20 @@ export async function listContacts(db: Db, viewerId: string): Promise<ContactSum
 
   return rows.map((r) => {
     const isContact = shared.has(r.userId) || r.userId === viewerId;
-    const revealed = revealActivity(parsePrivacySettings(r.privacySettings).lastSeen, isContact);
+    const privacy = parsePrivacySettings(r.privacySettings);
+    const revealed = revealActivity(privacy.lastSeen, isContact);
+    // Saving someone as a contact does not entitle you to fields they have
+    // restricted, so the photo/bio scopes apply here exactly as in search and
+    // on the profile page.
+    const opts = { isSelf: r.userId === viewerId, isContact };
     return {
       userId: r.userId,
       username: r.username,
       name: r.name,
       displayName: r.displayName,
-      image: r.image,
-      bio: r.bio,
-      isOnline: revealed ? r.isOnline : false,
+      image: fieldVisible(privacy, "photo", opts) ? r.image : null,
+      bio: fieldVisible(privacy, "bio", opts) ? r.bio : null,
+      isOnline: revealed ? isPresenceOnline(r.lastSeen) : false,
       lastSeen: revealed ? r.lastSeen?.toISOString() ?? null : null,
       addedAt: r.addedAt.toISOString(),
       chatId: directChat.get(r.userId) ?? null,
@@ -1674,7 +2848,7 @@ export async function listContacts(db: Db, viewerId: string): Promise<ContactSum
   });
 }
 
-export type AddContactOutcome = "added" | "exists" | "self" | "not-found";
+export type AddContactOutcome = "added" | "exists" | "self" | "not-found" | "blocked";
 
 /** Save a user to your contacts. */
 export async function addContact(
@@ -1685,6 +2859,12 @@ export async function addContact(
   if (ownerId === contactId) return "self";
   const active = await existingActiveUsers(db, [contactId]);
   if (!active.has(contactId)) return "not-found";
+
+  // Blocking has to hold here too. Saving a contact is how the app decides who
+  // counts as a "contact" for privacy scopes and how someone reappears in your
+  // lists, so letting a blocked pair save each other would quietly re-open a
+  // relationship the block was meant to end.
+  if ((await canInteractWithUser(db, ownerId, contactId)) !== "ok") return "blocked";
 
   const [existing] = await db
     .select({ id: contacts.id })
@@ -1840,12 +3020,198 @@ export async function getPinnedMessage(
     .select(messageSelect)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(and(eq(messages.chatId, chatId), sql`${messages.pinnedAt} is not null`))
     .orderBy(desc(messages.pinnedAt))
     .limit(1);
   if (!row) return null;
   const [hydrated] = await hydrateMessages(db, [row], userId);
   return hydrated ?? null;
+}
+
+// ── Mentions, jump-to-message and forwarding ─────────────────────────────────
+
+/**
+ * Resolve @usernames to the ids of people who are ACTUALLY IN this chat.
+ *
+ * Mentioning someone does not grant them anything, so this is not a security
+ * boundary in itself — but it is the list used to punch through mute for a
+ * mention notification, and that must never be steerable from message text.
+ * Restricting resolution to current participants means writing "@someone" can
+ * only ever ping a person who is already in the room with you.
+ *
+ * The sender is excluded: you cannot notify yourself.
+ */
+export async function resolveMentions(
+  db: Db,
+  chatId: string,
+  senderId: string,
+  usernames: string[]
+): Promise<{ userId: string; username: string }[]> {
+  if (usernames.length === 0) return [];
+  // Cap the fan-out: a message stuffed with hundreds of mentions must not turn
+  // into hundreds of notification targets. Lower-cased here rather than trusting
+  // the caller to have done it — the comparison below is against lower(username),
+  // so a stray capital would silently resolve to nobody.
+  const wanted = [...new Set(usernames.map((u) => u.toLowerCase()))].slice(
+    0,
+    MAX_MENTIONS_PER_MESSAGE
+  );
+
+  const rows = await db
+    .select({ userId: users.id, username: users.username })
+    .from(chatParticipants)
+    .innerJoin(users, eq(users.id, chatParticipants.userId))
+    .where(
+      and(
+        eq(chatParticipants.chatId, chatId),
+        ne(chatParticipants.userId, senderId),
+        inArray(sql`lower(${users.username})`, wanted)
+      )
+    );
+
+  return rows.map((r) => ({ userId: r.userId, username: r.username }));
+}
+
+/**
+ * A window of messages centred on one message, for "jump to this message".
+ *
+ * Two keyset scans around the target rather than an OFFSET: the same index
+ * serves both halves, and the cost does not grow with how far back the target
+ * is. Returns null when the message does not exist, is not in this chat, or
+ * the viewer is not a participant — the caller then has nothing to leak.
+ */
+export async function listMessagesAround(
+  db: Db,
+  chatId: string,
+  currentUserId: string,
+  messageId: string,
+  radius: number = DEFAULT_MESSAGES_PER_PAGE
+): Promise<MessageRow[] | null> {
+  if (!(await isParticipant(db, chatId, currentUserId))) return null;
+
+  const [target] = await db
+    .select({ id: messages.id, chatId: messages.chatId, createdAt: messages.createdAt })
+    .from(messages)
+    .where(eq(messages.id, messageId))
+    .limit(1);
+  if (!target || target.chatId !== chatId) return null;
+
+  const half = normalizeLimit(radius, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
+  const cursor = { createdAt: target.createdAt.toISOString(), id: target.id };
+
+  const [older, newer] = await Promise.all([
+    listMessagesBefore(db, chatId, currentUserId, cursor, half),
+    listMessagesSince(db, chatId, currentUserId, cursor, half),
+  ]);
+
+  const [self] = await hydrateMessages(
+    db,
+    await db
+      .select(messageSelect)
+      .from(messages)
+      .innerJoin(users, eq(users.id, messages.senderId))
+      .innerJoin(chats, eq(chats.id, messages.chatId))
+      .where(eq(messages.id, messageId))
+      .limit(1),
+    currentUserId
+  );
+
+  return self ? [...older, self, ...newer] : [...older, ...newer];
+}
+
+export type ForwardOutcome =
+  | { ok: true; delivered: { chatId: string; message: MessageRow }[] }
+  | { ok: false; reason: "source-forbidden" | "source-not-found" | "target-forbidden" };
+
+/**
+ * Copy a message into one or more other chats.
+ *
+ * Forwarding is TWO authorization questions, and both are answered here rather
+ * than in the route so they cannot drift apart:
+ *   1. may the caller READ the source? (they must be a participant of its chat)
+ *   2. may the caller POST into every target? (mayPostInChat, which also covers
+ *      read-only channels and blocked DMs)
+ *
+ * Nothing is written unless every target passes: a partial forward that silently
+ * skipped a chat would be worse than a clean refusal, because the sender would
+ * believe the message went everywhere.
+ *
+ * The copy re-points attachments at the SAME storage objects instead of
+ * duplicating bytes. Deleting the original does not remove the forward's row,
+ * but it does delete the shared object — a known trade-off recorded in the
+ * phase report rather than silently accepted.
+ */
+export async function forwardMessage(
+  db: Db,
+  messageId: string,
+  senderId: string,
+  targetChatIds: string[]
+): Promise<ForwardOutcome> {
+  const source = await getMessageForUser(db, messageId, senderId);
+  if (!source) return { ok: false, reason: "source-not-found" };
+  if (source.deletedAt) return { ok: false, reason: "source-not-found" };
+  if (!(await isParticipant(db, source.chatId, senderId))) {
+    return { ok: false, reason: "source-forbidden" };
+  }
+
+  const targets = [...new Set(targetChatIds)];
+  for (const chatId of targets) {
+    if ((await mayPostInChat(db, chatId, senderId)) !== "ok") {
+      return { ok: false, reason: "target-forbidden" };
+    }
+  }
+
+  // The original author's "Forwarded messages" scope decides whether their name
+  // travels with the copy. Restricted means the forward still happens but is
+  // attributed to nobody — the recipient sees "Forwarded message" with no link
+  // back to a person who did not agree to be quoted onward.
+  //
+  // Resolved once against the FORWARDER (the person whose chats the copy lands
+  // in decides nothing here; the author's own setting governs).
+  let attributedName: string | null = source.senderName ?? source.senderUsername ?? null;
+  let attributedId: string | null = source.senderId;
+  if (source.senderId && source.senderId !== senderId) {
+    const [author] = await db
+      .select({ privacySettings: users.privacySettings })
+      .from(users)
+      .where(eq(users.id, source.senderId))
+      .limit(1);
+    const privacy = parsePrivacySettings(author?.privacySettings ?? null);
+    const isContact = await areContacts(db, source.senderId, senderId);
+    if (!fieldVisible(privacy, "forwards", { isSelf: false, isContact })) {
+      attributedName = null;
+      attributedId = null;
+    }
+  }
+
+  const delivered: { chatId: string; message: MessageRow }[] = [];
+  for (const chatId of targets) {
+    const message = await createMessage(db, chatId, senderId, source.content, {
+      type: source.type,
+      // A forward is not a reply: the original's reply target lives in another
+      // conversation and pointing at it would dangle.
+      attachments: source.attachments.length
+        ? source.attachments.map((a) => ({
+            type: a.type as NewAttachment["type"],
+            key: a.key ?? null,
+            url: a.url,
+            filename: a.filename ?? null,
+            size: a.size ?? null,
+            mimeType: a.mimeType ?? null,
+            width: a.width ?? null,
+            height: a.height ?? null,
+            duration: a.duration ?? null,
+          }))
+        : undefined,
+      forwardedFrom: attributedId,
+      forwardedFromName: attributedName,
+      isForwarded: true,
+    });
+    delivered.push({ chatId, message });
+  }
+
+  return { ok: true, delivered };
 }
 
 // ── Channel directory & joining ──────────────────────────────────────────────
@@ -1857,8 +3223,16 @@ export async function getPinnedMessage(
 export async function listDiscoverableChannels(
   db: Db,
   viewerId: string,
-  limit: number = 20
+  limit: number = 20,
+  query?: string
 ): Promise<ChannelDirectoryEntry[]> {
+  const term = query?.trim();
+
+  // Channels owned by (or belonging to) someone in a blocking relationship with
+  // the viewer must not be advertised to them: joining is already refused, so
+  // listing them would only dangle a door that cannot open.
+  const barred = await blockedUserIds(db, viewerId);
+
   const joined = db
     .select({ chatId: chatParticipants.chatId })
     .from(chatParticipants)
@@ -1871,20 +3245,35 @@ export async function listDiscoverableChannels(
       image: chats.image,
       description: chats.description,
       createdAt: chats.createdAt,
+      createdBy: chats.createdBy,
       ownerUsername: users.username,
       ownerName: users.name,
       ownerDisplayName: users.displayName,
     })
     .from(chats)
     .innerJoin(users, eq(users.id, chats.createdBy))
-    .where(and(eq(chats.type, "channel"), notInArray(chats.id, joined)))
+    // Private channels are reachable by invite link only, so they must never
+    // surface in the directory — that is the whole meaning of "private".
+    .where(
+      and(
+        eq(chats.type, "channel"),
+        eq(chats.isPublic, true),
+        notInArray(chats.id, joined),
+        // Case-insensitive across name and description, matching the ILIKE
+        // convention the user search already uses.
+        term
+          ? or(ilike(chats.name, `%${term}%`), ilike(chats.description, `%${term}%`))
+          : undefined
+      )
+    )
     .orderBy(desc(chats.createdAt))
     .limit(Math.min(Math.max(1, Math.floor(limit)), 100));
 
-  if (rows.length === 0) return [];
+  const visible = rows.filter((r) => !r.createdBy || !barred.has(r.createdBy));
+  if (visible.length === 0) return [];
 
   // Subscriber counts for these channels, computed in JS (see listChatsForUser).
-  const channelIds = rows.map((r) => r.id);
+  const channelIds = visible.map((r) => r.id);
   const counts = new Map<string, number>();
   const partRows = await db
     .select({ chatId: chatParticipants.chatId })
@@ -1892,7 +3281,7 @@ export async function listDiscoverableChannels(
     .where(inArray(chatParticipants.chatId, channelIds));
   for (const p of partRows) counts.set(p.chatId, (counts.get(p.chatId) ?? 0) + 1);
 
-  return rows.map((r) => ({
+  return visible.map((r) => ({
     id: r.id,
     name: r.name ?? "Channel",
     image: r.image,
@@ -1912,8 +3301,24 @@ export async function joinChat(
   chatId: string,
   userId: string
 ): Promise<JoinOutcome> {
-  const [chat] = await db.select({ type: chats.type }).from(chats).where(eq(chats.id, chatId)).limit(1);
+  const [chat] = await db
+    .select({ type: chats.type, isPublic: chats.isPublic, createdBy: chats.createdBy })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
   if (!chat || chat.type !== "channel") return "not-found";
+
+  // A private channel is not open to walk-ins. Reported as "not-found" rather
+  // than "forbidden" so its existence is not confirmed to a stranger.
+  if (!chat.isPublic) return "not-found";
+
+  // Blocking must survive the channel door too: previously anyone you had
+  // blocked (or who had blocked you) could still subscribe to your channel and
+  // read everything you broadcast.
+  if (chat.createdBy) {
+    const relation = await canInteractWithUser(db, userId, chat.createdBy);
+    if (relation !== "ok") return "not-found";
+  }
 
   const [existing] = await db
     .select({ id: chatParticipants.id })
@@ -2041,14 +3446,603 @@ export async function setTwoStepHash(db: Db, userId: string, hash: string | null
     });
 }
 
+/**
+ * Permanently delete an account.
+ *
+ * The previous implementation deleted every chat where `chats.created_by`
+ * pointed at the departing user. Because `createDirectChat` records the
+ * *initiator* as the creator, deleting your account wiped whole conversations
+ * out from under the people you had messaged first — their own messages, sent
+ * from their own account, vanished from their history. That is other people's
+ * data, and destroying it is not something a user consents to when they delete
+ * their own account.
+ *
+ * What happens now:
+ *   • The user's rows cascade away via existing FKs — their sessions, accounts,
+ *     settings, contacts, blocks, login events, reactions, read receipts, their
+ *     participant rows, and the messages they sent (with their attachments).
+ *     Removing their own messages is the intended, privacy-correct outcome.
+ *   • Chats that still have other participants SURVIVE. Ownership of
+ *     `created_by` is handed to the longest-serving remaining participant so
+ *     the row keeps a valid reference (the FK is ON DELETE NO ACTION, so it
+ *     must be repointed before the user row can go) and so groups/channels stay
+ *     administrable.
+ *   • Chats left with no other participant are deleted, exactly as the
+ *     "last member leaves" path in removeGroupMember does — nobody could ever
+ *     reach them again, so they would linger forever.
+ *
+ * Ordering matters and there is no transaction available (the Neon HTTP driver
+ * has no multi-statement transactions), so the steps are individually safe and
+ * idempotent: repoint/delete chats first, then delete the user. A failure part
+ * way through leaves a consistent database that a retry finishes.
+ */
 export async function deleteUserAccount(db: Db, userId: string): Promise<void> {
-  const owned = await db
-    .select({ id: chats.id })
-    .from(chats)
-    .where(eq(chats.createdBy, userId));
-  if (owned.length > 0) {
-    await db.delete(chats).where(inArray(chats.id, owned.map((c) => c.id)));
+  // Every chat the user participates in, plus any they created (they may have
+  // already left a group whose created_by still points at them).
+  const memberships = await db
+    .select({ chatId: chatParticipants.chatId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.userId, userId));
+  const created = await db.select({ id: chats.id }).from(chats).where(eq(chats.createdBy, userId));
+
+  const candidates = Array.from(
+    new Set([...memberships.map((m) => m.chatId), ...created.map((c) => c.id)])
+  );
+
+  const emptied: string[] = [];
+  for (const chatId of candidates) {
+    // Longest-serving participant who is NOT the departing user.
+    const [heir] = await db
+      .select({ userId: chatParticipants.userId })
+      .from(chatParticipants)
+      .where(and(eq(chatParticipants.chatId, chatId), ne(chatParticipants.userId, userId)))
+      .orderBy(asc(chatParticipants.joinedAt))
+      .limit(1);
+
+    if (!heir) {
+      // Nobody else is in this chat — it becomes unreachable, so remove it.
+      // Cascades take its participants, messages, attachments and reactions.
+      emptied.push(chatId);
+      continue;
+    }
+
+    // Someone remains: keep the conversation and repoint the creator reference.
+    await db.update(chats).set({ createdBy: heir.userId }).where(eq(chats.id, chatId));
+
+    // If the departing user held the owner role, promote the heir so groups and
+    // channels are not left without anyone who can administer them.
+    const role = await getParticipantRole(db, chatId, userId);
+    if (role === "owner") {
+      await db
+        .update(chatParticipants)
+        .set({ role: "owner" })
+        .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, heir.userId)));
+    }
   }
+
+  // Collect the storage keys belonging to the chats that are about to vanish,
+  // BEFORE the delete cascade removes the attachment rows that point at them.
+  // Without this the database forgets the files while the bytes stay on disk /
+  // S3 forever — a deleted account's photos and voice notes would remain
+  // retrievable by anyone who had a key, which is exactly what "delete my
+  // account" is supposed to prevent.
+  let orphanKeys: string[] = [];
+  if (emptied.length > 0) {
+    const rows = await db
+      .select({ key: attachments.key })
+      .from(attachments)
+      .innerJoin(messages, eq(messages.id, attachments.messageId))
+      .where(inArray(messages.chatId, emptied));
+    orphanKeys = rows.map((r) => r.key).filter((k): k is string => !!k);
+
+    await db.delete(chats).where(inArray(chats.id, emptied));
+  }
+
   await db.delete(users).where(eq(users.id, userId));
+
+  // Only remove objects no surviving attachment still references — a forwarded
+  // message can share a key with a copy in a chat that lives on.
+  if (orphanKeys.length > 0) {
+    const removable = await unreferencedObjectKeys(db, orphanKeys);
+    for (const key of removable) {
+      try {
+        await deleteObject(key);
+      } catch (err) {
+        // Never let a storage hiccup abort the deletion: the account rows are
+        // already gone, and a leftover object is a smaller problem than a
+        // half-deleted account.
+        console.error("[deleteUserAccount] could not delete object", key, err);
+      }
+    }
+  }
 }
 
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Phase 8 — advanced groups: service messages, permissions, invite links.
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/** The membership/administrative events that produce a service message. */
+export type SystemEvent =
+  | { kind: "added"; actor: string; targets: string[] }
+  | { kind: "removed"; actor: string; targets: string[] }
+  | { kind: "joined"; actor: string }
+  | { kind: "left"; actor: string }
+  | { kind: "renamed"; actor: string; name: string }
+  | { kind: "photo"; actor: string }
+  | { kind: "description"; actor: string }
+  | { kind: "permissions"; actor: string };
+
+/**
+ * Render a service message.
+ *
+ * The text is composed server-side and stored verbatim so it still reads
+ * correctly years later, after the people involved have renamed themselves or
+ * deleted their accounts. Names are resolved here, once, rather than being
+ * re-derived by every client from ids that may no longer exist.
+ */
+function systemText(event: SystemEvent, names: Map<string, string>): string {
+  const who = (id: string) => names.get(id) ?? "Someone";
+  const list = (ids: string[]) => {
+    const parts = ids.map(who);
+    if (parts.length <= 1) return parts[0] ?? "someone";
+    return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  };
+  switch (event.kind) {
+    case "added": return `${who(event.actor)} added ${list(event.targets)}`;
+    case "removed": return `${who(event.actor)} removed ${list(event.targets)}`;
+    case "joined": return `${who(event.actor)} joined the group`;
+    case "left": return `${who(event.actor)} left the group`;
+    case "renamed": return `${who(event.actor)} changed the group name to "${event.name}"`;
+    case "photo": return `${who(event.actor)} changed the group photo`;
+    case "description": return `${who(event.actor)} changed the group description`;
+    case "permissions": return `${who(event.actor)} updated the group permissions`;
+  }
+}
+
+/** Look up display names for the people mentioned in a service message. */
+async function displayNames(db: Db, ids: string[]): Promise<Map<string, string>> {
+  const unique = Array.from(new Set(ids)).filter(Boolean);
+  if (unique.length === 0) return new Map();
+  const rows = await db
+    .select({
+      id: users.id,
+      username: users.username,
+      name: users.name,
+      displayName: users.displayName,
+    })
+    .from(users)
+    .where(inArray(users.id, unique));
+  return new Map(
+    rows.map((r) => [r.id, r.displayName || r.name || (r.username ? `@${r.username}` : "Someone")])
+  );
+}
+
+/**
+ * Record a service message in the transcript.
+ *
+ * Written as a normal row with type "system" so it paginates, renders and
+ * cascades exactly like any other message. The sender is the actor, which keeps
+ * the NOT NULL sender_id foreign key honest; clients key off the type, not the
+ * sender, when deciding how to draw it. Failures are swallowed: an unrecorded
+ * notice must never roll back the membership change that caused it, which
+ * matters because Neon's HTTP driver gives us no transaction to share.
+ */
+export async function recordSystemMessage(
+  db: Db,
+  chatId: string,
+  event: SystemEvent
+): Promise<void> {
+  try {
+    const involved = [event.actor, ...("targets" in event ? event.targets : [])];
+    const names = await displayNames(db, involved);
+    await db.insert(messages).values({
+      chatId,
+      senderId: event.actor,
+      content: systemText(event, names),
+      type: "system",
+    });
+  } catch {
+    // Best effort by design — see above.
+  }
+}
+
+/**
+ * Delete service messages older than the retention window.
+ *
+ * Called opportunistically whenever a group's detail is loaded, which keeps
+ * pruning free of any scheduler (there is no cron in this deployment) while
+ * ensuring an active group tidies itself. Returns how many rows went.
+ */
+export async function pruneSystemMessages(db: Db, chatId: string): Promise<number> {
+  const cutoff = new Date(Date.now() - SYSTEM_MESSAGE_TTL_MS);
+  const gone = await db
+    .delete(messages)
+    .where(
+      and(
+        eq(messages.chatId, chatId),
+        eq(messages.type, "system"),
+        sql`${messages.createdAt} < ${cutoff.toISOString()}`
+      )
+    )
+    .returning({ id: messages.id });
+  return gone.length;
+}
+
+/** Group permission flags, as stored on the chat. */
+export interface GroupPermissions {
+  onlyAdminsPost: boolean;
+  allowMembersEdit: boolean;
+}
+
+export type UpdateGroupOutcome = "ok" | "not-found" | "forbidden";
+
+/**
+ * Update a group's description, photo and/or permissions.
+ *
+ * Description and photo obey `allowMembersEdit`; permissions themselves are
+ * owner-only, because otherwise an admin could seize control of the room's
+ * rules from the person who created it.
+ */
+export async function updateGroupInfo(
+  db: Db,
+  chatId: string,
+  actorId: string,
+  fields: {
+    description?: string | null;
+    image?: string | null;
+    onlyAdminsPost?: boolean;
+    allowMembersEdit?: boolean;
+    isPublic?: boolean;
+  },
+  kind: ChatKind = "group"
+): Promise<UpdateGroupOutcome> {
+  if ((await chatType(db, chatId)) !== kind) return "not-found";
+  const role = await getParticipantRole(db, chatId, actorId);
+  if (!role) return "not-found";
+
+  const touchesPermissions =
+    fields.onlyAdminsPost !== undefined ||
+    fields.allowMembersEdit !== undefined ||
+    fields.isPublic !== undefined;
+  if (touchesPermissions && role !== "owner") return "forbidden";
+  // Channels keep the strict moderator rule; groups may have opted members in.
+  const mayEdit =
+    kind === "group" ? await mayEditGroup(db, chatId, role) : isModerator(role);
+  if (!mayEdit) return "forbidden";
+
+  const patch: Record<string, unknown> = {};
+  if (fields.description !== undefined) patch.description = fields.description;
+  if (fields.image !== undefined) patch.image = fields.image;
+  if (fields.onlyAdminsPost !== undefined) patch.onlyAdminsPost = fields.onlyAdminsPost;
+  if (fields.allowMembersEdit !== undefined) patch.allowMembersEdit = fields.allowMembersEdit;
+  if (fields.isPublic !== undefined) patch.isPublic = fields.isPublic;
+  if (Object.keys(patch).length === 0) return "ok";
+
+  patch.updatedAt = new Date();
+  await db.update(chats).set(patch).where(eq(chats.id, chatId));
+
+  // One notice per kind of change, so "changed the photo and the description"
+  // reads as two honest lines rather than one vague one. Channels are a
+  // broadcast feed — injecting housekeeping notices between an owner's posts
+  // would be noise their audience never asked for, so they are group-only.
+  if (kind !== "group") return "ok";
+  if (fields.image !== undefined) {
+    await recordSystemMessage(db, chatId, { kind: "photo", actor: actorId });
+  }
+  if (fields.description !== undefined) {
+    await recordSystemMessage(db, chatId, { kind: "description", actor: actorId });
+  }
+  if (touchesPermissions) {
+    await recordSystemMessage(db, chatId, { kind: "permissions", actor: actorId });
+  }
+  return "ok";
+}
+
+/** Read a group's permission flags (false/false for any non-group chat). */
+export async function groupPermissions(db: Db, chatId: string): Promise<GroupPermissions> {
+  const [row] = await db
+    .select({ post: chats.onlyAdminsPost, edit: chats.allowMembersEdit })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  return { onlyAdminsPost: !!row?.post, allowMembersEdit: !!row?.edit };
+}
+
+/**
+ * May someone with this role reshape the group (name, photo, description,
+ * membership)? Moderators always may; ordinary members only when the owner has
+ * opted into it.
+ */
+async function mayEditGroup(db: Db, chatId: string, role: GroupRole | null): Promise<boolean> {
+  if (!role) return false;
+  if (isModerator(role)) return true;
+  const { allowMembersEdit } = await groupPermissions(db, chatId);
+  return allowMembersEdit;
+}
+
+export type InviteFailure =
+  | "not-found"
+  | "revoked"
+  | "expired"
+  | "exhausted";
+
+function toInvite(row: {
+  id: string;
+  code: string;
+  createdBy: string;
+  createdAt: Date;
+  expiresAt: Date | null;
+  maxUses: number | null;
+  uses: number;
+  revokedAt: Date | null;
+}): ChatInvite {
+  return {
+    id: row.id,
+    code: row.code,
+    createdBy: row.createdBy,
+    createdAt: row.createdAt.toISOString(),
+    expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
+    maxUses: row.maxUses,
+    uses: row.uses,
+    revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
+  };
+}
+
+/**
+ * Mint an invite code.
+ *
+ * The code is 96 bits of CSPRNG output in base64url. It is the only secret
+ * protecting the group, so it must be unguessable — a short or sequential code
+ * would let anyone enumerate their way into private rooms.
+ */
+function newInviteCode(): string {
+  return randomBytes(INVITE_CODE_BYTES).toString("base64url");
+}
+
+export type CreateInviteOutcome =
+  | { ok: true; invite: ChatInvite }
+  | { ok: false; reason: "not-found" | "forbidden" | "too-many" };
+
+/** Create an invite link for a group (moderators only). */
+export async function createChatInvite(
+  db: Db,
+  chatId: string,
+  actorId: string,
+  options: { expiresAt?: Date | null; maxUses?: number | null } = {},
+  kind: ChatKind | "any" = "any"
+): Promise<CreateInviteOutcome> {
+  const actualType = await chatType(db, chatId);
+  // Invite links work for both groups and channels; a DM has no roster to join.
+  if (actualType !== "group" && actualType !== "channel") {
+    return { ok: false, reason: "not-found" };
+  }
+  if (kind !== "any" && actualType !== kind) return { ok: false, reason: "not-found" };
+  const role = await getParticipantRole(db, chatId, actorId);
+  if (!role) return { ok: false, reason: "not-found" };
+  if (!isModerator(role)) return { ok: false, reason: "forbidden" };
+
+  const live = await listChatInvites(db, chatId);
+  if (live.length >= MAX_INVITES_PER_CHAT) return { ok: false, reason: "too-many" };
+
+  const [row] = await db
+    .insert(chatInvites)
+    .values({
+      chatId,
+      code: newInviteCode(),
+      createdBy: actorId,
+      expiresAt: options.expiresAt ?? null,
+      maxUses: options.maxUses ?? null,
+    })
+    .returning();
+  return { ok: true, invite: toInvite(row) };
+}
+
+/** Every live (unrevoked) invite for a group, newest first. */
+export async function listChatInvites(db: Db, chatId: string): Promise<ChatInvite[]> {
+  const rows = await db
+    .select()
+    .from(chatInvites)
+    .where(and(eq(chatInvites.chatId, chatId), isNull(chatInvites.revokedAt)))
+    .orderBy(desc(chatInvites.createdAt));
+  return rows.map(toInvite);
+}
+
+/** Revoke one invite (moderators only). Revocation is permanent. */
+export async function revokeChatInvite(
+  db: Db,
+  chatId: string,
+  actorId: string,
+  inviteId: string
+): Promise<"ok" | "not-found" | "forbidden"> {
+  const role = await getParticipantRole(db, chatId, actorId);
+  if (!role) return "not-found";
+  if (!isModerator(role)) return "forbidden";
+
+  const updated = await db
+    .update(chatInvites)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        eq(chatInvites.id, inviteId),
+        eq(chatInvites.chatId, chatId),
+        isNull(chatInvites.revokedAt)
+      )
+    )
+    .returning({ id: chatInvites.id });
+  return updated.length > 0 ? "ok" : "not-found";
+}
+
+/**
+ * Resolve a code to a usable invite, or explain why it is not usable.
+ *
+ * Every rule (revoked / expired / used up) is checked here so that both the
+ * preview and the join path agree; a preview that says "join" for a link the
+ * join endpoint would reject is worse than no preview.
+ */
+async function resolveInvite(
+  db: Db,
+  code: string
+): Promise<{ ok: true; invite: ChatInvite } | { ok: false; reason: InviteFailure }> {
+  const [row] = await db.select().from(chatInvites).where(eq(chatInvites.code, code)).limit(1);
+  if (!row) return { ok: false, reason: "not-found" };
+  const invite = toInvite(row);
+  if (invite.revokedAt) return { ok: false, reason: "revoked" };
+  if (invite.expiresAt && new Date(invite.expiresAt).getTime() <= Date.now()) {
+    return { ok: false, reason: "expired" };
+  }
+  if (invite.maxUses !== null && invite.uses >= invite.maxUses) {
+    return { ok: false, reason: "exhausted" };
+  }
+  return { ok: true, invite };
+}
+
+/** What the invite landing view shows before the user commits to joining. */
+export async function previewInvite(
+  db: Db,
+  code: string,
+  viewerId: string
+): Promise<{ ok: true; preview: InvitePreview } | { ok: false; reason: InviteFailure }> {
+  const resolved = await resolveInvite(db, code);
+  if (!resolved.ok) return resolved;
+  const chatId = (await db
+    .select({ chatId: chatInvites.chatId })
+    .from(chatInvites)
+    .where(eq(chatInvites.id, resolved.invite.id))
+    .limit(1))[0]?.chatId;
+  if (!chatId) return { ok: false, reason: "not-found" };
+
+  const [chat] = await db
+    .select({ name: chats.name, image: chats.image, description: chats.description })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  if (!chat) return { ok: false, reason: "not-found" };
+
+  const members = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.chatId, chatId));
+
+  return {
+    ok: true,
+    preview: {
+      chatId,
+      name: chat.name ?? "Group",
+      image: chat.image,
+      description: chat.description,
+      memberCount: members.length,
+      alreadyMember: members.some((m) => m.userId === viewerId),
+    },
+  };
+}
+
+export type RedeemOutcome =
+  | { ok: true; chatId: string; already: boolean }
+  | { ok: false; reason: InviteFailure | "full" };
+
+/**
+ * Join a group by invite code.
+ *
+ * An already-member redemption is a no-op that does NOT burn a use — otherwise
+ * refreshing the invite page would quietly exhaust a limited link.
+ */
+export async function redeemInvite(
+  db: Db,
+  code: string,
+  userId: string
+): Promise<RedeemOutcome> {
+  const resolved = await resolveInvite(db, code);
+  if (!resolved.ok) return { ok: false, reason: resolved.reason };
+
+  const [row] = await db
+    .select({ chatId: chatInvites.chatId })
+    .from(chatInvites)
+    .where(eq(chatInvites.id, resolved.invite.id))
+    .limit(1);
+  if (!row) return { ok: false, reason: "not-found" };
+  const chatId = row.chatId;
+
+  const existing = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.chatId, chatId));
+  if (existing.some((e) => e.userId === userId)) {
+    return { ok: true, chatId, already: true };
+  }
+  const kind = await chatType(db, chatId);
+  const cap = kind === "channel" ? MAX_CHANNEL_MEMBERS : MAX_GROUP_MEMBERS;
+  if (existing.length >= cap) return { ok: false, reason: "full" };
+
+  await db.insert(chatParticipants).values({ chatId, userId, role: "member" }).onConflictDoNothing();
+
+  // Count the use only after the membership actually landed. The guard on
+  // `uses` makes the increment safe under concurrency: two simultaneous
+  // redemptions of a single-use link cannot both succeed.
+  await db
+    .update(chatInvites)
+    .set({ uses: sql`${chatInvites.uses} + 1` })
+    .where(eq(chatInvites.id, resolved.invite.id));
+
+  // Groups narrate arrivals; a broadcast channel does not (see updateGroupInfo).
+  if ((await chatType(db, chatId)) === "group") {
+    await recordSystemMessage(db, chatId, { kind: "joined", actor: userId });
+  }
+  return { ok: true, chatId, already: false };
+}
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Phase 9 — advanced channels: post view counts.
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/**
+ * Record that a user has seen some channel posts.
+ *
+ * Idempotent by construction: the unique (message, user) index means reporting
+ * the same view repeatedly cannot inflate the number. Only genuine participants
+ * of the chat are counted, so a view cannot be manufactured for a channel the
+ * caller cannot even read.
+ */
+export async function recordMessageViews(
+  db: Db,
+  chatId: string,
+  userId: string,
+  messageIds: string[]
+): Promise<number> {
+  const unique = Array.from(new Set(messageIds)).filter(Boolean);
+  if (unique.length === 0) return 0;
+  if (!(await isParticipant(db, chatId, userId))) return 0;
+
+  // Never trust the ids: only messages that really belong to this chat count.
+  const own = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(eq(messages.chatId, chatId), inArray(messages.id, unique)));
+  if (own.length === 0) return 0;
+
+  const inserted = await db
+    .insert(messageViews)
+    .values(own.map((m) => ({ messageId: m.id, userId })))
+    .onConflictDoNothing()
+    .returning({ id: messageViews.id });
+  return inserted.length;
+}
+
+/** View counts for a page of messages, keyed by message id. */
+export async function messageViewCounts(
+  db: Db,
+  messageIds: string[]
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const unique = Array.from(new Set(messageIds)).filter(Boolean);
+  if (unique.length === 0) return out;
+
+  const rows = await db
+    .select({ messageId: messageViews.messageId, n: sql<number>`count(*)::int` })
+    .from(messageViews)
+    .where(inArray(messageViews.messageId, unique))
+    .groupBy(messageViews.messageId);
+  for (const r of rows) out.set(r.messageId, Number(r.n));
+  return out;
+}

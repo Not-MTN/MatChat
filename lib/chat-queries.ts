@@ -1,10 +1,11 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, TEMP_ID_PREFIX, isTempId, mergeMessages } from "@/lib/chat-format";
 import type {
   ActiveSession,
   ChannelDirectoryEntry,
+  ChatLastMessage,
   ChatSummary,
   ContactSummary,
   GroupDetail,
@@ -12,42 +13,54 @@ import type {
   MessageRow,
   ProfileSummary,
   UserSummary,
+  ChatInvite,
 } from "@/lib/chat-format";
 import {
+  DEFAULT_MESSAGES_PER_PAGE,
+  CHATS_IDLE_POLL_MS,
   CHATS_POLL_MS,
+  MESSAGES_IDLE_POLL_MS,
   MESSAGES_POLL_MS,
+  PRESENCE_HEARTBEAT_MS,
   MIN_SEARCH_QUERY,
   SEARCH_DEBOUNCE_MS,
 } from "@/lib/constants";
+import { useRealtimeStatus } from "@/lib/realtime-client";
 
 /**
  * Client data layer — this is what makes conversations live.
  *
- * There is no push transport yet (pusher and socket.io are dependencies but were
- * never wired up), so liveness comes from cursor-based polling:
+ * Liveness is push-first with a polling floor:
  *
- *   • an open thread asks "anything newer than my last message?" every
- *     MESSAGES_POLL_MS, and the answer is normally an empty array
- *   • the chat list refreshes more lazily on CHATS_POLL_MS
- *   • both pause when the tab is backgrounded, so idle clients cost nothing
+ *   • ONE SSE connection (/api/events, see lib/realtime-client.ts) tells the app
+ *     which chat changed; the hooks below react by refetching through the same
+ *     authorized REST endpoints they always used. The stream never carries
+ *     message content, so nothing about authorization changes.
+ *   • Polling still exists, but backs off to MESSAGES_IDLE_POLL_MS /
+ *     CHATS_IDLE_POLL_MS while the stream is connected, and snaps back to the
+ *     original fast intervals the moment it drops. A proxy that eats
+ *     text/event-stream therefore degrades to exactly the previous behaviour
+ *     instead of a dead app.
+ *   • Everything still pauses when the tab is backgrounded
+ *     (refetchIntervalInBackground: false), so idle clients cost nothing.
  *
- * Polling uses the (createdAt, id) keyset cursor rather than re-fetching the
+ * Refetching uses the (createdAt, id) keyset cursor rather than re-reading the
  * whole thread, which keeps the steady-state payload near zero regardless of how
  * long a conversation runs.
- *
- * Swapping in a real push transport later means calling
- * queryClient.invalidateQueries (or setQueryData) from a socket handler instead
- * of on an interval — the components would not change.
  */
 
 export const chatKeys = {
   chats: ["chats"] as const,
   messages: (chatId: string) => ["messages", chatId] as const,
   userSearch: (term: string) => ["user-search", term] as const,
+  messageSearch: (term: string) => ["message-search", term] as const,
+  pinned: (chatId: string) => ["pinned", chatId] as const,
   me: ["me"] as const,
   userProfile: (userId: string) => ["user-profile", userId] as const,
   sessions: ["security", "sessions"] as const,
   groupDetail: (chatId: string) => ["group", chatId] as const,
+  groupInvites: (chatId: string) => ["group", chatId, "invites"] as const,
+  channelInvites: (chatId: string) => ["channel", chatId, "invites"] as const,
   channelDetail: (chatId: string) => ["channel", chatId] as const,
   contacts: ["contacts"] as const,
   discoverChannels: ["channels", "discover"] as const,
@@ -142,6 +155,19 @@ async function patchJson<T>(url: string, payload: unknown): Promise<T> {
   return body as T;
 }
 
+async function putJson<T>(url: string, payload: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+  }
+  return body as T;
+}
+
 async function postJson<T>(url: string, payload: unknown): Promise<T> {
   const res = await fetch(url, {
     method: "POST",
@@ -196,13 +222,20 @@ function toggleReactionLocally(message: MessageRow, emoji: string): MessageRow {
 
 /** The caller's conversations, most recently active first. */
 export function useChats() {
+  // While the stream is up, the poll is only a reconcile pass (see the module
+  // docblock); when it is down it is the update path again.
+  const live = useRealtimeStatus();
+  const interval = live ? CHATS_IDLE_POLL_MS : CHATS_POLL_MS;
+
   return useQuery({
     queryKey: chatKeys.chats,
     queryFn: () => getJson<ChatSummary[]>("/api/chats"),
-    refetchInterval: CHATS_POLL_MS,
+    refetchInterval: interval,
     refetchIntervalInBackground: false,
-    // The list is kept fresh by the poll above and by optimistic bumps, so a
-    // remount or a tab switch should not trigger another full round trip.
+    // The list is kept fresh by the stream, optimistic bumps and the poll above,
+    // so a remount or tab switch should not trigger another full round trip.
+    // Bounded by the fast interval either way: going stale later than that would
+    // make a reconnect feel sluggish.
     staleTime: CHATS_POLL_MS,
   });
 }
@@ -223,11 +256,12 @@ const fullRefreshRequested = new Map<string, boolean>();
 export function useMessages(chatId: string | null) {
   const queryClient = useQueryClient();
   const key = chatKeys.messages(chatId ?? "");
+  const live = useRealtimeStatus();
 
   const query = useQuery({
     queryKey: key,
     enabled: !!chatId,
-    refetchInterval: MESSAGES_POLL_MS,
+    refetchInterval: live ? MESSAGES_IDLE_POLL_MS : MESSAGES_POLL_MS,
     refetchIntervalInBackground: false,
     // Handled below, where we can also ask for a full refresh at the same time.
     refetchOnWindowFocus: false,
@@ -270,7 +304,16 @@ export function useMessages(chatId: string | null) {
       // new rows. Rows still in flight are kept either way.
       if (!last || needsFullRefresh) {
         const inFlight = current.filter((m) => isTempId(m.id));
-        return inFlight.length ? mergeMessages(fresh, inFlight) : fresh;
+        // A full refresh only re-reads the most RECENT page. Returning it alone
+        // would silently throw away older pages the user loaded by scrolling
+        // up — the thread would jump back to the last 50 messages every minute.
+        // Merging keeps that history; mergeMessages dedupes by id, so the
+        // freshly-read copies still win for anything in both lists.
+        const older = current.filter(
+          (m) => !isTempId(m.id) && !fresh.some((f) => f.id === m.id)
+        );
+        const base = older.length ? mergeMessages(older, fresh) : fresh;
+        return inFlight.length ? mergeMessages(base, inFlight) : base;
       }
       return mergeMessages(current, fresh);
     },
@@ -293,7 +336,66 @@ export function useMessages(chatId: string | null) {
     };
   }, [chatId, refetch]);
 
-  return query;
+  /**
+   * Load the page of messages older than the oldest one on screen.
+   *
+   * Writes straight into the same flat cache the poll uses, so every other hook
+   * (optimistic sends, edits, reactions) keeps working unchanged — the
+   * alternative, useInfiniteQuery, would have restructured the cache into pages
+   * and rewritten all of them.
+   *
+   * Returns how many rows arrived so the caller can stop asking at the top of
+   * the thread, and is guarded against concurrent calls: scrolling fires far
+   * faster than a request completes.
+   */
+  // Holds the chat whose older page is currently in flight (null when idle),
+  // so switching chats mid-request cannot leave the guard stuck closed.
+  const loadingOlder = useRef<string | null>(null);
+  const [hasMoreOlder, setHasMoreOlder] = useState(true);
+
+  // A different conversation has its own history depth. Adjusting state during
+  // render (React's documented pattern for derived-from-props state) rather
+  // than in an effect avoids rendering one frame with the previous chat's
+  // "no more history" flag still set.
+  const [seenChatId, setSeenChatId] = useState(chatId);
+  if (seenChatId !== chatId) {
+    setSeenChatId(chatId);
+    setHasMoreOlder(true);
+  }
+
+  const loadOlder = useCallback(async (): Promise<number> => {
+    if (!chatId || loadingOlder.current === chatId || !hasMoreOlder) return 0;
+
+    const current = queryClient.getQueryData<MessageRow[]>(key) ?? [];
+    // Oldest real row: optimistic ids are not valid keyset cursors.
+    const oldest = current.find((m) => !isTempId(m.id));
+    if (!oldest) return 0;
+
+    loadingOlder.current = chatId;
+    try {
+      const url =
+        `/api/messages?chatId=${encodeURIComponent(chatId)}` +
+        `&before=${encodeURIComponent(oldest.createdAt)}` +
+        `&beforeId=${encodeURIComponent(oldest.id)}`;
+      const older = await getJson<MessageRow[]>(url);
+
+      // A short page means we reached the beginning of the conversation.
+      if (older.length < DEFAULT_MESSAGES_PER_PAGE) setHasMoreOlder(false);
+      if (older.length === 0) return 0;
+
+      queryClient.setQueryData<MessageRow[]>(key, (prev) =>
+        mergeMessages(older, prev ?? [])
+      );
+      return older.length;
+    } catch {
+      // Leave hasMoreOlder alone so the user can retry by scrolling again.
+      return 0;
+    } finally {
+      if (loadingOlder.current === chatId) loadingOlder.current = null;
+    }
+  }, [chatId, hasMoreOlder, key, queryClient]);
+
+  return { ...query, loadOlder, hasMoreOlder };
 }
 
 /** Send a message and splice it into the thread without waiting for a poll. */
@@ -328,16 +430,69 @@ export type SenderInfo = {
 const chatActivity = (c: ChatSummary) => c.lastMessageAt ?? c.createdAt;
 
 /**
+ * Mark a chat as read up to a point in time.
+ *
+ * The unread badge is cleared in the cache immediately, because waiting up to a
+ * full poll interval to acknowledge "I am looking at this" feels broken. The
+ * server is the authority: its response carries the effective marker and the
+ * recomputed count, which is written back over the optimistic zero.
+ *
+ * Requests are deliberately NOT retried — a failed read-mark is corrected by
+ * the next poll, and retrying would fight with a marker that only moves forward.
+ */
+export function useMarkChatRead() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ chatId, readAt }: { chatId: string; readAt?: string }) =>
+      postJson<{ lastReadAt: string; unreadCount: number }>(
+        `/api/chats/${encodeURIComponent(chatId)}/read`,
+        readAt ? { readAt } : {}
+      ),
+    retry: false,
+    onMutate: ({ chatId, readAt }) => {
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
+        prev?.map((c) =>
+          c.id === chatId
+            ? { ...c, unreadCount: 0, lastReadAt: readAt ?? new Date().toISOString() }
+            : c
+        )
+      );
+    },
+    onSuccess: (result, { chatId }) => {
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
+        prev?.map((c) =>
+          c.id === chatId
+            ? { ...c, unreadCount: result.unreadCount, lastReadAt: result.lastReadAt }
+            : c
+        )
+      );
+    },
+  });
+}
+
+/**
  * Move a chat to the top of the cached list and stamp it with the new message
  * time. The list re-sorts itself, so the sidebar reacts instantly instead of
  * waiting for a full /api/chats round trip after every message.
  */
-function bumpChat(queryClient: ReturnType<typeof useQueryClient>, chatId: string, at: string) {
+function bumpChat(
+  queryClient: ReturnType<typeof useQueryClient>,
+  chatId: string,
+  at: string,
+  preview?: ChatLastMessage
+) {
   queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) => {
     if (!prev || prev.length === 0) return prev;
     const idx = prev.findIndex((c) => c.id === chatId);
     if (idx === -1) return prev;
-    const updated = { ...prev[idx], lastMessageAt: at };
+    // Sending is also reading: your own message must never make the chat you
+    // are looking at appear unread.
+    const updated = {
+      ...prev[idx],
+      lastMessageAt: at,
+      ...(preview ? { lastMessage: preview, unreadCount: 0, lastReadAt: at } : {}),
+    };
     const next = prev.filter((_, i) => i !== idx);
     next.unshift(updated);
     next.sort((a, b) => chatActivity(b).localeCompare(chatActivity(a)));
@@ -395,6 +550,9 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
         editedAt: null,
         deletedAt: null,
         pinnedAt: null,
+        forwardedFrom: null,
+        forwardedFromName: null,
+        isForwarded: false,
         createdAt: now,
         senderUsername: sender?.username ?? null,
         senderName: sender?.name ?? null,
@@ -403,7 +561,16 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
       };
 
       queryClient.setQueryData<MessageRow[]>(key, (prev) => [...(prev ?? []), optimistic]);
-      bumpChat(queryClient, chatId, now);
+      bumpChat(queryClient, chatId, now, {
+        id: tempId,
+        senderId: sender?.id ?? "",
+        content: optimistic.content,
+        type: optimistic.type,
+        createdAt: now,
+        deletedAt: null,
+        senderName: sender?.name ?? null,
+        isMine: true,
+      });
       return { tempId, previous };
     },
     onError: (_err, _input, context) => {
@@ -611,7 +778,13 @@ export type SettingsPayload = {
   lastSeen?: "everyone" | "contacts" | "nobody";
   readReceipts?: boolean;
   notificationsEnabled?: boolean;
-  privacyExtra?: Record<string, "everyone" | "contacts" | "nobody">;
+  /** Server-enforced per-field scopes; the key set matches updateSettingsSchema. */
+  privacyExtra?: Partial<
+    Record<
+      "photo" | "bio" | "phone" | "birthday" | "forwards" | "invites",
+      "everyone" | "contacts" | "nobody"
+    >
+  >;
   prefs?: Record<string, unknown>;
 };
 
@@ -719,6 +892,8 @@ export function useGroupDetail(chatId: string | null) {
 function invalidateGroup(queryClient: ReturnType<typeof useQueryClient>, chatId: string) {
   queryClient.invalidateQueries({ queryKey: chatKeys.groupDetail(chatId) });
   queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+  // Membership and metadata changes post a service message into the room.
+  queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
 }
 
 /** Rename a group (owner). */
@@ -758,6 +933,79 @@ export function useRemoveMember(chatId: string | null) {
       return { left: !!body?.left };
     },
     onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+  });
+}
+
+/** Update a group's description, photo and/or permissions. */
+export function useUpdateGroup(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: {
+      description?: string | null;
+      image?: string | null;
+      onlyAdminsPost?: boolean;
+      allowMembersEdit?: boolean;
+    }) => putJson<GroupDetail>(`/api/groups/${encodeURIComponent(chatId!)}`, fields),
+    onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+  });
+}
+
+/** Live invite links for a group. Moderators only; the API enforces that. */
+export function useGroupInvites(chatId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: chatKeys.groupInvites(chatId ?? ""),
+    queryFn: () =>
+      getJson<{ invites: ChatInvite[] }>(`/api/groups/${encodeURIComponent(chatId!)}/invites`),
+    enabled: !!chatId && enabled,
+  });
+}
+
+/** Mint a new invite link. */
+export function useCreateInvite(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (options: { expiresInMinutes?: number | null; maxUses?: number | null }) =>
+      postJson<{ invite: ChatInvite }>(
+        `/api/groups/${encodeURIComponent(chatId!)}/invites`,
+        options
+      ),
+    onSuccess: () =>
+      chatId &&
+      queryClient.invalidateQueries({ queryKey: chatKeys.groupInvites(chatId) }),
+  });
+}
+
+/** Revoke an invite link. */
+export function useRevokeInvite(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (inviteId: string) => {
+      const res = await fetch(
+        `/api/groups/${encodeURIComponent(chatId!)}/invites/${encodeURIComponent(inviteId)}`,
+        { method: "DELETE" }
+      );
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+      return body as { ok: true };
+    },
+    onSuccess: () =>
+      chatId &&
+      queryClient.invalidateQueries({ queryKey: chatKeys.groupInvites(chatId) }),
+  });
+}
+
+/** Redeem an invite code and join the group behind it. */
+export function useRedeemInvite() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (code: string) =>
+      postJson<{ chatId: string; already: boolean }>(
+        `/api/invites/${encodeURIComponent(code)}`,
+        {}
+      ),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
   });
 }
 
@@ -829,7 +1077,9 @@ export function useRemoveChannelMember(chatId: string | null) {
 }
 
 /** Presence heartbeat interval. */
-const PRESENCE_INTERVAL_MS = 25_000;
+// The offline threshold in lib/constants.ts is expressed as a multiple of this
+// interval, so the two must not drift apart — hence one shared constant.
+const PRESENCE_INTERVAL_MS = PRESENCE_HEARTBEAT_MS;
 
 /**
  * While the authenticated shell is mounted, ping /api/presence now, on window
@@ -856,6 +1106,35 @@ export function usePresenceHeartbeat() {
 }
 
 /** A contact's public profile for the profile drawer. */
+/**
+ * Block or unblock someone.
+ *
+ * Blocking already had storage and a settings list, but no way to actually
+ * block a person from their profile — so the enforcement added in Phase 0 was
+ * unreachable for a normal user. Both the profile and the chat list depend on
+ * the outcome, so both are invalidated.
+ */
+export function useSetBlocked() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ userId, blocked }: { userId: string; blocked: boolean }) => {
+      const res = await fetch("/api/blocked", {
+        method: blocked ? "POST" : "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new ApiError(res.status, body?.error ?? "Couldn't update block");
+      return body as { ok?: boolean; removed?: boolean };
+    },
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.userProfile(vars.userId) });
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      queryClient.invalidateQueries({ queryKey: chatKeys.contacts });
+    },
+  });
+}
+
 export function useUserProfile(userId: string | null) {
   return useQuery({
     queryKey: chatKeys.userProfile(userId ?? ""),
@@ -890,6 +1169,45 @@ export function useSearchUsers(rawQuery: string) {
   });
 }
 
+/**
+ * One hit from message search. Mirrors MessageSearchHit in lib/queries.ts;
+ * declared here so browser code never imports the Drizzle-bearing module.
+ */
+export type MessageSearchHit = {
+  id: string;
+  chatId: string;
+  chatName: string | null;
+  chatType: string;
+  peerUsername: string | null;
+  peerDisplayName: string | null;
+  peerImage: string | null;
+  content: string;
+  createdAt: string;
+  senderId: string;
+  senderName: string | null;
+  senderUsername: string | null;
+  isMine: boolean;
+};
+
+/**
+ * Debounced search across the text of every message in the caller's chats.
+ *
+ * Same debounce and placeholder behaviour as user search, so typing does not
+ * flash an empty state between keystrokes.
+ */
+export function useSearchMessages(rawQuery: string) {
+  const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);
+
+  return useQuery({
+    queryKey: chatKeys.messageSearch(term),
+    queryFn: () =>
+      getJson<MessageSearchHit[]>(`/api/search/messages?q=${encodeURIComponent(term)}`),
+    enabled: term.length >= MIN_SEARCH_QUERY,
+    staleTime: 30_000,
+    placeholderData: (previous) => previous,
+  });
+}
+
 /** Settles to `value` after it has stopped changing for `delayMs`. */
 export function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -905,10 +1223,118 @@ export function useDebouncedValue<T>(value: T, delayMs: number): T {
 // ── Channels: directory, join, delete ───────────────────────────────────────
 
 /** Public broadcast channels the caller can join (not yet subscribed). */
-export function useDiscoverChannels() {
+/** Update a channel's description, photo and/or visibility. */
+/** Promote a subscriber to channel admin (may broadcast), or demote them. */
+export function useSetChannelMemberRole(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, role }: { userId: string; role: "admin" | "member" }) =>
+      patchJson<GroupDetail>(
+        `/api/channels/${encodeURIComponent(chatId!)}/members/${encodeURIComponent(userId)}`,
+        { role }
+      ),
+    onSuccess: () => {
+      if (!chatId) return;
+      queryClient.invalidateQueries({ queryKey: chatKeys.channelDetail(chatId) });
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+export function useUpdateChannel(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: {
+      description?: string | null;
+      image?: string | null;
+      isPublic?: boolean;
+    }) => putJson<GroupDetail>(`/api/channels/${encodeURIComponent(chatId!)}`, fields),
+    onSuccess: () => {
+      if (!chatId) return;
+      queryClient.invalidateQueries({ queryKey: chatKeys.channelDetail(chatId) });
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      queryClient.invalidateQueries({ queryKey: chatKeys.discoverChannels });
+    },
+  });
+}
+
+/** Live invite links for a channel. Moderators only; the API enforces that. */
+export function useChannelInvites(chatId: string | null, enabled = true) {
   return useQuery({
-    queryKey: chatKeys.discoverChannels,
-    queryFn: () => getJson<ChannelDirectoryEntry[]>("/api/channels"),
+    queryKey: chatKeys.channelInvites(chatId ?? ""),
+    queryFn: () =>
+      getJson<{ invites: ChatInvite[] }>(`/api/channels/${encodeURIComponent(chatId!)}/invites`),
+    enabled: !!chatId && enabled,
+  });
+}
+
+/** Mint a channel invite link. */
+export function useCreateChannelInvite(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (options: { expiresInMinutes?: number | null; maxUses?: number | null }) =>
+      postJson<{ invite: ChatInvite }>(
+        `/api/channels/${encodeURIComponent(chatId!)}/invites`,
+        options
+      ),
+    onSuccess: () =>
+      chatId && queryClient.invalidateQueries({ queryKey: chatKeys.channelInvites(chatId) }),
+  });
+}
+
+/** Revoke a channel invite link. */
+export function useRevokeChannelInvite(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (inviteId: string) => {
+      const res = await fetch(
+        `/api/channels/${encodeURIComponent(chatId!)}/invites/${encodeURIComponent(inviteId)}`,
+        { method: "DELETE" }
+      );
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+      return body as { ok: true };
+    },
+    onSuccess: () =>
+      chatId && queryClient.invalidateQueries({ queryKey: chatKeys.channelInvites(chatId) }),
+  });
+}
+
+export function useDiscoverChannels(query = "") {
+  const term = query.trim();
+  return useQuery({
+    queryKey: [...chatKeys.discoverChannels, term] as const,
+    queryFn: () =>
+      getJson<ChannelDirectoryEntry[]>(
+        term ? `/api/channels?q=${encodeURIComponent(term)}` : "/api/channels"
+      ),
+    // Keep the previous list on screen while a new search resolves, so typing
+    // does not flash an empty directory between keystrokes.
+    placeholderData: (prev) => prev,
+  });
+}
+
+/**
+ * Report channel posts as seen.
+ *
+ * Deliberately fire-and-forget: a failed view report is not something to
+ * interrupt the reader about, and it will be retried the next time the same
+ * posts are on screen.
+ */
+export function useRecordViews(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (messageIds: string[]) =>
+      postJson<{ recorded: number }>(`/api/chats/${encodeURIComponent(chatId!)}/views`, {
+        messageIds,
+      }),
+    onSuccess: (result) => {
+      // Only disturb the cache when something was actually new.
+      if (chatId && result.recorded > 0) {
+        queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
+      }
+    },
+    onError: () => {},
   });
 }
 
@@ -983,12 +1409,93 @@ export function usePinMessage(chatId: string | null) {
       queryClient.setQueryData(chatKeys.messages(chatId), context.previous);
     },
     onSuccess: (data) => {
-      if (!chatId || !data.message) return;
-      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
-        replaceMessage(prev, data.message!)
-      );
+      if (!chatId) return;
+      if (data.message) {
+        queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+          replaceMessage(prev, data.message!)
+        );
+      }
+      // The banner reads its own endpoint (unpinning has to fall back to the
+      // next-newest pin, which only the server knows).
+      queryClient.invalidateQueries({ queryKey: chatKeys.pinned(chatId) });
     },
   });
+}
+
+/**
+ * The chat's pinned message, for the banner above the thread.
+ *
+ * Invalidated by usePinMessage rather than polled: pinning is rare, and the
+ * realtime "message-update" frame already nudges the thread.
+ */
+export function usePinnedMessage(chatId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.pinned(chatId ?? ""),
+    enabled: !!chatId,
+    queryFn: () =>
+      getJson<{ message: MessageRow | null }>(
+        `/api/chats/${encodeURIComponent(chatId!)}/pinned`
+      ).then((r) => r.message),
+    staleTime: 30_000,
+  });
+}
+
+/**
+ * Copy a message into other chats.
+ *
+ * The affected threads are invalidated rather than patched: the forward lands
+ * in conversations that are not on screen, and the server row (with its
+ * forwarded-from provenance) is the one worth showing when the user gets there.
+ */
+export function useForwardMessage() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ messageId, chatIds }: { messageId: string; chatIds: string[] }) =>
+      postJson<{ forwarded: { chatId: string; message: MessageRow }[] }>(
+        `/api/messages/${encodeURIComponent(messageId)}/forward`,
+        { chatIds }
+      ),
+    onSuccess: (data) => {
+      for (const f of data.forwarded) {
+        queryClient.invalidateQueries({ queryKey: chatKeys.messages(f.chatId) });
+      }
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/**
+ * Fetch the window of messages around `messageId` and splice it into the
+ * thread cache, so jumping to an old message works even when it is far outside
+ * the loaded history.
+ *
+ * Returns whether the target is now present; the caller scrolls to it.
+ */
+export function useLoadMessageContext(chatId: string | null) {
+  const queryClient = useQueryClient();
+
+  return useCallback(
+    async (messageId: string): Promise<boolean> => {
+      if (!chatId) return false;
+      const key = chatKeys.messages(chatId);
+
+      const existing = queryClient.getQueryData<MessageRow[]>(key) ?? [];
+      if (existing.some((m) => m.id === messageId)) return true;
+
+      try {
+        const rows = await getJson<MessageRow[]>(
+          `/api/messages/context?chatId=${encodeURIComponent(chatId)}` +
+            `&messageId=${encodeURIComponent(messageId)}`
+        );
+        if (rows.length === 0) return false;
+        queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(rows, prev ?? []));
+        return rows.some((m) => m.id === messageId);
+      } catch {
+        return false;
+      }
+    },
+    [chatId, queryClient]
+  );
 }
 
 // ── Contacts: editing ────────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import { customType, pgTable, text, timestamp, boolean, integer, uuid, index, uniqueIndex } from "drizzle-orm/pg-core";
+import { bigint, customType, pgTable, text, timestamp, boolean, integer, uuid, index, uniqueIndex } from "drizzle-orm/pg-core";
 
 /**
  * A Postgres `bytea` column. Drizzle has no built-in binary column type, so the
@@ -129,11 +129,52 @@ export const chats = pgTable("chats", {
   description: text("description"),
   image: text("image"),
   createdBy: uuid("created_by").references(() => users.id),
+  /**
+   * Group permissions. Both default to false, which is exactly today's
+   * behaviour: everyone may post, and only moderators may reshape the room.
+   *
+   * `onlyAdminsPost` tightens posting to moderators; `allowMembersEdit`
+   * loosens editing (name, photo, description, adding people) to ordinary
+   * members. They are deliberately phrased in opposite directions so that
+   * false/false is the current, safe status quo.
+   */
+  onlyAdminsPost: boolean("only_admins_post").default(false).notNull(),
+  allowMembersEdit: boolean("allow_members_edit").default(false).notNull(),
+  /**
+   * Channels only. A public channel appears in the discovery directory and can
+   * be joined by anyone; a private one is reachable by invite link alone.
+   * Defaults to true, which is how every existing channel already behaves.
+   */
+  isPublic: boolean("is_public").default(true).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
 }, (table) => ({
   lastMessageIdx: index("chats_last_message_idx").on(table.lastMessageAt),
+}));
+
+/**
+ * Revocable invite links. A code grants membership of one group to whoever
+ * follows it, subject to expiry and a use count, so a link that leaks can be
+ * turned off without disturbing the group.
+ */
+export const chatInvites = pgTable("chat_invites", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  chatId: uuid("chat_id").notNull().references(() => chats.id, { onDelete: "cascade" }),
+  /** URL-safe opaque code; the secret half of the link. */
+  code: text("code").notNull(),
+  createdBy: uuid("created_by").notNull().references(() => users.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  /** Null = never expires. */
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  /** Null = unlimited uses. */
+  maxUses: integer("max_uses"),
+  uses: integer("uses").default(0).notNull(),
+  /** Set when a moderator revokes the link; revoked links never resolve. */
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+}, (table) => ({
+  codeUnique: uniqueIndex("chat_invites_code_idx").on(table.code),
+  chatIdx: index("chat_invites_chat_idx").on(table.chatId),
 }));
 
 export const chatParticipants = pgTable("chat_participants", {
@@ -150,6 +191,12 @@ export const chatParticipants = pgTable("chat_participants", {
   lastReadAt: timestamp("last_read_at", { withTimezone: true }),
 }, (table) => ({
   chatUserUnique: uniqueIndex("chat_participants_chat_user_idx").on(table.chatId, table.userId),
+  // "Which chats is this user in?" — the unique index above leads with chat_id,
+  // so it cannot serve a lookup by user. See migration 0008.
+  userIdx: index("chat_participants_user_id_idx").on(table.userId),
+  // Supports the total-unread badge, which walks every chat a user is in and
+  // reads their read marker. See migration 0010.
+  userReadIdx: index("chat_participants_user_read_idx").on(table.userId, table.lastReadAt),
 }));
 
 export const messages = pgTable("messages", {
@@ -163,11 +210,42 @@ export const messages = pgTable("messages", {
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
   /** When the message was pinned (null = not pinned). Set by the chat's owner. */
   pinnedAt: timestamp("pinned_at", { withTimezone: true }),
+  /**
+   * Set on a forwarded copy: who wrote the original. Nulled on user deletion
+   * rather than cascading — the forward is the recipient's message and must not
+   * vanish from their history because the original author left.
+   */
+  forwardedFrom: uuid("forwarded_from").references(() => users.id, { onDelete: "set null" }),
+  /**
+   * The original author's display name, snapshotted at forward time. Keeps the
+   * "Forwarded from …" label readable after the account is gone.
+   */
+  forwardedFromName: text("forwarded_from_name"),
+  /**
+   * True when this row is a forwarded copy. Needed because the original
+   * author's privacy scope can strip forwardedFrom/forwardedFromName, and
+   * without a separate marker an unattributed forward would be
+   * indistinguishable from an ordinary message — the recipient would be shown
+   * someone else's words as if the sender had written them.
+   */
+  isForwarded: boolean("is_forwarded").default(false).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   chatIdx: index("messages_chat_idx").on(table.chatId),
   createdAtIdx: index("messages_created_at_idx").on(table.createdAt),
   pinnedChatIdx: index("messages_pinned_chat_idx").on(table.chatId, table.pinnedAt),
+  senderIdx: index("messages_sender_id_idx").on(table.senderId),
+  // Unread counting: (chat, sender, created_at) over live messages only. The
+  // partial WHERE lives in migration 0010 — drizzle's index builder does not
+  // express partial indexes, so this declaration is the non-partial shadow of
+  // it and drizzle-kit is not used to generate that migration.
+  unreadIdx: index("messages_unread_idx").on(table.chatId, table.senderId, table.createdAt),
+  // Matches the pagination keyset exactly: newest-first within a chat.
+  chatCreatedIdIdx: index("messages_chat_created_id_idx").on(
+    table.chatId,
+    table.createdAt.desc(),
+    table.id.desc()
+  ),
 }));
 
 export const attachments = pgTable("attachments", {
@@ -188,7 +266,29 @@ export const attachments = pgTable("attachments", {
   /** Playback length in milliseconds for audio/video attachments. */
   duration: integer("duration"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+}, (table) => ({
+  // Attachments are always fetched by their parent message(s).
+  messageIdx: index("attachments_message_id_idx").on(table.messageId),
+}));
+
+/**
+ * Who has seen a channel post.
+ *
+ * One row per (message, viewer). Channels are broadcasts, so the interesting
+ * number is how many people saw a post — unlike a DM, where per-person read
+ * receipts matter. The unique index makes recording a view idempotent, so the
+ * client can report freely without inflating the count.
+ */
+export const messageViews = pgTable("message_views", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  messageId: uuid("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  viewedAt: timestamp("viewed_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  unique: uniqueIndex("message_views_unique").on(table.messageId, table.userId),
+  // Counting views for a page of messages.
+  messageIdx: index("message_views_message_idx").on(table.messageId),
+}));
 
 export const reactions = pgTable("reactions", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -298,4 +398,51 @@ export const loginEvents = pgTable("login_events", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   userIdx: index("login_events_user_idx").on(table.userId),
+}));
+
+/**
+ * Shared rate-limit counters.
+ *
+ * The limiter used to keep its window in a per-process Map, which on serverless
+ * gives every instance its own independent allowance and resets whenever an
+ * instance is recycled. These rows put the counter in the one place all
+ * instances already agree on. Each bucket is a fixed window: `windowStart` plus
+ * a hit count, advanced by a single atomic upsert (the Neon HTTP driver has no
+ * multi-statement transactions, so read-then-write would race).
+ */
+export const rateLimits = pgTable("rate_limits", {
+  /** Bucket identity, e.g. "signin:account:a@b.com" or "send:<userId>". */
+  key: text("key").primaryKey(),
+  /** Start of the current window, epoch milliseconds. */
+  windowStart: bigint("window_start", { mode: "number" }).notNull(),
+  hits: integer("hits").default(0).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  updatedAtIdx: index("rate_limits_updated_at_idx").on(table.updatedAt),
+}));
+
+/**
+ * Web Push endpoints — one row per browser a user has allowed notifications on.
+ *
+ * Keyed by `endpoint` (unique) rather than by user: a push service reissues the
+ * same endpoint for the same browser profile, so if that browser signs in as
+ * someone else the row must MOVE to the new owner rather than duplicate, or the
+ * previous account's messages would keep arriving on it. See migration 0011.
+ */
+export const pushSubscriptions = pgTable("push_subscriptions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  /** Push service URL to POST the encrypted payload to. Globally unique. */
+  endpoint: text("endpoint").notNull(),
+  /** Client public key used to encrypt the payload for this device. */
+  p256dh: text("p256dh").notNull(),
+  /** Client auth secret, part of the same encryption handshake. */
+  auth: text("auth").notNull(),
+  /** Shown in a future "your devices" list; purely informational. */
+  userAgent: text("user_agent"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+}, (table) => ({
+  endpointUnique: uniqueIndex("push_subscriptions_endpoint_idx").on(table.endpoint),
+  userIdx: index("push_subscriptions_user_idx").on(table.userId),
 }));

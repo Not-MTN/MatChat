@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { createGroupChat, existingActiveUsers } from "@/lib/queries";
+import { blockedUserIds, createGroupChat, existingActiveUsers } from "@/lib/queries";
 import { createGroupSchema } from "@/lib/validation";
-import { badRequest, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 /**
  * POST /api/groups — create a group chat. The caller becomes the owner and the
@@ -11,6 +11,8 @@ import { badRequest, readBody, requireUser, unauthorized } from "@/lib/api";
 export async function POST(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const parsed = await readBody(req, createGroupSchema);
   if (!parsed.ok) return parsed.response;
@@ -21,7 +23,9 @@ export async function POST(req: NextRequest) {
   if (others.length === 0) return badRequest("Choose at least one other person");
 
   const valid = await existingActiveUsers(db, others);
-  const toInvite = others.filter((id) => valid.has(id));
+  // Blocking is enforced at creation too, not just on later "add member" calls.
+  const barred = await blockedUserIds(db, user.id);
+  const toInvite = others.filter((id) => valid.has(id) && !barred.has(id));
   if (toInvite.length === 0) return badRequest("None of the selected people are available");
 
   const id = await createGroupChat(db, user.id, name, toInvite);

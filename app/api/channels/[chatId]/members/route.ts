@@ -3,7 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { addGroupMembers, existingActiveUsers, getGroupDetail } from "@/lib/queries";
 import { addMembersSchema } from "@/lib/validation";
-import { badRequest, forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, forbidden, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 async function chatIdParam(params: Record<string, string | string[] | undefined>): Promise<string | null> {
   const raw = Array.isArray(params.chatId) ? params.chatId[0] : params.chatId;
@@ -15,6 +15,8 @@ async function chatIdParam(params: Record<string, string | string[] | undefined>
 export async function POST(req: NextRequest, { params }: { params: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid channel id");

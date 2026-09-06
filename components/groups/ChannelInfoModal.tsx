@@ -9,8 +9,16 @@ import {
   useRemoveChannelMember,
   useRenameChannel,
   useSearchUsers,
+  useSetChannelMemberRole,
+  useUpdateChannel,
 } from "@/lib/chat-queries";
-import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME, MIN_SEARCH_QUERY } from "@/lib/constants";
+import {
+  MAX_CHANNEL_MEMBERS,
+  MAX_GROUP_DESCRIPTION,
+  MAX_GROUP_NAME,
+  MIN_SEARCH_QUERY,
+} from "@/lib/constants";
+import { InviteLinks } from "@/components/groups/InviteLinks";
 import { userLabel } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
@@ -63,6 +71,12 @@ function Body({
   const add = useAddChannelMembers(chatId);
   const rename = useRenameChannel(chatId);
   const deleteChannel = useDeleteChat("channel");
+  const updateChannel = useUpdateChannel(chatId);
+  const setRole = useSetChannelMemberRole(chatId);
+
+  const [editingDesc, setEditingDesc] = useState(false);
+  const [descDraft, setDescDraft] = useState("");
+  const [descSaving, setDescSaving] = useState(false);
 
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -77,7 +91,7 @@ function Body({
   const myRole = channel?.myRole ?? null;
   const owner = myRole === "owner";
   const memberIds = channel ? new Set(channel.members.map((m) => m.userId)) : new Set<string>();
-  const maxOthers = MAX_GROUP_MEMBERS - (channel?.members.length ?? 1);
+  const maxOthers = MAX_CHANNEL_MEMBERS - (channel?.members.length ?? 1);
   const candidates = (addSearch.data ?? []).filter((u) => !memberIds.has(u.id) && u.id !== myId);
 
   const beginRename = () => {
@@ -111,13 +125,58 @@ function Body({
 
   const doAdd = (u: { id: string; username: string; name: string | null; displayName: string | null; image: string | null }) => {
     if (maxOthers <= 0) {
-      toast(`This channel is full (${MAX_GROUP_MEMBERS} people)`);
+      toast(`This channel is full (${MAX_CHANNEL_MEMBERS} people)`);
       return;
     }
     add.mutate([u.id], {
       onSuccess: () => toast.success(`${userLabel(u)} added`),
       onError: (err) => toast((err as Error)?.message || "Couldn't add that person"),
     });
+  };
+
+  const beginDescription = () => {
+    if (!channel) return;
+    setDescDraft(channel.description ?? "");
+    setEditingDesc(true);
+  };
+  const saveDescription = () => {
+    const next = descDraft.trim();
+    setDescSaving(true);
+    updateChannel.mutate(
+      { description: next ? next : null },
+      {
+        onSuccess: () => {
+          setDescSaving(false);
+          setEditingDesc(false);
+          toast.success("Description updated");
+        },
+        onError: (err) => {
+          setDescSaving(false);
+          toast((err as Error)?.message || "Couldn't update the description");
+        },
+      }
+    );
+  };
+  const toggleVisibility = (isPublic: boolean) => {
+    updateChannel.mutate(
+      { isPublic },
+      {
+        onSuccess: () =>
+          toast.success(isPublic ? "Channel is now public" : "Channel is now private"),
+        onError: (err) => toast((err as Error)?.message || "Couldn't change visibility"),
+      }
+    );
+  };
+
+  const doSetRole = (userId: string, role: "admin" | "member") => {
+    setRole.mutate(
+      { userId, role },
+      {
+        onSuccess: () =>
+          toast.success(role === "admin" ? "Now an admin — they can post" : "Posting rights removed"),
+        onError: (err) => toast((err as Error)?.message || "Couldn't change that role"),
+      }
+    );
   };
 
   const doLeave = () => {
@@ -187,6 +246,83 @@ function Body({
               )}
             </div>
 
+            <section className="mb-5 rounded-2xl border border-line bg-panel-2 px-4 py-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[13px] font-semibold uppercase tracking-wide text-fog">About</h3>
+                {owner && !editingDesc && (
+                  <button
+                    onClick={beginDescription}
+                    className="rounded-lg px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/12"
+                  >
+                    {channel.description ? "Edit" : "Add"}
+                  </button>
+                )}
+              </div>
+              {editingDesc ? (
+                <div className="mt-2">
+                  <textarea
+                    value={descDraft}
+                    onChange={(e) => setDescDraft(e.target.value.slice(0, MAX_GROUP_DESCRIPTION))}
+                    rows={3}
+                    autoFocus
+                    placeholder="What do you broadcast here?"
+                    className="mc-input w-full resize-none"
+                  />
+                  <div className="mt-1 flex items-center justify-between">
+                    <span className="text-[11px] text-fog">
+                      {descDraft.length}/{MAX_GROUP_DESCRIPTION}
+                    </span>
+                    <span className="flex gap-2">
+                      <button
+                        onClick={() => setEditingDesc(false)}
+                        className="rounded-lg px-3 py-1.5 text-sm text-mist hover:bg-white/[0.05]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        onClick={saveDescription}
+                        disabled={descSaving}
+                        className="rounded-lg bg-accent px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
+                      >
+                        {descSaving ? "Saving…" : "Save"}
+                      </button>
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-1.5 whitespace-pre-wrap text-[14px] leading-relaxed text-mist">
+                  {channel.description || <span className="text-fog">No description yet.</span>}
+                </p>
+              )}
+            </section>
+
+            {owner && (
+              <section className="mb-5 overflow-hidden rounded-2xl border border-line bg-panel-2">
+                <h3 className="px-4 pt-3 text-[13px] font-semibold uppercase tracking-wide text-fog">
+                  Visibility
+                </h3>
+                <label className="flex cursor-pointer items-start gap-3 px-4 py-3 transition-colors hover:bg-white/[0.03]">
+                  <input
+                    type="checkbox"
+                    checked={channel.isPublic !== false}
+                    disabled={updateChannel.isPending}
+                    onChange={(e) => toggleVisibility(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-accent disabled:opacity-50"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] text-ink">Public channel</span>
+                    <span className="block text-xs text-fog">
+                      {channel.isPublic !== false
+                        ? "Listed in Discover — anyone can find and join it."
+                        : "Hidden from Discover — reachable by invite link only."}
+                    </span>
+                  </span>
+                </label>
+              </section>
+            )}
+
+            {owner && <InviteLinks chatId={chatId} kind="channel" />}
+
             {owner && (
               <div className="mb-5 overflow-hidden rounded-2xl border border-line bg-panel-2">
                 <button onClick={() => setAddOpen((v) => !v)} className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-white/[0.03]">
@@ -253,6 +389,9 @@ function Body({
                           {isOwnerRow && (
                             <span className="rounded-md bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">Owner</span>
                           )}
+                          {m.role === "admin" && (
+                            <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-accent">Admin</span>
+                          )}
                         </span>
                         <span className="block truncate text-xs text-mist">@{m.username}</span>
                       </span>
@@ -261,6 +400,20 @@ function Body({
                       ) : null}
                     </button>
                     <span className="flex shrink-0 items-center gap-1.5">
+                      {owner && !isMe && !isOwnerRow && (
+                        <button
+                          onClick={() => doSetRole(m.userId, m.role === "admin" ? "member" : "admin")}
+                          disabled={setRole.isPending}
+                          className="rounded-lg px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/12 disabled:opacity-50"
+                          title={
+                            m.role === "admin"
+                              ? "Remove posting rights"
+                              : "Let this person broadcast too"
+                          }
+                        >
+                          {m.role === "admin" ? "Demote" : "Make admin"}
+                        </button>
+                      )}
                       {owner && !isMe && !isOwnerRow && (
                         <button onClick={() => doRemove(m.userId, userLabel(m))} disabled={remove.isPending} className="rounded-lg p-2 text-fog transition-colors hover:bg-danger/12 hover:text-danger disabled:opacity-50" aria-label={`Remove ${userLabel(m)}`} title="Remove from channel">
                           <TrashGlyph />

@@ -1,8 +1,22 @@
 import { NextResponse } from "next/server";
+import type { Db } from "@/lib/db";
+import {
+  LIMITS,
+  clientIp,
+  consume,
+  limiterUnavailable,
+  tooManyRequests,
+} from "@/lib/rate-limit";
 
 /**
  * Brute-force / abuse protection for the credential endpoints that Better Auth
  * handles internally (`/api/auth/sign-in/email`, `/api/auth/sign-up/email`).
+ *
+ * This module is now a thin adapter: it decides WHICH bucket a credential
+ * request belongs to, while the counting itself lives in lib/rate-limit.ts,
+ * backed by a shared Postgres table. The previous in-process Map gave each
+ * serverless instance its own private allowance and forgot everything whenever
+ * an instance was recycled, so the advertised limit was not the enforced one.
  *
  * Why not Better Auth's built-in rate limiter? It keys purely by client IP +
  * path (with an aggressive 3-per-10s default for sign-in/up). That is a poor fit
@@ -11,89 +25,11 @@ import { NextResponse } from "next/server";
  * the *account being attacked* is the meaningful brute-force defense (an
  * attacker iterating passwords for one target address is throttled regardless of
  * which IP they rotate) and it cannot accidentally lock unrelated users out.
- *
- * Storage is an in-process sliding window. That is correct for the single-server
- * dev/demo deployment and the local `npm run dev` server. It is NOT shared across
- * serverless instances — for a scaled Vercel/FaaS deployment swap the Map for a
- * shared counter (Redis/Upstash or the Neon DB). See the note in README/docs if
- * that ever happens.
  */
-
-/** Allowed credential attempts for one account within the window. */
-const SIGN_IN_WINDOW_SECONDS = 10 * 60;
-const SIGN_IN_MAX_PER_ACCOUNT = 8;
-
-/** Anti-spam ceiling for new-account signups from one IP. Generous on purpose so
- *  a room sharing an IP can still register; real spam is far higher than this. */
-const SIGN_UP_WINDOW_SECONDS = 60 * 60;
-const SIGN_UP_MAX_PER_IP = 20;
-
-/** Size guard so a misbehaving key space can't grow without bound. */
-const MAX_BUCKETS = 20_000;
-
-type Bucket = { hits: number[] }; // ascending hit timestamps (ms)
-
-const store = new Map<string, Bucket>();
 
 /** Normalize an account key (case-insensitive email, trimmed). */
 function accountKey(email: string): string {
   return `account:${email.trim().toLowerCase()}`;
-}
-
-/**
- * Records one hit against `key` and reports whether it may proceed. A sliding
- * window: a hit is allowed if fewer than `max` other hits occurred in the last
- * `windowSeconds`. Returns seconds until a retry is possible when blocked.
- */
-export function hit(
-  key: string,
-  windowSeconds: number,
-  max: number,
-  now = Date.now()
-): { allowed: boolean; retryAfterSeconds: number } {
-  const windowMs = windowSeconds * 1000;
-  let bucket = store.get(key);
-
-  if (!bucket) {
-    bucket = { hits: [] };
-    store.set(key, bucket);
-    // Opportunistic cleanup when the store is large.
-    if (store.size > MAX_BUCKETS) pruneStale(windowMs, now);
-  }
-
-  const cutoff = now - windowMs;
-  bucket.hits = bucket.hits.filter((t) => t > cutoff);
-
-  if (bucket.hits.length >= max) {
-    const retryAfterMs = (bucket.hits[0] ?? now) + windowMs - now;
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1000)),
-    };
-  }
-
-  bucket.hits.push(now);
-  bucket.hits.sort((a, b) => a - b);
-  return { allowed: true, retryAfterSeconds: 0 };
-}
-
-/** Removes buckets whose newest hit has aged out. Only called on pressure. */
-function pruneStale(windowMs: number, now: number) {
-  for (const [key, bucket] of store) {
-    const newest = bucket.hits[bucket.hits.length - 1];
-    if (newest === undefined || now - newest > windowMs) store.delete(key);
-  }
-}
-
-/** Test hook: forget everything (used by the verify harness). */
-export function resetRateLimits(): void {
-  store.clear();
-}
-
-function clientIp(req: Request): string | null {
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0]?.trim() || null;
-  return req.headers.get("x-real-ip");
 }
 
 /** True when this request is Better Auth's password sign-in/up endpoint. */
@@ -118,49 +54,105 @@ async function readEmail(req: Request): Promise<string | null> {
   }
 }
 
-function tooMany(retryAfterSeconds: number): NextResponse {
-  return NextResponse.json(
-    {
-      message:
-        "Too many attempts. Please wait a moment and try again.",
-      code: "RATE_LIMIT_EXCEEDED",
-      status: 429,
-    },
-    {
-      status: 429,
-      headers: { "Retry-After": String(retryAfterSeconds) },
-    }
-  );
-}
-
 /**
  * Enforces the sign-in/up limits. Returns a 429 response when the caller has
  * exceeded the limit, otherwise null (the request should proceed to Better Auth).
  *
  * Used by app/api/auth/[...all]/route.ts — the single choke point through which
- * every password sign-in/sign-up flows.
+ * every password sign-in/sign-up flows. `db` is injectable so the verify
+ * harness can run the real logic against its own PGlite database.
  */
 export async function enforceAuthRateLimit(
-  req: Request
+  req: Request,
+  db?: Db
 ): Promise<NextResponse | null> {
   if (!isCredentialEndpoint(req)) return null;
 
+  const handle = db ?? (await import("@/lib/db")).db;
+
   if (isSignUp(req)) {
     const ip = clientIp(req) ?? "unknown";
-    const result = hit(`signup:${ip}`, SIGN_UP_WINDOW_SECONDS, SIGN_UP_MAX_PER_IP);
-    return result.allowed ? null : tooMany(result.retryAfterSeconds);
+    const result = await consume(handle, "signUp", `ip:${ip}`);
+    return decide(result);
   }
 
   const email = await readEmail(req);
   if (!email) return null; // Can't identify the account — don't block the request.
-  const result = hit(accountKey(email), SIGN_IN_WINDOW_SECONDS, SIGN_IN_MAX_PER_ACCOUNT);
-  return result.allowed ? null : tooMany(result.retryAfterSeconds);
+  const result = await consume(handle, "signIn", accountKey(email));
+  return decide(result);
 }
 
-/** Exported for tests / diagnostics. */
+/**
+ * Turns a counter result into a response. Credential endpoints fail CLOSED: if
+ * the counter could not be consulted we refuse rather than hand an attacker an
+ * unmetered window of password guesses.
+ */
+function decide(result: {
+  allowed: boolean;
+  retryAfterSeconds: number;
+  unavailable?: boolean;
+}): NextResponse | null {
+  if (result.unavailable) return limiterUnavailable();
+  return result.allowed ? null : tooManyRequests(result.retryAfterSeconds);
+}
+
+/**
+ * Record a successful credential sign-in / registration in the login history.
+ *
+ * WHY THIS LIVES HERE AND NOT IN THE CLIENT
+ * Login history used to be written by the login and register pages POSTing to
+ * /api/security/login-events after a successful submit. That records only the
+ * logins that a cooperating client chooses to report — precisely the opposite
+ * of what a security log is for. Anyone signing in by calling
+ * /api/auth/sign-in/email directly (which is exactly what someone using stolen
+ * credentials would do) left no trace at all, so "recent logins" could look
+ * clean while the account was being used by someone else.
+ *
+ * Recording it at the auth choke point instead means every successful password
+ * sign-in is logged, whatever client produced it. IP and user agent come from
+ * the request headers, never from a body field.
+ *
+ * Best-effort: a logging failure must never turn a successful sign-in into an
+ * error, so everything here is swallowed.
+ */
+export async function recordCredentialLogin(
+  req: Request,
+  res: Response,
+  db?: Db
+): Promise<void> {
+  try {
+    if (!isCredentialEndpoint(req)) return;
+    if (!res.ok) return;
+
+    // Read the user id off a CLONE so the real response body stays readable.
+    const body = (await res.clone().json()) as { user?: { id?: unknown } };
+    const userId = body?.user?.id;
+    if (typeof userId !== "string" || !userId) return;
+
+    const handle = db ?? (await import("@/lib/db")).db;
+    const { recordLoginEvent } = await import("@/lib/queries");
+    await recordLoginEvent(
+      handle,
+      userId,
+      isSignUp(req) ? "register" : "password",
+      clientIp(req),
+      req.headers.get("user-agent")
+    );
+  } catch (err) {
+    console.error("[auth] could not record login event:", err);
+  }
+}
+
+/** Test hook: forget every counter (used by the verify harness). */
+export async function resetRateLimits(db: Db): Promise<void> {
+  const { resetAllLimits } = await import("@/lib/rate-limit");
+  await resetAllLimits(db);
+}
+
+/** Exported for tests / diagnostics. Mirrors the shared LIMITS table. */
 export const __rateLimitConfig = {
-  SIGN_IN_WINDOW_SECONDS,
-  SIGN_IN_MAX_PER_ACCOUNT,
-  SIGN_UP_WINDOW_SECONDS,
-  SIGN_UP_MAX_PER_IP,
+  SIGN_IN_WINDOW_SECONDS: LIMITS.signIn.windowSeconds,
+  SIGN_IN_MAX_PER_ACCOUNT: LIMITS.signIn.max,
+  SIGN_UP_WINDOW_SECONDS: LIMITS.signUp.windowSeconds,
+  SIGN_UP_MAX_PER_IP: LIMITS.signUp.max,
 };

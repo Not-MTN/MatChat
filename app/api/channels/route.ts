@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { createGroupChat, existingActiveUsers, listDiscoverableChannels } from "@/lib/queries";
+import {
+  blockedUserIds,
+  createGroupChat,
+  existingActiveUsers,
+  listDiscoverableChannels,
+} from "@/lib/queries";
 import { createChannelSchema } from "@/lib/validation";
-import { readBody, requireUser, unauthorized } from "@/lib/api";
+import { readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 /**
  * GET /api/channels — public broadcast channels you're not subscribed to yet
@@ -11,10 +16,20 @@ import { readBody, requireUser, unauthorized } from "@/lib/api";
 export async function GET(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
-  const limitRaw = new URL(req.url).searchParams.get("limit");
+  const params = new URL(req.url).searchParams;
+  const limitRaw = params.get("limit");
   const limit = limitRaw ? Number(limitRaw) : 20;
-  const directory = await listDiscoverableChannels(db, user.id, Number.isFinite(limit) ? limit : 20);
+  // Free-text filter over name and description; absent/blank means "browse".
+  const q = params.get("q")?.trim() || undefined;
+  const directory = await listDiscoverableChannels(
+    db,
+    user.id,
+    Number.isFinite(limit) ? limit : 20,
+    q
+  );
   return NextResponse.json(directory);
 }
 
@@ -26,6 +41,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const parsed = await readBody(req, createChannelSchema);
   if (!parsed.ok) return parsed.response;
@@ -35,7 +52,8 @@ export async function POST(req: NextRequest) {
   let toInvite: string[] = [];
   if (others.length > 0) {
     const valid = await existingActiveUsers(db, others);
-    toInvite = others.filter((id) => valid.has(id));
+    const barred = await blockedUserIds(db, user.id);
+    toInvite = others.filter((id) => valid.has(id) && !barred.has(id));
   }
 
   const id = await createGroupChat(db, user.id, name, toInvite, "channel", description);

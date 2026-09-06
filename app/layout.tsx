@@ -6,6 +6,9 @@ import { Providers } from "@/components/providers";
 export const metadata: Metadata = {
   title: "MatChat",
   description: "Premium real-time messaging platform",
+  // Enables install-to-homescreen, which is also what lets iOS deliver Web Push.
+  manifest: "/manifest.webmanifest",
+  icons: { icon: "/icon-192.png", apple: "/icon-192.png" },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

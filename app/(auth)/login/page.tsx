@@ -24,13 +24,8 @@ export default function LoginPage() {
       if (result.error) {
         setError(result.error.message || "Login failed");
       } else {
-        // Record this sign-in for Settings → Security → Login history.
-        void fetch("/api/security/login-events", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ method: "password" }),
-          cache: "no-store",
-        }).catch(() => {});
+        // Login history is recorded server-side at the auth route, so a
+        // sign-in is logged even when it does not come from this page.
         router.push("/");
       }
     } catch (err: unknown) {

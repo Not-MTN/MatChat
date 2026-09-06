@@ -10,6 +10,7 @@
  * they are checked here against real rendered React in a DOM (jsdom), driving
  * the actual components — not a copy of their logic.
  */
+import { existsSync, readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 
 // ── DOM first: React and the components read these at import time ────────────
@@ -75,6 +76,9 @@ async function main() {
   }
 
   const scrollEvent = () => new dom.window.Event("scroll");
+
+  /** querySelector helper that keeps the media-viewer checks readable. */
+  const fm_query = (root: HTMLElement, sel: string) => root.querySelector(sel) as HTMLElement | null;
 
   // ══ 1. POPOVER SCROLL HANDLING ═══════════════════════════════════════════════
   section("1. Popover scroll handling (the emoji picker bug)");
@@ -217,6 +221,1441 @@ async function main() {
       first.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
     });
     check(picked.length > 0, "clicking an emoji reports the character", `picked=${picked}`);
+  }
+
+  // ══ 3. CHAT LIST: UNREAD BADGES AND LAST-MESSAGE PREVIEWS ════════════════════
+  // The sidebar used to show presence as its subtitle and had no unread state
+  // at all. These assertions render the real ChatList and read the DOM.
+  section("3. Chat list unread badges and previews");
+
+  {
+    const { ChatList } = await import("../components/chat/ChatList");
+    // `Providers` is the real app wrapper (QueryClient + prefs context). Using
+    // it rather than re-implementing the context keeps this a test of the
+    // component as it actually ships.
+    const { Providers } = await import("../components/providers");
+
+    const baseChat = {
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+    };
+    const peer = (username: string) => ({
+      id: `peer-${username}`,
+      username,
+      name: username,
+      displayName: username,
+      image: null,
+      bio: null,
+      isOnline: false,
+      lastSeen: null,
+    });
+
+    const chats = [
+      {
+        ...baseChat,
+        id: "c1",
+        peer: peer("ana"),
+        unreadCount: 3,
+        lastMessage: {
+          id: "m1",
+          senderId: "peer-ana",
+          content: "see you at eight",
+          type: "text",
+          createdAt: "2026-01-01T12:00:00.000Z",
+          deletedAt: null,
+          senderName: "Ana",
+          isMine: false,
+        },
+      },
+      {
+        ...baseChat,
+        id: "c2",
+        peer: peer("ben"),
+        unreadCount: 0,
+        lastMessage: {
+          id: "m2",
+          senderId: "me",
+          content: "on my way",
+          type: "text",
+          createdAt: "2026-01-01T11:00:00.000Z",
+          deletedAt: null,
+          senderName: "Me",
+          isMine: true,
+        },
+      },
+      {
+        ...baseChat,
+        id: "c3",
+        peer: peer("cleo"),
+        unreadCount: 250,
+        isMuted: true,
+        lastMessage: {
+          id: "m3",
+          senderId: "peer-cleo",
+          content: null,
+          type: "photo",
+          createdAt: "2026-01-01T10:30:00.000Z",
+          deletedAt: null,
+          senderName: "Cleo",
+          isMine: false,
+        },
+      },
+    ];
+
+    const { host, root } = await render(
+      el(Providers, null, el(ChatList, { chats, onSelect: () => {}, onOpen: () => {} }))
+    );
+
+    const text = host.textContent ?? "";
+    check(text.includes("see you at eight"), "the last message is shown as the subtitle");
+    check(text.includes("You: on my way"), "your own last message is prefixed with You:");
+    check(text.includes("Photo"), "a captionless photo renders a typed label");
+
+    const badges = Array.from(
+      host.querySelectorAll("[aria-label]")
+    ).filter((n) => (n.getAttribute("aria-label") ?? "").includes("unread"));
+    check(badges.length === 2, `only chats with unread messages get a badge — ${badges.length}`);
+    check(
+      badges.some((b) => b.textContent === "3"),
+      "a small unread count renders exactly"
+    );
+    check(
+      badges.some((b) => b.textContent === "99+"),
+      "a large unread count is capped at 99+ so the row layout holds"
+    );
+    check(
+      badges.some((b) => (b.getAttribute("aria-label") ?? "").includes("3 unread messages")),
+      "the badge is announced to screen readers"
+    );
+    check(
+      !text.includes("last seen") && !text.includes("@ana"),
+      "presence no longer squats in the subtitle when a message exists"
+    );
+
+    // Providers mounts the realtime bridge, which holds a reference to the
+    // shared stream. Unmount so section 4 starts from a clean refcount —
+    // otherwise this test would leak a subscriber, exactly the bug it checks.
+    await act(async () => {
+      root.unmount();
+    });
+  }
+
+  // ══ 4. REALTIME CLIENT ═══════════════════════════════════════════════════════
+  section("4. Realtime SSE client (lib/realtime-client.ts)");
+
+  {
+    // A minimal EventSource stand-in. jsdom has none, and the point of these
+    // checks is the module's own connection bookkeeping, not the browser's.
+    type Handler = (ev: { data: string }) => void;
+    const opened: string[] = [];
+    let live: FakeSource | null = null;
+    let closes = 0;
+
+    class FakeSource {
+      handlers = new Map<string, Handler[]>();
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        opened.push(url);
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        const self: FakeSource = this;
+        live = self;
+      }
+      addEventListener(type: string, fn: Handler) {
+        const list = this.handlers.get(type) ?? [];
+        list.push(fn);
+        this.handlers.set(type, list);
+      }
+      close() {
+        closes++;
+        if (live === this) live = null;
+      }
+      fire(type: string, data: unknown) {
+        for (const fn of this.handlers.get(type) ?? []) fn({ data: JSON.stringify(data) });
+      }
+    }
+    g.EventSource = FakeSource;
+    (dom.window as unknown as Record<string, unknown>).EventSource = FakeSource;
+
+    const { subscribeRealtime } = await import("../lib/realtime-client");
+
+    const seenA: unknown[] = [];
+    const offA = subscribeRealtime((f) => seenA.push(f));
+    check(opened.length === 1, "subscribing opens exactly one EventSource");
+    check(
+      opened[0] === "/api/events",
+      "the stream URL is relative, so it works behind a proxy or preview host",
+      opened[0]
+    );
+
+    // The connection cap is the reason this module is a singleton.
+    const seenB: unknown[] = [];
+    const offB = subscribeRealtime((f) => seenB.push(f));
+    check(opened.length === 1, "a second subscriber REUSES the one connection");
+
+    live!.fire("message", { type: "message", chatId: "chat-1", at: 1 });
+    check(seenA.length === 1 && seenB.length === 1, "every subscriber receives each frame");
+    check(
+      (seenA[0] as { chatId: string }).chatId === "chat-1",
+      "the frame's chatId survives parsing"
+    );
+
+    // Malformed frames must be dropped, never thrown — one bad frame would
+    // otherwise kill delivery for the rest of the session.
+    for (const fn of live!.handlers.get("message") ?? []) fn({ data: "not json" });
+    check(seenA.length === 1, "a malformed frame is ignored rather than throwing");
+
+    offA();
+    check(closes === 0, "the connection stays open while another subscriber remains");
+    offB();
+    check(closes === 1, "the last unsubscribe closes the connection (no leak)");
+
+    const offC = subscribeRealtime(() => {});
+    check(opened.length === 2, "subscribing again reopens a fresh connection");
+    offC();
+  }
+
+  // ══ 5. NOTIFICATIONS ═════════════════════════════════════════════════════════
+  section("5. Notifications (title badge + suppression rules)");
+
+  {
+    const { useUnreadBadge, useMessageNotifications } = await import("../lib/use-notifications");
+
+    // Title badge.
+    function BadgeProbe({ total }: { total: number }) {
+      useUnreadBadge(total);
+      return null;
+    }
+
+    const b1 = await render(el(BadgeProbe, { total: 0 }));
+    check(dom.window.document.title === "MatChat", "no badge in the title when nothing is unread");
+    await act(async () => {
+      b1.root.render(el(BadgeProbe, { total: 5 }));
+    });
+    check(dom.window.document.title === "(5) MatChat", "the unread total shows in the tab title");
+    await act(async () => {
+      b1.root.render(el(BadgeProbe, { total: 250 }));
+    });
+    check(
+      dom.window.document.title === "(99+) MatChat",
+      "a huge unread total is capped so the title stays readable",
+      dom.window.document.title
+    );
+    const icon = dom.window.document.querySelector("link[rel='icon']");
+    check(!!icon && (icon.getAttribute("href") ?? "").startsWith("data:image/svg+xml"),
+      "the favicon is redrawn with a count badge");
+    await act(async () => {
+      b1.root.unmount();
+    });
+
+    // Suppression rules. Notification is stubbed so no permission is needed.
+    const shown: { title: string; body: string }[] = [];
+    class FakeNotification {
+      static permission = "granted";
+      static requestPermission = async () => "granted";
+      constructor(title: string, opts: { body?: string }) {
+        shown.push({ title, body: opts?.body ?? "" });
+      }
+    }
+    g.Notification = FakeNotification;
+    (dom.window as unknown as Record<string, unknown>).Notification = FakeNotification;
+
+    const chat = (over: Record<string, unknown>) => ({
+      id: "c1",
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: {
+        id: "m1",
+        content: "ping",
+        type: "text",
+        createdAt: "2026-01-01T12:00:00.000Z",
+        senderId: "u2",
+        senderName: "Ana",
+        isMine: false,
+        deletedAt: null,
+      },
+      peer: {
+        id: "u2",
+        username: "ana",
+        name: "Ana",
+        displayName: "Ana",
+        image: null,
+        bio: null,
+        isOnline: false,
+        lastSeen: null,
+      },
+      ...over,
+    });
+
+    function NotifyProbe(props: {
+      chats: unknown[];
+      activeChatId: string | null;
+      enabled: boolean;
+    }) {
+      useMessageNotifications(props as never);
+      return null;
+    }
+
+    const wait = async () => {
+      // showLocalNotification is async (it checks for a service worker first).
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    };
+
+    // First render seeds the baseline; existing unread must NOT notify.
+    const n = await render(
+      el(NotifyProbe, { chats: [chat({ unreadCount: 3 })], activeChatId: null, enabled: true })
+    );
+    await wait();
+    check(shown.length === 0, "opening the app does not notify for already-unread chats");
+
+    // A genuine increase notifies.
+    await act(async () => {
+      n.root.render(
+        el(NotifyProbe, { chats: [chat({ unreadCount: 4 })], activeChatId: null, enabled: true })
+      );
+    });
+    await wait();
+    check(shown.length === 1, "a newly arrived message raises a notification");
+    check(shown[0]?.title === "Ana", "the notification is titled with the sender");
+    check(shown[0]?.body === "ping", "the notification body is the message preview");
+
+    // Muted chats stay silent.
+    await act(async () => {
+      n.root.render(
+        el(NotifyProbe, {
+          chats: [chat({ unreadCount: 5, isMuted: true })],
+          activeChatId: null,
+          enabled: true,
+        })
+      );
+    });
+    await wait();
+    check(shown.length === 1, "a muted chat does not notify");
+
+    // The chat you are reading in a focused tab stays silent.
+    await act(async () => {
+      n.root.render(
+        el(NotifyProbe, { chats: [chat({ unreadCount: 6 })], activeChatId: "c1", enabled: true })
+      );
+    });
+    await wait();
+    check(shown.length === 1, "the chat you are currently reading does not notify");
+
+    // Global preference off.
+    await act(async () => {
+      n.root.render(
+        el(NotifyProbe, { chats: [chat({ unreadCount: 7 })], activeChatId: null, enabled: false })
+      );
+    });
+    await wait();
+    check(shown.length === 1, "notifications turned off in settings suppresses them");
+
+    // Count going DOWN (reading elsewhere) must not notify.
+    await act(async () => {
+      n.root.render(
+        el(NotifyProbe, { chats: [chat({ unreadCount: 0 })], activeChatId: null, enabled: true })
+      );
+    });
+    await wait();
+    check(shown.length === 1, "a falling unread count never notifies");
+
+    await act(async () => {
+      n.root.unmount();
+    });
+  }
+
+  // ══ 6. TYPING INDICATOR ══════════════════════════════════════════════════════
+  section("6. Typing indicator (expiry and fan-out handling)");
+
+  {
+    const { useTypingIndicator } = await import("../lib/use-typing");
+    const { TYPING_TTL_MS } = await import("../lib/constants");
+
+    // Drive the hook through the real realtime-client module by faking frames
+    // from the EventSource stub installed in section 4.
+    type Handler = (ev: { data: string }) => void;
+    let live: { handlers: Map<string, Handler[]>; fire: (t: string, d: unknown) => void } | null =
+      null;
+    class FakeSource {
+      handlers = new Map<string, Handler[]>();
+      onerror: (() => void) | null = null;
+      constructor() {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        const self = this;
+        live = self;
+      }
+      addEventListener(type: string, fn: Handler) {
+        const l = this.handlers.get(type) ?? [];
+        l.push(fn);
+        this.handlers.set(type, l);
+      }
+      close() {
+        live = null;
+      }
+      fire(type: string, data: unknown) {
+        for (const fn of this.handlers.get(type) ?? []) fn({ data: JSON.stringify(data) });
+      }
+    }
+    g.EventSource = FakeSource;
+    (dom.window as unknown as Record<string, unknown>).EventSource = FakeSource;
+
+    let seen: { id: string; name: string }[] = [];
+    function TypingProbe({ chatId }: { chatId: string | null }) {
+      seen = useTypingIndicator(chatId);
+      return null;
+    }
+
+    const t = await render(el(TypingProbe, { chatId: "c1" }));
+    check(seen.length === 0, "nobody is typing initially");
+
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "c1",
+        actorId: "u2",
+        actorName: "Ana",
+        active: true,
+        at: Date.now(),
+      });
+    });
+    check(seen.length === 1 && seen[0].name === "Ana", "a typing signal shows the person");
+
+    // A signal for a DIFFERENT chat must not leak into this one.
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "other",
+        actorId: "u9",
+        actorName: "Zed",
+        active: true,
+        at: Date.now(),
+      });
+    });
+    check(seen.length === 1, "a typing signal for another chat is ignored");
+
+    // An explicit stop clears it.
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "c1",
+        actorId: "u2",
+        actorName: "Ana",
+        active: false,
+        at: Date.now(),
+      });
+    });
+    check(seen.length === 0, "an explicit stop clears the indicator");
+
+    // The important one: expiry without any stop signal (crashed tab).
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "c1",
+        actorId: "u3",
+        actorName: "Bo",
+        active: true,
+        at: Date.now(),
+      });
+    });
+    check(seen.length === 1, "a second typist appears");
+
+    const realNow = Date.now;
+    try {
+      // Jump past the TTL and let the sweep run.
+      Date.now = () => realNow() + TYPING_TTL_MS + 1_000;
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 1_100));
+      });
+      check(
+        seen.length === 0,
+        "a typist who goes silent expires on its own — no stop signal needed"
+      );
+    } finally {
+      Date.now = realNow;
+    }
+
+    await act(async () => {
+      t.root.unmount();
+    });
+  }
+
+  // ══ 7. BACKWARD PAGING ══════════════════════════════════════════════════════
+  section("7. Loading older messages (useMessages.loadOlder)");
+
+  {
+    const { useMessages } = await import("../lib/chat-queries");
+    const { DEFAULT_MESSAGES_PER_PAGE } = await import("../lib/constants");
+    const { Providers } = await import("../components/providers");
+
+    const row = (n: number) => ({
+      id: `m${String(n).padStart(4, "0")}`,
+      chatId: "c1",
+      senderId: "u2",
+      senderName: "Ana",
+      senderUsername: "ana",
+      senderImage: null,
+      content: `msg ${n}`,
+      type: "text",
+      createdAt: new Date(1_700_000_000_000 + n * 1_000).toISOString(),
+      editedAt: null,
+      deletedAt: null,
+      isMine: false,
+      isPinned: false,
+      replyTo: null,
+      attachments: [],
+      reactions: [],
+      readAt: null,
+    });
+
+    // The newest page, then one full older page, then a short one (the top).
+    const newestPage = Array.from({ length: 5 }, (_, i) => row(100 + i));
+    const olderFull = Array.from({ length: DEFAULT_MESSAGES_PER_PAGE }, (_, i) => row(i));
+    const requested: string[] = [];
+    let olderResponse: unknown[] = olderFull;
+
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string) => {
+      requested.push(String(url));
+      const body = String(url).includes("before=") ? olderResponse : newestPage;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => body,
+      };
+    }) as unknown as typeof fetch;
+
+    let api: {
+      data?: unknown[];
+      loadOlder: () => Promise<number>;
+      hasMoreOlder: boolean;
+    } | null = null;
+    function MessagesProbe() {
+      api = useMessages("c1") as never;
+      return null;
+    }
+
+    const m = await render(el(Providers, null, el(MessagesProbe, null)));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    check(api!.data?.length === 5, "the newest page loads first", `rows=${api!.data?.length}`);
+    check(api!.hasMoreOlder === true, "older history is assumed to exist until proven otherwise");
+
+    let added = 0;
+    await act(async () => {
+      added = await api!.loadOlder();
+    });
+    check(added === DEFAULT_MESSAGES_PER_PAGE, "loadOlder reports how many rows arrived", `n=${added}`);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    check(
+      api!.data?.length === 5 + DEFAULT_MESSAGES_PER_PAGE,
+      "older rows are prepended to the same flat cache, not replacing it",
+      `rows=${api!.data?.length}`
+    );
+    const contents = (api!.data as { content: string }[]).map((r) => r.content);
+    check(
+      contents[0] === "msg 0" && contents[contents.length - 1] === "msg 104",
+      "the merged thread stays in chronological order",
+      `${contents[0]} … ${contents[contents.length - 1]}`
+    );
+    const beforeCall = requested.find((u) => u.includes("before="));
+    check(
+      !!beforeCall && beforeCall.includes("beforeId=m0100"),
+      "the cursor is the oldest row on screen, id included",
+      beforeCall ?? "(no request)"
+    );
+    check(api!.hasMoreOlder === true, "a full page means there is probably more");
+
+    // A short page is how the client learns it has hit the start.
+    olderResponse = [row(-1)];
+    await act(async () => {
+      added = await api!.loadOlder();
+    });
+    check(api!.hasMoreOlder === false, "a short page marks the beginning of the conversation");
+
+    const callsBefore = requested.length;
+    await act(async () => {
+      added = await api!.loadOlder();
+    });
+    check(
+      added === 0 && requested.length === callsBefore,
+      "once at the top, further scrolling makes no more requests"
+    );
+
+    await act(async () => {
+      m.root.unmount();
+    });
+    g.fetch = realFetch;
+  }
+
+  // ══ 8. MESSAGE SEARCH IN THE SIDEBAR ════════════════════════════════════════
+  section("8. Message search results in the sidebar");
+
+  {
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { Providers } = await import("../components/providers");
+    const { SEARCH_DEBOUNCE_MS } = await import("../lib/constants");
+
+    const hit = (id: string, content: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      chatId: `chat-${id}`,
+      chatName: null,
+      chatType: "direct",
+      peerUsername: "ana",
+      peerDisplayName: "Ana",
+      peerImage: null,
+      content,
+      createdAt: "2026-01-01T12:00:00.000Z",
+      senderId: "u2",
+      senderName: "Ana",
+      senderUsername: "ana",
+      isMine: false,
+      ...extra,
+    });
+
+    const searchUrls: string[] = [];
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string) => {
+      const u = String(url);
+      let body: unknown = [];
+      if (u.startsWith("/api/search/messages")) {
+        searchUrls.push(u);
+        body = [
+          hit("h1", "meet me at the Harbour tonight"),
+          hit("h2", "harbour is closed", { isMine: true, senderName: "Me" }),
+        ];
+      }
+      return { ok: true, status: 200, json: async () => body };
+    }) as unknown as typeof fetch;
+
+    let selected: string | null = null;
+    const sidebar = await render(
+      el(
+        Providers,
+        null,
+        el(ChatListSidebar, {
+          chats: [],
+          onSelect: (id: string) => {
+            selected = id;
+          },
+          onOpen: () => {},
+          onNewChat: () => {},
+          onMenu: () => {},
+          onMyProfile: () => {},
+        })
+      )
+    );
+
+    const input = sidebar.host.querySelector("input") as HTMLInputElement;
+    check(!!input, "the sidebar renders its search field");
+
+    const type = async (value: string) => {
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(
+          dom.window.HTMLInputElement.prototype,
+          "value"
+        )!.set!;
+        setter.call(input, value);
+        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      // Past the debounce, then let the query resolve.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, SEARCH_DEBOUNCE_MS + 50));
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    };
+
+    await type("h");
+    check(
+      searchUrls.length === 0,
+      "a single character does not hit the search endpoint (below the minimum)"
+    );
+
+    await type("harbour");
+    check(searchUrls.length > 0, "a real term queries the message-search endpoint");
+    check(
+      searchUrls[0].includes("q=harbour"),
+      "the typed term is sent url-encoded",
+      searchUrls[0]
+    );
+    check(
+      searchUrls.length === 1,
+      "the term is debounced into one request, not one per keystroke",
+      `requests=${searchUrls.length}`
+    );
+
+    const text = sidebar.host.textContent ?? "";
+    check(text.includes("Messages"), "results appear under a Messages heading");
+    check(
+      text.includes("meet me at the Harbour tonight"),
+      "the matching message text is shown"
+    );
+    check(
+      text.includes("Ana:") && text.includes("You:"),
+      "each hit says who wrote it, with my own messages labelled You"
+    );
+    const marks = Array.from(sidebar.host.querySelectorAll("mark"));
+    check(marks.length === 2, "the matching term is highlighted in each hit", `marks=${marks.length}`);
+    check(
+      marks[0].textContent === "Harbour",
+      "highlighting preserves the original casing of the match",
+      marks[0]?.textContent ?? ""
+    );
+
+    const hitButtons = Array.from(sidebar.host.querySelectorAll("button")).filter((b) =>
+      (b.textContent ?? "").includes("meet me at the Harbour")
+    );
+    check(hitButtons.length === 1, "each hit is a single clickable row");
+    await act(async () => {
+      hitButtons[0].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(selected === "chat-h1", "clicking a hit opens the chat it belongs to", String(selected));
+    check(
+      (sidebar.host.querySelector("input") as HTMLInputElement).value === "",
+      "opening a result clears the search so the thread list comes back"
+    );
+
+    await act(async () => {
+      sidebar.root.unmount();
+    });
+    g.fetch = realFetch;
+  }
+
+  // ══ 9. MESSAGE ENTITIES ═════════════════════════════════════════════════════
+  section("9. Mention and hashtag rendering");
+
+  {
+    const { tokenizeMessage } = await import("../lib/message-entities");
+
+    // The renderer and the notifier share this tokenizer; section 5k in
+    // scripts/verify.ts covers the extraction rules, so this checks the shape
+    // the UI depends on.
+    const tokens = tokenizeMessage("ping @ana about #release");
+    check(
+      tokens.map((t) => t.kind).join(",") === "text,mention,text,hashtag",
+      "a line with both entity kinds tokenizes in order",
+      tokens.map((t) => t.kind).join(",")
+    );
+    check(
+      tokens.map((t) => t.value).join("") === "ping @ana about #release",
+      "the tokens reassemble into the original line exactly"
+    );
+  }
+
+  // ══ 10. FORWARD PICKER ══════════════════════════════════════════════════════
+  section("10. Forward picker");
+
+  {
+    const { ForwardModal } = await import("../components/chat/ForwardModal");
+    const { Providers } = await import("../components/providers");
+
+    const chat = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      type: "group",
+      name,
+      image: null,
+      peer: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: 3,
+      createdBy: "me",
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      ...extra,
+    });
+
+    const chats = [
+      chat("c-a", "Team A"),
+      chat("c-b", "Team B"),
+      // A channel owned by someone else: the user can read but not post, so it
+      // must not be offered as a forward target.
+      chat("c-ch", "Announcements", { type: "channel", createdBy: "someone-else" }),
+    ];
+
+    let posted: { url: string; body: unknown } | null = null;
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string, init?: { body?: string }) => {
+      const u = String(url);
+      if (u.includes("/forward")) {
+        posted = { url: u, body: JSON.parse(init?.body ?? "{}") };
+        return { ok: true, status: 201, json: async () => ({ forwarded: [] }) };
+      }
+      return { ok: true, status: 200, json: async () => (u === "/api/chats" ? chats : []) };
+    }) as unknown as typeof fetch;
+
+    const message = {
+      id: "m-1",
+      chatId: "c-src",
+      senderId: "u2",
+      content: "forward me",
+      type: "text",
+      replyToId: null,
+      replyTo: null,
+      reactions: [],
+      attachments: [],
+      editedAt: null,
+      deletedAt: null,
+      pinnedAt: null,
+      forwardedFrom: null,
+      forwardedFromName: null,
+      createdAt: "2026-01-01T12:00:00.000Z",
+      senderUsername: "ana",
+      senderName: "Ana",
+      senderImage: null,
+    };
+
+    let closed = false;
+    const fm = await render(
+      el(
+        Providers,
+        null,
+        el(ForwardModal, {
+          open: true,
+          onClose: () => {
+            closed = true;
+          },
+          messages: [message],
+          currentUserId: "me",
+        })
+      )
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    const rows = () =>
+      Array.from(fm.host.querySelectorAll('[role="checkbox"]')) as HTMLElement[];
+    check(rows().length === 2, "only chats the user can post in are offered", `n=${rows().length}`);
+    check(
+      !(fm.host.textContent ?? "").includes("Announcements"),
+      "a channel the user only subscribes to is not a forward target"
+    );
+
+    const sendButton = () =>
+      Array.from(fm.host.querySelectorAll("button")).find((b) =>
+        (b.textContent ?? "").startsWith("Send")
+      ) as HTMLButtonElement;
+    check(sendButton().disabled, "Send is disabled until a target is picked");
+
+    await act(async () => {
+      rows()[0].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(rows()[0].getAttribute("aria-checked") === "true", "picking a chat ticks it");
+    check(!sendButton().disabled, "Send enables once something is selected");
+    check(
+      (sendButton().textContent ?? "").includes("(1)"),
+      "the button shows how many chats are selected",
+      sendButton().textContent ?? ""
+    );
+
+    await act(async () => {
+      rows()[1].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(
+      (sendButton().textContent ?? "").includes("(2)"),
+      "a second target adds to the selection rather than replacing it"
+    );
+    await act(async () => {
+      rows()[1].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(
+      (sendButton().textContent ?? "").includes("(1)"),
+      "clicking a picked chat again unpicks it"
+    );
+
+    await act(async () => {
+      sendButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const sent = posted as { url: string; body: { chatIds: string[] } } | null;
+    check(!!sent, "sending posts to the forward endpoint");
+    check(
+      sent!.url === "/api/messages/m-1/forward",
+      "the request targets the message being forwarded",
+      sent!.url
+    );
+    check(
+      JSON.stringify(sent!.body.chatIds) === JSON.stringify(["c-a"]),
+      "only the picked chat ids are sent",
+      JSON.stringify(sent!.body)
+    );
+    check(closed, "the picker closes after a successful forward");
+
+    await act(async () => {
+      fm.root.unmount();
+    });
+    g.fetch = realFetch;
+  }
+
+  // ══ 11. MEDIA VIEWER ════════════════════════════════════════════════════════
+  section("11. Full-screen media viewer");
+
+  {
+    const { MediaViewer } = await import("../components/chat/MediaViewer");
+
+    const photo = (id: string, name: string) => ({
+      id,
+      type: "photo",
+      url: `/api/files/attachments/photo/${id}.png`,
+      key: `attachments/photo/${id}.png`,
+      filename: name,
+      size: 2048,
+      mimeType: "image/png",
+      width: 800,
+      height: 600,
+      duration: null,
+    });
+
+    const items = [photo("a", "one.png"), photo("b", "two.png"), photo("c", "three.png")];
+
+    let index = 0;
+    let closed = false;
+    const Harness = () => {
+      const [i, setI] = React.useState(0);
+      index = i;
+      return el(MediaViewer, {
+        items,
+        index: i,
+        onIndexChange: setI,
+        onClose: () => {
+          closed = true;
+        },
+        caption: "a caption under the photo",
+      });
+    };
+
+    const mv = await render(el(Harness, null));
+
+    check(
+      !!fm_query(mv.host, '[role="dialog"]'),
+      "the viewer renders as a modal dialog"
+    );
+    check(
+      fm_query(mv.host, '[role="dialog"]')?.getAttribute("aria-modal") === "true",
+      "it is marked aria-modal for screen readers"
+    );
+    check(
+      (mv.host.textContent ?? "").includes("1 / 3"),
+      "the position within the album is shown"
+    );
+    check(
+      (mv.host.textContent ?? "").includes("a caption under the photo"),
+      "the message caption is shown under the media"
+    );
+    check(
+      (mv.host.querySelector("img") as HTMLImageElement | null)?.getAttribute("src") === items[0].url,
+      "the first item is displayed"
+    );
+
+    const press = async (key: string) => {
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+      });
+    };
+
+    await press("ArrowRight");
+    check(index === 1, "ArrowRight advances to the next item", `index=${index}`);
+    check(
+      (mv.host.querySelector("img") as HTMLImageElement | null)?.getAttribute("src") === items[1].url,
+      "the displayed image follows the index"
+    );
+
+    await press("ArrowLeft");
+    check(index === 0, "ArrowLeft goes back");
+
+    await press("ArrowLeft");
+    check(index === 2, "paging back from the first item wraps to the last", `index=${index}`);
+    await press("ArrowRight");
+    check(index === 0, "and forward from the last wraps to the first");
+
+    const nextBtn = Array.from(mv.host.querySelectorAll("button")).find(
+      (b) => b.getAttribute("aria-label") === "Next"
+    )!;
+    await act(async () => {
+      nextBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(index === 1, "the Next button moves through the album too");
+
+    check(!closed, "nothing has closed the viewer yet");
+    await press("Escape");
+    check(closed, "Escape closes the viewer");
+
+    // Clicking the image must NOT close it — that is the zoom toggle, and a
+    // mis-wired stopPropagation here would make photos impossible to inspect.
+    closed = false;
+    await act(async () => {
+      (mv.host.querySelector("img") as HTMLElement).dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true })
+      );
+    });
+    check(!closed, "clicking the image zooms rather than closing");
+
+    // The backdrop, however, should close.
+    await act(async () => {
+      fm_query(mv.host, '[role="dialog"]')!.dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true })
+      );
+    });
+    check(closed, "clicking the backdrop closes the viewer");
+
+    await act(async () => {
+      mv.root.unmount();
+    });
+    check(
+      dom.window.document.body.style.overflow !== "hidden",
+      "body scrolling is restored when the viewer unmounts"
+    );
+
+    // A single item should not offer navigation at all.
+    const single = await render(
+      el(MediaViewer, {
+        items: [items[0]],
+        index: 0,
+        onIndexChange: () => {},
+        onClose: () => {},
+      })
+    );
+    check(
+      !Array.from(single.host.querySelectorAll("button")).some(
+        (b) => b.getAttribute("aria-label") === "Next"
+      ),
+      "a lone photo has no next/previous controls"
+    );
+    check(
+      !(single.host.textContent ?? "").includes("1 / 1"),
+      "and no album counter"
+    );
+    await act(async () => {
+      single.root.unmount();
+    });
+  }
+
+
+  section("12. Advanced groups: service messages and permissions");
+
+  {
+    const { lastMessagePreview } = await import("../lib/chat-format");
+
+    // A service notice is a full sentence about the room, never attributed.
+    check(
+      lastMessagePreview(
+        {
+          id: "s1",
+          content: "Gwen added Hal",
+          type: "system",
+          senderName: "Gwen",
+          isMine: true,
+          deletedAt: null,
+          createdAt: new Date().toISOString(),
+        } as never,
+        "group"
+      ) === "Gwen added Hal",
+      "a service notice previews verbatim, with no 'You:' prefix"
+    );
+    check(
+      lastMessagePreview(
+        {
+          id: "s2",
+          content: "Hal left the group",
+          type: "system",
+          senderName: "Hal",
+          isMine: false,
+          deletedAt: null,
+          createdAt: new Date().toISOString(),
+        } as never,
+        "group"
+      ) === "Hal left the group",
+      "…and is not prefixed with the sender's name either"
+    );
+    check(
+      lastMessagePreview(
+        {
+          id: "m1",
+          content: "hello",
+          type: "text",
+          senderName: "Gwen",
+          isMine: true,
+          deletedAt: null,
+          createdAt: new Date().toISOString(),
+        } as never,
+        "group"
+      ) === "You: hello",
+      "an ordinary message still gets its normal attribution"
+    );
+  }
+
+  {
+    // The group info modal must expose permissions to the owner only, and must
+    // never render a control that the API would reject.
+    const src = readFileSync(
+      new URL("../components/groups/GroupInfoModal.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      src.includes("{owner && (") && src.includes("Permissions"),
+      "the permissions section is gated on being the owner"
+    );
+    check(
+      src.includes("Only admins can send messages") &&
+        src.includes("Members can edit group info"),
+      "both permission toggles are present and labelled"
+    );
+    check(
+      src.includes("(owner || admin) && <InviteLinks"),
+      "invite-link management is limited to moderators"
+    );
+    check(
+      src.includes("canEdit = owner || admin || !!group?.allowMembersEdit"),
+      "the edit affordances follow the group's allowMembersEdit setting"
+    );
+  }
+
+  {
+    // System messages must render as plain centred narration, never as an
+    // interactive bubble with reply/forward/select affordances.
+    // The message rendering now lives in MessageList.tsx (Phase 12 split).
+    const src = readFileSync(
+      new URL("../components/chat/MessageList.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      src.includes('if (m.type === "system")') && src.includes("<SystemNotice"),
+      "system messages take a dedicated, non-interactive render path"
+    );
+    const notice = src.slice(src.indexOf("function SystemNotice"));
+    check(
+      !notice.slice(0, 400).includes("onClick"),
+      "the service notice itself carries no click handlers"
+    );
+  }
+
+
+  section("13. Advanced channels: view counts and visibility controls");
+
+  {
+    // Rendering lives in MessageList.tsx; the reporting effect stays in
+    // ChatWindow.tsx, so each assertion reads the file that now owns it.
+    const listSrc = readFileSync(
+      new URL("../components/chat/MessageList.tsx", import.meta.url),
+      "utf8"
+    );
+    const windowSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      listSrc.includes("viewCount={message.viewCount ?? null}"),
+      "bubbles pass the post's view count down to the time row"
+    );
+    check(
+      listSrc.includes("viewCount !== null && viewCount > 0"),
+      "the eye is drawn only when there is a real count to show"
+    );
+    check(
+      windowSrc.includes('chat?.type !== "channel") return'),
+      "views are reported for channels only, never for groups or DMs"
+    );
+    check(
+      windowSrc.includes("viewedIds") && windowSrc.includes("seen.has(m.id)"),
+      "already-reported posts are not re-reported on every poll"
+    );
+    check(
+      windowSrc.includes('document.visibilityState !== "visible"'),
+      "a backgrounded tab does not register views"
+    );
+  }
+
+  {
+    const src = readFileSync(
+      new URL("../components/groups/ChannelInfoModal.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      src.includes("Public channel") && src.includes("toggleVisibility"),
+      "the channel modal offers a public/private toggle"
+    );
+    check(
+      src.includes("Hidden from Discover — reachable by invite link only."),
+      "…and explains what private actually means"
+    );
+    check(
+      src.includes('{owner && <InviteLinks chatId={chatId} kind="channel" />}'),
+      "invite links are offered to the channel owner"
+    );
+    check(
+      src.includes("MAX_CHANNEL_MEMBERS"),
+      "the channel uses the audience-sized cap, not the group cap"
+    );
+  }
+
+  {
+    const src = readFileSync(
+      new URL("../components/channels/DiscoverChannelsModal.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      src.includes('aria-label="Search channels"'),
+      "the discovery directory has a labelled search field"
+    );
+    check(
+      src.includes("No channels match that search"),
+      "…and an honest empty state when a search finds nothing"
+    );
+  }
+
+  {
+    // The shared invite component must serve both kinds from one implementation.
+    const src = readFileSync(
+      new URL("../components/groups/InviteLinks.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      src.includes('kind: "group" | "channel"'),
+      "invite-link management is shared between groups and channels"
+    );
+    check(
+      src.includes("useChannelInvites") && src.includes("useGroupInvites"),
+      "…while keeping a separate cache key per kind"
+    );
+  }
+
+  // ══ 14. MESSAGE LIST PERFORMANCE (Phase 12) ══════════════════════════════════
+  section("14. Message list: memoization and the ChatWindow split");
+
+  {
+    const { MessageGroup } = await import("../components/chat/MessageList");
+
+    const makeMessages = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        id: `perf-${i}`,
+        chatId: "c1",
+        senderId: i % 2 ? "me" : "you",
+        content: `message ${i}`,
+        type: "text",
+        createdAt: new Date(Date.UTC(2026, 0, 1, 12, 0, i)).toISOString(),
+        editedAt: null,
+        deletedAt: null,
+        pinnedAt: null,
+        replyToId: null,
+        replyTo: null,
+        reactions: [],
+        attachments: [],
+        senderName: "Someone",
+        senderUsername: "someone",
+        senderImage: null,
+        forwardedFrom: null,
+        forwardedFromName: null,
+        isForwarded: false,
+        viewCount: null,
+      })) as unknown as Parameters<typeof MessageGroup>[0]["messages"];
+
+    const noop = () => {};
+    const messages = makeMessages(120);
+    const stableSelected = new Set<string>();
+    const stableMembers = new Set<string>();
+    const baseProps = {
+      messages,
+      currentUserId: "me",
+      group: false,
+      showAvatars: true,
+      avatarLabel: "Someone",
+      avatarSrc: null,
+      reactionPickerFor: null,
+      moreMenuFor: null,
+      highlightedMessageId: null,
+      memberUsernames: stableMembers,
+      onMention: noop,
+      onHashtag: noop,
+      selectable: false,
+      selectedIds: stableSelected,
+      onToggleSelect: noop,
+      onToggleReactionPicker: noop,
+      onToggleMoreMenu: noop,
+      onReact: noop,
+      onJumpToMessage: noop,
+      onRetryMessage: noop,
+      othersReadAt: null,
+      receiptsVisible: false,
+    };
+
+    // Mounting the real component at all is new: before the split, the message
+    // rendering was buried inside ChatWindow, which cannot be constructed in a
+    // test (it opens SSE, fetches, and needs a query client), so these checks
+    // could only ever inspect source text.
+    const { host, root } = await render(React.createElement(MessageGroup, baseProps));
+    check(
+      host.querySelectorAll("[data-message-id]").length === 120,
+      "the extracted message list renders a full page of messages on its own"
+    );
+
+    // The memo is what keeps typing in the composer cheap: a parent re-render
+    // with unchanged props must not re-render 120 bubbles. Measured by timing
+    // 20 identical re-renders against 20 that break the memo with a fresh Set.
+    const sameStart = Date.now();
+    for (let i = 0; i < 20; i++) {
+      await act(async () => {
+        root.render(React.createElement(MessageGroup, baseProps));
+      });
+    }
+    const sameMs = Date.now() - sameStart;
+
+    const churnStart = Date.now();
+    for (let i = 0; i < 20; i++) {
+      await act(async () => {
+        root.render(
+          React.createElement(MessageGroup, { ...baseProps, selectedIds: new Set<string>() })
+        );
+      });
+    }
+    const churnMs = Date.now() - churnStart;
+
+    check(
+      sameMs * 2 < churnMs,
+      "re-rendering with unchanged props is far cheaper than re-rendering the list",
+      `${sameMs}ms memoized vs ${churnMs}ms when the memo is broken`
+    );
+
+    // Guard the specific mistake that would silently undo this: passing a
+    // freshly built Set/array/object to the list on every render.
+    const windowSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    const callSite = windowSrc.slice(
+      windowSrc.indexOf("<MessageGroup"),
+      windowSrc.indexOf("/>", windowSrc.indexOf("<MessageGroup"))
+    );
+    check(
+      !/=\{new (Set|Map|Array)\b/.test(callSite) && !/=\{\[\]/.test(callSite),
+      "the message list is never handed a freshly allocated collection prop"
+    );
+    check(
+      callSite.includes("selectedIds={selectedIds}") &&
+        callSite.includes("memberUsernames={memberUsernames}"),
+      "…it receives the memoized values instead"
+    );
+
+    await act(async () => root.unmount());
+  }
+
+  {
+    // The split itself: ChatWindow should no longer contain the presentation
+    // layer, and the pieces it delegates to must exist as real modules.
+    const windowSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    const windowLines = windowSrc.split("\n").length;
+    check(
+      windowLines < 2000,
+      "ChatWindow is no longer a 2,700-line file",
+      `${windowLines} lines`
+    );
+    check(
+      !windowSrc.includes("const Bubble = React.memo") &&
+        !windowSrc.includes("function DeliveryMark("),
+      "message presentation moved out of ChatWindow"
+    );
+    check(
+      !/^function (Send|Paperclip|ArrowBack)\(/m.test(windowSrc),
+      "the inline SVG glyphs moved to icons.tsx"
+    );
+    check(
+      windowSrc.includes("useMessageSelection(") && windowSrc.includes("useChatPopovers()"),
+      "selection and popover state are owned by dedicated hooks"
+    );
+    check(
+      !windowSrc.includes("setReactionAnchor(") && !windowSrc.includes("setEmojiAnchor("),
+      "…and ChatWindow no longer pokes at their internals directly"
+    );
+  }
+
+  // ══ 15. CALLS: HONEST ABSENCE (Phase 13) ═════════════════════════════════════
+  section("15. Calls: the feature is absent, and says so");
+
+  {
+    const windowSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+
+    // Phase 13 concluded that 1:1 WebRTC cannot be delivered honestly on this
+    // stack yet: signalling has no cross-instance payload path, and there is no
+    // TURN relay (15-30% of consumer connections need one). The controls must
+    // therefore not imply the feature exists or is imminent.
+    check(
+      !/description:\s*"[^"]*coming soon/i.test(windowSrc),
+      "no user-facing copy promises the feature is 'coming soon'"
+    );
+    check(
+      windowSrc.includes("aren't available") &&
+        windowSrc.includes("no calling infrastructure"),
+      "…they state plainly that calling is unavailable in this build"
+    );
+    check(
+      windowSrc.includes('label="Voice call (unavailable)"') &&
+        windowSrc.includes('label="Video call (unavailable)"'),
+      "the unavailability is in the accessible name, not only the toast"
+    );
+    check(
+      windowSrc.includes('{chat?.type === "direct" && ('),
+      "call buttons appear only in direct chats, never in groups or channels"
+    );
+
+    // No half-built calling surface may creep in without the infrastructure.
+    check(
+      !existsSync(new URL("../app/api/calls", import.meta.url)),
+      "no calling API exists while its prerequisites are unmet"
+    );
+    check(
+      !/new RTCPeerConnection|getUserMedia\(/.test(windowSrc),
+      "no WebRTC media code is wired into the chat window"
+    );
+
+    // The decision has to be written down, or it reads as an oversight.
+    const spec = readFileSync(new URL("../docs/CALLS.md", import.meta.url), "utf8");
+    check(
+      spec.includes("Status: not implemented"),
+      "docs/CALLS.md records the status unambiguously"
+    );
+    check(
+      spec.includes("TURN") && spec.includes("call_signals"),
+      "…and specifies both blockers: the TURN relay and the signalling design"
+    );
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

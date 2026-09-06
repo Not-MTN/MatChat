@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { blockUser, listBlockedUsers, unblockUser } from "@/lib/queries";
-import { badRequest, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 import { z } from "zod";
 
 const bodySchema = z.object({
@@ -11,6 +11,8 @@ const bodySchema = z.object({
 export async function GET(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
   const list = await listBlockedUsers(db, user.id);
   return NextResponse.json(list);
 }
@@ -18,6 +20,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
   const parsed = await readBody(req, bodySchema);
   if (!parsed.ok) return parsed.response;
   const outcome = await blockUser(db, user.id, parsed.data.userId);
@@ -28,6 +32,8 @@ export async function POST(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
   const parsed = await readBody(req, bodySchema);
   if (!parsed.ok) return parsed.response;
   const removed = await unblockUser(db, user.id, parsed.data.userId);

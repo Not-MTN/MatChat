@@ -18,6 +18,11 @@ import { useChats, useMe, usePresenceHeartbeat } from "@/lib/chat-queries";
 import { useCurrentUserId } from "@/lib/current-user";
 import { usePrefs } from "@/components/providers";
 import { DEFAULT_CHAT_PREFS, type ChatPrefs } from "@/lib/app-prefs";
+import {
+  useMessageNotifications,
+  useUnreadBadge,
+  useUnreadTotal,
+} from "@/lib/use-notifications";
 
 export default function ChatApp() {
   // Provided by app/(app)/layout.tsx from the already-validated server session.
@@ -26,7 +31,7 @@ export default function ChatApp() {
   // Mark this user online + keep last-seen fresh (privacy settings gate who sees it).
   usePresenceHeartbeat();
   const { data: me } = useMe();
-  const { replacePrefs, prefs } = usePrefs();
+  const { replacePrefs } = usePrefs();
   React.useEffect(() => {
     if (!me?.prefs) return;
     replacePrefs({ ...DEFAULT_CHAT_PREFS, ...(me.prefs as Partial<ChatPrefs>) } as ChatPrefs);
@@ -45,10 +50,42 @@ export default function ChatApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
+  /** Lifted so a #hashtag tapped inside a message can drive the sidebar search. */
+  const [searchTerm, setSearchTerm] = useState("");
 
   const { data: chats = [], isLoading, isError, error, refetch } = useChats();
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
+
+  // Unread badge in the tab title/favicon, and desktop notifications for chats
+  // the user is not currently reading. Both ride the chat list, which the SSE
+  // stream already keeps current — no extra polling.
+  const unreadTotal = useUnreadTotal(chats);
+  useUnreadBadge(unreadTotal);
+  useMessageNotifications({
+    chats,
+    activeChatId,
+    enabled: me?.notificationsEnabled ?? true,
+  });
+
+  // Deep link from a clicked notification: /?chat=<id> opens that thread once
+  // the list has loaded, then the query param is dropped so a refresh does not
+  // yank the user back.
+  const deepLinked = React.useRef(false);
+  React.useEffect(() => {
+    if (deepLinked.current || chats.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const wanted = params.get("chat");
+    if (!wanted) return;
+    deepLinked.current = true;
+    window.history.replaceState({}, "", window.location.pathname);
+    // Deferred out of the effect body: opening a thread is a reaction to the
+    // URL, not state the render depends on, and setting it synchronously here
+    // would cascade a second render pass.
+    if (chats.some((c) => c.id === wanted)) {
+      queueMicrotask(() => setActiveChatId(wanted));
+    }
+  }, [chats]);
 
   // Responsive: on phones the list is replaced by the thread once one is open.
   const showList = !activeChatId;
@@ -69,6 +106,8 @@ export default function ChatApp() {
           onMenu={() => setMenuOpen(true)}
           onMyProfile={() => setEditProfile(true)}
           loading={isLoading}
+          searchTerm={searchTerm}
+          onSearchTermChange={setSearchTerm}
         />
       </div>
 
@@ -97,6 +136,12 @@ export default function ChatApp() {
               else if (activeChat.type === "channel") setChannelInfoChatId(activeChat.id);
               else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
               else setEditProfile(true);
+            }}
+            onOpenMemberProfile={(userId) => setProfileUserId(userId)}
+            onSearch={(term) => {
+              setSearchTerm(term);
+              // On a phone the thread covers the sidebar; show the results.
+              setActiveChatId(null);
             }}
           />
         ) : !activeChatId ? (
@@ -219,89 +264,98 @@ export default function ChatApp() {
         onJoined={(id) => setActiveChatId(id)}
       />
 
-      {prefs.passcodeLock && <PasscodeGate />}
+      <TwoStepGate enabled={!!me?.twoStepEnabled} />
     </>
   );
 }
 
+/**
+ * Blocks the app until this session has cleared two-step verification.
+ *
+ * This is the *presentation* of the lock, not the lock itself: the API refuses
+ * a locked session with 423 across conversations, contacts, files, settings and
+ * every security operation (see requireUnlockedUser and gateTwoStep in
+ * lib/api.ts), so dismissing this overlay in dev tools gains nothing — only the
+ * unlock endpoint and a few identity reads answer while locked. Previously the component existed but was never rendered, which
+ * meant enabling two-step changed nothing anywhere — the control lied.
+ */
 function TwoStepGate({ enabled }: { enabled: boolean }) {
   const [needed, setNeeded] = useState(false);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   React.useEffect(() => {
-    if (!enabled) {
-      setNeeded(false);
-      return;
-    }
+    if (!enabled) return;
+    let cancelled = false;
     void fetch("/api/security/two-step")
       .then((r) => r.json())
-      .then((body) => setNeeded(!!body.enabled && !body.unlocked))
-      .catch(() => setNeeded(false));
+      .then((body) => {
+        if (!cancelled) setNeeded(!!body.enabled && !body.unlocked);
+      })
+      .catch(() => {
+        // Fail closed in the UI as well: if we cannot confirm the session is
+        // unlocked, show the prompt rather than silently revealing chats.
+        if (!cancelled) setNeeded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [enabled]);
-  if (!needed) return null;
+  if (!enabled || !needed) return null;
   return (
     <div className="fixed inset-0 z-[85] flex items-center justify-center bg-canvas/95 p-6">
       <div className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5">
         <h2 className="text-lg font-bold text-ink">Two-step verification</h2>
         <p className="mt-1 text-sm text-mist">Enter your extra password to unlock MatChat on this device.</p>
         {error && <p className="mt-2 text-sm text-danger">{error}</p>}
-        <input
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          className="mc-input mt-4"
-          placeholder="Two-step password"
-        />
-        <button
-          onClick={async () => {
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (busy || !password) return;
+            setBusy(true);
             setError("");
-            const res = await fetch("/api/security/two-step/verify", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ password }),
-            });
-            const body = await res.json().catch(() => null);
-            if (!res.ok) {
-              setError(body?.error || "Incorrect password");
-              return;
+            try {
+              const res = await fetch("/api/security/two-step/verify", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ password }),
+              });
+              const body = await res.json().catch(() => null);
+              if (!res.ok) {
+                setError(
+                  res.status === 429
+                    ? "Too many attempts. Please wait and try again."
+                    : body?.error || "Incorrect password"
+                );
+                return;
+              }
+              setPassword("");
+              setNeeded(false);
+            } catch {
+              setError("Could not reach the server. Check your connection.");
+            } finally {
+              setBusy(false);
             }
-            setNeeded(false);
           }}
-          className="mt-3 w-full rounded-xl bg-accent py-2.5 text-sm font-semibold text-white"
         >
-          Unlock
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function PasscodeGate() {
-  const [open, setOpen] = useState(true);
-  const [code, setCode] = useState("");
-  if (!open) return null;
-  const expected = typeof window !== "undefined" ? window.localStorage.getItem("matchat.passcode") || "0000" : "0000";
-  return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-canvas/95 p-6">
-      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5">
-        <h2 className="text-lg font-bold text-ink">Passcode lock</h2>
-        <p className="mt-1 text-sm text-mist">Enter your 4-digit MatChat passcode to continue.</p>
-        <input
-          value={code}
-          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 4))}
-          inputMode="numeric"
-          className="mc-input mt-4 tracking-[0.4em]"
-          placeholder="••••"
-        />
-        <button
-          onClick={() => {
-            if (code === expected) setOpen(false);
-            else setCode("");
-          }}
-          className="mt-3 w-full rounded-xl bg-accent py-2.5 text-sm font-semibold text-white"
-        >
-          Unlock
-        </button>
+          {/* Enter submits, matching every other form in the app. */}
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="mc-input mt-4"
+            placeholder="Two-step password"
+            autoFocus
+            disabled={busy}
+          />
+          <button
+            type="submit"
+            disabled={busy || !password}
+            className="mt-3 w-full rounded-xl bg-accent py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {busy ? "Checking…" : "Unlock"}
+          </button>
+        </form>
       </div>
     </div>
   );

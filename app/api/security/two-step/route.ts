@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { getTwoStepHash, setTwoStepHash } from "@/lib/queries";
 import { twoStepDisableSchema, twoStepEnableSchema } from "@/lib/validation";
 import { badRequest, readBody, requireSession, unauthorized } from "@/lib/api";
@@ -21,6 +22,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const user = (await requireSession(req)).user;
   if (!user) return unauthorized();
+  const limited = await enforceLimit(db, "securityOp", `user:${user.id}`);
+  if (limited) return limited;
   const parsed = await readBody(req, twoStepEnableSchema);
   if (!parsed.ok) return parsed.response;
   const existing = await getTwoStepHash(db, user.id);
@@ -32,6 +35,9 @@ export async function POST(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   const user = (await requireSession(req)).user;
   if (!user) return unauthorized();
+  // Disabling also checks the two-step password, so it is another guess oracle.
+  const limited = await enforceLimit(db, "securityOp", `user:${user.id}`);
+  if (limited) return limited;
   const parsed = await readBody(req, twoStepDisableSchema);
   if (!parsed.ok) return parsed.response;
   const hash = await getTwoStepHash(db, user.id);

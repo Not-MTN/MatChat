@@ -9,6 +9,15 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 import { usePrefs } from "@/components/providers";
 import {
+  disablePush,
+  enablePush,
+  isPushSubscribed,
+  permissionState,
+  pushSupported,
+  requestPermission,
+  type PermissionState,
+} from "@/lib/notifications";
+import {
   APP_ICON_HUES,
   MAX_SAVED_ACCOUNTS,
   NAME_COLORS,
@@ -28,7 +37,7 @@ import {
   type WallpaperId,
 } from "@/lib/app-prefs";
 
-type Page = "home" | "account" | "chat" | "privacy" | "blocked" | "devices" | "themes";
+type Page = "home" | "account" | "chat" | "privacy" | "blocked" | "devices" | "themes" | "notifications";
 
 export function SettingsModal({
   open,
@@ -59,7 +68,9 @@ export function SettingsModal({
               ? "Blocked users"
               : page === "devices"
                 ? "Devices"
-                : "Themes";
+                : page === "notifications"
+                  ? "Notifications"
+                  : "Themes";
 
   return (
     <Modal open={open} onClose={onClose} size="sm">
@@ -91,6 +102,7 @@ export function SettingsModal({
               onAccount={() => setPage("account")}
               onChat={() => setPage("chat")}
               onPrivacy={() => setPage("privacy")}
+              onNotifications={() => setPage("notifications")}
               onOpenEditProfile={onOpenEditProfile}
             />
           )}
@@ -104,6 +116,7 @@ export function SettingsModal({
               onDevices={() => setPage("devices")}
             />
           )}
+          {page === "notifications" && <NotificationsPage />}
           {page === "blocked" && <BlockedPage />}
           {page === "devices" && <DevicesPage />}
         </div>
@@ -116,11 +129,13 @@ function HomePage({
   onAccount,
   onChat,
   onPrivacy,
+  onNotifications,
   onOpenEditProfile,
 }: {
   onAccount: () => void;
   onChat: () => void;
   onPrivacy: () => void;
+  onNotifications: () => void;
   onOpenEditProfile?: () => void;
 }) {
   const { data: me } = useMe();
@@ -139,6 +154,7 @@ function HomePage({
       </button>
       <NavRow label="Account" hint="Profile, phone, accounts" onClick={onAccount} />
       <NavRow label="Chat settings" hint="Appearance, gestures, media" onClick={onChat} />
+      <NavRow label="Notifications" hint="Alerts, sounds, devices" onClick={onNotifications} />
       <NavRow label="Privacy & security" hint="Who can see you, devices" onClick={onPrivacy} />
     </div>
   );
@@ -647,22 +663,31 @@ function PrivacyPage({
   const changeScope = (key: string, scope: PrivacyWho) => {
     if (key === "lastSeen") {
       update.mutate({ lastSeen: scope as PrivacyScope });
+    } else {
+      update.mutate({ privacyExtra: { [key]: scope } });
     }
+    // Mirror into local prefs so the control responds instantly; the server
+    // copy above is the one that is actually enforced.
     setPrefs({ privacy: { ...prefs.privacy, [key]: scope } });
-    update.mutate({ privacyExtra: { [key]: scope } });
   };
 
-  const items: { key: string; title: string }[] = [
-    { key: "phone", title: "Phone number" },
-    { key: "lastSeen", title: "Last seen & online" },
-    { key: "photo", title: "Profile photo" },
-    { key: "forwards", title: "Forwarded messages" },
-    { key: "calls", title: "Calls" },
-    { key: "birthday", title: "Birthday" },
-    { key: "gifts", title: "Gifts" },
-    { key: "bio", title: "Bio" },
-    { key: "music", title: "Saved music" },
-    { key: "invites", title: "Invites" },
+  /**
+   * Only scopes the server actually enforces are offered. Rows for Calls,
+   * Gifts and Saved music were removed rather than left in place: those
+   * features do not exist, so the control could not deny anything and only
+   * suggested a protection the app does not provide.
+   *
+   * `hint` states plainly what each scope governs, since "Invites" and
+   * "Forwarded messages" are otherwise easy to misread.
+   */
+  const items: { key: string; title: string; hint: string; fallback: PrivacyWho }[] = [
+    { key: "lastSeen", title: "Last seen & online", hint: "Who can see when you were last active.", fallback: "everyone" },
+    { key: "photo", title: "Profile photo", hint: "Who can see your picture, here and in search results.", fallback: "everyone" },
+    { key: "bio", title: "Bio", hint: "Who can read your bio.", fallback: "everyone" },
+    { key: "phone", title: "Phone number", hint: "Who can see your number on your profile.", fallback: "contacts" },
+    { key: "birthday", title: "Birthday", hint: "Who can see your date of birth.", fallback: "contacts" },
+    { key: "forwards", title: "Forwarded messages", hint: "Who may be shown as the author when your message is forwarded on. Restricting this keeps the forward but removes your name.", fallback: "everyone" },
+    { key: "invites", title: "Group invites", hint: "Who may add you to groups and channels.", fallback: "everyone" },
   ];
 
   return (
@@ -678,23 +703,21 @@ function PrivacyPage({
           />
           <div className="border-t border-line/60" />
           <ToggleRow title="Auto-delete messages" description="Remove outgoing messages after they are read." checked={prefs.autoDeleteMessages} onChange={(v) => setPrefs({ autoDeleteMessages: v })} />
-          <div className="border-t border-line/60" />
-          <ToggleRow
-            title="Passcode lock"
-            description="Lock MatChat when you open the app."
-            checked={prefs.passcodeLock}
-            onChange={(v) => {
-              if (v) {
-                const code = window.prompt("Choose a 4-digit passcode", "0000");
-                if (!code || !/^\d{4}$/.test(code)) {
-                  toast.error("Passcode must be 4 digits");
-                  return;
-                }
-                window.localStorage.setItem("matchat.passcode", code);
-              }
-              setPrefs({ passcodeLock: v });
-            }}
-          />
+          {/*
+            "Passcode lock" was removed rather than kept as a toggle.
+
+            It stored a 4-digit code in plaintext localStorage, defaulted to
+            "0000", and the gate it controlled was a React component the user
+            could dismiss by clearing one localStorage key or opening dev tools.
+            It protected nothing while telling people their app was locked,
+            which is exactly the kind of security theatre this codebase must not
+            ship. Two-step verification (above) is the real control: its secret
+            is scrypt-hashed server-side and enforced by the API, not the UI.
+
+            A genuine device lock would need to encrypt local state behind a
+            key derived from the passcode, or use WebAuthn — a real feature, not
+            a checkbox, and out of scope here.
+          */}
           <div className="border-t border-line/60 px-4 py-3">
             <Field label="Login email">
               <input
@@ -723,10 +746,18 @@ function PrivacyPage({
         <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Who can see</h3>
         <div className="space-y-3">
           {items.map((item) => {
-            const value = (item.key === "lastSeen" ? privacy.lastSeen : prefs.privacy[item.key]) ?? "everyone";
+            // The server's stored privacy is the source of truth — local prefs
+            // are only an optimistic mirror, and reading them first meant a
+            // second device showed a scope that was never actually in effect.
+            const stored = (privacy as unknown as Record<string, unknown>)[item.key];
+            const value =
+              (typeof stored === "string" ? (stored as PrivacyWho) : undefined) ??
+              prefs.privacy[item.key] ??
+              item.fallback;
             return (
               <div key={item.key} className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
-                <div className="mb-2 text-sm font-medium text-ink">{item.title}</div>
+                <div className="text-sm font-medium text-ink">{item.title}</div>
+                <div className="mb-2 mt-0.5 text-[12px] leading-snug text-mist">{item.hint}</div>
                 <div className="grid grid-cols-3 gap-1 rounded-xl bg-black/20 p-1">
                   {(["everyone", "contacts", "nobody"] as PrivacyWho[]).map((scope) => (
                     <button
@@ -746,7 +777,7 @@ function PrivacyPage({
           <div className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
             <ToggleRow
               title="Read receipts"
-              description="Let people you message see when you've read their messages."
+              description="Let people see when you've read their messages. Turning this off also hides theirs from you."
               checked={privacy.readReceipts}
               onChange={(v) => update.mutate({ readReceipts: v })}
             />
@@ -891,6 +922,159 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       <span className="mb-1 block text-xs font-medium text-mist">{label}</span>
       {children}
     </label>
+  );
+}
+
+/**
+ * Notifications.
+ *
+ * Every control here is real or absent — no switch that does nothing:
+ *   • the master toggle writes user_settings.notifications_enabled, which the
+ *     server consults before sending any push;
+ *   • the browser-permission row reflects the actual Notification.permission and
+ *     cannot be toggled back on once the user has blocked it at browser level
+ *     (only the browser UI can undo that), so it says so instead of pretending;
+ *   • the background-push row is HIDDEN entirely when the deployment has no
+ *     VAPID keys, because subscribing would be impossible.
+ */
+function NotificationsPage() {
+  const { data: me } = useMe();
+  // notificationsEnabled lives in user_settings, so it goes through the settings
+  // mutation rather than the profile one.
+  const update = useUpdateSettings();
+
+  const [permission, setPermission] = useState<PermissionState>("unsupported");
+  const [pushAvailable, setPushAvailable] = useState(false);
+  const [subscribed, setSubscribed] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const enabled = me?.notificationsEnabled ?? true;
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const state = permissionState();
+      if (alive) setPermission(state);
+
+      // Ask the server whether push is configured at all before offering it.
+      const config = await fetch("/api/push/subscribe")
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+      if (!alive) return;
+      setPushAvailable(!!config?.enabled && pushSupported());
+      setSubscribed(await isPushSubscribed());
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const togglePush = async (want: boolean) => {
+    setBusy(true);
+    try {
+      if (want) {
+        const ok = await enablePush();
+        setSubscribed(ok);
+        setPermission(permissionState());
+        if (!ok) toast.error("Couldn't enable background notifications");
+        else toast.success("Background notifications on");
+      } else {
+        await disablePush();
+        setSubscribed(false);
+        toast.success("Background notifications off");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const askPermission = async () => {
+    const next = await requestPermission();
+    setPermission(next);
+    if (next === "denied") toast.error("Notifications are blocked in your browser settings");
+  };
+
+  return (
+    <div className="space-y-1">
+      <ToggleRow
+        title="Notifications"
+        description="Alert me about new messages. Muted chats stay silent either way."
+        checked={enabled}
+        onChange={(v) => update.mutate({ notificationsEnabled: v })}
+      />
+
+      <div className="h-px bg-line" />
+
+      {permission === "unsupported" ? (
+        <p className="py-3 text-[13px] leading-snug text-mist">
+          This browser cannot show notifications. Unread counts still appear in the chat list and
+          the tab title.
+        </p>
+      ) : permission === "granted" ? (
+        <div className="flex items-center justify-between gap-3 py-3">
+          <div className="min-w-0">
+            <div className="text-[14px] font-medium text-ink">Browser permission</div>
+            <p className="mt-0.5 text-[13px] leading-snug text-mist">Allowed.</p>
+          </div>
+          <span className="shrink-0 rounded-full bg-accent/15 px-2.5 py-1 text-[12px] font-medium text-accent">
+            Granted
+          </span>
+        </div>
+      ) : permission === "denied" ? (
+        <div className="py-3">
+          <div className="text-[14px] font-medium text-ink">Browser permission</div>
+          <p className="mt-0.5 text-[13px] leading-snug text-mist">
+            Blocked. Only your browser can undo this — allow notifications for this site in its
+            site settings.
+          </p>
+        </div>
+      ) : (
+        <div className="flex items-center justify-between gap-3 py-3">
+          <div className="min-w-0">
+            <div className="text-[14px] font-medium text-ink">Browser permission</div>
+            <p className="mt-0.5 text-[13px] leading-snug text-mist">
+              Needed to show alerts outside the app.
+            </p>
+          </div>
+          <button
+            onClick={askPermission}
+            className="shrink-0 rounded-full bg-accent px-3 py-1.5 text-[13px] font-semibold text-white hover:opacity-90"
+          >
+            Allow
+          </button>
+        </div>
+      )}
+
+      {pushAvailable && (
+        <>
+          <div className="h-px bg-line" />
+          <div className="flex items-center gap-3 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] font-medium text-ink">Background notifications</div>
+              <p className="mt-0.5 text-[13px] leading-snug text-mist">
+                Get alerts on this device even when MatChat is closed.
+              </p>
+            </div>
+            <button
+              onClick={() => togglePush(!subscribed)}
+              disabled={busy || !enabled}
+              role="switch"
+              aria-checked={subscribed}
+              aria-label="Background notifications"
+              className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-40 ${
+                subscribed ? "bg-accent" : "bg-white/[0.12]"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
+                  subscribed ? "left-[22px]" : "left-0.5"
+                }`}
+              />
+            </button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 

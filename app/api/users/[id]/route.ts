@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { getUserProfileForViewer } from "@/lib/queries";
-import { notFound, requireUser, unauthorized } from "@/lib/api";
+import { notFound, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 
 /**
  * GET /api/users/[id] — a user's public profile for the contact drawer.
@@ -10,6 +10,8 @@ import { notFound, requireUser, unauthorized } from "@/lib/api";
 export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const { id } = await ctx.params;
   const parsed = z.uuid().safeParse(id);

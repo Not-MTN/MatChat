@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { badRequest, readBody, requireUser, unauthorized } from "@/lib/api";
+import { badRequest, gateTwoStep, readBody, requireSession, unauthorized } from "@/lib/api";
+import { db } from "@/lib/db";
 import { changePasswordSchema } from "@/lib/validation";
+import { enforceLimit } from "@/lib/rate-limit";
+import { revokeOtherSessions } from "@/lib/queries";
 
 /**
  * POST /api/security/password — change the signed-in user's password.
@@ -12,8 +15,17 @@ import { changePasswordSchema } from "@/lib/validation";
  * battle-tested code. The current session stays signed in.
  */
 export async function POST(req: NextRequest) {
-  const user = await requireUser(req);
+  // The current session token is needed to spare this device when we revoke
+  // the others below.
+  const { user, token } = await requireSession(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
+
+  // Each attempt verifies the current password, so this is a password oracle
+  // for anyone holding a stolen session cookie. Throttled per account.
+  const limited = await enforceLimit(db, "passwordChange", `user:${user.id}`);
+  if (limited) return limited;
 
   const parsed = await readBody(req, changePasswordSchema);
   if (!parsed.ok) return parsed.response;
@@ -28,7 +40,21 @@ export async function POST(req: NextRequest) {
     return mapChangePasswordError(err);
   }
 
-  return NextResponse.json({ ok: true });
+  // Changing a password is the standard reaction to "someone else is in my
+  // account". If the other sessions survive it, the thief keeps their access
+  // and the user believes they have fixed the problem — so revoke every OTHER
+  // session, keeping the device that made the change signed in.
+  //
+  // Best-effort: the password is already changed at this point, and reporting
+  // a failure would wrongly suggest it was not.
+  let revokedSessions = 0;
+  try {
+    revokedSessions = await revokeOtherSessions(db, user.id, token);
+  } catch (err) {
+    console.error("[security/password] could not revoke other sessions:", err);
+  }
+
+  return NextResponse.json({ ok: true, revokedSessions });
 }
 
 function mapChangePasswordError(err: unknown): NextResponse {

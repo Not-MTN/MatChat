@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { getMessageForUser, restoreMessage } from "@/lib/queries";
-import { forbidden, notFound, readBody, requireUser, unauthorized } from "@/lib/api";
+import { forbidden, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
+import { notifyChat } from "@/lib/realtime";
 import { restoreMessageSchema } from "@/lib/validation";
 
 /**
@@ -15,6 +16,8 @@ import { restoreMessageSchema } from "@/lib/validation";
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
 
   const { id } = await ctx.params;
   const parsedId = z.uuid().safeParse(id);
@@ -30,5 +33,6 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
   const message = await restoreMessage(db, parsedId.data, user.id, parsed.data.content);
   if (!message) return notFound("Message");
+  await notifyChat(db, message.chatId, "message-update");
   return NextResponse.json(message);
 }

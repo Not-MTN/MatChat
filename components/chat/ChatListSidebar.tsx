@@ -1,8 +1,10 @@
 "use client";
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import type { ChatSummary, ContactSummary } from "@/lib/chat-format";
-import { chatTitle, presenceLabel, userLabel } from "@/lib/chat-format";
-import { useContacts, useCreateChat, useMe } from "@/lib/chat-queries";
+import { chatTitle, formatWhen, presenceLabel, userLabel } from "@/lib/chat-format";
+import type { MessageSearchHit } from "@/lib/chat-queries";
+import { useContacts, useCreateChat, useMe, useSearchMessages } from "@/lib/chat-queries";
+import { MIN_SEARCH_QUERY } from "@/lib/constants";
 import { Avatar } from "@/components/ui/Avatar";
 import { ChatList } from "@/components/chat/ChatList";
 import { IconButton } from "@/components/ui/IconButton";
@@ -24,6 +26,8 @@ export function ChatListSidebar({
   onMenu,
   onMyProfile,
   loading,
+  searchTerm,
+  onSearchTermChange,
 }: {
   chats: ChatSummary[];
   activeId?: string;
@@ -33,12 +37,27 @@ export function ChatListSidebar({
   onMenu: () => void;
   onMyProfile: () => void;
   loading?: boolean;
+  /**
+   * Optional controlled search term. The sidebar keeps its own state when this
+   * is omitted; the app shell passes it so tapping a #hashtag in a message can
+   * drop the tag straight into this box.
+   */
+  searchTerm?: string;
+  onSearchTermChange?: (term: string) => void;
 }) {
   const { data: me } = useMe();
   const { data: contacts } = useContacts();
   const createChat = useCreateChat();
   const [tab, setTab] = useState<"chats" | "contacts">("chats");
-  const [query, setQuery] = useState("");
+  const [ownQuery, setOwnQuery] = useState("");
+  const query = searchTerm ?? ownQuery;
+  const setQuery = useCallback(
+    (term: string) => {
+      setOwnQuery(term);
+      onSearchTermChange?.(term);
+    },
+    [onSearchTermChange]
+  );
   const [folder, setFolder] = useState<"inbox" | "archive" | string>("inbox");
 
   const q = query.trim().toLowerCase();
@@ -72,6 +91,14 @@ export function ChatListSidebar({
       return label.includes(q) || c.username.toLowerCase().includes(q);
     });
   }, [contacts, q]);
+
+  // Message-content search runs on the server (the client only ever holds a
+  // page of each thread), so it is a query rather than another local filter.
+  const searchingMessages = tab === "chats" && q.length >= MIN_SEARCH_QUERY;
+  const { data: messageHits, isFetching: hitsLoading } = useSearchMessages(
+    searchingMessages ? query : "",
+  );
+  const hits = searchingMessages ? (messageHits ?? []) : [];
 
   const contactCount = contacts?.length ?? 0;
 
@@ -207,15 +234,45 @@ export function ChatListSidebar({
               </div>
             ))}
           </div>
-        ) : filtered.length === 0 && query ? (
-          <div className="px-4 py-10 text-center text-sm text-fog">No chats match “{query}”.</div>
         ) : (
-          <ChatList
-            chats={filtered}
-            activeId={activeId}
-            onSelect={onSelect}
-            onOpen={onOpen}
-          />
+          <>
+            {filtered.length === 0 && query ? (
+              <div className="px-4 py-6 text-center text-sm text-fog">
+                No chats match “{query}”.
+              </div>
+            ) : (
+              <ChatList
+                chats={filtered}
+                activeId={activeId}
+                onSelect={onSelect}
+                onOpen={onOpen}
+              />
+            )}
+
+            {searchingMessages && (
+              <div className="pt-2">
+                <div className="flex items-center gap-2 px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-fog">
+                  Messages
+                  {hitsLoading && <span className="normal-case tracking-normal">searching…</span>}
+                </div>
+                {hits.length === 0 ? (
+                  !hitsLoading && (
+                    <div className="px-4 py-4 text-center text-sm text-fog">
+                      No messages match “{query}”.
+                    </div>
+                  )
+                ) : (
+                  <ul>
+                    {hits.map((hit) => (
+                      <li key={hit.id}>
+                        <MessageHitRow hit={hit} term={q} onOpen={() => openChat(hit.chatId)} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -237,6 +294,65 @@ export function ChatListSidebar({
       </button>
     </div>
   );
+}
+
+/**
+ * A single message-search result: who said it, in which chat, and the matching
+ * text with the search term highlighted so the reason for the match is obvious.
+ */
+function MessageHitRow({
+  hit,
+  term,
+  onOpen,
+}: {
+  hit: MessageSearchHit;
+  term: string;
+  onOpen: () => void;
+}) {
+  const title =
+    hit.chatName ||
+    hit.peerDisplayName ||
+    (hit.peerUsername ? `@${hit.peerUsername}` : "Chat");
+  const who = hit.isMine ? "You" : hit.senderName || hit.senderUsername || "Someone";
+
+  return (
+    <button
+      onClick={onOpen}
+      className="flex w-full items-start gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-white/[0.04] active:bg-white/[0.05]"
+    >
+      <Avatar label={title} src={hit.peerImage} size={40} />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-baseline gap-2">
+          <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">{title}</span>
+          <span className="shrink-0 text-[11px] text-fog">{formatWhen(hit.createdAt)}</span>
+        </span>
+        <span className="block truncate text-[13px] text-mist">
+          <span className="text-fog">{who}: </span>
+          <Highlight text={hit.content} term={term} />
+        </span>
+      </span>
+    </button>
+  );
+}
+
+/** Bolds every case-insensitive occurrence of `term` inside `text`. */
+function Highlight({ text, term }: { text: string; term: string }) {
+  if (!term) return <>{text}</>;
+  const lower = text.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+
+  for (let at = lower.indexOf(term); at !== -1; at = lower.indexOf(term, cursor)) {
+    if (at > cursor) parts.push(text.slice(cursor, at));
+    parts.push(
+      <mark key={at} className="bg-transparent font-semibold text-accent">
+        {text.slice(at, at + term.length)}
+      </mark>,
+    );
+    cursor = at + term.length;
+  }
+  parts.push(text.slice(cursor));
+  return <>{parts}</>;
 }
 
 function TabButton({

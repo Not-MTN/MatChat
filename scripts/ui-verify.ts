@@ -2445,6 +2445,103 @@ async function main() {
     g.fetch = realFetch;
   }
 
+  // ══ 20. ARCHIVED CHATS ARE SEARCHABLE ═══════════════════════════════════════
+  // Searching used to filter out archived chats BEFORE matching the query, so
+  // an archived conversation could not be found by name at all — you had to
+  // already know it was archived, reveal the row, then search again.
+  section("20. Archived chats are searchable");
+
+  {
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { Providers } = await import("../components/providers");
+
+    const mk = (id: string, name: string, archived: boolean) => ({
+      id,
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: archived,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      peer: {
+        id: `p${id}`,
+        username: name.toLowerCase(),
+        name,
+        displayName: name,
+        image: null,
+        bio: null,
+        isOnline: false,
+        lastSeen: null,
+      },
+    });
+
+    const view = await render(
+      el(
+        Providers,
+        null,
+        el(ChatListSidebar, {
+          chats: [mk("1", "Zebra", false), mk("2", "Zephyr", true), mk("3", "Quokka", false)],
+          onSelect: () => {},
+          onOpen: () => {},
+        })
+      )
+    );
+
+    const box = view.host.querySelector("input") as HTMLInputElement;
+    const type = async (value: string) => {
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(
+          dom.window.HTMLInputElement.prototype,
+          "value"
+        )!.set!;
+        setter.call(box, value);
+        box.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+    };
+
+    await type("Zep");
+    let text = view.host.textContent ?? "";
+    check(text.includes("Zephyr"), "an archived chat can be found by name from the inbox");
+    check(
+      /Archived/i.test(text),
+      "…and is grouped under its own Archived heading rather than mixed in"
+    );
+    check(!text.includes("Quokka"), "…while non-matching chats stay filtered out");
+    check(
+      !text.includes("No chats match"),
+      "…and an archived-only match does not render the empty state"
+    );
+
+    await type("Zeb");
+    text = view.host.textContent ?? "";
+    check(
+      text.includes("Zebra") && !text.includes("Zephyr"),
+      "a query matching only an inbox chat does not pull in archived rows"
+    );
+
+    await type("zzzz");
+    text = view.host.textContent ?? "";
+    check(text.includes("No chats match"), "a query matching nothing still shows the empty state");
+
+    await type("");
+    text = view.host.textContent ?? "";
+    check(
+      !text.includes("Zephyr") && text.includes("Zebra"),
+      "clearing the search returns archived chats to being hidden from the inbox"
+    );
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

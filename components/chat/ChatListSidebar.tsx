@@ -90,18 +90,40 @@ export function ChatListSidebar({
     collapseArchive();
   }, [collapseArchive]);
 
+  const matchesQuery = useCallback(
+    (c: ChatSummary) => {
+      const title = chatTitle(c).toLowerCase();
+      const uname = c.peer?.username.toLowerCase() ?? "";
+      return title.includes(q) || uname.includes(q);
+    },
+    [q]
+  );
+
   const filtered = useMemo(() => {
     let list = chats;
     if (folder === "archive") list = list.filter((c) => c.isArchived);
     else if (folder === "inbox") list = list.filter((c) => !c.isArchived);
     else list = list.filter((c) => c.folder === folder);
     if (!q) return list;
-    return list.filter((c) => {
-      const title = chatTitle(c).toLowerCase();
-      const uname = c.peer?.username.toLowerCase() ?? "";
-      return title.includes(q) || uname.includes(q);
-    });
-  }, [chats, q, folder]);
+    return list.filter(matchesQuery);
+  }, [chats, q, folder, matchesQuery]);
+
+  /**
+   * Archived chats that match the search, shown as their own section.
+   *
+   * Searching used to filter `!isArchived` before matching, which made an
+   * archived conversation impossible to find by name: you had to already know
+   * it was archived, reveal the row, and search again. Archiving is a filing
+   * decision, not a request to be forgotten — so matches surface here, kept in
+   * a separate labelled group so the inbox results stay unambiguous.
+   *
+   * Only while searching, and never in the archive folder itself (there the
+   * main list is already the archive).
+   */
+  const archivedHits = useMemo(() => {
+    if (!q || folder === "archive") return [];
+    return chats.filter((c) => c.isArchived && matchesQuery(c));
+  }, [chats, q, folder, matchesQuery]);
 
   const contactList = useMemo(() => {
     const list = contacts ?? [];
@@ -319,9 +341,11 @@ export function ChatListSidebar({
         ) : (
           <>
             {filtered.length === 0 && query ? (
-              <div className="px-4 py-6 text-center text-sm text-fog">
-                No chats match “{query}”.
-              </div>
+              archivedHits.length === 0 && (
+                <div className="px-4 py-6 text-center text-sm text-fog">
+                  No chats match “{query}”.
+                </div>
+              )
             ) : (
               <ChatList
                 chats={filtered}
@@ -329,6 +353,20 @@ export function ChatListSidebar({
                 onSelect={onSelect}
                 onOpen={onOpen}
               />
+            )}
+
+            {archivedHits.length > 0 && (
+              <div className="pt-2">
+                <div className="flex items-center gap-2 px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-fog">
+                  Archived
+                </div>
+                <ChatList
+                  chats={archivedHits}
+                  activeId={activeId}
+                  onSelect={onSelect}
+                  onOpen={onOpen}
+                />
+              </div>
             )}
 
             {searchingMessages && (

@@ -1,6 +1,8 @@
 "use client";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { EMOJI_CATEGORIES, searchEmojis } from "@/lib/emoji-data";
+import { clearRecent, mergeQuickReactions, recordRecent, useRecent, type RecentKind } from "@/lib/recent-picks";
+import { GifPanel, StickerPanel, type GifPick, type StickerPick } from "./StickerGifPanels";
 
 /**
  * The reusable, categorized emoji picker.
@@ -18,7 +20,10 @@ import { EMOJI_CATEGORIES, searchEmojis } from "@/lib/emoji-data";
  * browser skip painting the sections that are below the fold.
  */
 
+const RECENT_ID = "recent";
+
 const CATEGORY_GLYPHS: Record<string, string> = {
+  [RECENT_ID]: "🕘",
   smileys: "😀",
   gestures: "👍",
   hearts: "❤️",
@@ -69,11 +74,14 @@ const EmojiSection = React.memo(function EmojiSection({
   name,
   emojis,
   onPick,
+  onClear,
 }: {
   id: string;
   name: string;
   emojis: string[];
   onPick: (char: string) => void;
+  /** Present on the "Frequently used" section only. */
+  onClear?: () => void;
 }) {
   return (
     <section
@@ -81,8 +89,17 @@ const EmojiSection = React.memo(function EmojiSection({
       className="mb-2 last:mb-0"
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 260px" }}
     >
-      <h3 className="sticky -top-1.5 z-[1] mb-1 rounded-lg bg-panel-2/95 px-1 py-1 text-[11px] font-semibold uppercase tracking-wide text-fog backdrop-blur-sm">
-        {name}
+      <h3 className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-panel-2/95 px-1 py-1 text-[11px] font-semibold uppercase tracking-wide text-fog backdrop-blur-sm">
+        <span>{name}</span>
+        {onClear && (
+          <button
+            type="button"
+            onClick={onClear}
+            className="rounded px-1 text-[10px] font-medium normal-case tracking-normal text-fog hover:text-ink"
+          >
+            Clear
+          </button>
+        )}
       </h3>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(40px,1fr))] justify-items-center gap-0.5">
         {emojis.map((e) => (
@@ -93,43 +110,91 @@ const EmojiSection = React.memo(function EmojiSection({
   );
 });
 
+export type PickerTab = "emoji" | "stickers" | "gifs";
+
+const TAB_LABELS: Record<PickerTab, string> = { emoji: "Emoji", stickers: "Stickers", gifs: "GIFs" };
+const TAB_PLACEHOLDER: Record<PickerTab, string> = {
+  emoji: "Search emoji",
+  stickers: "Search stickers",
+  gifs: "Search GIPHY & Tenor",
+};
+
 export function EmojiPickerPanel({
   onPick,
   quick,
   bodyHeight = "min(46vh, 380px)",
-  placeholder = "Search emoji",
+  placeholder,
+  recentKind = "emoji",
+  onPickSticker,
+  onPickGif,
 }: {
   /** Called with the chosen emoji character. */
   onPick: (char: string) => void;
-  /** Optional quick-reactions row shown above the grid. */
+  /** Optional quick-reactions row shown above the grid (defaults; recents are merged in). */
   quick?: string[];
   /** CSS height for the scrollable grid body. */
   bodyHeight?: string;
   placeholder?: string;
+  /** Which "frequently used" list this picker reads from and records into. */
+  recentKind?: Extract<RecentKind, "emoji" | "reaction">;
+  /** When given, a Stickers tab is shown. */
+  onPickSticker?: (pick: StickerPick) => void;
+  /** When given, a GIFs tab is shown. */
+  onPickGif?: (pick: GifPick) => void;
 }) {
+  const hasTabs = !!onPickSticker || !!onPickGif;
+  const [tab, setTab] = useState<PickerTab>("emoji");
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(EMOJI_CATEGORIES[0].id);
+  const [active, setActive] = useState<string>(EMOJI_CATEGORIES[0].id);
   const bodyRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
+
+  const recent = useRecent(recentKind);
+  const recentChars = useMemo(() => recent.map((e) => e.id), [recent]);
+  const quickRow = useMemo(() => (quick ? mergeQuickReactions(recent, quick, quick.length) : null), [quick, recent]);
+
+  const pickEmoji = useCallback(
+    (char: string) => {
+      onPick(char);
+      recordRecent(recentKind, char);
+    },
+    [onPick, recentKind]
+  );
 
   const searching = query.trim().length > 0;
 
   const results = useMemo(() => (searching ? searchTerms(query) : []), [query, searching]);
 
   /** Precomputed once: each category's glyphs with duplicates removed. */
-  const sections = useMemo(
+  const baseSections = useMemo(
     () => EMOJI_CATEGORIES.map((cat) => ({ id: cat.id, name: cat.name, emojis: uniqueEmojis(cat.emojis) })),
     []
   );
+  /** "Frequently used" goes first, like Telegram, but only once there is something in it. */
+  const sections = useMemo(
+    () =>
+      recentChars.length
+        ? [{ id: RECENT_ID, name: "Frequently used", emojis: recentChars }, ...baseSections]
+        : baseSections,
+    [baseSections, recentChars]
+  );
+  const firstSectionId = sections[0].id;
 
   const changeQuery = (value: string) => {
     setQuery(value);
-    if (!value.trim()) setActive(EMOJI_CATEGORIES[0].id);
+    if (!value.trim()) setActive(firstSectionId);
   };
 
   const clearSearch = () => {
     setQuery("");
-    setActive(EMOJI_CATEGORIES[0].id);
+    setActive(firstSectionId);
+  };
+
+  const switchTab = (next: PickerTab) => {
+    if (next === tab) return;
+    setTab(next);
+    setQuery("");
+    setActive(firstSectionId);
   };
 
   /** Offset of a category header inside the scroll body's content. */
@@ -168,8 +233,8 @@ export function EmojiPickerPanel({
       rafRef.current = null;
       const body = bodyRef.current;
       if (!body) return;
-      let current = EMOJI_CATEGORIES[0].id;
-      for (const cat of EMOJI_CATEGORIES) {
+      let current = firstSectionId;
+      for (const cat of sections) {
         const el = body.querySelector<HTMLElement>(`[data-emojicat="${cat.id}"]`);
         if (el && offsetInBody(body, el) - body.scrollTop <= 12) current = cat.id;
       }
@@ -179,6 +244,28 @@ export function EmojiPickerPanel({
 
   return (
     <div className="w-full select-none overflow-hidden rounded-2xl border border-line bg-panel-2/95 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.7)] backdrop-blur-xl">
+      {/* Emoji / Stickers / GIFs switcher */}
+      {hasTabs && (
+        <div className="flex gap-1 px-2 pt-2" role="tablist" aria-label="Picker sections">
+          {(["emoji", "stickers", "gifs"] as PickerTab[])
+            .filter((t) => t === "emoji" || (t === "stickers" ? !!onPickSticker : !!onPickGif))
+            .map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                aria-selected={tab === t}
+                onClick={() => switchTab(t)}
+                className={`flex-1 rounded-lg py-1.5 text-[12px] font-semibold transition-colors ${
+                  tab === t ? "bg-accent/15 text-accent" : "text-fog hover:bg-white/[0.05] hover:text-ink"
+                }`}
+              >
+                {TAB_LABELS[t]}
+              </button>
+            ))}
+        </div>
+      )}
+
       {/* Search + category tabs (fixed header, never scrolls away) */}
       <div className="flex flex-col gap-1 p-2 pb-1.5">
         <div className="relative">
@@ -188,8 +275,8 @@ export function EmojiPickerPanel({
           <input
             value={query}
             onChange={(e) => changeQuery(e.target.value)}
-            placeholder={placeholder}
-            aria-label="Search emoji"
+            placeholder={placeholder ?? TAB_PLACEHOLDER[tab]}
+            aria-label={TAB_PLACEHOLDER[tab]}
             className="w-full rounded-xl border border-line bg-canvas/50 py-2 pl-9 pr-9 text-sm text-ink placeholder:text-fog outline-none transition-colors focus:border-accent/50"
           />
           {query && (
@@ -203,9 +290,9 @@ export function EmojiPickerPanel({
           )}
         </div>
 
-        {!searching && (
+        {tab === "emoji" && !searching && (
           <div className="flex gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {EMOJI_CATEGORIES.map((cat) => {
+            {sections.map((cat) => {
               const isActive = active === cat.id;
               return (
                 <button
@@ -229,18 +316,26 @@ export function EmojiPickerPanel({
         )}
       </div>
 
-      {quick && !searching && (
+      {tab === "stickers" && onPickSticker && (
+        <StickerPanel query={query} onPick={onPickSticker} bodyHeight={bodyHeight} />
+      )}
+      {tab === "gifs" && onPickGif && (
+        <GifPanel query={query} onPick={onPickGif} bodyHeight={bodyHeight} />
+      )}
+
+      {tab === "emoji" && quickRow && !searching && (
         <div className="flex items-center gap-0.5 border-y border-line/60 px-2 py-1.5">
           <span className="mr-1 shrink-0 text-[11px] font-medium uppercase tracking-wide text-fog">
             Quick
           </span>
-          {quick.map((e) => (
-            <EmojiButton key={e} char={e} size="sm" onClick={onPick} />
+          {quickRow.map((e) => (
+            <EmojiButton key={e} char={e} size="sm" onClick={pickEmoji} />
           ))}
         </div>
       )}
 
       {/* Grid body — this is the scroller; scrolling inside it must not close the popover */}
+      {tab === "emoji" && (
       <div
         ref={bodyRef}
         onScroll={handleScroll}
@@ -261,7 +356,7 @@ export function EmojiPickerPanel({
                 </div>
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(40px,1fr))] justify-items-center gap-0.5">
                   {results.map(({ char }) => (
-                    <EmojiButton key={char} char={char} onClick={onPick} />
+                    <EmojiButton key={char} char={char} onClick={pickEmoji} />
                   ))}
                 </div>
               </>
@@ -274,11 +369,13 @@ export function EmojiPickerPanel({
               id={section.id}
               name={section.name}
               emojis={section.emojis}
-              onPick={onPick}
+              onPick={pickEmoji}
+              onClear={section.id === RECENT_ID ? () => clearRecent(recentKind) : undefined}
             />
           ))
         )}
       </div>
+      )}
     </div>
   );
 }

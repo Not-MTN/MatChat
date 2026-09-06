@@ -1811,7 +1811,7 @@ export async function listMessagesSince(
  * bytes kept in the database.
  */
 export type NewAttachment = {
-  type: "photo" | "video" | "audio" | "voice" | "video_message" | "document";
+  type: "photo" | "video" | "audio" | "voice" | "video_message" | "document" | "sticker" | "gif";
   key?: string | null;
   url: string;
   filename?: string | null;

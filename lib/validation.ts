@@ -44,7 +44,7 @@ export function isSafeMediaUrl(url: string): boolean {
 }
 
 const attachmentMetaSchema = z.object({
-  type: z.enum(["photo", "video", "audio", "voice", "video_message", "document"]),
+  type: z.enum(["photo", "video", "audio", "voice", "video_message", "document", "sticker", "gif"]),
   /** Object-storage key (null for legacy rows / when unavailable). */
   key: z.string().max(300).nullable().optional(),
   /** Browser-loadable URL (may be relative for the local dev backend). */
@@ -73,7 +73,7 @@ export const sendMessageSchema = z
       .trim()
       .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`)
       .optional(),
-    type: z.enum(["text", "photo", "video", "audio", "voice", "video_message", "document"]).optional(),
+    type: z.enum(["text", "photo", "video", "audio", "voice", "video_message", "document", "sticker", "gif"]).optional(),
     replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
     attachments: z.array(attachmentMetaSchema).max(30).optional(),
   })

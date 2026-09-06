@@ -38,7 +38,7 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
 - **Stickers**: built-in animated packs (Reactions, Love, Hands, Party, Animals,
   Cats, Food — Google's Noto animated emoji) with pack tabs, search and recents
 - **GIFs**: trending + search via GIPHY or Tenor when `GIPHY_API_KEY` /
-  `TENOR_API_KEY` is set; otherwise a curated "famous GIFs" grid. Keys stay
+  `TENOR_API_KEY` is set (see [`docs/GIF_SETUP.md`](docs/GIF_SETUP.md)); otherwise a curated "famous GIFs" grid. Keys stay
   server-side (`/api/gifs`), and the tab remembers your most-used GIFs
 - Sending **files, photos, videos, voice messages, video messages and songs/audio**
 - **Settings → Privacy & security**: who can see your last-seen/online (everyone,

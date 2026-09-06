@@ -130,19 +130,21 @@ function createDb(): Db {
     }
   }
 
-  // Demo mode (MATCHAT_DEMO=1 without DATABASE_URL): instrumentation boots a
-  // seeded in-memory Postgres before the server handles requests.
+  // No DATABASE_URL: instrumentation boots a seeded in-memory Postgres before
+  // the server handles requests — explicit MATCHAT_DEMO=1, or automatically in
+  // development so a plain `npm run dev` has a working database.
   const demo = (globalThis as Record<string, unknown>)[DEMO_KEY];
   if (demo) return demo as unknown as Db;
 
-  // Demo is expected to boot without DATABASE_URL, so don't warn here — the
+  // Demo was expected to boot without DATABASE_URL, so don't warn here — the
   // seeded handle is installed by instrumentation before real queries run.
   if (process.env.MATCHAT_DEMO === "1") return unavailableDb();
 
+  // In development the demo fallback is expected and instrumentation logs its
+  // own success/failure, so this stub path only needs to be loud in
+  // production, where a missing DATABASE_URL is a misconfiguration.
   if (process.env.NODE_ENV === "production") {
     console.error("⚠️  DATABASE_URL is missing — every database query will fail.");
-  } else {
-    console.warn("⚠️  DATABASE_URL is not set — using an inert db stub (queries will throw).");
   }
   return unavailableDb();
 }

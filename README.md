@@ -6,14 +6,21 @@ A private messaging web app — Telegram-style dark chat UI on Next.js.
 
 ```bash
 npm install
-npm run dev          # needs DATABASE_URL
-npm run dev:demo     # runs fully in-browser with a seeded in-memory DB
+npm run dev          # with DATABASE_URL → Neon; without it → auto-boots a seeded in-memory demo DB
+npm run dev:demo     # same, explicit demo mode (shows demo-account helpers at build time)
 
 npm run verify       # query layer + validation against real Postgres (PGlite)
 npm run verify:ui    # components in a DOM: popover/emoji-scroll behaviour
 ```
 
-Demo sign-in (only in demo mode): `demo@matchat.app` / `demo1234`
+If `DATABASE_URL` is not set, development now falls back to the seeded
+in-memory database automatically — the app never boots with an inert DB stub
+that makes login/uploads fail silently. Production (`next build` / Vercel)
+never uses the fallback: it requires a real `DATABASE_URL`.
+`/api/health` reports which mode you're in (`checks.DATABASE_URL` = `ok` |
+`demo` | `missing` | `error` | `missing_tables`).
+
+Demo sign-in (only when running on the demo database): `demo@matchat.app` / `demo1234`
 
 ## What it supports
 

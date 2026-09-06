@@ -27,7 +27,6 @@ import {
   type AppIconId,
   type AutoDeleteAway,
   type ChatListView,
-  type DistanceUnits,
   type MessageCorners,
   type MicDevice,
   type NameColorId,
@@ -572,17 +571,6 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
           <ToggleRow title="Show 18+ content" checked={prefs.showAdult} onChange={(v) => setPrefs({ showAdult: v })} />
           <div className="border-t border-line/60" />
           <ToggleRow title="Send with Enter" description="Shift+Enter still inserts a new line." checked={prefs.sendWithEnter} onChange={(v) => setPrefs({ sendWithEnter: v })} />
-          <div className="border-t border-line/60 py-3">
-            <SelectRow
-              label="Distance units"
-              value={prefs.distanceUnits}
-              options={[
-                { id: "km", label: "Kilometers" },
-                { id: "mi", label: "Miles" },
-              ]}
-              onChange={(v) => setPrefs({ distanceUnits: v as DistanceUnits })}
-            />
-          </div>
         </div>
       </section>
     </div>

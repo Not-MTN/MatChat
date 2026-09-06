@@ -16,7 +16,6 @@ export type NameColorId = "blue" | "teal" | "violet" | "amber" | "rose";
 export type AppIconId = "default" | "vintage" | "aqua" | "dark";
 export type ChatListView = "two" | "three";
 export type SwipeAction = "pin" | "archive" | "delete" | "mute" | "folder";
-export type DistanceUnits = "km" | "mi";
 export type AutoDeleteAway = "never" | "1m" | "3m" | "6m" | "12m" | "18m";
 export type MessageCorners = "rounded" | "soft" | "sharp";
 export type ThemeMode = "dark" | "day";
@@ -43,7 +42,6 @@ export interface ChatPrefs {
   directShare: boolean;
   showAdult: boolean;
   sendWithEnter: boolean;
-  distanceUnits: DistanceUnits;
   twoStep: boolean;
   autoDeleteMessages: boolean;
   /**
@@ -79,7 +77,6 @@ export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   directShare: true,
   showAdult: false,
   sendWithEnter: true,
-  distanceUnits: "km",
   twoStep: false,
   autoDeleteMessages: false,
   passcodeLock: false,

@@ -3366,6 +3366,25 @@ async function main() {
       settingsSrc.includes('key: "invites"') && settingsSrc.includes('key: "forwards"'),
       "the rows that ARE enforced remain offered"
     );
+
+    // ── 15h. no unrelated, unbacked rows in Chat settings ───────────────────
+    // "Distance units" (Kilometers/Miles) was offered under Chat → Other
+    // settings. MatChat has no geo/nearby feature: nothing ever read the value,
+    // so the row was a control that did nothing. Removed from the UI and from
+    // ChatPrefs. This guards the whole preference, not just its label.
+    const prefsSrc = readFileSync(join(process.cwd(), "lib/app-prefs.ts"), "utf8");
+    check(
+      !settingsSrc.includes("Distance units") && !/distanceUnits/.test(settingsSrc),
+      'the unrelated "Distance units" row is gone from Chat settings'
+    );
+    check(
+      !/distanceUnits|DistanceUnits/.test(prefsSrc),
+      "…and its preference, type and default are gone from ChatPrefs"
+    );
+    // Settings that DO drive behaviour must survive the cleanup.
+    for (const kept of ["sendWithEnter", "microphone", "tapNextMedia", "swipeAction"]) {
+      check(prefsSrc.includes(kept), `the load-bearing "${kept}" preference is untouched`);
+    }
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

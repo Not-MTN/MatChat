@@ -45,7 +45,10 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
 Uploads work with **no storage account configured**: the backend is chosen
 automatically — S3-compatible → Vercel Blob → local disk (dev) → a Postgres
 `file_objects` table for serverless hosts, where the filesystem is read-only.
-The database keeps only small metadata rows for attachments; add
+If a configured S3/Blob backend is temporarily broken, uploads now fall through
+to the next backend instead of hard-failing, and the Postgres fallback can
+self-create its `file_objects` table if an older deployment is missing that
+migration. The database keeps only small metadata rows for attachments; add
 `BLOB_READ_WRITE_TOKEN` (one click on Vercel) or the `STORAGE_*` variables to
 move the bytes into a real object store and lift the 4 MB fallback cap.
 

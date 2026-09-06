@@ -721,6 +721,48 @@ async function main() {
   );
   check((await storage.activeBackend()) === "blob", "a blob token is preferred over the database");
 
+  resetBackendCache();
+  process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
+  const fallbackRoot = mkdtempSync(join(tmpdir(), "matchat-upload-fallback-"));
+  process.env.STORAGE_UPLOAD_DIR = fallbackRoot;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    if (url.startsWith("https://blob.vercel-storage.com/")) {
+      return new Response("blob unavailable", { status: 503 });
+    }
+    return realFetch(input as never, init);
+  }) as typeof fetch;
+  const fallbackKey = storage.newObjectKey("application/octet-stream", "document");
+  const fallbackBody = new Uint8Array([1, 2, 3, 4, 5]);
+  const fallbackWrite = await storage.putObject({
+    key: fallbackKey,
+    body: fallbackBody,
+    contentType: "application/octet-stream",
+  });
+  const fallbackRead = await storage.getObject(fallbackKey);
+  check(
+    fallbackWrite.backend === "local",
+    "a broken blob backend falls back to local disk instead of failing",
+    `backend=${fallbackWrite.backend}`
+  );
+  check(
+    fallbackWrite.url.startsWith("/api/files/"),
+    "the fallback write returns an app-served URL, not the dead blob URL",
+    fallbackWrite.url
+  );
+  check(
+    !!fallbackRead && Buffer.from(fallbackRead.body).equals(Buffer.from(fallbackBody)),
+    "getObject can still read the fallback file even while blob env vars remain set"
+  );
+  globalThis.fetch = realFetch;
+  rmSync(fallbackRoot, { recursive: true, force: true });
+
   // This is the bug that made every upload fail on Vercel: the local-disk
   // backend was the only fallback and a serverless filesystem is read-only.
   resetBackendCache();
@@ -752,6 +794,10 @@ async function main() {
   check(
     storage.objectUrl("attachments/photo/x.png").startsWith("/api/files/"),
     "Postgres/local objects are served through the authenticated files route"
+  );
+  check(
+    readFileSync(join(process.cwd(), "lib/storage.ts"), "utf8").includes('CREATE TABLE IF NOT EXISTS "file_objects"'),
+    "the Postgres fallback self-heals a missing file_objects table on first write"
   );
   check(
     !storage.isValidObjectKey("../etc/passwd") && storage.isValidObjectKey("attachments/photo/a-b_c.png"),

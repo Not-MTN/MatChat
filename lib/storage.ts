@@ -298,8 +298,10 @@ export async function putObject(opts: ObjectWrite): Promise<PutResult> {
     } catch (err) {
       if (err instanceof ObjectTooLargeError) throw err;
       if (forced) throw err;
-      const msg = err instanceof Error ? err.message : String(err);
-      failures.push(`${backend}: ${msg}`);
+      // The chain, not just the top message: a wrapped driver error would
+      // otherwise report a useless "Failed query: insert into ..." and hide
+      // the reason the backend actually rejected the write.
+      failures.push(`${backend}: ${errorChainText(err)}`);
       console.warn(`[storage] ${backend} write failed — trying the next backend:`, err);
     }
   }
@@ -483,9 +485,44 @@ async function deleteObjectFromBackend(backend: StorageBackend, key: string): Pr
   }
 }
 
+/**
+ * Every message in an error's `cause` chain, joined.
+ *
+ * Drizzle wraps the driver's error in a DrizzleQueryError whose own message is
+ * only `Failed query: insert into "file_objects" ...` — the actual Postgres
+ * text ("relation ... does not exist", SQLSTATE 42P01) lives on `.cause`.
+ * Matching just `err.message` therefore never recognised a missing table, so
+ * the auto-create retry below never fired and a deployment whose 0005
+ * migration had not been applied failed every single upload with the generic
+ * "no storage backend" message. Walk the chain instead.
+ */
+export function errorChainText(err: unknown): string {
+  const parts: string[] = [];
+  let cur: unknown = err;
+  for (let depth = 0; cur && depth < 8; depth++) {
+    if (cur instanceof Error) {
+      parts.push(cur.message);
+      // Postgres puts the machine-readable SQLSTATE here; it is far more
+      // reliable than matching prose that differs between PG versions.
+      const code = (cur as { code?: unknown }).code;
+      if (typeof code === "string") parts.push(`code=${code}`);
+      cur = cur.cause;
+    } else {
+      parts.push(String(cur));
+      break;
+    }
+  }
+  return parts.join(" | ");
+}
+
 function isMissingFileObjectsTableError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /(?:relation|table) .*file_objects.* does not exist/i.test(msg);
+  const msg = errorChainText(err);
+  // 42P01 = undefined_table. Checked alongside the prose so the fallback works
+  // whether or not the driver surfaces the SQLSTATE.
+  return (
+    /code=42P01/.test(msg) ||
+    /(?:relation|table) .*file_objects.* does not exist/i.test(msg)
+  );
 }
 
 async function ensureDbStorageTable(): Promise<void> {

@@ -158,15 +158,32 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `File is too large (max ${formatLimit(err.limit)})` }, { status: 413 });
     }
     console.error("upload failed:", err);
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/(?:relation|table) .*file_objects.* does not exist/i.test(msg)) {
+    // The whole cause chain — Drizzle wraps the driver error, so the top-level
+    // message is only "Failed query: ..." and says nothing about the reason.
+    const { errorChainText } = await import("@/lib/storage");
+    const msg = errorChainText(err);
+
+    if (/code=42P01/.test(msg) || /(?:relation|table) .*file_objects.* does not exist/i.test(msg)) {
       return NextResponse.json(
         { error: "Upload failed — database storage is not ready. Run the latest DB migrations (file_objects) or connect Blob/S3 storage." },
         { status: 502 }
       );
     }
+    if (/DATABASE_URL is not set/i.test(msg)) {
+      return NextResponse.json(
+        { error: "Upload failed — DATABASE_URL is not configured, so the fallback store is unavailable. Set it, or connect Blob/S3 storage." },
+        { status: 502 }
+      );
+    }
+    // Anything else: keep the generic guidance but include the underlying
+    // reason, so a deployment problem is diagnosable from the UI instead of
+    // requiring server logs.
     return NextResponse.json(
-      { error: "Upload failed — every storage backend is unavailable right now. Check the database and any STORAGE_*/BLOB_READ_WRITE_TOKEN configuration." },
+      {
+        error:
+          "Upload failed — every storage backend is unavailable right now. Check the database and any STORAGE_*/BLOB_READ_WRITE_TOKEN configuration.",
+        detail: msg.slice(0, 500),
+      },
       { status: 502 }
     );
   }

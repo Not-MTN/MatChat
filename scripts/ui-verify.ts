@@ -2542,6 +2542,147 @@ async function main() {
     );
   }
 
+  // ══ 21. LONG-LIST WINDOWING ═════════════════════════════════════════════════
+  // A long chat list mounts only the rows near the viewport. The risk is not
+  // speed but correctness: wrong offsets silently show the wrong chats, and the
+  // window shares its scroller with the pull-down archive reveal.
+  section("21. Long-list windowing");
+
+  {
+    const { ChatList } = await import("../components/chat/ChatList");
+    const { Providers } = await import("../components/providers");
+    const { WINDOW_THRESHOLD, ROW_HEIGHT_TWO_LINE } = await import(
+      "../components/chat/use-list-window"
+    );
+
+    const mk = (i: number) => ({
+      id: `w${i}`,
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      peer: {
+        id: `p${i}`,
+        username: `user${i}`,
+        name: `Person ${i}`,
+        displayName: `Person ${i}`,
+        image: null,
+        bio: null,
+        isOnline: false,
+        lastSeen: null,
+      },
+    });
+
+    /** Mount a list inside a fixed-height scroller, as the sidebar does. */
+    const mountList = async (n: number) => {
+      const scroller = dom.window.document.createElement("div");
+      scroller.style.overflowY = "auto";
+      Object.defineProperty(scroller, "clientHeight", { value: 680, configurable: true });
+      let top = 0;
+      Object.defineProperty(scroller, "scrollTop", {
+        get: () => top,
+        set: (v: number) => {
+          top = v;
+        },
+        configurable: true,
+      });
+      dom.window.document.body.appendChild(scroller);
+      const root = createRoot(scroller);
+      await act(async () => {
+        root.render(
+          el(
+            Providers,
+            null,
+            el(ChatList, {
+              chats: Array.from({ length: n }, (_, i) => mk(i)),
+              onSelect: () => {},
+              onOpen: () => {},
+            })
+          )
+        );
+      });
+      const shown = () =>
+        Array.from(scroller.querySelectorAll("[title]")).map((node) => {
+          const m = (node.textContent ?? "").match(/Person \d+/);
+          return m ? m[0] : "?";
+        });
+      return {
+        scroller,
+        shown,
+        scrollTo: async (px: number) => {
+          (scroller as unknown as { scrollTop: number }).scrollTop = px;
+          await act(async () => {
+            scroller.dispatchEvent(new dom.window.Event("scroll"));
+            await new Promise((r) => setTimeout(r, 30));
+          });
+        },
+        cleanup: async () => {
+          await act(async () => {
+            root.unmount();
+          });
+          scroller.remove();
+        },
+      };
+    };
+
+    const short = await mountList(WINDOW_THRESHOLD - 10);
+    check(
+      short.shown().length === WINDOW_THRESHOLD - 10,
+      `a list below the threshold renders every row — ${short.shown().length}`
+    );
+    await short.cleanup();
+
+    const long = await mountList(500);
+    const atTop = long.shown();
+    check(
+      atTop.length < 60,
+      `a 500-chat list mounts only a window of rows — ${atTop.length} mounted`
+    );
+    check(atTop[0] === "Person 0", "…starting at the first chat");
+
+    await long.scrollTo(ROW_HEIGHT_TWO_LINE * 200);
+    const mid = long.shown();
+    const firstIndex = Number(mid[0].split(" ")[1]);
+    check(
+      firstIndex > 180 && firstIndex < 205,
+      `scrolling moves the window to the right offset — first row is ${mid[0]}`
+    );
+    check(mid.length < 60, `…without growing the mounted set — ${mid.length} mounted`);
+    check(
+      !mid.includes("Person 0"),
+      "…and rows far above the viewport are unmounted"
+    );
+
+    // Spacers must preserve the scroll height, otherwise the scrollbar jumps.
+    const inner = long.scroller.firstElementChild as HTMLElement;
+    const spacers = Array.from(inner.children).filter(
+      (c) => c.getAttribute("aria-hidden") === "true"
+    ) as HTMLElement[];
+    check(spacers.length === 2, `the window is padded above and below — ${spacers.length} spacers`);
+    const padTop = parseInt(spacers[0]?.style.height || "0", 10);
+    check(
+      Math.abs(padTop / ROW_HEIGHT_TWO_LINE - firstIndex) < 2,
+      `the top spacer matches the skipped rows — ${padTop}px for ${firstIndex} rows`
+    );
+
+    await long.scrollTo(0);
+    check(
+      long.shown()[0] === "Person 0",
+      "scrolling back to the top restores the first rows"
+    );
+    await long.cleanup();
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

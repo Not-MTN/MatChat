@@ -102,7 +102,12 @@ import {
   type RealtimeEvent,
 } from "../lib/realtime";
 import { newObjectKey, objectKeyUploader } from "../lib/storage";
-import { MIN_SEARCH_QUERY, PRESENCE_ONLINE_THRESHOLD_MS, SYSTEM_MESSAGE_TTL_MS } from "../lib/constants";
+import {
+  LAST_MESSAGE_PREVIEW_CHARS,
+  MIN_SEARCH_QUERY,
+  PRESENCE_ONLINE_THRESHOLD_MS,
+  SYSTEM_MESSAGE_TTL_MS,
+} from "../lib/constants";
 import { chatTitle, lastMessagePreview, mediaLabel, mergeMessages, unreadBadge } from "../lib/chat-format";
 import {
   MAX_MESSAGE_LENGTH,
@@ -3581,6 +3586,51 @@ async function main() {
     check(
       pinnedFirst[0].id === tied[tied.length - 1],
       "the id tie-break never outranks pinned or recency"
+    );
+  }
+
+  // ══ 18. CHAT-LIST PAYLOAD IS BOUNDED ═══════════════════════════════════════
+  // The sidebar renders the last message as one clamped line, but the list used
+  // to ship every message body in full — a single 4000-character message cost
+  // 4000 characters on every poll.
+  section("18. Chat-list preview payload is bounded");
+
+  {
+    const [pu] = await db
+      .insert(schema.users)
+      .values({ email: "payload@example.com", username: "payloaduser", name: "Pay" } as any)
+      .returning({ id: schema.users.id });
+    const [pp] = await db
+      .insert(schema.users)
+      .values({ email: "payloadp@example.com", username: "payloadpeer", name: "Peer" } as any)
+      .returning({ id: schema.users.id });
+
+    const chatId = await createDirectChat(db, pu.id, pp.id);
+    const huge = "x".repeat(5000);
+    await createMessage(db, chatId, pp.id, huge);
+
+    const row = (await listChatsForUser(db, pu.id)).find((c) => c.id === chatId)!;
+    const shipped = row.lastMessage?.content ?? "";
+    check(
+      shipped.length <= LAST_MESSAGE_PREVIEW_CHARS,
+      `a huge message is trimmed before it reaches the list — ${shipped.length} chars`
+    );
+    check(
+      shipped === huge.slice(0, LAST_MESSAGE_PREVIEW_CHARS),
+      "…keeping the beginning, which is what the preview renders"
+    );
+
+    // The rendered preview must be unchanged for ordinary messages.
+    const normal = "Sounds good, see you at seven!";
+    await createMessage(db, chatId, pp.id, normal);
+    const after = (await listChatsForUser(db, pu.id)).find((c) => c.id === chatId)!;
+    check(
+      after.lastMessage?.content === normal,
+      "a normal-length message is delivered untouched"
+    );
+    check(
+      lastMessagePreview(after.lastMessage ?? null, after.type) === normal,
+      "…and still renders as the exact same preview line"
     );
   }
 

@@ -9,6 +9,11 @@ import { useLeaveChatList, useUpdateChatFlags } from "@/lib/chat-queries";
 import { useChatActivityMap, activityLabel, type ActivityPerson } from "@/lib/use-typing";
 import { Popover, type RectLike } from "@/components/chat/Popover";
 import type { SwipeAction } from "@/lib/app-prefs";
+import {
+  ROW_HEIGHT_THREE_LINE,
+  ROW_HEIGHT_TWO_LINE,
+  useListWindow,
+} from "@/components/chat/use-list-window";
 
 /**
  * Distance a row must travel horizontally before the configured swipe action
@@ -48,6 +53,34 @@ export function ChatList({
 }) {
   const { prefs } = usePrefs();
   const activities = useChatActivityMap();
+  const three = prefs.chatListView === "three";
+
+  /**
+   * Long lists are windowed: only the visible rows are mounted.
+   *
+   * The scroller is the sidebar's list container, i.e. this component's
+   * scrollable ancestor, so the hook walks up to find it rather than
+   * introducing a second scroll container (which would break the pull-down
+   * archive reveal that reads the same scrollTop).
+   */
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const getScroller = useCallback(() => {
+    let node: HTMLElement | null = hostRef.current?.parentElement ?? null;
+    while (node) {
+      const style = typeof getComputedStyle === "function" ? getComputedStyle(node) : null;
+      const overflowY = style?.overflowY;
+      if (overflowY === "auto" || overflowY === "scroll") return node;
+      node = node.parentElement;
+    }
+    return null;
+  }, []);
+  const { start, end, padTop, padBottom } = useListWindow(
+    chats.length,
+    three ? ROW_HEIGHT_THREE_LINE : ROW_HEIGHT_TWO_LINE,
+    hostRef,
+    getScroller
+  );
+  const visibleChats = useMemo(() => chats.slice(start, end), [chats, start, end]);
   // Both reuse the existing PATCH/DELETE /api/chats/:id endpoints and the
   // shared optimistic-update logic — no second archive/mute system.
   const updateFlags = useUpdateChatFlags();
@@ -124,14 +157,19 @@ export function ChatList({
   }
 
   return (
-    <div className="pb-2">
-      {chats.map((c) => (
+    <div className="pb-2" ref={hostRef}>
+      {/*
+        Spacers stand in for the rows outside the window so the scrollbar keeps
+        its full length and every scroll position matches the unwindowed list.
+      */}
+      {padTop > 0 && <div style={{ height: padTop }} aria-hidden="true" />}
+      {visibleChats.map((c) => (
         <ChatRow
           key={c.id}
           chat={c}
           active={activeId === c.id}
           activity={activities.get(c.id)}
-          three={prefs.chatListView === "three"}
+          three={three}
           swipeAction={prefs.swipeAction}
           onSelect={onSelect}
           onOpen={onOpen}
@@ -139,6 +177,7 @@ export function ChatList({
           onMenu={openMenu}
         />
       ))}
+      {padBottom > 0 && <div style={{ height: padBottom }} aria-hidden="true" />}
 
       {/*
         Desktop (and long-press on touch) entry point for the same actions the

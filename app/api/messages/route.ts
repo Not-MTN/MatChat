@@ -106,7 +106,7 @@ export async function POST(req: NextRequest) {
   // Push to everyone in the chat who is streaming from this instance. Awaited
   // (it only resolves the participant list) but never able to throw, so a
   // fan-out problem cannot turn a delivered message into an error response.
-  await notifyChat(db, chatId, "message");
+  await notifyChat(db, chatId, "message", { message });
 
   // Web Push for devices with no tab open. Fire-and-forget on purpose: waiting
   // on third-party push services would add their latency to every send, and a

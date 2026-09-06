@@ -112,8 +112,8 @@ export function maxBytesFor(kind: AttachmentKind): number {
  * Polling pauses automatically when the tab is backgrounded
  * (refetchIntervalInBackground: false), so idle clients cost nothing.
  */
-export const MESSAGES_POLL_MS = 2000;
-export const CHATS_POLL_MS = 5000;
+export const MESSAGES_POLL_MS = 900;
+export const CHATS_POLL_MS = 2500;
 
 /**
  * Intervals used WHILE the SSE stream is connected.
@@ -123,8 +123,8 @@ export const CHATS_POLL_MS = 5000;
  * slow background reconcile is cheap insurance against a permanently stale
  * thread. At these rates it is a correctness backstop, not the update path.
  */
-export const MESSAGES_IDLE_POLL_MS = 30_000;
-export const CHATS_IDLE_POLL_MS = 60_000;
+export const MESSAGES_IDLE_POLL_MS = 12_000;
+export const CHATS_IDLE_POLL_MS = 20_000;
 
 /* ── Realtime (SSE) ──────────────────────────────────────────────────────── */
 
@@ -138,10 +138,10 @@ export const CHATS_IDLE_POLL_MS = 60_000;
  * common case instantly, and moving the check server-side means one small
  * indexed aggregate instead of a full message fetch over the network.
  */
-export const SSE_DB_TICK_MS = 3_000;
+export const SSE_DB_TICK_MS = 1_500;
 
 /** Keep-alive comment interval; must stay below typical 60s proxy idle timeouts. */
-export const SSE_HEARTBEAT_MS = 20_000;
+export const SSE_HEARTBEAT_MS = 12_000;
 
 /**
  * Self-imposed stream lifetime. Serverless functions are killed at a hard limit;
@@ -160,7 +160,7 @@ export const SEARCH_DEBOUNCE_MS = 250;
  * sends no "stopped", so the indicator has to expire on its own. Re-announcing
  * at this rate keeps it alive while someone is actually typing.
  */
-export const TYPING_PING_MS = 3_000;
+export const TYPING_PING_MS = 2_000;
 
 /**
  * How long a typing indicator survives without a refresh.
@@ -168,7 +168,16 @@ export const TYPING_PING_MS = 3_000;
  * Comfortably more than one ping interval so a slow request does not make the
  * indicator flicker, and short enough that a dead tab stops "typing" quickly.
  */
-export const TYPING_TTL_MS = 7_000;
+export const TYPING_TTL_MS = 5_500;
+
+/**
+ * How often the client reconciles typing against GET /api/typing.
+ *
+ * SSE is the instant path. This poll exists because a proxy that buffers
+ * text/event-stream would otherwise hide the indicator entirely. It reads the
+ * same in-process map the publisher writes — never a database column.
+ */
+export const TYPING_POLL_MS = 1_200;
 
 /* ── Presence ────────────────────────────────────────────────────────────── */
 

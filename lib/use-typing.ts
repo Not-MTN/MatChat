@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subscribeRealtime } from "@/lib/realtime-client";
-import { TYPING_PING_MS, TYPING_TTL_MS } from "@/lib/constants";
+import { TYPING_PING_MS, TYPING_POLL_MS, TYPING_TTL_MS } from "@/lib/constants";
 
 /**
  * Activity indicators ("typing…" / "recording…").
@@ -91,11 +91,51 @@ export function useChatActivityMap(): ReadonlyMap<string, ActivityPerson[]> {
       sync();
     });
 
+    // SSE is the instant path. A proxy that buffers text/event-stream would
+    // otherwise hide the indicator entirely, so we also reconcile against the
+    // in-process store. Poll only ADDS/refreshes — removals still come from an
+    // explicit stop or the TTL sweep, so a slightly stale poll cannot wipe a
+    // typing signal the stream just delivered.
+    const pull = () => {
+      if (typeof fetch !== "function") return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      void fetch("/api/typing", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((body: { chats?: Record<string, ActivityPerson[]> } | null) => {
+          if (!body?.chats) return;
+          const now = Date.now();
+          let changed = false;
+          for (const [chatId, people] of Object.entries(body.chats)) {
+            if (!Array.isArray(people) || people.length === 0) continue;
+            let map = entries.get(chatId);
+            if (!map) {
+              map = new Map<string, StoredActivity>();
+              entries.set(chatId, map);
+            }
+            for (const person of people) {
+              if (!person?.id) continue;
+              map.set(person.id, {
+                id: person.id,
+                name: person.name || "Someone",
+                kind: person.kind === "recording" ? "recording" : "typing",
+                expiresAt: now + TYPING_TTL_MS,
+              });
+              changed = true;
+            }
+          }
+          if (changed) sync();
+        })
+        .catch(() => {});
+    };
+
+    pull();
+    const poll = setInterval(pull, TYPING_POLL_MS);
     // Sweep expired entries even when no further events arrive.
     const timer = setInterval(sync, 1_000);
     return () => {
       off();
       clearInterval(timer);
+      clearInterval(poll);
       entries.clear();
     };
   }, []);
@@ -115,15 +155,15 @@ export function useTypingIndicator(chatId: string | null): ActivityPerson[] {
 }
 
 /**
- * A short label for the header / chat-list subtitle, e.g. "typing…",
- * "Ana is typing…", "recording…" or "Ana is recording…".
+ * A short label for the header / chat-list subtitle, e.g. "is typing…",
+ * "Ana is typing…", "is recording…" or "Ana is recording…".
  */
 export function activityLabel(people: ActivityPerson[], chatType: string): string | null {
   if (!people.length) return null;
 
   const recording = people.filter((p) => p.kind === "recording");
   if (recording.length > 0) {
-    if (chatType === "direct") return "recording…";
+    if (chatType === "direct") return "is recording…";
     if (recording.length === 1) return `${recording[0].name} is recording…`;
     if (recording.length === 2) return `${recording[0].name} and ${recording[1].name} are recording…`;
     return `${recording[0].name} and ${recording.length - 1} others are recording…`;
@@ -131,7 +171,7 @@ export function activityLabel(people: ActivityPerson[], chatType: string): strin
 
   const typing = people.filter((p) => p.kind === "typing");
   if (typing.length === 0) return null;
-  if (chatType === "direct") return "typing…";
+  if (chatType === "direct") return "is typing…";
   if (typing.length === 1) return `${typing[0].name} is typing…`;
   if (typing.length === 2) return `${typing[0].name} and ${typing[1].name} are typing…`;
   return `${typing[0].name} and ${typing.length - 1} others are typing…`;

@@ -33,6 +33,6 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
   const message = await restoreMessage(db, parsedId.data, user.id, parsed.data.content);
   if (!message) return notFound("Message");
-  await notifyChat(db, message.chatId, "message-update");
+  await notifyChat(db, message.chatId, "message-update", { message });
   return NextResponse.json(message);
 }

@@ -33,6 +33,6 @@ export async function POST(
   if (outcome === "not-found") return notFound("Message");
   if (outcome === "no-member") return forbidden();
   if (outcome === "forbidden") return forbidden();
-  if (message) await notifyChat(db, message.chatId, "message-update");
+  if (message) await notifyChat(db, message.chatId, "message-update", { message });
   return NextResponse.json({ message });
 }

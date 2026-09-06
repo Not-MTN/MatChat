@@ -701,12 +701,16 @@ async function main() {
       "a recording signal is kept and labelled, not treated as typing"
     );
     check(
-      activityLabel([{ id: "u4", name: "Cal", kind: "recording" }], "direct") === "recording…",
-      "the direct-chat word is recording…"
+      activityLabel([{ id: "u4", name: "Cal", kind: "recording" }], "direct") === "is recording…",
+      "the direct-chat phrase is \"is recording…\""
     );
     check(
       activityLabel([{ id: "u4", name: "Cal", kind: "recording" }], "group") === "Cal is recording…",
       "a group shows who is recording"
+    );
+    check(
+      activityLabel([{ id: "u2", name: "Ana", kind: "typing" }], "direct") === "is typing…",
+      "a direct chat says is typing…"
     );
 
     const realNow = Date.now;
@@ -727,6 +731,51 @@ async function main() {
     await act(async () => {
       t.root.unmount();
     });
+
+    // The open thread must actually render the indicator — a header-only
+    // "typing…" subtitle is easy to miss, which is why users reported it as
+    // missing. The presentation lives in MessageList so it can be mounted here.
+    const { TypingIndicator } = await import("../components/chat/MessageList");
+    const tip = await render(
+      el(TypingIndicator, {
+        label: "is typing…",
+        showAvatar: false,
+        avatarLabel: "Ana",
+        avatarSrc: null,
+      })
+    );
+    check(
+      !!tip.host.querySelector("[data-typing-indicator]"),
+      "the thread typing row is a real, identifiable element"
+    );
+    check(
+      (tip.host.textContent ?? "").includes("is typing…"),
+      "…and it shows the is typing… label, not only bouncing dots"
+    );
+    check(
+      tip.host.querySelectorAll(".typing-dot").length === 3,
+      "…with the three bouncing dots"
+    );
+    await act(async () => {
+      tip.root.unmount();
+    });
+
+    const windowSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      windowSrc.includes("<TypingIndicator") && windowSrc.includes("activityText"),
+      "the open thread mounts the typing row while the other person is typing"
+    );
+
+    const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+    check(
+      css.includes("var(--color-bubble-in)") &&
+        css.includes("--color-bubble-in: #ffffff") &&
+        !/\.bubble-in\s*\{[^}]*#181b26/.test(css),
+      "incoming bubbles follow the theme tokens so day mode is not dark-on-dark"
+    );
   }
 
   // ══ 7. BACKWARD PAGING ══════════════════════════════════════════════════════

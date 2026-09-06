@@ -2,6 +2,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ActivityKind } from "./realtime";
+import { mergeMessages, type MessageRow } from "./chat-format";
 
 /**
  * Browser side of realtime: ONE EventSource for the whole tab.
@@ -30,6 +31,8 @@ type RealtimeFrame = {
   active?: boolean;
   /** typing | recording — defaults to typing for older frames. */
   kind?: ActivityKind;
+  /** Optional message snapshot so the thread can paint without a refetch. */
+  message?: unknown;
 };
 
 type Listener = (frame: RealtimeFrame) => void;
@@ -61,6 +64,7 @@ function parse(raw: string, fallbackType: RealtimeFrame["type"]): RealtimeFrame 
       actorName: typeof data.actorName === "string" ? data.actorName : null,
       active: data.active === true,
       kind: data.kind === "recording" ? "recording" : "typing",
+      message: data.message && typeof data.message === "object" ? data.message : undefined,
     };
   } catch {
     return null;
@@ -146,6 +150,17 @@ export function useRealtimeStatus(): boolean {
  * refetch goes through the same endpoints, with the same auth, and TanStack
  * Query dedupes bursts for us — so ten reactions in a second cost one request.
  */
+function isMessageRow(value: unknown): value is MessageRow {
+  if (!value || typeof value !== "object") return false;
+  const row = value as Record<string, unknown>;
+  return (
+    typeof row.id === "string" &&
+    typeof row.chatId === "string" &&
+    typeof row.createdAt === "string" &&
+    typeof row.senderId === "string"
+  );
+}
+
 export function useRealtimeSync(queryClient: QueryClient) {
   useEffect(() => {
     return subscribeRealtime((frame) => {
@@ -154,12 +169,33 @@ export function useRealtimeSync(queryClient: QueryClient) {
       // chat list on a refetch loop while someone writes a long message.
       if (frame.type === "typing") return;
 
+      // Instant path: splice the snapshot into any thread already in the cache
+      // so the bubble appears without waiting for a refetch. Never CREATE a
+      // cache entry here — a one-message cache would make the next open of that
+      // chat cursor-poll from the new row and skip the rest of the history.
+      if (
+        (frame.type === "message" || frame.type === "message-update") &&
+        frame.chatId &&
+        isMessageRow(frame.message)
+      ) {
+        const incoming = frame.message;
+        queryClient.setQueryData<MessageRow[]>(["messages", frame.chatId], (prev) => {
+          if (!prev) return prev;
+          return mergeMessages(prev, [incoming]);
+        });
+      }
+
       // The chat list reflects every kind of change: new message previews,
       // unread counts, membership, titles.
       void queryClient.invalidateQueries({ queryKey: ["chats"] });
 
       if (frame.chatId) {
-        void queryClient.invalidateQueries({ queryKey: ["messages", frame.chatId] });
+        // Still refetch when we didn't get a snapshot (edits from older
+        // publishers, or a chat-level event). With a snapshot the thread is
+        // already current; a background reconcile is enough.
+        if (!isMessageRow(frame.message)) {
+          void queryClient.invalidateQueries({ queryKey: ["messages", frame.chatId] });
+        }
       } else {
         // Fallback tick: we know something changed but not where. Refresh only
         // the threads already in the cache, and only those being observed, so

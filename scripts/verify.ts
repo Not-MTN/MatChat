@@ -97,6 +97,7 @@ import {
   formatSseFrame,
   notifyChat,
   notifyTyping,
+  listTypingForUser,
   subscribe,
   subscriberCount,
   type RealtimeEvent,
@@ -1774,6 +1775,38 @@ async function main() {
 
     await notifyTyping(db, chatIJ, { id: ivy.id, name: "Ivy" }, false);
     check(heard.jack[1]?.active === false, "the stop signal carries active=false");
+
+    // The in-process store is what GET /api/typing reads when SSE is buffered.
+    await notifyTyping(db, chatIJ, { id: ivy.id, name: "Ivy" }, true);
+    const stored = listTypingForUser(jack.id);
+    check(
+      stored[chatIJ]?.some((p) => p.id === ivy.id && p.name === "Ivy"),
+      "typing is readable from the in-process store without an SSE subscriber"
+    );
+    check(
+      !listTypingForUser(ivy.id)[chatIJ],
+      "the typist does not see their own indicator in the store"
+    );
+    check(
+      !listTypingForUser(wild.id)[chatIJ],
+      "a non-participant cannot read the store either"
+    );
+    await notifyTyping(db, chatIJ, { id: ivy.id, name: "Ivy" }, false);
+    check(
+      !listTypingForUser(jack.id)[chatIJ],
+      "an explicit stop clears the store as well as the stream"
+    );
+
+    const withPayload = formatSseFrame({
+      type: "message",
+      chatId: chatIJ,
+      audience: [ivy.id, jack.id],
+      at: Date.now(),
+      message: { id: "m1", chatId: chatIJ, content: "hi", senderId: ivy.id },
+    });
+    check(withPayload.includes('"content":"hi"'), "a message snapshot rides the SSE frame");
+    check(!withPayload.includes("audience"), "…without leaking the audience list");
+    check(!withPayload.includes(jack.id), "…and without naming the other participant");
 
     offJ();
     offI();

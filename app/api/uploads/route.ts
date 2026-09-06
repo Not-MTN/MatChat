@@ -181,7 +181,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         error:
-          "Upload failed — every storage backend is unavailable right now. Check the database and any STORAGE_*/BLOB_READ_WRITE_TOKEN configuration.",
+          "Upload failed — every storage backend is unavailable right now. Check the database and any STORAGE_*/BLOB_READ_WRITE_TOKEN configuration (for Vercel Blob, BLOB_ACCESS must match your store's public/private mode).",
         detail: msg.slice(0, 500),
       },
       { status: 502 }

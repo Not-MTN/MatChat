@@ -13,7 +13,12 @@
  *   1. **S3-compatible** (AWS S3, Cloudflare R2, MinIO, Supabase) — when the
  *      STORAGE_* variables are set. R2/MinIO only need a custom endpoint.
  *   2. **Vercel Blob** — when BLOB_READ_WRITE_TOKEN is set. One click in the
- *      Vercel dashboard, no code changes.
+ *      Vercel dashboard, no code changes. Both public and private stores are
+ *      supported: the access mode is auto-detected on the first upload (or set
+ *      explicitly with BLOB_ACCESS=public|private). Private blobs are never
+ *      handed straight to the browser — they are fetched server-side with the
+ *      store token and streamed back through the authenticated /api/files
+ *      route, so chat-participant authorization still applies per request.
  *   3. **Local filesystem** (dev / demo) — a folder on disk, served back
  *      through GET /api/files/… (authenticated). Only chosen when the disk is
  *      actually writable: serverless filesystems are read-only, and even the
@@ -29,6 +34,8 @@
  * Configure production on Vercel with either:
  *
  *   BLOB_READ_WRITE_TOKEN        = <from Vercel → Storage → Blob>
+ *   BLOB_ACCESS                  = optional: public|private (default: auto-detect)
+ *   BLOB_STORE_ID                = optional: needed only if the token has no store id
  *
  * or
  *
@@ -40,6 +47,15 @@
  *   STORAGE_PUBLIC_URL         = optional public base URL for the bucket
  *   STORAGE_FORCE_PATH_STYLE   = true for MinIO
  */
+
+// Type-only: erased at runtime, so the SDK stays a lazy server-side import.
+import type {
+  DeleteCommandOptions,
+  GetBlobResult,
+  GetCommandOptions,
+  PutBlobResult,
+  PutCommandOptions,
+} from "@vercel/blob";
 
 /** Which backend a key was written to. */
 export type StorageBackend = "s3" | "blob" | "local" | "db";
@@ -85,6 +101,62 @@ function readBlobToken(): string | null {
 
 function blobApiBase(): string {
   return (process.env.BLOB_API_URL || "https://blob.vercel-storage.com").replace(/\/$/, "");
+}
+
+/*
+ * Vercel Blob access mode.
+ *
+ * Vercel stores are created public or private; every SDK call must state the
+ * matching mode or the API rejects it outright (the exact production failure:
+ * "Cannot use public access on a private store"). The mode is not encoded in
+ * the token, so we resolve it once per process: BLOB_ACCESS wins, otherwise the
+ * first successful SDK call (write or read) pins it. A public attempt on a
+ * private store is rejected with a specific 400, which we use as the signal to
+ * retry with the other mode instead of failing the upload (and eventually
+ * falling back to the 4 MB Postgres store for no good reason).
+ */
+type BlobAccess = "public" | "private";
+
+let blobAccessCache: BlobAccess | null = null;
+
+function readBlobAccessEnv(): BlobAccess | null {
+  const v = (process.env.BLOB_ACCESS || "").trim().toLowerCase();
+  return v === "public" || v === "private" ? v : null;
+}
+
+/** Access mode considered correct right now (env override always wins). */
+function knownBlobAccess(): BlobAccess | null {
+  return readBlobAccessEnv() ?? blobAccessCache;
+}
+
+/** Whether an SDK error is the store access-mode mismatch we can probe around. */
+function isBlobAccessMismatch(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    /(?:public|private) access on a (?:private|public) store/i.test(msg) ||
+    /store is configured with (?:private|public) access/i.test(msg)
+  );
+}
+
+/**
+ * The store id is the 4th '_'-segment of the read-write token — the same
+ * parsing the official @vercel/blob client uses. BLOB_STORE_ID (set
+ * automatically by Vercel when a store is connected) is the fallback.
+ */
+function blobStoreId(token: string): string {
+  let id = token.split("_")[3]?.trim() ?? "";
+  if (id.startsWith("store_")) id = id.slice(6);
+  if (id) return id;
+  const env = (process.env.BLOB_STORE_ID || "").trim();
+  return env.startsWith("store_") ? env.slice(6) : env;
+}
+
+/** The real object URL on Vercel's CDN (private URLs need a bearer token). */
+function blobStorageUrl(key: string, access: BlobAccess): string {
+  const token = readBlobToken();
+  const storeId = token ? blobStoreId(token) : "";
+  if (storeId) return `https://${storeId}.${access}.blob.vercel-storage.com/${key}`;
+  return `${blobApiBase()}/${key}`;
 }
 
 /** Local backend root directory. */
@@ -250,6 +322,7 @@ export function __resetStorageCache(): void {
   backendCache = null;
   localUsableProbe = null;
   dbStorageReady = null;
+  blobAccessCache = null;
 }
 
 export function activeBackend(): Promise<StorageBackend> {
@@ -368,9 +441,7 @@ async function putObjectToBackend(backend: StorageBackend, opts: ObjectWrite): P
       return { backend, url: objectUrlForBackend(opts.key, backend) };
     }
     case "blob": {
-      const token = readBlobToken();
-      if (!token) throw new Error("Vercel Blob is not configured");
-      const url = await putBlob(token, opts);
+      const url = await putBlob(opts);
       return { backend, url };
     }
     case "local": {
@@ -414,12 +485,13 @@ async function getObjectFromBackend(keyBackend: StorageBackend, key: string): Pr
         throw err;
       }
     }
-    case "s3":
-    case "blob": {
+    case "s3": {
       const res = await fetch(objectUrlForBackend(key, keyBackend), { cache: "no-store" });
       if (!res.ok) return null;
       return { body: new Uint8Array(await res.arrayBuffer()), contentType: contentTypeForKey(key) };
     }
+    case "blob":
+      return getBlob(key);
   }
 }
 
@@ -435,7 +507,13 @@ function objectUrlForBackend(key: string, backend: StorageBackend): string {
       return `https://${s3.bucket}.s3.${s3.region}.amazonaws.com/${key}`;
     }
     case "blob":
-      return `${blobApiBase()}/${key}`;
+      // Private stores authenticate reads, so the only browser-loadable URL is
+      // our own authorized route, which proxies the bytes. Public stores keep
+      // the direct CDN URL (the short blob.vercel-storage.com form redirects
+      // and also keeps pre-existing stored URLs working).
+      return knownBlobAccess() === "private"
+        ? `/api/files/${encodeURIComponent(key)}`
+        : `${blobApiBase()}/${key}`;
     case "local":
     case "db":
       return `/api/files/${encodeURIComponent(key)}`;
@@ -452,20 +530,9 @@ async function deleteObjectFromBackend(backend: StorageBackend, key: string): Pr
       await client.send(new DeleteObjectCommand({ Bucket: s3.bucket, Key: key }));
       return;
     }
-    case "blob": {
-      const token = readBlobToken();
-      if (!token) return;
-      await fetch(`${blobApiBase()}/delete`, {
-        method: "DELETE",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "x-api-version": "1",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ urls: [objectUrlForBackend(key, backend)] }),
-      });
+    case "blob":
+      await deleteBlob(key);
       return;
-    }
     case "local": {
       const fs = await import("node:fs/promises");
       await fs.rm(localPathOf(key), { force: true });
@@ -575,34 +642,141 @@ function s3ClientArgs(cfg: S3Config): Record<string, unknown> {
 
 /* ── Vercel Blob backend ───────────────────────────────────────────────────── */
 
+/** The small slice of the SDK this backend uses (also the test seam's shape). */
+type BlobSdkClient = {
+  put: (pathname: string, body: Buffer, options: PutCommandOptions) => Promise<PutBlobResult>;
+  get: (pathname: string, options: GetCommandOptions) => Promise<GetBlobResult | null>;
+  del: (urls: string[], options: DeleteCommandOptions) => Promise<void>;
+};
+
+let blobSdkOverride: BlobSdkClient | null = null;
+
 /**
- * Vercel Blob over its REST API (no SDK dependency). Objects are written
- * publicly readable — they are per-message attachments addressed by an
- * unguessable UUID key, the same model as a public S3 bucket.
+ * Test-only: swap the SDK client so the harness can emulate a private store
+ * (access-mode mismatch, token-authenticated reads) without network access.
+ * Production never calls this.
  */
-async function putBlob(token: string, opts: { key: string; body: Uint8Array; contentType: string }): Promise<string> {
-  const res = await fetch(`${blobApiBase()}/${opts.key}`, {
-    method: "PUT",
-    headers: {
-      authorization: `Bearer ${token}`,
-      "x-api-version": "1",
-      "x-content-type": opts.contentType,
-      "content-type": opts.contentType,
-      access: "public",
-      // Keep our own key verbatim; the API would otherwise append a suffix.
-      "x-add-random-suffix": "0",
-      "cache-control": "public, max-age=31536000, immutable",
-    },
-    // Buffer (a Uint8Array over an ArrayBuffer) rather than the possibly
-    // shared-buffer view, which the fetch typings reject as a body.
-    body: Buffer.from(opts.body),
-  });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(`Vercel Blob upload failed (${res.status}) ${detail.slice(0, 300)}`);
+export function __setBlobSdk(sdk: BlobSdkClient | null): void {
+  blobSdkOverride = sdk;
+}
+
+async function blobSdk(): Promise<BlobSdkClient> {
+  return blobSdkOverride ?? (await import("@vercel/blob"));
+}
+
+/**
+ * Vercel Blob via the official @vercel/blob SDK.
+ *
+ * A store is created public or private and every call must state the matching
+ * mode — a public-access write to a private store is rejected with a 400
+ * ("Cannot use public access on a private store"), which is exactly the
+ * production failure this backend is written around. The current mode is
+ * resolved once (BLOB_ACCESS, then whatever a previous call pinned); if it
+ * turns out to be wrong the store's specific answer is used as the signal to
+ * retry once with the other mode instead of failing the upload.
+ *
+ * Private blobs require a bearer token on read and have no browser-loadable
+ * URL, so uploads return the authorized /api/files route, which fetches the
+ * bytes here and streams them — chat-participant checks still run per request.
+ */
+async function putBlob(opts: { key: string; body: Uint8Array; contentType: string }): Promise<string> {
+  const token = readBlobToken();
+  if (!token) throw new Error("Vercel Blob is not configured");
+
+  const preferred = knownBlobAccess() ?? "public";
+  const attempts: BlobAccess[] = [preferred];
+  // An explicit BLOB_ACCESS is authoritative — never probe around it.
+  if (!readBlobAccessEnv()) attempts.push(preferred === "public" ? "private" : "public");
+
+  const sdk = await blobSdk();
+  let lastErr: unknown;
+  for (const access of attempts) {
+    try {
+      const res = await sdk.put(opts.key, Buffer.from(opts.body), {
+        access,
+        token,
+        // Keep our own UUID key verbatim; the API would otherwise append a suffix.
+        addRandomSuffix: false,
+        contentType: opts.contentType,
+        cacheControlMaxAge: 31536000,
+      });
+      blobAccessCache = access;
+      // Private URLs need a bearer token, so the browser gets our authorized
+      // route; public stores keep the CDN URL the SDK returned.
+      return access === "private" ? `/api/files/${encodeURIComponent(opts.key)}` : res.url;
+    } catch (err) {
+      lastErr = err;
+      // Wrong mode for this store — retry with the other one.
+      if (!isBlobAccessMismatch(err)) throw err;
+    }
   }
-  const json = (await res.json().catch(() => null)) as { url?: string } | null;
-  return json?.url || objectUrlForBackend(opts.key, "blob");
+  throw lastErr instanceof Error ? lastErr : new Error("Vercel Blob upload failed");
+}
+
+/**
+ * Read bytes from a blob store. The SDK derives the store-specific URL (and,
+ * for private stores, the required bearer token) from the read-write token.
+ *
+ * While the mode is unknown both variants are probed in order; the wrong one
+ * answers 404/403 from a host that does not exist for this store, and the
+ * first success pins the mode for the rest of the process.
+ */
+async function getBlob(key: string): Promise<StoredObject | null> {
+  const token = readBlobToken();
+  if (!token) throw new Error("Vercel Blob is not configured");
+
+  const known = knownBlobAccess();
+  const attempts: BlobAccess[] = known ? [known] : ["public", "private"];
+  const sdk = await blobSdk();
+
+  for (const access of attempts) {
+    try {
+      const found = await sdk.get(key, {
+        access,
+        token,
+        // Private blobs are cached by the edge between the function and the
+        // store; bypassing that cache guarantees the latest bytes.
+        useCache: access === "private" ? false : undefined,
+      });
+      if (found?.statusCode === 200 && found.stream) {
+        blobAccessCache = access;
+        const body = new Uint8Array(await new Response(found.stream).arrayBuffer());
+        return {
+          body,
+          contentType: found.blob?.contentType || contentTypeForKey(key),
+        };
+      }
+      // 404 from the wrong host while probing — try the other mode.
+    } catch {
+      // 403/network error from the wrong host while probing — try the other.
+    }
+  }
+  return null;
+}
+
+/**
+ * Best-effort deletion. The control API wants the real object URL; while the
+ * mode is unknown both host forms are attempted. The mode is deliberately NOT
+ * pinned here: a delete answer proves nothing about which store is live, and a
+ * wrong pin would silently break later reads in a warm process.
+ */
+async function deleteBlob(key: string): Promise<void> {
+  const token = readBlobToken();
+  if (!token) return;
+  const known = knownBlobAccess();
+  const attempts: BlobAccess[] = known ? [known] : ["public", "private"];
+
+  const sdk = await blobSdk();
+  let lastErr: unknown;
+  for (const access of attempts) {
+    try {
+      await sdk.del([blobStorageUrl(key, access)], { token });
+      return;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (lastErr) console.warn("[storage] Vercel Blob delete failed:", lastErr);
 }
 
 /* ── Local backend ─────────────────────────────────────────────────────────── */

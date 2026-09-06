@@ -65,8 +65,16 @@ function PrefsProvider({ children }: { children: React.ReactNode }) {
   const [prefs, setState] = useState<ChatPrefs>(DEFAULT_CHAT_PREFS);
   const [ready, setReady] = useState(false);
 
+  // Hydration, not laziness: preferences live in localStorage, which the server
+  // cannot read, and `prefs` feeds rendered output (chatListView, text size).
+  // Seeding useState from localStorage directly would make the server render
+  // defaults and the first client render the stored values — a hydration
+  // mismatch. So the first paint is deliberately the SSR-safe defaults and the
+  // stored values are applied immediately afterwards, which is exactly the
+  // pattern this rule cannot distinguish from an accidental effect-loop.
   useEffect(() => {
     const loaded = loadLocalPrefs();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- see above
     setState(loaded);
     applyPrefsToDocument(loaded);
     setReady(true);

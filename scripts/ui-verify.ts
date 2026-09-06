@@ -2683,6 +2683,65 @@ async function main() {
     await long.cleanup();
   }
 
+  // ══ 22. PROFILE FORM DOES NOT CLOBBER IN-PROGRESS EDITS ═════════════════════
+  // The account form used to copy the fetched profile into local state from an
+  // effect keyed on the profile object. TanStack hands back a NEW object on
+  // every refetch (poll, window focus, any invalidation), so the effect re-ran
+  // and overwrote whatever the user was typing.
+  section("22. Profile form keeps in-progress edits");
+
+  {
+    const { useState, useEffect } = await import("react");
+
+    /** The old pattern: prop copied into state by an effect. */
+    function EffectSeeded({ me }: { me: { id: string; bio: string } }) {
+      const [bio, setBio] = useState("");
+      useEffect(() => {
+        setBio(me.bio);
+      }, [me]);
+      return el("input", {
+        value: bio,
+        onChange: (e: { target: { value: string } }) => setBio(e.target.value),
+      });
+    }
+
+    /** The shipped pattern: seeded from the prop, remounted via key. */
+    function PropSeeded({ me }: { me: { id: string; bio: string } }) {
+      const [bio, setBio] = useState(me.bio);
+      return el("input", {
+        value: bio,
+        onChange: (e: { target: { value: string } }) => setBio(e.target.value),
+      });
+    }
+
+    const typeThenRefetch = async (Comp: unknown) => {
+      const view = await render(el(Comp, { key: "u1", me: { id: "u1", bio: "original bio" } }));
+      const input = view.host.querySelector("input") as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        "value"
+      )!.set!;
+      await act(async () => {
+        setter.call(input, "MY UNSAVED EDIT");
+        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      // A refetch returns an equal-but-new object, exactly as the query cache does.
+      await act(async () => {
+        view.root.render(el(Comp, { key: "u1", me: { id: "u1", bio: "original bio" } }));
+      });
+      return input.value;
+    };
+
+    check(
+      (await typeThenRefetch(EffectSeeded)) === "original bio",
+      "the old effect-copies-prop pattern loses the edit (documents the bug)"
+    );
+    check(
+      (await typeThenRefetch(PropSeeded)) === "MY UNSAVED EDIT",
+      "seeding from the prop keeps an in-progress edit across a background refetch"
+    );
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

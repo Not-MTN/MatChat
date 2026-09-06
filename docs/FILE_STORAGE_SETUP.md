@@ -10,7 +10,7 @@ whatever the environment offers — most capable first:
 | # | Backend | Used when | Where bytes live | Per-file limit |
 |---|---|---|---|---|
 | 1 | **S3-compatible** | `STORAGE_*` vars set | AWS S3 / Cloudflare R2 / MinIO / Supabase | 20–200 MB by type |
-| 2 | **Vercel Blob** | `BLOB_READ_WRITE_TOKEN` set | Vercel Blob store | 20–200 MB by type |
+| 2 | **Vercel Blob** | `BLOB_READ_WRITE_TOKEN` set | Vercel Blob store (public **or private**) | 20–200 MB by type |
 | 3 | **Local disk** (dev / demo) | the upload folder is writable | `.data/uploads` (or `STORAGE_UPLOAD_DIR`) | 20–200 MB by type |
 | 4 | **Postgres** `file_objects` | none of the above | a `bytea` row in your existing DB | **4 MB** |
 
@@ -48,6 +48,33 @@ of after a slow upload. Force a backend for testing with
 1. Vercel dashboard → **Storage** → **Create Database / Blob store** → Blob.
 2. Connect it to this project. Vercel adds `BLOB_READ_WRITE_TOKEN` automatically.
 3. Redeploy. Uploads now go straight to the blob store and load from its CDN URL.
+
+### Public and private stores
+
+Stores can be created with **public** or **private** access (Vercel defaults new
+stores to private). Both work with no extra configuration: on the first upload
+MatChat asks for the store's mode, and if the store answers *"Cannot use public
+access on a private store"* it immediately retries as private and remembers the
+mode for the rest of the process.
+
+You can pin the mode and skip that probe with an environment variable:
+
+```bash
+# Optional. public|private. Default: auto-detect on first upload.
+BLOB_ACCESS=private
+```
+
+Private blobs are never handed to the browser directly (their URLs require a
+bearer token), so MatChat serves them through the authenticated
+`GET /api/files/...` route instead — the same route that already checks the
+caller is a participant of the chat the attachment was sent in. The bytes are
+fetched from Vercel with `BLOB_READ_WRITE_TOKEN` and streamed to the viewer.
+
+> **I created my Blob store as Private and uploads say "Couldn't send your
+> recording"?** That is this exact configuration interacting with an older
+> release of MatChat, which hardcoded public access. Redeploy with this fix —
+> no Vercel settings need to change. If your store was created before private
+> stores existed, leave it public (`BLOB_ACCESS=public` is then just a hint).
 
 ---
 

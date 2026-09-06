@@ -693,6 +693,9 @@ async function main() {
     delete process.env.STORAGE_ACCESS_KEY_ID;
     delete process.env.STORAGE_SECRET_ACCESS_KEY;
     delete process.env.BLOB_READ_WRITE_TOKEN;
+    delete process.env.BLOB_ACCESS;
+    delete process.env.BLOB_STORE_ID;
+    delete process.env.BLOB_API_URL;
     delete process.env.VERCEL;
     delete process.env.STORAGE_UPLOAD_DIR;
     storage.__resetStorageCache();
@@ -717,27 +720,141 @@ async function main() {
   process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
   check(
     storage.objectUrl("attachments/photo/x.png") === "https://blob.vercel-storage.com/attachments/photo/x.png",
-    "a Vercel Blob token produces a blob URL"
+    "a Vercel Blob token produces a blob URL (public form before the mode is known)"
   );
   check((await storage.activeBackend()) === "blob", "a blob token is preferred over the database");
+
+  /*
+   * Regression: the production upload failure. A Vercel Blob store created
+   * with PRIVATE access rejected every write with
+   *   "Cannot use public access on a private store. The store is configured
+   *    with private access."
+   * The old client hardcoded `access: "public"` (raw REST). The blob backend
+   * now goes through the official @vercel/blob SDK, detects the mismatch on
+   * the first write and retries with the private mode; private URLs are never
+   * handed to the browser — reads proxy through the authorized /api/files
+   * route with the store token.
+   *
+   * The SDK client is swapped via the storage module's test seam, so no real
+   * store or network call is involved.
+   */
+  type BlobStub = NonNullable<Parameters<typeof storage.__setBlobSdk>[0]>;
+  const blobPutCalls: { access: string; token: string }[] = [];
+  const blobGetCalls: { access: string; token: string }[] = [];
+  const blobDelCalls: string[] = [];
+
+  const emulatedPrivateStore: BlobStub = {
+    put: async (pathname, _body, options) => {
+      blobPutCalls.push({ access: String(options?.access), token: String(options?.token) });
+      if (options?.access === "public") {
+        // The exact API answer that broke production on a private store.
+        throw new Error(
+          "Vercel Blob: Cannot use public access on a private store. The store is configured with private access."
+        );
+      }
+      const url = `https://teststore.private.blob.vercel-storage.com/${pathname}`;
+      return {
+        url,
+        downloadUrl: `${url}?download=1`,
+        pathname,
+        contentType: "image/png",
+        contentDisposition: "inline",
+        etag: '"stub"',
+      };
+    },
+    get: async (pathname, options) => {
+      blobGetCalls.push({ access: String(options?.access), token: String(options?.token) });
+      const url = `https://teststore.private.blob.vercel-storage.com/${pathname}`;
+      return {
+        statusCode: 200,
+        stream: new Response(new Uint8Array([1, 2, 3, 4, 5])).body!,
+        headers: new Headers({ "content-type": "image/png" }),
+        blob: {
+          url,
+          downloadUrl: `${url}?download=1`,
+          pathname,
+          contentDisposition: "inline",
+          cacheControl: "",
+          uploadedAt: new Date(),
+          etag: '"stub"',
+          contentType: "image/png",
+          size: 5,
+        },
+      };
+    },
+    del: async (urls) => {
+      blobDelCalls.push(...urls);
+    },
+  };
+
+  resetBackendCache();
+  process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
+  process.env.STORAGE_BACKEND = "blob"; // isolate the backend: no db/local noise
+  storage.__setBlobSdk(emulatedPrivateStore);
+  const privateKey = storage.newObjectKey("image/png", "photo");
+  const privateBody = new Uint8Array([1, 2, 3, 4, 5]);
+  const privateWrite = await storage.putObject({
+    key: privateKey,
+    body: privateBody,
+    contentType: "image/png",
+  });
+  check(
+    privateWrite.backend === "blob",
+    "a private Vercel Blob store accepts uploads",
+    `backend=${privateWrite.backend}`
+  );
+  check(
+    privateWrite.url === `/api/files/${encodeURIComponent(privateKey)}`,
+    "private uploads are served through the authenticated app route, not an unauthenticatable CDN URL",
+    privateWrite.url
+  );
+  check(
+    blobPutCalls.length === 2 &&
+      blobPutCalls[0].access === "public" &&
+      blobPutCalls[1].access === "private",
+    "a public attempt rejected by the store is retried as private, not failed",
+    blobPutCalls.map((c) => c.access).join(" → ")
+  );
+  check(
+    blobPutCalls.every((c) => c.token === "vercel_blob_rw_test"),
+    "writes authenticate with the read-write token"
+  );
+
+  const privateRead = await storage.getObject(privateKey);
+  check(
+    !!privateRead && Buffer.from(privateRead.body).equals(Buffer.from(privateBody)),
+    "private blobs are read back through the SDK (with the store token)"
+  );
+  check(privateRead?.contentType === "image/png", "the stored content type survives the proxy");
+  check(
+    blobGetCalls.length === 1 && blobGetCalls[0].access === "private",
+    "no public probe is wasted once the private mode is known",
+    blobGetCalls.map((c) => c.access).join(", ")
+  );
+  check(
+    storage.objectUrl(privateKey) === `/api/files/${encodeURIComponent(privateKey)}`,
+    "after detection, blob URLs are app-served rather than direct"
+  );
+
+  await storage.deleteObject(privateKey);
+  check(
+    blobDelCalls.length >= 1 && blobDelCalls.some((u) => u.includes(".private.blob.")),
+    "deletion addresses the private store's object URL",
+    blobDelCalls.join(" | ")
+  );
+  storage.__setBlobSdk(null);
 
   resetBackendCache();
   process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
   const fallbackRoot = mkdtempSync(join(tmpdir(), "matchat-upload-fallback-"));
   process.env.STORAGE_UPLOAD_DIR = fallbackRoot;
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-    if (url.startsWith("https://blob.vercel-storage.com/")) {
-      return new Response("blob unavailable", { status: 503 });
-    }
-    return realFetch(input as never, init);
-  }) as typeof fetch;
+  storage.__setBlobSdk({
+    put: async () => {
+      throw new Error("Vercel Blob: The blob service is currently not available. Please try again.");
+    },
+    get: async () => null,
+    del: async () => {},
+  });
   const fallbackKey = storage.newObjectKey("application/octet-stream", "document");
   const fallbackBody = new Uint8Array([1, 2, 3, 4, 5]);
   const fallbackWrite = await storage.putObject({
@@ -760,7 +877,7 @@ async function main() {
     !!fallbackRead && Buffer.from(fallbackRead.body).equals(Buffer.from(fallbackBody)),
     "getObject can still read the fallback file even while blob env vars remain set"
   );
-  globalThis.fetch = realFetch;
+  storage.__setBlobSdk(null);
   rmSync(fallbackRoot, { recursive: true, force: true });
 
   // This is the bug that made every upload fail on Vercel: the local-disk

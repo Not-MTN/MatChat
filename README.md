@@ -52,6 +52,11 @@ migration. The database keeps only small metadata rows for attachments; add
 `BLOB_READ_WRITE_TOKEN` (one click on Vercel) or the `STORAGE_*` variables to
 move the bytes into a real object store and lift the 4 MB fallback cap.
 
+Vercel Blob stores may be **public or private**. The access mode is detected
+automatically on first upload (or pinned with `BLOB_ACCESS=public|private`).
+Private blobs are served through the authenticated `/api/files` route rather
+than a direct CDN URL, so chat-participant checks still apply on every read.
+
 See [`docs/FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md).
 
 Profile photos are uploaded the same way (Edit profile → tap the avatar); images

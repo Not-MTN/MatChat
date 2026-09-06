@@ -88,6 +88,8 @@ import {
   blockUser,
   unblockUser,
   setChatMuted,
+  setChatPinned,
+  setChatArchived,
   updateUserSettings,
 } from "../lib/queries";
 import { pushEnabled, pushNewMessage } from "../lib/push";
@@ -3385,6 +3387,146 @@ async function main() {
     for (const kept of ["sendWithEnter", "microphone", "tapNextMedia", "swipeAction"]) {
       check(prefsSrc.includes(kept), `the load-bearing "${kept}" preference is untouched`);
     }
+  }
+
+  // ══ 16. PINNED ORDERING AND STATE INDEPENDENCE ══════════════════════════════
+  // `is_pinned` was write-only: the column, the API, the menu action and the
+  // "Pinned" toast all shipped, but listChatsForUser ordered purely by
+  // recency, so pinning a chat had no observable effect at all.
+  section("16. Pinned ordering and per-chat state independence");
+
+  {
+    const [pu] = await db
+      .insert(schema.users)
+      .values({ email: "pinner@example.com", username: "pinner", name: "Pinner" } as any)
+      .returning({ id: schema.users.id });
+    const [pa] = await db
+      .insert(schema.users)
+      .values({ email: "palow@example.com", username: "palow", name: "Pal Ow" } as any)
+      .returning({ id: schema.users.id });
+    const [pb] = await db
+      .insert(schema.users)
+      .values({ email: "pblow@example.com", username: "pblow", name: "Pb Low" } as any)
+      .returning({ id: schema.users.id });
+    const [pc] = await db
+      .insert(schema.users)
+      .values({ email: "pclow@example.com", username: "pclow", name: "Pc Low" } as any)
+      .returning({ id: schema.users.id });
+
+    // Three chats, made active oldest → newest, so plain recency order is C,B,A.
+    const cA = await createDirectChat(db, pu.id, pa.id);
+    await createMessage(db, cA, pa.id, "oldest");
+    const cB = await createDirectChat(db, pu.id, pb.id);
+    await createMessage(db, cB, pb.id, "middle");
+    const cC = await createDirectChat(db, pu.id, pc.id);
+    await createMessage(db, cC, pc.id, "newest");
+
+    const idsFor = async () => (await listChatsForUser(db, pu.id)).map((c) => c.id);
+    check(
+      JSON.stringify(await idsFor()) === JSON.stringify([cC, cB, cA]),
+      "unpinned chats order by most recent activity"
+    );
+
+    // Pin the OLDEST chat: it must jump the queue.
+    await setChatPinned(db, cA, pu.id, true);
+    check(
+      (await idsFor())[0] === cA,
+      "a pinned chat sorts above more recently active unpinned chats"
+    );
+
+    // Two pinned chats keep recency order *within* the pinned group.
+    await setChatPinned(db, cB, pu.id, true);
+    check(
+      JSON.stringify(await idsFor()) === JSON.stringify([cB, cA, cC]),
+      "within the pinned group, recency still decides"
+    );
+
+    // Unpinning returns the chat to its natural activity position.
+    await setChatPinned(db, cA, pu.id, false);
+    await setChatPinned(db, cB, pu.id, false);
+    check(
+      JSON.stringify(await idsFor()) === JSON.stringify([cC, cB, cA]),
+      "unpinning restores the plain activity ordering"
+    );
+
+    // Pinning is per-participant, never global: the other side must not see it.
+    await setChatPinned(db, cA, pu.id, true);
+    const peerView = (await listChatsForUser(db, pa.id)).find((c) => c.id === cA)!;
+    check(!peerView.isPinned, "pinning a chat does not pin it for the other participant");
+    await setChatPinned(db, cA, pu.id, false);
+
+    // ── state independence: one flag must never clobber another ──────────────
+    // Set up a chat that is pinned + muted + unread all at once.
+    await createMessage(db, cA, pa.id, "unread one");
+    await createMessage(db, cA, pa.id, "unread two");
+    await setChatPinned(db, cA, pu.id, true);
+    await setChatMuted(db, cA, pu.id, true);
+
+    const stateOf = async () => (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+    let st = await stateOf();
+    check(
+      st.isPinned === true && st.isMuted === true && st.unreadCount === 3 && !st.isArchived,
+      "a chat can be pinned + muted + unread simultaneously",
+      `pinned=${st.isPinned} muted=${st.isMuted} unread=${st.unreadCount}`
+    );
+
+    // Archiving must preserve pin, mute, unread and the last-message preview.
+    const previewBefore = st.lastMessage?.content ?? null;
+    await setChatArchived(db, cA, pu.id, true);
+    st = await stateOf();
+    check(
+      st.isArchived === true &&
+        st.isPinned === true &&
+        st.isMuted === true &&
+        st.unreadCount === 3 &&
+        (st.lastMessage?.content ?? null) === previewBefore,
+      "archiving preserves pin, mute, unread count and the last message",
+      `pinned=${st.isPinned} muted=${st.isMuted} unread=${st.unreadCount}`
+    );
+
+    // Unarchiving must likewise preserve everything else.
+    await setChatArchived(db, cA, pu.id, false);
+    st = await stateOf();
+    check(
+      !st.isArchived && st.isPinned === true && st.isMuted === true && st.unreadCount === 3,
+      "unarchiving preserves pin, mute and unread count"
+    );
+
+    // Muting must not mark read, unpin or archive.
+    await setChatMuted(db, cA, pu.id, false);
+    await setChatMuted(db, cA, pu.id, true);
+    st = await stateOf();
+    check(
+      st.unreadCount === 3 && st.isPinned === true && !st.isArchived,
+      "mute/unmute never touches unread, pin or archive state"
+    );
+
+    // Pinning must not mark read, mute or archive.
+    await setChatPinned(db, cA, pu.id, false);
+    st = await stateOf();
+    check(
+      st.unreadCount === 3 && st.isMuted === true && !st.isArchived,
+      "pin/unpin never touches unread, mute or archive state"
+    );
+
+    // An archived chat's unread still counts toward the global badge: the
+    // messages are genuinely unread, and archive is a filing decision.
+    const beforeArchive = await totalUnreadCount(db, pu.id);
+    await setChatArchived(db, cA, pu.id, true);
+    check(
+      (await totalUnreadCount(db, pu.id)) === beforeArchive,
+      "archiving a chat does not change the global unread total",
+      `total=${beforeArchive}`
+    );
+    await setChatArchived(db, cA, pu.id, false);
+
+    // Reading is what clears unread — for a muted, pinned chat too.
+    await markChatRead(db, cA, pu.id);
+    st = await stateOf();
+    check(
+      st.unreadCount === 0 && st.isMuted === true,
+      "opening a muted chat clears unread without unmuting it"
+    );
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

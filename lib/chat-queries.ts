@@ -430,6 +430,21 @@ export type SenderInfo = {
 const chatActivity = (c: ChatSummary) => c.lastMessageAt ?? c.createdAt;
 
 /**
+ * The sidebar's sort comparator, mirroring listChatsForUser's ORDER BY exactly:
+ * pinned chats first, then most recent activity within each group.
+ *
+ * It has to mirror the server, not approximate it. The cache is re-sorted
+ * locally whenever a message arrives, so if this disagreed with the server the
+ * list would visibly reshuffle on the next poll.
+ */
+export function compareChats(a: ChatSummary, b: ChatSummary): number {
+  const ap = a.isPinned ? 1 : 0;
+  const bp = b.isPinned ? 1 : 0;
+  if (ap !== bp) return bp - ap;
+  return chatActivity(b).localeCompare(chatActivity(a));
+}
+
+/**
  * Mark a chat as read up to a point in time.
  *
  * The unread badge is cleared in the cache immediately, because waiting up to a
@@ -495,7 +510,7 @@ function bumpChat(
     };
     const next = prev.filter((_, i) => i !== idx);
     next.unshift(updated);
-    next.sort((a, b) => chatActivity(b).localeCompare(chatActivity(a)));
+    next.sort(compareChats);
     return next;
   });
 }
@@ -1169,8 +1184,9 @@ export function useUpdateChatFlags() {
     onMutate: async ({ chatId, patch }) => {
       await queryClient.cancelQueries({ queryKey: chatKeys.chats });
       const previous = queryClient.getQueryData<ChatSummary[]>(chatKeys.chats);
-      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
-        prev?.map((c) =>
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) => {
+        if (!prev) return prev;
+        const next = prev.map((c) =>
           c.id === chatId
             ? {
                 ...c,
@@ -1180,8 +1196,12 @@ export function useUpdateChatFlags() {
                 ...(patch.folder !== undefined ? { folder: patch.folder } : {}),
               }
             : c
-        )
-      );
+        );
+        // Pinning changes the chat's position, so the cache has to be re-sorted
+        // for the row to jump to the top immediately rather than after the next
+        // poll. Sorted with the same comparator the server uses.
+        return patch.pinned !== undefined ? next.sort(compareChats) : next;
+      });
       return { previous };
     },
     onError: (_err, _vars, context) => {

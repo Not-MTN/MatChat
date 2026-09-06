@@ -350,9 +350,19 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     .from(chatParticipants)
     .innerJoin(chats, eq(chats.id, chatParticipants.chatId))
     .where(eq(chatParticipants.userId, userId))
-    // A brand-new chat has no messages yet; fall back to creation time so it
-    // sorts sensibly instead of dropping to the bottom of the list.
-    .orderBy(desc(sql`coalesce(${chats.lastMessageAt}, ${chats.createdAt})`));
+    // Pinned chats sort above everything else, then both groups fall back to
+    // recency. Until this was added, `is_pinned` was write-only: the column,
+    // the API, the menu action and the "Pinned" toast all existed, but nothing
+    // ever read the flag back, so pinning a chat did literally nothing. Sorting
+    // here (rather than in the client) keeps one source of truth — the sidebar
+    // and any future consumer get the same order for free.
+    //
+    // coalesce() because `is_pinned` is a nullable column with a default; a row
+    // written before the default landed would otherwise sort unpredictably.
+    .orderBy(
+      desc(sql`coalesce(${chatParticipants.isPinned}, false)`),
+      desc(sql`coalesce(${chats.lastMessageAt}, ${chats.createdAt})`)
+    );
 
   if (rows.length === 0) return [];
 

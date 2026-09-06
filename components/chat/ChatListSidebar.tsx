@@ -78,6 +78,7 @@ export function ChatListSidebar({
     height: archiveHeight,
     dragging: archiveDragging,
     collapse: collapseArchive,
+    expand: expandArchive,
     handlers: archiveHandlers,
   } = useArchiveReveal(tab === "chats" && folder !== "archive", listRef);
   const enterArchive = useCallback(() => {
@@ -240,8 +241,14 @@ export function ChatListSidebar({
           >
             <button
               onClick={enterArchive}
-              tabIndex={archiveHeight > 0 ? 0 : -1}
-              aria-hidden={archiveHeight === 0}
+              // Keyboard users cannot "pull down", so focusing the row reveals
+              // it. Without this, tabbing would land on a zero-height control.
+              onFocus={expandArchive}
+              aria-label={
+                archivedCount
+                  ? `Archived chats, ${archivedCount} ${archivedCount === 1 ? "conversation" : "conversations"}`
+                  : "Archived chats"
+              }
               style={{ height: ARCHIVE_ROW_HEIGHT }}
               className="mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 text-left transition-colors hover:bg-white/[0.04] active:bg-white/[0.06]"
             >

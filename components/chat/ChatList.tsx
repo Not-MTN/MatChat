@@ -53,6 +53,21 @@ export function ChatList({
   const updateFlags = useUpdateChatFlags();
   const leaveChat = useLeaveChatList();
   const [menu, setMenu] = useState<{ chat: ChatSummary; anchor: RectLike } | null>(null);
+  /** The row that opened the menu, so focus can be handed back on close. */
+  const menuOpener = useRef<HTMLElement | null>(null);
+
+  const closeMenu = useCallback(() => {
+    setMenu(null);
+    // Returning focus is what makes the menu usable without a mouse: otherwise
+    // dismissing it drops the caret back to the top of the document.
+    menuOpener.current?.focus();
+    menuOpener.current = null;
+  }, []);
+
+  const openMenu = useCallback((chat: ChatSummary, anchor: RectLike, opener: HTMLElement | null) => {
+    menuOpener.current = opener;
+    setMenu({ chat, anchor });
+  }, []);
 
   const patchChat = useCallback(
     (chat: ChatSummary, patch: Parameters<typeof updateFlags.mutate>[0]["patch"], done: string) => {
@@ -121,7 +136,7 @@ export function ChatList({
           onSelect={onSelect}
           onOpen={onOpen}
           onAction={runAction}
-          onMenu={(chat, anchor) => setMenu({ chat, anchor })}
+          onMenu={openMenu}
         />
       ))}
 
@@ -132,13 +147,22 @@ export function ChatList({
       <Popover
         open={!!menu}
         anchor={menu?.anchor ?? null}
-        onClose={() => setMenu(null)}
+        onClose={closeMenu}
         alignX="start"
         width={200}
         className="overflow-hidden rounded-2xl border border-line bg-panel-2 py-1 shadow-xl"
       >
         {menu ? (
-          <ul>
+          <ul
+            role="menu"
+            aria-label={`Actions for ${chatTitle(menu.chat)}`}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                closeMenu();
+              }
+            }}
+          >
             {(
               [
                 ["archive", menu.chat.isArchived ? "Unarchive" : "Archive"],
@@ -146,15 +170,19 @@ export function ChatList({
                 ["pin", menu.chat.isPinned ? "Unpin" : "Pin"],
                 ["delete", "Delete"],
               ] as [SwipeAction, string][]
-            ).map(([action, label]) => (
-              <li key={action}>
+            ).map(([action, label], i) => (
+              <li key={action} role="none">
                 <button
+                  role="menuitem"
+                  // Focus the first item on open so the menu is immediately
+                  // operable from the keyboard.
+                  autoFocus={i === 0}
                   onClick={() => {
                     const chat = menu.chat;
-                    setMenu(null);
+                    closeMenu();
                     runAction(chat, action);
                   }}
-                  className={`w-full px-4 py-2 text-left text-[14px] transition-colors hover:bg-white/[0.06] ${
+                  className={`w-full px-4 py-2 text-left text-[14px] transition-colors hover:bg-white/[0.06] focus:bg-white/[0.08] focus:outline-none ${
                     action === "delete" ? "text-danger" : "text-ink"
                   }`}
                 >
@@ -194,7 +222,7 @@ const ChatRow = React.memo(function ChatRow({
   onSelect: (id: string) => void;
   onOpen: (chat: ChatSummary) => void;
   onAction: (chat: ChatSummary, action: SwipeAction) => void;
-  onMenu: (chat: ChatSummary, anchor: RectLike) => void;
+  onMenu: (chat: ChatSummary, anchor: RectLike, opener: HTMLElement | null) => void;
 }) {
   const title = chatTitle(c);
   const presence = c.peer ? presenceLabel(c.peer) : { text: "", online: false };
@@ -219,7 +247,7 @@ const ChatRow = React.memo(function ChatRow({
   return (
     <SwipeRow
       onSwipe={() => onAction(c, swipeAction)}
-      onLongPress={(anchor) => onMenu(c, anchor)}
+      onLongPress={(anchor, opener) => onMenu(c, anchor, opener)}
       label={label}
       destructive={swipeAction === "delete"}
     >
@@ -228,7 +256,16 @@ const ChatRow = React.memo(function ChatRow({
         onDoubleClick={() => onOpen(c)}
         onContextMenu={(e) => {
           e.preventDefault();
-          onMenu(c, e.currentTarget.getBoundingClientRect());
+          onMenu(c, e.currentTarget.getBoundingClientRect(), e.currentTarget);
+        }}
+        onKeyDown={(e) => {
+          // Keyboard equivalent of right-click / long-press. Without this the
+          // chat actions were reachable only by pointer.
+          const menuKey =
+            e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+          if (!menuKey) return;
+          e.preventDefault();
+          onMenu(c, e.currentTarget.getBoundingClientRect(), e.currentTarget);
         }}
         className={`group mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors ${
           active
@@ -288,6 +325,11 @@ const ChatRow = React.memo(function ChatRow({
             >
               {badge}
             </span>
+          ) : c.isPinned ? (
+            /* Pinned rows sort to the top; without a marker that order reads as
+               arbitrary. Shown only when no unread badge occupies the slot, so
+               the layout height never changes. */
+            <PinnedGlyph />
           ) : (
             <span className="h-5" aria-hidden="true" />
           )}
@@ -315,7 +357,7 @@ function SwipeRow({
 }: {
   children: React.ReactNode;
   onSwipe: () => void;
-  onLongPress: (anchor: RectLike) => void;
+  onLongPress: (anchor: RectLike, opener: HTMLElement | null) => void;
   label: string;
   destructive?: boolean;
 }) {
@@ -324,6 +366,13 @@ function SwipeRow({
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const [dx, setDx] = useState(0);
+  /**
+   * Mirrors `dx` for the commit decision. Reading the state variable in
+   * onTouchEnd is unreliable: on a fast flick the last touchmove and the
+   * touchend can be processed in the same React batch, so `dx` would still be
+   * the previous render's value and the swipe would silently do nothing.
+   */
+  const dxRef = useRef(0);
   const [sliding, setSliding] = useState(false);
 
   const cancelLongPress = () => {
@@ -338,6 +387,7 @@ function SwipeRow({
     axis.current = "none";
     cancelLongPress();
     setSliding(true);
+    dxRef.current = 0;
     setDx(0);
   };
 
@@ -370,7 +420,7 @@ function SwipeRow({
           longPress.current = setTimeout(() => {
             if (axis.current !== "none") return;
             const rect = host.current?.getBoundingClientRect();
-            if (rect) onLongPress(rect);
+            if (rect) onLongPress(rect, host.current?.querySelector("button") ?? null);
             start.current = null;
           }, 500);
         }}
@@ -390,10 +440,20 @@ function SwipeRow({
           if (axis.current !== "x") return;
           cancelLongPress();
           // Only left swipes act; a right drag is damped to nothing.
-          setDx(mx < 0 ? Math.max(mx, -SWIPE_MAX_PX) : 0);
+          const next = mx < 0 ? Math.max(mx, -SWIPE_MAX_PX) : 0;
+          dxRef.current = next;
+          setDx(next);
         }}
-        onTouchEnd={() => {
-          const committed = axis.current === "x" && dx <= -SWIPE_COMMIT_PX;
+        onTouchEnd={(e) => {
+          // Prefer the actual final touch position over the last rendered value
+          // so a fast flick that outruns React's batching still commits.
+          const s = start.current;
+          const finalX = e.changedTouches[0]?.clientX;
+          const travelled =
+            s && finalX !== undefined
+              ? Math.max(finalX - s.x, -SWIPE_MAX_PX)
+              : dxRef.current;
+          const committed = axis.current === "x" && travelled <= -SWIPE_COMMIT_PX;
           reset();
           if (committed) onSwipe();
         }}
@@ -402,6 +462,25 @@ function SwipeRow({
         {children}
       </div>
     </div>
+  );
+}
+
+function PinnedGlyph() {
+  return (
+    <span className="flex h-5 items-center" aria-label="Pinned" role="img">
+      <svg
+        className="h-3.5 w-3.5 text-fog"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M12 17v5" />
+        <path d="M9 10.76V5h6v5.76a2 2 0 0 0 .55 1.38L17 13.5V17H7v-3.5l1.45-1.36A2 2 0 0 0 9 10.76Z" />
+      </svg>
+    </span>
   );
 }
 

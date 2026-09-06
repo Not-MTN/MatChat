@@ -60,6 +60,8 @@ export function useArchiveReveal(
   scrollRef: React.RefObject<HTMLDivElement | null>
 ): ArchiveReveal {
   const [pull, setPull] = useState(0);
+  /** Mirrors `pull` so gesture handlers can read it without stale closures. */
+  const pullRef = useRef(0);
   const [pinned, setPinned] = useState(false);
   const [dragging, setDragging] = useState(false);
 
@@ -71,12 +73,14 @@ export function useArchiveReveal(
 
   const collapse = useCallback(() => {
     setPinned(false);
+    pullRef.current = 0;
     setPull(0);
     wheelAcc.current = 0;
   }, []);
 
   const expand = useCallback(() => {
     setPinned(true);
+    pullRef.current = 0;
     setPull(0);
   }, []);
 
@@ -108,14 +112,19 @@ export function useArchiveReveal(
       if (axis.current !== "y") return;
       if (dy <= 0 || (scrollRef.current?.scrollTop ?? 0) > 0) {
         if (dragging) setDragging(false);
-        if (pull !== 0) setPull(0);
+        if (pullRef.current !== 0) {
+          pullRef.current = 0;
+          setPull(0);
+        }
         return;
       }
       setDragging(true);
       // Rubber-band: the row resists as it approaches its full height.
-      setPull(Math.min(MAX_PULL, dy * 0.55));
+      const next = Math.min(MAX_PULL, dy * 0.55);
+      pullRef.current = next;
+      setPull(next);
     },
-    [enabled, dragging, pull, scrollRef]
+    [enabled, dragging, scrollRef]
   );
 
   const finishTouch = useCallback(() => {
@@ -123,10 +132,12 @@ export function useArchiveReveal(
     startX.current = null;
     axis.current = "none";
     setDragging(false);
-    setPull((current) => {
-      if (current >= THRESHOLD) setPinned(true);
-      return 0;
-    });
+    // The latch decision reads `pullRef`, not the `setPull` updater argument:
+    // a state updater must be pure, and React may invoke it twice (StrictMode),
+    // which would fire this side effect twice.
+    if (pullRef.current >= THRESHOLD) setPinned(true);
+    pullRef.current = 0;
+    setPull(0);
   }, []);
 
   const onScroll = useCallback(() => {

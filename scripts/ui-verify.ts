@@ -1808,6 +1808,74 @@ async function main() {
       "the Pin swipe priority is respected too"
     );
 
+    // Fast flick: a single large touchmove immediately followed by touchend.
+    // This used to read the `dx` STATE in onTouchEnd, which on a fast swipe is
+    // still the previous render's value (the move and the end land in one React
+    // batch) — so the action silently did nothing.
+    const flick = await runSwipe("archive", { ...base, id: "s6" }, {
+      from: [320, 200],
+      to: [150, 203],
+    });
+    check(
+      flick.some((c) => c.method === "PATCH" && (c.body as any)?.archived === true),
+      "a fast flick commits the action instead of being dropped by state batching"
+    );
+
+    // Partial swipe: past the direction lock but short of the commit threshold.
+    const partial = await runSwipe("archive", { ...base, id: "s7" }, {
+      from: [300, 200],
+      to: [260, 202],
+    });
+    check(
+      partial.length === 0,
+      "releasing before the threshold cancels without acting",
+      `requests=${partial.length}`
+    );
+
+    // Diagonal but mostly-vertical drag must stay a scroll.
+    const diagonal = await runSwipe("archive", { ...base, id: "s8" }, {
+      from: [300, 200],
+      to: [240, 320],
+    });
+    check(
+      diagonal.length === 0,
+      "a mostly-vertical diagonal drag scrolls rather than swiping"
+    );
+
+    // The remaining two actions in the SwipeAction enum both go through a
+    // window prompt/confirm, so they are exercised with those stubbed.
+    {
+      // ChatList calls the bare global `confirm`, so that is what must be
+      // stubbed — dom.window.confirm is a different binding here.
+      const realConfirm = g.confirm;
+      g.confirm = () => true;
+      const del = await runSwipe("delete", { ...base, id: "s9" }, left);
+      check(
+        del.some((c) => c.method === "DELETE" && c.url.includes("/api/chats/s9")),
+        "the Delete swipe priority removes the chat once confirmed"
+      );
+      g.confirm = () => false;
+      const cancelled = await runSwipe("delete", { ...base, id: "s10" }, left);
+      check(
+        cancelled.length === 0,
+        "…and declining the confirmation performs no request"
+      );
+      g.confirm = realConfirm;
+    }
+    {
+      const realPrompt = dom.window.prompt;
+      (dom.window as unknown as { prompt: unknown }).prompt = () => "Work";
+      const foldered = await runSwipe("folder", { ...base, id: "s11" }, left);
+      check(
+        foldered.some((c) => c.method === "PATCH" && (c.body as any)?.folder === "Work"),
+        "the Folder swipe priority files the chat into the named folder"
+      );
+      (dom.window as unknown as { prompt: unknown }).prompt = () => null;
+      const abandoned = await runSwipe("folder", { ...base, id: "s12" }, left);
+      check(abandoned.length === 0, "…and cancelling the prompt performs no request");
+      (dom.window as unknown as { prompt: unknown }).prompt = realPrompt;
+    }
+
     const scrolled = await runSwipe("archive", { ...base, id: "s5" }, down);
     check(
       scrolled.length === 0,
@@ -1874,9 +1942,13 @@ async function main() {
         "…but takes up no list space until it is pulled down",
         `height=${shell()?.style.height}`
       );
+      // Deliberately NOT aria-hidden: it is a real control, and hiding it from
+      // assistive tech made archived chats unreachable without a pointer. It is
+      // visually clipped to zero height instead, and focusing it reveals it
+      // (see the onFocus handler) — the standard skip-link pattern.
       check(
-        rowFor()?.getAttribute("aria-hidden") === "true",
-        "…and is hidden from assistive tech while closed"
+        rowFor()?.getAttribute("aria-hidden") !== "true",
+        "…while staying reachable by keyboard and screen readers"
       );
 
       const scroller = host.querySelector(".overflow-y-auto") as HTMLElement;
@@ -1912,6 +1984,298 @@ async function main() {
       );
       g.fetch = realFetch;
     }
+  }
+
+  // ══ 17. PINNED ORDERING IN THE CLIENT CACHE AND THE ROW INDICATOR ═══════════
+  // The server now sorts pinned chats first. The client re-sorts the same cache
+  // whenever a message arrives, so its comparator must agree exactly — if it
+  // did not, the list would visibly reshuffle on the next poll.
+  section("17. Pinned ordering (client comparator + indicator)");
+
+  {
+    const { compareChats } = await import("../lib/chat-queries");
+    const { ChatList } = await import("../components/chat/ChatList");
+    const { Providers } = await import("../components/providers");
+
+    const mk = (id: string, at: string, isPinned = false) =>
+      ({
+        id,
+        type: "direct",
+        name: null,
+        image: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        lastMessageAt: at,
+        isPinned,
+        isMuted: false,
+        isArchived: false,
+        folder: null,
+        memberCount: null,
+        createdBy: null,
+        unreadCount: 0,
+        lastReadAt: null,
+        lastMessage: null,
+        peer: {
+          id: `p-${id}`,
+          username: id,
+          name: id,
+          displayName: id,
+          image: null,
+          bio: null,
+          isOnline: false,
+          lastSeen: null,
+        },
+      }) as never;
+
+    const older = mk("older", "2026-01-01T10:00:00.000Z");
+    const newer = mk("newer", "2026-01-01T12:00:00.000Z");
+    const pinnedOld = mk("pinnedold", "2026-01-01T09:00:00.000Z", true);
+    const pinnedNew = mk("pinnednew", "2026-01-01T11:00:00.000Z", true);
+
+    const order = (list: unknown[]) =>
+      [...(list as never[])].sort(compareChats).map((c: never) => (c as { id: string }).id);
+
+    check(
+      JSON.stringify(order([older, newer])) === JSON.stringify(["newer", "older"]),
+      "the client comparator orders unpinned chats by recency"
+    );
+    check(
+      JSON.stringify(order([newer, pinnedOld])) === JSON.stringify(["pinnedold", "newer"]),
+      "…puts a pinned chat above a more recently active unpinned one"
+    );
+    check(
+      JSON.stringify(order([older, newer, pinnedOld, pinnedNew])) ===
+        JSON.stringify(["pinnednew", "pinnedold", "newer", "older"]),
+      "…and matches the server's ORDER BY exactly (pinned first, then recency)"
+    );
+
+    // The indicator: pinned rows must be distinguishable, or the ordering looks
+    // arbitrary. It must not displace the unread badge.
+    {
+      const { host } = await render(
+        el(
+          Providers,
+          null,
+          el(ChatList, { chats: [pinnedOld], onSelect: () => {}, onOpen: () => {} })
+        )
+      );
+      check(
+        !!host.querySelector('[aria-label="Pinned"]'),
+        "a pinned row is visually marked as pinned"
+      );
+    }
+    {
+      const pinnedUnread = mk("both", "2026-01-01T11:00:00.000Z", true) as unknown as {
+        unreadCount: number;
+      };
+      pinnedUnread.unreadCount = 4;
+      const { host } = await render(
+        el(
+          Providers,
+          null,
+          el(ChatList, { chats: [pinnedUnread], onSelect: () => {}, onOpen: () => {} })
+        )
+      );
+      const badge = Array.from(host.querySelectorAll("[aria-label]")).find((n) =>
+        (n.getAttribute("aria-label") ?? "").includes("unread")
+      );
+      check(
+        !!badge && badge.textContent === "4",
+        "a pinned chat with unread messages still shows the count"
+      );
+      check(
+        !host.querySelector('[aria-label="Pinned"]'),
+        "…and the unread badge takes precedence over the pin glyph in that slot"
+      );
+    }
+  }
+
+  // ══ 18. ACCESSIBILITY AND OPTIMISTIC ROLLBACK ═══════════════════════════════
+  // Swipe and long-press are pointer gestures; without a keyboard path the chat
+  // actions were unreachable for keyboard and screen-reader users.
+  section("18. Chat list accessibility and rollback");
+
+  {
+    const { ChatList } = await import("../components/chat/ChatList");
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { Providers } = await import("../components/providers");
+
+    const chat = {
+      id: "a11y1",
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      peer: {
+        id: "p1",
+        username: "ana",
+        name: "Ana",
+        displayName: "Ana",
+        image: null,
+        bio: null,
+        isOnline: false,
+        lastSeen: null,
+      },
+    } as never;
+
+    const realFetch = g.fetch;
+    g.fetch = (async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })) as never;
+
+    const { host } = await render(
+      el(Providers, null, el(ChatList, { chats: [chat], onSelect: () => {}, onOpen: () => {} }))
+    );
+    const row = host.querySelector("button") as HTMLElement;
+
+    // Shift+F10 is the standard keyboard equivalent of the context menu.
+    await act(async () => {
+      row.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true })
+      );
+    });
+    const menu = dom.window.document.querySelector('[role="menu"]') as HTMLElement | null;
+    check(!!menu, "Shift+F10 on a chat row opens the actions menu from the keyboard");
+    check(
+      !!menu && (menu.getAttribute("aria-label") ?? "").includes("Ana"),
+      "…and the menu is announced with the chat it belongs to"
+    );
+    const items = Array.from(menu?.querySelectorAll('[role="menuitem"]') ?? []);
+    check(items.length === 4, `…exposing all four actions as menu items — ${items.length}`);
+    check(
+      items.map((i) => i.textContent).join(",") === "Archive,Mute,Pin,Delete",
+      "…labelled for the chat's current state"
+    );
+    check(
+      dom.window.document.activeElement === items[0],
+      "…with focus moved onto the first item so it is immediately operable"
+    );
+
+    // Escape must dismiss and hand focus back to the row.
+    await act(async () => {
+      (items[0] as HTMLElement).dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+    });
+    check(
+      !dom.window.document.querySelector('[role="menu"]'),
+      "Escape closes the actions menu"
+    );
+    check(
+      dom.window.document.activeElement === row,
+      "…and focus returns to the chat row rather than the document"
+    );
+
+    // State-dependent labels: an archived + muted + pinned chat must invert.
+    const flipped = {
+      ...(chat as object),
+      id: "a11y2",
+      isArchived: true,
+      isMuted: true,
+      isPinned: true,
+    } as never;
+    const f = await render(
+      el(Providers, null, el(ChatList, { chats: [flipped], onSelect: () => {}, onOpen: () => {} }))
+    );
+    await act(async () => {
+      (f.host.querySelector("button") as HTMLElement).dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true })
+      );
+    });
+    const flippedItems = Array.from(
+      dom.window.document.querySelectorAll('[role="menuitem"]')
+    ).map((i) => i.textContent);
+    check(
+      flippedItems.join(",") === "Unarchive,Unmute,Unpin,Delete",
+      `the menu reflects current state (unarchive/unmute/unpin) — ${flippedItems.join(",")}`
+    );
+    await act(async () => {
+      dom.window.document.dispatchEvent(
+        new dom.window.MouseEvent("pointerdown", { bubbles: true })
+      );
+    });
+
+    // The archive row must carry an accessible name including its count.
+    {
+      g.fetch = (async () => ({ ok: true, status: 200, json: async () => [] })) as never;
+      const sb = await render(
+        el(
+          Providers,
+          null,
+          el(ChatListSidebar, {
+            chats: [chat, { ...(chat as object), id: "arch1", isArchived: true } as never],
+            onSelect: () => {},
+            onOpen: () => {},
+            onNewChat: () => {},
+            onMenu: () => {},
+            onMyProfile: () => {},
+          })
+        )
+      );
+      const archiveBtn = Array.from(sb.host.querySelectorAll("button")).find((b) =>
+        (b.getAttribute("aria-label") ?? "").startsWith("Archived chats")
+      );
+      check(!!archiveBtn, "the archive row has an accessible name");
+      check(
+        (archiveBtn?.getAttribute("aria-label") ?? "").includes("1 conversation"),
+        "…that announces how many chats are archived"
+      );
+      check(
+        archiveBtn?.getAttribute("tabindex") !== "-1",
+        "…and stays keyboard reachable even while visually collapsed"
+      );
+    }
+
+    // ── optimistic rollback ──────────────────────────────────────────────────
+    // A failed archive must not leave the chat missing from the list.
+    {
+      g.fetch = (async (url: string, init: RequestInit = {}) => {
+        if (init.method === "PATCH") {
+          return { ok: false, status: 500, json: async () => ({ error: "boom" }) };
+        }
+        return { ok: true, status: 200, json: async () => [] };
+      }) as never;
+
+      const r = await render(
+        el(
+          Providers,
+          null,
+          el(ChatList, {
+            chats: [chat],
+            onSelect: () => {},
+            onOpen: () => {},
+          })
+        )
+      );
+      const target = r.host.querySelector("button") as HTMLElement;
+      await act(async () => {
+        target.dispatchEvent(
+          new dom.window.KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true })
+        );
+      });
+      const archiveItem = Array.from(
+        dom.window.document.querySelectorAll('[role="menuitem"]')
+      ).find((i) => i.textContent === "Archive") as HTMLElement;
+      await act(async () => {
+        archiveItem.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+      await act(async () => {
+        await new Promise((res) => setTimeout(res, 30));
+      });
+      check(
+        !!r.host.textContent && r.host.textContent.includes("Ana"),
+        "a failed archive rolls back — the chat is still in the list"
+      );
+    }
+
+    g.fetch = realFetch;
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

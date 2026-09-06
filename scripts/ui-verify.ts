@@ -2758,6 +2758,21 @@ async function main() {
         fresh.start === 100 && fresh.end === 130,
         "a range that still fits the list is used unchanged"
       );
+
+      // Scrolling past the end of one list happens whenever a second section
+      // exists below it (the archived search results), which yields an
+      // inverted range for the upper list.
+      const inverted = resolveWindow({ start: 202, end: 200 }, 200, ROW_HEIGHT_TWO_LINE);
+      check(
+        inverted.end - inverted.start >= 0,
+        `an inverted range never produces a negative slice — ${inverted.start}..${inverted.end}`
+      );
+      check(
+        inverted.padTop + (inverted.end - inverted.start) * ROW_HEIGHT_TWO_LINE +
+          inverted.padBottom ===
+          200 * ROW_HEIGHT_TWO_LINE,
+        "…and still reserves the full scroll height"
+      );
     }
   }
 
@@ -2818,6 +2833,209 @@ async function main() {
       (await typeThenRefetch(PropSeeded)) === "MY UNSAVED EDIT",
       "seeding from the prop keeps an in-progress edit across a background refetch"
     );
+  }
+
+  // ══ 23. ARCHIVED SEARCH RESULTS AND WINDOWING TOGETHER ══════════════════════
+  // Searching renders a SECOND chat list (archived matches) inside the same
+  // scroller as the inbox matches. Both lists window independently against that
+  // one scroller, so neither may starve the other.
+  section("23. Archived search results coexist with windowing");
+
+  {
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { Providers } = await import("../components/providers");
+
+    const row = (id: string, label: string, archived: boolean) => ({
+      id,
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: archived,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      peer: {
+        id: `p${id}`,
+        username: id,
+        name: label,
+        displayName: label,
+        image: null,
+        bio: null,
+        isOnline: false,
+        lastSeen: null,
+      },
+    });
+
+    const many = [
+      ...Array.from({ length: 200 }, (_, i) => row(`i${i}`, `match inbox ${i}`, false)),
+      ...Array.from({ length: 90 }, (_, i) => row(`a${i}`, `match arch ${i}`, true)),
+    ];
+
+    const view = await render(
+      el(
+        Providers,
+        null,
+        el(ChatListSidebar, { chats: many, onSelect: () => {}, onOpen: () => {} })
+      )
+    );
+    const box = view.host.querySelector("input") as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        "value"
+      )!.set!;
+      setter.call(box, "match");
+      box.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    const text = view.host.textContent ?? "";
+    const inboxShown = (text.match(/match inbox/g) ?? []).length;
+    const archShown = (text.match(/match arch/g) ?? []).length;
+    check(inboxShown > 0, `the inbox matches still render while windowed — ${inboxShown} rows`);
+    check(
+      archShown > 0,
+      `the archived matches render too, rather than being starved — ${archShown} rows`
+    );
+    check(
+      inboxShown < 200,
+      `…and the long inbox section is still windowed rather than fully mounted — ${inboxShown} of 200`
+    );
+    check(/Archived/i.test(text), "the Archived heading separates the two windowed sections");
+  }
+
+  // ══ 24. GESTURES STILL WORK ON A WINDOWED LIST ══════════════════════════════
+  // The pull-down archive reveal and the row swipe both read the same scroller
+  // the window measures against, and the swipe now lives on a row that can be
+  // unmounted at any moment. Neither existing gesture test uses a list long
+  // enough to be windowed, so this covers the combination.
+  section("24. Gestures on a windowed list");
+
+  {
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { Providers } = await import("../components/providers");
+
+    const seen: { method: string; url: string; body: unknown }[] = [];
+    const realFetch = g.fetch;
+    g.fetch = ((url: string, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      seen.push({
+        method,
+        url: String(url),
+        body: init.body ? JSON.parse(String(init.body)) : null,
+      });
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => (String(url) === "/api/chats" ? [] : { ok: true }),
+      });
+    }) as never;
+
+    const row = (id: string, archived: boolean) => ({
+      id,
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: archived,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      peer: {
+        id: `p${id}`,
+        username: id,
+        name: `N${id}`,
+        displayName: `N${id}`,
+        image: null,
+        bio: null,
+        isOnline: false,
+        lastSeen: null,
+      },
+    });
+
+    const view = await render(
+      el(
+        Providers,
+        null,
+        el(ChatListSidebar, {
+          chats: [
+            ...Array.from({ length: 300 }, (_, i) => row(`c${i}`, false)),
+            ...Array.from({ length: 4 }, (_, i) => row(`z${i}`, true)),
+          ],
+          onSelect: () => {},
+          onOpen: () => {},
+        })
+      )
+    );
+
+    const scroller = view.host.querySelector(".overflow-y-auto") as HTMLElement;
+    const archiveRow = Array.from(view.host.querySelectorAll("*")).find((n) =>
+      /Archived chats/i.test(n.getAttribute("aria-label") ?? "")
+    );
+    const revealedHeight = () =>
+      (archiveRow?.parentElement as HTMLElement | null)?.style?.height ?? "?";
+
+    const touch = (target: Element, type: string, x: number, y: number) => {
+      const ev = new dom.window.Event(type, { bubbles: true });
+      const points = [{ clientX: x, clientY: y }];
+      (ev as unknown as { touches: unknown }).touches = type === "touchend" ? [] : points;
+      (ev as unknown as { changedTouches: unknown }).changedTouches = points;
+      target.dispatchEvent(ev);
+    };
+
+    const mounted = view.host.querySelectorAll("[title^='Swipe left']").length;
+    check(
+      mounted > 0 && mounted < 300,
+      `a 300-chat list is windowed inside the sidebar — ${mounted} rows mounted`
+    );
+    check(revealedHeight() === "0px", "the archive row starts collapsed on a long list");
+
+    await act(async () => {
+      touch(scroller, "touchstart", 50, 100);
+      touch(scroller, "touchmove", 50, 200);
+    });
+    check(
+      revealedHeight() !== "0px",
+      `pulling down still reveals the archive row on a windowed list — ${revealedHeight()}`
+    );
+
+    await act(async () => {
+      touch(scroller, "touchend", 50, 200);
+    });
+    check(
+      revealedHeight() !== "0px",
+      `…and it latches open — ${revealedHeight()}`
+    );
+
+    const first = view.host.querySelector("[title^='Swipe left']")?.firstElementChild;
+    if (first) {
+      await act(async () => {
+        touch(first, "touchstart", 300, 300);
+        touch(first, "touchmove", 200, 302);
+        touch(first, "touchend", 200, 302);
+      });
+    }
+    check(
+      seen.some((c) => c.method === "PATCH"),
+      "swiping a row that lives inside the window still performs its action"
+    );
+
+    g.fetch = realFetch;
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

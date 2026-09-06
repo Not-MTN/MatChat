@@ -799,6 +799,41 @@ async function main() {
     readFileSync(join(process.cwd(), "lib/storage.ts"), "utf8").includes('CREATE TABLE IF NOT EXISTS "file_objects"'),
     "the Postgres fallback self-heals a missing file_objects table on first write"
   );
+
+  /*
+   * Regression: uploads failed on Vercel with "every storage backend is
+   * unavailable" whenever migration 0005 had not been applied.
+   *
+   * Drizzle wraps the driver error, so the Postgres text ("relation
+   * file_objects does not exist" / SQLSTATE 42P01) lives on `.cause`, not on
+   * `.message`. The old check read only `.message`, never matched, and so the
+   * self-healing CREATE TABLE retry above never ran. These assert the whole
+   * cause chain is inspected.
+   */
+  class FakeDrizzleQueryError extends Error {
+    constructor(cause: Error) {
+      super('Failed query: insert into "file_objects" ("key") values ($1)');
+      this.cause = cause;
+    }
+  }
+  const pgUndefinedTable = Object.assign(
+    new Error('relation "file_objects" does not exist'),
+    { code: "42P01" }
+  );
+  check(
+    /file_objects.*does not exist/i.test(storage.errorChainText(new FakeDrizzleQueryError(pgUndefinedTable))),
+    "a wrapped driver error is diagnosed from its cause chain, not just its top-level message"
+  );
+  check(
+    /code=42P01/.test(storage.errorChainText(new FakeDrizzleQueryError(pgUndefinedTable))),
+    "the SQLSTATE of a wrapped Postgres error survives into the diagnosis text"
+  );
+  check(
+    !/file_objects.*does not exist/i.test(
+      new FakeDrizzleQueryError(pgUndefinedTable).message
+    ),
+    "…which the top-level message alone genuinely does not reveal (the original bug)"
+  );
   check(
     !storage.isValidObjectKey("../etc/passwd") && storage.isValidObjectKey("attachments/photo/a-b_c.png"),
     "object keys reject path traversal"

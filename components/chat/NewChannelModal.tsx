@@ -159,7 +159,7 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
       </div>
 
       <div className="border-t border-line px-4 py-3">
-        <button onClick={submit} disabled={!canCreate} className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white shadow-[0_8px_24px_-8px_rgba(47,155,255,0.6)] transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-50">
+        <button onClick={submit} disabled={!canCreate} className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white shadow-[0_8px_24px_-8px_rgba(16,185,129,0.6)] transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-50">
           {create.isPending ? "Creating…" : "Create channel"}
         </button>
       </div>

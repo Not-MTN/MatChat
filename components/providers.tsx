@@ -124,7 +124,7 @@ export function usePrefs() {
 function applyAppIcon(id: ChatPrefs["appIcon"]) {
   if (typeof document === "undefined") return;
   const hue =
-    id === "vintage" ? "#c4a574" : id === "aqua" ? "#3ad7c8" : id === "dark" ? "#1a2737" : "#2f9bff";
+    id === "vintage" ? "#c4a574" : id === "aqua" ? "#3ad7c8" : id === "dark" ? "#1a2737" : "#10B981";
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="${hue}"/><text x="16" y="22" text-anchor="middle" font-size="16" font-family="sans-serif" fill="white">M</text></svg>`;
   let link = document.querySelector<HTMLLinkElement>("link[rel='icon']");
   if (!link) {

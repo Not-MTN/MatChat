@@ -246,7 +246,7 @@ export function RecorderBar({
         <button
           onClick={stopAndSend}
           aria-label="Send recording"
-          className="flex h-9 items-center gap-1 rounded-full bg-accent px-3 text-sm font-semibold text-white shadow-[0_4px_14px_rgba(47,155,255,0.4)] transition-transform hover:scale-105 active:scale-95"
+          className="flex h-9 items-center gap-1 rounded-full bg-accent px-3 text-sm font-semibold text-white shadow-[0_4px_14px_rgba(16,185,129,0.4)] transition-transform hover:scale-105 active:scale-95"
         >
           <SendGlyph />
           <span className="hidden sm:inline">Send</span>

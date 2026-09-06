@@ -308,7 +308,7 @@ const ChatRow = React.memo(function ChatRow({
         }}
         className={`group mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors ${
           active
-            ? "bg-accent/[0.13] shadow-[inset_0_0_0_1px_rgba(47,155,255,0.22)]"
+            ? "bg-accent/[0.13] shadow-[inset_0_0_0_1px_rgba(16,185,129,0.22)]"
             : "hover:bg-white/[0.04] active:bg-white/[0.06]"
         }`}
         aria-pressed={active}

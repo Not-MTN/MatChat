@@ -1604,7 +1604,7 @@ export function ChatWindow({
               onClick={submit}
               disabled={sendMessage.isPending || editMessage.isPending}
               aria-label={editing ? "Save edit" : "Send message"}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-[0_4px_14px_rgba(47,155,255,0.4)] transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-[0_4px_14px_rgba(16,185,129,0.4)] transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
             >
               <Send />
             </button>

@@ -4,16 +4,16 @@ import { initials } from "@/lib/chat-format";
 
 /** A deterministic palette so the same person always gets the same hue. */
 const PALETTES: string[][] = [
-  ["#3a7afe", "#5f4dff"],
-  ["#0fb9b1", "#25c2a0"],
-  ["#ff7849", "#ff5188"],
-  ["#f3a952", "#ef7d00"],
-  ["#8f6ef6", "#5c3dff"],
-  ["#2f9bff", "#00b3e6"],
-  ["#e35d9a", "#c7448a"],
-  ["#43b05c", "#2f9e44"],
-  ["#ff9f1c", "#f78c2b"],
-  ["#6a5cff", "#8a4dff"],
+  ["#10B981", "#7C3AED"],
+  ["#0fb9b1", "#14B8A6"],
+  ["#f97316", "#fb923c"],
+  ["#f59e0b", "#fbbf24"],
+  ["#8b5cf6", "#a78bfa"],
+  ["#06b6d4", "#22d3ee"],
+  ["#ec4899", "#f472b6"],
+  ["#22c55e", "#4ade80"],
+  ["#f97316", "#ea580c"],
+  ["#6366f1", "#818cf8"],
 ];
 
 function hash(s: string): number {

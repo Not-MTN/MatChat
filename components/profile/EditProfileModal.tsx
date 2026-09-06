@@ -198,7 +198,7 @@ function Editor({
       <button
         onClick={save}
         disabled={saving || !hasChanges}
-        className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white shadow-[0_8px_24px_-8px_rgba(47,155,255,0.6)] transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
+        className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white shadow-[0_8px_24px_-8px_rgba(16,185,129,0.6)] transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
       >
         {saving ? "Saving…" : hasChanges ? "Save changes" : "No changes to save"}
       </button>

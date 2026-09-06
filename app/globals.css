@@ -5,25 +5,25 @@
    e.g. bg-canvas, bg-panel, text-ink, border-line, text-accent.
    ─────────────────────────────────────────────────────────────────────────── */
 @theme {
-  --color-canvas: #0a0f17; /* deep window / chat backdrop            */
-  --color-panel: #111a26; /* sidebar + elevated surfaces            */
-  --color-panel-2: #15202f; /* secondary panel (inputs, headers)     */
-  --color-elev: #1a2737; /* hover / pressed / cards               */
-  --color-bubble-in: #1d2a3a; /* incoming message bubble               */
-  --color-bubble-in-2: #243447; /* incoming tail darker                  */
+  --color-canvas: #0b0d14; /* deep window / chat backdrop            */
+  --color-panel: #12141c; /* sidebar + elevated surfaces            */
+  --color-panel-2: #181b26; /* secondary panel (inputs, headers)     */
+  --color-elev: #1e232f; /* hover / pressed / cards               */
+  --color-bubble-in: #181b26; /* incoming message bubble               */
+  --color-bubble-in-2: #1e232f; /* incoming tail darker                  */
 
-  --color-ink: #eef2f7; /* primary text                          */
-  --color-mist: #9db0c4; /* secondary text                        */
-  --color-fog: #6b7f94; /* tertiary text / meta                  */
+  --color-ink: #f0f2f5; /* primary text                          */
+  --color-mist: #a6b0c4; /* secondary text                        */
+  --color-fog: #6e7b8d; /* tertiary text / meta                  */
 
-  --color-line: rgba(148, 174, 204, 0.12); /* hairline borders   */
-  --color-line-strong: rgba(148, 174, 204, 0.2);
+  --color-line: rgba(166, 176, 192, 0.12); /* hairline borders   */
+  --color-line-strong: rgba(166, 176, 192, 0.2);
 
-  --color-accent: #2f9bff; /* brand blue                            */
-  --color-accent-strong: #1c8cff; /* pressed / filled bubble          */
-  --color-sent: #2347a3; /* outgoing bubble fill                 */
-  --color-online: #30d158; /* presence dot                         */
-  --color-danger: #ff5f57;
+  --color-accent: #10B981; /* brand teal — gradient start          */
+  --color-accent-strong: #059669; /* pressed / filled bubble          */
+  --color-sent: #14B8A6; /* outgoing bubble fill base            */
+  --color-online: #14B8A6; /* presence dot                         */
+  --color-danger: #f87171;
 
   --radius-bubble: 16px;
 
@@ -49,18 +49,18 @@ body {
 /* Nice, thin, subtle scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(148, 174, 204, 0.28) transparent;
+  scrollbar-color: rgba(16, 185, 129, 0.25) transparent;
 }
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 *::-webkit-scrollbar-thumb {
-  background: rgba(148, 174, 204, 0.24);
+  background: rgba(16, 185, 129, 0.22);
   border-radius: 8px;
 }
 *::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 174, 204, 0.4);
+  background: rgba(16, 185, 129, 0.38);
 }
 *::-webkit-scrollbar-track {
   background: transparent;
@@ -74,7 +74,7 @@ button {
 }
 
 ::selection {
-  background: rgba(47, 155, 255, 0.35);
+  background: rgba(16, 185, 129, 0.35);
 }
 
 /* Shared dark form controls */
@@ -95,16 +95,17 @@ button {
 }
 .mc-input:focus,
 .mc-textarea:focus {
-  border-color: rgba(47, 155, 255, 0.7);
-  box-shadow: 0 0 0 3px rgba(47, 155, 255, 0.15);
+  border-color: rgba(16, 185, 129, 0.7);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.15);
 }
 
 /* Faint, wallpaper-like tint behind messages */
 .chat-backdrop {
   background-color: var(--color-canvas);
   background-image: var(--mc-wallpaper,
-    radial-gradient(1200px 500px at 85% -10%, rgba(47, 155, 255, 0.06), transparent 60%),
-    radial-gradient(1000px 600px at -10% 110%, rgba(48, 209, 88, 0.045), transparent 55%));
+    radial-gradient(1200px 500px at 85% -10%, rgba(16, 185, 129, 0.07), transparent 60%),
+    radial-gradient(1000px 600px at -10% 110%, rgba(20, 184, 166, 0.06), transparent 55%),
+    radial-gradient(900px 600px at 50% 120%, rgba(139, 92, 246, 0.05), transparent 55%));
   background-size: var(--mc-wallpaper-size, auto);
 }
 
@@ -129,19 +130,19 @@ body.day-mode {
 .auth-backdrop {
   background-color: var(--color-canvas);
   background-image:
-    radial-gradient(900px 620px at 12% -8%, rgba(47, 155, 255, 0.16), transparent 55%),
-    radial-gradient(760px 520px at 100% 8%, rgba(48, 209, 88, 0.1), transparent 55%),
-    radial-gradient(900px 700px at 50% 120%, rgba(122, 92, 255, 0.12), transparent 55%);
+    radial-gradient(900px 620px at 12% -8%, rgba(16, 185, 129, 0.18), transparent 55%),
+    radial-gradient(760px 520px at 100% 8%, rgba(20, 184, 166, 0.12), transparent 55%),
+    radial-gradient(900px 700px at 50% 120%, rgba(139, 92, 246, 0.14), transparent 55%);
 }
 
-/* Incoming message bubble */
+/* Incoming message bubble — dark charcoal surface */
 .bubble-in {
-  background: linear-gradient(180deg, #20304a 0%, #1c2a40 100%);
+  background: linear-gradient(180deg, #181b26 0%, #1a1e2b 100%);
   color: var(--color-ink);
 }
-/* Outgoing message bubble (telegram-style accent fill) */
+/* Outgoing message bubble — teal-to-green gradient */
 .bubble-out {
-  background: linear-gradient(180deg, #2a6cf0 0%, #2461e0 100%);
+  background: linear-gradient(180deg, #10B981 0%, #14B8A6 100%);
   color: #fff;
 }
 
@@ -297,8 +298,8 @@ body.day-mode {
   background: rgba(255, 255, 255, 0.14);
 }
 .bubble-in .reaction-pill.mine {
-  background: rgba(47, 155, 255, 0.22);
-  border-color: rgba(47, 155, 255, 0.55);
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(16, 185, 129, 0.55);
 }
 .reaction-pill .pill-count {
   font-variant-numeric: tabular-nums;
@@ -335,11 +336,11 @@ body.day-mode {
   height: 6px;
 }
 .emoji-scroll::-webkit-scrollbar-thumb {
-  background: rgba(148, 174, 204, 0.3);
+  background: rgba(16, 185, 129, 0.3);
   border-radius: 8px;
 }
 .emoji-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 174, 204, 0.5);
+  background: rgba(16, 185, 129, 0.5);
 }
 
 /* Stickers sit directly on the wallpaper (no bubble fill), Telegram-style */
@@ -353,7 +354,7 @@ body.day-mode {
   color: #fff;
 }
 .sticker-bubble .reaction-pill.mine {
-  background: rgba(47, 155, 255, 0.55);
+  background: rgba(16, 185, 129, 0.55);
   border-color: rgba(255, 255, 255, 0.35);
 }
 .sticker-bubble .clear-both {
@@ -382,7 +383,7 @@ body.day-mode {
 }
 .gif-tile:hover {
   transform: scale(1.02);
-  box-shadow: 0 0 0 2px rgba(47, 155, 255, 0.6);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.6);
 }
 @keyframes tileShimmer {
   0% { opacity: 0.35; }

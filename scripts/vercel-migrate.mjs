@@ -1,7 +1,16 @@
 // Vercel build-time migration runner.
-// This is intentionally tolerant: it never fails the build, it just logs.
-// On this sandbox (E2B) outbound TLS to Neon is blocked, so it will be skipped there.
-// On Vercel, outbound TLS to Neon is allowed and it will actually create the tables.
+//
+// Tolerant about REACHING the database, strict about what it finds there:
+//
+//   • No DATABASE_URL, or the database is unreachable (E2B sandbox, preview
+//     build with no network) → log and exit 0. Nothing was proven either way.
+//   • Reached the database but required tables are missing, or statements
+//     failed for a real reason → exit 1 and fail the build.
+//
+// The second case used to exit 0 as well. That is how a database missing
+// `file_objects` shipped as a green deploy and turned into "every storage
+// backend is unavailable" on every upload at runtime — a build-time problem
+// surfacing as a user-facing bug. Set MIGRATE_ALLOW_INCOMPLETE=1 to override.
 
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -42,6 +51,8 @@ const client = new pg.Client({
 });
 
 let connected = false;
+/** Set when we reached the database and found the schema incomplete. */
+let schemaBroken = false;
 try {
   await client.connect();
   connected = true;
@@ -60,6 +71,7 @@ try {
   let ok = 0;
   let skipped = 0;
   let failed = 0;
+  const firstFailures = [];
 
   for (const file of files) {
     const sql = readFileSync(path.join(migrationsDir, file), "utf8");
@@ -72,16 +84,22 @@ try {
         ok++;
       } catch (e) {
         const msg = e.message || String(e);
-        if (msg.includes("already exists") || msg.includes("duplicate key") || /already exists/i.test(msg)) {
-          skipped++;
-        } else if (msg.includes('relation') && msg.includes('already exists')) {
+        // 42P07 duplicate_table, 42710 duplicate_object, 42701 duplicate_column:
+        // the expected result of re-running an idempotent migration.
+        const alreadyApplied =
+          e.code === "42P07" || e.code === "42710" || e.code === "42701" ||
+          /already exists|duplicate key/i.test(msg);
+        if (alreadyApplied) {
           skipped++;
         } else {
-          // For idempotency, many migrations will fail with "already exists" on re-run, which is fine.
-          // Only log the first few failures to avoid spam.
-          if (failed < 5) console.warn(`[migrate] statement failed (continuing): ${msg.slice(0, 300)}`);
+          // A genuine failure. Keep going so the log lists every problem in one
+          // build rather than one per redeploy, but remember it — the summary
+          // below turns this into a non-zero exit.
+          if (failed < 10) {
+            console.error(`[migrate] ❌ statement failed: ${msg.slice(0, 300)}`);
+            firstFailures.push(msg.slice(0, 200));
+          }
           failed++;
-          // If it's a syntax / permission error we keep going; next statements may still succeed.
         }
       }
     }
@@ -94,6 +112,47 @@ try {
     const verify = await client.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename");
     console.log("[migrate] Tables after:", verify.rows.map(r => r.tablename).join(", "));
   } catch {}
+
+  /*
+   * Assert the schema actually landed.
+   *
+   * The reason this script exists in this form: it used to swallow every
+   * failure and always exit 0, so a database missing `file_objects` shipped a
+   * green build and every upload failed at runtime instead. A migration that
+   * did not apply is a broken deploy and should be visible here, not in a
+   * user's error toast.
+   *
+   * Only tables the app cannot function without are listed, so an unrelated
+   * partial migration cannot block an otherwise fine deploy.
+   */
+  const REQUIRED_TABLES = ["users", "sessions", "accounts", "chats", "messages", "attachments", "file_objects"];
+  const present = new Set(
+    (await client.query(
+      "SELECT tablename FROM pg_tables WHERE schemaname='public'"
+    )).rows.map((r) => r.tablename)
+  );
+  const missing = REQUIRED_TABLES.filter((t) => !present.has(t));
+
+  if (missing.length || failed > 0) {
+    console.error("");
+    console.error("[migrate] ═══════════ MIGRATION FAILED ═══════════");
+    if (missing.length) {
+      console.error(`[migrate] Required tables are missing: ${missing.join(", ")}`);
+      if (missing.includes("file_objects")) {
+        console.error("[migrate] Without file_objects, attachment/voice uploads have no fallback store.");
+      }
+    }
+    if (failed > 0) {
+      console.error(`[migrate] ${failed} statement(s) failed:`);
+      for (const f of firstFailures) console.error(`[migrate]   • ${f}`);
+    }
+    console.error("[migrate] Failing the build: a green deploy on a broken schema");
+    console.error("[migrate] breaks the app at runtime, which is far harder to diagnose.");
+    console.error("[migrate] ══════════════════════════════════════════");
+    schemaBroken = true;
+  } else {
+    console.log("[migrate] ✅ All required tables present.");
+  }
 
   // Quick drizzle journal check (optional)
   try {
@@ -110,10 +169,21 @@ try {
   if (!connected) {
     console.warn("[migrate] Hint: Check DATABASE_URL is correct (no &amp;, correct password, host ends with .neon.tech). Check Vercel env var includes the pooled host (with -pooler).");
   }
-  // Don't fail the build
+  // Unreachable ≠ broken. A sandbox or a preview build with no network to the
+  // database cannot prove anything about the schema, so it must not fail the
+  // build; only a database we DID reach and found incomplete does that.
 } finally {
   try { await client.end(); } catch {}
 }
 
-// Always exit 0 so `next build` succeeds even if DB not reachable here
+if (schemaBroken) {
+  // Escape hatch for a deliberate deploy against a known-incomplete schema.
+  if (process.env.MIGRATE_ALLOW_INCOMPLETE === "1") {
+    console.warn("[migrate] MIGRATE_ALLOW_INCOMPLETE=1 set — continuing despite the errors above.");
+    process.exit(0);
+  }
+  console.error("[migrate] Set MIGRATE_ALLOW_INCOMPLETE=1 to deploy anyway.");
+  process.exit(1);
+}
+
 process.exit(0);

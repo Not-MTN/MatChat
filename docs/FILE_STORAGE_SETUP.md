@@ -30,6 +30,12 @@ The Postgres fallback is capped at 4 MB per file (serverless platforms reject
 larger request bodies anyway, before your code ever runs). To send big videos,
 connect backend 1 or 2 — it is an env-var change, no code changes.
 
+If a configured S3/Blob backend is present but unhealthy (bad token, missing
+bucket permissions, transient outage), MatChat now falls through to the next
+backend instead of failing the upload outright. And if an older database is
+missing the `file_objects` migration, the Postgres fallback will create that
+single table on first use and continue.
+
 `GET /api/uploads` reports the active backend and its limits, and the client asks
 it before uploading so an oversized file is refused with a useful message instead
 of after a slow upload. Force a backend for testing with

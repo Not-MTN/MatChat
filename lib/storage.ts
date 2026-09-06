@@ -151,9 +151,23 @@ export function isValidObjectKey(key: string): boolean {
 
 /* ── Backend selection ─────────────────────────────────────────────────────── */
 
-/** The backend in use for this process (resolved on first call, then cached). */
+/** The preferred backend for this process (resolved on first call, then cached). */
 let backendCache: Promise<StorageBackend> | null = null;
 let localUsableProbe: Promise<boolean> | null = null;
+let dbStorageReady: Promise<void> | null = null;
+
+type ObjectWrite = {
+  key: string;
+  body: Uint8Array;
+  contentType: string;
+};
+
+function readForcedBackend(): StorageBackend | null {
+  const forced = (process.env.STORAGE_BACKEND || "").trim().toLowerCase();
+  return forced === "s3" || forced === "blob" || forced === "local" || forced === "db"
+    ? forced
+    : null;
+}
 
 /**
  * Whether the local backend can be used at all. Probed once per process and
@@ -199,6 +213,34 @@ function probeLocalUsable(): Promise<boolean> {
   return localUsableProbe!;
 }
 
+async function writeBackends(): Promise<StorageBackend[]> {
+  const forced = readForcedBackend();
+  if (forced) return [forced];
+
+  const backends: StorageBackend[] = [];
+  if (readS3Config()) backends.push("s3");
+  if (readBlobToken()) backends.push("blob");
+  if (await probeLocalUsable()) backends.push("local");
+  backends.push("db");
+  return backends;
+}
+
+/**
+ * Reads and deletes must tolerate that an object may have been written to a
+ * lower-priority fallback because the preferred backend was misconfigured or
+ * temporarily down. Trying local/db first also keeps old `/api/files/...` URLs
+ * working after a later deployment connects Blob or S3.
+ */
+function readBackends(): StorageBackend[] {
+  const forced = readForcedBackend();
+  if (forced) return [forced];
+
+  const backends: StorageBackend[] = ["local", "db"];
+  if (readS3Config()) backends.push("s3");
+  if (readBlobToken()) backends.push("blob");
+  return backends;
+}
+
 /**
  * Test-only: forget the cached backend/writability probes so a suite can drive
  * the selection logic with different environment variables in one process.
@@ -207,20 +249,12 @@ function probeLocalUsable(): Promise<boolean> {
 export function __resetStorageCache(): void {
   backendCache = null;
   localUsableProbe = null;
+  dbStorageReady = null;
 }
 
 export function activeBackend(): Promise<StorageBackend> {
   if (!backendCache) {
-    backendCache = (async () => {
-      const forced = (process.env.STORAGE_BACKEND || "").trim().toLowerCase();
-      if (forced === "s3" || forced === "blob" || forced === "local" || forced === "db") {
-        return forced;
-      }
-      if (readS3Config()) return "s3";
-      if (readBlobToken()) return "blob";
-      if (await probeLocalUsable()) return "local";
-      return "db";
-    })();
+    backendCache = (async () => (await writeBackends())[0] ?? "db")();
   }
   return backendCache;
 }
@@ -253,19 +287,83 @@ export class ObjectTooLargeError extends Error {
 }
 
 /** Persist an object. Returns the backend used and a browser-loadable URL. */
-export async function putObject(opts: {
-  key: string;
-  body: Uint8Array;
-  contentType: string;
-}): Promise<PutResult> {
+export async function putObject(opts: ObjectWrite): Promise<PutResult> {
   if (!isValidObjectKey(opts.key)) throw new Error("Invalid object key");
-  const backend = await activeBackend();
+
+  const forced = readForcedBackend();
+  const failures: string[] = [];
+  for (const backend of await writeBackends()) {
+    try {
+      return await putObjectToBackend(backend, opts);
+    } catch (err) {
+      if (err instanceof ObjectTooLargeError) throw err;
+      if (forced) throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      failures.push(`${backend}: ${msg}`);
+      console.warn(`[storage] ${backend} write failed — trying the next backend:`, err);
+    }
+  }
+
+  throw new Error(failures.length ? failures.join(" | ") : "No storage backend is available");
+}
+
+/** A stored object's bytes, or null when it cannot be found. */
+export type StoredObject = { body: Uint8Array; contentType: string };
+
+export async function getObject(key: string): Promise<StoredObject | null> {
+  if (!isValidObjectKey(key)) return null;
+
+  const forced = readForcedBackend();
+  for (const backend of readBackends()) {
+    try {
+      const found = await getObjectFromBackend(backend, key);
+      if (found) return found;
+    } catch (err) {
+      if (forced) {
+        console.error(`[storage] failed to read ${key}:`, err);
+        return null;
+      }
+      console.warn(`[storage] ${backend} read failed — trying the next backend:`, err);
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolve a browser-loadable URL for a stored key. Remote backends get an
+ * absolute URL; local and database objects are streamed back through the
+ * authenticated /api/files route.
+ */
+export function objectUrl(key: string): string {
+  const forced = readForcedBackend();
+  if (forced) return objectUrlForBackend(key, forced);
+  if (readS3Config()) return objectUrlForBackend(key, "s3");
+  if (readBlobToken()) return objectUrlForBackend(key, "blob");
+  return objectUrlForBackend(key, "db");
+}
+
+/** Best-effort deletion (used when a message is deleted, or an upload is orphaned). */
+export async function deleteObject(key: string): Promise<void> {
+  if (!isValidObjectKey(key)) return;
+
+  const forced = readForcedBackend();
+  for (const backend of readBackends()) {
+    try {
+      await deleteObjectFromBackend(backend, key);
+    } catch (err) {
+      if (forced) break;
+      console.warn(`[storage] ${backend} delete failed — trying the next backend:`, err);
+    }
+  }
+}
+
+async function putObjectToBackend(backend: StorageBackend, opts: ObjectWrite): Promise<PutResult> {
   switch (backend) {
     case "s3": {
       const s3 = readS3Config();
       if (!s3) throw new Error("S3 storage is not configured");
       await putS3(s3, opts);
-      return { backend, url: objectUrl(opts.key) };
+      return { backend, url: objectUrlForBackend(opts.key, backend) };
     }
     case "blob": {
       const token = readBlobToken();
@@ -275,32 +373,33 @@ export async function putObject(opts: {
     }
     case "local": {
       await putLocal(opts);
-      return { backend, url: objectUrl(opts.key) };
+      return { backend, url: objectUrlForBackend(opts.key, backend) };
     }
     case "db": {
       if (opts.body.byteLength > DB_OBJECT_LIMIT) throw new ObjectTooLargeError(DB_OBJECT_LIMIT);
       await putDb(opts);
-      return { backend, url: objectUrl(opts.key) };
+      return { backend, url: objectUrlForBackend(opts.key, backend) };
     }
   }
 }
 
-/** A stored object's bytes, or null when it cannot be found. */
-export type StoredObject = { body: Uint8Array; contentType: string };
-
-export async function getObject(key: string): Promise<StoredObject | null> {
-  if (!isValidObjectKey(key)) return null;
-  const backend = await activeBackend();
-  try {
-    switch (backend) {
-      case "local": {
-        const fs = await import("node:fs/promises");
-        const abs = localPathOf(key);
-        if (!abs.startsWith(localRoot() + "/")) return null;
+async function getObjectFromBackend(keyBackend: StorageBackend, key: string): Promise<StoredObject | null> {
+  switch (keyBackend) {
+    case "local": {
+      const fs = await import("node:fs/promises");
+      const abs = localPathOf(key);
+      if (!abs.startsWith(localRoot() + "/")) return null;
+      try {
         const data = await fs.readFile(abs);
         return { body: new Uint8Array(data), contentType: contentTypeForKey(key) };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/ENOENT|no such file/i.test(msg)) return null;
+        throw err;
       }
-      case "db": {
+    }
+    case "db": {
+      try {
         const { db } = await import("./db");
         const { fileObjects } = await import("@/db/schema");
         const { eq } = await import("drizzle-orm");
@@ -308,83 +407,108 @@ export async function getObject(key: string): Promise<StoredObject | null> {
         const row = rows[0];
         if (!row) return null;
         return { body: row.data, contentType: row.contentType };
-      }
-      case "s3":
-      case "blob": {
-        // Remote stores are normally loaded straight from their own URL; this
-        // keeps older rows (whose stored URL is /api/files/…) working.
-        const res = await fetch(objectUrl(key), { cache: "no-store" });
-        if (!res.ok) return null;
-        return { body: new Uint8Array(await res.arrayBuffer()), contentType: contentTypeForKey(key) };
+      } catch (err) {
+        if (isMissingFileObjectsTableError(err)) return null;
+        throw err;
       }
     }
-  } catch (err) {
-    console.error(`[storage] failed to read ${key}:`, err);
-    return null;
+    case "s3":
+    case "blob": {
+      const res = await fetch(objectUrlForBackend(key, keyBackend), { cache: "no-store" });
+      if (!res.ok) return null;
+      return { body: new Uint8Array(await res.arrayBuffer()), contentType: contentTypeForKey(key) };
+    }
   }
 }
 
-/**
- * Resolve a browser-loadable URL for a stored key. Remote backends get an
- * absolute URL; local and database objects are streamed back through the
- * authenticated /api/files route.
- */
-export function objectUrl(key: string): string {
-  const s3 = readS3Config();
-  if (s3) {
-    if (s3.publicUrl) return `${s3.publicUrl.replace(/\/$/, "")}/${key}`;
-    if (s3.endpoint && s3.forcePathStyle) {
-      return `${s3.endpoint.replace(/\/$/, "")}/${s3.bucket}/${key}`;
+function objectUrlForBackend(key: string, backend: StorageBackend): string {
+  switch (backend) {
+    case "s3": {
+      const s3 = readS3Config();
+      if (!s3) throw new Error("S3 storage is not configured");
+      if (s3.publicUrl) return `${s3.publicUrl.replace(/\/$/, "")}/${key}`;
+      if (s3.endpoint && s3.forcePathStyle) {
+        return `${s3.endpoint.replace(/\/$/, "")}/${s3.bucket}/${key}`;
+      }
+      return `https://${s3.bucket}.s3.${s3.region}.amazonaws.com/${key}`;
     }
-    return `https://${s3.bucket}.s3.${s3.region}.amazonaws.com/${key}`;
+    case "blob":
+      return `${blobApiBase()}/${key}`;
+    case "local":
+    case "db":
+      return `/api/files/${encodeURIComponent(key)}`;
   }
-  if (readBlobToken()) return `${blobApiBase()}/${key}`;
-  return `/api/files/${encodeURIComponent(key)}`;
 }
 
-/** Best-effort deletion (used when a message is deleted, or an upload is orphaned). */
-export async function deleteObject(key: string): Promise<void> {
-  if (!isValidObjectKey(key)) return;
-  const backend = await activeBackend();
-  try {
-    switch (backend) {
-      case "s3": {
-        const s3 = readS3Config();
-        if (!s3) return;
-        const { DeleteObjectCommand, S3Client } = await import("@aws-sdk/client-s3");
-        const client = new S3Client(s3ClientArgs(s3));
-        await client.send(new DeleteObjectCommand({ Bucket: s3.bucket, Key: key }));
-        return;
-      }
-      case "blob": {
-        const token = readBlobToken();
-        if (!token) return;
-        await fetch(`${blobApiBase()}/delete`, {
-          method: "DELETE",
-          headers: {
-            authorization: `Bearer ${token}`,
-            "x-api-version": "1",
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ urls: [objectUrl(key)] }),
-        });
-        return;
-      }
-      case "local": {
-        const fs = await import("node:fs/promises");
-        await fs.rm(localPathOf(key), { force: true });
-        return;
-      }
-      case "db": {
+async function deleteObjectFromBackend(backend: StorageBackend, key: string): Promise<void> {
+  switch (backend) {
+    case "s3": {
+      const s3 = readS3Config();
+      if (!s3) return;
+      const { DeleteObjectCommand, S3Client } = await import("@aws-sdk/client-s3");
+      const client = new S3Client(s3ClientArgs(s3));
+      await client.send(new DeleteObjectCommand({ Bucket: s3.bucket, Key: key }));
+      return;
+    }
+    case "blob": {
+      const token = readBlobToken();
+      if (!token) return;
+      await fetch(`${blobApiBase()}/delete`, {
+        method: "DELETE",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "x-api-version": "1",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ urls: [objectUrlForBackend(key, backend)] }),
+      });
+      return;
+    }
+    case "local": {
+      const fs = await import("node:fs/promises");
+      await fs.rm(localPathOf(key), { force: true });
+      return;
+    }
+    case "db": {
+      try {
         const { db } = await import("./db");
         const { fileObjects } = await import("@/db/schema");
         const { eq } = await import("drizzle-orm");
         await db.delete(fileObjects).where(eq(fileObjects.key, key));
-        return;
+      } catch (err) {
+        if (!isMissingFileObjectsTableError(err)) throw err;
       }
+      return;
     }
-  } catch {
-    /* orphaned objects are harmless; ignore */
+  }
+}
+
+function isMissingFileObjectsTableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /(?:relation|table) .*file_objects.* does not exist/i.test(msg);
+}
+
+async function ensureDbStorageTable(): Promise<void> {
+  if (!dbStorageReady) {
+    dbStorageReady = (async () => {
+      const { db } = await import("./db");
+      const { sql } = await import("drizzle-orm");
+      await db.execute(sql.raw(`
+        CREATE TABLE IF NOT EXISTS "file_objects" (
+          "key" text PRIMARY KEY NOT NULL,
+          "content_type" text NOT NULL,
+          "size" integer NOT NULL,
+          "data" bytea NOT NULL,
+          "created_at" timestamp with time zone DEFAULT now() NOT NULL
+        )
+      `));
+    })();
+  }
+  try {
+    await dbStorageReady;
+  } catch (err) {
+    dbStorageReady = null;
+    throw err;
   }
 }
 
@@ -441,7 +565,7 @@ async function putBlob(token: string, opts: { key: string; body: Uint8Array; con
     throw new Error(`Vercel Blob upload failed (${res.status}) ${detail.slice(0, 300)}`);
   }
   const json = (await res.json().catch(() => null)) as { url?: string } | null;
-  return json?.url || objectUrl(opts.key);
+  return json?.url || objectUrlForBackend(opts.key, "blob");
 }
 
 /* ── Local backend ─────────────────────────────────────────────────────────── */
@@ -458,6 +582,16 @@ async function putLocal(opts: { key: string; body: Uint8Array; contentType: stri
 
 /* ── Postgres backend ──────────────────────────────────────────────────────── */
 async function putDb(opts: { key: string; body: Uint8Array; contentType: string }): Promise<void> {
+  try {
+    await writeDbObject(opts);
+  } catch (err) {
+    if (!isMissingFileObjectsTableError(err)) throw err;
+    await ensureDbStorageTable();
+    await writeDbObject(opts);
+  }
+}
+
+async function writeDbObject(opts: { key: string; body: Uint8Array; contentType: string }): Promise<void> {
   const { db } = await import("./db");
   const { fileObjects } = await import("@/db/schema");
   await db

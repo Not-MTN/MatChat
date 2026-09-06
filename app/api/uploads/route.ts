@@ -158,8 +158,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `File is too large (max ${formatLimit(err.limit)})` }, { status: 413 });
     }
     console.error("upload failed:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/(?:relation|table) .*file_objects.* does not exist/i.test(msg)) {
+      return NextResponse.json(
+        { error: "Upload failed — database storage is not ready. Run the latest DB migrations (file_objects) or connect Blob/S3 storage." },
+        { status: 502 }
+      );
+    }
     return NextResponse.json(
-      { error: "Upload failed — storage is unavailable. Check the STORAGE_*/BLOB_READ_WRITE_TOKEN configuration." },
+      { error: "Upload failed — every storage backend is unavailable right now. Check the database and any STORAGE_*/BLOB_READ_WRITE_TOKEN configuration." },
       { status: 502 }
     );
   }

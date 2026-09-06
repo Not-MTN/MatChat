@@ -220,6 +220,17 @@ function toggleReactionLocally(message: MessageRow, emoji: string): MessageRow {
   return { ...message, reactions };
 }
 
+/**
+ * The QueryClient this module writes to.
+ *
+ * Exported so tests can read the very cache the mutations below mutate: a test
+ * that imports `@tanstack/react-query` itself may resolve a different copy of
+ * the package (source vs build entry) and therefore a different React context.
+ */
+export function useChatsQueryClient() {
+  return useQueryClient();
+}
+
 /** The caller's conversations, most recently active first. */
 export function useChats() {
   // While the stream is up, the poll is only a reconcile pass (see the module
@@ -430,6 +441,27 @@ export type SenderInfo = {
 const chatActivity = (c: ChatSummary) => c.lastMessageAt ?? c.createdAt;
 
 /**
+ * The sidebar's sort comparator, mirroring listChatsForUser's ORDER BY exactly:
+ * pinned chats first, then most recent activity within each group.
+ *
+ * It has to mirror the server, not approximate it. The cache is re-sorted
+ * locally whenever a message arrives, so if this disagreed with the server the
+ * list would visibly reshuffle on the next poll.
+ */
+export function compareChats(a: ChatSummary, b: ChatSummary): number {
+  const ap = a.isPinned ? 1 : 0;
+  const bp = b.isPinned ? 1 : 0;
+  if (ap !== bp) return bp - ap;
+  const byActivity = chatActivity(b).localeCompare(chatActivity(a));
+  if (byActivity !== 0) return byActivity;
+  // Total order. Without this final key the comparator returns 0 for chats
+  // that share a timestamp, so their relative order depends on the order the
+  // array happened to be in — which differs between a server response and a
+  // locally re-sorted cache, making rows swap places on every poll.
+  return b.id.localeCompare(a.id);
+}
+
+/**
  * Mark a chat as read up to a point in time.
  *
  * The unread badge is cleared in the cache immediately, because waiting up to a
@@ -495,7 +527,7 @@ function bumpChat(
     };
     const next = prev.filter((_, i) => i !== idx);
     next.unshift(updated);
-    next.sort((a, b) => chatActivity(b).localeCompare(chatActivity(a)));
+    next.sort(compareChats);
     return next;
   });
 }
@@ -1140,6 +1172,124 @@ export function useUserProfile(userId: string | null) {
     queryKey: chatKeys.userProfile(userId ?? ""),
     queryFn: () => getJson<ProfileSummary>(`/api/users/${encodeURIComponent(userId!)}`),
     enabled: !!userId,
+  });
+}
+
+/**
+ * Per-participant chat flags (pin / mute / archive / folder).
+ *
+ * One hook for all four because they are one endpoint and one row
+ * (chat_participants) — a separate "archiveChat" mutation would be a second
+ * copy of the same optimistic-update logic. The cached list is patched
+ * immediately (archiving must feel instant) and rolled back if the PATCH fails.
+ * Only the fields named in the payload are touched, so archiving never resets
+ * unread state, mute, pin or the last-message preview.
+ */
+export type ChatFlagPatch = {
+  pinned?: boolean;
+  muted?: boolean;
+  archived?: boolean;
+  folder?: string | null;
+};
+
+export function useUpdateChatFlags() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ chatId, patch }: { chatId: string; patch: ChatFlagPatch }) =>
+      patchJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}`, patch),
+    onMutate: async ({ chatId, patch }) => {
+      await queryClient.cancelQueries({ queryKey: chatKeys.chats });
+      const before = queryClient
+        .getQueryData<ChatSummary[]>(chatKeys.chats)
+        ?.find((c) => c.id === chatId);
+      // Only the fields this mutation actually changes are remembered, so a
+      // rollback can restore them without touching anything else.
+      const restore: Partial<ChatSummary> | null = before
+        ? {
+            ...(patch.pinned !== undefined ? { isPinned: before.isPinned } : {}),
+            ...(patch.muted !== undefined ? { isMuted: before.isMuted } : {}),
+            ...(patch.archived !== undefined ? { isArchived: before.isArchived } : {}),
+            ...(patch.folder !== undefined ? { folder: before.folder } : {}),
+          }
+        : null;
+
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) => {
+        if (!prev) return prev;
+        const next = prev.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                ...(patch.pinned !== undefined ? { isPinned: patch.pinned } : {}),
+                ...(patch.muted !== undefined ? { isMuted: patch.muted } : {}),
+                ...(patch.archived !== undefined ? { isArchived: patch.archived } : {}),
+                ...(patch.folder !== undefined ? { folder: patch.folder } : {}),
+              }
+            : c
+        );
+        // Pinning changes the chat's position, so the cache has to be re-sorted
+        // for the row to jump to the top immediately rather than after the next
+        // poll. Sorted with the same comparator the server uses.
+        return patch.pinned !== undefined ? next.sort(compareChats) : next;
+      });
+      return { restore };
+    },
+    onError: (_err, { chatId }, context) => {
+      // Roll back ONLY this chat's own fields.
+      //
+      // Restoring a whole-list snapshot here (the obvious implementation) is a
+      // real bug: two mutations overlap constantly on a slow connection, and
+      // the loser's snapshot predates the winner's optimistic write, so a
+      // failed mute on chat B would silently un-pin chat A. Rolling back the
+      // exact fields this request touched cannot disturb any other chat, or
+      // any other field of the same chat.
+      const restore = context?.restore;
+      if (!restore) return;
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) => {
+        if (!prev) return prev;
+        const next = prev.map((c) => (c.id === chatId ? { ...c, ...restore } : c));
+        return restore.isPinned !== undefined ? next.sort(compareChats) : next;
+      });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/** Remove a chat from the caller's own list (DELETE /api/chats/:id). */
+export function useLeaveChatList() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (chatId: string) =>
+      deleteJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}`),
+    onMutate: async (chatId: string) => {
+      await queryClient.cancelQueries({ queryKey: chatKeys.chats });
+      // Only the removed row is remembered, not the whole list — see the note
+      // on useUpdateChatFlags.onError. Restoring a full snapshot would undo any
+      // concurrent in-flight change to a different chat.
+      const removed = queryClient
+        .getQueryData<ChatSummary[]>(chatKeys.chats)
+        ?.find((c) => c.id === chatId);
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
+        prev?.filter((c) => c.id !== chatId)
+      );
+      return { removed };
+    },
+    onError: (_err, chatId, context) => {
+      const removed = context?.removed;
+      if (!removed) return;
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) => {
+        if (!prev) return prev;
+        // Guard against a concurrent refetch having already re-added it.
+        if (prev.some((c) => c.id === chatId)) return prev;
+        return [...prev, removed].sort(compareChats);
+      });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
   });
 }
 

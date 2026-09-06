@@ -1,5 +1,5 @@
 "use client";
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import type { ChatSummary, ContactSummary } from "@/lib/chat-format";
 import { chatTitle, formatWhen, presenceLabel, userLabel } from "@/lib/chat-format";
 import type { MessageSearchHit } from "@/lib/chat-queries";
@@ -8,6 +8,7 @@ import { MIN_SEARCH_QUERY } from "@/lib/constants";
 import { Avatar } from "@/components/ui/Avatar";
 import { ChatList } from "@/components/chat/ChatList";
 import { IconButton } from "@/components/ui/IconButton";
+import { ARCHIVE_ROW_HEIGHT, useArchiveReveal } from "@/components/chat/use-archive-reveal";
 
 /**
  * The full conversation column. Telegram-style: a header with the main-menu
@@ -68,7 +69,35 @@ export function ChatListSidebar({
     return Array.from(names).sort();
   }, [chats]);
 
-  const archivedCount = chats.filter((c) => c.isArchived).length;
+  const archivedCount = useMemo(() => chats.reduce((n, c) => n + (c.isArchived ? 1 : 0), 0), [chats]);
+
+  // Pull-down reveal for the archived row. Disabled while searching or in the
+  // archive itself, so the gesture never fights those views.
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const {
+    height: archiveHeight,
+    dragging: archiveDragging,
+    collapse: collapseArchive,
+    expand: expandArchive,
+    handlers: archiveHandlers,
+  } = useArchiveReveal(tab === "chats" && folder !== "archive", listRef);
+  const enterArchive = useCallback(() => {
+    setFolder("archive");
+    collapseArchive();
+  }, [collapseArchive]);
+  const leaveArchive = useCallback(() => {
+    setFolder("inbox");
+    collapseArchive();
+  }, [collapseArchive]);
+
+  const matchesQuery = useCallback(
+    (c: ChatSummary) => {
+      const title = chatTitle(c).toLowerCase();
+      const uname = c.peer?.username.toLowerCase() ?? "";
+      return title.includes(q) || uname.includes(q);
+    },
+    [q]
+  );
 
   const filtered = useMemo(() => {
     let list = chats;
@@ -76,12 +105,25 @@ export function ChatListSidebar({
     else if (folder === "inbox") list = list.filter((c) => !c.isArchived);
     else list = list.filter((c) => c.folder === folder);
     if (!q) return list;
-    return list.filter((c) => {
-      const title = chatTitle(c).toLowerCase();
-      const uname = c.peer?.username.toLowerCase() ?? "";
-      return title.includes(q) || uname.includes(q);
-    });
-  }, [chats, q, folder]);
+    return list.filter(matchesQuery);
+  }, [chats, q, folder, matchesQuery]);
+
+  /**
+   * Archived chats that match the search, shown as their own section.
+   *
+   * Searching used to filter `!isArchived` before matching, which made an
+   * archived conversation impossible to find by name: you had to already know
+   * it was archived, reveal the row, and search again. Archiving is a filing
+   * decision, not a request to be forgotten — so matches surface here, kept in
+   * a separate labelled group so the inbox results stay unambiguous.
+   *
+   * Only while searching, and never in the archive folder itself (there the
+   * main list is already the archive).
+   */
+  const archivedHits = useMemo(() => {
+    if (!q || folder === "archive") return [];
+    return chats.filter((c) => c.isArchived && matchesQuery(c));
+  }, [chats, q, folder, matchesQuery]);
 
   const contactList = useMemo(() => {
     const list = contacts ?? [];
@@ -148,19 +190,36 @@ export function ChatListSidebar({
           Contacts{contactCount > 0 ? ` (${contactCount})` : ""}
         </TabButton>
       </div>
-      {tab === "chats" && (
+      {/*
+        Archive is no longer one of these chips: it is revealed by pulling the
+        list down (see the archive row below). The chips remain for the inbox
+        and the user's own folders.
+      */}
+      {tab === "chats" && folder !== "archive" && (folders.length > 0) && (
         <div className="flex flex-wrap gap-1 px-3 pb-2">
           <TabButton active={folder === "inbox"} onClick={() => setFolder("inbox")}>
             Inbox
-          </TabButton>
-          <TabButton active={folder === "archive"} onClick={() => setFolder("archive")}>
-            Archive{archivedCount ? ` (${archivedCount})` : ""}
           </TabButton>
           {folders.map((f) => (
             <TabButton key={f} active={folder === f} onClick={() => setFolder(f)}>
               {f}
             </TabButton>
           ))}
+        </div>
+      )}
+
+      {tab === "chats" && folder === "archive" && (
+        <div className="flex items-center gap-2 px-3 pb-2">
+          <button
+            onClick={leaveArchive}
+            className="flex items-center gap-1.5 rounded-full px-2 py-1 text-[13px] font-semibold text-mist transition-colors hover:text-ink"
+          >
+            <BackChevron />
+            Chats
+          </button>
+          <span className="text-[13px] font-semibold text-ink">
+            Archived{archivedCount ? ` (${archivedCount})` : ""}
+          </span>
         </div>
       )}
 
@@ -184,7 +243,52 @@ export function ChatListSidebar({
       </div>
 
       {/* List */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+      <div
+        ref={listRef}
+        {...(tab === "chats" && folder !== "archive" ? archiveHandlers : {})}
+        className="min-h-0 flex-1 overflow-y-auto px-1 pb-2"
+      >
+        {/*
+          Archived chats: hidden above the list, dragged into view by pulling
+          the list down. It occupies zero space when closed, so the normal chat
+          list is unchanged.
+        */}
+        {tab === "chats" && folder !== "archive" ? (
+          <div
+            style={{
+              height: archiveHeight,
+              transition: archiveDragging ? "none" : "height 200ms cubic-bezier(0.22,1,0.36,1)",
+            }}
+            className="overflow-hidden"
+          >
+            <button
+              onClick={enterArchive}
+              // Keyboard users cannot "pull down", so focusing the row reveals
+              // it. Without this, tabbing would land on a zero-height control.
+              onFocus={expandArchive}
+              aria-label={
+                archivedCount
+                  ? `Archived chats, ${archivedCount} ${archivedCount === 1 ? "conversation" : "conversations"}`
+                  : "Archived chats"
+              }
+              style={{ height: ARCHIVE_ROW_HEIGHT }}
+              className="mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 text-left transition-colors hover:bg-white/[0.04] active:bg-white/[0.06]"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-elev text-mist">
+                <ArchiveGlyph />
+              </span>
+              <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-ink/90">
+                Archived Chats
+              </span>
+              {archivedCount ? (
+                <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white/[0.14] px-1.5 text-[11px] font-semibold tabular-nums text-mist">
+                  {archivedCount}
+                </span>
+              ) : null}
+            </button>
+          </div>
+        ) : null}
+
         {tab === "contacts" ? (
           !contacts ? (
             <div className="px-4 py-10 text-center text-sm text-fog">Loading contacts…</div>
@@ -237,9 +341,11 @@ export function ChatListSidebar({
         ) : (
           <>
             {filtered.length === 0 && query ? (
-              <div className="px-4 py-6 text-center text-sm text-fog">
-                No chats match “{query}”.
-              </div>
+              archivedHits.length === 0 && (
+                <div className="px-4 py-6 text-center text-sm text-fog">
+                  No chats match “{query}”.
+                </div>
+              )
             ) : (
               <ChatList
                 chats={filtered}
@@ -247,6 +353,20 @@ export function ChatListSidebar({
                 onSelect={onSelect}
                 onOpen={onOpen}
               />
+            )}
+
+            {archivedHits.length > 0 && (
+              <div className="pt-2">
+                <div className="flex items-center gap-2 px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-fog">
+                  Archived
+                </div>
+                <ChatList
+                  chats={archivedHits}
+                  activeId={activeId}
+                  onSelect={onSelect}
+                  onOpen={onOpen}
+                />
+              </div>
             )}
 
             {searchingMessages && (
@@ -373,6 +493,24 @@ function TabButton({
     >
       {children}
     </button>
+  );
+}
+
+function ArchiveGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4" width="18" height="4" rx="1" />
+      <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8" />
+      <path d="M10 12h4" />
+    </svg>
+  );
+}
+
+function BackChevron() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m15 18-6-6 6-6" />
+    </svg>
   );
 }
 

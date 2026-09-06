@@ -71,6 +71,7 @@ import type {
 import { DEFAULT_PRIVACY } from "@/lib/chat-format";
 import {
   INVITE_CODE_BYTES,
+  LAST_MESSAGE_PREVIEW_CHARS,
   MAX_CHANNEL_MEMBERS,
   MAX_INVITES_PER_CHAT,
   PRESENCE_ONLINE_THRESHOLD_MS,
@@ -350,9 +351,25 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     .from(chatParticipants)
     .innerJoin(chats, eq(chats.id, chatParticipants.chatId))
     .where(eq(chatParticipants.userId, userId))
-    // A brand-new chat has no messages yet; fall back to creation time so it
-    // sorts sensibly instead of dropping to the bottom of the list.
-    .orderBy(desc(sql`coalesce(${chats.lastMessageAt}, ${chats.createdAt})`));
+    // Pinned chats sort above everything else, then both groups fall back to
+    // recency. Until this was added, `is_pinned` was write-only: the column,
+    // the API, the menu action and the "Pinned" toast all existed, but nothing
+    // ever read the flag back, so pinning a chat did literally nothing. Sorting
+    // here (rather than in the client) keeps one source of truth — the sidebar
+    // and any future consumer get the same order for free.
+    //
+    // coalesce() because `is_pinned` is a nullable column with a default; a row
+    // written before the default landed would otherwise sort unpredictably.
+    // `chats.id` is the tie-breaker, not decoration: without a total order, two
+    // chats sharing a last_message_at (bulk imports, seeded data, two messages
+    // in the same millisecond) can come back in a different order on each
+    // query — SQL guarantees nothing for tied rows — and the list would
+    // reshuffle between polls. The client comparator applies the same rule.
+    .orderBy(
+      desc(sql`coalesce(${chatParticipants.isPinned}, false)`),
+      desc(sql`coalesce(${chats.lastMessageAt}, ${chats.createdAt})`),
+      desc(chats.id)
+    );
 
   if (rows.length === 0) return [];
 
@@ -419,6 +436,24 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
   const lastMessages = await lastMessagesFor(db, chatIds, userId);
   const receipts = await othersReadStateFor(db, chatIds, userId);
 
+  /**
+   * Trim the preview body before it goes over the wire.
+   *
+   * The sidebar renders the last message as ONE truncated line, but the list
+   * was shipping every message in full — a single long message costs the same
+   * whether it is 60 characters or 4000, and this field alone was ~38% of the
+   * response. Cutting it at a generous ceiling leaves the rendered preview
+   * byte-for-byte identical (nothing near this length survives the clamp) while
+   * bounding what one chatty conversation can do to the payload.
+   *
+   * The full body is always available from the thread endpoint; this is a
+   * preview, not a source of truth.
+   */
+  const trimPreview = (m: ChatLastMessage | null): ChatLastMessage | null => {
+    if (!m?.content || m.content.length <= LAST_MESSAGE_PREVIEW_CHARS) return m;
+    return { ...m, content: m.content.slice(0, LAST_MESSAGE_PREVIEW_CHARS) };
+  };
+
   return rows.map((r) => ({
     id: r.id,
     type: r.type,
@@ -435,7 +470,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     peer: peers.get(r.id) ?? null,
     unreadCount: unread.get(r.id) ?? 0,
     lastReadAt: r.lastReadAt?.toISOString() ?? null,
-    lastMessage: lastMessages.get(r.id) ?? null,
+    lastMessage: trimPreview(lastMessages.get(r.id) ?? null),
     othersReadAt: receipts.get(r.id)?.othersReadAt?.toISOString() ?? null,
     receiptsVisible: receipts.get(r.id)?.visible ?? false,
   }));

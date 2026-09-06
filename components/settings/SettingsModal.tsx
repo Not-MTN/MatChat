@@ -27,7 +27,6 @@ import {
   type AppIconId,
   type AutoDeleteAway,
   type ChatListView,
-  type DistanceUnits,
   type MessageCorners,
   type MicDevice,
   type NameColorId,
@@ -50,10 +49,35 @@ export function SettingsModal({
   onOpenEditProfile?: () => void;
   onOpenSecurity?: () => void;
 }) {
+  return (
+    <Modal open={open} onClose={onClose} size="sm">
+      {/*
+        Keyed on each opening so the panel remounts fresh.
+        The modal stays mounted while closed, so "go back to the home page when
+        it closes" used to be an effect that reset state on every close. A remount
+        expresses the same intent without a render-phase state write — React's own
+        recommended way to reset state when an identity changes.
+      */}
+      <SettingsPanel
+        key={open ? "open" : "closed"}
+        onClose={onClose}
+        onOpenEditProfile={onOpenEditProfile}
+        onOpenSecurity={onOpenSecurity}
+      />
+    </Modal>
+  );
+}
+
+function SettingsPanel({
+  onClose,
+  onOpenEditProfile,
+  onOpenSecurity,
+}: {
+  onClose: () => void;
+  onOpenEditProfile?: () => void;
+  onOpenSecurity?: () => void;
+}) {
   const [page, setPage] = useState<Page>("home");
-  useEffect(() => {
-    if (!open) setPage("home");
-  }, [open]);
 
   const title =
     page === "home"
@@ -73,7 +97,7 @@ export function SettingsModal({
                   : "Themes";
 
   return (
-    <Modal open={open} onClose={onClose} size="sm">
+    <>
       <div className="flex max-h-[86vh] flex-col overflow-hidden rounded-2xl">
         <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
           <div className="flex items-center gap-2">
@@ -121,7 +145,7 @@ export function SettingsModal({
           {page === "devices" && <DevicesPage />}
         </div>
       </div>
-    </Modal>
+    </>
   );
 }
 
@@ -162,39 +186,49 @@ function HomePage({
 
 function AccountPage({ onOpenEditProfile }: { onOpenEditProfile?: () => void }) {
   const { data: me } = useMe();
+  if (!me) return null;
+  // Keyed by user id so the form below seeds itself once per account.
+  return <AccountForm key={me.id} me={me} onOpenEditProfile={onOpenEditProfile} />;
+}
+
+function AccountForm({
+  me,
+  onOpenEditProfile,
+}: {
+  me: NonNullable<ReturnType<typeof useMe>["data"]>;
+  onOpenEditProfile?: () => void;
+}) {
   const update = useUpdateMe();
   const { data: chats = [] } = useChats();
   const router = useRouter();
-  const [accounts, setAccounts] = useState<SavedAccount[]>([]);
-  const [username, setUsername] = useState("");
-  const [phone, setPhone] = useState("");
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
-  const [birthday, setBirthday] = useState("");
-  const [bio, setBio] = useState("");
-  const [userAvail, setUserAvail] = useState<boolean | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
-  const [newUser, setNewUser] = useState("");
-  const [newEmail, setNewEmail] = useState("");
-  const [avail, setAvail] = useState<{ username?: boolean; email?: boolean }>({});
-
-  useEffect(() => {
-    if (!me) return;
-    setUsername(me.username ?? "");
-    setPhone(me.phone ?? "");
-    setFirstName(me.firstName ?? "");
-    setLastName(me.lastName ?? "");
-    setBirthday(me.birthday ?? "");
-    setBio(me.bio ?? "");
-    const next = upsertSavedAccount({
+  /**
+   * Seeded straight from `me` rather than copied in by an effect.
+   *
+   * The effect version re-ran on every refetch of the profile (a poll, a window
+   * focus, any invalidation), overwriting whatever the user was in the middle of
+   * typing. Initialising here reads the value once for this account; the `key`
+   * on AccountPage handles the only case where it legitimately has to change.
+   */
+  const [username, setUsername] = useState(me.username ?? "");
+  const [phone, setPhone] = useState(me.phone ?? "");
+  const [firstName, setFirstName] = useState(me.firstName ?? "");
+  const [lastName, setLastName] = useState(me.lastName ?? "");
+  const [birthday, setBirthday] = useState(me.birthday ?? "");
+  const [bio, setBio] = useState(me.bio ?? "");
+  const [accounts, setAccounts] = useState<SavedAccount[]>(() =>
+    upsertSavedAccount({
       id: me.id,
       username: me.username,
       email: me.email ?? "",
       displayName: me.displayName ?? me.name,
       image: me.image,
-    });
-    setAccounts(next);
-  }, [me]);
+    })
+  );
+  const [userAvail, setUserAvail] = useState<boolean | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [newUser, setNewUser] = useState("");
+  const [newEmail, setNewEmail] = useState("");
+  const [avail, setAvail] = useState<{ username?: boolean; email?: boolean }>({});
 
   const channels = chats.filter((c) => c.type === "channel" && c.createdBy === me?.id);
 
@@ -572,17 +606,6 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
           <ToggleRow title="Show 18+ content" checked={prefs.showAdult} onChange={(v) => setPrefs({ showAdult: v })} />
           <div className="border-t border-line/60" />
           <ToggleRow title="Send with Enter" description="Shift+Enter still inserts a new line." checked={prefs.sendWithEnter} onChange={(v) => setPrefs({ sendWithEnter: v })} />
-          <div className="border-t border-line/60 py-3">
-            <SelectRow
-              label="Distance units"
-              value={prefs.distanceUnits}
-              options={[
-                { id: "km", label: "Kilometers" },
-                { id: "mi", label: "Miles" },
-              ]}
-              onChange={(v) => setPrefs({ distanceUnits: v as DistanceUnits })}
-            />
-          </div>
         </div>
       </section>
     </div>

@@ -12,6 +12,15 @@ export const DEFAULT_MESSAGES_PER_PAGE = 50;
 
 /** User search. */
 export const MIN_SEARCH_QUERY = 2;
+
+/**
+ * How much of a message body travels in a chat-list preview.
+ *
+ * The sidebar shows one clamped line, so anything beyond this is paid for on
+ * every poll and then thrown away by the renderer. Deliberately generous: it is
+ * a payload guard against pathological messages, not a display limit.
+ */
+export const LAST_MESSAGE_PREVIEW_CHARS = 160;
 export const MAX_SEARCH_RESULTS = 20;
 export const DEFAULT_SEARCH_RESULTS = 10;
 

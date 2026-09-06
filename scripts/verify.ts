@@ -18,7 +18,7 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { betterAuth } from "better-auth";
@@ -88,6 +88,8 @@ import {
   blockUser,
   unblockUser,
   setChatMuted,
+  setChatPinned,
+  setChatArchived,
   updateUserSettings,
 } from "../lib/queries";
 import { pushEnabled, pushNewMessage } from "../lib/push";
@@ -100,7 +102,12 @@ import {
   type RealtimeEvent,
 } from "../lib/realtime";
 import { newObjectKey, objectKeyUploader } from "../lib/storage";
-import { MIN_SEARCH_QUERY, PRESENCE_ONLINE_THRESHOLD_MS, SYSTEM_MESSAGE_TTL_MS } from "../lib/constants";
+import {
+  LAST_MESSAGE_PREVIEW_CHARS,
+  MIN_SEARCH_QUERY,
+  PRESENCE_ONLINE_THRESHOLD_MS,
+  SYSTEM_MESSAGE_TTL_MS,
+} from "../lib/constants";
 import { chatTitle, lastMessagePreview, mediaLabel, mergeMessages, unreadBadge } from "../lib/chat-format";
 import {
   MAX_MESSAGE_LENGTH,
@@ -3365,6 +3372,265 @@ async function main() {
     check(
       settingsSrc.includes('key: "invites"') && settingsSrc.includes('key: "forwards"'),
       "the rows that ARE enforced remain offered"
+    );
+
+    // ── 15h. no unrelated, unbacked rows in Chat settings ───────────────────
+    // "Distance units" (Kilometers/Miles) was offered under Chat → Other
+    // settings. MatChat has no geo/nearby feature: nothing ever read the value,
+    // so the row was a control that did nothing. Removed from the UI and from
+    // ChatPrefs. This guards the whole preference, not just its label.
+    const prefsSrc = readFileSync(join(process.cwd(), "lib/app-prefs.ts"), "utf8");
+    check(
+      !settingsSrc.includes("Distance units") && !/distanceUnits/.test(settingsSrc),
+      'the unrelated "Distance units" row is gone from Chat settings'
+    );
+    check(
+      !/distanceUnits|DistanceUnits/.test(prefsSrc),
+      "…and its preference, type and default are gone from ChatPrefs"
+    );
+    // Settings that DO drive behaviour must survive the cleanup.
+    for (const kept of ["sendWithEnter", "microphone", "tapNextMedia", "swipeAction"]) {
+      check(prefsSrc.includes(kept), `the load-bearing "${kept}" preference is untouched`);
+    }
+  }
+
+  // ══ 16. PINNED ORDERING AND STATE INDEPENDENCE ══════════════════════════════
+  // `is_pinned` was write-only: the column, the API, the menu action and the
+  // "Pinned" toast all shipped, but listChatsForUser ordered purely by
+  // recency, so pinning a chat had no observable effect at all.
+  section("16. Pinned ordering and per-chat state independence");
+
+  {
+    const [pu] = await db
+      .insert(schema.users)
+      .values({ email: "pinner@example.com", username: "pinner", name: "Pinner" } as any)
+      .returning({ id: schema.users.id });
+    const [pa] = await db
+      .insert(schema.users)
+      .values({ email: "palow@example.com", username: "palow", name: "Pal Ow" } as any)
+      .returning({ id: schema.users.id });
+    const [pb] = await db
+      .insert(schema.users)
+      .values({ email: "pblow@example.com", username: "pblow", name: "Pb Low" } as any)
+      .returning({ id: schema.users.id });
+    const [pc] = await db
+      .insert(schema.users)
+      .values({ email: "pclow@example.com", username: "pclow", name: "Pc Low" } as any)
+      .returning({ id: schema.users.id });
+
+    // Three chats, made active oldest → newest, so plain recency order is C,B,A.
+    const cA = await createDirectChat(db, pu.id, pa.id);
+    await createMessage(db, cA, pa.id, "oldest");
+    const cB = await createDirectChat(db, pu.id, pb.id);
+    await createMessage(db, cB, pb.id, "middle");
+    const cC = await createDirectChat(db, pu.id, pc.id);
+    await createMessage(db, cC, pc.id, "newest");
+
+    const idsFor = async () => (await listChatsForUser(db, pu.id)).map((c) => c.id);
+    check(
+      JSON.stringify(await idsFor()) === JSON.stringify([cC, cB, cA]),
+      "unpinned chats order by most recent activity"
+    );
+
+    // Pin the OLDEST chat: it must jump the queue.
+    await setChatPinned(db, cA, pu.id, true);
+    check(
+      (await idsFor())[0] === cA,
+      "a pinned chat sorts above more recently active unpinned chats"
+    );
+
+    // Two pinned chats keep recency order *within* the pinned group.
+    await setChatPinned(db, cB, pu.id, true);
+    check(
+      JSON.stringify(await idsFor()) === JSON.stringify([cB, cA, cC]),
+      "within the pinned group, recency still decides"
+    );
+
+    // Unpinning returns the chat to its natural activity position.
+    await setChatPinned(db, cA, pu.id, false);
+    await setChatPinned(db, cB, pu.id, false);
+    check(
+      JSON.stringify(await idsFor()) === JSON.stringify([cC, cB, cA]),
+      "unpinning restores the plain activity ordering"
+    );
+
+    // Pinning is per-participant, never global: the other side must not see it.
+    await setChatPinned(db, cA, pu.id, true);
+    const peerView = (await listChatsForUser(db, pa.id)).find((c) => c.id === cA)!;
+    check(!peerView.isPinned, "pinning a chat does not pin it for the other participant");
+    await setChatPinned(db, cA, pu.id, false);
+
+    // ── state independence: one flag must never clobber another ──────────────
+    // Set up a chat that is pinned + muted + unread all at once.
+    await createMessage(db, cA, pa.id, "unread one");
+    await createMessage(db, cA, pa.id, "unread two");
+    await setChatPinned(db, cA, pu.id, true);
+    await setChatMuted(db, cA, pu.id, true);
+
+    const stateOf = async () => (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+    let st = await stateOf();
+    check(
+      st.isPinned === true && st.isMuted === true && st.unreadCount === 3 && !st.isArchived,
+      "a chat can be pinned + muted + unread simultaneously",
+      `pinned=${st.isPinned} muted=${st.isMuted} unread=${st.unreadCount}`
+    );
+
+    // Archiving must preserve pin, mute, unread and the last-message preview.
+    const previewBefore = st.lastMessage?.content ?? null;
+    await setChatArchived(db, cA, pu.id, true);
+    st = await stateOf();
+    check(
+      st.isArchived === true &&
+        st.isPinned === true &&
+        st.isMuted === true &&
+        st.unreadCount === 3 &&
+        (st.lastMessage?.content ?? null) === previewBefore,
+      "archiving preserves pin, mute, unread count and the last message",
+      `pinned=${st.isPinned} muted=${st.isMuted} unread=${st.unreadCount}`
+    );
+
+    // Unarchiving must likewise preserve everything else.
+    await setChatArchived(db, cA, pu.id, false);
+    st = await stateOf();
+    check(
+      !st.isArchived && st.isPinned === true && st.isMuted === true && st.unreadCount === 3,
+      "unarchiving preserves pin, mute and unread count"
+    );
+
+    // Muting must not mark read, unpin or archive.
+    await setChatMuted(db, cA, pu.id, false);
+    await setChatMuted(db, cA, pu.id, true);
+    st = await stateOf();
+    check(
+      st.unreadCount === 3 && st.isPinned === true && !st.isArchived,
+      "mute/unmute never touches unread, pin or archive state"
+    );
+
+    // Pinning must not mark read, mute or archive.
+    await setChatPinned(db, cA, pu.id, false);
+    st = await stateOf();
+    check(
+      st.unreadCount === 3 && st.isMuted === true && !st.isArchived,
+      "pin/unpin never touches unread, mute or archive state"
+    );
+
+    // An archived chat's unread still counts toward the global badge: the
+    // messages are genuinely unread, and archive is a filing decision.
+    const beforeArchive = await totalUnreadCount(db, pu.id);
+    await setChatArchived(db, cA, pu.id, true);
+    check(
+      (await totalUnreadCount(db, pu.id)) === beforeArchive,
+      "archiving a chat does not change the global unread total",
+      `total=${beforeArchive}`
+    );
+    await setChatArchived(db, cA, pu.id, false);
+
+    // Reading is what clears unread — for a muted, pinned chat too.
+    await markChatRead(db, cA, pu.id);
+    st = await stateOf();
+    check(
+      st.unreadCount === 0 && st.isMuted === true,
+      "opening a muted chat clears unread without unmuting it"
+    );
+  }
+
+  // ══ 17. DETERMINISTIC ORDERING UNDER TIED TIMESTAMPS ════════════════════════
+  // Two chats can easily share a last_message_at (two messages in the same
+  // millisecond, a bulk import, seeded data). SQL guarantees no order at all
+  // between tied rows, so without a final tie-break key the list can come back
+  // in a different order on each poll — rows visibly swapping places.
+  section("17. Deterministic chat ordering with tied timestamps");
+
+  {
+    const [tu] = await db
+      .insert(schema.users)
+      .values({ email: "tie@example.com", username: "tieuser", name: "Tie" } as any)
+      .returning({ id: schema.users.id });
+
+    const tied: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const [peer] = await db
+        .insert(schema.users)
+        .values({ email: `tiep${i}@example.com`, username: `tiep${i}`, name: `P${i}` } as any)
+        .returning({ id: schema.users.id });
+      const cid = await createDirectChat(db, tu.id, peer.id);
+      await createMessage(db, cid, peer.id, `m${i}`);
+      tied.push(cid);
+    }
+    // Force every chat to share one instant.
+    await db
+      .update(schema.chats)
+      .set({ lastMessageAt: new Date("2030-01-01T00:00:00.000Z") })
+      .where(inArray(schema.chats.id, tied));
+
+    const orders = new Set<string>();
+    for (let i = 0; i < 8; i++) {
+      orders.add((await listChatsForUser(db, tu.id)).map((c) => c.id).join(","));
+    }
+    check(
+      orders.size === 1,
+      "repeated queries return tied chats in a stable order",
+      `${orders.size} distinct orderings`
+    );
+
+    const rows = await listChatsForUser(db, tu.id);
+    const tiedRows = rows.filter((c) => tied.includes(c.id)).map((c) => c.id);
+    check(
+      JSON.stringify(tiedRows) === JSON.stringify([...tiedRows].sort().reverse()),
+      "tied chats fall back to a deterministic id ordering"
+    );
+
+    // And the tie-break must not disturb the primary keys.
+    await setChatPinned(db, tied[tied.length - 1], tu.id, true);
+    const pinnedFirst = await listChatsForUser(db, tu.id);
+    check(
+      pinnedFirst[0].id === tied[tied.length - 1],
+      "the id tie-break never outranks pinned or recency"
+    );
+  }
+
+  // ══ 18. CHAT-LIST PAYLOAD IS BOUNDED ═══════════════════════════════════════
+  // The sidebar renders the last message as one clamped line, but the list used
+  // to ship every message body in full — a single 4000-character message cost
+  // 4000 characters on every poll.
+  section("18. Chat-list preview payload is bounded");
+
+  {
+    const [pu] = await db
+      .insert(schema.users)
+      .values({ email: "payload@example.com", username: "payloaduser", name: "Pay" } as any)
+      .returning({ id: schema.users.id });
+    const [pp] = await db
+      .insert(schema.users)
+      .values({ email: "payloadp@example.com", username: "payloadpeer", name: "Peer" } as any)
+      .returning({ id: schema.users.id });
+
+    const chatId = await createDirectChat(db, pu.id, pp.id);
+    const huge = "x".repeat(5000);
+    await createMessage(db, chatId, pp.id, huge);
+
+    const row = (await listChatsForUser(db, pu.id)).find((c) => c.id === chatId)!;
+    const shipped = row.lastMessage?.content ?? "";
+    check(
+      shipped.length <= LAST_MESSAGE_PREVIEW_CHARS,
+      `a huge message is trimmed before it reaches the list — ${shipped.length} chars`
+    );
+    check(
+      shipped === huge.slice(0, LAST_MESSAGE_PREVIEW_CHARS),
+      "…keeping the beginning, which is what the preview renders"
+    );
+
+    // The rendered preview must be unchanged for ordinary messages.
+    const normal = "Sounds good, see you at seven!";
+    await createMessage(db, chatId, pp.id, normal);
+    const after = (await listChatsForUser(db, pu.id)).find((c) => c.id === chatId)!;
+    check(
+      after.lastMessage?.content === normal,
+      "a normal-length message is delivered untouched"
+    );
+    check(
+      lastMessagePreview(after.lastMessage ?? null, after.type) === normal,
+      "…and still renders as the exact same preview line"
     );
   }
 

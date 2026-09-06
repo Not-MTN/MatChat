@@ -17,6 +17,9 @@ whatever the environment offers — most capable first:
 So the feature works **out of the box everywhere**, with no storage account:
 
 * in local dev / the demo it writes to disk (fast, and files survive restarts);
+  `npm run dev` with no `DATABASE_URL` now auto-boots the seeded in-memory
+  database too, so a bare `npm run dev` has both a working database and working
+  uploads — no `MATCHAT_DEMO=1` needed;
 * on a serverless host (Vercel, Lambda, …) the filesystem is read-only — and even
   a writable `/tmp` is thrown away between invocations — so it falls back to the
   `file_objects` table instead of failing. **This is what used to break every

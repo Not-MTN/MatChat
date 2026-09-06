@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
 
+// Environment-dependent response: must never be pre-rendered at build time.
+export const dynamic = "force-dynamic";
+
 // No auth required — shows deployment diagnostics.
 // Do NOT return DATABASE_URL itself (it contains the password).
 export async function GET() {
@@ -7,10 +10,16 @@ export async function GET() {
   const hasSecret = !!process.env.BETTER_AUTH_SECRET;
   const hasAuthUrl = !!process.env.BETTER_AUTH_URL;
 
+  // No DATABASE_URL but the dev/demo fallback installed a seeded in-memory
+  // Postgres (instrumentation.ts). That is a healthy database for a preview,
+  // so report it as such instead of telling the user to "fix" it.
+  const demoHandle = (globalThis as Record<string, unknown>)["__MATCHAT_DEMO_DB__"];
+  const demoActive = !hasDbUrl && demoHandle !== undefined;
+
   // Try a cheap DB check if DATABASE_URL exists. We intentionally do NOT
   // import `@/lib/db` or `@neondatabase/serverless` at the top level here
   // beyond this handler so a missing driver doesn't crash the route module.
-  let db: "ok" | "missing_url" | "error" | "missing_tables" = hasDbUrl ? "error" : "missing_url";
+  let db: "ok" | "missing_url" | "error" | "missing_tables" = demoActive ? "ok" : (hasDbUrl ? "error" : "missing_url");
   let dbError: string | null = null;
 
   if (hasDbUrl) {
@@ -39,7 +48,15 @@ export async function GET() {
   const body: Record<string, unknown> = {
     ok: db === "ok",
     checks: {
-      DATABASE_URL: hasDbUrl ? (db === "ok" ? "ok" : db === "missing_tables" ? "missing_tables" : "error") : "missing",
+      DATABASE_URL: demoActive
+        ? "demo"
+        : db === "ok"
+          ? "ok"
+          : db === "missing_tables"
+            ? "missing_tables"
+            : hasDbUrl
+              ? "error"
+              : "missing",
       BETTER_AUTH_SECRET: hasSecret ? "ok" : "missing",
       BETTER_AUTH_URL: hasAuthUrl ? "set" : "auto",
     },
@@ -58,13 +75,15 @@ export async function GET() {
       ].filter(Boolean),
     dbError,
     hint:
-      db === "missing_url"
-        ? "Set DATABASE_URL in Vercel → Project → Settings → Environment Variables (Neon connection string with ?sslmode=require)."
-        : db === "missing_tables"
-          ? "Neon DB is empty. Locally run: DATABASE_URL='<your-url>' npm run db:push  (then redeploy)."
-          : !hasSecret
-            ? "Set BETTER_AUTH_SECRET in Vercel to a random 32+ char string (e.g. `openssl rand -base64 32`)."
-            : undefined,
+      demoActive
+        ? "No DATABASE_URL set — running on the seeded in-memory demo database (automatic in development/preview). Set DATABASE_URL to a Neon connection string for real persistence."
+        : db === "missing_url"
+          ? "Set DATABASE_URL in Vercel → Project → Settings → Environment Variables (Neon connection string with ?sslmode=require)."
+          : db === "missing_tables"
+            ? "Neon DB is empty. Locally run: DATABASE_URL='<your-url>' npm run db:push  (then redeploy)."
+            : !hasSecret
+              ? "Set BETTER_AUTH_SECRET in Vercel to a random 32+ char string (e.g. `openssl rand -base64 32`)."
+              : undefined,
     // Not secrets, just runtime for debugging.
     runtime: {
       NODE_ENV: process.env.NODE_ENV,

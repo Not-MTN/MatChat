@@ -188,6 +188,10 @@ export async function POST(req: NextRequest) {
  * GET /api/uploads — the limits and active backend, so the client can warn
  * before starting a big upload instead of after it fails.
  */
+// The backend/limits depend on runtime env (S3/Blob set in production, local
+// disk in dev), so this must never be pre-rendered at build time.
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   const { activeBackend } = await import("@/lib/storage");
   const backend = await activeBackend();

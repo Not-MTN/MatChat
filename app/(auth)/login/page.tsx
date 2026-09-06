@@ -1,14 +1,19 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn } from "@/lib/auth-client";
 import { AuthShell } from "@/components/auth/AuthShell";
 
-const DEMO = process.env.NEXT_PUBLIC_MATCHAT_DEMO === "1";
+// Build-time opt-in (npm run dev:demo), OR the server's own answer: with no
+// DATABASE_URL the app now auto-boots the seeded in-memory database in
+// development, so the demo account must be offered even when the env var was
+// not set at build time.
+const DEMO_ENV = process.env.NEXT_PUBLIC_MATCHAT_DEMO === "1";
 
 export default function LoginPage() {
+  const [demo] = useDemoMode();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -36,7 +41,7 @@ export default function LoginPage() {
   };
 
   return (
-    <AuthShell showDemo={DEMO}>
+    <AuthShell showDemo={demo}>
       <h2 className="text-xl font-bold text-ink">Welcome back</h2>
       <p className="mt-0.5 text-sm text-mist">Sign in to keep the conversation going.</p>
 
@@ -71,7 +76,7 @@ export default function LoginPage() {
           />
         </Field>
 
-        {DEMO && (
+        {demo && (
           <button
             type="button"
             onClick={() => {
@@ -110,4 +115,31 @@ export function Field({ label, children }: { label: string; children: React.Reac
       {children}
     </div>
   );
+}
+
+/**
+ * True when the server is answering from the seeded demo database.
+ *
+ * /api/health is public and cheap; when no DATABASE_URL is configured the dev
+ * fallback boots the demo DB, and its answer (checks.DATABASE_URL === "demo")
+ * is the source of truth — it also knows when the boot failed.
+ */
+function useDemoMode(): [boolean] {
+  const [demo, setDemo] = React.useState(DEMO_ENV);
+  useEffect(() => {
+    if (demo) return;
+    let cancelled = false;
+    fetch("/api/health")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: { checks?: { DATABASE_URL?: string } } | null) => {
+        if (!cancelled && json?.checks?.DATABASE_URL === "demo") setDemo(true);
+      })
+      .catch(() => {
+        /* not a demo build; keep the normal form */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [demo]);
+  return [demo];
 }

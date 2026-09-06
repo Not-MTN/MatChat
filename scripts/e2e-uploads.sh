@@ -28,8 +28,21 @@ BACKEND=$(echo "$LIMITS" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on
 ck "GET /api/uploads reports the backend ($BACKEND)" "$([ -n "$BACKEND" ] && [ "$BACKEND" != "?" ] && echo 0 || echo 1)"
 
 section "Upload → message → fetch the bytes back"
-# A deterministic 64 KB payload so the round trip can be byte-compared.
-node -e 'const b=Buffer.alloc(65536);for(let i=0;i<b.length;i++)b[i]=(i*7+13)%251;require("fs").writeFileSync("/tmp/mc-test.png",b)'
+# A deterministic REAL 800×600 PNG: the round trip must be byte-compared AND
+# served back as image/png (the server sniffs magic bytes, so a random payload
+# named .png would correctly be stored/returned as application/octet-stream and
+# this check would fail for the wrong reason).
+node -e '
+const zlib=require("zlib"),fs=require("fs");
+const w=800,h=600;
+const crcTable=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+const crc32=(buf)=>{let crc=0xFFFFFFFF;for(const b of buf)crc=crcTable[(crc^b)&0xFF]^(crc>>>8);return (crc^0xFFFFFFFF)>>>0};
+const chunk=(type,data)=>{const len=Buffer.alloc(4);len.writeUInt32BE(data.length);const td=Buffer.concat([Buffer.from(type),data]);const crc=Buffer.alloc(4);crc.writeUInt32BE(crc32(td));return Buffer.concat([len,td,crc])};
+const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(w,0);ihdr.writeUInt32BE(h,4);ihdr[8]=8;ihdr[9]=2;
+const raw=Buffer.alloc(h*(1+w*3));
+for(let y=0;y<h;y++){const off=y*(1+w*3);raw[off]=0;for(let x=0;x<w;x++){const p=off+1+x*3;raw[p]=(x*5+y*3)%256;raw[p+1]=(x*3+y*5)%256;raw[p+2]=(x*7+y*11)%256}}
+const png=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),chunk("IHDR",ihdr),chunk("IDAT",zlib.deflateSync(raw)),chunk("IEND",Buffer.alloc(0))]);
+fs.writeFileSync("/tmp/mc-test.png",png);'
 SUM_BEFORE=$(sha256sum /tmp/mc-test.png | cut -d' ' -f1)
 
 UP=$(curl -s -b "$C" -F "file=@/tmp/mc-test.png;type=image/png" -F "kind=photo" -F "width=800" -F "height=600" "$BASE/api/uploads")

@@ -18,7 +18,7 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { betterAuth } from "better-auth";
@@ -3526,6 +3526,61 @@ async function main() {
     check(
       st.unreadCount === 0 && st.isMuted === true,
       "opening a muted chat clears unread without unmuting it"
+    );
+  }
+
+  // ══ 17. DETERMINISTIC ORDERING UNDER TIED TIMESTAMPS ════════════════════════
+  // Two chats can easily share a last_message_at (two messages in the same
+  // millisecond, a bulk import, seeded data). SQL guarantees no order at all
+  // between tied rows, so without a final tie-break key the list can come back
+  // in a different order on each poll — rows visibly swapping places.
+  section("17. Deterministic chat ordering with tied timestamps");
+
+  {
+    const [tu] = await db
+      .insert(schema.users)
+      .values({ email: "tie@example.com", username: "tieuser", name: "Tie" } as any)
+      .returning({ id: schema.users.id });
+
+    const tied: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const [peer] = await db
+        .insert(schema.users)
+        .values({ email: `tiep${i}@example.com`, username: `tiep${i}`, name: `P${i}` } as any)
+        .returning({ id: schema.users.id });
+      const cid = await createDirectChat(db, tu.id, peer.id);
+      await createMessage(db, cid, peer.id, `m${i}`);
+      tied.push(cid);
+    }
+    // Force every chat to share one instant.
+    await db
+      .update(schema.chats)
+      .set({ lastMessageAt: new Date("2030-01-01T00:00:00.000Z") })
+      .where(inArray(schema.chats.id, tied));
+
+    const orders = new Set<string>();
+    for (let i = 0; i < 8; i++) {
+      orders.add((await listChatsForUser(db, tu.id)).map((c) => c.id).join(","));
+    }
+    check(
+      orders.size === 1,
+      "repeated queries return tied chats in a stable order",
+      `${orders.size} distinct orderings`
+    );
+
+    const rows = await listChatsForUser(db, tu.id);
+    const tiedRows = rows.filter((c) => tied.includes(c.id)).map((c) => c.id);
+    check(
+      JSON.stringify(tiedRows) === JSON.stringify([...tiedRows].sort().reverse()),
+      "tied chats fall back to a deterministic id ordering"
+    );
+
+    // And the tie-break must not disturb the primary keys.
+    await setChatPinned(db, tied[tied.length - 1], tu.id, true);
+    const pinnedFirst = await listChatsForUser(db, tu.id);
+    check(
+      pinnedFirst[0].id === tied[tied.length - 1],
+      "the id tie-break never outranks pinned or recency"
     );
   }
 

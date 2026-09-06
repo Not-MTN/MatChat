@@ -2278,6 +2278,173 @@ async function main() {
     g.fetch = realFetch;
   }
 
+  // ══ 19. CONCURRENT MUTATIONS AND SCOPED ROLLBACK ════════════════════════════
+  // Two chat-flag mutations overlap constantly on a slow connection. The
+  // rollback must undo ONLY the failed request's own fields: restoring a
+  // whole-list snapshot (the obvious implementation) makes a failed mute on
+  // one chat silently un-pin another.
+  section("19. Concurrent mutations and scoped rollback");
+
+  {
+    // NOTE ON MODULE RESOLUTION: importing "@tanstack/react-query" from this
+    // script resolves its `src/index.ts` entry, while the components resolve
+    // the built package — two module instances, two React contexts. So the
+    // QueryClient is taken from the one the app itself created, via a hook the
+    // app's own module graph provides.
+    const { Providers } = await import("../components/providers");
+    const { useUpdateChatFlags, useLeaveChatList, compareChats, useChatsQueryClient } =
+      await import("../lib/chat-queries");
+
+    const mk = (id: string, at: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      lastMessageAt: at,
+      isPinned: false,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 3,
+      lastReadAt: null,
+      lastMessage: null,
+      peer: null,
+      ...extra,
+    });
+
+    /** Fetch stub whose PATCH/DELETE resolution we control per chat id. */
+    const gate = new Map<string, (ok: boolean) => void>();
+    const realFetch = g.fetch;
+    g.fetch = ((url: string, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      if (method === "GET") {
+        return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+      }
+      const id = String(url).split("/").pop()!;
+      return new Promise((resolve) => {
+        gate.set(id, (ok: boolean) =>
+          resolve({
+            ok,
+            status: ok ? 200 : 500,
+            json: async () => (ok ? { ok: true } : { error: "boom" }),
+          })
+        );
+      });
+    }) as never;
+
+    let flags: ReturnType<typeof useUpdateChatFlags> | null = null;
+    let leave: ReturnType<typeof useLeaveChatList> | null = null;
+    let qc!: ReturnType<typeof useChatsQueryClient>;
+    function Harness() {
+      qc = useChatsQueryClient();
+      flags = useUpdateChatFlags();
+      leave = useLeaveChatList();
+      return null;
+    }
+    await render(el(Providers, null, el(Harness, null)));
+    qc.setQueryData(
+      ["chats"],
+      [mk("A", "2026-01-01T12:00:00.000Z"), mk("B", "2026-01-01T11:00:00.000Z")]
+    );
+
+    const read = (id: string) =>
+      (qc.getQueryData(["chats"]) as ReturnType<typeof mk>[]).find((c) => c.id === id)!;
+
+    // 1) mute B (in flight) 2) pin A (in flight) 3) mute B FAILS.
+    await act(async () => {
+      flags!.mutate({ chatId: "B", patch: { muted: true } });
+    });
+    await act(async () => {
+      flags!.mutate({ chatId: "A", patch: { pinned: true } });
+    });
+    check(
+      read("B").isMuted === true && read("A").isPinned === true,
+      "both optimistic updates are applied while the requests are in flight"
+    );
+
+    await act(async () => {
+      gate.get("B")!(false); // mute B fails
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    check(
+      read("B").isMuted === false,
+      "the failed mute rolls its own field back"
+    );
+    check(
+      read("A").isPinned === true,
+      "…without discarding a concurrent pin on a DIFFERENT chat (was: whole-list snapshot restore wiped it)"
+    );
+    check(
+      read("B").unreadCount === 3,
+      "…and rollback does not disturb unrelated fields such as unread"
+    );
+
+    await act(async () => {
+      gate.get("A")!(true);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    // A failed archive must not permanently remove the row, and a failed
+    // delete must put the row back in its correct sorted position.
+    qc.setQueryData(
+      ["chats"],
+      [
+        mk("A", "2026-01-01T12:00:00.000Z", { isPinned: true }),
+        mk("B", "2026-01-01T11:00:00.000Z"),
+        mk("C", "2026-01-01T10:00:00.000Z"),
+      ]
+    );
+    await act(async () => {
+      leave!.mutate("B");
+    });
+    check(
+      (qc.getQueryData(["chats"]) as unknown[]).length === 2,
+      "an optimistic delete removes the row immediately"
+    );
+    await act(async () => {
+      gate.get("B")!(false);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const afterFail = (qc.getQueryData(["chats"]) as ReturnType<typeof mk>[]).map((c) => c.id);
+    check(
+      afterFail.length === 3 && afterFail.includes("B"),
+      "a failed delete restores the row rather than losing the chat"
+    );
+    check(
+      JSON.stringify(afterFail) === JSON.stringify(["A", "B", "C"]),
+      `…in its correct sorted position — got ${afterFail.join(",")}`
+    );
+
+    // The comparator must impose a TOTAL order: tied timestamps previously
+    // compared equal, so the cache and the server could disagree.
+    {
+      const t = "2026-02-02T00:00:00.000Z";
+      const x = mk("aaa", t) as never;
+      const y = mk("bbb", t) as never;
+      const z = mk("ccc", t) as never;
+      const results = new Set(
+        [
+          [x, y, z],
+          [z, y, x],
+          [y, x, z],
+          [z, x, y],
+        ].map((perm) =>
+          [...perm].sort(compareChats).map((c) => (c as { id: string }).id).join(",")
+        )
+      );
+      check(
+        results.size === 1,
+        `tied timestamps sort identically from any input order — ${[...results].join(" | ")}`
+      );
+    }
+
+    g.fetch = realFetch;
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

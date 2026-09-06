@@ -359,9 +359,15 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     //
     // coalesce() because `is_pinned` is a nullable column with a default; a row
     // written before the default landed would otherwise sort unpredictably.
+    // `chats.id` is the tie-breaker, not decoration: without a total order, two
+    // chats sharing a last_message_at (bulk imports, seeded data, two messages
+    // in the same millisecond) can come back in a different order on each
+    // query — SQL guarantees nothing for tied rows — and the list would
+    // reshuffle between polls. The client comparator applies the same rule.
     .orderBy(
       desc(sql`coalesce(${chatParticipants.isPinned}, false)`),
-      desc(sql`coalesce(${chats.lastMessageAt}, ${chats.createdAt})`)
+      desc(sql`coalesce(${chats.lastMessageAt}, ${chats.createdAt})`),
+      desc(chats.id)
     );
 
   if (rows.length === 0) return [];

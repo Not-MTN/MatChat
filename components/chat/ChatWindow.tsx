@@ -40,6 +40,7 @@ import {
   MenuGroup,
   MenuItem,
   MessageGroup,
+  TypingIndicator,
   previewText,
   senderLabel,
 } from "./MessageList";
@@ -324,10 +325,12 @@ export function ChatWindow({
   }, []);
 
   // Auto-scroll on load and when a new message arrives, but only if the user
-  // hasn't scrolled up to read history.
+  // hasn't scrolled up to read history. The typing row is the same height as a
+  // short bubble, so it is included — otherwise the indicator would hide below
+  // the fold the moment the other person started typing.
   useEffect(() => {
     if (atBottom) stickToBottom();
-  }, [messages.length, stickToBottom, atBottom]);
+  }, [messages.length, typingPeople.length, stickToBottom, atBottom]);
 
   /**
    * Mark the thread read — but only when it is genuinely being looked at.
@@ -1173,6 +1176,14 @@ export function ChatWindow({
           othersReadAt={chat?.othersReadAt ?? null}
           receiptsVisible={chat?.receiptsVisible ?? false}
         />
+        {activityText ? (
+          <TypingIndicator
+            label={activityText}
+            showAvatar={!!chat?.peer || chat?.type === "group"}
+            avatarLabel={title}
+            avatarSrc={chat?.peer?.image ?? null}
+          />
+        ) : null}
       </div>
 
       {/* Reaction picker — portal, viewport clamped (never overflows) */}

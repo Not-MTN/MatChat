@@ -140,7 +140,7 @@ export function ChatListSidebar({
   const { data: messageHits, isFetching: hitsLoading } = useSearchMessages(
     searchingMessages ? query : "",
   );
-  const hits = searchingMessages ? (messageHits ?? []) : [];
+  const hits = searchingMessages && Array.isArray(messageHits) ? messageHits : [];
 
   const contactCount = contacts?.length ?? 0;
 

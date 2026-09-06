@@ -32,7 +32,7 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
 
   const message = await updateMessageContent(db, messageId, user.id, parsed.data.content);
   if (!message) return notFound("Message");
-  await notifyChat(db, message.chatId, "message-update");
+  await notifyChat(db, message.chatId, "message-update", { message });
   return NextResponse.json(message);
 }
 
@@ -63,7 +63,7 @@ export async function DELETE(req: NextRequest, ctx: { params: Promise<{ id: stri
     console.error("attachment cleanup failed:", err);
   }
 
-  await notifyChat(db, message.chatId, "message-update");
+  await notifyChat(db, message.chatId, "message-update", { message });
 
   return NextResponse.json(message);
 }

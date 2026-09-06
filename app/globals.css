@@ -109,6 +109,10 @@ button {
   background-size: var(--mc-wallpaper-size, auto);
 }
 
+html.dark {
+  color-scheme: dark;
+}
+
 html.day,
 body.day-mode {
   --color-canvas: #e8eef5;
@@ -116,10 +120,13 @@ body.day-mode {
   --color-panel-2: #ffffff;
   --color-elev: #e6edf5;
   --color-bubble-in: #ffffff;
+  --color-bubble-in-2: #f3f6fb;
   --color-ink: #15202f;
   --color-mist: #4d6278;
   --color-fog: #7a8ea3;
   --color-line: rgba(20, 40, 70, 0.12);
+  --color-line-strong: rgba(20, 40, 70, 0.2);
+  color-scheme: light;
 }
 
 .mc-chat-text {
@@ -135,10 +142,19 @@ body.day-mode {
     radial-gradient(900px 700px at 50% 120%, rgba(139, 92, 246, 0.14), transparent 55%);
 }
 
-/* Incoming message bubble — dark charcoal surface */
+/* Incoming message bubble — follows the theme tokens so day mode stays readable.
+   Hardcoded charcoal + dark `text-ink` made the other person's messages vanish. */
 .bubble-in {
-  background: linear-gradient(180deg, #181b26 0%, #1a1e2b 100%);
+  background: linear-gradient(
+    180deg,
+    var(--color-bubble-in) 0%,
+    var(--color-bubble-in-2, var(--color-bubble-in)) 100%
+  );
   color: var(--color-ink);
+}
+html.day .bubble-in,
+body.day-mode .bubble-in {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.05);
 }
 /* Outgoing message bubble — teal-to-green gradient */
 .bubble-out {
@@ -215,6 +231,12 @@ body.day-mode {
 }
 .typing-dot {
   animation: typingDot 1.2s infinite ease-in-out;
+}
+.typing-dots .typing-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.typing-dots .typing-dot:nth-child(3) {
+  animation-delay: 0.3s;
 }
 
 /* Avatar gradients: deterministic color pools assigned in Avatar.tsx */
@@ -300,6 +322,20 @@ body.day-mode {
 .bubble-in .reaction-pill.mine {
   background: rgba(16, 185, 129, 0.22);
   border-color: rgba(16, 185, 129, 0.55);
+}
+html.day .bubble-in .reaction-pill,
+body.day-mode .bubble-in .reaction-pill {
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+html.day .bubble-in .reaction-pill:hover,
+body.day-mode .bubble-in .reaction-pill:hover {
+  background: rgba(15, 23, 42, 0.1);
+}
+html.day .bubble-in .reaction-pill.mine,
+body.day-mode .bubble-in .reaction-pill.mine {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.5);
 }
 .reaction-pill .pill-count {
   font-variant-numeric: tabular-nums;

@@ -1,5 +1,6 @@
 import type { Db } from "./db";
 import { chatParticipantIds } from "./queries";
+import { TYPING_TTL_MS } from "./constants";
 
 /**
  * Server-side realtime fan-out.
@@ -29,11 +30,11 @@ import { chatParticipantIds } from "./queries";
  *      no memory. It is strictly a safety net, so it may run far slower than the
  *      old client poll and still feel instant, because the bus normally wins.
  *
- * Nothing here is a source of truth. An event carries only "something changed in
- * chat X" — never message content. Clients react by refetching through the
- * existing authorized endpoints, so SSE can never become a way to read a chat
- * you are not a participant of. Payloads stay tiny and leak nothing if a stream
- * is somehow held by the wrong user.
+ * An event always names the chat. New/updated messages MAY also carry the row
+ * itself so the recipient can paint it without waiting for a refetch — the
+ * audience is still the chat's participants, resolved at publish time, so this
+ * cannot leak a conversation you are not in. Clients still refetch as a
+ * backstop; the payload is a latency shortcut, not a second authorization path.
  */
 
 /** The kinds of change a client may need to react to. */
@@ -76,6 +77,13 @@ export type RealtimeEvent = {
   audience: string[];
   /** Server clock, milliseconds. Used by the client to drop stale duplicates. */
   at: number;
+  /**
+   * Optional message snapshot for `message` / `message-update` events.
+   *
+   * Same shape the REST endpoints already return. Stripped of `audience` on the
+   * wire (see formatSseFrame). Never sent to anyone who is not a participant.
+   */
+  message?: unknown;
 };
 
 /** What a stream registers with the bus. */
@@ -149,13 +157,16 @@ export function subscriberCount(): number {
  * sending it would disclose chat membership over the wire.
  */
 export function formatSseFrame(event: RealtimeEvent): string {
-  const { type, chatId, at, actorId, actorName, active, kind } = event;
+  const { type, chatId, at, actorId, actorName, active, kind, message } = event;
   const data: Record<string, unknown> = { type, chatId, at };
   if (type === "typing") {
     data.actorId = actorId;
     data.actorName = actorName ?? null;
     data.active = active === true;
     data.kind = kind ?? "typing";
+  }
+  if (message && (type === "message" || type === "message-update")) {
+    data.message = message;
   }
   return `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 }
@@ -170,12 +181,13 @@ export function formatSseFrame(event: RealtimeEvent): string {
 export async function notifyChat(
   db: Db,
   chatId: string,
-  type: RealtimeEventType
+  type: RealtimeEventType,
+  extra?: { message?: unknown }
 ): Promise<void> {
   try {
     const audience = await chatParticipantIds(db, chatId);
     if (audience.length === 0) return;
-    publish({ type, chatId, audience, at: Date.now() });
+    publish({ type, chatId, audience, at: Date.now(), message: extra?.message });
   } catch {
     // Swallowed on purpose — see above.
   }
@@ -206,6 +218,14 @@ export async function notifyTyping(
   try {
     const audience = (await chatParticipantIds(db, chatId)).filter((id) => id !== actor.id);
     if (audience.length === 0) return;
+    rememberTyping({
+      chatId,
+      actorId: actor.id,
+      actorName: actor.name,
+      kind,
+      audience,
+      active,
+    });
     publish({
       type: "typing",
       chatId,
@@ -219,4 +239,93 @@ export async function notifyTyping(
   } catch {
     // A cosmetic hint must never break the request that triggered it.
   }
+}
+
+/**
+ * In-process typing store.
+ *
+ * Same singleton trick as the SSE bus (globalThis, not a module const) so
+ * Next.js re-evaluating this file cannot split publishers from readers. Entries
+ * expire on TYPING_TTL_MS; nothing is written to Postgres — verify.ts §5i
+ * fails the suite if any column name matches `%typing%`.
+ */
+const TYPING_STORE_KEY = "__MATCHAT_TYPING__";
+
+type StoredTyping = {
+  chatId: string;
+  actorId: string;
+  actorName: string;
+  kind: ActivityKind;
+  audience: string[];
+  expiresAt: number;
+};
+
+function typingStore(): Map<string, StoredTyping> {
+  const g = globalThis as Record<string, unknown>;
+  let map = g[TYPING_STORE_KEY] as Map<string, StoredTyping> | undefined;
+  if (!map) {
+    map = new Map();
+    g[TYPING_STORE_KEY] = map;
+  }
+  return map;
+}
+
+function typingKey(chatId: string, actorId: string) {
+  return `${chatId}:${actorId}`;
+}
+
+function rememberTyping(entry: {
+  chatId: string;
+  actorId: string;
+  actorName: string | null;
+  kind: ActivityKind;
+  audience: string[];
+  active: boolean;
+}) {
+  const store = typingStore();
+  const key = typingKey(entry.chatId, entry.actorId);
+  if (!entry.active) {
+    store.delete(key);
+    return;
+  }
+  store.set(key, {
+    chatId: entry.chatId,
+    actorId: entry.actorId,
+    actorName: entry.actorName || "Someone",
+    kind: entry.kind,
+    audience: entry.audience,
+    expiresAt: Date.now() + TYPING_TTL_MS,
+  });
+}
+
+export type TypingAudiencePerson = {
+  id: string;
+  name: string;
+  kind: ActivityKind;
+};
+
+/**
+ * Who is currently typing in chats the caller belongs to.
+ *
+ * Authorization is the stored audience list (the other participants at publish
+ * time). The typist themselves is never in that list, so they cannot read
+ * their own indicator back.
+ */
+export function listTypingForUser(userId: string): Record<string, TypingAudiencePerson[]> {
+  const now = Date.now();
+  const out: Record<string, TypingAudiencePerson[]> = {};
+  const store = typingStore();
+  for (const [key, entry] of store) {
+    if (entry.expiresAt <= now) {
+      store.delete(key);
+      continue;
+    }
+    if (!entry.audience.includes(userId)) continue;
+    (out[entry.chatId] ??= []).push({
+      id: entry.actorId,
+      name: entry.actorName,
+      kind: entry.kind,
+    });
+  }
+  return out;
 }

@@ -209,6 +209,51 @@ function dayLabel(iso: string, now = Date.now()): string {
   });
 }
 
+/**
+ * Telegram-style typing row at the bottom of the thread: bouncing dots in an
+ * incoming bubble, plus the "is typing…" label the header also uses.
+ */
+export function TypingIndicator({
+  label,
+  showAvatar,
+  avatarLabel,
+  avatarSrc,
+}: {
+  label: string;
+  showAvatar: boolean;
+  avatarLabel?: string;
+  avatarSrc?: string | null;
+}) {
+  return (
+    <div
+      data-typing-indicator=""
+      aria-live="polite"
+      className="message-enter mt-2.5 flex w-full justify-start"
+    >
+      {showAvatar ? (
+        <span className="mr-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
+          <span className="mb-0.5">
+            <Avatar label={avatarLabel ?? "?"} src={avatarSrc} size={30} />
+          </span>
+        </span>
+      ) : (
+        <span className="mr-1.5 w-[30px] shrink-0" aria-hidden="true" />
+      )}
+      <div className="inline-flex max-w-[82%] items-end gap-2 sm:max-w-[70%]">
+        <div
+          className="bubble-in typing-dots relative flex items-center gap-1 px-3 py-2.5 shadow-sm"
+          style={{ borderRadius: "var(--radius-bubble, 16px)" }}
+        >
+          <span className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-current" />
+          <span className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-current" />
+          <span className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-current" />
+        </div>
+        <span className="pb-1 text-[12px] font-medium text-accent">{label}</span>
+      </div>
+    </div>
+  );
+}
+
 /** A centred, non-interactive line describing something that happened. */
 export function SystemNotice({ text }: { text: string }) {
   return (

@@ -74,7 +74,14 @@ export async function GET(req: Request) {
 
       // Tell EventSource how long to wait before reconnecting, then confirm the
       // stream is live so the client can stand its polling down immediately.
-      send(`retry: 3000\n\n`);
+      //
+      // The padding comment is load-bearing: many proxies (nginx, the preview
+      // host, CDNs) buffer the first few kilobytes of a response. Without it
+      // the `ready` frame sits in a buffer, the client never marks itself live,
+      // and typing/messages wait on the slow poll. A comment line is ignored
+      // by EventSource.
+      send(`: ${" ".repeat(2048)}\n\n`);
+      send(`retry: 1500\n\n`);
       send(`event: ready\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
 
       // 1. Fast path: same-instance publishes.
@@ -134,10 +141,12 @@ export async function GET(req: Request) {
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",
       // Never cache a stream, and disable nginx-style proxy buffering, which
-      // would hold frames back until the connection ends.
+      // would hold frames back until the connection ends. `identity` stops
+      // gzip/brotli from buffering the whole response before the first byte.
       "Cache-Control": "no-cache, no-store, no-transform",
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
+      "Content-Encoding": "identity",
     },
   });
 }

@@ -253,6 +253,10 @@ export function mediaLabel(type: string): string {
       return "Audio";
     case "document":
       return "Document";
+    case "sticker":
+      return "Sticker";
+    case "gif":
+      return "GIF";
     default:
       return "";
   }
@@ -402,6 +406,8 @@ export function attachmentLabel(a: Pick<MessageAttachment, "type" | "filename" |
     case "video": return "Video";
     case "video_message": return "Video message";
     case "voice": return "Voice message";
+    case "sticker": return "Sticker";
+    case "gif": return "GIF";
     case "audio": return a.filename || "Audio";
     default: return a.filename || "File";
   }

@@ -33,6 +33,7 @@ import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
+import type { GifPick, StickerPick } from "./StickerGifPanels";
 import { useMessageSelection } from "./use-message-selection";
 import { useChatPopovers } from "./use-chat-popovers";
 import {
@@ -607,6 +608,36 @@ export function ChatWindow({
     );
   }, [sendMessage, replyTo, closeAllPopovers, stickToBottom]);
 
+  /**
+   * Stickers and GIFs are hosted media (Google's Noto CDN, GIPHY/Tenor), so
+   * there is nothing to upload — the message just carries the URL + size.
+   */
+  const sendSticker = useCallback((pick: StickerPick) => {
+    sendMedia([{
+      key: "",
+      url: pick.url,
+      type: "sticker",
+      filename: pick.label,
+      size: 0,
+      mimeType: "image/gif",
+      width: pick.width,
+      height: pick.height,
+    }]);
+  }, [sendMedia]);
+
+  const sendGif = useCallback((pick: GifPick) => {
+    sendMedia([{
+      key: "",
+      url: pick.url,
+      type: "gif",
+      filename: pick.label,
+      size: 0,
+      mimeType: "image/gif",
+      width: pick.width,
+      height: pick.height,
+    }]);
+  }, [sendMedia]);
+
   /** Reject files the active storage backend cannot take, before uploading them. */
   const checkSizes = async (files: File[], kind?: UploadKind): Promise<File[]> => {
     const limits = await fetchUploadLimits();
@@ -1159,6 +1190,7 @@ export function ChatWindow({
         <EmojiPickerPanel
           onPick={(char) => reactionFor && reactToMessage(reactionFor, char)}
           quick={QUICK_REACTIONS}
+          recentKind="reaction"
           bodyHeight="min(52vh, 420px)"
           placeholder="Search emoji"
         />
@@ -1404,6 +1436,9 @@ export function ChatWindow({
               inputRef.current?.focus();
             }}
             quick={QUICK_REACTIONS}
+            recentKind="emoji"
+            onPickSticker={sendSticker}
+            onPickGif={sendGif}
             bodyHeight="min(46vh, 400px)"
           />
         </Popover>

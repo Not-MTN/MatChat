@@ -8,7 +8,9 @@
  */
 
 export type UploadKind =
-  | "photo" | "video" | "audio" | "document" | "voice" | "video_message" | "avatar";
+  | "photo" | "video" | "audio" | "document" | "voice" | "video_message" | "avatar"
+  /** Hosted media that is never uploaded — the message carries only the URL. */
+  | "sticker" | "gif";
 
 export interface UploadMeta {
   key: string;

@@ -26,7 +26,7 @@ export function MessageAttachments({
   // Only photos and videos are viewable; audio and documents keep their own
   // affordances. The viewer pages through THIS message's viewable items, so the
   // indices it works with are indices into this list, not into `attachments`.
-  const viewable = attachments.filter((a) => a.type === "photo" || a.type === "video");
+  const viewable = attachments.filter((a) => a.type === "photo" || a.type === "video" || a.type === "gif");
   const openViewer = (a: MessageAttachment) => {
     const at = viewable.findIndex((v) => v.id === a.id);
     if (at >= 0) setViewing(at);
@@ -126,6 +126,45 @@ function AttachmentView({
   onOpen?: (a: MessageAttachment) => void;
 }) {
   switch (a.type) {
+    case "sticker":
+      // Stickers float on the wallpaper with no frame — the artwork IS the message.
+      return (
+        <div className="sticker-media">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={a.url}
+            alt={a.filename ?? "Sticker"}
+            loading="lazy"
+            draggable={false}
+            className="h-[160px] w-[160px] select-none object-contain sm:h-[180px] sm:w-[180px]"
+          />
+        </div>
+      );
+    case "gif": {
+      const ratio = a.width && a.height ? a.width / a.height : 16 / 9;
+      return (
+        <div className="mt-1.5">
+          <button
+            type="button"
+            onClick={() => onOpen?.(a)}
+            aria-label="Open GIF"
+            className="relative block overflow-hidden rounded-xl bg-black/20 ring-1 ring-white/10"
+            style={{ aspectRatio: String(ratio), width: "min(280px, 100%)" }}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={a.url}
+              alt={a.filename ?? "GIF"}
+              loading="lazy"
+              className="h-full w-full object-cover"
+            />
+            <span className="pointer-events-none absolute left-1.5 top-1.5 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-white">
+              GIF
+            </span>
+          </button>
+        </div>
+      );
+    }
     case "photo":
       return (
         <div className="mt-1.5">

@@ -341,3 +341,55 @@ body.day-mode {
 .emoji-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 174, 204, 0.5);
 }
+
+/* Stickers sit directly on the wallpaper (no bubble fill), Telegram-style */
+.sticker-bubble {
+  background: transparent;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.28));
+}
+.sticker-bubble .reaction-pill {
+  background: rgba(0, 0, 0, 0.35);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+.sticker-bubble .reaction-pill.mine {
+  background: rgba(47, 155, 255, 0.55);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+.sticker-bubble .clear-both {
+  margin-top: 6px;
+}
+
+/* Sticker/GIF picker grid tiles */
+.sticker-tile {
+  aspect-ratio: 1 / 1;
+  border-radius: 12px;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+.sticker-tile:hover {
+  transform: scale(1.06);
+  background: rgba(255, 255, 255, 0.06);
+}
+.sticker-tile:active {
+  transform: scale(0.96);
+}
+.gif-tile {
+  break-inside: avoid;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.04);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.gif-tile:hover {
+  transform: scale(1.02);
+  box-shadow: 0 0 0 2px rgba(47, 155, 255, 0.6);
+}
+@keyframes tileShimmer {
+  0% { opacity: 0.35; }
+  50% { opacity: 0.7; }
+  100% { opacity: 0.35; }
+}
+.tile-loading {
+  animation: tileShimmer 1.4s ease-in-out infinite;
+  background: rgba(255, 255, 255, 0.06);
+}

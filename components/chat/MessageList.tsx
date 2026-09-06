@@ -343,11 +343,24 @@ export const Bubble = React.memo(function Bubble({
     </div>
   );
 
+  // A lone sticker with no caption is drawn straight on the wallpaper, like
+  // Telegram: no bubble fill, the time sits in a small floating pill.
+  const stickerOnly =
+    !deleted &&
+    message.attachments.length === 1 &&
+    message.attachments[0].type === "sticker" &&
+    !message.content &&
+    !message.replyTo;
+
   const bubble = (
     <div
       data-bubble={message.id}
-      className={`${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm`}
-      style={radius}
+      className={
+        stickerOnly
+          ? "sticker-bubble relative min-w-0 px-0 py-0"
+          : `${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm`
+      }
+      style={stickerOnly ? undefined : radius}
     >
       {message.pinnedAt && (
         <div
@@ -386,7 +399,15 @@ export const Bubble = React.memo(function Bubble({
           <div className="truncate opacity-80">{previewText(message.replyTo)}</div>
         </button>
       )}
-      {message.attachments.length > 0 ? (
+      {stickerOnly ? (
+        <div className="relative">
+          <MessageAttachments attachments={message.attachments} mine={mine} caption={null} />
+          <span className="sticker-time pointer-events-none absolute -bottom-0.5 right-0 inline-flex select-none items-center gap-1 rounded-full bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-none tracking-wide text-white/90 backdrop-blur-sm">
+            {formatTime(createdAt)}
+            {mine && <DeliveryMark status={status} onRetry={handleRetry} />}
+          </span>
+        </div>
+      ) : message.attachments.length > 0 ? (
         <div className="flex flex-col">
           <MessageAttachments
             attachments={message.attachments}

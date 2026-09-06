@@ -1143,6 +1143,82 @@ export function useUserProfile(userId: string | null) {
   });
 }
 
+/**
+ * Per-participant chat flags (pin / mute / archive / folder).
+ *
+ * One hook for all four because they are one endpoint and one row
+ * (chat_participants) — a separate "archiveChat" mutation would be a second
+ * copy of the same optimistic-update logic. The cached list is patched
+ * immediately (archiving must feel instant) and rolled back if the PATCH fails.
+ * Only the fields named in the payload are touched, so archiving never resets
+ * unread state, mute, pin or the last-message preview.
+ */
+export type ChatFlagPatch = {
+  pinned?: boolean;
+  muted?: boolean;
+  archived?: boolean;
+  folder?: string | null;
+};
+
+export function useUpdateChatFlags() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ chatId, patch }: { chatId: string; patch: ChatFlagPatch }) =>
+      patchJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}`, patch),
+    onMutate: async ({ chatId, patch }) => {
+      await queryClient.cancelQueries({ queryKey: chatKeys.chats });
+      const previous = queryClient.getQueryData<ChatSummary[]>(chatKeys.chats);
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
+        prev?.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                ...(patch.pinned !== undefined ? { isPinned: patch.pinned } : {}),
+                ...(patch.muted !== undefined ? { isMuted: patch.muted } : {}),
+                ...(patch.archived !== undefined ? { isArchived: patch.archived } : {}),
+                ...(patch.folder !== undefined ? { folder: patch.folder } : {}),
+              }
+            : c
+        )
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      // Put the list back exactly as it was: a failed archive must not leave a
+      // chat missing from the inbox.
+      if (context?.previous) queryClient.setQueryData(chatKeys.chats, context.previous);
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/** Remove a chat from the caller's own list (DELETE /api/chats/:id). */
+export function useLeaveChatList() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (chatId: string) =>
+      deleteJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}`),
+    onMutate: async (chatId: string) => {
+      await queryClient.cancelQueries({ queryKey: chatKeys.chats });
+      const previous = queryClient.getQueryData<ChatSummary[]>(chatKeys.chats);
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
+        prev?.filter((c) => c.id !== chatId)
+      );
+      return { previous };
+    },
+    onError: (_err, _chatId, context) => {
+      if (context?.previous) queryClient.setQueryData(chatKeys.chats, context.previous);
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
 /** Find or create a direct chat with someone. */
 export function useCreateChat() {
   const queryClient = useQueryClient();

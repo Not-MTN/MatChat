@@ -1686,6 +1686,234 @@ async function main() {
     );
   }
 
+  // ══ 16. CHAT LIST: SWIPE ACTIONS, MUTE BADGES AND THE ARCHIVE REVEAL ════════
+  // Archive used to be a permanent chip at the top of the sidebar and the swipe
+  // gesture fired off a bare touchend delta (so a vertical scroll could archive
+  // a chat). These assertions drive the real components.
+  section("16. Chat list swipe, mute and pull-down archive");
+
+  {
+    const { ChatList } = await import("../components/chat/ChatList");
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { Providers } = await import("../components/providers");
+    const { DEFAULT_CHAT_PREFS, PREFS_STORAGE_KEY } = await import("../lib/app-prefs");
+
+    const base = {
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: "2026-01-01T12:00:00.000Z",
+      isPinned: false,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      peer: {
+        id: "peer-ana",
+        username: "ana",
+        name: "Ana",
+        displayName: "Ana",
+        image: null,
+        bio: null,
+        isOnline: false,
+        lastSeen: null,
+      },
+    };
+
+    /** Dispatch a touch sequence at the row and report what the API was asked to do. */
+    const touch = async (node: HTMLElement, type: string, x: number, y: number) => {
+      const ev: any = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      const point = { clientX: x, clientY: y };
+      ev.touches = type === "touchend" ? [] : [point];
+      ev.changedTouches = [point];
+      await act(async () => {
+        node.dispatchEvent(ev);
+      });
+    };
+
+    const runSwipe = async (
+      action: string,
+      chat: Record<string, unknown>,
+      path: { from: [number, number]; to: [number, number] }
+    ) => {
+      dom.window.localStorage.setItem(
+        PREFS_STORAGE_KEY,
+        JSON.stringify({ ...DEFAULT_CHAT_PREFS, swipeAction: action })
+      );
+      const calls: { url: string; method: string; body: unknown }[] = [];
+      const realFetch = g.fetch;
+      g.fetch = (async (url: string, init: RequestInit = {}) => {
+        calls.push({
+          url: String(url),
+          method: init.method ?? "GET",
+          body: init.body ? JSON.parse(String(init.body)) : null,
+        });
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }) as unknown as typeof fetch;
+
+      const { host } = await render(
+        el(Providers, null, el(ChatList, { chats: [chat], onSelect: () => {}, onOpen: () => {} }))
+      );
+      const row = host.querySelector("[title]") as HTMLElement;
+      const surface = row.querySelector("div") as HTMLElement;
+      await touch(surface, "touchstart", path.from[0], path.from[1]);
+      await touch(surface, "touchmove", path.to[0], path.to[1]);
+      await touch(surface, "touchend", path.to[0], path.to[1]);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      g.fetch = realFetch;
+      dom.window.localStorage.removeItem(PREFS_STORAGE_KEY);
+      return calls.filter((c) => c.method !== "GET");
+    };
+
+    const left = { from: [300, 200] as [number, number], to: [180, 205] as [number, number] };
+    const down = { from: [300, 200] as [number, number], to: [305, 330] as [number, number] };
+
+    const archived = await runSwipe("archive", { ...base, id: "s1" }, left);
+    check(
+      archived.some((c) => c.method === "PATCH" && (c.body as any)?.archived === true),
+      "swiping left archives when Archive is the configured action",
+      JSON.stringify(archived.map((c) => c.body))
+    );
+
+    const muted = await runSwipe("mute", { ...base, id: "s2" }, left);
+    check(
+      muted.some((c) => c.method === "PATCH" && (c.body as any)?.muted === true),
+      "changing the Settings swipe priority to Mute changes what the swipe does"
+    );
+    check(
+      !muted.some((c) => "archived" in ((c.body as any) ?? {})),
+      "…and the swipe never hard-codes archive behind the user's setting"
+    );
+
+    const unmuted = await runSwipe("mute", { ...base, id: "s3", isMuted: true }, left);
+    check(
+      unmuted.some((c) => (c.body as any)?.muted === false),
+      "swiping an already-muted chat unmutes it"
+    );
+    check(
+      !unmuted.some((c) => "unreadCount" in ((c.body as any) ?? {}) || "readAt" in ((c.body as any) ?? {})),
+      "muting never touches read state — muted != read"
+    );
+
+    const pinned = await runSwipe("pin", { ...base, id: "s4" }, left);
+    check(
+      pinned.some((c) => (c.body as any)?.pinned === true),
+      "the Pin swipe priority is respected too"
+    );
+
+    const scrolled = await runSwipe("archive", { ...base, id: "s5" }, down);
+    check(
+      scrolled.length === 0,
+      "a vertical drag scrolls the list and never fires the swipe action",
+      `requests=${scrolled.length}`
+    );
+
+    // Mute is a notification setting, so a muted chat keeps its unread badge.
+    {
+      const { host } = await render(
+        el(
+          Providers,
+          null,
+          el(ChatList, {
+            chats: [{ ...base, id: "m1", isMuted: true, unreadCount: 6 }],
+            onSelect: () => {},
+            onOpen: () => {},
+          })
+        )
+      );
+      const badge = Array.from(host.querySelectorAll("[aria-label]")).find((n) =>
+        (n.getAttribute("aria-label") ?? "").includes("unread")
+      );
+      check(!!badge && badge.textContent === "6", "a muted chat still shows its exact unread count");
+      check(
+        !!host.querySelector('[aria-label="Muted"]'),
+        "…and is marked muted next to the title instead of hiding the badge"
+      );
+    }
+
+    // The archive row must cost the normal list nothing until it is pulled down.
+    {
+      const realFetch = g.fetch;
+      g.fetch = (async () => ({ ok: true, status: 200, json: async () => [] })) as unknown as typeof fetch;
+      const chats = [
+        { ...base, id: "a1" },
+        { ...base, id: "a2", isArchived: true },
+        { ...base, id: "a3", isArchived: true },
+      ];
+      const { host } = await render(
+        el(
+          Providers,
+          null,
+          el(ChatListSidebar, {
+            chats,
+            onSelect: () => {},
+            onOpen: () => {},
+            onNewChat: () => {},
+            onMenu: () => {},
+            onMyProfile: () => {},
+          })
+        )
+      );
+
+      const rowFor = () =>
+        Array.from(host.querySelectorAll("button")).find((b) =>
+          (b.textContent ?? "").includes("Archived Chats")
+        ) as HTMLElement | undefined;
+      const shell = () => rowFor()?.parentElement as HTMLElement | undefined;
+
+      check(!!rowFor(), "the Archived Chats row exists in the list, above the chats");
+      check(
+        shell()?.style.height === "0px",
+        "…but takes up no list space until it is pulled down",
+        `height=${shell()?.style.height}`
+      );
+      check(
+        rowFor()?.getAttribute("aria-hidden") === "true",
+        "…and is hidden from assistive tech while closed"
+      );
+
+      const scroller = host.querySelector(".overflow-y-auto") as HTMLElement;
+      await touch(scroller, "touchstart", 100, 100);
+      await touch(scroller, "touchmove", 102, 220);
+      check(
+        parseFloat(shell()?.style.height ?? "0") > 0,
+        "pulling the list down reveals the row progressively",
+        `height=${shell()?.style.height}`
+      );
+      await touch(scroller, "touchend", 102, 220);
+      check(
+        shell()?.style.height === "56px",
+        "releasing past the threshold latches it open",
+        `height=${shell()?.style.height}`
+      );
+      check(
+        (rowFor()?.textContent ?? "").includes("2"),
+        "the row reports how many chats are archived"
+      );
+
+      // Opening the archive swaps the list to archived chats only.
+      await act(async () => {
+        rowFor()!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+      check(
+        (host.textContent ?? "").includes("Archived (2)"),
+        "tapping it opens the archived conversations in place, not a separate page"
+      );
+      check(
+        Array.from(host.querySelectorAll("button")).some((b) => (b.textContent ?? "").trim().startsWith("Chats")),
+        "…with a way back to the normal chat list"
+      );
+      g.fetch = realFetch;
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

@@ -828,6 +828,12 @@ export function ChatWindow({
 
   /** The hold timer fired: actually start capture (permission prompt here). */
   const engageRecording = async (pointerId: number, mode: RecordingMode) => {
+    // A real capture is starting: drop the compose keyboard so the mic/permission
+    // UI isn't squeezed by it (holding the mic while typing is never intended).
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      const ae = document.activeElement as HTMLElement;
+      if (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") ae.blur();
+    }
     setDraft("");
     setPendingMode(mode);
     try {
@@ -886,6 +892,16 @@ export function ChatWindow({
         holdTimerRef.current = null;
         holdPointerRef.current = null;
         holdStartRef.current = null;
+        // Hand the gesture back to the browser: with capture still held and
+        // touch-action:none on the button, a scroll that starts here would be
+        // frozen until the finger lifts.
+        try {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          /* pointer already gone */
+        }
       }
       return;
     }
@@ -1889,8 +1905,9 @@ export function ChatWindow({
               <button
                 ref={emojiBtnRef}
                 onClick={toggleEmoji}
+                disabled={sendingMedia || !!recording || !!pendingMode}
                 aria-label="Emoji"
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover-2 ${
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 hover:bg-hover-2 ${
                   emojiOpen ? "bg-hover-2 text-accent" : "text-mist hover:text-ink"
                 }`}
               >
@@ -1913,7 +1930,7 @@ export function ChatWindow({
                 onLostPointerCapture={holdEnd}
                 onContextMenu={(e) => e.preventDefault()}
                 style={{ touchAction: "none" }}
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+                className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 [-webkit-touch-callout:none] ${
                   recording
                     ? "bg-danger/15 text-danger"
                     : cancelArmed

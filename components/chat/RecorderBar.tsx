@@ -267,6 +267,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
     }, [mode, initialStream]);
 
     function stopAndSendInternal() {
+      if (sentRef.current || disposedRef.current) return;
       const recorder = recorderRef.current;
       if (!recorder) return;
       if (recorder.state === "inactive") return;
@@ -285,8 +286,11 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
     // release intent is stashed in pendingRelease and honoured the moment the
     // recorder flips to "recording" (see the start effect).
     function requestStopForSend() {
+      if (sentRef.current || disposedRef.current) return;
       const recorder = recorderRef.current;
       if (!recorder || recorder.state === "inactive") {
+        // Not live yet: remember the release so the start effect sends as soon
+        // as the recorder is running.
         pendingRelease.current = true;
         return;
       }
@@ -298,6 +302,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
     }
 
     function requestStopForCancel() {
+      if (sentRef.current || disposedRef.current) return;
       pendingCancel.current = true;
       sentRef.current = true; // suppress onstop -> onSend
       const recorder = recorderRef.current;

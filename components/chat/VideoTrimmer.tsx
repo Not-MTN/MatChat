@@ -58,6 +58,14 @@ export function VideoTrimmer({
   const [previewing, setPreviewing] = useState(false);
 
   const mimeType = useMemo(() => pickMimeType(), []);
+  /** Trim re-encodes frames via canvas.captureStream — absent on iOS Safari. */
+  const canReencode = useMemo(
+    () =>
+      typeof MediaRecorder !== "undefined" &&
+      typeof HTMLCanvasElement !== "undefined" &&
+      typeof HTMLCanvasElement.prototype.captureStream === "function",
+    []
+  );
 
   const loadUrl = useMemo(() => URL.createObjectURL(file), [file]);
 
@@ -155,7 +163,7 @@ export function VideoTrimmer({
   /** Re-encode the [start, end) segment into a new file. */
   const saveTrim = async () => {
     const v = videoRef.current;
-    if (!v || !mimeType || duration <= 0) return;
+    if (!v || !mimeType || !canReencode || duration <= 0) return;
     const start = trim.start;
     const end = Math.min(trim.end, duration);
     if (end - start < 0.15) {
@@ -187,6 +195,10 @@ export function VideoTrimmer({
           if (Ctor) {
             const ctx2 = new Ctor();
             const node = ctx2.createMediaElementSource(v);
+            // A media-element source routes the element's audio through the
+            // graph — without this the preview would go silent. Volume stays at
+            // the element's own control.
+            node.connect(ctx2.destination);
             audioRef.current = { ctx: ctx2, node };
           }
         }
@@ -299,7 +311,7 @@ export function VideoTrimmer({
         <button
           type="button"
           onClick={saveTrim}
-          disabled={!usable || working}
+          disabled={!usable || !canReencode || working}
           className="rounded-full bg-accent px-4 py-1.5 text-sm font-bold transition-transform hover:scale-105 active:scale-95 disabled:opacity-40"
         >
           {working ? "Trimming…" : "Save trim"}
@@ -407,9 +419,10 @@ export function VideoTrimmer({
                 >
                   Reset
                 </button>
-                {!mimeType && (
+                {!canReencode && (
                   <span className="text-xs text-danger">
-                    Your browser can&apos;t re-encode video, so trimming is disabled.
+                    Your browser can&apos;t re-encode video, so trimming is disabled here
+                    (preview still works).
                   </span>
                 )}
                 {previewing && (

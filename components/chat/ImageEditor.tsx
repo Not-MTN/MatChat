@@ -73,9 +73,30 @@ export function ImageEditor({
   const [canRedoState, setCanRedo] = useState(false);
 
   // History: image-data snapshots, captured right BEFORE an operation commits.
+  // ImageData remembers its own width/height, so undoing across a resize
+  // (crop/rotate) can restore the previous canvas dimensions exactly.
   const undoStack = useRef<ImageData[]>([]);
   const redoStack = useRef<ImageData[]>([]);
   const [, force] = useState(0);
+
+  /** Capture the whole current backing canvas. */
+  const captureImageData = useCallback(() => {
+    const work = workRef.current;
+    const ctx = ctxRef.current;
+    if (!work || !ctx) return null;
+    return ctx.getImageData(0, 0, work.width, work.height);
+  }, []);
+
+  /** Replace the backing canvas content + dimensions with a snapshot. */
+  const applyImageData = useCallback((data: ImageData) => {
+    const work = workRef.current;
+    if (!work) return;
+    work.width = data.width;
+    work.height = data.height;
+    const fresh = work.getContext("2d");
+    ctxRef.current = fresh;
+    if (fresh) fresh.putImageData(data, 0, 0);
+  }, []);
 
   /** Mirror stack sizes into reactive booleans (call after any mutation). */
   const refreshHistoryState = () => {
@@ -93,26 +114,32 @@ export function ImageEditor({
     const maxW = Math.min(window.innerWidth - 24, 920);
     const maxH = window.innerHeight - 210;
     const scale = Math.min(1, maxW / work.width, maxH / work.height);
+    const cssW = Math.max(1, Math.round(work.width * scale));
+    const cssH = Math.max(1, Math.round(work.height * scale));
     scaleRef.current = scale;
     setDisplayScale(scale);
-    display.width = Math.max(1, Math.round(work.width * scale));
-    display.height = Math.max(1, Math.round(work.height * scale));
-    setCanvasSize({ w: display.width, h: display.height });
+    setCanvasSize({ w: cssW, h: cssH });
+    // Draw at devicePixelRatio so the preview is crisp on phones/tablets
+    // (2–3× screens); the element is styled back to the CSS size.
+    const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+    display.width = Math.max(1, Math.round(cssW * dpr));
+    display.height = Math.max(1, Math.round(cssH * dpr));
+    display.style.width = `${cssW}px`;
+    display.style.height = `${cssH}px`;
     dctx.imageSmoothingEnabled = true;
     dctx.imageSmoothingQuality = "high";
     dctx.drawImage(work, 0, 0, display.width, display.height);
   }, []);
 
   const snapshot = useCallback(() => {
-    const work = workRef.current;
-    const ctx = ctxRef.current;
-    if (!work || !ctx) return;
-    undoStack.current.push(ctx.getImageData(0, 0, work.width, work.height));
+    const data = captureImageData();
+    if (!data) return;
+    undoStack.current.push(data);
     if (undoStack.current.length > MAX_UNDO) undoStack.current.shift();
     redoStack.current = [];
     refreshHistoryState();
     force((n) => n + 1);
-  }, []);
+  }, [captureImageData]);
 
   // Load the original into the working canvas (scaled down for mobile memory).
   useEffect(() => {
@@ -152,30 +179,28 @@ export function ImageEditor({
   }, [ready, redraw, tool]);
 
   const undo = useCallback(() => {
-    const work = workRef.current;
-    const ctx = ctxRef.current;
     const prev = undoStack.current.pop();
-    if (!work || !ctx || !prev) return;
-    redoStack.current.push(ctx.getImageData(0, 0, work.width, work.height));
-    ctx.putImageData(prev, 0, 0);
+    if (!prev) return;
+    const current = captureImageData();
+    if (current) redoStack.current.push(current);
+    applyImageData(prev);
     setDirty(true);
     refreshHistoryState();
     force((n) => n + 1);
     redraw();
-  }, [redraw]);
+  }, [redraw, captureImageData, applyImageData]);
 
   const redo = useCallback(() => {
-    const work = workRef.current;
-    const ctx = ctxRef.current;
     const next = redoStack.current.pop();
-    if (!work || !ctx || !next) return;
-    undoStack.current.push(ctx.getImageData(0, 0, work.width, work.height));
-    ctx.putImageData(next, 0, 0);
+    if (!next) return;
+    const current = captureImageData();
+    if (current) undoStack.current.push(current);
+    applyImageData(next);
     setDirty(true);
     refreshHistoryState();
     force((n) => n + 1);
     redraw();
-  }, [redraw]);
+  }, [redraw, captureImageData, applyImageData]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -197,17 +222,46 @@ export function ImageEditor({
   /** Map a pointer position on the display canvas to backing coordinates. */
   const toBacking = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     const display = displayRef.current;
-    if (!display) return null;
+    const work = workRef.current;
+    if (!display || !work) return null;
     const rect = display.getBoundingClientRect();
-    const px = ((e.clientX - rect.left) / rect.width) * display.width;
-    const py = ((e.clientY - rect.top) / rect.height) * display.height;
-    return { x: px / scaleRef.current, y: py / scaleRef.current };
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const fx = (e.clientX - rect.left) / rect.width;
+    const fy = (e.clientY - rect.top) / rect.height;
+    return {
+      x: Math.min(work.width, Math.max(0, fx * work.width)),
+      y: Math.min(work.height, Math.max(0, fy * work.height)),
+    };
   }, []);
 
   const drawing = useRef(false);
   const drawStart = useRef<{ x: number; y: number } | null>(null);
 
   // ── Brush ──────────────────────────────────────────────────────────────────
+  // Each stroke is committed to the backing canvas, and drawn in parallel onto
+  // the DISPLAY canvas so the user sees the line grow under their finger/pen
+  // instead of only after release.
+  const brushCtxs = () => {
+    const work = workRef.current;
+    const display = displayRef.current;
+    if (!work || !display) return null;
+    const wctx = ctxRef.current;
+    const dctx = display.getContext("2d");
+    if (!wctx || !dctx) return null;
+    const k = display.width / work.width;
+    dctx.save();
+    dctx.setTransform(k, 0, 0, k, 0, 0);
+    const setup = (ctx: CanvasRenderingContext2D, lineWidth: number) => {
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lineWidth;
+    };
+    setup(wctx, strokeW);
+    setup(dctx, strokeW * k);
+    return { wctx, dctx };
+  };
   const startBrush = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (tool !== "brush" || !ctxRef.current) return;
     const p = toBacking(e);
@@ -216,24 +270,31 @@ export function ImageEditor({
     drawing.current = true;
     drawStart.current = p;
     snapshot();
-    const ctx = ctxRef.current;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = color;
-    ctx.fillStyle = color;
-    ctx.lineWidth = strokeW;
-    ctx.beginPath();
-    ctx.moveTo(p.x, p.y);
-    ctx.lineTo(p.x + 0.01, p.y + 0.01);
-    ctx.stroke();
+    const pair = brushCtxs();
+    if (!pair) return;
+    const begin = (ctx: CanvasRenderingContext2D) => {
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + 0.01, p.y + 0.01);
+      ctx.stroke();
+    };
+    begin(pair.wctx);
+    begin(pair.dctx);
+    pair.dctx.restore();
   };
   const moveBrush = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!drawing.current || !ctxRef.current) return;
     const p = toBacking(e);
     if (!p) return;
-    const ctx = ctxRef.current;
-    ctx.lineTo(p.x, p.y);
-    ctx.stroke();
+    const pair = brushCtxs();
+    if (!pair) return;
+    const step = (ctx: CanvasRenderingContext2D) => {
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    };
+    step(pair.wctx);
+    step(pair.dctx);
+    pair.dctx.restore();
   };
   const endBrush = () => {
     if (!drawing.current) return;

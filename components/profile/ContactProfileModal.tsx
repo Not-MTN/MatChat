@@ -61,7 +61,7 @@ export function ContactProfileModal({
           <button
             onClick={onClose}
             aria-label="Close profile"
-            className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink"
+            className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
           >
             <X />
           </button>
@@ -79,7 +79,7 @@ export function ContactProfileModal({
                 {name}
               </h2>
               {profile?.pronouns ? (
-                <span className="rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[11px] font-medium text-mist">
+                <span className="rounded-md bg-hover-2 px-1.5 py-0.5 text-[11px] font-medium text-mist">
                   {profile.pronouns}
                 </span>
               ) : null}
@@ -96,7 +96,7 @@ export function ContactProfileModal({
 
             <span
               className={`mt-2 flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
-                online ? "bg-online/10 text-online" : "bg-white/[0.05] text-mist"
+                online ? "bg-online/10 text-online" : "bg-hover-2 text-mist"
               }`}
             >
               <span className={`h-1.5 w-1.5 rounded-full ${online ? "bg-online" : "bg-fog"}`} />
@@ -120,7 +120,7 @@ export function ContactProfileModal({
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={(e) => e.stopPropagation()}
-                    className="inline-flex max-w-[220px] items-center gap-1.5 truncate rounded-full bg-panel-2 px-2.5 py-1 text-accent transition-colors hover:bg-white/[0.06]"
+                    className="inline-flex max-w-[220px] items-center gap-1.5 truncate rounded-full bg-panel-2 px-2.5 py-1 text-accent transition-colors hover:bg-hover-2"
                   >
                     <LinkGlyph /> <span className="truncate">{displayWebsite(profile.website)}</span>
                   </a>
@@ -160,7 +160,7 @@ export function ContactProfileModal({
                   disabled={setBlocked.isPending}
                   className={`mt-2 w-full rounded-xl border py-2 text-sm font-semibold transition-colors disabled:opacity-50 ${
                     profile.blocked
-                      ? "border-line text-ink hover:bg-white/[0.06]"
+                      ? "border-line text-ink hover:bg-hover-2"
                       : "border-danger/40 text-danger hover:bg-danger/10"
                   }`}
                 >

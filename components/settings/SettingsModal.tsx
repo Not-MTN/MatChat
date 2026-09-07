@@ -21,8 +21,10 @@ import {
   APP_ICON_HUES,
   MAX_SAVED_ACCOUNTS,
   NAME_COLORS,
+  NAME_COLORS_DAY,
   WALLPAPERS,
   removeSavedAccount,
+  shouldUseNight,
   upsertSavedAccount,
   type AppIconId,
   type AutoDeleteAway,
@@ -104,7 +106,7 @@ function SettingsPanel({
             {page !== "home" && (
               <button
                 onClick={() => setPage(page === "blocked" || page === "devices" ? "privacy" : page === "themes" ? "chat" : "home")}
-                className="flex h-8 w-8 items-center justify-center rounded-full text-mist hover:bg-white/[0.06] hover:text-ink"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-mist hover:bg-hover-2 hover:text-ink"
                 aria-label="Back"
               >
                 <BackGlyph />
@@ -115,7 +117,7 @@ function SettingsPanel({
           <button
             onClick={onClose}
             aria-label="Close settings"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
           >
             <XGlyph />
           </button>
@@ -167,7 +169,7 @@ function HomePage({
     <div className="space-y-3">
       <button
         onClick={onOpenEditProfile}
-        className="flex w-full items-center gap-3 rounded-2xl border border-line bg-panel-2 px-3 py-3 text-left hover:bg-white/[0.04]"
+        className="flex w-full items-center gap-3 rounded-2xl border border-line bg-panel-2 px-3 py-3 text-left hover:bg-hover"
       >
         <Avatar label={me ? userLabel(me) : "me"} src={me?.image} size={52} online={me?.isOnline} />
         <span className="min-w-0 flex-1">
@@ -346,7 +348,7 @@ function AccountForm({
           </Field>
           <Field label="Personal channel">
             {me?.personalChannel ? (
-              <div className="flex items-center justify-between rounded-xl bg-black/20 px-3 py-2">
+              <div className="flex items-center justify-between rounded-xl bg-inset px-3 py-2">
                 <span className="text-sm text-ink">{me.personalChannel.name}</span>
                 <button onClick={() => setChannel(null)} className="text-xs text-danger">
                   Remove
@@ -418,7 +420,7 @@ function AccountForm({
               }
               setAddOpen(true);
             }}
-            className="mt-3 w-full rounded-xl border border-line py-2.5 text-sm font-semibold text-ink hover:bg-white/[0.04]"
+            className="mt-3 w-full rounded-xl border border-line py-2.5 text-sm font-semibold text-ink hover:bg-hover"
           >
             Add account
           </button>
@@ -447,11 +449,43 @@ function AccountForm({
 
 function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
   const { prefs, setPrefs } = usePrefs();
+  const night = shouldUseNight(prefs);
+  const nameColors = night ? NAME_COLORS : NAME_COLORS_DAY;
   return (
     <div className="space-y-5">
       <section>
         <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Appearance</h3>
         <div className="space-y-4 rounded-2xl border border-line bg-panel-2 p-4">
+          {/*
+            Colour theme. Telegram offers Day / Night as two preview cards
+            rather than a "switch to…" toggle, so you can see what you are
+            choosing. While auto-night is on the choice is made by the clock,
+            so the cards show the current result and explain why.
+          */}
+          <div>
+            <div className="mb-2 flex items-baseline justify-between">
+              <span className="text-sm font-medium text-ink">Color theme</span>
+              {prefs.autoNight && (
+                <span className="text-[12px] text-fog">Auto · {night ? "night" : "day"} until {night ? "7am" : "7pm"}</span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Color theme">
+              <ThemeCard
+                label="Day"
+                mode="day"
+                selected={!night}
+                disabled={prefs.autoNight}
+                onSelect={() => setPrefs({ theme: "day", autoNight: false })}
+              />
+              <ThemeCard
+                label="Night"
+                mode="dark"
+                selected={night}
+                disabled={prefs.autoNight}
+                onSelect={() => setPrefs({ theme: "dark", autoNight: false })}
+              />
+            </div>
+          </div>
           <div>
             <div className="mb-1 flex justify-between text-sm text-ink">
               <span>Text size</span>
@@ -473,8 +507,12 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
                 <button
                   key={w.id}
                   onClick={() => setPrefs({ wallpaper: w.id as WallpaperId })}
-                  className={`h-14 rounded-xl border ${prefs.wallpaper === w.id ? "border-accent ring-2 ring-accent/40" : "border-line"}`}
-                  style={{ backgroundImage: w.css, backgroundSize: w.id === "dots" ? "12px 12px" : "cover" }}
+                  aria-label={w.label}
+                  aria-pressed={prefs.wallpaper === w.id}
+                  className={`h-14 rounded-xl border bg-canvas ${prefs.wallpaper === w.id ? "border-accent ring-2 ring-accent/40" : "border-line"}`}
+                  // Preview in the theme that is actually on screen, so the
+                  // swatch matches what the chat will look like.
+                  style={{ backgroundImage: night ? w.css : w.dayCss, backgroundSize: w.id === "dots" ? "12px 12px" : "cover" }}
                   title={w.label}
                 />
               ))}
@@ -483,25 +521,20 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
           <div>
             <div className="mb-2 text-sm font-medium text-ink">Name color</div>
             <div className="flex gap-2">
-              {(Object.keys(NAME_COLORS) as NameColorId[]).map((id) => (
+              {(Object.keys(nameColors) as NameColorId[]).map((id) => (
                 <button
                   key={id}
                   onClick={() => setPrefs({ nameColor: id })}
-                  className={`h-8 w-8 rounded-full ${prefs.nameColor === id ? "ring-2 ring-white" : ""}`}
-                  style={{ background: NAME_COLORS[id] }}
+                  className={`h-8 w-8 rounded-full ring-offset-2 ring-offset-panel-2 transition-shadow ${prefs.nameColor === id ? "ring-2 ring-accent" : ""}`}
+                  style={{ background: nameColors[id] }}
                   aria-label={id}
+                  aria-pressed={prefs.nameColor === id}
                 />
               ))}
             </div>
           </div>
-          <button
-            onClick={() => setPrefs({ theme: prefs.theme === "day" ? "dark" : "day" })}
-            className="w-full rounded-xl bg-white/[0.06] py-2 text-sm font-medium text-ink"
-          >
-            Switch to {prefs.theme === "day" ? "Night" : "Day"} mode
-          </button>
           <button onClick={onThemes} className="w-full text-left text-sm text-accent">
-            Browse themes
+            Browse wallpapers
           </button>
           <SelectRow
             label="Message corners"
@@ -612,22 +645,89 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
   );
 }
 
+/**
+ * Miniature chat preview used to pick Day or Night. Painted with literal
+ * colours — not the theme tokens — because each card must show its own theme
+ * regardless of which one is currently applied to the page.
+ */
+function ThemeCard({
+  label,
+  mode,
+  selected,
+  disabled,
+  onSelect,
+}: {
+  label: string;
+  mode: "day" | "dark";
+  selected: boolean;
+  disabled?: boolean;
+  onSelect: () => void;
+}) {
+  const day = mode === "day";
+  const palette = day
+    ? { canvas: "#dfe7ef", inBubble: "#ffffff", outBubble: "#effdde", ink: "#000000", panel: "#ffffff", accent: "#3390ec" }
+    : { canvas: "#0b0d14", inBubble: "#1e232f", outBubble: "#10B981", ink: "#f0f2f5", panel: "#12141c", accent: "#10B981" };
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      aria-label={`${label} theme`}
+      onClick={onSelect}
+      className={`overflow-hidden rounded-2xl border text-left transition-shadow ${
+        selected ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-line-strong"
+      } ${disabled ? "opacity-60" : ""}`}
+    >
+      <div className="relative h-[84px] w-full p-2.5" style={{ background: palette.canvas }}>
+        <span
+          className="absolute left-2.5 top-2.5 block h-5 w-[58%] rounded-[10px] rounded-bl-[4px]"
+          style={{ background: palette.inBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
+        />
+        <span
+          className="absolute right-2.5 top-[34px] block h-5 w-[50%] rounded-[10px] rounded-br-[4px]"
+          style={{ background: palette.outBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
+        />
+        <span
+          className="absolute bottom-2 left-2.5 right-2.5 flex h-6 items-center justify-end rounded-full pr-1"
+          style={{ background: palette.panel, boxShadow: "0 1px 2px rgba(16,35,47,0.12)" }}
+        >
+          <span className="block h-4 w-4 rounded-full" style={{ background: palette.accent }} />
+        </span>
+      </div>
+      <div className="flex items-center justify-between px-3 py-2">
+        <span className="text-sm font-medium text-ink">{label}</span>
+        <span
+          aria-hidden
+          className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+            selected ? "border-accent bg-accent text-white" : "border-line-strong text-transparent"
+          }`}
+        >
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="m5 12 5 5L20 7" />
+          </svg>
+        </span>
+      </div>
+    </button>
+  );
+}
+
 function ThemesPage() {
   const { prefs, setPrefs } = usePrefs();
-  const themes: { id: WallpaperId; label: string }[] = WALLPAPERS.map((w) => ({ id: w.id, label: w.label }));
+  const night = shouldUseNight(prefs);
   return (
     <div className="grid grid-cols-2 gap-3">
-      {themes.map((t) => (
+      {WALLPAPERS.map((w) => (
         <button
-          key={t.id}
-          onClick={() => setPrefs({ wallpaper: t.id })}
-          className={`overflow-hidden rounded-2xl border p-2 text-left ${prefs.wallpaper === t.id ? "border-accent" : "border-line"}`}
+          key={w.id}
+          onClick={() => setPrefs({ wallpaper: w.id })}
+          aria-pressed={prefs.wallpaper === w.id}
+          className={`overflow-hidden rounded-2xl border p-2 text-left ${prefs.wallpaper === w.id ? "border-accent ring-2 ring-accent/40" : "border-line"}`}
         >
           <div
-            className="mb-2 h-16 rounded-xl"
-            style={{ backgroundImage: WALLPAPERS.find((w) => w.id === t.id)?.css }}
+            className="mb-2 h-16 rounded-xl bg-canvas"
+            style={{ backgroundImage: night ? w.css : w.dayCss, backgroundSize: w.id === "dots" ? "12px 12px" : "cover" }}
           />
-          <div className="text-sm font-medium text-ink">{t.label}</div>
+          <div className="text-sm font-medium text-ink">{w.label}</div>
         </button>
       ))}
     </div>
@@ -750,14 +850,14 @@ function PrivacyPage({
               />
             </Field>
           </div>
-          <button onClick={onBlocked} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-ink hover:bg-white/[0.04]">
+          <button onClick={onBlocked} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-ink hover:bg-hover">
             Blocked users <ChevronGlyph />
           </button>
-          <button onClick={onDevices} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-ink hover:bg-white/[0.04]">
+          <button onClick={onDevices} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-ink hover:bg-hover">
             Devices <ChevronGlyph />
           </button>
           {onOpenSecurity && (
-            <button onClick={onOpenSecurity} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-accent hover:bg-white/[0.04]">
+            <button onClick={onOpenSecurity} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-accent hover:bg-hover">
               Password & sessions
               <ChevronGlyph />
             </button>
@@ -781,7 +881,7 @@ function PrivacyPage({
               <div key={item.key} className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
                 <div className="text-sm font-medium text-ink">{item.title}</div>
                 <div className="mb-2 mt-0.5 text-[12px] leading-snug text-mist">{item.hint}</div>
-                <div className="grid grid-cols-3 gap-1 rounded-xl bg-black/20 p-1">
+                <div className="grid grid-cols-3 gap-1 rounded-xl bg-inset p-1">
                   {(["everyone", "contacts", "nobody"] as PrivacyWho[]).map((scope) => (
                     <button
                       key={scope}
@@ -929,7 +1029,7 @@ function DevicesPage() {
 
 function NavRow({ label, hint, onClick }: { label: string; hint: string; onClick: () => void }) {
   return (
-    <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line bg-panel-2 px-4 py-3 text-left hover:bg-white/[0.04]">
+    <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line bg-panel-2 px-4 py-3 text-left hover:bg-hover">
       <span className="min-w-0 flex-1">
         <span className="block text-[15px] font-medium text-ink">{label}</span>
         <span className="block text-xs text-fog">{hint}</span>
@@ -1085,7 +1185,7 @@ function NotificationsPage() {
               aria-checked={subscribed}
               aria-label="Background notifications"
               className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-40 ${
-                subscribed ? "bg-accent" : "bg-white/[0.12]"
+                subscribed ? "bg-accent" : "bg-pressed"
               }`}
             >
               <span
@@ -1123,7 +1223,7 @@ function ToggleRow({
         role="switch"
         aria-checked={checked}
         aria-label={title}
-        className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-white/[0.12]"}`}
+        className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-pressed"}`}
       >
         <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? "left-[22px]" : "left-0.5"}`} />
       </button>

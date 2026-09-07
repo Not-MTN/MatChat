@@ -34,7 +34,7 @@ export function EditProfileModal({ open, onClose }: { open: boolean; onClose: ()
           <button
             onClick={onClose}
             aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
           >
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
           </button>
@@ -132,7 +132,7 @@ function Editor({
           <div className="mt-1 flex items-center gap-2">
             <span className="max-w-[220px] truncate text-[16px] font-bold text-ink">{label}</span>
             {pronounText && (
-              <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[11px] font-medium text-mist">
+              <span className="rounded-md bg-hover-2 px-1.5 py-0.5 text-[11px] font-medium text-mist">
                 {pronounText}
               </span>
             )}
@@ -198,7 +198,7 @@ function Editor({
       <button
         onClick={save}
         disabled={saving || !hasChanges}
-        className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white shadow-[0_8px_24px_-8px_rgba(16,185,129,0.6)] transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
+        className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
       >
         {saving ? "Saving…" : hasChanges ? "Save changes" : "No changes to save"}
       </button>

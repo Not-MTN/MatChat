@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import "./globals.css";
-import { Toaster } from "sonner";
 import { Providers } from "@/components/providers";
+import { ThemedToaster } from "@/components/ThemedToaster";
+import { PREFS_STORAGE_KEY } from "@/lib/app-prefs";
 
 export const metadata: Metadata = {
   title: "MatChat",
@@ -11,12 +12,32 @@ export const metadata: Metadata = {
   icons: { icon: "/icon-192.png", apple: "/icon-192.png" },
 };
 
+/**
+ * Applies the saved day/night choice before the first paint.
+ *
+ * Preferences live in localStorage, which the server cannot read, so the HTML
+ * always ships as `.dark`. Without this, a day-mode user saw the dark theme
+ * flash on every load until PrefsProvider's effect ran after hydration. The
+ * script is deliberately tiny, dependency-free and mirrors `shouldUseNight`
+ * in lib/app-prefs.ts (auto-night = 19:00–07:00); it must be kept in sync
+ * with that function.
+ */
+const THEME_BOOT_SCRIPT = `(function(){try{var p=JSON.parse(localStorage.getItem(${JSON.stringify(
+  PREFS_STORAGE_KEY,
+)})||"{}");var n=p.autoNight?(function(){var h=new Date().getHours();return h<7||h>=19})():p.theme!=="day";var c=document.documentElement.classList;c.toggle("day",!n);c.toggle("dark",n);}catch(e){}})();`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className="dark">
+    // suppressHydrationWarning: the boot script may legitimately change the
+    // class on <html> before React hydrates; React must not treat that as a
+    // mismatch to repair.
+    <html lang="en" className="dark" suppressHydrationWarning>
       <body className="font-sans antialiased bg-canvas text-ink">
-        <Providers>{children}</Providers>
-        <Toaster position="top-center" richColors closeButton theme="dark" toastOptions={{ style: { background: "#15202f", border: "1px solid rgba(148,174,204,0.16)", color: "#eef2f7" } }} />
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
+        <Providers>
+          {children}
+          <ThemedToaster />
+        </Providers>
       </body>
     </html>
   );

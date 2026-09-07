@@ -365,7 +365,7 @@ function TwoStepGate({ enabled }: { enabled: boolean }) {
 function EmptyState({ hasError }: { hasError?: boolean }) {
   return (
     <div className="chat-backdrop flex h-full flex-1 flex-col items-center justify-center px-8 text-center">
-      <div className="flex h-20 w-20 items-center justify-center rounded-[26px] bg-accent text-white shadow-[0_18px_50px_-12px_rgba(16,185,129,0.7)]">
+      <div className="flex h-20 w-20 items-center justify-center rounded-[26px] bg-accent text-white glow-accent-xl">
         <svg width="40" height="40" viewBox="0 0 24 24" fill="currentColor">
           <path d="M12 1 3 6v6c0 5 3.8 9.3 9 11 5.2-1.7 9-6 9-11V6L12 1z" opacity="0.95" />
         </svg>

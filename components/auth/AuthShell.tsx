@@ -13,7 +13,7 @@ export function AuthShell({
     <div className="auth-backdrop flex min-h-dvh flex-col overflow-y-auto px-4 py-10 text-ink">
       <div className="m-auto w-full max-w-[400px]">
         <div className="flex flex-col items-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-[20px] bg-accent text-white shadow-[0_16px_44px_-10px_rgba(16,185,129,0.7)]">
+          <div className="flex h-16 w-16 items-center justify-center rounded-[20px] bg-accent text-white glow-accent-xl">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor">
               <path d="M12 1 3 6v6c0 5 3.8 9.3 9 11 5.2-1.7 9-6 9-11V6L12 1z" opacity="0.95" />
             </svg>
@@ -24,7 +24,7 @@ export function AuthShell({
           <p className="mt-1 text-sm text-mist">Better chats. Closer people.</p>
         </div>
 
-        <div className="modal-in mt-8 rounded-3xl border border-line bg-panel/90 p-6 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.7)] backdrop-blur-xl sm:p-8">
+        <div className="modal-in mt-8 rounded-3xl border border-line bg-panel/90 p-6 shadow-modal backdrop-blur-xl sm:p-8">
           {children}
         </div>
 

@@ -52,7 +52,7 @@ export function MenuDrawer({
 
   return (
     <div className="fixed inset-0 z-50">
-      <div className="fade-in absolute inset-0 bg-black/50 backdrop-blur-[1px]" onClick={onClose} />
+      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[1px]" onClick={onClose} />
 
       <aside
         className="absolute inset-y-0 left-0 flex w-[min(340px,90vw)] flex-col bg-panel shadow-2xl"
@@ -68,7 +68,7 @@ export function MenuDrawer({
             onEditProfile();
             onClose();
           }}
-          className="group flex items-center gap-3 border-b border-line px-4 py-4 text-left transition-colors hover:bg-white/[0.04]"
+          className="group flex items-center gap-3 border-b border-line px-4 py-4 text-left transition-colors hover:bg-hover"
         >
           <Avatar label={me ? userLabel(me) : "me"} src={me?.image} size={56} online={me?.isOnline} />
           <div className="min-w-0 flex-1">
@@ -134,7 +134,7 @@ function MenuRow({
   return (
     <button
       onClick={onClick}
-      className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left transition-colors hover:bg-white/[0.04] active:bg-white/[0.06]"
+      className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left transition-colors hover:bg-hover active:bg-hover-2"
     >
       <span
         className={`flex h-9 w-9 items-center justify-center rounded-xl ${

@@ -272,7 +272,7 @@ export function ChatListSidebar({
                   : "Archived chats"
               }
               style={{ height: ARCHIVE_ROW_HEIGHT }}
-              className="mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 text-left transition-colors hover:bg-white/[0.04] active:bg-white/[0.06]"
+              className="mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 text-left transition-colors hover:bg-hover active:bg-hover-2"
             >
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-elev text-mist">
                 <ArchiveGlyph />
@@ -281,7 +281,7 @@ export function ChatListSidebar({
                 Archived Chats
               </span>
               {archivedCount ? (
-                <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white/[0.14] px-1.5 text-[11px] font-semibold tabular-nums text-mist">
+                <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-pressed px-1.5 text-[11px] font-semibold tabular-nums text-mist">
                   {archivedCount}
                 </span>
               ) : null}
@@ -306,7 +306,7 @@ export function ChatListSidebar({
                     <button
                       onClick={() => startChat(c)}
                       disabled={createChat.isPending}
-                      className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-white/[0.04] active:bg-white/[0.05] disabled:opacity-60"
+                      className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-hover active:bg-hover-2 disabled:opacity-60"
                     >
                       <Avatar label={title} src={c.image} size={46} online={c.isOnline} />
                       <span className="min-w-0 flex-1">
@@ -399,7 +399,7 @@ export function ChatListSidebar({
       {/* Footer: my profile */}
       <button
         onClick={onMyProfile}
-        className="mx-2 mb-2 flex items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-white/[0.04] active:bg-white/[0.05]"
+        className="mx-2 mb-2 flex items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-hover active:bg-hover-2"
       >
         <Avatar label={meName || "me"} src={me?.image} size={42} online={meOnline} />
         <span className="min-w-0 flex-1">
@@ -438,7 +438,7 @@ function MessageHitRow({
   return (
     <button
       onClick={onOpen}
-      className="flex w-full items-start gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-white/[0.04] active:bg-white/[0.05]"
+      className="flex w-full items-start gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-hover active:bg-hover-2"
     >
       <Avatar label={title} src={hit.peerImage} size={40} />
       <span className="min-w-0 flex-1">

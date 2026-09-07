@@ -157,21 +157,67 @@ export function removeSavedAccount(id: string) {
   return next;
 }
 
-export const WALLPAPERS: { id: WallpaperId; label: string; css: string }[] = [
-  { id: "default", label: "Default", css: "radial-gradient(1200px 500px at 85% -10%, rgba(47,155,255,0.06), transparent 60%), radial-gradient(1000px 600px at -10% 110%, rgba(48,209,88,0.045), transparent 55%)" },
-  { id: "dots", label: "Dots", css: "radial-gradient(circle at 1px 1px, rgba(255,255,255,0.07) 1px, transparent 0)" },
-  { id: "aurora", label: "Aurora", css: "linear-gradient(135deg, rgba(47,155,255,0.18), rgba(122,92,255,0.12) 50%, rgba(48,209,88,0.1))" },
-  { id: "dusk", label: "Dusk", css: "linear-gradient(180deg, rgba(90,40,80,0.35), rgba(10,15,23,0.2))" },
-  { id: "paper", label: "Paper", css: "linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0.01))" },
-  { id: "mint", label: "Mint", css: "radial-gradient(800px 400px at 20% 0%, rgba(48,209,88,0.16), transparent 60%)" },
+/**
+ * Chat wallpapers. `css` is painted over the dark canvas; `dayCss` is the same
+ * idea re-mixed for the light canvas — white dots or a dusk wash painted over a
+ * pale backdrop would either vanish or turn muddy, so each wallpaper carries
+ * its own day-mode rendering.
+ */
+export const WALLPAPERS: { id: WallpaperId; label: string; css: string; dayCss: string }[] = [
+  {
+    id: "default",
+    label: "Default",
+    css: "radial-gradient(1200px 500px at 85% -10%, rgba(47,155,255,0.06), transparent 60%), radial-gradient(1000px 600px at -10% 110%, rgba(48,209,88,0.045), transparent 55%)",
+    dayCss: "radial-gradient(1100px 520px at 90% -10%, rgba(51,144,236,0.12), transparent 60%), radial-gradient(900px 560px at -10% 110%, rgba(79,174,78,0.1), transparent 55%)",
+  },
+  {
+    id: "dots",
+    label: "Dots",
+    css: "radial-gradient(circle at 1px 1px, rgba(255,255,255,0.07) 1px, transparent 0)",
+    dayCss: "radial-gradient(circle at 1px 1px, rgba(51,144,236,0.22) 1px, transparent 0)",
+  },
+  {
+    id: "aurora",
+    label: "Aurora",
+    css: "linear-gradient(135deg, rgba(47,155,255,0.18), rgba(122,92,255,0.12) 50%, rgba(48,209,88,0.1))",
+    dayCss: "linear-gradient(135deg, rgba(51,144,236,0.22), rgba(133,68,214,0.14) 50%, rgba(79,174,78,0.16))",
+  },
+  {
+    id: "dusk",
+    label: "Dusk",
+    css: "linear-gradient(180deg, rgba(90,40,80,0.35), rgba(10,15,23,0.2))",
+    dayCss: "linear-gradient(180deg, rgba(255,173,120,0.32), rgba(205,64,115,0.14))",
+  },
+  {
+    id: "paper",
+    label: "Paper",
+    css: "linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0.01))",
+    dayCss: "linear-gradient(180deg, rgba(255,255,255,0.7), rgba(255,255,255,0.3))",
+  },
+  {
+    id: "mint",
+    label: "Mint",
+    css: "radial-gradient(800px 400px at 20% 0%, rgba(48,209,88,0.16), transparent 60%)",
+    dayCss: "radial-gradient(800px 400px at 20% 0%, rgba(79,174,78,0.26), transparent 60%)",
+  },
 ];
 
+/** Sender-name accent picked in Settings, painted over the dark bubbles. */
 export const NAME_COLORS: Record<NameColorId, string> = {
   blue: "#2f9bff",
   teal: "#00c9b8",
   violet: "#b18cff",
   amber: "#f6c344",
   rose: "#ff5fa2",
+};
+
+/** The same five hues, deepened so they stay legible on white bubbles. */
+export const NAME_COLORS_DAY: Record<NameColorId, string> = {
+  blue: "#3390ec",
+  teal: "#2996ad",
+  violet: "#8544d6",
+  amber: "#d09306",
+  rose: "#cd4073",
 };
 
 export const APP_ICON_HUES: Record<AppIconId, string> = {
@@ -184,19 +230,24 @@ export const APP_ICON_HUES: Record<AppIconId, string> = {
 export function applyPrefsToDocument(prefs: ChatPrefs) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
+  const night = shouldUseNight(prefs);
+
   root.style.setProperty("--mc-text-size", `${prefs.textSize}px`);
-  root.style.setProperty("--mc-name-color", NAME_COLORS[prefs.nameColor]);
+  root.style.setProperty(
+    "--mc-name-color",
+    (night ? NAME_COLORS : NAME_COLORS_DAY)[prefs.nameColor],
+  );
   const corners = prefs.messageCorners === "sharp" ? "6px" : prefs.messageCorners === "soft" ? "12px" : "16px";
   root.style.setProperty("--radius-bubble", corners);
   const paper = WALLPAPERS.find((w) => w.id === prefs.wallpaper) ?? WALLPAPERS[0];
   root.style.setProperty("--mc-wallpaper", paper.css);
+  root.style.setProperty("--mc-wallpaper-day", paper.dayCss);
   if (prefs.wallpaper === "dots") {
     root.style.setProperty("--mc-wallpaper-size", "18px 18px");
   } else {
     root.style.setProperty("--mc-wallpaper-size", "auto");
   }
 
-  const night = shouldUseNight(prefs);
   root.classList.toggle("day", !night);
   root.classList.toggle("dark", night);
   document.body?.classList.toggle("day-mode", !night);

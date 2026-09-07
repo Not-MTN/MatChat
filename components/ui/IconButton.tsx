@@ -21,7 +21,7 @@ export function IconButton({
       disabled={disabled}
       aria-label={label}
       title={label}
-      className={`flex h-11 w-11 items-center justify-center rounded-xl text-mist transition-colors hover:bg-white/[0.05] hover:text-ink active:bg-white/[0.08] disabled:pointer-events-none disabled:opacity-40 ${className}`}
+      className={`flex h-11 w-11 items-center justify-center rounded-xl text-mist transition-colors hover:bg-hover-2 hover:text-ink active:bg-hover-2 disabled:pointer-events-none disabled:opacity-40 ${className}`}
     >
       {children}
     </button>

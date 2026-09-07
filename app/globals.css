@@ -9,6 +9,7 @@
   --color-panel: #12141c; /* sidebar + elevated surfaces            */
   --color-panel-2: #181b26; /* secondary panel (inputs, headers)     */
   --color-elev: #1e232f; /* hover / pressed / cards               */
+  --color-pop: #181b26; /* popovers, menus, composer — floating surfaces */
   --color-bubble-in: #181b26; /* incoming message bubble               */
   --color-bubble-in-2: #1e232f; /* incoming tail darker                  */
 
@@ -25,12 +26,49 @@
   --color-online: #14B8A6; /* presence dot                         */
   --color-danger: #f87171;
 
+  /*
+   * Interaction tints. Dark mode lightens a surface on hover, day mode darkens
+   * it, so components must never hardcode `bg-white/[0.05]`-style tints — they
+   * vanish on a white panel. Use bg-hover / bg-hover-2 / bg-pressed instead.
+   */
+  --color-hover: rgba(255, 255, 255, 0.04); /* row / button hover        */
+  --color-hover-2: rgba(255, 255, 255, 0.07); /* stronger hover / active  */
+  --color-pressed: rgba(255, 255, 255, 0.12); /* pressed / toggle track  */
+  --color-inset: rgba(0, 0, 0, 0.2); /* sunken wells (segmented controls) */
+
+  /* Text drawn on top of an outgoing bubble. White on the teal gradient in
+     dark mode; near-black on Telegram's pale-green bubble in day mode. */
+  --color-out-ink: #ffffff;
+  --color-out-meta: rgba(255, 255, 255, 0.7);
+
   --radius-bubble: 16px;
 
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system,
     "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif,
     "Apple Color Emoji", "Segoe UI Emoji";
   --font-display: "Inter", var(--font-sans);
+}
+
+/* Shadows and glows that need to soften in day mode. Plain custom properties,
+   not theme tokens, because they are consumed through arbitrary values. */
+:root {
+  --mc-shadow-pop: 0 18px 50px -12px rgba(0, 0, 0, 0.7);
+  --mc-shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.6);
+  --mc-shadow-composer: 0 8px 24px -8px rgba(0, 0, 0, 0.5);
+  --mc-accent-rgb: 16 185 129;
+  --mc-backdrop: rgba(0, 0, 0, 0.6);
+
+  /* Sender-name palette for groups (MessageList.senderNameColor). */
+  --mc-peer-1: #5b8cff;
+  --mc-peer-2: #00c9b8;
+  --mc-peer-3: #ff7d4d;
+  --mc-peer-4: #ff9f43;
+  --mc-peer-5: #b18cff;
+  --mc-peer-6: #38b2ff;
+  --mc-peer-7: #ff5fa2;
+  --mc-peer-8: #5ddb6d;
+  --mc-peer-9: #f6c344;
+  --mc-peer-10: #8a7bff;
 }
 
 html,
@@ -113,20 +151,117 @@ html.dark {
   color-scheme: dark;
 }
 
+/* ── Day mode — Telegram's classic light palette ────────────────────────────
+   Telegram blue (#3390ec) for everything interactive, white panels, a pale
+   grey-blue chat backdrop, near-black text with #707579 secondary text, and
+   the signature pale-green outgoing bubble (#effdde) with dark text and green
+   ticks. The day surfaces are flat and bright: no gradients, hairline borders
+   and soft shadows instead of luminous glows.
+   ─────────────────────────────────────────────────────────────────────────── */
 html.day,
 body.day-mode {
-  --color-canvas: #e8eef5;
-  --color-panel: #f6f8fb;
-  --color-panel-2: #ffffff;
-  --color-elev: #e6edf5;
-  --color-bubble-in: #ffffff;
-  --color-bubble-in-2: #f3f6fb;
-  --color-ink: #15202f;
-  --color-mist: #4d6278;
-  --color-fog: #7a8ea3;
-  --color-line: rgba(20, 40, 70, 0.12);
-  --color-line-strong: rgba(20, 40, 70, 0.2);
+  --color-canvas: #dfe7ef; /* chat backdrop behind bubbles           */
+  --color-panel: #ffffff; /* sidebar, header, modals                */
+  --color-panel-2: #f4f4f5; /* search field, wells, secondary cards  */
+  --color-elev: #e9ebee; /* pressed / skeletons                    */
+  --color-pop: #ffffff; /* menus and the composer float white      */
+  --color-bubble-in: #ffffff; /* incoming bubble                        */
+  --color-bubble-in-2: #ffffff;
+
+  --color-ink: #000000; /* primary text                            */
+  --color-mist: #707579; /* secondary text                          */
+  --color-fog: #8c9196; /* meta, hints, icons                      */
+
+  --color-line: #dadce0; /* hairline borders                        */
+  --color-line-strong: #c8c6cc;
+
+  --color-accent: #3390ec; /* Telegram blue                          */
+  --color-accent-strong: #2b7fd4; /* hover / pressed blue               */
+  --color-sent: #effdde; /* outgoing bubble (Telegram light green) */
+  --color-online: #4fae4e; /* presence / online text                 */
+  --color-danger: #e53935;
+
+  --color-hover: rgba(112, 117, 121, 0.08);
+  --color-hover-2: rgba(112, 117, 121, 0.14);
+  --color-pressed: rgba(112, 117, 121, 0.2);
+  --color-inset: rgba(112, 117, 121, 0.1);
+
+  --color-out-ink: #000000;
+  --color-out-meta: #4fae4e; /* green time + ticks on own bubbles      */
+
+  --mc-shadow-pop: 0 4px 24px -2px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.04);
+  --mc-shadow-modal: 0 12px 40px -8px rgba(0, 0, 0, 0.22);
+  --mc-shadow-composer: 0 1px 4px rgba(0, 0, 0, 0.08);
+  --mc-accent-rgb: 51 144 236;
+  --mc-backdrop: rgba(0, 0, 0, 0.4);
+
+  --mc-peer-1: #3390ec;
+  --mc-peer-2: #2996ad;
+  --mc-peer-3: #ce671b;
+  --mc-peer-4: #d09306;
+  --mc-peer-5: #8544d6;
+  --mc-peer-6: #168acd;
+  --mc-peer-7: #cd4073;
+  --mc-peer-8: #4fad2d;
+  --mc-peer-9: #c03d33;
+  --mc-peer-10: #6a5acd;
+
   color-scheme: light;
+}
+
+/* Day-mode chrome: brand-neutral scrollbars, text selection and input focus so
+   the last traces of the dark theme's teal don't leak into the blue UI. */
+html.day *,
+body.day-mode * {
+  scrollbar-color: rgba(90, 90, 90, 0.3) transparent;
+}
+html.day *::-webkit-scrollbar-thumb,
+body.day-mode *::-webkit-scrollbar-thumb {
+  background: rgba(90, 90, 90, 0.28);
+}
+html.day *::-webkit-scrollbar-thumb:hover,
+body.day-mode *::-webkit-scrollbar-thumb:hover {
+  background: rgba(90, 90, 90, 0.45);
+}
+html.day ::selection,
+body.day-mode ::selection {
+  background: rgba(51, 144, 236, 0.3);
+}
+html.day .mc-input,
+html.day .mc-textarea,
+body.day-mode .mc-input,
+body.day-mode .mc-textarea {
+  background: var(--color-panel);
+}
+html.day .mc-input:focus,
+html.day .mc-textarea:focus,
+body.day-mode .mc-input:focus,
+body.day-mode .mc-textarea:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px rgba(51, 144, 236, 0.18);
+}
+html.day .emoji-scroll::-webkit-scrollbar-thumb,
+body.day-mode .emoji-scroll::-webkit-scrollbar-thumb {
+  background: rgba(90, 90, 90, 0.3);
+}
+
+/* The chat wallpaper: Telegram's default light backdrop is a soft blue-grey
+   with a faint pattern. The user-selected wallpapers were painted for the dark
+   theme (white dots, dark dusk), so day mode supplies its own light variants. */
+html.day .chat-backdrop,
+body.day-mode .chat-backdrop {
+  background-color: var(--color-canvas);
+  background-image: var(--mc-wallpaper-day, var(--mc-wallpaper,
+    radial-gradient(1100px 520px at 90% -10%, rgba(51, 144, 236, 0.1), transparent 60%),
+    radial-gradient(900px 560px at -10% 110%, rgba(79, 174, 78, 0.08), transparent 55%)));
+  background-size: var(--mc-wallpaper-size, auto);
+}
+html.day .auth-backdrop,
+body.day-mode .auth-backdrop {
+  background-image:
+    radial-gradient(900px 620px at 12% -8%, rgba(51, 144, 236, 0.16), transparent 55%),
+    radial-gradient(760px 520px at 100% 8%, rgba(51, 144, 236, 0.08), transparent 55%),
+    radial-gradient(900px 700px at 50% 120%, rgba(79, 174, 78, 0.1), transparent 55%);
 }
 
 .mc-chat-text {
@@ -154,12 +289,88 @@ body.day-mode {
 }
 html.day .bubble-in,
 body.day-mode .bubble-in {
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.05);
+  background: var(--color-bubble-in);
+  box-shadow: 0 1px 2px rgba(16, 35, 47, 0.15);
 }
-/* Outgoing message bubble — teal-to-green gradient */
+/* Outgoing message bubble — teal-to-green gradient at night; in day mode the
+   flat pale green Telegram uses, with dark text and green meta. */
 .bubble-out {
   background: linear-gradient(180deg, #10B981 0%, #14B8A6 100%);
+  color: var(--color-out-ink);
+}
+html.day .bubble-out,
+body.day-mode .bubble-out {
+  background: var(--color-sent);
+  box-shadow: 0 1px 2px rgba(16, 35, 47, 0.15);
+}
+/* Anything nested in an outgoing bubble that used `text-accent` (links,
+   mentions, reply quotes) reads as green on the light-green bubble, the way
+   Telegram tints own-message accents. */
+html.day .bubble-out .text-accent,
+body.day-mode .bubble-out .text-accent {
+  color: #3c7940;
+}
+html.day .bubble-out .bg-accent,
+body.day-mode .bubble-out .bg-accent {
+  background-color: #4fae4e;
+}
+/* Sender names inside an outgoing bubble never render (own messages), but the
+   reply quote well does: give it a green tint on day mode instead of a
+   black wash so it matches the bubble. */
+html.day .bubble-out .reply-quote,
+body.day-mode .bubble-out .reply-quote {
+  background: rgba(79, 174, 78, 0.12);
+  box-shadow: inset 3px 0 0 #4fae4e;
+}
+html.day .bubble-out .reply-quote:hover,
+body.day-mode .bubble-out .reply-quote:hover {
+  background: rgba(79, 174, 78, 0.2);
+}
+html.day .bubble-in .reply-quote,
+body.day-mode .bubble-in .reply-quote {
+  background: rgba(51, 144, 236, 0.08);
+  box-shadow: inset 3px 0 0 var(--color-accent);
+}
+html.day .bubble-in .reply-quote:hover,
+body.day-mode .bubble-in .reply-quote:hover {
+  background: rgba(51, 144, 236, 0.14);
+}
+/* Media/file cards inside bubbles use a translucent black wash for the frame
+   in dark mode; that turns muddy on the light bubbles. */
+html.day .bubble-in .media-well,
+body.day-mode .bubble-in .media-well {
+  background: rgba(112, 117, 121, 0.08);
+  border-color: var(--color-line);
+}
+html.day .bubble-out .media-well,
+body.day-mode .bubble-out .media-well {
+  background: rgba(79, 174, 78, 0.12);
+  border-color: rgba(79, 174, 78, 0.3);
+}
+html.day .bubble-out .media-well:hover,
+body.day-mode .bubble-out .media-well:hover {
+  background: rgba(79, 174, 78, 0.2);
+}
+html.day .bubble-out .media-btn,
+body.day-mode .bubble-out .media-btn {
+  background: #4fae4e;
   color: #fff;
+}
+html.day .bubble-out .media-track,
+body.day-mode .bubble-out .media-track {
+  background: rgba(79, 174, 78, 0.25);
+}
+html.day .bubble-out .media-fill,
+body.day-mode .bubble-out .media-fill {
+  background: #4fae4e;
+}
+html.day .bubble-in .media-track,
+body.day-mode .bubble-in .media-track {
+  background: rgba(51, 144, 236, 0.18);
+}
+html.day .media-ring,
+body.day-mode .media-ring {
+  --tw-ring-color: rgba(0, 0, 0, 0.08);
 }
 
 /* Drop-in fade for messages */
@@ -323,19 +534,51 @@ body.day-mode .bubble-in {
   background: rgba(16, 185, 129, 0.22);
   border-color: rgba(16, 185, 129, 0.55);
 }
+/* Day mode reactions follow Telegram Web: a pale blue chip on incoming
+   bubbles (filled blue when it's yours) and a pale green chip on your own. */
 html.day .bubble-in .reaction-pill,
 body.day-mode .bubble-in .reaction-pill {
-  background: rgba(15, 23, 42, 0.06);
-  border-color: rgba(15, 23, 42, 0.1);
+  background: #ebf3fd;
+  border-color: transparent;
+  color: var(--color-accent);
 }
 html.day .bubble-in .reaction-pill:hover,
 body.day-mode .bubble-in .reaction-pill:hover {
-  background: rgba(15, 23, 42, 0.1);
+  background: #c5def9;
 }
 html.day .bubble-in .reaction-pill.mine,
 body.day-mode .bubble-in .reaction-pill.mine {
-  background: rgba(16, 185, 129, 0.18);
-  border-color: rgba(16, 185, 129, 0.5);
+  background: var(--color-accent);
+  border-color: transparent;
+  color: #fff;
+}
+html.day .bubble-in .reaction-pill.mine:hover,
+body.day-mode .bubble-in .reaction-pill.mine:hover {
+  background: #1a82ea;
+}
+html.day .bubble-out .reaction-pill,
+body.day-mode .bubble-out .reaction-pill {
+  background: #cef0ba;
+  border-color: transparent;
+  color: #3c7940;
+}
+html.day .bubble-out .reaction-pill:hover,
+body.day-mode .bubble-out .reaction-pill:hover {
+  background: #b5e0a4;
+}
+html.day .bubble-out .reaction-pill.mine,
+body.day-mode .bubble-out .reaction-pill.mine {
+  background: #4fae4e;
+  border-color: transparent;
+  color: #fff;
+}
+html.day .bubble-out .reaction-pill.mine:hover,
+body.day-mode .bubble-out .reaction-pill.mine:hover {
+  background: #3f9d4b;
+}
+html.day .reaction-pill .pill-count,
+body.day-mode .reaction-pill .pill-count {
+  opacity: 1;
 }
 .reaction-pill .pill-count {
   font-variant-numeric: tabular-nums;
@@ -396,6 +639,22 @@ body.day-mode .bubble-in .reaction-pill.mine {
 .sticker-bubble .clear-both {
   margin-top: 6px;
 }
+html.day .sticker-bubble,
+body.day-mode .sticker-bubble {
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.18));
+}
+html.day .sticker-bubble .reaction-pill,
+body.day-mode .sticker-bubble .reaction-pill {
+  background: #ffffff;
+  border-color: transparent;
+  color: var(--color-accent);
+  box-shadow: 0 1px 2px rgba(16, 35, 47, 0.15);
+}
+html.day .sticker-bubble .reaction-pill.mine,
+body.day-mode .sticker-bubble .reaction-pill.mine {
+  background: var(--color-accent);
+  color: #fff;
+}
 
 /* Sticker/GIF picker grid tiles */
 .sticker-tile {
@@ -405,7 +664,7 @@ body.day-mode .bubble-in .reaction-pill.mine {
 }
 .sticker-tile:hover {
   transform: scale(1.06);
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--color-hover-2);
 }
 .sticker-tile:active {
   transform: scale(0.96);
@@ -414,12 +673,12 @@ body.day-mode .bubble-in .reaction-pill.mine {
   break-inside: avoid;
   border-radius: 10px;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--color-hover);
   transition: transform 0.12s ease, box-shadow 0.12s ease;
 }
 .gif-tile:hover {
   transform: scale(1.02);
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.6);
+  box-shadow: 0 0 0 2px rgb(var(--mc-accent-rgb) / 0.6);
 }
 @keyframes tileShimmer {
   0% { opacity: 0.35; }
@@ -428,5 +687,66 @@ body.day-mode .bubble-in .reaction-pill.mine {
 }
 .tile-loading {
   animation: tileShimmer 1.4s ease-in-out infinite;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--color-hover-2);
+}
+
+/* ── Theme-aware utility shims ───────────────────────────────────────────────
+   Small helpers for the handful of places where Tailwind arbitrary values
+   would otherwise need duplicated day/night variants. */
+.shadow-pop {
+  box-shadow: var(--mc-shadow-pop);
+}
+.shadow-modal {
+  box-shadow: var(--mc-shadow-modal);
+}
+.shadow-composer {
+  box-shadow: var(--mc-shadow-composer);
+}
+/* Dimmed layer behind modals and drawers. */
+.mc-backdrop {
+  background: var(--mc-backdrop);
+}
+/* Glow under filled accent buttons (send, primary CTAs, brand mark). */
+.glow-accent {
+  box-shadow: 0 4px 14px rgb(var(--mc-accent-rgb) / 0.4);
+}
+.glow-accent-lg {
+  box-shadow: 0 10px 30px -8px rgb(var(--mc-accent-rgb) / 0.7);
+}
+.glow-accent-xl {
+  box-shadow: 0 18px 50px -12px rgb(var(--mc-accent-rgb) / 0.7);
+}
+/* Selected conversation row. Telegram day mode fills it solid blue with
+   white text; the dark theme keeps its translucent tint. */
+.chat-row-active {
+  background: rgb(var(--mc-accent-rgb) / 0.13);
+  box-shadow: inset 0 0 0 1px rgb(var(--mc-accent-rgb) / 0.22);
+}
+html.day .chat-row-active,
+body.day-mode .chat-row-active {
+  background: #3390ec;
+  box-shadow: none;
+  /* Tailwind v4 utilities resolve through these variables, so re-pointing
+     them here recolours every token-based child (title, preview, time, the
+     avatar's presence ring) without touching the markup. */
+  --color-ink: #ffffff;
+  --color-mist: rgba(255, 255, 255, 0.85);
+  --color-fog: rgba(255, 255, 255, 0.75);
+  --color-accent: #ffffff;
+  --color-online: #ffffff;
+  --color-panel: #3390ec;
+}
+html.day .chat-row-active .unread-badge,
+body.day-mode .chat-row-active .unread-badge {
+  background: #ffffff;
+  color: #3390ec;
+}
+html.day .chat-row-active .unread-badge.muted,
+body.day-mode .chat-row-active .unread-badge.muted {
+  background: rgba(255, 255, 255, 0.3);
+  color: #ffffff;
+}
+/* Native form controls (range slider, checkbox) pick up the accent. */
+input[type="range"] {
+  accent-color: var(--color-accent);
 }

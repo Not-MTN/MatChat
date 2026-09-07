@@ -41,6 +41,13 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   `TENOR_API_KEY` is set (see [`docs/GIF_SETUP.md`](docs/GIF_SETUP.md)); otherwise a curated "famous GIFs" grid. Keys stay
   server-side (`/api/gifs`), and the tab remembers your most-used GIFs
 - Sending **files, photos, videos, voice messages, video messages and songs/audio**
+- **Timed media (self-destructing)**: send a single photo, video or video message
+  with a 5/10/30/60s timer. Recipients see a sealed "Timed photo" tile until they
+  open it; the first recipient to open it starts the one shared countdown, and
+  when it reaches zero the server deletes the row and its bytes for everyone.
+  The sender always sees their own media and looking at it never starts the
+  clock — the window belongs to the recipient. Sealed content is withheld from
+  thread reads, the chat-list preview, search and push previews alike
 - **Settings → Privacy & security**: who can see your last-seen/online (everyone,
   contacts, nobody) and read receipts — enforced server-side
 - **Notifications** preference and a lightweight presence heartbeat

@@ -659,7 +659,10 @@ async function lastMessagesFor(
   for (const r of rows) {
     // An unopened timed message hides its caption from the sidebar too — the
     // row stays in the list (labelled "Timed photo/video"), the text does not.
-    const lockedTimed = !!r.timedSeconds && !r.timedOpenedAt && !r.deletedAt;
+    // Not for the sender, though: the thread already shows them their own media
+    // and caption, so hiding it from their own list would just be inconsistent.
+    const lockedTimed =
+      !!r.timedSeconds && !r.timedOpenedAt && !r.deletedAt && r.senderId !== viewerId;
     out.set(r.chatId, {
       id: r.id,
       senderId: r.senderId,
@@ -1674,11 +1677,16 @@ async function hydrateMessages(
       viewCount: viewMap.get(row.id) ?? null,
     });
     // Timed media that nobody has opened yet: withhold the attachment bytes
-    // AND the caption from every participant (the sender included) until the
-    // first open stamps timedOpenedAt. The row still announces itself as timed
-    // so the client can render its locked tile. Once opened the very same
-    // hydration path reveals content — the gate is purely "opened or not".
-    if (message.timedSeconds && !message.timedOpenedAt) {
+    // AND the caption from every RECIPIENT until a recipient's open stamps
+    // timedOpenedAt. The row still announces itself as timed so the client can
+    // render its locked tile. Once opened the very same hydration path reveals
+    // content — the gate is purely "opened or not".
+    //
+    // The sender is deliberately exempt. It is their own content (they uploaded
+    // the bytes and typed the caption), and the whole point of the timer is the
+    // recipient's single viewing window: letting the sender glance at what they
+    // just sent must not start — or burn — a countdown for somebody else.
+    if (message.timedSeconds && !message.timedOpenedAt && message.senderId !== currentUserId) {
       message.content = null;
       message.attachments = [];
     }
@@ -1792,7 +1800,21 @@ export async function searchMessages(
     )
     .innerJoin(chats, eq(chats.id, messages.chatId))
     .innerJoin(users, eq(users.id, messages.senderId))
-    .where(and(isNull(messages.deletedAt), ilike(messages.content, pattern)))
+    .where(
+      and(
+        isNull(messages.deletedAt),
+        ilike(messages.content, pattern),
+        // A timed message whose caption is still sealed stays out of the
+        // results for everybody but its sender. Matching it here would leak
+        // precisely the text the locked bubble is withholding — and the sender
+        // is exempt for the same reason they can see their own media.
+        or(
+          isNull(messages.timedSeconds),
+          isNotNull(messages.timedOpenedAt),
+          eq(messages.senderId, viewerId)
+        )
+      )
+    )
     .orderBy(desc(messages.createdAt), desc(messages.id))
     .limit(capped);
 
@@ -2136,13 +2158,24 @@ export async function expireTimedMedia(
 
 /** Outcome of asking the server to reveal a timed message. */
 export type OpenTimedResult =
-  | { ok: true; message: MessageRow }
+  /**
+   * `started` is true only for the call that actually began the countdown. The
+   * route uses it to decide whether the rest of the chat needs a realtime frame
+   * — a sender re-reading their own media changed nothing for anybody else.
+   */
+  | { ok: true; message: MessageRow; started: boolean }
   | { ok: false; reason: "not-found" | "not-timed" | "expired" };
 
 /**
- * Reveal a timed message: stamps `timedOpenedAt` (once — the first opener in
- * the chat starts the clock for everyone) and returns the fully hydrated row,
- * whose attachment bytes and caption are finally visible.
+ * Reveal a timed message and return the fully hydrated row, whose attachment
+ * bytes and caption are finally visible.
+ *
+ * The countdown belongs to the RECIPIENT: the first recipient to open the media
+ * stamps `timedOpenedAt` (once — a racing second opener cannot restart it) and
+ * starts the clock for the whole chat. The sender's own open never stamps it.
+ * They can look at their own photo a dozen times without spending the single
+ * viewing window they gave away, which is exactly what "self-destructs 10s
+ * after they view it" is supposed to mean.
  *
  * Authorization is a plain participant check like every other message read; a
  * stranger gets the same "not found" they would get from any endpoint, so this
@@ -2154,7 +2187,13 @@ export async function openTimedMedia(
   userId: string
 ): Promise<OpenTimedResult> {
   const [row] = await db
-    .select({ id: messages.id, chatId: messages.chatId, timedSeconds: messages.timedSeconds, timedOpenedAt: messages.timedOpenedAt })
+    .select({
+      id: messages.id,
+      chatId: messages.chatId,
+      senderId: messages.senderId,
+      timedSeconds: messages.timedSeconds,
+      timedOpenedAt: messages.timedOpenedAt,
+    })
     .from(messages)
     .where(eq(messages.id, messageId))
     .limit(1);
@@ -2162,8 +2201,12 @@ export async function openTimedMedia(
   if (!(await isParticipant(db, row.chatId, userId))) return { ok: false, reason: "not-found" };
   if (!row.timedSeconds) return { ok: false, reason: "not-timed" };
 
-  // Already past the deadline (e.g. opened on another device long ago): clean
-  // it up and report it gone rather than returning bytes that should be gone.
+  const isSender = row.senderId === userId;
+
+  // Already past the deadline (a recipient viewed it on another device some
+  // time ago): clean it up and report it gone rather than returning bytes that
+  // should be gone. This applies to the sender too — once the recipient has
+  // spent the window, the content is gone for the sender as well.
   if (row.timedOpenedAt) {
     const opened = row.timedOpenedAt.getTime();
     if (opened + row.timedSeconds * 1000 < Date.now()) {
@@ -2172,18 +2215,23 @@ export async function openTimedMedia(
     }
   }
 
-  if (!row.timedOpenedAt) {
+  let started = false;
+  if (!row.timedOpenedAt && !isSender) {
     // Claim the open. The `is null` predicate makes two simultaneous openers
-    // race cleanly: exactly one UPDATE wins, so the clock starts once.
-    await db
+    // race cleanly: exactly one UPDATE wins, so the clock starts once — and
+    // `returning` is what tells the loser (and any sender re-read) that it did
+    // not start anything.
+    const claimed = await db
       .update(messages)
       .set({ timedOpenedAt: new Date() })
-      .where(and(eq(messages.id, messageId), isNull(messages.timedOpenedAt)));
+      .where(and(eq(messages.id, messageId), isNull(messages.timedOpenedAt)))
+      .returning({ id: messages.id });
+    started = claimed.length > 0;
   }
 
   const message = await getMessageForUser(db, messageId, userId);
   if (!message) return { ok: false, reason: "expired" };
-  return { ok: true, message };
+  return { ok: true, message, started };
 }
 
 /**

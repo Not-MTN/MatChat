@@ -461,13 +461,15 @@ export interface MessageRow {
   createdAt: string;
   /**
    * Timed / self-destructing media: how long the content stays viewable after
-   * the first participant opens it. Null on ordinary messages.
+   * it is opened. Null on ordinary messages.
    */
   timedSeconds: number | null;
   /**
-   * When the first participant opened a timed message (server-stamped). Until
-   * this is set, media servers withhold the attachment bytes from everyone;
-   * after `timedSeconds` from it, the message is removed entirely.
+   * When the first RECIPIENT opened a timed message (server-stamped). Until
+   * this is set, media servers withhold the attachment bytes from every reader
+   * except the sender; after `timedSeconds` from it, the message is removed
+   * entirely. The sender's own reads never set it — the countdown belongs to
+   * the person it was sent to.
    */
   timedOpenedAt: string | null;
   senderUsername: string | null;

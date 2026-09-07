@@ -3174,6 +3174,151 @@ async function main() {
     );
   }
 
+  // ══ 25. TIMED MEDIA: THE SENDER NEVER BURNS THE RECIPIENT'S WINDOW ═══════════
+  section("25. Timed media: the sender's own view starts no countdown");
+
+  {
+    const { MessageGroup } = await import("../components/chat/MessageList");
+    type Row = Parameters<typeof MessageGroup>[0]["messages"][number];
+
+    /** A 30s timed photo. The server fills/empties `attachments` per viewer. */
+    const timedRow = (over: Record<string, unknown> = {}): Row =>
+      ({
+        id: "t1",
+        chatId: "c1",
+        senderId: "me",
+        content: "burn after reading",
+        type: "photo",
+        createdAt: new Date(Date.UTC(2026, 0, 1, 12, 0, 0)).toISOString(),
+        editedAt: null,
+        deletedAt: null,
+        pinnedAt: null,
+        replyToId: null,
+        replyTo: null,
+        reactions: [],
+        attachments: [
+          {
+            id: "a1",
+            type: "photo",
+            url: "/api/files/secret.png",
+            key: "attachments/photo/secret.png",
+            filename: null,
+            size: null,
+            mimeType: null,
+            width: null,
+            height: null,
+            duration: null,
+          },
+        ],
+        senderName: "Me",
+        senderUsername: "me",
+        senderImage: null,
+        forwardedFrom: null,
+        forwardedFromName: null,
+        isForwarded: false,
+        viewCount: null,
+        timedSeconds: 30,
+        timedOpenedAt: null,
+        ...over,
+      }) as unknown as Row;
+
+    const noop = () => {};
+    const props = (rows: Row[], currentUserId: string, onOpenTimed: (id: string) => void) => ({
+      messages: rows,
+      currentUserId,
+      group: false,
+      showAvatars: true,
+      avatarLabel: "Peer",
+      avatarSrc: null,
+      reactionPickerFor: null,
+      moreMenuFor: null,
+      highlightedMessageId: null,
+      memberUsernames: new Set<string>(),
+      onMention: noop,
+      onHashtag: noop,
+      selectable: false,
+      selectedIds: new Set<string>(),
+      onToggleSelect: noop,
+      onToggleReactionPicker: noop,
+      onToggleMoreMenu: noop,
+      onReact: noop,
+      onJumpToMessage: noop,
+      onRetryMessage: noop,
+      onOpenTimed,
+      othersReadAt: null,
+      receiptsVisible: false,
+    });
+
+    // (a) The recipient's sealed row (server withheld the bytes): a locked tile,
+    // and tapping it is what asks the server to reveal it and start the clock.
+    const opened: string[] = [];
+    const sealed = timedRow({ senderId: "peer", content: null, attachments: [] });
+    const recipientView = await render(
+      React.createElement(MessageGroup, props([sealed], "me", (id) => void opened.push(id)))
+    );
+    check(
+      fm_query(recipientView.host, "img") === null,
+      "a sealed timed message shows the recipient no media at all"
+    );
+    const tile = fm_query(recipientView.host, "[aria-label='Open timed photo']");
+    check(
+      !!tile && !!tile.textContent?.includes("Tap to view"),
+      "…it shows a tap-to-view tile instead"
+    );
+    await act(async () => {
+      tile?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(
+      opened.length === 1 && opened[0] === "t1",
+      "tapping the tile asks the server to reveal it (which starts the clock)"
+    );
+
+    // (b) THE SENDER. The server keeps sending them their own media — it is
+    // their content, and looking at it must not spend the window they gave
+    // away — so the row arrives with the attachment intact and there is no
+    // locked tile left to tap.
+    const senderView = await render(
+      React.createElement(MessageGroup, props([timedRow()], "me", (id) => void opened.push(id)))
+    );
+    check(
+      fm_query(senderView.host, "img[src='/api/files/secret.png']") !== null,
+      "the sender sees the media they just sent, immediately"
+    );
+    check(
+      fm_query(senderView.host, "[aria-label='Open timed photo']") === null,
+      "…with no tap-to-open tile that could burn the recipient's window"
+    );
+    check(
+      !!senderView.host.textContent?.includes("Timer starts when they view it"),
+      "and is told the clock has not started yet"
+    );
+    check(
+      opened.length === 1,
+      "nothing about the sender's own view calls open-timed"
+    );
+
+    // (c) Once a recipient has opened it, both sides watch the same countdown.
+    const revealed = timedRow({ timedOpenedAt: new Date(Date.now() - 5_000).toISOString() });
+    const countdownView = await render(
+      React.createElement(MessageGroup, props([revealed], "me", noop))
+    );
+    // Scoped to the countdown element itself: the whole bubble's textContent
+    // runs the day pill into the clock ("January 1" + "25s"), which no
+    // word-boundary match can read.
+    const clock = fm_query(countdownView.host, "[data-timed-countdown]");
+    const remaining = Number(clock?.textContent?.replace(/[^0-9]/g, ""));
+    check(
+      !!clock && remaining >= 24 && remaining <= 25,
+      "a revealed timed message counts down its remaining window",
+      clock?.textContent ?? "no countdown found"
+    );
+    // The countdown ticks on an interval; unmount inside act so it cannot set
+    // state after the assertions are done.
+    await act(async () => {
+      countdownView.root.unmount();
+    });
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

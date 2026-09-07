@@ -219,13 +219,14 @@ export const messages = pgTable("messages", {
   /**
    * Timed/self-destructing media (photos, videos, video messages).
    *
-   * `timedSeconds` = how long the media stays viewable after the first
-   * participant opens it. `timedOpenedAt` is stamped by the server when that
-   * first open happens (whoever opens first starts the clock for the whole
-   * chat). Until `timedOpenedAt` is set, the attachment bytes are withheld
-   * from every participant on read; once the clock runs out the row and its
-   * storage objects are removed by the server's expiry sweep — expiry is never
-   * just a client-side hide. Null on ordinary messages.
+   * `timedSeconds` = how long the media stays viewable after it is opened.
+   * `timedOpenedAt` is stamped by the server on the first RECIPIENT's open
+   * (whoever opens first starts the clock for the whole chat); the sender's own
+   * reads never stamp it, so looking at what you sent cannot burn the window
+   * you gave away. Until `timedOpenedAt` is set the attachment bytes and the
+   * caption are withheld from every reader but the sender; once the clock runs
+   * out the row and its storage objects are removed by the server's expiry
+   * sweep — expiry is never just a client-side hide. Null on ordinary messages.
    */
   timedSeconds: integer("timed_seconds"),
   timedOpenedAt: timestamp("timed_opened_at", { withTimezone: true }),

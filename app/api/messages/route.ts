@@ -117,7 +117,14 @@ export async function POST(req: NextRequest) {
   // Push to everyone in the chat who is streaming from this instance. Awaited
   // (it only resolves the participant list) but never able to throw, so a
   // fan-out problem cannot turn a delivered message into an error response.
-  await notifyChat(db, chatId, "message", { message });
+  //
+  // A timed message is the one case that must NOT carry its snapshot: the row
+  // is hydrated for the SENDER, and a sender may always see their own unopened
+  // media — so the row holds exactly the caption and attachment the recipients
+  // are not entitled to yet. Sending the event without a payload makes every
+  // client refetch instead, and each of them gets its own per-viewer row
+  // (sender: the media; recipients: the locked tile).
+  await notifyChat(db, chatId, "message", timedSeconds ? undefined : { message });
 
   // Web Push for devices with no tab open. Fire-and-forget on purpose: waiting
   // on third-party push services would add their latency to every send, and a

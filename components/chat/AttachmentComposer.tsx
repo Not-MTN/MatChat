@@ -1,9 +1,11 @@
 "use client";
-import React, { useEffect, useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { MAX_MESSAGE_LENGTH, TIMED_MEDIA_OPTIONS } from "@/lib/constants";
 import { formatBytes } from "./uploads";
 import { IconButton } from "@/components/ui/IconButton";
-import { PaperclipMini, Send, XMini, XTiny } from "./icons";
+import { ImageEditor } from "./ImageEditor";
+import { VideoTrimmer } from "./VideoTrimmer";
+import { EditGlyph, PaperclipMini, ScissorsGlyph, Send, XMini, XTiny } from "./icons";
 
 export function AttachmentComposer({
   files,
@@ -12,6 +14,7 @@ export function AttachmentComposer({
   onCaptionChange,
   onTimedChange,
   onRemove,
+  onReplace,
   onCancel,
   onSend,
 }: {
@@ -22,9 +25,17 @@ export function AttachmentComposer({
   onCaptionChange: (value: string) => void;
   onTimedChange: (value: number | null) => void;
   onRemove: (index: number) => void;
+  /** Replace the staged file at `index` with an edited copy (image editor). */
+  onReplace: (index: number, file: File) => void;
   onCancel: () => void;
   onSend: () => void;
 }) {
+  /** Index of the image currently open in the editor, or null. */
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  /** Index of the video currently open in the preview/trimmer, or null. */
+  const [trimmingIndex, setTrimmingIndex] = useState<number | null>(null);
+  /** Transient message shown above the staged row (e.g. trim failures). */
+  const [stagedError, setStagedError] = useState<string | null>(null);
   // Derived from the files, so a memo rather than state-in-an-effect. The
   // effect below exists purely to revoke them once they are no longer rendered.
   const previews = useMemo(
@@ -52,9 +63,50 @@ export function AttachmentComposer({
   }, [previews]);
 
   const total = files.reduce((sum, f) => sum + f.size, 0);
+  const editingFile =
+    editingIndex !== null && editingIndex >= 0 && editingIndex < files.length
+      ? files[editingIndex]
+      : null;
+  const trimmingFile =
+    trimmingIndex !== null && trimmingIndex >= 0 && trimmingIndex < files.length
+      ? files[trimmingIndex]
+      : null;
 
   return (
     <div className="absolute inset-x-0 bottom-0 z-40 border-t border-line bg-panel/97 px-3 pb-3 pt-2.5 backdrop-blur-xl sm:px-4">
+      {trimmingFile ? (
+        <VideoTrimmer
+          file={trimmingFile}
+          onCancel={() => setTrimmingIndex(null)}
+          onSave={(blob, mime) => {
+            const ext = mime.includes("mp4") ? "mp4" : "webm";
+            const trimmed = new File(
+              [blob],
+              trimmingFile.name.replace(/\.[^.]+$/, "") + "-trimmed." + ext,
+              { type: mime }
+            );
+            onReplace(trimmingIndex!, trimmed);
+            setTrimmingIndex(null);
+          }}
+          onError={(message) => {
+            setStagedError(message);
+            setTimeout(() => setStagedError(null), 4000);
+          }}
+        />
+      ) : null}
+      {editingFile ? (
+        <ImageEditor
+          file={editingFile}
+          onCancel={() => setEditingIndex(null)}
+          onSave={(blob) => {
+            const edited = new File([blob], editingFile.name.replace(/\.[^.]+$/, "") + "-edited.jpg", {
+              type: "image/jpeg",
+            });
+            onReplace(editingIndex!, edited);
+            setEditingIndex(null);
+          }}
+        />
+      ) : null}
       <div className="mb-2 flex items-center gap-2">
         <span className="flex-1 text-[13px] font-semibold text-ink">
           {files.length === 1 ? files[0].name : `${files.length} files`}
@@ -65,16 +117,49 @@ export function AttachmentComposer({
         </IconButton>
       </div>
 
+      {stagedError ? (
+        <p className="mb-1.5 text-[11px] font-medium text-danger">{stagedError}</p>
+      ) : null}
+
       <div className="mb-2 flex gap-2 overflow-x-auto pb-1">
         {files.map((file, i) => (
           <div key={`${file.name}-${i}`} className="relative shrink-0">
             {previews[i] && file.type.startsWith("image/") ? (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                src={previews[i]!}
-                alt={file.name}
-                className="h-[68px] w-[68px] rounded-xl object-cover ring-1 ring-line"
-              />
+              <div className="group/img relative">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={previews[i]!}
+                  alt={file.name}
+                  className="h-[68px] w-[68px] rounded-xl object-cover ring-1 ring-line"
+                />
+                <button
+                  type="button"
+                  onClick={() => setEditingIndex(i)}
+                  aria-label={`Edit ${file.name}`}
+                  className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 rounded-b-xl bg-black/55 py-1 text-[10px] font-bold text-white opacity-0 backdrop-blur-[1px] transition-opacity hover:opacity-100 focus-visible:opacity-100 group-hover/img:opacity-100"
+                >
+                  <EditGlyph /> Edit
+                </button>
+              </div>
+            ) : previews[i] && file.type.startsWith("video/") ? (
+              <div className="group/img relative">
+                <video
+                  src={previews[i]!}
+                  muted
+                  className="h-[68px] w-[68px] rounded-xl object-cover ring-1 ring-line"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStagedError(null);
+                    setTrimmingIndex(i);
+                  }}
+                  aria-label={`Preview and trim ${file.name}`}
+                  className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 rounded-b-xl bg-black/55 py-1 text-[10px] font-bold text-white opacity-0 backdrop-blur-[1px] transition-opacity hover:opacity-100 focus-visible:opacity-100 group-hover/img:opacity-100"
+                >
+                  <ScissorsGlyph /> Trim
+                </button>
+              </div>
             ) : previews[i] ? (
               <video
                 src={previews[i]!}

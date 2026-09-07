@@ -1532,6 +1532,13 @@ export function ChatWindow({
               return next.length ? next : null;
             });
           }}
+          onReplace={(index, edited) => {
+            setPendingFiles((prev) =>
+              (prev ?? []).map((f, i) => (i === index ? edited : f))
+            );
+            // The replacement is a freshly edited JPEG: reset stale sizing info.
+            setPendingTimed(null);
+          }}
           onCancel={cancelPending}
           onSend={() => {
             const files = pendingFiles;

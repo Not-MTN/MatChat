@@ -478,6 +478,20 @@ export function compareChats(a: ChatSummary, b: ChatSummary): number {
  * the recipient does not wait for a realtime frame. The chat list is refreshed
  * too — its preview flips from "Timed photo" to the real caption.
  */
+/**
+ * PREPARE half of the timed-media open flow: fetch the revealed row (with the
+ * attachment URL) WITHOUT starting the countdown and WITHOUT touching the
+ * thread cache — the media must not appear in the bubble until the client has
+ * downloaded the whole file and confirmed, and a poll must never race a
+ * half-open tile. The confirm half is useOpenTimedMessage below.
+ */
+export async function prepareTimedMessage(messageId: string): Promise<MessageRow> {
+  return postJson<MessageRow>(
+    `/api/messages/${encodeURIComponent(messageId)}/open-timed`,
+    { prepare: true }
+  );
+}
+
 export function useOpenTimedMessage(chatId: string | null) {
   const queryClient = useQueryClient();
   return useMutation({

@@ -774,3 +774,15 @@ body.day-mode .chat-row-active .unread-badge.muted {
 input[type="range"] {
   accent-color: var(--color-accent);
 }
+
+/* ── Timed (self-destructing) media protection ──────────────────────────────
+   The JS guard (screenshot-guard.ts) conceals protected media when a print is
+   requested, the window loses focus, or PrintScreen is pressed. This rule is
+   the printer-level backstop: anything carrying .no-print (timed photos,
+   videos and their captions) is removed from the printed page entirely, so
+   "print to PDF" cannot capture what the screen guard hid. */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

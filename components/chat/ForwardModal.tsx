@@ -69,13 +69,21 @@ export function ForwardModal({
     const chatIds = [...selected];
     if (chatIds.length === 0 || forward.isPending) return;
 
+    // Timed media never leaves its chat — the server refuses it too, but
+    // filtering here means one sealed tile can't fail an otherwise-valid batch.
+    const forwardable = messages.filter((m) => !m.timedSeconds && !m.deletedAt);
+    if (forwardable.length === 0) {
+      toast("Timed media can't be forwarded");
+      return;
+    }
+
     try {
       // Oldest-first so a multi-message forward keeps its original order in the
       // destination thread.
-      for (const message of messages) {
+      for (const message of forwardable) {
         await forward.mutateAsync({ messageId: message.id, chatIds });
       }
-      const n = messages.length;
+      const n = forwardable.length;
       toast.success(
         `Forwarded ${n > 1 ? `${n} messages` : "message"} to ${chatIds.length} ${
           chatIds.length === 1 ? "chat" : "chats"

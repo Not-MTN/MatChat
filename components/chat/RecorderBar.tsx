@@ -93,6 +93,17 @@ export type RecorderBarHandle = {
   isLive: () => boolean;
 };
 
+/** play() that tolerates engines returning undefined (jsdom) or throwing. */
+function safePlay(el: HTMLVideoElement | null): void {
+  if (!el) return;
+  try {
+    const p = el.play() as unknown as Promise<void> | undefined;
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch {
+    /* autoplay refused — the user can tap play */
+  }
+}
+
 /**
  * Hold-to-record bar for voice and video messages.
  *
@@ -102,6 +113,18 @@ export type RecorderBarHandle = {
  * drag-left arm or an explicit cancel calls `cancel()`. Video mode shows the
  * live camera in a perfect circle so the framing is honest, with a flip button
  * to swap front/back mid-recording.
+ *
+ * Locking: while the pointer is held, dragging UP (or tapping the lock button)
+ * hands the recording to hands-free mode — `onLock` tells the composer to
+ * detach the gesture, and the bar grows a bigger live preview with explicit
+ * Send/Trash controls so a long video message doesn't need a finger pinned to
+ * the mic button for its entire length.
+ *
+ * The live preview previously stayed black: the <video> element only mounted
+ * once state flipped to "recording", but the stream was attached to it BEFORE
+ * that (the ref was still null), so the element that finally rendered never
+ * received a srcObject. The element now always exists and a layout effect
+ * re-attaches the stream whenever it mounts or the mode changes.
  */
 export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
   function RecorderBar(
@@ -110,6 +133,8 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
       initialStream,
       onCancel,
       onSend,
+      onLock,
+      locked = false,
       cancelArmed = false,
     }: RecorderBarProps,
     ref
@@ -135,6 +160,21 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
     const [flipping, setFlipping] = useState(false);
     const stateRef = useRef(state);
     stateRef.current = state;
+
+    // THE LIVE-PREVIEW FIX: the <video> used to mount only after state became
+    // "recording", while srcObject was assigned earlier against a null ref —
+    // so the element that finally rendered showed nothing. The element now
+    // always exists in video mode and this effect (re)attaches the stream any
+    // time it appears, the state changes, or a flip swapped the tracks.
+    useEffect(() => {
+      if (!isVideo) return;
+      const el = videoRef.current;
+      const stream = mediaRef.current;
+      if (el && stream && el.srcObject !== stream) {
+        el.srcObject = stream;
+        safePlay(el);
+      }
+    }, [isVideo, state, locked, flipping]);
 
     const finalize = (blob: Blob, durationMs: number) => {
       if (sentRef.current || disposedRef.current) return;
@@ -193,7 +233,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
           mediaRef.current = stream;
           if (videoRef.current) {
             videoRef.current.srcObject = stream;
-            videoRef.current.play().catch(() => {});
+            safePlay(videoRef.current);
           }
 
           const mimeType = isVideo
@@ -356,10 +396,14 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [state]);
 
-    // A hidden tab keeps capturing (and running the mic) forever otherwise.
+    // A hidden tab keeps capturing (and running the mic) forever otherwise —
+    // but a LOCKED (hands-free) recording is supposed to survive the user
+    // switching away; its 60s cap and the bar's Trash button bound it instead.
+    const lockedRef = useRef(locked);
+    lockedRef.current = locked;
     useEffect(() => {
       const onHide = () => {
-        if (document.hidden && stateRef.current !== "error") {
+        if (document.hidden && stateRef.current !== "error" && !lockedRef.current) {
           sentRef.current = true;
           const recorder = recorderRef.current;
           if (recorder && recorder.state !== "inactive") {
@@ -400,7 +444,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
         facingRef.current = next;
         if (videoRef.current) {
           videoRef.current.srcObject = old;
-          videoRef.current.play().catch(() => {});
+          safePlay(videoRef.current);
         }
       } catch {
         /* camera flip failed: keep recording on the current camera */
@@ -414,36 +458,41 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
     const ss = String(sec % 60).padStart(2, "0");
 
     const live = state === "recording";
+    const armed = cancelArmed && !locked;
 
     return (
       <div
         data-recorder-mode={mode}
-        data-cancel-armed={cancelArmed ? "true" : "false"}
+        data-cancel-armed={armed ? "true" : "false"}
+        data-locked={locked ? "true" : "false"}
         className={`modal-in relative flex items-center gap-3 rounded-3xl border bg-pop/95 px-3 py-2 shadow-lg backdrop-blur-xl transition-colors ${
-          cancelArmed ? "border-danger/60 bg-danger/10" : "border-line"
+          armed ? "border-danger/60 bg-danger/10" : "border-line"
         }`}
       >
         {isVideo ? (
           <div
-            className="relative shrink-0 overflow-hidden rounded-full bg-black"
-            style={{ width: 56, height: 56 }}
+            className="relative shrink-0 overflow-hidden rounded-full bg-black ring-1 ring-white/10"
+            style={locked ? { width: 128, height: 128 } : { width: 56, height: 56 }}
           >
-            {live ? (
-              <video
-                ref={videoRef}
-                playsInline
-                muted
-                // Front camera is mirrored so the user's hand follows the
-                // preview; the SENT clip is not mirrored (rendered normally).
-                className="h-full w-full object-cover"
-                style={{ transform: facingRef.current === "user" ? "scaleX(-1)" : undefined }}
-              />
-            ) : state === "error" ? (
-              <span className="flex h-full w-full items-center justify-center text-mist">
+            {/* ALWAYS mounted — see the srcObject effect above. While locked
+                the preview grows so a hands-free video message is framed
+                properly instead of a 56px peephole. */}
+            <video
+              ref={videoRef}
+              playsInline
+              muted
+              // Front camera is mirrored so the user's hand follows the
+              // preview; the SENT clip is not mirrored (rendered normally).
+              className="h-full w-full object-cover"
+              style={{ transform: facingRef.current === "user" ? "scaleX(-1)" : undefined }}
+            />
+            {state === "starting" && (
+              <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-mist">
                 <VideoGlyph />
               </span>
-            ) : (
-              <span className="flex h-full w-full items-center justify-center bg-pressed text-mist">
+            )}
+            {state === "error" && (
+              <span className="absolute inset-0 flex items-center justify-center text-mist">
                 <VideoGlyph />
               </span>
             )}
@@ -459,7 +508,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
             className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors ${
               state === "error"
                 ? "bg-hover-2 text-mist"
-                : cancelArmed
+                : armed
                   ? "bg-danger text-white"
                   : live
                     ? "bg-danger/15 text-danger"
@@ -487,22 +536,41 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
                 )}
                 <span className="truncate">
                   {isVideo ? "Video message" : "Voice message"}
-                  {state === "starting" ? " — getting ready…" : ""}
+                  {state === "starting" ? " — getting ready…" : locked ? " — hands free" : ""}
                 </span>
-                {live && <span className="shrink-0 tabular-nums text-mist">{mm}:{ss}</span>}
+                {live && (
+                  <span className="shrink-0 tabular-nums text-mist">
+                    {mm}:{ss}
+                  </span>
+                )}
               </div>
-              <div className={`mt-0.5 text-xs ${cancelArmed ? "font-semibold text-danger" : "text-fog"}`}>
-                {cancelArmed
+              <div className={`mt-0.5 text-xs ${armed ? "font-semibold text-danger" : "text-fog"}`}>
+                {armed
                   ? "Release to cancel"
-                  : live
-                    ? "Release to send · slide up or left to cancel"
-                    : state === "starting"
-                      ? "Hold on…"
-                      : ""}
+                  : locked
+                    ? "Recording locked — review the preview, then send or discard"
+                    : live
+                      ? "Release to send · slide up to lock, left to cancel"
+                      : state === "starting"
+                        ? "Hold on…"
+                        : ""}
               </div>
             </>
           )}
         </div>
+
+        {/* Lock: hands-free recording. Reachable with a second finger while
+            the first holds the mic, or via the composer's slide-up gesture. */}
+        {live && !locked && (
+          <button
+            onClick={() => onLock?.()}
+            aria-label="Lock recording (hands free)"
+            title="Lock recording"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
+          >
+            <LockGlyph />
+          </button>
+        )}
 
         {live && isVideo && (
           <button
@@ -514,6 +582,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
             {flipping ? <FlipSpinner /> : <FlipGlyph />}
           </button>
         )}
+
         {state === "error" ? (
           <button
             onClick={onCancel}
@@ -522,6 +591,46 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
           >
             OK
           </button>
+        ) : locked ? (
+          <>
+            {/* Hands-free controls replace the gesture: a big send and a
+                discard, like Telegram's locked recorder. */}
+            <button
+              onClick={() => {
+                if (sentRef.current || disposedRef.current) return;
+                const recorder = recorderRef.current;
+                if (!recorder || recorder.state === "inactive") return;
+                try {
+                  recorder.stop(); // onstop → finalize → onSend
+                } catch {
+                  onCancel();
+                }
+              }}
+              aria-label="Send recording"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-transform hover:scale-105 active:scale-95 glow-accent"
+            >
+              <SendGlyph />
+            </button>
+            <button
+              onClick={() => {
+                if (recorderRef.current?.state === "recording") {
+                  // Button press is an explicit cancel: it must never race with
+                  // a lingering pointer-lift handler (which would send).
+                  sentRef.current = true;
+                  try {
+                    recorderRef.current.stop();
+                  } catch {
+                    /* ignore */
+                  }
+                }
+                onCancel();
+              }}
+              aria-label="Discard recording"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-danger/15 text-danger transition-colors hover:bg-danger/25"
+            >
+              <TrashGlyph />
+            </button>
+          </>
         ) : (
           <button
             onClick={() => {
@@ -539,7 +648,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
             }}
             aria-label="Cancel recording"
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
-              cancelArmed ? "bg-danger text-white" : "text-mist hover:bg-hover-2 hover:text-ink"
+              armed ? "bg-danger text-white" : "text-mist hover:bg-hover-2 hover:text-ink"
             }`}
           >
             <CloseGlyph />
@@ -556,6 +665,10 @@ type RecorderBarProps = {
   initialStream?: MediaStream | null;
   onCancel: () => void;
   onSend: (blob: Blob, durationMs: number) => void;
+  /** Hands-free mode engaged: the composer's gesture is detached. */
+  onLock?: () => void;
+  /** Whether recording is currently locked (hands free). */
+  locked?: boolean;
   /** The composer's drag-left arm state: release will cancel, not send. */
   cancelArmed?: boolean;
 };
@@ -566,6 +679,31 @@ function MicGlyph() {
       <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
       <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
       <line x1="12" y1="19" x2="12" y2="22" />
+    </svg>
+  );
+}
+function LockGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="5" y="11" width="14" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  );
+}
+function SendGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m22 2-11 11" />
+      <path d="M22 2 15 22l-4-9-9-4 20-7Z" />
+    </svg>
+  );
+}
+function TrashGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 6h18" />
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
     </svg>
   );
 }

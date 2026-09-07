@@ -1,23 +1,53 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import type { MessageAttachment } from "@/lib/chat-format";
 import { formatBytes, formatDuration } from "./uploads";
 import { MediaViewer } from "./MediaViewer";
+import {
+  mayStreamFallback,
+  progressBytesLabel,
+  progressFraction,
+  useMediaUrl,
+} from "./media-loader";
+import { useScreenshotGuard } from "./screenshot-guard";
+
+
+/** play() that tolerates engines returning undefined (jsdom) or rejecting. */
+function safePlay(el: HTMLMediaElement | null): Promise<void> {
+  if (!el) return Promise.resolve();
+  try {
+    const p = el.play() as unknown as Promise<void> | undefined;
+    return p && typeof p.then === "function" ? p : Promise.resolve();
+  } catch {
+    return Promise.resolve();
+  }
+}
 
 /**
  * Renders a message's attachments inside its bubble. Bytes never touch the DB —
  * every src here is the object-storage URL that /api/messages resolved for us.
+ *
+ * Download-before-open applies to EVERY kind of file: audio and video are
+ * fetched to a local Blob (progress shown) before a single frame plays, photos
+ * preload in the full-screen viewer, and documents download fully before they
+ * are opened or saved. Timed media (`timed`) goes further — its bytes are
+ * pulled locally before anything renders at all, and the usual save affordances
+ * (context menu, drag-out, native download controls) are blocked on top.
  */
 
 export function MessageAttachments({
   attachments,
   mine,
   caption,
+  timed = false,
 }: {
   attachments: MessageAttachment[];
   mine: boolean;
-  /** The message text, shown under the image in the full-screen viewer. */
+  /** The message's text, shown under the image in the full-screen viewer. */
   caption?: string | null;
+  /** Timed/self-destructing media: block saving, conceal on capture attempts. */
+  timed?: boolean;
 }) {
   const [idx, setIdx] = useState(0);
   /** Index currently open in the viewer, or null when it is closed. */
@@ -48,13 +78,14 @@ export function MessageAttachments({
         onIndexChange={setViewing}
         onClose={() => setViewing(null)}
         caption={caption}
+        protectedView={timed}
       />
     ) : null;
 
   if (attachments.length === 1) {
     return (
       <>
-        <AttachmentView a={attachments[0]} mine={mine} onOpen={openViewer} />
+        <AttachmentView a={attachments[0]} mine={mine} onOpen={openViewer} timed={timed} />
         {viewer}
       </>
     );
@@ -66,7 +97,7 @@ export function MessageAttachments({
     return (
       <>
         <div className="w-full">
-          <AttachmentView a={a} mine={mine} onOpen={openViewer} />
+          <AttachmentView a={a} mine={mine} onOpen={openViewer} timed={timed} />
           <button
             type="button"
             onClick={() => setIdx((n) => (n + 1) % attachments.length)}
@@ -114,7 +145,7 @@ export function MessageAttachments({
     <>
       <div className="mt-1.5 flex flex-col gap-1.5">
         {attachments.map((a) => (
-          <AttachmentView key={a.id} a={a} mine={mine} onOpen={openViewer} />
+          <AttachmentView key={a.id} a={a} mine={mine} onOpen={openViewer} timed={timed} />
         ))}
       </div>
       {viewer}
@@ -126,10 +157,12 @@ function AttachmentView({
   a,
   mine,
   onOpen,
+  timed = false,
 }: {
   a: MessageAttachment;
   mine: boolean;
   onOpen?: (a: MessageAttachment) => void;
+  timed?: boolean;
 }) {
   switch (a.type) {
     case "sticker":
@@ -172,50 +205,11 @@ function AttachmentView({
       );
     }
     case "photo":
-      return (
-        <div className="mt-1.5">
-          <button
-            type="button"
-            onClick={() => onOpen?.(a)}
-            aria-label={`Open ${a.filename ?? "photo"}`}
-            className="media-ring block overflow-hidden rounded-xl ring-1 ring-white/10"
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={a.url}
-              alt={a.filename ?? "Photo"}
-              loading="lazy"
-              className="max-h-[340px] w-auto max-w-full object-cover"
-            />
-          </button>
-        </div>
-      );
+      return <PhotoBubble a={a} timed={timed} onOpen={onOpen} />;
     case "video":
-      return (
-        <div className="media-ring relative mt-1.5 max-w-[320px] overflow-hidden rounded-xl ring-1 ring-white/10">
-          <video
-            src={a.url}
-            controls
-            playsInline
-            preload="metadata"
-            className="max-h-[360px] w-full"
-          />
-          {/* A video already has its own controls, so "expand" is a separate,
-              explicitly-labelled affordance rather than a click on the frame. */}
-          {onOpen && (
-            <button
-              type="button"
-              onClick={() => onOpen(a)}
-              aria-label="Open video full screen"
-              className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/50 text-white/85 transition-colors hover:bg-black/70 hover:text-white"
-            >
-              <ExpandGlyph />
-            </button>
-          )}
-        </div>
-      );
+      return <VideoBubble a={a} timed={timed} onOpen={onOpen} />;
     case "video_message":
-      return <VideoMessageCircle a={a} onOpen={onOpen} />;
+      return <VideoMessageCircle a={a} timed={timed} onOpen={onOpen} />;
     case "voice":
       return <VoicePlayer a={a} mine={mine} />;
     case "audio":
@@ -225,26 +219,359 @@ function AttachmentView({
   }
 }
 
+/* ── shared pieces ─────────────────────────────────────────────────────────── */
+
+/** Overlay shown while a download-before-open is in progress or has failed. */
+function DownloadOverlay({
+  progress,
+  error,
+  onRetry,
+  label = "Downloading",
+  variant = "bar",
+}: {
+  progress: { loaded: number; total: number | null } | null;
+  error: boolean;
+  onRetry: () => void;
+  label?: string;
+  variant?: "bar" | "ring";
+}) {
+  if (error) {
+    return (
+      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/60 text-center backdrop-blur-sm">
+        <p className="px-3 text-[12px] font-semibold text-white">Couldn&apos;t download</p>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRetry();
+          }}
+          className="rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-white"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+  const fraction = progressFraction(progress);
+  if (variant === "ring") {
+    // 2πr ring around the play affordance.
+    const r = 26;
+    const c = 2 * Math.PI * r;
+    const filled = fraction === null ? 0.25 : Math.max(0.04, fraction);
+    return (
+      <span
+        data-download-progress=""
+        className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-black/45 backdrop-blur-[2px]"
+      >
+        <svg width="64" height="64" viewBox="0 0 64 64" className="-rotate-90" aria-hidden="true">
+          <circle cx="32" cy="32" r={r} fill="none" stroke="rgba(255,255,255,0.25)" strokeWidth="4" />
+          <circle
+            cx="32"
+            cy="32"
+            r={r}
+            fill="none"
+            stroke="rgba(255,255,255,0.95)"
+            strokeWidth="4"
+            strokeLinecap="round"
+            strokeDasharray={String(c)}
+            strokeDashoffset={String(c * (1 - filled))}
+            className={fraction === null ? "animate-pulse" : ""}
+          />
+        </svg>
+        <span className="text-[10px] font-semibold tabular-nums text-white/90">
+          {fraction === null ? progressBytesLabel(progress) : `${Math.round(fraction * 100)}%`}
+        </span>
+      </span>
+    );
+  }
+  return (
+    <div
+      data-download-progress=""
+      className="absolute inset-x-2 bottom-2 z-10 flex items-center gap-2 rounded-lg bg-black/55 px-2 py-1.5 backdrop-blur-sm"
+    >
+      <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-white/80" />
+      <span className="shrink-0 text-[10px] font-semibold text-white/90">{label}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block h-1 overflow-hidden rounded-full bg-white/25">
+          <span
+            className={`block h-full rounded-full bg-white/90 ${fraction === null ? "w-2/5 animate-pulse" : ""}`}
+            style={fraction === null ? undefined : { width: `${Math.max(6, fraction * 100)}%` }}
+          />
+        </span>
+      </span>
+      <span className="shrink-0 text-[10px] tabular-nums text-white/75">
+        {fraction === null ? progressBytesLabel(progress) : `${Math.round(fraction * 100)}%`}
+      </span>
+    </div>
+  );
+}
+
+/** Blur-veil over timed media while the window is unfocused / capture-guarded. */
+function ConcealedVeil() {
+  return (
+    <div
+      data-timed-concealed=""
+      className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-canvas/80 backdrop-blur-xl"
+    >
+      <span className="flex items-center gap-1.5 rounded-full bg-panel/90 px-3 py-1.5 text-[10px] font-semibold text-mist ring-1 ring-line">
+        <ShieldGlyph />
+        Hidden while unfocused
+      </span>
+    </div>
+  );
+}
+
+function ShieldGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+    </svg>
+  );
+}
+
+/* ── photos ────────────────────────────────────────────────────────────────── */
+
+/**
+ * Photo bubble. Ordinary photos render straight away (they ARE the preview);
+ * opening one downloads the full file in the viewer first.
+ *
+ * TIMED photos are stricter: nothing renders until the whole file is local —
+ * a self-destructing photo must never be a half-loaded stream burning its own
+ * countdown — and the capture guard (context menu, drag, blur-conceal, print)
+ * applies to the bubble itself.
+ */
+function PhotoBubble({
+  a,
+  timed,
+  onOpen,
+}: {
+  a: MessageAttachment;
+  timed: boolean;
+  onOpen?: (a: MessageAttachment) => void;
+}) {
+  const { blobUrl, progress, error, load } = useMediaUrl(a.url, { immediate: timed });
+  const concealed = useScreenshotGuard(timed && !!blobUrl);
+
+  if (timed) {
+    return (
+      <div
+        className="media-ring relative mt-1.5 select-none overflow-hidden rounded-xl ring-1 ring-white/10 no-print"
+        onContextMenu={(e) => e.preventDefault()}
+        onDragStart={(e) => e.preventDefault()}
+      >
+        {blobUrl ? (
+          <button
+            type="button"
+            onClick={() => onOpen?.(a)}
+            aria-label={`Open ${a.filename ?? "photo"}`}
+            className="block"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={blobUrl}
+              alt={a.filename ?? "Photo"}
+              draggable={false}
+              className="max-h-[340px] w-auto max-w-full object-cover"
+            />
+          </button>
+        ) : (
+          <div
+            className="flex aspect-square w-[min(280px,100%)] items-center justify-center bg-black/25"
+            role="status"
+            aria-label="Downloading timed photo"
+          >
+            <div className="w-full max-w-[220px] px-4">
+              <p className="text-center text-[12px] font-semibold text-white/85">
+                {error ? "Couldn't load" : "Downloading"}
+              </p>
+              <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/20">
+                <div
+                  className={`h-full rounded-full bg-white/85 ${
+                    progressFraction(progress) === null ? "w-2/5 animate-pulse" : ""
+                  }`}
+                  style={
+                    progressFraction(progress) === null
+                      ? undefined
+                      : { width: `${Math.max(6, (progressFraction(progress) ?? 0) * 100)}%` }
+                  }
+                />
+              </div>
+              {error && (
+                <button
+                  type="button"
+                  onClick={load}
+                  className="mx-auto mt-2 block rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-white"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {concealed && <ConcealedVeil />}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-1.5">
+      <button
+        type="button"
+        onClick={() => onOpen?.(a)}
+        aria-label={`Open ${a.filename ?? "photo"}`}
+        className="media-ring block overflow-hidden rounded-xl ring-1 ring-white/10"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={a.url}
+          alt={a.filename ?? "Photo"}
+          loading="lazy"
+          className="max-h-[340px] w-auto max-w-full object-cover"
+        />
+      </button>
+    </div>
+  );
+}
+
+/* ── videos ────────────────────────────────────────────────────────────────── */
+
+/**
+ * Video bubble: the file downloads completely BEFORE playback starts. Until the
+ * local copy exists the frame shows a poster-style cover with a play button
+ * that doubles as the download trigger — so a slow connection shows honest
+ * progress instead of a stalled spinner, and a timed video never spends its
+ * countdown buffering. Timed videos also preload immediately (they arrive via
+ * the open flow's completed download, so this is usually an instant cache hit).
+ */
+function VideoBubble({
+  a,
+  timed,
+  onOpen,
+}: {
+  a: MessageAttachment;
+  timed: boolean;
+  onOpen?: (a: MessageAttachment) => void;
+}) {
+  const { blobUrl, progress, error, load } = useMediaUrl(a.url, { immediate: timed });
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const wantPlay = useRef(false);
+  const concealed = useScreenshotGuard(timed && !!blobUrl);
+
+  // Download failed (e.g. a store that won't serve CORS to fetch): ordinary
+  // videos fall back to streaming; a timed video keeps trying via Retry —
+  // its bytes must be local before anything plays — unless the open flow
+  // already marked this URL as undownloadable.
+  const src = blobUrl ?? (error && (!timed || mayStreamFallback(a.url)) ? a.url : null);
+
+  const startPlayback = async () => {
+    if (src) return;
+    wantPlay.current = true;
+    const local = await load();
+    if (local && wantPlay.current) {
+      wantPlay.current = false;
+      // Give React a tick to commit the src before asking it to play.
+      requestAnimationFrame(() => void safePlay(videoRef.current));
+    }
+  };
+
+  return (
+    <div
+      className={`media-ring relative mt-1.5 max-w-[320px] overflow-hidden rounded-xl ring-1 ring-white/10 ${
+        timed ? "select-none no-print" : ""
+      }`}
+      onContextMenu={timed ? (e) => e.preventDefault() : undefined}
+      onDragStart={timed ? (e) => e.preventDefault() : undefined}
+    >
+      <div
+        className="relative bg-black/25"
+        style={{ aspectRatio: a.width && a.height ? `${a.width}/${a.height}` : "16/9" }}
+      >
+        {src ? (
+          <video
+            ref={videoRef}
+            src={src}
+            controls
+            playsInline
+            preload="metadata"
+            onContextMenu={timed ? (e) => e.preventDefault() : undefined}
+            // Chrome's overflow menu offers "Download" on any <video controls>.
+            controlsList={timed ? "nodownload noplaybackrate" : undefined}
+            disablePictureInPicture={timed}
+            draggable={false}
+            className="absolute inset-0 h-full w-full"
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => void startPlayback()}
+            aria-label="Download and play video"
+            className="absolute inset-0 flex items-center justify-center text-white"
+          >
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/45 backdrop-blur-[2px]">
+              <Play />
+            </span>
+          </button>
+        )}
+        {/* Progress only once a download actually exists — before the first
+            tap this is a clean poster, not a spinner that implies work. */}
+        {!src && !error && progress !== null && (
+          <DownloadOverlay progress={progress} error={false} onRetry={load} />
+        )}
+        {!src && error && (
+          <DownloadOverlay progress={null} error onRetry={() => void startPlayback()} />
+        )}
+        {concealed && <ConcealedVeil />}
+      </div>
+      {/* A video already has its own controls, so "expand" is a separate,
+          explicitly-labelled affordance rather than a click on the frame. */}
+      {onOpen && (
+        <button
+          type="button"
+          onClick={() => onOpen(a)}
+          aria-label="Open video full screen"
+          className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/50 text-white/85 transition-colors hover:bg-black/70 hover:text-white"
+        >
+          <ExpandGlyph />
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
  * Video-message bubble: a PERFECT CIRCLE — the clip is cover-cropped to fill
  * the circle (no stretching), the preview mirrors nothing (the sender's flip
  * decision is already baked into the file), playback is a tap on the circle and
- * progress draws as a ring. The dedicated expand button opens the full-screen
- * viewer, which handles the clip like any video.
+ * progress draws as a ring. The clip downloads fully before the first frame —
+ * the ring shows download progress until then — and the dedicated expand
+ * button opens the full-screen viewer, which handles the clip like any video.
  */
 function VideoMessageCircle({
   a,
+  timed,
   onOpen,
 }: {
   a: MessageAttachment;
+  timed: boolean;
   onOpen?: (a: MessageAttachment) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
+  const { blobUrl, progress: dlProgress, error, load } = useMediaUrl(a.url, { immediate: timed });
+  const wantPlay = useRef(false);
+  const concealed = useScreenshotGuard(timed && !!blobUrl);
   const duration = a.duration ?? 0;
   const radius = 52;
   const circumference = 2 * Math.PI * radius;
+
+  // The clip is local → honour a play tap that started the download.
+  useEffect(() => {
+    if (blobUrl && wantPlay.current) {
+      wantPlay.current = false;
+      void safePlay(videoRef.current).then(() => setPlaying(true)).catch(() => setPlaying(false));
+    }
+  }, [blobUrl]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -268,45 +595,56 @@ function VideoMessageCircle({
       el.removeEventListener("timeupdate", onTime);
       el.removeEventListener("ended", onEnd);
     };
-  }, [a.url]);
+  }, [blobUrl]);
 
-  const toggle = (e?: React.MouseEvent) => {
+  const toggle = async (e?: React.MouseEvent) => {
     e?.stopPropagation();
     const el = videoRef.current;
-    if (!el) return;
+    if (!el || !blobUrl) {
+      if (!blobUrl) {
+        // First tap: download fully, then play from the local copy.
+        wantPlay.current = true;
+        await load();
+      }
+      return;
+    }
     if (playing) {
       el.pause();
       setPlaying(false);
     } else {
-      void el.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+      void safePlay(el).then(() => setPlaying(true)).catch(() => setPlaying(false));
     }
   };
 
   return (
     <div className="mt-1.5">
-      <div className="relative select-none" style={{ width: "min(46vw, 220px)" }}>
+      <div className={`relative select-none ${timed ? "no-print" : ""}`} style={{ width: "min(46vw, 220px)" }}>
         <div
           role="button"
           tabIndex={0}
-          aria-label={playing ? "Pause video message" : "Play video message"}
-          onClick={toggle}
+          aria-label={playing ? "Pause video message" : "Download and play video message"}
+          onClick={() => void toggle()}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
-              toggle();
+              void toggle();
             }
           }}
+          onContextMenu={timed ? (e) => e.preventDefault() : undefined}
           className="media-ring relative block aspect-square w-full cursor-pointer overflow-hidden rounded-full bg-black ring-1 ring-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           <video
             ref={videoRef}
-            src={a.url}
+            src={blobUrl ?? undefined}
             playsInline
             preload="metadata"
             muted={false}
+            draggable={false}
+            onContextMenu={timed ? (e) => e.preventDefault() : undefined}
+            disablePictureInPicture={timed}
             className="pointer-events-none h-full w-full object-cover"
           />
-          {/* Progress ring (only meaningful once playback starts). */}
+          {/* Playback progress ring (only meaningful once playback starts). */}
           {playing && (
             <svg
               className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
@@ -334,24 +672,32 @@ function VideoMessageCircle({
               />
             </svg>
           )}
-          {/* Center play/pause affordance. */}
+          {/* Center play/pause affordance; a download ring replaces it while
+              the file is being fetched. */}
           <span
             className={`pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity ${
-              playing ? "opacity-0" : "opacity-100"
+              playing || (!blobUrl && !error) ? "opacity-0" : "opacity-100"
             }`}
           >
             <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-[2px]">
-              <Play />
+              {error ? <RetryGlyph /> : <Play />}
             </span>
           </span>
+          {!blobUrl && !error && dlProgress !== null && (
+            <DownloadOverlay progress={dlProgress} error={false} onRetry={load} variant="ring" />
+          )}
+          {!blobUrl && error && (
+            <DownloadOverlay progress={null} error onRetry={() => void toggle()} variant="ring" />
+          )}
           {/* Duration chip, shown while paused. */}
-          {!playing && (
+          {!playing && blobUrl && (
             <span className="pointer-events-none absolute inset-x-0 bottom-2 flex justify-center">
               <span className="rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-white">
                 {formatDuration(duration)}
               </span>
             </span>
           )}
+          {concealed && <ConcealedVeil />}
         </div>
         {onOpen && (
           <button
@@ -371,11 +717,15 @@ function VideoMessageCircle({
   );
 }
 
+/* ── audio ─────────────────────────────────────────────────────────────────── */
+
 /** Voice-message bubble: circular play button + a growing progress bar. */
 function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [t, setT] = useState(0);
+  const { blobUrl, progress, error, load } = useMediaUrl(a.url);
+  const wantPlay = useRef(false);
   const duration = a.duration ?? 0;
 
   useEffect(() => {
@@ -392,11 +742,25 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
       el.removeEventListener("timeupdate", onTime);
       el.removeEventListener("ended", onEnd);
     };
-  }, [a.url]);
+  }, [blobUrl]);
 
-  const toggle = () => {
+  // The clip finished downloading after a play tap: start it now.
+  useEffect(() => {
+    if (blobUrl && wantPlay.current) {
+      wantPlay.current = false;
+      void safePlay(audioRef.current).then(() => setPlaying(true)).catch(() => setPlaying(false));
+    }
+  }, [blobUrl]);
+
+  const toggle = async () => {
     const el = audioRef.current;
-    if (!el) return;
+    if (!el || !blobUrl) {
+      if (!blobUrl) {
+        wantPlay.current = true;
+        await load();
+      }
+      return;
+    }
     if (playing) {
       el.pause();
       setPlaying(false);
@@ -406,30 +770,50 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
           if (other !== el) other.pause();
         });
       }
-      void el.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+      void safePlay(el).then(() => setPlaying(true)).catch(() => setPlaying(false));
     }
   };
 
   const pct = duration ? Math.min(100, (t / duration) * 100) : 0;
+  const fraction = progressFraction(progress);
 
   return (
     <div className="mt-1.5">
-      <audio ref={audioRef} src={a.url} preload="metadata" />
+      <audio ref={audioRef} src={blobUrl ?? undefined} preload="metadata" />
       <div className="flex w-[min(240px,100%)] items-center gap-2">
         <button
-          onClick={toggle}
+          onClick={() => void toggle()}
           aria-label={playing ? "Pause" : "Play voice message"}
-          className={`media-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 ${
+          className={`media-btn relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 ${
             mine ? "bg-white/20 text-white" : "bg-accent text-white"
           }`}
         >
           {playing ? <Pause /> : <Play />}
+          {/* Thin progress arc around the button while the file downloads. */}
+          {!blobUrl && !error && (
+            <span className="absolute -inset-0.5 rounded-full border-2 border-transparent border-t-current opacity-70 animate-spin" />
+          )}
         </button>
         <div className="media-track relative h-1.5 flex-1 overflow-hidden rounded-full bg-black/20">
-          <div
-            className={`media-fill absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/70" : "bg-accent"}`}
-            style={{ width: `${pct}%` }}
-          />
+          {!blobUrl && !error ? (
+            <div
+              className={`absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/50" : "bg-accent/60"}`}
+              style={{ width: fraction === null ? "35%" : `${Math.max(6, fraction * 100)}%` }}
+            />
+          ) : !blobUrl && error ? (
+            <button
+              type="button"
+              onClick={() => void toggle()}
+              className="absolute inset-0 flex items-center justify-center text-[9px] font-semibold text-danger"
+            >
+              retry download
+            </button>
+          ) : (
+            <div
+              className={`media-fill absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/70" : "bg-accent"}`}
+              style={{ width: `${pct}%` }}
+            />
+          )}
         </div>
         <span className={`shrink-0 text-[11px] font-medium tabular-nums ${mine ? "text-out-meta" : "text-mist/80"}`}>
           {playing ? formatDuration(t) : formatDuration(duration)}
@@ -443,51 +827,147 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
 function AudioCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
   const [playing, setPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const toggle = () => {
+  const { blobUrl, progress, error, load } = useMediaUrl(a.url);
+  const wantPlay = useRef(false);
+
+  useEffect(() => {
+    if (blobUrl && wantPlay.current) {
+      wantPlay.current = false;
+      void safePlay(audioRef.current).then(() => setPlaying(true)).catch(() => setPlaying(false));
+    }
+  }, [blobUrl]);
+
+  const toggle = async () => {
     const el = audioRef.current;
-    if (!el) return;
+    if (!el || !blobUrl) {
+      if (!blobUrl) {
+        wantPlay.current = true;
+        await load();
+      }
+      return;
+    }
     if (playing) {
       el.pause();
       setPlaying(false);
     } else {
-      void el.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+      void safePlay(el).then(() => setPlaying(true)).catch(() => setPlaying(false));
     }
   };
+  const fraction = progressFraction(progress);
   return (
     <div
       className={`media-well mt-1.5 flex w-[min(280px,100%)] items-center gap-3 rounded-xl border px-2.5 py-2 ${
         mine ? "border-white/15 bg-black/10" : "border-line bg-black/10"
       }`}
     >
-      <audio ref={audioRef} src={a.url} preload="metadata" />
+      <audio ref={audioRef} src={blobUrl ?? undefined} preload="metadata" />
       <button
-        onClick={toggle}
+        onClick={() => void toggle()}
         aria-label={playing ? "Pause" : "Play"}
-        className={`media-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-accent text-white"}`}
+        className={`media-btn relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+          mine ? "bg-white/20 text-white" : "bg-accent text-white"
+        }`}
       >
         {playing ? <Pause /> : <Play />}
+        {!blobUrl && !error && (
+          <span className="absolute -inset-0.5 rounded-full border-2 border-transparent border-t-current opacity-70 animate-spin" />
+        )}
       </button>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-semibold text-ink">{a.filename || "Audio"}</span>
-        <span className="block text-xs text-mist/80">
-          {a.duration ? formatDuration(a.duration) : formatBytes(a.size)}
-          {a.mimeType ? ` · ${a.mimeType}` : ""}
-        </span>
+        {blobUrl ? (
+          <span className="block text-xs text-mist/80">
+            {a.duration ? formatDuration(a.duration) : formatBytes(a.size)}
+            {a.mimeType ? ` · ${a.mimeType}` : ""}
+          </span>
+        ) : error ? (
+          <button type="button" onClick={() => void toggle()} className="text-xs font-semibold text-danger">
+            Couldn&apos;t download — retry
+          </button>
+        ) : (
+          <span className="mt-1 flex items-center gap-1.5">
+            <span className="block h-1 flex-1 overflow-hidden rounded-full bg-black/20">
+              <span
+                className={`block h-full rounded-full bg-accent ${fraction === null ? "w-2/5 animate-pulse" : ""}`}
+                style={fraction === null ? undefined : { width: `${Math.max(6, fraction * 100)}%` }}
+              />
+            </span>
+            <span className="shrink-0 text-[10px] tabular-nums text-mist/70">
+              {fraction === null ? progressBytesLabel(progress) : `${Math.round(fraction * 100)}%`}
+            </span>
+          </span>
+        )}
       </span>
       <MusicGlyph className="shrink-0 text-current opacity-40" />
     </div>
   );
 }
 
-/** Generic document / any-file card that opens the file in a new tab. */
+/* ── documents ─────────────────────────────────────────────────────────────── */
+
+/**
+ * Document card: the whole file is downloaded (progress on the card) BEFORE it
+ * is opened — either in a new tab for types a browser can preview, or saved to
+ * disk. No more half-loaded PDFs and no "open" that streams straight from the
+ * storage backend.
+ */
 function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
+  const { blobUrl, progress, error, load } = useMediaUrl(a.url);
+  const [opening, setOpening] = useState(false);
+  const fraction = progressFraction(progress);
+
+  const previewable = (() => {
+    const mime = (a.mimeType || "").toLowerCase();
+    return (
+      mime.startsWith("image/") ||
+      mime.startsWith("video/") ||
+      mime.startsWith("audio/") ||
+      mime.startsWith("text/") ||
+      mime === "application/pdf"
+    );
+  })();
+
+  const open = async () => {
+    if (opening) return;
+    setOpening(true);
+    try {
+      const local = blobUrl ?? (await load());
+      if (!local) return; // the card shows its own retry state
+      if (previewable) {
+        const win = window.open(local, "_blank", "noopener");
+        // Popup blockers can refuse a window.open that follows an async
+        // download; fall back to a real download so the file is never lost.
+        if (!win) {
+          saveLocal(local);
+          toast("File downloaded", { description: `${a.filename || "File"} — saved to your device.` });
+        }
+      } else {
+        saveLocal(local);
+        toast("File downloaded", { description: `${a.filename || "File"} — saved to your device.` });
+      }
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  const saveLocal = (local: string) => {
+    const link = document.createElement("a");
+    link.href = local;
+    link.download = a.filename || "file";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
   return (
-    <a
-      href={a.url}
-      target="_blank"
-      rel="noreferrer"
-      className={`media-well mt-1.5 flex w-[min(280px,100%)] items-center gap-3 rounded-xl border px-2.5 py-2 transition-colors ${
-        mine ? "border-white/15 bg-black/10 hover:bg-black/20" : "border-line bg-black/10 hover:bg-black/20"
+    <button
+      type="button"
+      onClick={() => void open()}
+      aria-label={`Download and open ${a.filename || "file"}`}
+      className={`media-well mt-1.5 flex w-[min(280px,100%)] items-center gap-3 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+        mine
+          ? "border-white/15 bg-black/10 hover:bg-black/20"
+          : "border-line bg-black/10 hover:bg-black/20"
       }`}
     >
       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/15 text-accent">
@@ -495,12 +975,38 @@ function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-semibold text-ink">{a.filename || "File"}</span>
-        <span className="block text-xs text-mist/80">{formatBytes(a.size) || a.mimeType || "Attachment"}</span>
+        {blobUrl ? (
+          <span className="block text-xs text-mist/80">
+            {formatBytes(a.size) || a.mimeType || "Attachment"} · ready
+          </span>
+        ) : error ? (
+          <span className="block text-xs font-semibold text-danger">Couldn&apos;t download — tap to retry</span>
+        ) : progress ? (
+          <span className="mt-1 flex items-center gap-1.5">
+            <span className="block h-1 flex-1 overflow-hidden rounded-full bg-black/20">
+              <span
+                className={`block h-full rounded-full bg-accent ${fraction === null ? "w-2/5 animate-pulse" : ""}`}
+                style={fraction === null ? undefined : { width: `${Math.max(6, fraction * 100)}%` }}
+              />
+            </span>
+            <span className="shrink-0 text-[10px] tabular-nums text-mist/70">
+              {fraction === null ? progressBytesLabel(progress) : `${Math.round(fraction * 100)}%`}
+            </span>
+          </span>
+        ) : (
+          <span className="block text-xs text-mist/80">{formatBytes(a.size) || a.mimeType || "Attachment"}</span>
+        )}
       </span>
-      <DownloadGlyph className="shrink-0 text-current opacity-40" />
-    </a>
+      {error ? (
+        <RetryGlyph className="shrink-0 text-current opacity-50" />
+      ) : (
+        <DownloadGlyph className={`shrink-0 text-current opacity-40 ${opening || progress ? "animate-pulse" : ""}`} />
+      )}
+    </button>
   );
 }
+
+/* ── glyphs ────────────────────────────────────────────────────────────────── */
 
 function ExpandGlyph() {
   return (
@@ -518,6 +1024,14 @@ function Play() {
 function Pause() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
+  );
+}
+function RetryGlyph({ className }: { className?: string }) {
+  return (
+    <svg className={className} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <path d="M21 3v6h-6" />
+    </svg>
   );
 }
 function MusicGlyph({ className }: { className?: string }) {

@@ -2338,6 +2338,45 @@ async function main() {
     "javascript:/data: attachment URLs are rejected (stored-XSS guard)"
   );
 
+  // THE REGRESSION THAT BROKE EVERY MEDIA SEND: the composer sends
+  // `timedSeconds: null` with every sticker/GIF/photo/voice/video message
+  // (the default parameter of sendMedia), and the schema used to accept only
+  // `.optional()` — so a JSON null failed validation and every file send
+  // returned 400 "Invalid request body" while plain text still worked.
+  const nullTimed = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "sticker",
+    attachments: [{ type: "sticker", url: "https://cdn.example.com/s.gif" }],
+    timedSeconds: null,
+  });
+  check(
+    nullTimed.success && nullTimed.data.timedSeconds === null,
+    "sendMessageSchema accepts an explicit timedSeconds: null media send (the sticker/GIF/voice regression)"
+  );
+  const realTimed = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "photo",
+    attachments: [{ type: "photo", url: "/api/files/attachments/photo/a.png" }],
+    timedSeconds: 30,
+  });
+  check(realTimed.success, "…while a real timer value still parses");
+  const badTimed = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "photo",
+    attachments: [{ type: "photo", url: "/api/files/attachments/photo/a.png" }],
+    timedSeconds: 45,
+  });
+  check(!badTimed.success, "…and a length outside TIMED_MEDIA_OPTIONS is still rejected");
+  const multiTimed = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    attachments: [
+      { type: "photo", url: "/api/files/attachments/photo/a.png" },
+      { type: "photo", url: "/api/files/attachments/photo/b.png" },
+    ],
+    timedSeconds: 10,
+  });
+  check(!multiTimed.success, "a timer on multiple attachments is still rejected");
+
   const coerced = listMessagesQuerySchema.safeParse({ chatId: chatAB, limit: "25" });
   check(
     coerced.success && coerced.data.limit === 25,
@@ -3773,6 +3812,48 @@ async function main() {
       "…while the recipient's shows the sealed label"
     );
 
+    // PREPARE: the download-before-open flow. A recipient asks for the media
+    // URL so the client can pull the whole file locally BEFORE the shared
+    // countdown starts — a slow connection must never burn the viewing window
+    // on buffering. Prepare reveals to that one viewer only, starts nothing,
+    // and leaves every other read sealed.
+    const prepSource = await createMessage(db, chatT, timedSender.id, "prepare caption", {
+      type: "photo",
+      attachments: [
+        { type: "photo", key: "attachments/photo/timed-prep.png", url: "/api/files/attachments/photo/timed-prep.png" },
+      ],
+      timedSeconds: 30,
+    });
+    const prepared = await openTimedMedia(db, prepSource.id, timedPeer.id, { prepare: true });
+    check(
+      prepared.ok &&
+        prepared.message.content === "prepare caption" &&
+        prepared.message.attachments.length === 1 &&
+        prepared.message.timedOpenedAt === null,
+      "prepare reveals the attachment to the requesting recipient WITHOUT starting the clock"
+    );
+    check(
+      prepared.ok && prepared.started === false,
+      "prepare reports that it started nothing"
+    );
+    const afterPrepare = await db
+      .select({ timedOpenedAt: schema.messages.timedOpenedAt })
+      .from(schema.messages)
+      .where(eq(schema.messages.id, prepSource.id));
+    check(
+      afterPrepare[0]?.timedOpenedAt === null,
+      "prepare leaves timedOpenedAt untouched in the database"
+    );
+    check(
+      (await getMessageForUser(db, prepSource.id, timedPeer.id))?.attachments.length === 0,
+      "…and an ordinary thread read still shows the tile sealed (no half-open flicker)"
+    );
+    const prepConfirm = await openTimedMedia(db, prepSource.id, timedPeer.id);
+    check(
+      prepConfirm.ok && prepConfirm.started === true && prepConfirm.message.timedOpenedAt !== null,
+      "the confirm call after a completed download is what starts the countdown"
+    );
+
     // First RECIPIENT open: stamps the clock once, returns the revealed row.
     const opened = await openTimedMedia(db, timed.id, timedPeer.id);
     check(opened.ok && opened.started === true, "the recipient's open is the one that starts the countdown");
@@ -3785,7 +3866,6 @@ async function main() {
         "the opener receives the caption and the real attachment"
       );
     }
-
     // A later opener never restarts it — and is told it started nothing, which
     // is what keeps the route from broadcasting a pointless frame.
     const openedAgain = await openTimedMedia(db, timed.id, timedSender.id);

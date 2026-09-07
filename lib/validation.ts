@@ -82,11 +82,18 @@ export const sendMessageSchema = z
      * Timed / self-destructing media: how long the content stays viewable once
      * a participant opens it. Only meaningful for a SINGLE photo/video/video
      * message — the refine below ties it to that shape.
+     *
+     * Nullable on purpose: the composer sends this field on EVERY media
+     * message and passes `null` for ordinary ones (the default parameter of
+     * sendMedia). Before `null` was accepted here, that null failed validation
+     * and every sticker, GIF, photo, voice note and video message was rejected
+     * with a 400 — only plain text got through.
      */
     timedSeconds: z
       .number()
       .int("Timer must be whole seconds")
-      .refine((v) => (TIMED_MEDIA_OPTIONS as readonly number[]).includes(v), {
+      .nullable()
+      .refine((v) => v == null || (TIMED_MEDIA_OPTIONS as readonly number[]).includes(v), {
         message: "Unsupported timer length",
       })
       .optional(),
@@ -97,7 +104,7 @@ export const sendMessageSchema = z
   })
   .refine(
     (d) =>
-      d.timedSeconds === undefined ||
+      d.timedSeconds == null ||
       (d.attachments?.length === 1 && TIMED_MEDIA_KINDS.includes(d.attachments[0].type as (typeof TIMED_MEDIA_KINDS)[number])),
     {
       message: "Timed media can only be a single photo or video",

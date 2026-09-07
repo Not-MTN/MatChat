@@ -26,7 +26,13 @@ export function MessageAttachments({
   // Only photos and videos are viewable; audio and documents keep their own
   // affordances. The viewer pages through THIS message's viewable items, so the
   // indices it works with are indices into this list, not into `attachments`.
-  const viewable = attachments.filter((a) => a.type === "photo" || a.type === "video" || a.type === "gif");
+  const viewable = attachments.filter(
+    (a) =>
+      a.type === "photo" ||
+      a.type === "video" ||
+      a.type === "video_message" ||
+      a.type === "gif"
+  );
   const openViewer = (a: MessageAttachment) => {
     const at = viewable.findIndex((v) => v.id === a.id);
     if (at >= 0) setViewing(at);
@@ -185,16 +191,14 @@ function AttachmentView({
         </div>
       );
     case "video":
-    case "video_message": {
-      const kind = a.type === "video_message";
       return (
-        <div className={`media-ring mt-1.5 max-w-[320px] overflow-hidden rounded-xl ring-1 ring-white/10 ${kind ? "relative aspect-[3/4]" : ""}`}>
+        <div className="media-ring relative mt-1.5 max-w-[320px] overflow-hidden rounded-xl ring-1 ring-white/10">
           <video
             src={a.url}
             controls
             playsInline
             preload="metadata"
-            className={kind ? "h-full w-full object-cover" : "max-h-[360px] w-full"}
+            className="max-h-[360px] w-full"
           />
           {/* A video already has its own controls, so "expand" is a separate,
               explicitly-labelled affordance rather than a click on the frame. */}
@@ -210,7 +214,8 @@ function AttachmentView({
           )}
         </div>
       );
-    }
+    case "video_message":
+      return <VideoMessageCircle a={a} onOpen={onOpen} />;
     case "voice":
       return <VoicePlayer a={a} mine={mine} />;
     case "audio":
@@ -218,6 +223,152 @@ function AttachmentView({
     default:
       return <FileCard a={a} mine={mine} />;
   }
+}
+
+/**
+ * Video-message bubble: a PERFECT CIRCLE — the clip is cover-cropped to fill
+ * the circle (no stretching), the preview mirrors nothing (the sender's flip
+ * decision is already baked into the file), playback is a tap on the circle and
+ * progress draws as a ring. The dedicated expand button opens the full-screen
+ * viewer, which handles the clip like any video.
+ */
+function VideoMessageCircle({
+  a,
+  onOpen,
+}: {
+  a: MessageAttachment;
+  onOpen?: (a: MessageAttachment) => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const duration = a.duration ?? 0;
+  const radius = 52;
+  const circumference = 2 * Math.PI * radius;
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const onTime = () => {
+      const d = el.duration;
+      setProgress(d && isFinite(d) ? el.currentTime / d : 0);
+    };
+    const onEnd = () => {
+      setPlaying(false);
+      setProgress(0);
+      try {
+        el.currentTime = 0;
+      } catch {
+        /* ignore */
+      }
+    };
+    el.addEventListener("timeupdate", onTime);
+    el.addEventListener("ended", onEnd);
+    return () => {
+      el.removeEventListener("timeupdate", onTime);
+      el.removeEventListener("ended", onEnd);
+    };
+  }, [a.url]);
+
+  const toggle = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const el = videoRef.current;
+    if (!el) return;
+    if (playing) {
+      el.pause();
+      setPlaying(false);
+    } else {
+      void el.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+    }
+  };
+
+  return (
+    <div className="mt-1.5">
+      <div className="relative select-none" style={{ width: "min(46vw, 220px)" }}>
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label={playing ? "Pause video message" : "Play video message"}
+          onClick={toggle}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              toggle();
+            }
+          }}
+          className="media-ring relative block aspect-square w-full cursor-pointer overflow-hidden rounded-full bg-black ring-1 ring-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <video
+            ref={videoRef}
+            src={a.url}
+            playsInline
+            preload="metadata"
+            muted={false}
+            className="pointer-events-none h-full w-full object-cover"
+          />
+          {/* Progress ring (only meaningful once playback starts). */}
+          {playing && (
+            <svg
+              className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
+              viewBox="0 0 120 120"
+              aria-hidden="true"
+            >
+              <circle
+                cx="60"
+                cy="60"
+                r={radius}
+                fill="none"
+                stroke="rgba(255,255,255,0.28)"
+                strokeWidth="3"
+              />
+              <circle
+                cx="60"
+                cy="60"
+                r={radius}
+                fill="none"
+                stroke="rgba(255,255,255,0.95)"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeDasharray={String(circumference)}
+                strokeDashoffset={String(circumference * (1 - Math.max(0, Math.min(1, progress))))}
+              />
+            </svg>
+          )}
+          {/* Center play/pause affordance. */}
+          <span
+            className={`pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity ${
+              playing ? "opacity-0" : "opacity-100"
+            }`}
+          >
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-[2px]">
+              <Play />
+            </span>
+          </span>
+          {/* Duration chip, shown while paused. */}
+          {!playing && (
+            <span className="pointer-events-none absolute inset-x-0 bottom-2 flex justify-center">
+              <span className="rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-white">
+                {formatDuration(duration)}
+              </span>
+            </span>
+          )}
+        </div>
+        {onOpen && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpen(a);
+            }}
+            aria-label="Open video message full screen"
+            className="absolute -right-1.5 -top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-panel text-mist shadow-lg ring-1 ring-line transition-colors hover:text-ink"
+          >
+            <ExpandGlyph />
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** Voice-message bubble: circular play button + a growing progress bar. */

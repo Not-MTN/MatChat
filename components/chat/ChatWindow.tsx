@@ -5,6 +5,7 @@ import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
 import { useTypingIndicator, useActivitySignal, activityLabel } from "@/lib/use-typing";
 import {
+  chatKeys,
   useDeleteMessage,
   useDiscardMessage,
   useEditMessage,
@@ -12,6 +13,7 @@ import {
   useGroupDetail,
   useLoadMessageContext,
   useMarkChatRead,
+  useOpenTimedMessage,
   useRecordViews,
   useMe,
   usePinnedMessage,
@@ -22,11 +24,12 @@ import {
   useToggleReaction,
   type SenderInfo,
 } from "@/lib/chat-queries";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   MAX_MESSAGE_LENGTH,
   MAX_MESSAGES_PER_PAGE,
   maxBytesFor,
-} from "@/lib/constants";
+  } from "@/lib/constants";
 import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
@@ -36,6 +39,7 @@ import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
 import { useMessageSelection } from "./use-message-selection";
 import { useChatPopovers } from "./use-chat-popovers";
+import { AttachmentComposer } from "./AttachmentComposer";
 import {
   MenuGroup,
   MenuItem,
@@ -58,7 +62,6 @@ import {
   MoreVert,
   MusicIcon,
   Paperclip,
-  PaperclipMini,
   Phone,
   PhotoIcon,
   PinIcon,
@@ -71,15 +74,19 @@ import {
   Video,
   VideoIcon,
   XMini,
-  XTiny,
-} from "./icons";
+  } from "./icons";
 
-import { RecorderBar, recordingConstraints, type RecordingMode } from "./RecorderBar";
+import {
+  RecorderBar,
+  describeMediaError,
+  recordingConstraints,
+  type RecordingMode,
+  type RecorderBarHandle,
+} from "./RecorderBar";
 import { usePrefs } from "@/components/providers";
 import {
   compressImage,
   fetchUploadLimits,
-  formatBytes,
   formatLimit,
   probeFile,
   uploadFile,
@@ -170,6 +177,36 @@ export function ChatWindow({
   const toggleReaction = useToggleReaction(chatId);
   const pinMessage = usePinMessage(chatId);
   const markRead = useMarkChatRead();
+  const queryClient = useQueryClient();
+  const openTimed = useOpenTimedMessage(chatId);
+
+  /**
+   * A revealed timed message just hit zero: drop it locally at once so the
+   * bubble cannot linger as a dead "0s" tile, then refetch so the server-side
+   * sweep deletes the row (and its bytes) for everyone.
+   */
+  const expireTimedLocally = useCallback(() => {
+    if (!chatId) return;
+    const key = chatKeys.messages(chatId);
+    const now = Date.now();
+    queryClient.setQueryData<MessageRow[]>(key, (prev) =>
+      (prev ?? []).filter(
+        (m) =>
+          !(
+            m.timedSeconds &&
+            m.timedOpenedAt &&
+            new Date(m.timedOpenedAt).getTime() + m.timedSeconds * 1000 <= now
+          )
+      )
+    );
+    void queryClient.invalidateQueries({ queryKey: key });
+  }, [chatId, queryClient]);
+  const [draft, setDraft] = useState("");
+
+  // Typing/recording: who else is active here, and how we announce our own.
+  const typingPeople = useTypingIndicator(chatId);
+  const { onKeystroke, stopTyping, onActivity } = useActivitySignal(chatId);
+
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
@@ -177,17 +214,32 @@ export function ChatWindow({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
-  /** Mic/camera stream acquired inside the user's tap, handed to RecorderBar. */
+  /** Mic/camera stream acquired inside the user's gesture, handed to RecorderBar. */
   const initialMediaRef = useRef<MediaStream | null>(null);
-
-  const [draft, setDraft] = useState("");
-
-  // Typing/recording: who else is active here, and how we announce our own.
-  const typingPeople = useTypingIndicator(chatId);
-  const { onKeystroke, stopTyping, onActivity } = useActivitySignal(chatId);
+  /** Imperative handle of the mounted RecorderBar (release/cancel on gesture end). */
+  const recorderBarRef = useRef<RecorderBarHandle | null>(null);
+  /** Pointer id of the hold that started the recording (only it may send). */
+  const holdPointerRef = useRef<number | null>(null);
+  /** Where the hold started, to measure the drag-to-cancel distance. */
+  const holdStartRef = useRef<{ x: number; y: number; at: number } | null>(null);
+  /** Timer that turns a static hold into an actual recording. */
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** The 320ms hold elapsed and the engine is acquiring the stream. */
+  const engageRef = useRef(false);
+  /**
+   * Mirror of the cancel-arm state for gesture handlers: like dxRef in the chat
+   * swipe, reading state in pointerup can be stale when move+up batch together.
+   */
+  const cancelArmedRef = useRef(false);
+  const [cancelArmed, setCancelArmed] = useState(false);
+  /** Which mode the composer's hold button records (voice ⇄ video message). */
+  const [recordMode, setRecordMode] = useState<RecordingMode>("voice");
   const [recording, setRecording] = useState<RecordingMode | null>(null);
-  /** Stream acquired in the tap, handed to RecorderBar and kept for cleanup. */
+  /** Stream acquired in the gesture, handed to RecorderBar and kept for cleanup. */
   const [initialStream, setInitialStream] = useState<MediaStream | null>(null);
+  /** Capture is in flight but the recorder bar has not mounted yet. */
+  const [pendingMode, setPendingMode] = useState<RecordingMode | null>(null);
+
   // Tell the other side while the mic/camera is actually open, not just while
   // the composer is in "starting" state. False is sent even on a fresh mount,
   // but the signal layer ignores it unless we had already announced activity.
@@ -209,6 +261,8 @@ export function ChatWindow({
   const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
   const [pendingKind, setPendingKind] = useState<UploadKind | undefined>(undefined);
   const [pendingCaption, setPendingCaption] = useState("");
+  /** Seconds a staged single media item should self-destruct after first open. */
+  const [pendingTimed, setPendingTimed] = useState<number | null>(null);
   /** True while a file is being dragged over the thread. */
   const [dragging, setDragging] = useState(false);
 
@@ -591,25 +645,34 @@ export function ChatWindow({
   };
 
   /** Send a media/attachment message after its bytes were uploaded to storage. */
-  const sendMedia = useCallback((attachments: UploadMeta[], caption = "") => {
-    if (!attachments.length) return;
-    const first = attachments[0];
-    sendMessage.mutate(
-      { content: caption.trim(), replyToId: replyTo?.id ?? null, type: first.type, attachments },
-      {
-        onSuccess: () => {
-          setDraft("");
-          setReplyTo(null);
-          setEditing(null);
-          closeAllPopovers();
-          requestAnimationFrame(stickToBottom);
+  const sendMedia = useCallback(
+    (attachments: UploadMeta[], caption = "", timedSeconds: number | null = null) => {
+      if (!attachments.length) return;
+      const first = attachments[0];
+      sendMessage.mutate(
+        {
+          content: caption.trim(),
+          replyToId: replyTo?.id ?? null,
+          type: first.type,
+          attachments,
+          timedSeconds,
         },
-        onError: (err) => {
-          console.error("send media failed:", err);
-        },
-      }
-    );
-  }, [sendMessage, replyTo, closeAllPopovers, stickToBottom]);
+        {
+          onSuccess: () => {
+            setDraft("");
+            setReplyTo(null);
+            setEditing(null);
+            closeAllPopovers();
+            requestAnimationFrame(stickToBottom);
+          },
+          onError: (err) => {
+            console.error("send media failed:", err);
+          },
+        }
+      );
+    },
+    [sendMessage, replyTo, closeAllPopovers, stickToBottom]
+  );
 
   /**
    * Stickers and GIFs are hosted media (Google's Noto CDN, GIPHY/Tenor), so
@@ -674,6 +737,7 @@ export function ChatWindow({
     if (!list.length) return;
     setPendingKind(kind);
     setPendingCaption("");
+    setPendingTimed(null);
     setPendingFiles(list);
   };
 
@@ -681,10 +745,11 @@ export function ChatWindow({
     setPendingFiles(null);
     setPendingKind(undefined);
     setPendingCaption("");
+    setPendingTimed(null);
   }, []);
 
   /** Upload the chosen files to storage, then attach them to a new message. */
-  const sendFiles = async (files: File[], kind?: UploadKind, caption = "") => {
+  const sendFiles = async (files: File[], kind?: UploadKind, caption = "", timedSeconds: number | null = null) => {
     const list = (await checkSizes(Array.from(files), kind)).filter((f) => f.size > 0);
     if (!list.length) return;
     try {
@@ -706,7 +771,7 @@ export function ChatWindow({
         );
       }
       setMediaProgress(null);
-      sendMedia(metas, caption);
+      sendMedia(metas, caption, timedSeconds);
     } catch (err) {
       console.error(err);
       toast("Upload failed", { description: (err as Error)?.message });
@@ -719,7 +784,7 @@ export function ChatWindow({
   const pickDocument = () => docInputRef.current?.click();
   const pickMusic = () => musicInputRef.current?.click();
 
-  /** Stop and release the stream captured in the recorder (if still held). */
+  /** Stop and release the stream captured in the gesture (if still held). */
   const releaseInitialMedia = useCallback(() => {
     const stream = initialMediaRef.current;
     if (stream) {
@@ -729,36 +794,192 @@ export function ChatWindow({
     setInitialStream(null);
   }, []);
 
-  const startRecording = async (mode: RecordingMode) => {
+  /**
+   * pointerdown on the composer's record button: remember the pointer, then arm
+   * a short hold timer. Only a STATIC hold (~320ms) becomes a recording — a
+   * quick tap instead toggles voice ⇄ video mode, so a toggle never triggers
+   * the permission prompt. The stream is acquired inside the gesture, which is
+   * what iOS Safari requires for the mic/camera prompt.
+   */
+  const holdStart = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (recording || pendingMode || sendingMedia || pendingFiles?.length) return;
     closeAllPopovers();
+    const mode = recordMode;
+    holdPointerRef.current = e.pointerId;
+    // Event handlers may call Date.now(); this is not render code.
+    // eslint-disable-next-line react-hooks/purity -- gesture handler
+    holdStartRef.current = { x: e.clientX, y: e.clientY, at: Date.now() };
+    cancelArmedRef.current = false;
+    setCancelArmed(false);
+    engageRef.current = false;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer already gone */
+    }
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = setTimeout(() => {
+      if (holdPointerRef.current !== e.pointerId) return;
+      engageRef.current = true;
+      void engageRecording(e.pointerId, mode);
+    }, 320);
+  };
+
+  /** The hold timer fired: actually start capture (permission prompt here). */
+  const engageRecording = async (pointerId: number, mode: RecordingMode) => {
+    // A real capture is starting: drop the compose keyboard so the mic/permission
+    // UI isn't squeezed by it (holding the mic while typing is never intended).
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      const ae = document.activeElement as HTMLElement;
+      if (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") ae.blur();
+    }
     setDraft("");
+    setPendingMode(mode);
     try {
       if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
         toast("Recording isn't supported in this browser");
+        clearHold();
         return;
       }
-      // iOS Safari will only show the mic/camera permission prompt when the
-      // getUserMedia call happens in the user's tap, not in an effect that runs
-      // after React re-renders the recorder into the tree.
       const stream = await navigator.mediaDevices.getUserMedia(
         recordingConstraints(mode, prefs.microphone)
       );
+      // Released or cancelled while the permission prompt was showing: the
+      // gesture already decided (see holdEnd), so never mount a recorder with
+      // nobody holding it.
+      if (holdPointerRef.current !== pointerId) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       if (initialMediaRef.current) releaseInitialMedia();
       initialMediaRef.current = stream;
       setInitialStream(stream);
       setRecording(mode);
-    } catch {
-      toast("Couldn't access your mic/camera. Check permissions.");
+      setPendingMode(null);
+    } catch (err) {
+      clearHold();
+      setRecording(null);
+      toast("Can't start recording", { description: describeMediaError(err, mode) });
     }
   };
 
+  const clearHold = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    holdPointerRef.current = null;
+    holdStartRef.current = null;
+    cancelArmedRef.current = false;
+    setCancelArmed(false);
+    engageRef.current = false;
+    setPendingMode(null);
+  };
+
+  /** The held pointer moved: an upward (or leftward) drag arms cancel. */
+  const holdMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (holdPointerRef.current !== e.pointerId) return;
+    const start = holdStartRef.current;
+    if (!start) return;
+    // Before the hold engages, movement means the user meant to scroll or drag
+    // elsewhere: abandon the hold entirely.
+    if (!engageRef.current) {
+      const dx = e.clientX - start.x;
+      const dy = e.clientY - start.y;
+      if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+        if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+        holdPointerRef.current = null;
+        holdStartRef.current = null;
+        // Hand the gesture back to the browser: with capture still held and
+        // touch-action:none on the button, a scroll that starts here would be
+        // frozen until the finger lifts.
+        try {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          /* pointer already gone */
+        }
+      }
+      return;
+    }
+    // Engaged: an upward or leftward drag arms the release-to-cancel zone.
+    const dy = start.y - e.clientY; // upward = positive
+    const dx = start.x - e.clientX; // leftward = positive
+    const armed = dy > 56 || dx > 56;
+    if (armed !== cancelArmedRef.current) {
+      cancelArmedRef.current = armed;
+      setCancelArmed(armed);
+    }
+  };
+
+  /**
+   * The held pointer lifted (or was stolen by the system). One decision:
+   *   - never engaged            → it was a tap → toggle voice ⇄ video mode
+   *   - cancelled / armed        → discard everything
+   *   - engaged but <600ms       → too short to be a real recording → discard
+   *   - engaged and held longer  → send
+   * Whichever path runs, the in-flight engine (if any) sees the nulled pointer
+   * and stops its stream, so a decision made here can never be overruled by a
+   * recorder that mounts a moment later.
+   */
+  const holdEnd = (e: React.PointerEvent<HTMLElement>) => {
+    if (holdPointerRef.current !== e.pointerId) return;
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    const started = engageRef.current;
+    const start = holdStartRef.current;
+    const systemCancel = e.type === "pointercancel" || e.type === "lostpointercapture";
+    const armed = cancelArmedRef.current;
+    holdPointerRef.current = null;
+    holdStartRef.current = null;
+    cancelArmedRef.current = false;
+    setCancelArmed(false);
+    engageRef.current = false;
+
+    if (systemCancel || armed) {
+      // System stole the pointer (notification, browser gesture) or the user
+      // dragged into the cancel zone: discard everything.
+      if (recorderBarRef.current) recorderBarRef.current.cancel();
+      else setPendingMode(null);
+      return;
+    }
+    if (!started) {
+      // A plain tap: toggle which mode the button records. Never touches the
+      // microphone.
+      setRecordMode((m) => (m === "voice" ? "video_message" : "voice"));
+      return;
+    }
+    const heldMs = Date.now() - (start?.at ?? Date.now());
+    if (heldMs < 600) {
+      // Too short to be a deliberate recording (or the engine is still
+      // starting): cancel rather than send a sub-second clip.
+      if (recorderBarRef.current) recorderBarRef.current.cancel();
+      else setPendingMode(null);
+      return;
+    }
+    // A real hold: send whatever the recorder captured. If the bar has not
+    // mounted yet (stream still being acquired) the engine remembers the
+    // release and sends the instant it is live.
+    if (recorderBarRef.current) recorderBarRef.current.release();
+    else setPendingMode(null);
+  };
+
   const cancelRecording = () => {
-    releaseInitialMedia();
+    clearHold();
+    recorderBarRef.current = null;
     setRecording(null);
+    releaseInitialMedia();
   };
 
   /** Called by the recorder once the user finalises a clip (audio/video). */
   const submitRecording = async (blob: Blob, durationMs: number) => {
+    clearHold();
+    recorderBarRef.current = null;
     releaseInitialMedia();
     setRecording(null);
     try {
@@ -766,6 +987,15 @@ export function ChatWindow({
       const type = blob.type || (kind === "voice" ? "audio/webm" : "video/webm");
       const name = recordingFilename(kind, type);
       const file = new File([blob], name, { type });
+
+      // Video messages join the same staged flow as any recorded/sent video:
+      // the confirm sheet offers a caption and the timed-media option, so a
+      // clip can be reviewed (and its timer set) before anything is uploaded.
+      // Voice messages stay instant, matching Telegram.
+      if (kind === "video_message") {
+        await stageFiles([file], "video_message");
+        return;
+      }
       setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction: 0 });
       const meta = await uploadFile(file, {
         kind,
@@ -1173,6 +1403,23 @@ export function ChatWindow({
           onReact={reactToMessage}
           onJumpToMessage={jumpToMessage}
           onRetryMessage={retryMessage}
+          onOpenTimed={(messageId) =>
+            openTimed.mutate(messageId, {
+              onError: (err) => {
+                const status = (err as { status?: number })?.status;
+                if (status === 410) {
+                  // The window already closed on the server (e.g. opened on
+                  // another device): drop it and let the sweep finish the job.
+                  expireTimedLocally();
+                } else {
+                  toast("Couldn't open this message", {
+                    description: (err as Error)?.message,
+                  });
+                }
+              },
+            })
+          }
+          onTimedExpired={expireTimedLocally}
           othersReadAt={chat?.othersReadAt ?? null}
           receiptsVisible={chat?.receiptsVisible ?? false}
         />
@@ -1292,20 +1539,30 @@ export function ChatWindow({
         <AttachmentComposer
           files={pendingFiles}
           caption={pendingCaption}
+          timedSeconds={pendingTimed}
           onCaptionChange={setPendingCaption}
+          onTimedChange={setPendingTimed}
           onRemove={(index) => {
             setPendingFiles((prev) => {
               const next = (prev ?? []).filter((_, i) => i !== index);
               return next.length ? next : null;
             });
           }}
+          onReplace={(index, edited) => {
+            setPendingFiles((prev) =>
+              (prev ?? []).map((f, i) => (i === index ? edited : f))
+            );
+            // The replacement is a freshly edited JPEG: reset stale sizing info.
+            setPendingTimed(null);
+          }}
           onCancel={cancelPending}
           onSend={() => {
             const files = pendingFiles;
             const kind = pendingKind;
             const caption = pendingCaption;
+            const timed = pendingTimed;
             cancelPending();
-            void sendFiles(files, kind, caption);
+            void sendFiles(files, kind, caption, timed);
           }}
         />
       )}
@@ -1454,15 +1711,30 @@ export function ChatWindow({
           />
         </Popover>
 
-        {/* In-browser voice / video-message recorder */}
+        {/* In-browser voice / video-message recorder (hold-to-record) */}
         {recording && (
           <div className="mb-1.5">
             <RecorderBar
+              ref={recorderBarRef}
               mode={recording}
               initialStream={initialStream}
               onCancel={cancelRecording}
               onSend={(blob, duration) => submitRecording(blob, duration)}
+              cancelArmed={cancelArmed}
             />
+          </div>
+        )}
+        {!recording && pendingMode && (
+          <div className="mb-1.5">
+            <div className="modal-in flex items-center gap-2 rounded-full border border-line bg-pop/95 px-3 py-1.5 shadow-lg backdrop-blur-xl">
+              <span className="relative flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-danger" />
+              </span>
+              <span className="text-xs font-medium text-ink">
+                {pendingMode === "video_message" ? "Video message" : "Voice message"} — hold to record
+              </span>
+            </div>
           </div>
         )}
 
@@ -1521,7 +1793,16 @@ export function ChatWindow({
               <MenuItem icon={<PhotoIcon />} onClick={() => { closeAllPopovers(); pickImages(); }}>
                 Photo or video
               </MenuItem>
-              <MenuItem icon={<VideoIcon />} onClick={() => { closeAllPopovers(); startRecording("video_message"); }}>
+              <MenuItem
+                icon={<VideoIcon />}
+                onClick={() => {
+                  closeAllPopovers();
+                  // Switches the composer's record button into video mode; the
+                  // actual capture is a hold on that button (or the mic), so a
+                  // menu tap can never start recording by accident.
+                  setRecordMode("video_message");
+                }}
+              >
                 Record video message
               </MenuItem>
               <MenuItem icon={<FileBoxIcon />} onClick={() => { closeAllPopovers(); pickDocument(); }}>
@@ -1624,20 +1905,49 @@ export function ChatWindow({
               <button
                 ref={emojiBtnRef}
                 onClick={toggleEmoji}
+                disabled={sendingMedia || !!recording || !!pendingMode}
                 aria-label="Emoji"
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover-2 ${
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 hover:bg-hover-2 ${
                   emojiOpen ? "bg-hover-2 text-accent" : "text-mist hover:text-ink"
                 }`}
               >
                 <Smile />
               </button>
               <button
-                onClick={() => startRecording("voice")}
-                disabled={sendingMedia || !!recording}
-                aria-label="Record a voice message"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink disabled:opacity-40"
+                type="button"
+                disabled={sendingMedia || !!pendingFiles?.length}
+                aria-label={
+                  recording
+                    ? "Recording in progress"
+                    : recordMode === "video_message"
+                      ? "Record a video message (hold). Tap to switch to voice."
+                      : "Record a voice message (hold). Tap to switch to video."
+                }
+                onPointerDown={holdStart}
+                onPointerMove={holdMove}
+                onPointerUp={holdEnd}
+                onPointerCancel={holdEnd}
+                onLostPointerCapture={holdEnd}
+                onContextMenu={(e) => e.preventDefault()}
+                style={{ touchAction: "none" }}
+                className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 [-webkit-touch-callout:none] ${
+                  recording
+                    ? "bg-danger/15 text-danger"
+                    : cancelArmed
+                      ? "bg-danger text-white"
+                      : "text-mist hover:bg-hover-2 hover:text-ink"
+                }`}
               >
-                <Mic />
+                {recording ? (
+                  <span className="relative flex h-2.5 w-2.5">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
+                  </span>
+                ) : recordMode === "video_message" ? (
+                  <Video />
+                ) : (
+                  <Mic />
+                )}
               </button>
             </>
           )}
@@ -1646,148 +1956,6 @@ export function ChatWindow({
     </div>
   );
 }
-
-
-
-
-
-
-
-
-
-/**
- * Review staged attachments before they are sent, and add a caption.
- *
- * Object URLs are created for the previews and revoked when the list changes,
- * so picking a large album and cancelling does not leak the blobs.
- */
-function AttachmentComposer({
-  files,
-  caption,
-  onCaptionChange,
-  onRemove,
-  onCancel,
-  onSend,
-}: {
-  files: File[];
-  caption: string;
-  onCaptionChange: (value: string) => void;
-  onRemove: (index: number) => void;
-  onCancel: () => void;
-  onSend: () => void;
-}) {
-  // Derived from the files, so a memo rather than state-in-an-effect. The
-  // effect below exists purely to revoke them once they are no longer rendered.
-  const previews = useMemo(
-    () =>
-      files.map((f) =>
-        f.type.startsWith("image/") || f.type.startsWith("video/")
-          ? URL.createObjectURL(f)
-          : null
-      ),
-    [files]
-  );
-
-  useEffect(() => {
-    return () => {
-      for (const u of previews) if (u) URL.revokeObjectURL(u);
-    };
-  }, [previews]);
-
-  const total = files.reduce((sum, f) => sum + f.size, 0);
-
-  return (
-    <div className="absolute inset-x-0 bottom-0 z-40 border-t border-line bg-panel/97 px-3 pb-3 pt-2.5 backdrop-blur-xl sm:px-4">
-      <div className="mb-2 flex items-center gap-2">
-        <span className="flex-1 text-[13px] font-semibold text-ink">
-          {files.length === 1 ? files[0].name : `${files.length} files`}
-          <span className="ml-2 font-normal text-mist">{formatBytes(total)}</span>
-        </span>
-        <IconButton label="Cancel attachment" onClick={onCancel}>
-          <XMini />
-        </IconButton>
-      </div>
-
-      <div className="mb-2 flex gap-2 overflow-x-auto pb-1">
-        {files.map((file, i) => (
-          <div key={`${file.name}-${i}`} className="relative shrink-0">
-            {previews[i] && file.type.startsWith("image/") ? (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                src={previews[i]!}
-                alt={file.name}
-                className="h-[68px] w-[68px] rounded-xl object-cover ring-1 ring-line"
-              />
-            ) : previews[i] ? (
-              <video
-                src={previews[i]!}
-                muted
-                className="h-[68px] w-[68px] rounded-xl object-cover ring-1 ring-line"
-              />
-            ) : (
-              <span className="flex h-[68px] w-[68px] flex-col items-center justify-center gap-1 rounded-xl bg-panel-2 px-1 ring-1 ring-line">
-                <span className="text-accent">
-                  <PaperclipMini />
-                </span>
-                <span className="w-full truncate px-1 text-center text-[9px] text-mist">
-                  {file.name}
-                </span>
-              </span>
-            )}
-            <button
-              onClick={() => onRemove(i)}
-              aria-label={`Remove ${file.name}`}
-              className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-panel text-mist ring-1 ring-line transition-colors hover:text-ink"
-            >
-              <XTiny />
-            </button>
-          </div>
-        ))}
-      </div>
-
-      <div className="flex items-end gap-2">
-        <input
-          value={caption}
-          onChange={(e) => onCaptionChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              onSend();
-            }
-          }}
-          placeholder="Add a caption…"
-          maxLength={MAX_MESSAGE_LENGTH}
-          aria-label="Caption"
-          autoFocus
-          className="mc-chat-text min-w-0 flex-1 rounded-2xl bg-panel-2 px-3.5 py-2.5 text-ink placeholder:text-fog focus:outline-none focus:ring-2 focus:ring-accent/60"
-        />
-        <button
-          onClick={onSend}
-          aria-label="Send attachment"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-transform hover:scale-105 active:scale-95"
-        >
-          <Send />
-        </button>
-      </div>
-    </div>
-  );
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 

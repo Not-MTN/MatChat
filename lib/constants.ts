@@ -24,6 +24,16 @@ export const LAST_MESSAGE_PREVIEW_CHARS = 160;
 export const MAX_SEARCH_RESULTS = 20;
 export const DEFAULT_SEARCH_RESULTS = 10;
 
+/**
+ * How many chats a user may pin. Telegram-style ceiling: beyond this a new pin
+ * is refused (server-side, not just hidden in the UI) until one is unpinned.
+ */
+export const MAX_PINNED_CHATS = 5;
+/** Durations (seconds) a timed/self-destructing photo or video may use. */
+export const TIMED_MEDIA_OPTIONS = [5, 10, 30, 60] as const;
+/** Message kinds that may carry a timed/self-destruct timer. */
+export const TIMED_MEDIA_KINDS = ["photo", "video", "video_message"] as const;
+
 /** A single message can notify at most this many mentioned people. */
 export const MAX_MENTIONS_PER_MESSAGE = 20;
 /** How many chats one forward action may target at once. */

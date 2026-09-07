@@ -8,6 +8,8 @@ import {
   MAX_SEARCH_RESULTS,
   MIN_GROUP_NAME,
   MAX_GROUP_DESCRIPTION,
+  TIMED_MEDIA_KINDS,
+  TIMED_MEDIA_OPTIONS,
 } from "@/lib/constants";
 
 /**
@@ -76,11 +78,32 @@ export const sendMessageSchema = z
     type: z.enum(["text", "photo", "video", "audio", "voice", "video_message", "document", "sticker", "gif"]).optional(),
     replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
     attachments: z.array(attachmentMetaSchema).max(30).optional(),
+    /**
+     * Timed / self-destructing media: how long the content stays viewable once
+     * a participant opens it. Only meaningful for a SINGLE photo/video/video
+     * message — the refine below ties it to that shape.
+     */
+    timedSeconds: z
+      .number()
+      .int("Timer must be whole seconds")
+      .refine((v) => (TIMED_MEDIA_OPTIONS as readonly number[]).includes(v), {
+        message: "Unsupported timer length",
+      })
+      .optional(),
   })
   .refine((d) => (d.content?.trim()?.length ?? 0) > 0 || (d.attachments?.length ?? 0) > 0, {
     message: "Nothing to send",
     path: ["content"],
-  });
+  })
+  .refine(
+    (d) =>
+      d.timedSeconds === undefined ||
+      (d.attachments?.length === 1 && TIMED_MEDIA_KINDS.includes(d.attachments[0].type as (typeof TIMED_MEDIA_KINDS)[number])),
+    {
+      message: "Timed media can only be a single photo or video",
+      path: ["timedSeconds"],
+    }
+  );
 
 export const updateMessageSchema = z.object({
   content: z

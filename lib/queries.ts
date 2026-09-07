@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, ilike, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { randomBytes } from "crypto";
 import {
@@ -74,6 +74,7 @@ import {
   LAST_MESSAGE_PREVIEW_CHARS,
   MAX_CHANNEL_MEMBERS,
   MAX_INVITES_PER_CHAT,
+  MAX_PINNED_CHATS,
   PRESENCE_ONLINE_THRESHOLD_MS,
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
@@ -343,6 +344,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
       createdAt: chats.createdAt,
       createdBy: chats.createdBy,
       isPinned: chatParticipants.isPinned,
+      pinnedOrder: chatParticipants.pinnedOrder,
       isMuted: chatParticipants.isMuted,
       isArchived: chatParticipants.isArchived,
       folder: chatParticipants.folder,
@@ -351,12 +353,11 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     .from(chatParticipants)
     .innerJoin(chats, eq(chats.id, chatParticipants.chatId))
     .where(eq(chatParticipants.userId, userId))
-    // Pinned chats sort above everything else, then both groups fall back to
-    // recency. Until this was added, `is_pinned` was write-only: the column,
-    // the API, the menu action and the "Pinned" toast all existed, but nothing
-    // ever read the flag back, so pinning a chat did literally nothing. Sorting
-    // here (rather than in the client) keeps one source of truth — the sidebar
-    // and any future consumer get the same order for free.
+    // Pinned chats sort above everything else. Within the pinned group the
+    // explicit per-user pinned_order (set when pinning, rewritable by dragging)
+    // decides, so the order the user arranged is kept — not recency, which
+    // would shuffle rows under them whenever a pinned chat gets a message.
+    // Unpinned chats fall back to recency below.
     //
     // coalesce() because `is_pinned` is a nullable column with a default; a row
     // written before the default landed would otherwise sort unpredictably.
@@ -367,6 +368,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     // reshuffle between polls. The client comparator applies the same rule.
     .orderBy(
       desc(sql`coalesce(${chatParticipants.isPinned}, false)`),
+      sql`${chatParticipants.pinnedOrder} asc nulls last`,
       desc(sql`coalesce(${chats.lastMessageAt}, ${chats.createdAt})`),
       desc(chats.id)
     );
@@ -463,6 +465,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     createdAt: r.createdAt.toISOString(),
     createdBy: r.createdBy ?? null,
     isPinned: r.isPinned,
+    pinnedOrder: r.pinnedOrder,
     isMuted: r.isMuted,
     isArchived: r.isArchived,
     folder: r.folder,
@@ -643,6 +646,8 @@ async function lastMessagesFor(
       type: messages.type,
       createdAt: messages.createdAt,
       deletedAt: messages.deletedAt,
+      timedSeconds: messages.timedSeconds,
+      timedOpenedAt: messages.timedOpenedAt,
       senderName: users.name,
       senderDisplayName: users.displayName,
     })
@@ -652,16 +657,20 @@ async function lastMessagesFor(
     .orderBy(messages.chatId, desc(messages.createdAt), desc(messages.id));
 
   for (const r of rows) {
+    // An unopened timed message hides its caption from the sidebar too — the
+    // row stays in the list (labelled "Timed photo/video"), the text does not.
+    const lockedTimed = !!r.timedSeconds && !r.timedOpenedAt && !r.deletedAt;
     out.set(r.chatId, {
       id: r.id,
       senderId: r.senderId,
       // A deleted message must not leak its text through the sidebar.
-      content: r.deletedAt ? null : r.content,
+      content: r.deletedAt || lockedTimed ? null : r.content,
       type: r.type,
       createdAt: r.createdAt.toISOString(),
       deletedAt: r.deletedAt?.toISOString() ?? null,
       senderName: r.senderDisplayName ?? r.senderName,
       isMine: r.senderId === viewerId,
+      isTimed: lockedTimed,
     });
   }
   return out;
@@ -1060,15 +1069,103 @@ export async function unblockUser(db: Db, ownerId: string, targetId: string): Pr
   return true;
 }
 
-export async function setChatPinned(db: Db, chatId: string, userId: string, pinned: boolean): Promise<boolean> {
+/**
+ * Pin or unpin one chat for one participant.
+ *
+ * A freshly pinned chat lands AT THE TOP of its user's pinned section (rank 1)
+ * and every already-pinned chat shifts down one — Telegram's behavior. The user
+ * can then drag chats into any arrangement (reorderPinnedChats); the client
+ * sidebar reads `pinnedOrder` 1..n and the server sorts by it.
+ *
+ * The ceiling is MAX_PINNED_CHATS and it is enforced HERE, in the query layer,
+ * so every caller (the PATCH route, and anything future) shares one rule.
+ * Unpinning clears the position; any gap left behind is harmless because
+ * ordering reads relative values and reorder rewrites a clean 1..n sequence.
+ */
+export type PinChatResult = "ok" | "not-found" | "limit";
+
+export async function setChatPinned(
+  db: Db,
+  chatId: string,
+  userId: string,
+  pinned: boolean
+): Promise<PinChatResult> {
   const [row] = await db
-    .select({ id: chatParticipants.id })
+    .select({ id: chatParticipants.id, isPinned: chatParticipants.isPinned })
     .from(chatParticipants)
     .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
     .limit(1);
-  if (!row) return false;
-  await db.update(chatParticipants).set({ isPinned: pinned }).where(eq(chatParticipants.id, row.id));
-  return true;
+  if (!row) return "not-found";
+  if (row.isPinned === pinned) return "ok";
+
+  if (pinned) {
+    const [{ count }] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(chatParticipants)
+      .where(
+        and(eq(chatParticipants.userId, userId), sql`coalesce(${chatParticipants.isPinned}, false) = true`)
+      );
+    if (count >= MAX_PINNED_CHATS) return "limit";
+    if (count > 0) {
+      // Make room at the top. At most MAX_PINNED_CHATS rows exist per user, so
+      // one incrementing UPDATE is cheaper and simpler than reading+writes.
+      await db
+        .update(chatParticipants)
+        .set({ pinnedOrder: sql`${chatParticipants.pinnedOrder} + 1` })
+        .where(and(eq(chatParticipants.userId, userId), isNotNull(chatParticipants.pinnedOrder)));
+    }
+    await db
+      .update(chatParticipants)
+      .set({ isPinned: true, pinnedOrder: 1 })
+      .where(eq(chatParticipants.id, row.id));
+    return "ok";
+  }
+
+  await db
+    .update(chatParticipants)
+    .set({ isPinned: false, pinnedOrder: null })
+    .where(eq(chatParticipants.id, row.id));
+  return "ok";
+}
+
+/**
+ * Persist a user's new pinned-chat order after a drag.
+ *
+ * `orderedIds` must be EXACTLY the set of chats this user currently has pinned
+ * (any missing/foreign/duplicate id is rejected) so a client can never smuggle
+ * an unpinned chat into the pinned section, drop one silently, or reorder
+ * someone else's list. Orders are written 1..n in the given sequence.
+ */
+export async function reorderPinnedChats(
+  db: Db,
+  userId: string,
+  orderedIds: string[]
+): Promise<"ok" | "mismatch"> {
+  const clean = Array.from(new Set(orderedIds));
+  if (clean.length !== orderedIds.length || clean.length === 0 || clean.length > MAX_PINNED_CHATS) {
+    return "mismatch";
+  }
+  const pinned = await db
+    .select({ id: chatParticipants.id, chatId: chatParticipants.chatId })
+    .from(chatParticipants)
+    .where(
+      and(eq(chatParticipants.userId, userId), sql`coalesce(${chatParticipants.isPinned}, false) = true`)
+    );
+  if (pinned.length !== clean.length) return "mismatch";
+  const pinnedSet = new Set(pinned.map((p) => p.chatId));
+  if (!clean.every((id) => pinnedSet.has(id))) return "mismatch";
+
+  // Only a handful of rows are ever touched (<= MAX_PINNED_CHATS); the Neon
+  // HTTP driver has no multi-statement transactions, so sequential updates are
+  // the portable way to write 1..n without a CASE per row.
+  const orderByChat = new Map(clean.map((chatId, index) => [chatId, index + 1]));
+  for (const p of pinned) {
+    await db
+      .update(chatParticipants)
+      .set({ pinnedOrder: orderByChat.get(p.chatId) ?? null })
+      .where(eq(chatParticipants.id, p.id));
+  }
+  return "ok";
 }
 
 export async function setChatMuted(db: Db, chatId: string, userId: string, muted: boolean): Promise<boolean> {
@@ -1392,6 +1489,8 @@ const messageSelect = {
   forwardedFrom: messages.forwardedFrom,
   forwardedFromName: messages.forwardedFromName,
   isForwarded: messages.isForwarded,
+  timedSeconds: messages.timedSeconds,
+  timedOpenedAt: messages.timedOpenedAt,
   createdAt: messages.createdAt,
   senderUsername: users.username,
   senderName: users.name,
@@ -1415,6 +1514,8 @@ type RawMessageRow = {
   forwardedFrom: string | null;
   forwardedFromName: string | null;
   isForwarded: boolean;
+  timedSeconds: number | null;
+  timedOpenedAt: Date | null;
   createdAt: Date;
   senderUsername: string | null;
   senderName: string | null;
@@ -1478,6 +1579,8 @@ function toMessageRow(
     forwardedFrom: m.forwardedFrom ?? null,
     forwardedFromName: m.forwardedFromName ?? null,
     isForwarded: m.isForwarded ?? !!m.forwardedFrom,
+    timedSeconds: m.timedSeconds ?? null,
+    timedOpenedAt: m.timedOpenedAt?.toISOString() ?? null,
   };
 }
 
@@ -1564,12 +1667,22 @@ async function hydrateMessages(
     const reactionSummary = byEmoji
       ? Array.from(byEmoji.entries()).map(([emoji, data]) => ({ emoji, ...data }))
       : [];
-    return toMessageRow(row, {
+    const message = toMessageRow(row, {
       reactions: reactionSummary,
       replyTo: row.replyToId ? replyMap.get(row.replyToId) ?? null : null,
       attachments: attachmentMap.get(row.id) ?? [],
       viewCount: viewMap.get(row.id) ?? null,
     });
+    // Timed media that nobody has opened yet: withhold the attachment bytes
+    // AND the caption from every participant (the sender included) until the
+    // first open stamps timedOpenedAt. The row still announces itself as timed
+    // so the client can render its locked tile. Once opened the very same
+    // hydration path reveals content — the gate is purely "opened or not".
+    if (message.timedSeconds && !message.timedOpenedAt) {
+      message.content = null;
+      message.attachments = [];
+    }
+    return message;
   });
 }
 
@@ -1833,6 +1946,12 @@ export type CreateMessageOptions = {
   isForwarded?: boolean;
   /** Original author's name at forward time (survives their deletion). */
   forwardedFromName?: string | null;
+  /**
+   * Timed/self-destructing media: how long the content stays viewable once
+   * someone opens it. Validation (single photo/video) happens in the request
+   * schema; this layer just stores it.
+   */
+  timedSeconds?: number | null;
 };
 
 export async function createMessage(
@@ -1865,6 +1984,7 @@ export async function createMessage(
       forwardedFrom: options.forwardedFrom ?? null,
       forwardedFromName: options.forwardedFromName ?? null,
       isForwarded: options.isForwarded ?? !!options.forwardedFrom,
+      timedSeconds: options.timedSeconds ?? null,
     })
     .returning();
 
@@ -1968,6 +2088,102 @@ export async function restoreMessage(
     .where(and(eq(messages.id, messageId), eq(messages.senderId, userId)));
 
   return getMessageForUser(db, messageId, userId);
+}
+
+/**
+ * Timed-media sweep: hard-delete every timed message whose viewing window has
+ * closed (openedAt + timer < now), releasing its storage bytes.
+ *
+ * This is the actual expiry — the client's countdown is only presentation. A
+ * device that never runs the sweep (or lies about the clock) still loses the
+ * content on its next server read, and the row stops existing for everyone.
+ *
+ * Scoped to one chat when the caller knows it (thread reads), global when it
+ * does not. Never throws: storage cleanup is best-effort like ordinary message
+ * deletion.
+ */
+export async function expireTimedMedia(
+  db: Db,
+  chatId?: string
+): Promise<{ removed: number; chatIds: string[] }> {
+  const due = await db
+    .select({ id: messages.id, chatId: messages.chatId })
+    .from(messages)
+    .where(
+      and(
+        isNotNull(messages.timedSeconds),
+        isNotNull(messages.timedOpenedAt),
+        sql`${messages.timedOpenedAt} + (${messages.timedSeconds} * interval '1 second') < now()`,
+        ...(chatId ? [eq(messages.chatId, chatId)] : [])
+      )
+    )
+    .limit(200);
+  if (due.length === 0) return { removed: 0, chatIds: [] };
+
+  const chatIds = [...new Set(due.map((d) => d.chatId))];
+  for (const { id } of due) {
+    try {
+      const keys = await deleteMessageAttachments(db, id);
+      for (const key of keys) await deleteObject(key);
+    } catch (err) {
+      // A storage outage must not stop the clock — the rows still go.
+      console.error("timed-media cleanup failed:", err);
+    }
+    await db.delete(messages).where(eq(messages.id, id));
+  }
+  return { removed: due.length, chatIds };
+}
+
+/** Outcome of asking the server to reveal a timed message. */
+export type OpenTimedResult =
+  | { ok: true; message: MessageRow }
+  | { ok: false; reason: "not-found" | "not-timed" | "expired" };
+
+/**
+ * Reveal a timed message: stamps `timedOpenedAt` (once — the first opener in
+ * the chat starts the clock for everyone) and returns the fully hydrated row,
+ * whose attachment bytes and caption are finally visible.
+ *
+ * Authorization is a plain participant check like every other message read; a
+ * stranger gets the same "not found" they would get from any endpoint, so this
+ * cannot be used to probe chats.
+ */
+export async function openTimedMedia(
+  db: Db,
+  messageId: string,
+  userId: string
+): Promise<OpenTimedResult> {
+  const [row] = await db
+    .select({ id: messages.id, chatId: messages.chatId, timedSeconds: messages.timedSeconds, timedOpenedAt: messages.timedOpenedAt })
+    .from(messages)
+    .where(eq(messages.id, messageId))
+    .limit(1);
+  if (!row) return { ok: false, reason: "not-found" };
+  if (!(await isParticipant(db, row.chatId, userId))) return { ok: false, reason: "not-found" };
+  if (!row.timedSeconds) return { ok: false, reason: "not-timed" };
+
+  // Already past the deadline (e.g. opened on another device long ago): clean
+  // it up and report it gone rather than returning bytes that should be gone.
+  if (row.timedOpenedAt) {
+    const opened = row.timedOpenedAt.getTime();
+    if (opened + row.timedSeconds * 1000 < Date.now()) {
+      await expireTimedMedia(db, row.chatId);
+      return { ok: false, reason: "expired" };
+    }
+  }
+
+  if (!row.timedOpenedAt) {
+    // Claim the open. The `is null` predicate makes two simultaneous openers
+    // race cleanly: exactly one UPDATE wins, so the clock starts once.
+    await db
+      .update(messages)
+      .set({ timedOpenedAt: new Date() })
+      .where(and(eq(messages.id, messageId), isNull(messages.timedOpenedAt)));
+  }
+
+  const message = await getMessageForUser(db, messageId, userId);
+  if (!message) return { ok: false, reason: "expired" };
+  return { ok: true, message };
 }
 
 /**
@@ -3157,7 +3373,7 @@ export async function listMessagesAround(
 
 export type ForwardOutcome =
   | { ok: true; delivered: { chatId: string; message: MessageRow }[] }
-  | { ok: false; reason: "source-forbidden" | "source-not-found" | "target-forbidden" };
+  | { ok: false; reason: "source-forbidden" | "source-not-found" | "source-timed" | "target-forbidden" };
 
 /**
  * Copy a message into one or more other chats.
@@ -3186,6 +3402,7 @@ export async function forwardMessage(
   const source = await getMessageForUser(db, messageId, senderId);
   if (!source) return { ok: false, reason: "source-not-found" };
   if (source.deletedAt) return { ok: false, reason: "source-not-found" };
+  if (source.timedSeconds) return { ok: false, reason: "source-timed" };
   if (!(await isParticipant(db, source.chatId, senderId))) {
     return { ok: false, reason: "source-forbidden" };
   }

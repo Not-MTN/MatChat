@@ -90,6 +90,9 @@ import {
   setChatMuted,
   setChatPinned,
   setChatArchived,
+  reorderPinnedChats,
+  openTimedMedia,
+  expireTimedMedia,
   updateUserSettings,
 } from "../lib/queries";
 import { pushEnabled, pushNewMessage } from "../lib/push";
@@ -105,6 +108,7 @@ import {
 import { newObjectKey, objectKeyUploader } from "../lib/storage";
 import {
   LAST_MESSAGE_PREVIEW_CHARS,
+  MAX_PINNED_CHATS,
   MIN_SEARCH_QUERY,
   PRESENCE_ONLINE_THRESHOLD_MS,
   SYSTEM_MESSAGE_TTL_MS,
@@ -3665,6 +3669,191 @@ async function main() {
       lastMessagePreview(after.lastMessage ?? null, after.type) === normal,
       "…and still renders as the exact same preview line"
     );
+  }
+
+  section("19. Timed media: server-side expiry, first-open clock, no forwards");
+
+  {
+    const [timedSender] = await db
+      .insert(schema.users)
+      .values({ email: "timedsender@example.com", username: "timedsender", name: "Timed Sender" } as any)
+      .returning({ id: schema.users.id });
+    const [timedPeer] = await db
+      .insert(schema.users)
+      .values({ email: "timedpeer@example.com", username: "timedpeer", name: "Timed Peer" } as any)
+      .returning({ id: schema.users.id });
+    const [timedPeer2] = await db
+      .insert(schema.users)
+      .values({ email: "timedpeer2@example.com", username: "timedpeer2", name: "Timed Peer Two" } as any)
+      .returning({ id: schema.users.id });
+
+    const chatT = await createDirectChat(db, timedSender.id, timedPeer.id);
+    const chatT2 = await createDirectChat(db, timedSender.id, timedPeer2.id);
+
+    const timed = await createMessage(db, chatT, timedSender.id, "classified caption", {
+      type: "photo",
+      attachments: [
+        { type: "photo", key: "attachments/photo/timed-secret.png", url: "/api/files/attachments/photo/timed-secret.png" },
+      ],
+      timedSeconds: 30,
+    });
+
+    // Until someone opens it, EVERYONE (sender included) sees a locked row: no
+    // caption, no attachment metadata — the bytes only exist server-side.
+    const lockedForSender = await getMessageForUser(db, timed.id, timedSender.id);
+    check(
+      lockedForSender?.timedSeconds === 30 &&
+        lockedForSender?.timedOpenedAt === null &&
+        lockedForSender?.content === null &&
+        lockedForSender?.attachments.length === 0,
+      "an unopened timed message is locked for its own sender"
+    );
+    const lockedForPeer = await getMessageForUser(db, timed.id, timedPeer.id);
+    check(
+      lockedForPeer?.content === null && lockedForPeer?.attachments.length === 0,
+      "…and locked for every other participant too"
+    );
+
+    // A stranger cannot read or open it.
+    const stranger = await getMessageForUser(db, timed.id, timedPeer2.id);
+    check(stranger === null, "a non-participant cannot even see the timed row");
+
+    // First open: stamps the clock once, returns the revealed row.
+    const opened = await openTimedMedia(db, timed.id, timedPeer.id);
+    check(opened.ok && opened.ok === true, "openTimedMedia returns the revealed message");
+    if (opened.ok) {
+      check(
+        opened.message.content === "classified caption" &&
+          opened.message.attachments.length === 1 &&
+          opened.message.attachments[0]?.type === "photo" &&
+          opened.message.timedOpenedAt !== null,
+        "the opener receives the caption and the real attachment"
+      );
+    }
+
+    // A second participant (the sender) opening must not restart the clock —
+    // and everyone else now sees the content for the remaining window.
+    const openedAgain = await openTimedMedia(db, timed.id, timedSender.id);
+    check(openedAgain.ok, "a later opener is allowed while the window is live");
+    if (opened.ok && openedAgain.ok) {
+      check(
+        openedAgain.message.timedOpenedAt === opened.message.timedOpenedAt,
+        "a second opener never restarts the countdown"
+      );
+    }
+    // A stranger opening it is treated like any other unauthorized read.
+    const strangerOpen = await openTimedMedia(db, timed.id, timedPeer2.id);
+    check(strangerOpen.ok === false && strangerOpen.reason === "not-found", "a non-participant cannot open timed media");
+    const revealedForSender = await getMessageForUser(db, timed.id, timedSender.id);
+    check(
+      revealedForSender?.content === "classified caption" && revealedForSender?.attachments.length === 1,
+      "after the first open the content is visible to the whole chat"
+    );
+
+    // Forwards of timed media are refused outright — nothing timed ever leaves
+    // its chat, opened or not.
+    const forwardLocked = await forwardMessage(db, timed.id, timedSender.id, [chatT2]);
+    check(forwardLocked.ok === false && forwardLocked.reason === "source-timed", "a timed message cannot be forwarded");
+    const forwardOpen = await forwardMessage(db, timed.id, timedPeer.id, [chatT2]);
+    check(forwardOpen.ok === false && forwardOpen.reason === "source-timed", "…even after it has been opened");
+
+    // Expiry: a timed message whose window has closed is swept server-side,
+    // releasing its attachment rows and storage keys.
+    const doomed = await createMessage(db, chatT, timedPeer.id, "expire me", {
+      type: "video",
+      attachments: [
+        { type: "video", key: "attachments/video/timed-doomed.mp4", url: "/api/files/attachments/video/timed-doomed.mp4", duration: 3 },
+      ],
+      timedSeconds: 10,
+    });
+    // Age it past its window: opened 40s ago, timer 10s.
+    await db
+      .update(schema.messages)
+      .set({ timedOpenedAt: new Date(Date.now() - 40_000) })
+      .where(eq(schema.messages.id, doomed.id));
+
+    const sweep = await expireTimedMedia(db, chatT);
+    check(sweep.removed === 1 && sweep.chatIds.includes(chatT), "expireTimedMedia removes the overdue row and reports its chat");
+    const swept = await getMessageForUser(db, doomed.id, timedSender.id);
+    check(swept === null, "the expired message is gone for readers");
+    const sweptRows = await db
+      .select({ id: schema.attachments.id })
+      .from(schema.attachments)
+      .where(eq(schema.attachments.messageId, doomed.id));
+    check(sweptRows.length === 0, "…and its attachment rows were released");
+  }
+
+  section("20. Pinned chats: server-enforced cap of 5 and persisted order");
+
+  {
+    const [pinOwner] = await db
+      .insert(schema.users)
+      .values({ email: "pinowner@example.com", username: "pinowner", name: "Pin Owner" } as any)
+      .returning({ id: schema.users.id });
+    const peers = [];
+    for (let i = 0; i < 6; i++) {
+      const [p] = await db
+        .insert(schema.users)
+        .values({ email: `pinpeer${i}@example.com`, username: `pinpeer${i}`, name: `Pin Peer ${i}` } as any)
+        .returning({ id: schema.users.id });
+      peers.push(p.id);
+    }
+
+    // Six DMs so pinning five still leaves one chat over the limit.
+    const dms: string[] = [];
+    for (const pid of peers) dms.push(await createDirectChat(db, pinOwner.id, pid));
+
+    // Pin them in order; each new pin lands at the TOP (rank 1), shifting the
+    // rest down — Telegram behavior.
+    for (const dm of dms.slice(0, 5)) {
+      const res = await setChatPinned(db, dm, pinOwner.id, true);
+      check(res === "ok", `pinning chat ${dm} succeeds`, String(res));
+    }
+    let list = await listChatsForUser(db, pinOwner.id);
+    check(
+      list.filter((c) => c.isPinned).length === 5,
+      "five pinned chats is fine"
+    );
+    check(
+      JSON.stringify(list.filter((c) => c.isPinned).map((c) => c.id)) ===
+        JSON.stringify([dms[4], dms[3], dms[2], dms[1], dms[0]]),
+      "each new pin lands above the previous ones (newest first)"
+    );
+
+    // The sixth pin is refused by the query layer itself.
+    const sixth = await setChatPinned(db, dms[5], pinOwner.id, true);
+    check(sixth === "limit", "the sixth pin is refused at the data layer", String(sixth));
+    list = await listChatsForUser(db, pinOwner.id);
+    check(
+      list.find((c) => c.id === dms[5])?.isPinned === false,
+      "…and the refused chat stays unpinned"
+    );
+
+    // Unpin one, then rearrange the survivors with the reorder API.
+    check((await setChatPinned(db, dms[2], pinOwner.id, false)) === "ok", "unpinning works");
+    const reorder = async (ids: string[]) => (await reorderPinnedChats(db, pinOwner.id, ids)) === "ok";
+    const currentPinned = async () =>
+      (await listChatsForUser(db, pinOwner.id))
+        .filter((c) => c.isPinned)
+        .map((c) => c.id);
+
+    const target = [dms[4], dms[0], dms[3], dms[1]]; // chat 2 (index 2) was unpinned above
+    check(await reorder(target), "reorderPinnedChats accepts the exact pinned set");
+    check(
+      JSON.stringify(await currentPinned()) === JSON.stringify(target),
+      "the new order persists on the next read (survives refresh)"
+    );
+
+    check(!(await reorder([dms[4], dms[0], dms[3]])), "dropping a pinned chat is rejected");
+    check(!(await reorder([dms[4], dms[0], dms[3], dms[1], dms[1]])), "duplicate ids are rejected");
+    check(!(await reorder([dms[4], dms[0], dms[3], dms[1], dms[5]])), "smuggling an unpinned chat in is rejected");
+    check(!(await reorder([dms[4], dms[0], dms[3], dms[1], dms[0]])), "reordering someone else's chat is rejected");
+    check(!(await reorder([dms[0], dms[4], dms[3], dms[1], dms[5]])), "a list over the pinned cap is rejected");
+    check(
+      JSON.stringify(await currentPinned()) === JSON.stringify(target),
+      "rejected reorders leave the stored order untouched"
+    );
+    check(MAX_PINNED_CHATS === 5, "the shared limit constant is 5");
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

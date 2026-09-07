@@ -11,7 +11,7 @@
  *
  * Behaviour is unchanged by the move.
  */
-import React, { useCallback, useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MessageRow } from "@/lib/chat-format";
 import { attachmentLabel } from "@/lib/chat-format";
 import { tokenizeMessage } from "@/lib/message-entities";
@@ -55,6 +55,8 @@ export const MessageGroup = React.memo(function MessageGroup({
   onReact,
   onJumpToMessage,
   onRetryMessage,
+  onOpenTimed,
+  onTimedExpired,
   othersReadAt,
   receiptsVisible,
 }: {
@@ -82,6 +84,10 @@ export const MessageGroup = React.memo(function MessageGroup({
   onReact: (messageId: string, emoji: string) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetryMessage: (messageId: string) => void;
+  /** Tap a locked timed tile to start its (server-owned) countdown. */
+  onOpenTimed?: (messageId: string) => void;
+  /** A revealed timed message's countdown reached zero — remove it (server sweep). */
+  onTimedExpired?: () => void;
 }) {
   const avatarSize = 30;
 
@@ -182,6 +188,8 @@ export const MessageGroup = React.memo(function MessageGroup({
                 selectable={selectable}
                 selected={selectedIds.has(m.id)}
                 onToggleSelect={onToggleSelect}
+                onOpenTimed={onOpenTimed}
+                onTimedExpired={onTimedExpired}
               />
             </div>
           </React.Fragment>
@@ -305,6 +313,8 @@ export const Bubble = React.memo(function Bubble({
   selectable,
   selected,
   onToggleSelect,
+  onOpenTimed,
+  onTimedExpired,
 }: {
   message: MessageRow;
   mine: boolean;
@@ -331,6 +341,10 @@ export const Bubble = React.memo(function Bubble({
   selectable: boolean;
   selected: boolean;
   onToggleSelect: (messageId: string) => void;
+  /** Tap a locked timed tile to start its (server-owned) countdown. */
+  onOpenTimed?: (messageId: string) => void;
+  /** A revealed timed message's countdown reached zero — remove it. */
+  onTimedExpired?: () => void;
 }) {
   const OUTER = "var(--radius-bubble, 16px)";
   const ATTACHED = "7px";
@@ -397,6 +411,20 @@ export const Bubble = React.memo(function Bubble({
     !message.content &&
     !message.replyTo;
 
+  // Timed/self-destructing media. Before the first open the server sends the
+  // row with the content withheld (locked tile); after the open the same row
+  // carries the real attachment plus the one shared countdown.
+  const isTimedMedia = !deleted && !!message.timedSeconds && !stickerOnly;
+  const timedLocked = isTimedMedia && !message.timedOpenedAt;
+  const timedKind =
+    message.type === "video"
+      ? "video"
+      : message.type === "video_message"
+        ? "video message"
+        : message.type === "gif"
+          ? "animation"
+          : "photo";
+
   const bubble = (
     <div
       data-bubble={message.id}
@@ -452,8 +480,63 @@ export const Bubble = React.memo(function Bubble({
             {mine && <DeliveryMark status={status} onRetry={handleRetry} />}
           </span>
         </div>
+      ) : timedLocked ? (
+        <div className="flex flex-col items-center gap-1 py-1">
+          <button
+            type="button"
+            onClick={() => onOpenTimed?.(message.id)}
+            disabled={!onOpenTimed}
+            className={`flex w-full flex-col items-center gap-1 rounded-xl px-3 py-2 text-center transition-colors ${
+              onOpenTimed ? "hover:bg-black/5 active:bg-black/10" : "cursor-default"
+            }`}
+            aria-label={`Open timed ${timedKind}`}
+          >
+            <span
+              className={`flex h-9 w-9 items-center justify-center rounded-full ${
+                mine ? "bg-black/10 text-inherit" : "bg-accent/15 text-accent"
+              }`}
+            >
+              {message.type === "video" || message.type === "video_message" ? (
+                <VideoMini />
+              ) : (
+                <CameraMini />
+              )}
+            </span>
+            <span className="text-[13px] font-semibold text-inherit">
+              Timed {timedKind}
+            </span>
+            <span
+              className={`text-[11px] leading-tight ${
+                mine ? "opacity-70" : "opacity-80"
+              }`}
+            >
+              {mine
+                ? `Sent with a ${message.timedSeconds}s timer`
+                : `Tap to view · ${message.timedSeconds}s`}
+            </span>
+            <span
+              className={`mt-0.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
+                mine ? "text-out-meta" : "text-mist/75"
+              }`}
+            >
+              <TimerGlyph />
+              {formatTime(createdAt)}
+              {mine && <DeliveryMark status={status} onRetry={handleRetry} />}
+            </span>
+          </button>
+        </div>
       ) : message.attachments.length > 0 ? (
         <div className="flex flex-col">
+          {isTimedMedia && message.timedOpenedAt ? (
+            <span className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-danger/90">
+              <TimerGlyph />
+              <TimedCountdown
+                openedAt={message.timedOpenedAt}
+                seconds={message.timedSeconds ?? 0}
+                onExpired={onTimedExpired}
+              />
+            </span>
+          ) : null}
           <MessageAttachments
             attachments={message.attachments}
             mine={mine}
@@ -811,5 +894,74 @@ export function DeliveryMark({ status, onRetry }: { status: DeliveryStatus; onRe
     <span role="img" aria-label="Sent">
       <Check />
     </span>
+  );
+}
+
+/**
+ * Live countdown for a revealed timed message. Ticks every 250ms so it never
+ * visibly skips a second, and calls onExpired once — exactly when it hits zero.
+ * The actual removal is the server's job (its sweep deletes the row + bytes on
+ * the next read); this component just reports the deadline.
+ */
+function TimedCountdown({
+  openedAt,
+  seconds,
+  onExpired,
+}: {
+  openedAt: string;
+  seconds: number;
+  onExpired?: () => void;
+}) {
+  const expiresAt = useMemo(
+    () => new Date(openedAt).getTime() + seconds * 1000,
+    [openedAt, seconds]
+  );
+  const [remaining, setRemaining] = useState<number>(() =>
+    Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000))
+  );
+  const fired = useRef(false);
+
+  useEffect(() => {
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      setRemaining(left);
+      if (left <= 0 && !fired.current) {
+        fired.current = true;
+        onExpired?.();
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 250);
+    return () => window.clearInterval(id);
+  }, [expiresAt, onExpired]);
+
+  return <span className="tabular-nums">{remaining}s</span>;
+}
+
+function TimerGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <circle cx="12" cy="13" r="8" />
+      <path d="M12 9v4l2.5 2.5" />
+      <path d="M9 2h6" />
+    </svg>
+  );
+}
+
+function CameraMini() {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+      <circle cx="12" cy="13" r="3.5" />
+    </svg>
+  );
+}
+
+function VideoMini() {
+  return (
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="6" width="13" height="12" rx="2" />
+      <path d="m15 11 7-4v10l-7-4" />
+    </svg>
   );
 }

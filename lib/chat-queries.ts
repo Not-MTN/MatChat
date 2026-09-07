@@ -427,6 +427,8 @@ export type SendMessageInput = string | {
   replyToId?: string | null;
   type?: string;
   attachments?: AttachmentPayload[];
+  /** Timed/self-destructing media: seconds the content stays visible after open. */
+  timedSeconds?: number | null;
 };
 
 /** Who the optimistic copy of an outgoing message is from. */
@@ -442,7 +444,8 @@ const chatActivity = (c: ChatSummary) => c.lastMessageAt ?? c.createdAt;
 
 /**
  * The sidebar's sort comparator, mirroring listChatsForUser's ORDER BY exactly:
- * pinned chats first, then most recent activity within each group.
+ * pinned chats first (in their pinned order), then most recent activity within
+ * each group.
  *
  * It has to mirror the server, not approximate it. The cache is re-sorted
  * locally whenever a message arrives, so if this disagreed with the server the
@@ -452,6 +455,11 @@ export function compareChats(a: ChatSummary, b: ChatSummary): number {
   const ap = a.isPinned ? 1 : 0;
   const bp = b.isPinned ? 1 : 0;
   if (ap !== bp) return bp - ap;
+  // Both pinned: their 1-based pinned order decides. Null ranks (shouldn't
+  // happen for pinned chats, but be safe) sort to the end of the pinned group.
+  const apOrder = a.pinnedOrder ?? Number.MAX_SAFE_INTEGER;
+  const bpOrder = b.pinnedOrder ?? Number.MAX_SAFE_INTEGER;
+  if (ap && bp && apOrder !== bpOrder) return apOrder - bpOrder;
   const byActivity = chatActivity(b).localeCompare(chatActivity(a));
   if (byActivity !== 0) return byActivity;
   // Total order. Without this final key the comparator returns 0 for chats
@@ -459,6 +467,31 @@ export function compareChats(a: ChatSummary, b: ChatSummary): number {
   // array happened to be in — which differs between a server response and a
   // locally re-sorted cache, making rows swap places on every poll.
   return b.id.localeCompare(a.id);
+}
+
+/**
+/**
+ * Open a timed/self-destructing message (POST /api/messages/:id/open-timed).
+ *
+ * The server stamps the one shared countdown; the revealed row comes back and
+ * is spliced over the locked tile immediately (mergeMessages dedupes by id), so
+ * the recipient does not wait for a realtime frame. The chat list is refreshed
+ * too — its preview flips from "Timed photo" to the real caption.
+ */
+export function useOpenTimedMessage(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (messageId: string) =>
+      postJson<MessageRow>(`/api/messages/${encodeURIComponent(messageId)}/open-timed`, {}),
+    onSuccess: (row) => {
+      if (chatId) {
+        queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+          prev ? mergeMessages(prev, [row]) : prev
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
 }
 
 /**
@@ -582,6 +615,8 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
         editedAt: null,
         deletedAt: null,
         pinnedAt: null,
+        timedSeconds: draft.timedSeconds ?? null,
+        timedOpenedAt: null,
         forwardedFrom: null,
         forwardedFromName: null,
         isForwarded: false,
@@ -1249,6 +1284,66 @@ export function useUpdateChatFlags() {
         if (!prev) return prev;
         const next = prev.map((c) => (c.id === chatId ? { ...c, ...restore } : c));
         return restore.isPinned !== undefined ? next.sort(compareChats) : next;
+      });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/**
+ * Persist a new pinned-chat order after a drag (PUT /api/chats/pin-order).
+ *
+ * The pinned rows are renumbered 1..n in the cache immediately so the sidebar
+ * keeps the arrangement the finger left it in; on failure the pinnedOrder of
+ * exactly the chats this request touched is restored — same per-field rollback
+ * discipline as useUpdateChatFlags, so an unrelated concurrent change is never
+ * clobbered by this request's rollback.
+ */
+export function useReorderPinnedChats() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (orderedIds: string[]) =>
+      putJson<{ ok: boolean }>("/api/chats/pin-order", { chatIds: orderedIds }),
+    onMutate: async (orderedIds: string[]) => {
+      await queryClient.cancelQueries({ queryKey: chatKeys.chats });
+      const before = queryClient.getQueryData<ChatSummary[]>(chatKeys.chats);
+      const pinnedBefore = new Map<string, number | null>(
+        (before ?? [])
+          .filter((c) => c.isPinned)
+          .map((c) => [c.id, c.pinnedOrder ?? null])
+      );
+      // Only the fields this request changes (each pinned chat's rank) are
+      // remembered for rollback.
+      const restore = new Map(pinnedBefore);
+
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) => {
+        if (!prev) return prev;
+        const pinnedSet = new Set(prev.filter((c) => c.isPinned).map((c) => c.id));
+        if (orderedIds.length !== pinnedSet.size || !orderedIds.every((id) => pinnedSet.has(id))) {
+          // The server would reject this list too (409); do not optimistically
+          // apply an order the data layer will refuse.
+          return prev;
+        }
+        const rank = new Map(orderedIds.map((id, i) => [id, i + 1]));
+        const next = prev.map((c) =>
+          c.isPinned ? { ...c, pinnedOrder: rank.get(c.id) ?? null } : c
+        );
+        return next.sort(compareChats);
+      });
+      return { restore };
+    },
+    onError: (_err, _orderedIds, context) => {
+      const restore = context?.restore;
+      if (!restore || restore.size === 0) return;
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) => {
+        if (!prev) return prev;
+        const next = prev.map((c) =>
+          c.isPinned && restore.has(c.id) ? { ...c, pinnedOrder: restore.get(c.id) ?? null } : c
+        );
+        return next.sort(compareChats);
       });
     },
     onSettled: () => {

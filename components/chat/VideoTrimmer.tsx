@@ -1,5 +1,5 @@
 "use client";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { formatDuration } from "./uploads";
 
 /**
@@ -122,19 +122,34 @@ export function VideoTrimmer({
     };
   }, [trim.start]);
 
-  const togglePlay = useCallback(() => {
+  // Segment preview stops exactly at the chosen end (the element itself would
+  // otherwise keep playing to the end of the file).
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !previewing) return;
+    const onTime = () => {
+      if (v.currentTime >= trim.end - 0.03) {
+        v.pause();
+        setPreviewing(false);
+      }
+    };
+    v.addEventListener("timeupdate", onTime);
+    return () => v.removeEventListener("timeupdate", onTime);
+  }, [previewing, trim.end]);
+
+  /** Play the whole file (used to sanity-check the source clip). */
+  const playWhole = () => {
     const v = videoRef.current;
     if (!v) return;
-    if (v.paused) {
-      // Watch the trimmed segment, not the whole file.
-      if (v.currentTime >= trim.end || v.currentTime < trim.start) {
-        v.currentTime = trim.start;
-      }
-      void v.play().catch(() => undefined);
-    } else {
+    if (!v.paused) {
       v.pause();
+      setPreviewing(false);
+      return;
     }
-  }, [trim]);
+    setPreviewing(false);
+    if (v.currentTime >= v.duration - 0.05) v.currentTime = 0;
+    void v.play().catch(() => undefined);
+  };
 
   const setStart = (s: number) => {
     setTrim((t) => {
@@ -151,10 +166,15 @@ export function VideoTrimmer({
     setPreviewing(false);
   };
 
-  /** Start playback from the trimmed start point. */
+  /** Start playback from the trimmed start point (or pause an active preview). */
   const previewSegment = () => {
     const v = videoRef.current;
     if (!v) return;
+    if (!v.paused && previewing) {
+      v.pause();
+      setPreviewing(false);
+      return;
+    }
     v.currentTime = trim.start;
     setPreviewing(true);
     void v.play().catch(() => undefined);
@@ -399,14 +419,14 @@ export function VideoTrimmer({
                   onClick={previewSegment}
                   className="rounded-full bg-white/15 px-4 py-1.5 text-sm font-semibold transition-colors hover:bg-white/25"
                 >
-                  Play from start
+                  {playing && previewing ? "Pause segment" : "▶ Play segment"}
                 </button>
                 <button
                   type="button"
-                  onClick={togglePlay}
+                  onClick={playWhole}
                   className="rounded-full bg-white/15 px-4 py-1.5 text-sm font-semibold transition-colors hover:bg-white/25"
                 >
-                  {playing ? "Pause" : "Play all"}
+                  {playing && !previewing ? "Pause" : "Play whole clip"}
                 </button>
                 <button
                   type="button"

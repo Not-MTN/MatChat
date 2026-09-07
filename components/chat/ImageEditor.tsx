@@ -178,6 +178,15 @@ export function ImageEditor({
     if (ready) redraw();
   }, [ready, redraw, tool]);
 
+  // Re-fit after window/device-orientation resizes so the canvas never
+  // overflows the modal on tablets/phones.
+  useEffect(() => {
+    if (!ready) return;
+    const onResize = () => redraw();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [ready, redraw]);
+
   const undo = useCallback(() => {
     const prev = undoStack.current.pop();
     if (!prev) return;
@@ -638,37 +647,37 @@ export function ImageEditor({
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-1 border-t border-white/10 px-2 py-2">
-        <ToolButton active={tool === "brush"} onClick={() => setTool("brush")} label="Draw">
+        <ToolButton active={tool === "brush"} disabled={cropping} onClick={() => setTool("brush")} label="Draw">
           <PenIcon />
         </ToolButton>
-        <ToolButton active={tool === "text"} onClick={() => setTool("text")} label="Text">
+        <ToolButton active={tool === "text"} disabled={cropping} onClick={() => setTool("text")} label="Text">
           <TextIcon />
         </ToolButton>
-        <ToolButton active={tool === "emoji"} onClick={() => setTool("emoji")} label="Emoji">
+        <ToolButton active={tool === "emoji"} disabled={cropping} onClick={() => setTool("emoji")} label="Emoji">
           <SmileIcon />
         </ToolButton>
         <ToolButton active={tool === "crop"} onClick={() => (cropping ? cancelCrop() : beginCrop())} label="Crop">
           <CropIcon />
         </ToolButton>
-        <ToolButton onClick={rotate} label="Rotate">
+        <ToolButton onClick={rotate} disabled={cropping} label="Rotate">
           <RotateIcon />
         </ToolButton>
-        <ToolButton onClick={clearImage} label="Clear">
+        <ToolButton onClick={clearImage} disabled={cropping} label="Clear">
           <TrashIcon />
         </ToolButton>
 
         <span className="mx-1 h-6 w-px bg-white/15" aria-hidden="true" />
 
         {/* Undo/redo */}
-        <ToolButton onClick={undo} disabled={!canUndoState} label="Undo (Ctrl+Z)">
+        <ToolButton onClick={undo} disabled={!canUndoState || cropping} label="Undo (Ctrl+Z)">
           <UndoIcon />
         </ToolButton>
-        <ToolButton onClick={redo} disabled={!canRedoState} label="Redo (Ctrl+Shift+Z)">
+        <ToolButton onClick={redo} disabled={!canRedoState || cropping} label="Redo (Ctrl+Shift+Z)">
           <RedoIcon />
         </ToolButton>
 
         {/* Color + size */}
-        {tool === "brush" || tool === "text" ? (
+        {!cropping && (tool === "brush" || tool === "text") ? (
           <div className="ml-1 flex items-center gap-1 overflow-x-auto">
             {COLORS.map((c) => (
               <button
@@ -686,7 +695,7 @@ export function ImageEditor({
         ) : null}
 
         <div className="ml-auto flex items-center gap-2">
-          {tool === "brush" && (
+          {!cropping && tool === "brush" && (
             <label className="flex items-center gap-1.5 text-[11px] text-white/60">
               Size
               <input
@@ -699,7 +708,7 @@ export function ImageEditor({
               />
             </label>
           )}
-          {(tool === "text" || tool === "emoji") && (
+          {!cropping && (tool === "text" || tool === "emoji") && (
             <label className="flex items-center gap-1.5 text-[11px] text-white/60">
               Size
               <input

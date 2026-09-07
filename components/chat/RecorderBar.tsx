@@ -423,13 +423,6 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
           cancelArmed ? "border-danger/60 bg-danger/10" : "border-line"
         }`}
       >
-        {/* The slide-to-cancel zone (left edge) is revealed while armed. */}
-        {cancelArmed && (
-          <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[11px] font-semibold uppercase tracking-wide text-danger">
-            Release to cancel
-          </span>
-        )}
-
         {isVideo ? (
           <div
             className="relative shrink-0 overflow-hidden rounded-full bg-black"
@@ -463,8 +456,14 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
           </div>
         ) : (
           <span
-            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
-              state === "error" ? "bg-hover-2 text-mist" : live ? "bg-danger/15 text-danger" : "bg-pressed text-danger"
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors ${
+              state === "error"
+                ? "bg-hover-2 text-mist"
+                : cancelArmed
+                  ? "bg-danger text-white"
+                  : live
+                    ? "bg-danger/15 text-danger"
+                    : "bg-pressed text-danger"
             }`}
           >
             <MicGlyph />
@@ -492,11 +491,11 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
                 </span>
                 {live && <span className="shrink-0 tabular-nums text-mist">{mm}:{ss}</span>}
               </div>
-              <div className="mt-0.5 text-xs text-fog">
+              <div className={`mt-0.5 text-xs ${cancelArmed ? "font-semibold text-danger" : "text-fog"}`}>
                 {cancelArmed
                   ? "Release to cancel"
                   : live
-                    ? "Release to send · slide left to cancel"
+                    ? "Release to send · slide up or left to cancel"
                     : state === "starting"
                       ? "Hold on…"
                       : ""}

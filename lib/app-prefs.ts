@@ -13,6 +13,7 @@ export const MAX_SAVED_ACCOUNTS = 3;
 
 export type WallpaperId = "default" | "dots" | "aurora" | "dusk" | "paper" | "mint";
 export type NameColorId = "blue" | "teal" | "violet" | "amber" | "rose";
+export type MessageColorId = "teal" | "blue" | "purple" | "pink" | "orange" | "red" | "cyan" | "indigo" | "green";
 export type AppIconId = "default" | "vintage" | "aqua" | "dark";
 export type ChatListView = "two" | "three";
 export type SwipeAction = "pin" | "archive" | "delete" | "mute" | "folder";
@@ -23,10 +24,52 @@ export type MicDevice = "default" | "communications";
 
 export type PrivacyWho = "everyone" | "contacts" | "nobody";
 
+/**
+ * Colour your own outgoing message bubbles.
+ *
+ * Every option is hand-paired with a text colour that stays readable on it in
+ * BOTH themes, so no choice can make the message unreadable — the whole point
+ * of the feature:
+ *   • Night uses a deep, saturated fill with white text (≥4.5:1 WCAG contrast).
+ *   • Day uses a pale pastel fill with near-black text (≥11:1).
+ *   • `dayMeta` (time, ticks, links, reactions) is also ≥4.5:1 on the pastel fill.
+ */
+export interface MessageColorDef {
+  /** Human-friendly label shown in Settings. */
+  label: string;
+  /** Night gradient: [top, bottom] of the outgoing bubble fill. */
+  night: [string, string];
+  /** Night text (drawn on top of `night`). */
+  nightText: string;
+  /** Day (light) outgoing bubble fill. */
+  day: string;
+  /** Day text (drawn on top of `day`). */
+  dayText: string;
+  /** Day meta colour — time, ticks, links, reaction text in day mode. */
+  dayMeta: string;
+}
+
+export const MESSAGE_COLORS: Record<MessageColorId, MessageColorDef> = {
+  teal: { label: "Teal", night: ["#0b7f63", "#096851"], nightText: "#ffffff", day: "#effdde", dayText: "#000000", dayMeta: "#3c7940" },
+  blue: { label: "Blue", night: ["#1f6ed0", "#195aab"], nightText: "#ffffff", day: "#d3e8fb", dayText: "#0b2a44", dayMeta: "#1a61bd" },
+  purple: { label: "Purple", night: ["#6a35c3", "#572ba0"], nightText: "#ffffff", day: "#e6dcf9", dayText: "#22123d", dayMeta: "#6a35c3" },
+  pink: { label: "Pink", night: ["#c2345c", "#9f2b4b"], nightText: "#ffffff", day: "#fcd3de", dayText: "#3a1420", dayMeta: "#a62f57" },
+  orange: { label: "Orange", night: ["#b5520d", "#94430b"], nightText: "#ffffff", day: "#fee0c0", dayText: "#3a1c06", dayMeta: "#a44a0c" },
+  red: { label: "Red", night: ["#c62b2f", "#a22327"], nightText: "#ffffff", day: "#fbd4d4", dayText: "#3a0d0e", dayMeta: "#b02a2e" },
+  cyan: { label: "Cyan", night: ["#0c6f8a", "#0a5b71"], nightText: "#ffffff", day: "#cfeef4", dayText: "#0a2b33", dayMeta: "#0c6f8a" },
+  indigo: { label: "Indigo", night: ["#4a5bd0", "#3d4bab"], nightText: "#ffffff", day: "#d9ddfa", dayText: "#14182f", dayMeta: "#3d4bab" },
+  green: { label: "Green", night: ["#1f7a3d", "#196432"], nightText: "#ffffff", day: "#d3f4dc", dayText: "#0e2b1a", dayMeta: "#256d33" },
+};
+
+/** Night-mode meta (time, ticks) — 95% white stays ≥4.5:1 on the darkest fill. */
+export const MESSAGE_COLOR_NIGHT_META = "rgba(255,255,255,0.95)";
+
 export interface ChatPrefs {
   textSize: number;
   wallpaper: WallpaperId;
   nameColor: NameColorId;
+  /** Colour for your own outgoing message bubbles. */
+  messageColor: MessageColorId;
   theme: ThemeMode;
   autoNight: boolean;
   messageCorners: MessageCorners;
@@ -62,6 +105,7 @@ export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   textSize: 15,
   wallpaper: "default",
   nameColor: "blue",
+  messageColor: "teal",
   theme: "dark",
   autoNight: false,
   messageCorners: "rounded",
@@ -112,11 +156,15 @@ export function loadLocalPrefs(): ChatPrefs {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_CHAT_PREFS };
     const parsed = JSON.parse(raw) as Partial<ChatPrefs>;
-    return {
+    const next: ChatPrefs = {
       ...DEFAULT_CHAT_PREFS,
       ...parsed,
       privacy: { ...DEFAULT_CHAT_PREFS.privacy, ...(parsed.privacy ?? {}) },
     };
+    // Old saved prefs may hold a message colour that no longer exists; fall back
+    // to the default rather than painting an unknown value onto the page.
+    if (!(next.messageColor in MESSAGE_COLORS)) next.messageColor = DEFAULT_CHAT_PREFS.messageColor;
+    return next;
   } catch {
     return { ...DEFAULT_CHAT_PREFS };
   }
@@ -237,6 +285,15 @@ export function applyPrefsToDocument(prefs: ChatPrefs) {
     "--mc-name-color",
     (night ? NAME_COLORS : NAME_COLORS_DAY)[prefs.nameColor],
   );
+  // Outgoing bubble colour. `--color-out-ink` / `--color-out-meta` are resolved
+  // to the matching text / meta for the ACTIVE theme, so the message is always
+  // readable no matter which fill the user picked.
+  const mc = MESSAGE_COLORS[prefs.messageColor] ?? MESSAGE_COLORS[DEFAULT_CHAT_PREFS.messageColor];
+  root.style.setProperty("--mc-out-bubble-from", mc.night[0]);
+  root.style.setProperty("--mc-out-bubble-to", mc.night[1]);
+  root.style.setProperty("--mc-out-bubble-day", mc.day);
+  root.style.setProperty("--color-out-ink", night ? mc.nightText : mc.dayText);
+  root.style.setProperty("--color-out-meta", night ? MESSAGE_COLOR_NIGHT_META : mc.dayMeta);
   const corners = prefs.messageCorners === "sharp" ? "6px" : prefs.messageCorners === "soft" ? "12px" : "16px";
   root.style.setProperty("--radius-bubble", corners);
   const paper = WALLPAPERS.find((w) => w.id === prefs.wallpaper) ?? WALLPAPERS[0];

@@ -57,6 +57,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   onRetryMessage,
   onOpenTimed,
   onTimedExpired,
+  timedOpening,
   othersReadAt,
   receiptsVisible,
 }: {
@@ -88,6 +89,11 @@ export const MessageGroup = React.memo(function MessageGroup({
   onOpenTimed?: (messageId: string) => void;
   /** A revealed timed message's countdown reached zero — remove it (server sweep). */
   onTimedExpired?: () => void;
+  /**
+   * The timed media whose download-before-open is running right now (one at a
+   * time): its locked tile turns into a live progress indicator.
+   */
+  timedOpening?: { messageId: string; loaded: number; total: number | null } | null;
 }) {
   const avatarSize = 30;
 
@@ -191,6 +197,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onToggleSelect={onToggleSelect}
                 onOpenTimed={onOpenTimed}
                 onTimedExpired={onTimedExpired}
+                timedOpening={timedOpening}
               />
             </div>
           </React.Fragment>
@@ -317,6 +324,7 @@ export const Bubble = React.memo(function Bubble({
   onToggleSelect,
   onOpenTimed,
   onTimedExpired,
+  timedOpening,
 }: {
   message: MessageRow;
   mine: boolean;
@@ -349,6 +357,8 @@ export const Bubble = React.memo(function Bubble({
   onOpenTimed?: (messageId: string) => void;
   /** A revealed timed message's countdown reached zero — remove it. */
   onTimedExpired?: () => void;
+  /** Download progress while this timed tile's open flow runs (one at a time). */
+  timedOpening?: { messageId: string; loaded: number; total: number | null } | null;
 }) {
   const OUTER = "var(--radius-bubble, 16px)";
   const ATTACHED = "7px";
@@ -429,6 +439,8 @@ export const Bubble = React.memo(function Bubble({
   const timedLocked = isTimedMedia && message.attachments.length === 0;
   /** Mine, revealed, but nobody else has opened it yet: no clock is running. */
   const timedWaiting = isTimedMedia && !message.timedOpenedAt && !timedLocked;
+  /** This tile's download-before-open flow is running right now. */
+  const timedDownloading = !!timedOpening && timedOpening.messageId === message.id;
   const timedKind =
     message.type === "video"
       ? "video"
@@ -498,9 +510,9 @@ export const Bubble = React.memo(function Bubble({
           <button
             type="button"
             onClick={() => onOpenTimed?.(message.id)}
-            disabled={!onOpenTimed}
+            disabled={!onOpenTimed || timedDownloading}
             className={`flex w-full flex-col items-center gap-1 rounded-xl px-3 py-2 text-center transition-colors ${
-              onOpenTimed ? "hover:bg-black/5 active:bg-black/10" : "cursor-default"
+              onOpenTimed && !timedDownloading ? "hover:bg-black/5 active:bg-black/10" : "cursor-default"
             }`}
             aria-label={`Open timed ${timedKind}`}
           >
@@ -527,15 +539,22 @@ export const Bubble = React.memo(function Bubble({
                 ? `Sent with a ${message.timedSeconds}s timer`
                 : `Tap to view · ${message.timedSeconds}s`}
             </span>
-            <span
-              className={`mt-0.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
-                mine ? "text-out-meta" : "text-mist/75"
-              }`}
-            >
-              <TimerGlyph />
-              {formatTime(createdAt)}
-              {mine && <DeliveryMark status={status} onRetry={handleRetry} />}
-            </span>
+            {/* Download-before-open: the whole file is fetched locally before
+                the server's clock starts, so a slow connection can never burn
+                the viewing window on buffering. */}
+            {timedDownloading && timedOpening ? (
+              <TimedDownloadProgress loaded={timedOpening.loaded} total={timedOpening.total} />
+            ) : (
+              <span
+                className={`mt-0.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
+                  mine ? "text-out-meta" : "text-mist/75"
+                }`}
+              >
+                <TimerGlyph />
+                {formatTime(createdAt)}
+                {mine && <DeliveryMark status={status} onRetry={handleRetry} />}
+              </span>
+            )}
           </button>
         </div>
       ) : message.attachments.length > 0 ? (
@@ -559,6 +578,7 @@ export const Bubble = React.memo(function Bubble({
             attachments={message.attachments}
             mine={mine}
             caption={message.content}
+            timed={isTimedMedia}
           />
           {message.content ? (
             <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
@@ -967,6 +987,34 @@ function TimerGlyph() {
       <path d="M12 9v4l2.5 2.5" />
       <path d="M9 2h6" />
     </svg>
+  );
+}
+
+/**
+ * Live download progress inside a sealed timed tile. The countdown has NOT
+ * started yet — that is the point of the flow: bytes first, clock second.
+ */
+function TimedDownloadProgress({ loaded, total }: { loaded: number; total: number | null }) {
+  const fraction = total && total > 0 ? Math.min(1, loaded / total) : null;
+  const label =
+    fraction === null
+      ? "Downloading…"
+      : `Downloading… ${Math.round(fraction * 100)}%`;
+  return (
+    <span data-timed-download="" className="mt-0.5 flex w-full max-w-[200px] flex-col items-center gap-1">
+      <span className="text-[11px] font-semibold tabular-nums text-accent" role="status">
+        {label}
+      </span>
+      <span className="block h-1 w-full overflow-hidden rounded-full bg-black/15">
+        <span
+          className={`block h-full rounded-full bg-accent ${fraction === null ? "w-2/5 animate-pulse" : ""}`}
+          style={fraction === null ? undefined : { width: `${Math.max(6, fraction * 100)}%` }}
+        />
+      </span>
+      <span className="text-[10px] font-medium text-mist/70">
+        The timer starts when it&apos;s ready
+      </span>
+    </span>
   );
 }
 

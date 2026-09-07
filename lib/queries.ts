@@ -1590,7 +1590,8 @@ function toMessageRow(
 async function hydrateMessages(
   db: Db,
   rows: RawMessageRow[],
-  currentUserId: string
+  currentUserId: string,
+  opts: { revealTimedFor?: string } = {}
 ): Promise<MessageRow[]> {
   if (rows.length === 0) return [];
 
@@ -1686,7 +1687,19 @@ async function hydrateMessages(
     // the bytes and typed the caption), and the whole point of the timer is the
     // recipient's single viewing window: letting the sender glance at what they
     // just sent must not start — or burn — a countdown for somebody else.
-    if (message.timedSeconds && !message.timedOpenedAt && message.senderId !== currentUserId) {
+    //
+    // `revealTimedFor` is the one sanctioned bypass, used by the PREPARE half
+    // of the timed-media open flow: a recipient asked to download the bytes
+    // BEFORE the clock starts (poor connections otherwise burn the whole
+    // window on buffering). It hands this one viewer the attachment URL while
+    // the tile stays sealed for everyone else — the clock is still stamped
+    // only by the confirm call that follows a completed download.
+    if (
+      message.timedSeconds &&
+      !message.timedOpenedAt &&
+      message.senderId !== currentUserId &&
+      opts.revealTimedFor !== currentUserId
+    ) {
       message.content = null;
       message.attachments = [];
     }
@@ -2038,7 +2051,8 @@ export async function createMessage(
 export async function getMessageForUser(
   db: Db,
   messageId: string,
-  userId: string
+  userId: string,
+  opts: { revealTimedFor?: string } = {}
 ): Promise<MessageRow | null> {
   const rows = await db
     .select(messageSelect)
@@ -2049,7 +2063,7 @@ export async function getMessageForUser(
     .where(and(eq(messages.id, messageId), eq(chatParticipants.userId, userId)))
     .limit(1);
 
-  const [message] = await hydrateMessages(db, rows, userId);
+  const [message] = await hydrateMessages(db, rows, userId, opts);
   return message ?? null;
 }
 
@@ -2166,6 +2180,20 @@ export type OpenTimedResult =
   | { ok: true; message: MessageRow; started: boolean }
   | { ok: false; reason: "not-found" | "not-timed" | "expired" };
 
+/** Options for openTimedMedia. */
+export type OpenTimedOptions = {
+  /**
+   * PREPARE phase of the open flow: return the revealed row to this recipient
+   * WITHOUT stamping timedOpenedAt. The client downloads the full file first
+   * (poor connections must not burn the viewing window on buffering) and only
+   * then calls again without `prepare` to actually start the shared clock.
+   *
+   * If the clock is already running (someone else opened it first) the row is
+   * simply returned revealed — there is nothing left to prepare.
+   */
+  prepare?: boolean;
+};
+
 /**
  * Reveal a timed message and return the fully hydrated row, whose attachment
  * bytes and caption are finally visible.
@@ -2177,6 +2205,13 @@ export type OpenTimedResult =
  * viewing window they gave away, which is exactly what "self-destructs 10s
  * after they view it" is supposed to mean.
  *
+ * With `opts.prepare` the clock is NOT stamped: the row comes back revealed for
+ * this one recipient so their client can download the bytes first, and a second
+ * call (without prepare) starts the countdown once the download is complete.
+ * The tile stays sealed for everyone else in the meantime. Prepare is refused
+ * once the window has closed, exactly like a real open — the bytes must not
+ * outlive the timer they were sent with.
+ *
  * Authorization is a plain participant check like every other message read; a
  * stranger gets the same "not found" they would get from any endpoint, so this
  * cannot be used to probe chats.
@@ -2184,7 +2219,8 @@ export type OpenTimedResult =
 export async function openTimedMedia(
   db: Db,
   messageId: string,
-  userId: string
+  userId: string,
+  opts: OpenTimedOptions = {}
 ): Promise<OpenTimedResult> {
   const [row] = await db
     .select({
@@ -2216,7 +2252,7 @@ export async function openTimedMedia(
   }
 
   let started = false;
-  if (!row.timedOpenedAt && !isSender) {
+  if (!row.timedOpenedAt && !isSender && !opts.prepare) {
     // Claim the open. The `is null` predicate makes two simultaneous openers
     // race cleanly: exactly one UPDATE wins, so the clock starts once — and
     // `returning` is what tells the loser (and any sender re-read) that it did
@@ -2229,7 +2265,12 @@ export async function openTimedMedia(
     started = claimed.length > 0;
   }
 
-  const message = await getMessageForUser(db, messageId, userId);
+  // A prepare call by the recipient is the one case where a sealed row must
+  // come back revealed WITHOUT the clock running — that is the entire contract
+  // (see OpenTimedOptions.prepare).
+  const message = await getMessageForUser(db, messageId, userId, {
+    revealTimedFor: opts.prepare ? userId : undefined,
+  });
   if (!message) return { ok: false, reason: "expired" };
   return { ok: true, message, started };
 }

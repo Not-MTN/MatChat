@@ -5,7 +5,6 @@ import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
 import { useTypingIndicator, useActivitySignal, activityLabel } from "@/lib/use-typing";
 import {
-  chatKeys,
   useDeleteMessage,
   useDiscardMessage,
   useEditMessage,
@@ -13,7 +12,6 @@ import {
   useGroupDetail,
   useLoadMessageContext,
   useMarkChatRead,
-  useOpenTimedMessage,
   useRecordViews,
   useMe,
   usePinnedMessage,
@@ -24,7 +22,6 @@ import {
   useToggleReaction,
   type SenderInfo,
 } from "@/lib/chat-queries";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   MAX_MESSAGE_LENGTH,
   MAX_MESSAGES_PER_PAGE,
@@ -78,10 +75,7 @@ import {
 
 import {
   RecorderBar,
-  describeMediaError,
-  recordingConstraints,
   type RecordingMode,
-  type RecorderBarHandle,
 } from "./RecorderBar";
 import { usePrefs } from "@/components/providers";
 import {
@@ -93,6 +87,8 @@ import {
   type UploadKind,
   type UploadMeta,
 } from "./uploads";
+import { useTimedOpen } from "./use-timed-open";
+import { useRecorderHold } from "./use-recorder-hold";
 
 /** What is currently being uploaded, shown as a progress strip in the composer. */
 interface MediaProgress {
@@ -177,30 +173,13 @@ export function ChatWindow({
   const toggleReaction = useToggleReaction(chatId);
   const pinMessage = usePinMessage(chatId);
   const markRead = useMarkChatRead();
-  const queryClient = useQueryClient();
-  const openTimed = useOpenTimedMessage(chatId);
+  // Download-before-open for timed media: prepare (reveal, clock idle) →
+  // download the whole file with live progress → confirm (clock starts).
+  const { timedOpening, openTimedFlow, expireTimedLocally } = useTimedOpen(
+    chatId,
+    messages
+  );
 
-  /**
-   * A revealed timed message just hit zero: drop it locally at once so the
-   * bubble cannot linger as a dead "0s" tile, then refetch so the server-side
-   * sweep deletes the row (and its bytes) for everyone.
-   */
-  const expireTimedLocally = useCallback(() => {
-    if (!chatId) return;
-    const key = chatKeys.messages(chatId);
-    const now = Date.now();
-    queryClient.setQueryData<MessageRow[]>(key, (prev) =>
-      (prev ?? []).filter(
-        (m) =>
-          !(
-            m.timedSeconds &&
-            m.timedOpenedAt &&
-            new Date(m.timedOpenedAt).getTime() + m.timedSeconds * 1000 <= now
-          )
-      )
-    );
-    void queryClient.invalidateQueries({ queryKey: key });
-  }, [chatId, queryClient]);
   const [draft, setDraft] = useState("");
 
   // Typing/recording: who else is active here, and how we announce our own.
@@ -214,39 +193,6 @@ export function ChatWindow({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
-  /** Mic/camera stream acquired inside the user's gesture, handed to RecorderBar. */
-  const initialMediaRef = useRef<MediaStream | null>(null);
-  /** Imperative handle of the mounted RecorderBar (release/cancel on gesture end). */
-  const recorderBarRef = useRef<RecorderBarHandle | null>(null);
-  /** Pointer id of the hold that started the recording (only it may send). */
-  const holdPointerRef = useRef<number | null>(null);
-  /** Where the hold started, to measure the drag-to-cancel distance. */
-  const holdStartRef = useRef<{ x: number; y: number; at: number } | null>(null);
-  /** Timer that turns a static hold into an actual recording. */
-  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** The 320ms hold elapsed and the engine is acquiring the stream. */
-  const engageRef = useRef(false);
-  /**
-   * Mirror of the cancel-arm state for gesture handlers: like dxRef in the chat
-   * swipe, reading state in pointerup can be stale when move+up batch together.
-   */
-  const cancelArmedRef = useRef(false);
-  const [cancelArmed, setCancelArmed] = useState(false);
-  /** Which mode the composer's hold button records (voice ⇄ video message). */
-  const [recordMode, setRecordMode] = useState<RecordingMode>("voice");
-  const [recording, setRecording] = useState<RecordingMode | null>(null);
-  /** Stream acquired in the gesture, handed to RecorderBar and kept for cleanup. */
-  const [initialStream, setInitialStream] = useState<MediaStream | null>(null);
-  /** Capture is in flight but the recorder bar has not mounted yet. */
-  const [pendingMode, setPendingMode] = useState<RecordingMode | null>(null);
-
-  // Tell the other side while the mic/camera is actually open, not just while
-  // the composer is in "starting" state. False is sent even on a fresh mount,
-  // but the signal layer ignores it unless we had already announced activity.
-  useEffect(() => {
-    onActivity("recording", !!recording);
-    return () => onActivity("recording", false);
-  }, [recording, onActivity]);
   const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
   const sendingMedia = mediaProgress !== null;
   const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
@@ -655,7 +601,10 @@ export function ChatWindow({
           replyToId: replyTo?.id ?? null,
           type: first.type,
           attachments,
-          timedSeconds,
+          // Omit the field entirely for ordinary sends. The schema now accepts
+          // null too, but an omitted key keeps the payload honest: `null` and
+          // "no timer" are the same thing here and the server normalizes both.
+          ...(timedSeconds != null ? { timedSeconds } : {}),
         },
         {
           onSuccess: () => {
@@ -784,206 +733,11 @@ export function ChatWindow({
   const pickDocument = () => docInputRef.current?.click();
   const pickMusic = () => musicInputRef.current?.click();
 
-  /** Stop and release the stream captured in the gesture (if still held). */
-  const releaseInitialMedia = useCallback(() => {
-    const stream = initialMediaRef.current;
-    if (stream) {
-      stream.getTracks().forEach((t) => t.stop());
-      initialMediaRef.current = null;
-    }
-    setInitialStream(null);
-  }, []);
-
-  /**
-   * pointerdown on the composer's record button: remember the pointer, then arm
-   * a short hold timer. Only a STATIC hold (~320ms) becomes a recording — a
-   * quick tap instead toggles voice ⇄ video mode, so a toggle never triggers
-   * the permission prompt. The stream is acquired inside the gesture, which is
-   * what iOS Safari requires for the mic/camera prompt.
-   */
-  const holdStart = (e: React.PointerEvent<HTMLElement>) => {
-    if (e.pointerType === "mouse" && e.button !== 0) return;
-    if (recording || pendingMode || sendingMedia || pendingFiles?.length) return;
-    closeAllPopovers();
-    const mode = recordMode;
-    holdPointerRef.current = e.pointerId;
-    // Event handlers may call Date.now(); this is not render code.
-    // eslint-disable-next-line react-hooks/purity -- gesture handler
-    holdStartRef.current = { x: e.clientX, y: e.clientY, at: Date.now() };
-    cancelArmedRef.current = false;
-    setCancelArmed(false);
-    engageRef.current = false;
+  /** Pure upload/send logic for a finished clip; the gesture state around it
+   *  (lock included) is reset by useRecorderHold's finishRecording. */
+  const uploadRecording = async (mode: RecordingMode, blob: Blob, durationMs: number) => {
     try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      /* pointer already gone */
-    }
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-    holdTimerRef.current = setTimeout(() => {
-      if (holdPointerRef.current !== e.pointerId) return;
-      engageRef.current = true;
-      void engageRecording(e.pointerId, mode);
-    }, 320);
-  };
-
-  /** The hold timer fired: actually start capture (permission prompt here). */
-  const engageRecording = async (pointerId: number, mode: RecordingMode) => {
-    // A real capture is starting: drop the compose keyboard so the mic/permission
-    // UI isn't squeezed by it (holding the mic while typing is never intended).
-    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
-      const ae = document.activeElement as HTMLElement;
-      if (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") ae.blur();
-    }
-    setDraft("");
-    setPendingMode(mode);
-    try {
-      if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-        toast("Recording isn't supported in this browser");
-        clearHold();
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia(
-        recordingConstraints(mode, prefs.microphone)
-      );
-      // Released or cancelled while the permission prompt was showing: the
-      // gesture already decided (see holdEnd), so never mount a recorder with
-      // nobody holding it.
-      if (holdPointerRef.current !== pointerId) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      if (initialMediaRef.current) releaseInitialMedia();
-      initialMediaRef.current = stream;
-      setInitialStream(stream);
-      setRecording(mode);
-      setPendingMode(null);
-    } catch (err) {
-      clearHold();
-      setRecording(null);
-      toast("Can't start recording", { description: describeMediaError(err, mode) });
-    }
-  };
-
-  const clearHold = () => {
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-    holdPointerRef.current = null;
-    holdStartRef.current = null;
-    cancelArmedRef.current = false;
-    setCancelArmed(false);
-    engageRef.current = false;
-    setPendingMode(null);
-  };
-
-  /** The held pointer moved: an upward (or leftward) drag arms cancel. */
-  const holdMove = (e: React.PointerEvent<HTMLElement>) => {
-    if (holdPointerRef.current !== e.pointerId) return;
-    const start = holdStartRef.current;
-    if (!start) return;
-    // Before the hold engages, movement means the user meant to scroll or drag
-    // elsewhere: abandon the hold entirely.
-    if (!engageRef.current) {
-      const dx = e.clientX - start.x;
-      const dy = e.clientY - start.y;
-      if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
-        if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-        holdTimerRef.current = null;
-        holdPointerRef.current = null;
-        holdStartRef.current = null;
-        // Hand the gesture back to the browser: with capture still held and
-        // touch-action:none on the button, a scroll that starts here would be
-        // frozen until the finger lifts.
-        try {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-            e.currentTarget.releasePointerCapture(e.pointerId);
-          }
-        } catch {
-          /* pointer already gone */
-        }
-      }
-      return;
-    }
-    // Engaged: an upward or leftward drag arms the release-to-cancel zone.
-    const dy = start.y - e.clientY; // upward = positive
-    const dx = start.x - e.clientX; // leftward = positive
-    const armed = dy > 56 || dx > 56;
-    if (armed !== cancelArmedRef.current) {
-      cancelArmedRef.current = armed;
-      setCancelArmed(armed);
-    }
-  };
-
-  /**
-   * The held pointer lifted (or was stolen by the system). One decision:
-   *   - never engaged            → it was a tap → toggle voice ⇄ video mode
-   *   - cancelled / armed        → discard everything
-   *   - engaged but <600ms       → too short to be a real recording → discard
-   *   - engaged and held longer  → send
-   * Whichever path runs, the in-flight engine (if any) sees the nulled pointer
-   * and stops its stream, so a decision made here can never be overruled by a
-   * recorder that mounts a moment later.
-   */
-  const holdEnd = (e: React.PointerEvent<HTMLElement>) => {
-    if (holdPointerRef.current !== e.pointerId) return;
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-    const started = engageRef.current;
-    const start = holdStartRef.current;
-    const systemCancel = e.type === "pointercancel" || e.type === "lostpointercapture";
-    const armed = cancelArmedRef.current;
-    holdPointerRef.current = null;
-    holdStartRef.current = null;
-    cancelArmedRef.current = false;
-    setCancelArmed(false);
-    engageRef.current = false;
-
-    if (systemCancel || armed) {
-      // System stole the pointer (notification, browser gesture) or the user
-      // dragged into the cancel zone: discard everything.
-      if (recorderBarRef.current) recorderBarRef.current.cancel();
-      else setPendingMode(null);
-      return;
-    }
-    if (!started) {
-      // A plain tap: toggle which mode the button records. Never touches the
-      // microphone.
-      setRecordMode((m) => (m === "voice" ? "video_message" : "voice"));
-      return;
-    }
-    const heldMs = Date.now() - (start?.at ?? Date.now());
-    if (heldMs < 600) {
-      // Too short to be a deliberate recording (or the engine is still
-      // starting): cancel rather than send a sub-second clip.
-      if (recorderBarRef.current) recorderBarRef.current.cancel();
-      else setPendingMode(null);
-      return;
-    }
-    // A real hold: send whatever the recorder captured. If the bar has not
-    // mounted yet (stream still being acquired) the engine remembers the
-    // release and sends the instant it is live.
-    if (recorderBarRef.current) recorderBarRef.current.release();
-    else setPendingMode(null);
-  };
-
-  const cancelRecording = () => {
-    clearHold();
-    recorderBarRef.current = null;
-    setRecording(null);
-    releaseInitialMedia();
-  };
-
-  /** Called by the recorder once the user finalises a clip (audio/video). */
-  const submitRecording = async (blob: Blob, durationMs: number) => {
-    clearHold();
-    recorderBarRef.current = null;
-    releaseInitialMedia();
-    setRecording(null);
-    try {
-      const kind: UploadKind = blob.type.startsWith("video/") ? "video_message" : "voice";
+      const kind: UploadKind = mode;
       const type = blob.type || (kind === "voice" ? "audio/webm" : "video/webm");
       const name = recordingFilename(kind, type);
       const file = new File([blob], name, { type });
@@ -1013,6 +767,57 @@ export function ChatWindow({
     }
   };
 
+  // The press-and-hold recording gesture and its engine (voice ⇄ video
+  // messages). Everything pointer-related lives in the hook; this window only
+  // supplies what a capture needs (mic preference, popover teardown, composer
+  // availability) and where the finished clip goes.
+  const {
+    recorderBarRef,
+    recordMode,
+    setRecordMode,
+    recording,
+    pendingMode,
+    initialStream,
+    cancelArmed,
+    lockArmed,
+    recorderLocked,
+    holdStart,
+    holdMove,
+    holdEnd,
+    cancelRecording,
+    finishRecording,
+    lockFromBar,
+  } = useRecorderHold(
+    {
+      disabled: sendingMedia || !!pendingFiles?.length,
+      microphone: prefs.microphone,
+      prepare: () => {
+        // A real capture is starting: drop the compose keyboard so the
+        // mic/permission UI isn't squeezed by it (holding the mic while
+        // typing is never intended).
+        if (
+          document.activeElement instanceof HTMLElement &&
+          document.activeElement !== document.body &&
+          (document.activeElement.tagName === "TEXTAREA" ||
+            document.activeElement.tagName === "INPUT")
+        ) {
+          document.activeElement.blur();
+        }
+        setDraft("");
+      },
+      closeAll: closeAllPopovers,
+    },
+    (mode, blob, durationMs) => void uploadRecording(mode, blob, durationMs)
+  );
+
+  // Tell the other side while the mic/camera is actually open, not just while
+  // the composer is in "starting" state. False is sent even on a fresh mount,
+  // but the signal layer ignores it unless we had already announced activity.
+  useEffect(() => {
+    onActivity("recording", !!recording);
+    return () => onActivity("recording", false);
+  }, [recording, onActivity]);
+
   const copyMessage = async (message: MessageRow) => {
     closeAllPopovers();
     if (!message.content || message.deletedAt) return;
@@ -1022,11 +827,12 @@ export function ChatWindow({
 
   /**
    * Copy every selected message as plain text, oldest-first, each prefixed with
-   * its author the way a chat export reads.
+   * its author the way a chat export reads. Timed messages never copy — their
+   * caption travels with media that is supposed to vanish.
    */
   const copySelected = useCallback(async () => {
     const lines = selectedMessages
-      .filter((m) => !m.deletedAt && m.content)
+      .filter((m) => !m.deletedAt && m.content && !m.timedSeconds)
       .map((m) => `${senderLabel(m)}: ${m.content}`);
     if (lines.length === 0) {
       toast("Nothing to copy");
@@ -1036,6 +842,23 @@ export function ChatWindow({
     toast(`${lines.length} ${lines.length === 1 ? "message" : "messages"} copied`);
     clearSelection();
   }, [selectedMessages, clearSelection]);
+
+  /**
+   * Timed media cannot leave its chat — forwardMessage refuses it server-side,
+   * so the bulk action filters it out up front instead of failing halfway.
+   */
+  const startBulkForward = useCallback(() => {
+    const forwardable = selectedMessages.filter((m) => !m.timedSeconds);
+    const skipped = selectedMessages.length - forwardable.length;
+    if (forwardable.length === 0) {
+      toast("Timed media can't be forwarded");
+      return;
+    }
+    if (skipped > 0) {
+      toast(`${skipped} timed ${skipped === 1 ? "message" : "messages"} can't be forwarded`);
+    }
+    setForwarding(forwardable);
+  }, [selectedMessages]);
 
   /** Only your own messages can be deleted, so the bulk button hides otherwise. */
   const canDeleteSelected =
@@ -1290,7 +1113,7 @@ export function ChatWindow({
             Copy
           </button>
           <button
-            onClick={() => setForwarding(selectedMessages)}
+            onClick={startBulkForward}
             className="rounded-full bg-accent px-3 py-1.5 text-[13px] font-semibold text-white transition hover:brightness-110"
           >
             Forward
@@ -1403,23 +1226,9 @@ export function ChatWindow({
           onReact={reactToMessage}
           onJumpToMessage={jumpToMessage}
           onRetryMessage={retryMessage}
-          onOpenTimed={(messageId) =>
-            openTimed.mutate(messageId, {
-              onError: (err) => {
-                const status = (err as { status?: number })?.status;
-                if (status === 410) {
-                  // The window already closed on the server (e.g. opened on
-                  // another device): drop it and let the sweep finish the job.
-                  expireTimedLocally();
-                } else {
-                  toast("Couldn't open this message", {
-                    description: (err as Error)?.message,
-                  });
-                }
-              },
-            })
-          }
+          onOpenTimed={(messageId) => void openTimedFlow(messageId)}
           onTimedExpired={expireTimedLocally}
+          timedOpening={timedOpening}
           othersReadAt={chat?.othersReadAt ?? null}
           receiptsVisible={chat?.receiptsVisible ?? false}
         />
@@ -1474,7 +1283,10 @@ export function ChatWindow({
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
                 Reply
               </MenuItem>
-              {!moreMsgDeleted && (
+              {/* Timed media is unforwardable (the server refuses it too) and
+                  its caption is part of the sealed content — neither action is
+                  even offered for it. */}
+              {!moreMsgDeleted && !moreMessage.timedSeconds && (
                 <MenuItem
                   icon={<ForwardIcon />}
                   onClick={() => {
@@ -1485,7 +1297,15 @@ export function ChatWindow({
                   Forward
                 </MenuItem>
               )}
-              {!moreMsgDeleted && moreMessage.content && (
+              {!moreMsgDeleted && !!moreMessage.timedSeconds && (
+                <div className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-mist">
+                  <span className="shrink-0 opacity-70">
+                    <ForwardIcon />
+                  </span>
+                  Timed media can&apos;t be forwarded or copied
+                </div>
+              )}
+              {!moreMsgDeleted && moreMessage.content && !moreMessage.timedSeconds && (
                 <MenuItem icon={<CopyIcon />} onClick={() => moreMessage && copyMessage(moreMessage)}>
                   Copy text
                 </MenuItem>
@@ -1719,7 +1539,13 @@ export function ChatWindow({
               mode={recording}
               initialStream={initialStream}
               onCancel={cancelRecording}
-              onSend={(blob, duration) => submitRecording(blob, duration)}
+              // The bar finalized the clip: the hook resets the gesture (lock
+              // included) and hands the blob to the upload flow.
+              onSend={(blob, duration) => {
+                if (recording) finishRecording(recording, blob, duration);
+              }}
+              onLock={lockFromBar}
+              locked={recorderLocked}
               cancelArmed={cancelArmed}
             />
           </div>
@@ -1933,9 +1759,11 @@ export function ChatWindow({
                 className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 [-webkit-touch-callout:none] ${
                   recording
                     ? "bg-danger/15 text-danger"
-                    : cancelArmed
-                      ? "bg-danger text-white"
-                      : "text-mist hover:bg-hover-2 hover:text-ink"
+                    : lockArmed
+                      ? "bg-accent text-white glow-accent"
+                      : cancelArmed
+                        ? "bg-danger text-white"
+                        : "text-mist hover:bg-hover-2 hover:text-ink"
                 }`}
               >
                 {recording ? (

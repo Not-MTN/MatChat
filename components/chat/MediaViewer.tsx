@@ -2,6 +2,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { MessageAttachment } from "@/lib/chat-format";
 import { formatBytes } from "./uploads";
+import {
+  progressBytesLabel,
+  progressFraction,
+  useMediaUrl,
+  warmMedia,
+} from "./media-loader";
+import { useScreenshotGuard } from "./screenshot-guard";
 
 /**
  * Full-screen viewer for photos and videos.
@@ -11,8 +18,17 @@ import { formatBytes } from "./uploads";
  * through an album, and on the local/DB backends a URL that only works while
  * the session cookie is attached.
  *
+ * Downloads before it opens: the item is fetched to a local Blob first (with a
+ * real progress bar), so what appears is fully on disk — no buffering spinners,
+ * and for timed media the countdown is never spent waiting on the network.
+ *
  * Keyboard: ← → to move between items, Escape to close. The dialog takes focus
  * on open so those keys work without clicking first, and returns it afterwards.
+ *
+ * `protectedView` is timed/self-destructing media: the save button is gone,
+ * right-click/drag are blocked, and the content conceals itself the moment the
+ * window loses focus, is hidden, or a print/screenshot attempt is detected
+ * (see screenshot-guard.ts for the honest limits of that).
  */
 export function MediaViewer({
   items,
@@ -20,6 +36,7 @@ export function MediaViewer({
   onIndexChange,
   onClose,
   caption,
+  protectedView = false,
 }: {
   items: MessageAttachment[];
   index: number;
@@ -27,6 +44,8 @@ export function MediaViewer({
   onClose: () => void;
   /** The message's text, shown under the image like a photo caption. */
   caption?: string | null;
+  /** Timed/self-destructing media: block saving, conceal on capture attempts. */
+  protectedView?: boolean;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<Element | null>(null);
@@ -34,6 +53,11 @@ export function MediaViewer({
 
   const count = items.length;
   const current = items[index];
+
+  // The whole file is downloaded before it is shown; progress renders in the
+  // stage until the local blob URL is ready.
+  const { blobUrl, progress, error } = useMediaUrl(current?.url, { immediate: true });
+  const concealed = useScreenshotGuard(protectedView);
 
   const go = useCallback(
     (delta: number) => {
@@ -43,6 +67,16 @@ export function MediaViewer({
     },
     [count, index, onIndexChange]
   );
+
+  // Once the current item is local, quietly warm the neighbours so stepping
+  // through an album is instant instead of a progress bar on every arrow.
+  useEffect(() => {
+    if (!blobUrl || count < 2) return;
+    const prev = items[(index - 1 + count) % count];
+    const next = items[(index + 1) % count];
+    if (prev) warmMedia(prev.url);
+    if (next) warmMedia(next.url);
+  }, [blobUrl, index, items, count]);
 
   // Focus management: remember what had focus, take it, give it back on close.
   useEffect(() => {
@@ -76,9 +110,21 @@ export function MediaViewer({
     };
   }, [go, onClose]);
 
+  /** Normal (non-timed) media: the file is already local — save it from there. */
+  const saveCurrent = () => {
+    if (!current || !blobUrl) return;
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = current.filename || "file";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
   if (!current) return null;
 
   const isVideo = current.type === "video" || current.type === "video_message";
+  const fraction = progressFraction(progress);
 
   return (
     <div
@@ -88,6 +134,7 @@ export function MediaViewer({
       aria-label="Media viewer"
       tabIndex={-1}
       onClick={onClose}
+      onContextMenu={protectedView ? (e) => e.preventDefault() : undefined}
       className="fixed inset-0 z-[100] flex flex-col bg-black/92 outline-none backdrop-blur-sm"
     >
       {/* Toolbar */}
@@ -106,15 +153,26 @@ export function MediaViewer({
             {index + 1} / {count}
           </span>
         )}
-        <a
-          href={current.url}
-          download={current.filename || ""}
-          onClick={(e) => e.stopPropagation()}
-          aria-label="Download"
-          className="flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-hover-2 hover:text-white"
-        >
-          <DownloadGlyph />
-        </a>
+        {!protectedView && (
+          <button
+            onClick={saveCurrent}
+            disabled={!blobUrl}
+            aria-label="Download"
+            title={protectedView ? undefined : "Download"}
+            className="flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-hover-2 hover:text-white disabled:opacity-40"
+          >
+            <DownloadGlyph />
+          </button>
+        )}
+        {protectedView && (
+          <span
+            className="flex h-9 items-center gap-1.5 rounded-full bg-danger/20 px-3 text-[11px] font-semibold text-danger"
+            title="Self-destructing media — saving, forwarding and screenshots are blocked"
+          >
+            <TimerGlyph />
+            Timed media
+          </span>
+        )}
         <button
           onClick={onClose}
           aria-label="Close viewer"
@@ -139,19 +197,33 @@ export function MediaViewer({
           </button>
         )}
 
-        {isVideo ? (
+        {concealed && protectedView ? (
+          <ConcealedNotice />
+        ) : !blobUrl ? (
+          <LoadStage
+            label={error ? "Couldn't download this file" : "Downloading"}
+            detail={error ? "Check your connection and try again." : progressBytesLabel(progress)}
+            fraction={error ? null : fraction}
+          />
+        ) : isVideo ? (
           <video
-            src={current.url}
+            src={blobUrl}
             controls
             autoPlay
             playsInline
             onClick={(e) => e.stopPropagation()}
-            className="max-h-full max-w-full rounded-lg"
+            onContextMenu={protectedView ? (e) => e.preventDefault() : undefined}
+            // Chrome's overflow menu offers "Download" on any <video controls>;
+            // for timed media that control is removed, PiP included.
+            controlsList={protectedView ? "nodownload noplaybackrate" : undefined}
+            disablePictureInPicture={protectedView}
+            draggable={false}
+            className={`max-h-full max-w-full rounded-lg ${protectedView ? "no-print select-none" : ""}`}
           />
         ) : (
           /* eslint-disable-next-line @next/next/no-img-element */
           <img
-            src={current.url}
+            src={blobUrl}
             alt={current.filename ?? "Photo"}
             onClick={(e) => {
               // Click-to-zoom, but the backdrop still closes: only the image
@@ -159,6 +231,8 @@ export function MediaViewer({
               e.stopPropagation();
               setZoomed((z) => !z);
             }}
+            onContextMenu={protectedView ? (e) => e.preventDefault() : undefined}
+            draggable={false}
             className={
               zoomed
                 ? "max-h-none max-w-none cursor-zoom-out"
@@ -184,12 +258,78 @@ export function MediaViewer({
       {caption ? (
         <p
           onClick={(e) => e.stopPropagation()}
-          className="max-h-[22vh] shrink-0 overflow-y-auto whitespace-pre-wrap break-words px-4 pb-4 text-center text-[14px] leading-snug text-white/85"
+          className={`max-h-[22vh] shrink-0 overflow-y-auto whitespace-pre-wrap break-words px-4 pb-4 text-center text-[14px] leading-snug ${
+            protectedView ? "no-print select-none" : ""
+          } text-white/85`}
         >
           {caption}
         </p>
       ) : null}
     </div>
+  );
+}
+
+/** Progress / error stage shown while the file downloads (or fails to). */
+function LoadStage({
+  label,
+  detail,
+  fraction,
+}: {
+  label: string;
+  detail: string;
+  fraction: number | null;
+}) {
+  return (
+    <div
+      data-media-loading=""
+      className="flex w-full max-w-sm flex-col items-center gap-3 px-6 text-center"
+    >
+      <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white/90">
+        {fraction === null ? <SpinnerGlyph /> : <DownloadGlyph />}
+      </span>
+      <div className="w-full">
+        <p className="text-[14px] font-semibold text-white/90">{label}</p>
+        {detail ? <p className="mt-0.5 text-[12px] tabular-nums text-white/55">{detail}</p> : null}
+        <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/15">
+          <div
+            className="h-full rounded-full bg-white/85 transition-[width] duration-150 ease-out"
+            style={{ width: fraction === null ? "40%" : `${Math.max(4, fraction * 100)}%` }}
+          />
+        </div>
+        {fraction === null && (
+          <p className="mt-1 text-[10px] uppercase tracking-wider text-white/40">
+            size unknown — downloading
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Shown while protected media is concealed (window unfocused / capture attempt). */
+function ConcealedNotice() {
+  return (
+    <div
+      data-media-concealed=""
+      className="flex flex-col items-center gap-3 px-8 text-center"
+    >
+      <span className="flex h-14 w-14 items-center justify-center rounded-full bg-danger/20 text-danger">
+        <EyeOffGlyph />
+      </span>
+      <p className="text-[15px] font-semibold text-white/90">Content hidden</p>
+      <p className="max-w-xs text-[12px] leading-relaxed text-white/55">
+        Timed media conceals itself while this window isn&apos;t focused to block
+        screenshots and capture tools. Click back into the window to keep viewing.
+      </p>
+    </div>
+  );
+}
+
+function SpinnerGlyph() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="animate-spin">
+      <path d="M21 12a9 9 0 1 1-6.2-8.56" />
+    </svg>
   );
 }
 
@@ -212,8 +352,28 @@ function DownloadGlyph() {
 
 function ChevronGlyph({ dir }: { dir: "left" | "right" }) {
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
       <path d={dir === "left" ? "m15 18-6-6 6-6" : "m9 18 6-6-6-6"} />
+    </svg>
+  );
+}
+
+function TimerGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <circle cx="12" cy="13" r="8" />
+      <path d="M12 9v4l2.5 2.5" />
+      <path d="M9 2h6" />
+    </svg>
+  );
+}
+
+function EyeOffGlyph() {
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+      <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+      <line x1="1" y1="1" x2="23" y2="23" />
     </svg>
   );
 }

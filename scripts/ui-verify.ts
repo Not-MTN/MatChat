@@ -80,6 +80,38 @@ async function main() {
   /** querySelector helper that keeps the media-viewer checks readable. */
   const fm_query = (root: HTMLElement, sel: string) => root.querySelector(sel) as HTMLElement | null;
 
+  /* Media plumbing for the download-before-open sections.
+   *
+   * jsdom has no URL.createObjectURL and no storage backend to read
+   * attachments from, but the media loader (media-loader.ts) needs both: it
+   * downloads files to Blobs and hands components object URLs. Polyfill the
+   * former once, and provide a default fetch that serves a few bytes for any
+   * URL — individual sections override it when they need to observe or
+   * control the download.
+   */
+  let blobSeq = 0;
+  for (const target of [globalThis, dom.window]) {
+    const U = (target as { URL?: typeof URL }).URL ?? (globalThis as typeof globalThis).URL;
+    if (typeof U.createObjectURL !== "function") {
+      (U as unknown as { createObjectURL: (b: Blob) => string }).createObjectURL = () =>
+        `blob:mock-${Date.now()}-${++blobSeq}`;
+      (U as unknown as { revokeObjectURL: (u: string) => void }).revokeObjectURL = () => {};
+    }
+  }
+  const mediaFetchLog: string[] = [];
+  /** Default media fetch: 8 bytes of image/png for any URL, logged. */
+  g.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input.toString();
+    mediaFetchLog.push(url);
+    return new Response(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]), {
+      status: 200,
+      headers: { "Content-Type": "image/png", "Content-Length": "8" },
+    });
+  }) as unknown as typeof fetch;
+
+  /** flush pending microtasks (the loader resolves through several awaits). */
+  const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+
   // ══ 1. POPOVER SCROLL HANDLING ═══════════════════════════════════════════════
   section("1. Popover scroll handling (the emoji picker bug)");
 
@@ -1233,6 +1265,7 @@ async function main() {
       });
     };
 
+    const fetchesBefore = mediaFetchLog.length;
     const mv = await render(el(Harness, null));
 
     check(
@@ -1251,9 +1284,22 @@ async function main() {
       (mv.host.textContent ?? "").includes("a caption under the photo"),
       "the message caption is shown under the media"
     );
+    // Download-before-open: the item is fetched (to a local Blob) before it
+    // is displayed — the img src is the local object URL, never the raw
+    // storage URL.
+    await act(async () => {
+      await flush();
+    });
+    const img1 = mv.host.querySelector("img") as HTMLImageElement | null;
     check(
-      (mv.host.querySelector("img") as HTMLImageElement | null)?.getAttribute("src") === items[0].url,
-      "the first item is displayed"
+      !!img1 && img1.getAttribute("src")?.startsWith("blob:") === true,
+      "the first item is displayed from a fully-downloaded local copy",
+      img1?.getAttribute("src") ?? "no img"
+    );
+    check(
+      mediaFetchLog.slice(fetchesBefore).includes(items[0].url),
+      "…and opening it downloaded the file first (no direct streaming)",
+      mediaFetchLog.slice(fetchesBefore).join(", ")
     );
 
     const press = async (key: string) => {
@@ -1264,9 +1310,18 @@ async function main() {
 
     await press("ArrowRight");
     check(index === 1, "ArrowRight advances to the next item", `index=${index}`);
+    await act(async () => {
+      await flush();
+    });
+    const img2 = mv.host.querySelector("img") as HTMLImageElement | null;
     check(
-      (mv.host.querySelector("img") as HTMLImageElement | null)?.getAttribute("src") === items[1].url,
-      "the displayed image follows the index"
+      !!img2 && img2.getAttribute("src")?.startsWith("blob:") === true,
+      "the displayed image follows the index (also downloaded before display)",
+      img2?.getAttribute("src") ?? "no img"
+    );
+    check(
+      mediaFetchLog.includes(items[1].url),
+      "paging to the next item downloads it too"
     );
 
     await press("ArrowLeft");
@@ -1307,6 +1362,14 @@ async function main() {
     });
     check(closed, "clicking the backdrop closes the viewer");
 
+    // Ordinary media keeps its save affordance once the file is local.
+    check(
+      !!Array.from(mv.host.querySelectorAll("button")).find(
+        (b) => b.getAttribute("aria-label") === "Download"
+      ),
+      "a normal photo keeps its download button"
+    );
+
     await act(async () => {
       mv.root.unmount();
     });
@@ -1336,6 +1399,61 @@ async function main() {
     );
     await act(async () => {
       single.root.unmount();
+    });
+
+    // PROTECTED (timed) media: no save affordance, no context menu, and the
+    // content conceals itself the moment the window loses focus or a
+    // screenshot/print attempt is detected.
+    const prot = await render(
+      el(MediaViewer, {
+        items: [photo("prot", "secret.png")],
+        index: 0,
+        onIndexChange: () => {},
+        onClose: () => {},
+        protectedView: true,
+      })
+    );
+    await act(async () => {
+      await flush();
+    });
+    check(
+      !Array.from(prot.host.querySelectorAll("button, a")).some(
+        (b) => b.getAttribute("aria-label") === "Download" || b.hasAttribute("download")
+      ),
+      "timed media has no download button or save link"
+    );
+    const ctx = new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    await act(async () => {
+      fm_query(prot.host, '[role="dialog"]')!.dispatchEvent(ctx);
+    });
+    check(ctx.defaultPrevented, "the context menu is blocked on timed media");
+
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("blur"));
+    });
+    check(
+      !!fm_query(prot.host, "[data-media-concealed]"),
+      "timed media conceals itself when the window loses focus (screenshot guard)"
+    );
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("focus"));
+    });
+    check(
+      !fm_query(prot.host, "[data-media-concealed]"),
+      "…and returns once the window is focused again"
+    );
+    await act(async () => {
+      dom.window.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "PrintScreen", bubbles: true, cancelable: true })
+      );
+    });
+    check(
+      !!fm_query(prot.host, "[data-media-concealed]"),
+      "the PrintScreen key conceals timed media too"
+    );
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("focus"));
+      prot.root.unmount();
     });
   }
 
@@ -3110,6 +3228,11 @@ async function main() {
     const { MAX_VOICE_SECONDS, MAX_VIDEO_MESSAGE_SECONDS } = await import(
       "../components/chat/RecorderBar"
     );
+    // The gesture engine lives in its own hook since the lock feature.
+    const gestureSrc = readFileSync(
+      new URL("../components/chat/use-recorder-hold.ts", import.meta.url),
+      "utf8"
+    );
 
     check(
       MAX_VOICE_SECONDS === 60 && MAX_VIDEO_MESSAGE_SECONDS === 60,
@@ -3126,10 +3249,11 @@ async function main() {
       "ref + cancelArmed + pointer capture are wired"
     );
     check(
-      windowSrc.includes("setPointerCapture(") &&
-        !windowSrc.includes('startRecording("voice")'),
+      gestureSrc.includes("setPointerCapture(") &&
+        !windowSrc.includes('startRecording("voice")') &&
+        !gestureSrc.includes('startRecording("voice")'),
       "the composer records via pointer capture, not a tap-to-start call",
-      "no leftover onClick recording path"
+      "no leftover onClick recording path (gesture code now in use-recorder-hold.ts)"
     );
     check(
       recorderSrc.includes("pendingRelease") &&
@@ -3223,7 +3347,12 @@ async function main() {
       }) as unknown as Row;
 
     const noop = () => {};
-    const props = (rows: Row[], currentUserId: string, onOpenTimed: (id: string) => void) => ({
+    const props = (
+      rows: Row[],
+      currentUserId: string,
+      onOpenTimed: (id: string) => void,
+      timedOpening?: { messageId: string; loaded: number; total: number | null } | null
+    ) => ({
       messages: rows,
       currentUserId,
       group: false,
@@ -3245,6 +3374,7 @@ async function main() {
       onJumpToMessage: noop,
       onRetryMessage: noop,
       onOpenTimed,
+      timedOpening: timedOpening ?? null,
       othersReadAt: null,
       receiptsVisible: false,
     });
@@ -3273,16 +3403,57 @@ async function main() {
       "tapping the tile asks the server to reveal it (which starts the clock)"
     );
 
+    // (a2) While the download-before-open flow runs, the sealed tile turns
+    // into a live progress indicator and cannot be re-tapped. The clock has
+    // deliberately NOT started yet — bytes first, countdown second.
+    const downloading = await render(
+      React.createElement(
+        MessageGroup,
+        props([sealed], "me", (id) => void opened.push(id), {
+          messageId: "t1",
+          loaded: 4096,
+          total: 8192,
+        })
+      )
+    );
+    const progress = fm_query(downloading.host, "[data-timed-download]");
+    check(
+      !!progress && !!progress.textContent?.includes("50%"),
+      "the sealed tile shows live download progress while the file is fetched",
+      progress?.textContent ?? "no progress element"
+    );
+    check(
+      !!progress && !!progress.textContent?.includes("The timer starts when it's ready"),
+      "…and says plainly that the countdown has not started yet"
+    );
+    const busyTile = fm_query(downloading.host, "[aria-label='Open timed photo']") as HTMLButtonElement | null;
+    check(
+      !!busyTile && busyTile.disabled,
+      "the tile cannot be re-tapped while its download is running"
+    );
+    check(opened.length === 1, "no second open request was fired");
+    await act(async () => {
+      downloading.root.unmount();
+    });
+
     // (b) THE SENDER. The server keeps sending them their own media — it is
     // their content, and looking at it must not spend the window they gave
     // away — so the row arrives with the attachment intact and there is no
-    // locked tile left to tap.
+    // locked tile left to tap. Timed media renders only from a fully local
+    // copy (download-before-open), so the img is the cached Blob.
     const senderView = await render(
       React.createElement(MessageGroup, props([timedRow()], "me", (id) => void opened.push(id)))
     );
+    await act(async () => {
+      await flush();
+    });
     check(
-      fm_query(senderView.host, "img[src='/api/files/secret.png']") !== null,
-      "the sender sees the media they just sent, immediately"
+      mediaFetchLog.includes("/api/files/secret.png"),
+      "the sender's timed photo is fully downloaded before it renders"
+    );
+    check(
+      fm_query(senderView.host, "img[src^='blob:']") !== null,
+      "the sender sees the media they just sent, immediately (from the local copy)"
     );
     check(
       fm_query(senderView.host, "[aria-label='Open timed photo']") === null,
@@ -3316,6 +3487,488 @@ async function main() {
     // state after the assertions are done.
     await act(async () => {
       countdownView.root.unmount();
+    });
+  }
+
+  // ══ 26. DOWNLOAD-BEFORE-OPEN ENGINE (media-loader.ts) ═══════════════════════
+  section("26. Download-before-open engine (media-loader.ts)");
+
+  {
+    const loader = await import("../components/chat/media-loader");
+
+    // A fetch whose body stream we control chunk by chunk, so progress is
+    // observable and completion is ours to schedule.
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        streamController = c;
+      },
+    });
+    const streamedUrls: string[] = [];
+    const prevFetch = g.fetch;
+    g.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      streamedUrls.push(url);
+      return new Response(body, {
+        status: 200,
+        headers: { "Content-Type": "video/mp4", "Content-Length": "10" },
+      });
+    }) as unknown as typeof fetch;
+
+    const progress: { loaded: number; total: number | null }[] = [];
+    const url = "/api/files/attachments/video/engine-test.mp4";
+    const pending = loader.loadMedia(url, (p) => progress.push({ ...p }));
+    await act(async () => {
+      await flush();
+    });
+    check(
+      streamedUrls.includes(url),
+      "loadMedia fetches the file itself (no direct streaming)"
+    );
+    check(
+      loader.isMediaLoading(url),
+      "the download is reported in-flight while chunks are pending"
+    );
+    check(
+      loader.cachedMediaUrl(url) === null,
+      "nothing is playable from cache before the download completes"
+    );
+
+    await act(async () => {
+      streamController!.enqueue(new Uint8Array(4));
+      await flush();
+    });
+    check(
+      progress.some((p) => p.loaded === 4 && p.total === 10),
+      "streamed chunks report real progress (4 of 10 bytes)",
+      JSON.stringify(progress)
+    );
+
+    let resolved = "";
+    void pending.then((u) => {
+      resolved = u;
+    });
+    await act(async () => {
+      streamController!.enqueue(new Uint8Array(6));
+      streamController!.close();
+      await flush();
+      await flush();
+    });
+    check(
+      resolved.startsWith("blob:"),
+      "a completed download resolves to a local object URL",
+      resolved
+    );
+    check(
+      !loader.isMediaLoading(url),
+      "the download leaves the in-flight map when done"
+    );
+    check(
+      loader.cachedMediaUrl(url) === resolved,
+      "the local copy is cached for instant playback later"
+    );
+
+    // A second load of the same URL must not hit the network again.
+    const fetchCount = streamedUrls.length;
+    const again = await loader.loadMedia(url);
+    check(
+      again === resolved && streamedUrls.length === fetchCount,
+      "loading an already-downloaded file is a cache hit (no second fetch)"
+    );
+
+    // Failure: the promise rejects and the URL may be marked streamable.
+    const failUrl = "/api/files/attachments/video/engine-fail.mp4";
+    g.fetch = (async () => {
+      throw new TypeError("network gone");
+    }) as unknown as typeof fetch;
+    let rejected = false;
+    await loader.loadMedia(failUrl).catch(() => {
+      rejected = true;
+    });
+    check(rejected, "a failed download rejects rather than resolving half a file");
+    check(
+      !loader.mayStreamFallback(failUrl),
+      "a URL is not stream-fallback until the caller explicitly allows it"
+    );
+    loader.allowStreamFallback(failUrl);
+    check(
+      loader.mayStreamFallback(failUrl),
+      "allowStreamFallback marks a URL as streamable (timed-media degradation)"
+    );
+
+    g.fetch = prevFetch;
+
+    // progressBytesLabel / progressFraction — the shared display helpers.
+    check(
+      loader.progressFraction({ loaded: 5, total: 10 }) === 0.5 &&
+        loader.progressFraction({ loaded: 5, total: null }) === null,
+      "progressFraction maps known totals to 0..1 and unknown ones to null"
+    );
+    check(
+      loader.progressBytesLabel({ loaded: 512, total: 1024 }) === "512 B / 1.0 KB",
+      "progressBytesLabel renders loaded/total humanly",
+      loader.progressBytesLabel({ loaded: 512, total: 1024 })
+    );
+  }
+
+  // ══ 27. RECORDER: LIVE PREVIEW + LOCK ═══════════════════════════════════════
+  section("27. Recorder: live video preview and hands-free lock");
+
+  {
+    const { RecorderBar } = await import("../components/chat/RecorderBar");
+
+    // jsdom has no MediaRecorder; the bar only checks that it exists before
+    // touching it, so a minimal fake is enough to drive the real component.
+    class FakeRecorder {
+      static instances: FakeRecorder[] = [];
+      static isTypeSupported = () => true;
+      state: "inactive" | "recording" = "inactive";
+      mimeType = "video/mp4";
+      onstop: (() => void) | null = null;
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      start() {
+        this.state = "recording";
+      }
+      stop() {
+        if (this.state === "inactive") return;
+        this.state = "inactive";
+        this.onstop?.();
+      }
+      stream: unknown = null;
+      constructor(stream: unknown) {
+        this.stream = stream;
+        FakeRecorder.instances.push(this);
+      }
+    }
+    const RealRecorder = (g.MediaRecorder as unknown) ?? undefined;
+    g.MediaRecorder = FakeRecorder;
+    (dom.window as unknown as Record<string, unknown>).MediaRecorder = FakeRecorder;
+
+    const track = { stop() {} };
+    const fakeStream = {
+      getTracks: () => [track],
+      getVideoTracks: () => [track],
+    } as unknown as MediaStream;
+
+    // jsdom has no mediaDevices either; the bar checks for it before starting.
+    const mediaDevices = { getUserMedia: async () => fakeStream };
+    Object.defineProperty(dom.window.navigator, "mediaDevices", {
+      value: mediaDevices,
+      configurable: true,
+    });
+
+    let locked = false;
+    let sent: { blob: Blob; ms: number } | null = null;
+    let cancelled = 0;
+
+    const Bar = (props: Record<string, unknown>) =>
+      el(RecorderBar, {
+        mode: "video_message",
+        initialStream: fakeStream,
+        onCancel: () => {
+          cancelled++;
+        },
+        onSend: (blob: Blob, ms: number) => {
+          sent = { blob, ms };
+        },
+        onLock: () => {
+          locked = true;
+        },
+        locked,
+        ...props,
+      });
+
+    const held = await render(React.createElement(Bar, {}));
+    await act(async () => {
+      await flush();
+    });
+
+    // THE REGRESSION: the live <video> used to mount only after state became
+    // "recording", by which time srcObject had already been assigned to a null
+    // ref — so the preview stayed black until the clip was sent.
+    const video = fm_query(held.host, "video") as HTMLVideoElement | null;
+    check(
+      !!video,
+      "the recorder renders its live video element while recording"
+    );
+    check(
+      (video as unknown as { srcObject?: MediaStream })?.srcObject === fakeStream,
+      "…and the camera stream is actually attached to it (the black-preview fix)"
+    );
+    check(
+      !!Array.from(held.host.querySelectorAll("button")).find(
+        (b) => b.getAttribute("aria-label")?.includes("Lock recording")
+      ),
+      "a lock button is offered while the pointer is held"
+    );
+
+    await act(async () => {
+      (
+        Array.from(held.host.querySelectorAll("button")).find((b) =>
+          b.getAttribute("aria-label")?.includes("Lock recording")
+        ) as HTMLElement
+      ).dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(locked, "tapping the lock button engages hands-free mode");
+
+    // Re-render locked: bigger preview + explicit Send/Discard controls.
+    locked = true;
+    const lockedBar = await render(React.createElement(Bar, { locked: true }));
+    await act(async () => {
+      await flush();
+    });
+    const lockedVideo = fm_query(lockedBar.host, "video") as HTMLVideoElement | null;
+    check(
+      !!lockedVideo && (lockedVideo.parentElement as HTMLElement).style.width === "128px",
+      "the locked preview grows so the recording is actually visible",
+      (lockedVideo?.parentElement as HTMLElement | undefined)?.style.width ?? "?"
+    );
+    check(
+      !!fm_query(lockedBar.host, "[aria-label='Send recording']") &&
+        !!fm_query(lockedBar.host, "[aria-label='Discard recording']"),
+      "a locked recording gets explicit Send and Discard controls"
+    );
+    check(
+      !!lockedBar.host.textContent?.includes("hands free"),
+      "…and says the recording is hands free"
+    );
+
+    await act(async () => {
+      fm_query(lockedBar.host, "[aria-label='Send recording']")!.dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true })
+      );
+      await flush();
+    });
+    check(
+      !!sent,
+      "Send on a locked recording finalises and hands the clip to the composer"
+    );
+
+    // Discard on a locked recording cancels instead.
+    sent = null;
+    const lockedBar2 = await render(React.createElement(Bar, { locked: true }));
+    await act(async () => {
+      await flush();
+    });
+    await act(async () => {
+      fm_query(lockedBar2.host, "[aria-label='Discard recording']")!.dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true })
+      );
+      await flush();
+    });
+    check(
+      !sent && cancelled >= 1,
+      "Discard on a locked recording cancels without sending"
+    );
+
+    if (RealRecorder !== undefined) g.MediaRecorder = RealRecorder;
+    else delete g.MediaRecorder;
+  }
+
+  // ══ 28. TIMED MEDIA CANNOT BE SAVED OR FORWARDED ════════════════════════════
+  section("28. Timed media can't be saved, streamed early or forwarded");
+
+  {
+    const { MessageAttachments } = await import("../components/chat/MessageMedia");
+
+    type Att = Parameters<typeof MessageAttachments>[0]["attachments"][number];
+    const att = (over: Partial<Att> = {}): Att =>
+      ({
+        id: "a1",
+        type: "video",
+        url: "/api/files/attachments/video/locked-clip.mp4",
+        key: "attachments/video/locked-clip.mp4",
+        filename: "locked-clip.mp4",
+        size: 4096,
+        mimeType: "video/mp4",
+        width: 640,
+        height: 480,
+        duration: 4000,
+        ...over,
+      }) as Att;
+
+    // (a) A timed video renders NO <video src> until the whole file is local —
+    // no streaming, so the countdown can never be burned on buffering.
+    const timed = await render(
+      el(MessageAttachments, {
+        attachments: [att()],
+        mine: false,
+        caption: null,
+        timed: true,
+      })
+    );
+    await act(async () => {
+      await flush();
+    });
+    const timedVideo = fm_query(timed.host, "video") as HTMLVideoElement | null;
+    check(
+      !!timedVideo && (timedVideo.getAttribute("src") ?? "").startsWith("blob:"),
+      "a timed video plays only from the fully-downloaded local copy",
+      timedVideo?.getAttribute("src") ?? "no video"
+    );
+    check(
+      (timedVideo?.getAttribute("controlsList") ?? "").includes("nodownload"),
+      "the native download control is stripped from timed video"
+    );
+
+    // (b) An ordinary video is a clean poster until tapped; the tap downloads
+    // the whole file (honest progress), then the native-controls player mounts
+    // from the local copy — with saving still possible.
+    const plain = await render(
+      el(MessageAttachments, {
+        attachments: [att({ url: "/api/files/attachments/video/plain.mp4", key: "attachments/video/plain.mp4" })],
+        mine: false,
+        caption: null,
+      })
+    );
+    await act(async () => {
+      await flush();
+    });
+    check(
+      fm_query(plain.host, "video") === null &&
+        !!fm_query(plain.host, "[aria-label='Download and play video']"),
+      "an ordinary video is a clean poster first — no premature spinner"
+    );
+    check(
+      fm_query(plain.host, "[data-download-progress]") === null,
+      "…with no progress UI until a download is actually running"
+    );
+    await act(async () => {
+      fm_query(plain.host, "[aria-label='Download and play video']")!.dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true })
+      );
+      await flush();
+      await flush();
+    });
+    const plainVideo = fm_query(plain.host, "video") as HTMLVideoElement | null;
+    check(
+      !!plainVideo && (plainVideo.getAttribute("src") ?? "").startsWith("blob:"),
+      "tapping play downloads the file and only then mounts the player (local copy)",
+      plainVideo?.getAttribute("src") ?? "no video"
+    );
+    check(
+      !!plainVideo && !(plainVideo.getAttribute("controlsList") ?? "").includes("nodownload"),
+      "an ordinary video keeps its native controls (saving stays possible)"
+    );
+
+    // (c) The ForwardModal refuses timed media up front — the server refuses
+    // it too, but a sealed tile must not fail an otherwise-valid batch.
+    const { ForwardModal } = await import("../components/chat/ForwardModal");
+
+    const forwardedTo: string[] = [];
+    /** Set by the harness's onClose — read after the assertions' act flushes. */
+    const modalClosedRef = { current: false };
+    const modalFetch = g.fetch as unknown as typeof fetch;
+    g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/forward")) {
+        forwardedTo.push(url);
+        return new Response(JSON.stringify({ forwarded: [] }), { status: 201 });
+      }
+      if (url === "/api/chats") {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "chat-1",
+              type: "direct",
+              name: null,
+              image: null,
+              lastMessageAt: new Date().toISOString(),
+              createdAt: new Date().toISOString(),
+              isPinned: false,
+              pinnedOrder: null,
+              isMuted: false,
+              isArchived: false,
+              folder: null,
+              memberCount: null,
+              createdBy: "me",
+              peer: null,
+              unreadCount: 0,
+              lastReadAt: null,
+              lastMessage: null,
+              othersReadAt: null,
+              receiptsVisible: true,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return modalFetch(input as never, init as never);
+    }) as unknown as typeof fetch;
+
+    const timedMessage = {
+      id: "tm1",
+      chatId: "chat-1",
+      senderId: "peer",
+      content: null,
+      type: "photo",
+      replyToId: null,
+      replyTo: null,
+      reactions: [],
+      attachments: [],
+      editedAt: null,
+      deletedAt: null,
+      pinnedAt: null,
+      forwardedFrom: null,
+      forwardedFromName: null,
+      isForwarded: false,
+      createdAt: new Date().toISOString(),
+      timedSeconds: 10,
+      timedOpenedAt: null,
+      senderUsername: "peer",
+      senderName: "Peer",
+      senderImage: null,
+    };
+
+    const { Providers } = await import("../components/providers");
+    const ModalHarness = () =>
+      el(Providers, null, [
+        el(ForwardModal, {
+          key: "modal",
+          open: true,
+          onClose: () => {
+            modalClosedRef.current = true;
+          },
+          messages: [timedMessage] as never,
+          currentUserId: "me",
+        }),
+      ]);
+    const modalView = await render(React.createElement(ModalHarness));
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    const rows = () =>
+      Array.from(modalView.host.querySelectorAll('[role="checkbox"]')) as HTMLElement[];
+    const sendBtn = () =>
+      Array.from(modalView.host.querySelectorAll("button")).find((b) =>
+        (b.textContent ?? "").startsWith("Send")
+      ) as HTMLButtonElement;
+    check(
+      rows().length > 0 && !!sendBtn(),
+      "the forward picker renders its targets",
+      `rows=${rows().length}`
+    );
+    if (rows().length > 0 && sendBtn()) {
+      await act(async () => {
+        rows()[0].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+      await act(async () => {
+        sendBtn().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+        await flush();
+      });
+      check(
+        forwardedTo.length === 0,
+        "submitting a forward of timed media never reaches the API",
+        forwardedTo.join(", ")
+      );
+      check(!modalClosedRef.current, "the picker stays open: a sealed tile forwards nothing");
+    }
+    g.fetch = modalFetch;
+    await act(async () => {
+      modalView.root.unmount();
     });
   }
 

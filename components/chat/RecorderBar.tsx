@@ -191,7 +191,7 @@ export function RecorderBar({
   const ss = String(sec % 60).padStart(2, "0");
 
   return (
-    <div className="modal-in flex items-center gap-3 rounded-2xl border border-danger/30 bg-panel-2/95 px-3 py-2 shadow-lg">
+    <div className="modal-in flex items-center gap-3 rounded-2xl border border-danger/30 bg-pop/95 px-3 py-2 shadow-lg">
       {isVideo && state === "recording" ? (
         <video
           ref={videoRef}
@@ -202,7 +202,7 @@ export function RecorderBar({
       ) : (
         <span
           className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
-            state === "error" ? "bg-white/[0.08] text-mist" : "bg-danger/20 text-danger"
+            state === "error" ? "bg-hover-2 text-mist" : "bg-danger/20 text-danger"
           }`}
         >
           {isVideo ? <VideoGlyph /> : <MicGlyph />}
@@ -238,7 +238,7 @@ export function RecorderBar({
       <button
         onClick={onCancel}
         aria-label="Cancel recording"
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.08] hover:text-ink"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
       >
         <CloseGlyph />
       </button>
@@ -246,7 +246,7 @@ export function RecorderBar({
         <button
           onClick={stopAndSend}
           aria-label="Send recording"
-          className="flex h-9 items-center gap-1 rounded-full bg-accent px-3 text-sm font-semibold text-white shadow-[0_4px_14px_rgba(16,185,129,0.4)] transition-transform hover:scale-105 active:scale-95"
+          className="flex h-9 items-center gap-1 rounded-full bg-accent px-3 text-sm font-semibold text-white glow-accent transition-transform hover:scale-105 active:scale-95"
         >
           <SendGlyph />
           <span className="hidden sm:inline">Send</span>

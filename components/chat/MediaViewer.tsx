@@ -111,14 +111,14 @@ export function MediaViewer({
           download={current.filename || ""}
           onClick={(e) => e.stopPropagation()}
           aria-label="Download"
-          className="flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+          className="flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-hover-2 hover:text-white"
         >
           <DownloadGlyph />
         </a>
         <button
           onClick={onClose}
           aria-label="Close viewer"
-          className="flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+          className="flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-hover-2 hover:text-white"
         >
           <CloseGlyph />
         </button>

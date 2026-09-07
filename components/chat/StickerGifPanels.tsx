@@ -79,7 +79,7 @@ function StickerGrid({ items, onPick }: { items: Sticker[]; onPick: (s: Sticker)
 
 function SectionTitle({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
-    <div className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-panel-2/95 px-1 py-1 text-[11px] font-semibold uppercase tracking-wide text-fog backdrop-blur-sm">
+    <div className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-pop/95 px-1 py-1 text-[11px] font-semibold uppercase tracking-wide text-fog backdrop-blur-sm">
       <span>{children}</span>
       {action}
     </div>
@@ -176,7 +176,7 @@ export function StickerPanel({
                 aria-label={t.name}
                 onClick={() => scrollTo(t.id)}
                 className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[20px] transition-colors ${
-                  isActive ? "bg-white/[0.08]" : "hover:bg-white/[0.05]"
+                  isActive ? "bg-hover-2" : "hover:bg-hover-2"
                 }`}
               >
                 <span className="leading-none">{t.cover}</span>

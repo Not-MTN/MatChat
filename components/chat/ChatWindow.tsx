@@ -978,7 +978,7 @@ export function ChatWindow({
 
         <button
           onClick={onOpenProfile}
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-white/[0.04]"
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-hover"
         >
           <Avatar label={title} src={chat?.peer?.image} size={42} online={chat?.peer?.isOnline} />
           <span className="min-w-0">
@@ -1221,7 +1221,7 @@ export function ChatWindow({
         width={200}
         zIndex={70}
       >
-        <div className="overflow-hidden rounded-2xl border border-line bg-panel-2/95 p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.7)] backdrop-blur-xl">
+        <div className="overflow-hidden rounded-2xl border border-line bg-pop/95 p-1 shadow-pop backdrop-blur-xl">
           {moreMessage && (
             <MenuGroup>
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
@@ -1354,7 +1354,7 @@ export function ChatWindow({
           <ul
             role="listbox"
             aria-label="Mention someone"
-            className="mb-1 overflow-hidden rounded-2xl border border-line bg-panel-2/95 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.7)] backdrop-blur-xl"
+            className="mb-1 overflow-hidden rounded-2xl border border-line bg-pop/95 shadow-pop backdrop-blur-xl"
           >
             {mentionSuggestions.map((m, i) => (
               <li key={m.userId}>
@@ -1364,7 +1364,7 @@ export function ChatWindow({
                   onClick={() => applyMention(m.username)}
                   onMouseEnter={() => setMentionIndex(i)}
                   className={`flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors ${
-                    i === mentionIndex ? "bg-white/[0.06]" : "hover:bg-white/[0.04]"
+                    i === mentionIndex ? "bg-hover-2" : "hover:bg-hover"
                   }`}
                 >
                   <Avatar label={m.name || m.username} src={m.image} size={28} />
@@ -1385,7 +1385,7 @@ export function ChatWindow({
         }`}
       >
         {mediaProgress && (
-          <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line bg-panel-2/95 px-3 py-2 shadow-sm">
+          <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line bg-pop/95 px-3 py-2 shadow-sm">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
               <Spinner className="h-4 w-4" />
             </span>
@@ -1397,7 +1397,7 @@ export function ChatWindow({
                   {Math.round(mediaProgress.fraction * 100)}%
                 </span>
               </span>
-              <span className="mt-1 block h-1 overflow-hidden rounded-full bg-white/[0.08]">
+              <span className="mt-1 block h-1 overflow-hidden rounded-full bg-pressed">
                 <span
                   className="block h-full rounded-full bg-accent transition-[width] duration-150 ease-out"
                   style={{ width: `${Math.max(3, mediaProgress.fraction * 100)}%` }}
@@ -1408,7 +1408,7 @@ export function ChatWindow({
         )}
 
         {(replyTo || editing) && (
-          <div className="mb-1.5 flex items-center gap-2 rounded-2xl border border-line bg-panel-2/95 px-3 py-2 text-left shadow-sm">
+          <div className="mb-1.5 flex items-center gap-2 rounded-2xl border border-line bg-pop/95 px-3 py-2 text-left shadow-sm">
             <span className="h-8 w-1 rounded-full bg-accent" />
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-semibold text-accent">
@@ -1421,7 +1421,7 @@ export function ChatWindow({
             <button
               onClick={clearComposerMode}
               aria-label="Cancel reply or edit"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
             >
               <Close />
             </button>
@@ -1516,7 +1516,7 @@ export function ChatWindow({
           width={240}
           zIndex={66}
         >
-          <div className="overflow-hidden rounded-2xl border border-line bg-panel-2/95 p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.7)] backdrop-blur-xl">
+          <div className="overflow-hidden rounded-2xl border border-line bg-pop/95 p-1 shadow-pop backdrop-blur-xl">
             <MenuGroup>
               <MenuItem icon={<PhotoIcon />} onClick={() => { closeAllPopovers(); pickImages(); }}>
                 Photo or video
@@ -1534,14 +1534,14 @@ export function ChatWindow({
           </div>
         </Popover>
 
-        <div className="flex items-center gap-1.5 rounded-[24px] border border-line bg-panel-2 px-2 py-1.5 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.5)] transition-all focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/25">
+        <div className="flex items-center gap-1.5 rounded-[24px] border border-line bg-panel-2 px-2 py-1.5 shadow-composer transition-all focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/25">
           <button
             ref={attachBtnRef}
             onClick={toggleAttach}
             disabled={sendingMedia || !!recording}
             aria-label="Attach and send files"
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
-              attachOpen ? "bg-white/[0.08] text-accent" : "text-mist hover:bg-white/[0.06] hover:text-ink"
+              attachOpen ? "bg-hover-2 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
             }`}
           >
             {sendingMedia ? <Spinner className="h-5 w-5" /> : <Paperclip />}
@@ -1615,7 +1615,7 @@ export function ChatWindow({
               onClick={submit}
               disabled={sendMessage.isPending || editMessage.isPending}
               aria-label={editing ? "Save edit" : "Send message"}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-[0_4px_14px_rgba(16,185,129,0.4)] transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white glow-accent transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
             >
               <Send />
             </button>
@@ -1625,8 +1625,8 @@ export function ChatWindow({
                 ref={emojiBtnRef}
                 onClick={toggleEmoji}
                 aria-label="Emoji"
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-white/[0.06] ${
-                  emojiOpen ? "bg-white/[0.08] text-accent" : "text-mist hover:text-ink"
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover-2 ${
+                  emojiOpen ? "bg-hover-2 text-accent" : "text-mist hover:text-ink"
                 }`}
               >
                 <Smile />
@@ -1635,7 +1635,7 @@ export function ChatWindow({
                 onClick={() => startRecording("voice")}
                 disabled={sendingMedia || !!recording}
                 aria-label="Record a voice message"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink disabled:opacity-40"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink disabled:opacity-40"
               >
                 <Mic />
               </button>

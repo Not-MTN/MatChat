@@ -189,7 +189,7 @@ export function ChatList({
         onClose={closeMenu}
         alignX="start"
         width={200}
-        className="overflow-hidden rounded-2xl border border-line bg-panel-2 py-1 shadow-xl"
+        className="shadow-pop overflow-hidden rounded-2xl border border-line bg-panel py-1"
       >
         {menu ? (
           <ul
@@ -221,7 +221,7 @@ export function ChatList({
                     closeMenu();
                     runAction(chat, action);
                   }}
-                  className={`w-full px-4 py-2 text-left text-[14px] transition-colors hover:bg-white/[0.06] focus:bg-white/[0.08] focus:outline-none ${
+                  className={`w-full px-4 py-2 text-left text-[14px] transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none ${
                     action === "delete" ? "text-danger" : "text-ink"
                   }`}
                 >
@@ -307,9 +307,7 @@ const ChatRow = React.memo(function ChatRow({
           onMenu(c, e.currentTarget.getBoundingClientRect(), e.currentTarget);
         }}
         className={`group mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors ${
-          active
-            ? "bg-accent/[0.13] shadow-[inset_0_0_0_1px_rgba(16,185,129,0.22)]"
-            : "hover:bg-white/[0.04] active:bg-white/[0.06]"
+          active ? "chat-row-active" : "hover:bg-hover active:bg-hover-2"
         }`}
         aria-pressed={active}
       >
@@ -358,8 +356,8 @@ const ChatRow = React.memo(function ChatRow({
           {unread ? (
             <span
               aria-label={`${c.unreadCount} unread ${c.unreadCount === 1 ? "message" : "messages"}`}
-              className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${
-                c.isMuted ? "bg-white/[0.14] text-mist" : "bg-accent text-white"
+              className={`unread-badge inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${
+                c.isMuted ? "muted bg-pressed text-mist" : "bg-accent text-white"
               }`}
             >
               {badge}

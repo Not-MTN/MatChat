@@ -201,7 +201,7 @@ function Body({
   return (
     <div className="flex max-h-[86vh] flex-col overflow-hidden rounded-2xl">
       <div className="flex items-center gap-3 border-b border-line px-4 py-3">
-        <button onClick={onClose} aria-label="Close" className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink">
+        <button onClick={onClose} aria-label="Close" className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6" /></svg>
         </button>
         <h2 className="text-[16px] font-bold text-ink">Channel info</h2>
@@ -228,7 +228,7 @@ function Body({
                 <div className="mt-3 w-full max-w-xs">
                   <input value={nameDraft} onChange={(e) => setNameDraft(e.target.value.slice(0, MAX_GROUP_NAME))} autoFocus className="mc-input text-center" onKeyDown={(e) => e.key === "Enter" && saveRename()} />
                   <div className="mt-2 flex justify-center gap-2">
-                    <button onClick={() => setEditingName(false)} className="rounded-lg px-3 py-1.5 text-sm text-mist hover:bg-white/[0.05]">Cancel</button>
+                    <button onClick={() => setEditingName(false)} className="rounded-lg px-3 py-1.5 text-sm text-mist hover:bg-hover-2">Cancel</button>
                     <button onClick={saveRename} disabled={nameSaving || !nameDraft.trim()} className="rounded-lg bg-accent px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-50">{nameSaving ? "Saving…" : "Save"}</button>
                   </div>
                 </div>
@@ -275,7 +275,7 @@ function Body({
                     <span className="flex gap-2">
                       <button
                         onClick={() => setEditingDesc(false)}
-                        className="rounded-lg px-3 py-1.5 text-sm text-mist hover:bg-white/[0.05]"
+                        className="rounded-lg px-3 py-1.5 text-sm text-mist hover:bg-hover-2"
                       >
                         Cancel
                       </button>
@@ -301,7 +301,7 @@ function Body({
                 <h3 className="px-4 pt-3 text-[13px] font-semibold uppercase tracking-wide text-fog">
                   Visibility
                 </h3>
-                <label className="flex cursor-pointer items-start gap-3 px-4 py-3 transition-colors hover:bg-white/[0.03]">
+                <label className="flex cursor-pointer items-start gap-3 px-4 py-3 transition-colors hover:bg-hover">
                   <input
                     type="checkbox"
                     checked={channel.isPublic !== false}
@@ -325,7 +325,7 @@ function Body({
 
             {owner && (
               <div className="mb-5 overflow-hidden rounded-2xl border border-line bg-panel-2">
-                <button onClick={() => setAddOpen((v) => !v)} className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-white/[0.03]">
+                <button onClick={() => setAddOpen((v) => !v)} className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-hover">
                   <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/12 text-accent"><AddGlyph /></span>
                   <span className="flex-1">
                     <span className="block text-[15px] font-medium text-ink">Add subscribers</span>
@@ -346,7 +346,7 @@ function Body({
                       <ul className="max-h-48 overflow-y-auto">
                         {candidates.map((u) => (
                           <li key={u.id}>
-                            <button onClick={() => doAdd(u)} className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-white/[0.05]">
+                            <button onClick={() => doAdd(u)} className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-hover-2">
                               <Avatar label={userLabel(u)} src={u.image} size={30} />
                               <span className="min-w-0 flex-1">
                                 <span className="block truncate text-sm text-ink">{userLabel(u)}</span>

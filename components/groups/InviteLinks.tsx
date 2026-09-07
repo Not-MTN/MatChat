@@ -75,7 +75,7 @@ export function InviteLinks({ chatId, kind }: { chatId: string; kind: "group" | 
       <button
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-white/[0.03]"
+        className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-hover"
       >
         <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/12 text-accent">
           <LinkGlyph />

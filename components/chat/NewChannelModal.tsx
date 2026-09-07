@@ -85,7 +85,7 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
           <ChannelGlyph />
         </span>
         <h2 className="flex-1 text-[16px] font-bold text-ink">New channel</h2>
-        <button onClick={onClose} aria-label="Close" className="rounded-full p-1.5 text-fog transition-colors hover:bg-white/[0.06] hover:text-ink">
+        <button onClick={onClose} aria-label="Close" className="rounded-full p-1.5 text-fog transition-colors hover:bg-hover-2 hover:text-ink">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
         </button>
       </div>
@@ -140,7 +140,7 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
                 const picked = selected.has(u.id);
                 return (
                   <li key={u.id}>
-                    <button onClick={() => toggle(u)} className={`flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors ${picked ? "bg-accent/12" : "hover:bg-white/[0.05]"}`}>
+                    <button onClick={() => toggle(u)} className={`flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors ${picked ? "bg-accent/12" : "hover:bg-hover-2"}`}>
                       <Avatar label={userLabel(u)} src={u.image} size={38} />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[15px] font-medium text-ink">{userLabel(u)}</span>
@@ -159,7 +159,7 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
       </div>
 
       <div className="border-t border-line px-4 py-3">
-        <button onClick={submit} disabled={!canCreate} className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white shadow-[0_8px_24px_-8px_rgba(16,185,129,0.6)] transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-50">
+        <button onClick={submit} disabled={!canCreate} className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-50">
           {create.isPending ? "Creating…" : "Create channel"}
         </button>
       </div>

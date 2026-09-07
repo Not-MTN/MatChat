@@ -148,7 +148,7 @@ function AttachmentView({
             type="button"
             onClick={() => onOpen?.(a)}
             aria-label="Open GIF"
-            className="relative block overflow-hidden rounded-xl bg-black/20 ring-1 ring-white/10"
+            className="media-ring relative block overflow-hidden rounded-xl bg-black/20 ring-1 ring-white/10"
             style={{ aspectRatio: String(ratio), width: "min(280px, 100%)" }}
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -172,7 +172,7 @@ function AttachmentView({
             type="button"
             onClick={() => onOpen?.(a)}
             aria-label={`Open ${a.filename ?? "photo"}`}
-            className="block overflow-hidden rounded-xl ring-1 ring-white/10"
+            className="media-ring block overflow-hidden rounded-xl ring-1 ring-white/10"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -188,7 +188,7 @@ function AttachmentView({
     case "video_message": {
       const kind = a.type === "video_message";
       return (
-        <div className={`mt-1.5 max-w-[320px] overflow-hidden rounded-xl ring-1 ring-white/10 ${kind ? "relative aspect-[3/4]" : ""}`}>
+        <div className={`media-ring mt-1.5 max-w-[320px] overflow-hidden rounded-xl ring-1 ring-white/10 ${kind ? "relative aspect-[3/4]" : ""}`}>
           <video
             src={a.url}
             controls
@@ -268,19 +268,19 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
         <button
           onClick={toggle}
           aria-label={playing ? "Pause" : "Play voice message"}
-          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 ${
+          className={`media-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 ${
             mine ? "bg-white/20 text-white" : "bg-accent text-white"
           }`}
         >
           {playing ? <Pause /> : <Play />}
         </button>
-        <div className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-black/20">
+        <div className="media-track relative h-1.5 flex-1 overflow-hidden rounded-full bg-black/20">
           <div
-            className={`absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/70" : "bg-accent"}`}
+            className={`media-fill absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/70" : "bg-accent"}`}
             style={{ width: `${pct}%` }}
           />
         </div>
-        <span className={`shrink-0 text-[11px] font-medium tabular-nums ${mine ? "text-white/70" : "text-mist/80"}`}>
+        <span className={`shrink-0 text-[11px] font-medium tabular-nums ${mine ? "text-out-meta" : "text-mist/80"}`}>
           {playing ? formatDuration(t) : formatDuration(duration)}
         </span>
       </div>
@@ -304,7 +304,7 @@ function AudioCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
   };
   return (
     <div
-      className={`mt-1.5 flex w-[min(280px,100%)] items-center gap-3 rounded-xl border px-2.5 py-2 ${
+      className={`media-well mt-1.5 flex w-[min(280px,100%)] items-center gap-3 rounded-xl border px-2.5 py-2 ${
         mine ? "border-white/15 bg-black/10" : "border-line bg-black/10"
       }`}
     >
@@ -312,7 +312,7 @@ function AudioCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
       <button
         onClick={toggle}
         aria-label={playing ? "Pause" : "Play"}
-        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-accent text-white"}`}
+        className={`media-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${mine ? "bg-white/20 text-white" : "bg-accent text-white"}`}
       >
         {playing ? <Pause /> : <Play />}
       </button>
@@ -323,7 +323,7 @@ function AudioCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
           {a.mimeType ? ` · ${a.mimeType}` : ""}
         </span>
       </span>
-      <MusicGlyph className="shrink-0 text-white/40" />
+      <MusicGlyph className="shrink-0 text-current opacity-40" />
     </div>
   );
 }
@@ -335,7 +335,7 @@ function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
       href={a.url}
       target="_blank"
       rel="noreferrer"
-      className={`mt-1.5 flex w-[min(280px,100%)] items-center gap-3 rounded-xl border px-2.5 py-2 transition-colors ${
+      className={`media-well mt-1.5 flex w-[min(280px,100%)] items-center gap-3 rounded-xl border px-2.5 py-2 transition-colors ${
         mine ? "border-white/15 bg-black/10 hover:bg-black/20" : "border-line bg-black/10 hover:bg-black/20"
       }`}
     >
@@ -346,7 +346,7 @@ function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
         <span className="block truncate text-sm font-semibold text-ink">{a.filename || "File"}</span>
         <span className="block text-xs text-mist/80">{formatBytes(a.size) || a.mimeType || "Attachment"}</span>
       </span>
-      <DownloadGlyph className="shrink-0 text-white/40" />
+      <DownloadGlyph className="shrink-0 text-current opacity-40" />
     </a>
   );
 }

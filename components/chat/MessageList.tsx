@@ -410,7 +410,7 @@ export const Bubble = React.memo(function Bubble({
       {message.pinnedAt && (
         <div
           className={`mb-0.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider ${
-            mine ? "text-white/70" : "text-accent"
+            mine ? "text-out-meta" : "text-accent"
           }`}
         >
           <PinMini />
@@ -420,7 +420,7 @@ export const Bubble = React.memo(function Bubble({
       {(message.isForwarded || message.forwardedFrom) && (
         <div
           className={`mb-0.5 flex items-center gap-1 text-[11px] italic ${
-            mine ? "text-white/70" : "text-mist"
+            mine ? "text-out-meta" : "text-mist"
           }`}
         >
           <ForwardMini />
@@ -438,7 +438,7 @@ export const Bubble = React.memo(function Bubble({
       {message.replyTo && (
         <button
           onClick={() => onJumpToMessage(message.replyTo!.id)}
-          className="mb-1.5 block w-full rounded-xl bg-black/10 px-2 py-1 text-left text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
+          className="reply-quote mb-1.5 block w-full rounded-xl bg-black/10 px-2 py-1 text-left text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
         >
           <div className="font-semibold text-accent">{senderLabel(message.replyTo)}</div>
           <div className="truncate opacity-80">{previewText(message.replyTo)}</div>
@@ -494,7 +494,7 @@ export const Bubble = React.memo(function Bubble({
           </p>
           <span
             className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
-              mine ? "text-white/70" : "text-mist/75"
+              mine ? "text-out-meta" : "text-mist/75"
             }`}
           >
             {formatTime(createdAt)}
@@ -539,7 +539,7 @@ export const Bubble = React.memo(function Bubble({
           }
         }}
         className={`relative inline-flex max-w-[82%] cursor-pointer items-end gap-2 rounded-2xl p-1 transition-colors sm:max-w-[70%] ${
-          selected ? "bg-accent/15 ring-1 ring-accent/50" : "hover:bg-white/[0.03]"
+          selected ? "bg-accent/15 ring-1 ring-accent/50" : "hover:bg-hover"
         }`}
       >
         <span
@@ -652,8 +652,8 @@ function BubbleAction({
       title={label}
       className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
         active
-          ? "bg-white/[0.12] text-accent"
-          : "text-mist hover:bg-white/[0.08] hover:text-ink active:bg-white/[0.12]"
+          ? "bg-pressed text-accent"
+          : "text-mist hover:bg-hover-2 hover:text-ink active:bg-pressed"
       }`}
     >
       {children}
@@ -679,7 +679,7 @@ export function MenuItem({
   return (
     <button
       onClick={onClick}
-      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-white/[0.06] ${
+      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-hover-2 ${
         danger ? "text-danger" : "text-ink"
       }`}
     >
@@ -708,23 +708,19 @@ export function senderLabel(sender: { senderName: string | null; senderUsername:
   return sender.senderName || (sender.senderUsername ? `@${sender.senderUsername}` : "Message");
 }
 
-/** Deterministic accent colour for a sender's name in a group (matches avatar hues). */
+/**
+ * Deterministic accent colour for a sender's name in a group.
+ *
+ * Resolved through CSS variables (`--mc-peer-1…10` in globals.css) so the
+ * palette can differ per theme: the dark theme's vivid pastels would be
+ * unreadable on a white bubble, so day mode swaps in Telegram's light-theme
+ * peer colours without this component knowing which theme is active.
+ */
+const PEER_PALETTE_SIZE = 10;
 function senderNameColor(id: string): string {
-  const palette = [
-    "#5b8cff",
-    "#00c9b8",
-    "#ff7d4d",
-    "#ff9f43",
-    "#b18cff",
-    "#38b2ff",
-    "#ff5fa2",
-    "#5ddb6d",
-    "#f6c344",
-    "#8a7bff",
-  ];
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return palette[h % palette.length];
+  return `var(--mc-peer-${(h % PEER_PALETTE_SIZE) + 1})`;
 }
 
 export function formatTime(iso: string): string {
@@ -756,7 +752,7 @@ export function TimeRow({
   return (
     <span
       className={`inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
-        mine ? "text-white/70" : "text-mist/75"
+        mine ? "text-out-meta" : "text-mist/75"
       }`}
     >
       {viewCount !== null && viewCount > 0 ? (
@@ -793,7 +789,7 @@ export function DeliveryMark({ status, onRetry }: { status: DeliveryStatus; onRe
         onClick={onRetry}
         title="Not sent — tap to retry"
         aria-label="Message failed to send, tap to retry"
-        className="text-white"
+        className="text-current"
       >
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="12" cy="12" r="9" />

@@ -62,7 +62,7 @@ export const EmojiButton = React.memo(function EmojiButton({
       onClick={() => onClick(char)}
       title={label || char}
       aria-label={label || char}
-      className={`emoji-btn flex select-none items-center justify-center rounded-xl leading-none transition-transform duration-100 hover:scale-110 hover:bg-white/[0.06] active:scale-95 ${dim}`}
+      className={`emoji-btn flex select-none items-center justify-center rounded-xl leading-none transition-transform duration-100 hover:scale-110 hover:bg-hover-2 active:scale-95 ${dim}`}
     >
       <span className="leading-none">{char}</span>
     </button>
@@ -89,7 +89,7 @@ const EmojiSection = React.memo(function EmojiSection({
       className="mb-2 last:mb-0"
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 260px" }}
     >
-      <h3 className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-panel-2/95 px-1 py-1 text-[11px] font-semibold uppercase tracking-wide text-fog backdrop-blur-sm">
+      <h3 className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-pop/95 px-1 py-1 text-[11px] font-semibold uppercase tracking-wide text-fog backdrop-blur-sm">
         <span>{name}</span>
         {onClear && (
           <button
@@ -243,7 +243,7 @@ export function EmojiPickerPanel({
   };
 
   return (
-    <div className="w-full select-none overflow-hidden rounded-2xl border border-line bg-panel-2/95 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.7)] backdrop-blur-xl">
+    <div className="w-full select-none overflow-hidden rounded-2xl border border-line bg-pop/95 shadow-pop backdrop-blur-xl">
       {/* Emoji / Stickers / GIFs switcher */}
       {hasTabs && (
         <div className="flex gap-1 px-2 pt-2" role="tablist" aria-label="Picker sections">
@@ -257,7 +257,7 @@ export function EmojiPickerPanel({
                 aria-selected={tab === t}
                 onClick={() => switchTab(t)}
                 className={`flex-1 rounded-lg py-1.5 text-[12px] font-semibold transition-colors ${
-                  tab === t ? "bg-accent/15 text-accent" : "text-fog hover:bg-white/[0.05] hover:text-ink"
+                  tab === t ? "bg-accent/15 text-accent" : "text-fog hover:bg-hover-2 hover:text-ink"
                 }`}
               >
                 {TAB_LABELS[t]}
@@ -283,7 +283,7 @@ export function EmojiPickerPanel({
             <button
               onClick={clearSearch}
               aria-label="Clear search"
-              className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-fog transition-colors hover:bg-white/10 hover:text-ink"
+              className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover-2 hover:text-ink"
             >
               <CloseSmall />
             </button>
@@ -302,7 +302,7 @@ export function EmojiPickerPanel({
                   aria-label={cat.name}
                   onClick={() => scrollToCategory(cat.id)}
                   className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[20px] transition-colors ${
-                    isActive ? "bg-white/[0.08]" : "hover:bg-white/[0.05]"
+                    isActive ? "bg-hover-2" : "hover:bg-hover-2"
                   }`}
                 >
                   <span className="leading-none">{CATEGORY_GLYPHS[cat.id] ?? cat.emojis[0]}</span>

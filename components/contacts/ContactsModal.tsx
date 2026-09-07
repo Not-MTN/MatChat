@@ -157,7 +157,7 @@ function Body({
         <button
           onClick={onClose}
           aria-label="Close contacts"
-          className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-white/[0.06] hover:text-ink"
+          className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
         >
           <BackGlyph />
         </button>
@@ -271,7 +271,7 @@ function Body({
                         onClick={() => beginEdit(c)}
                         aria-label={`Edit ${userLabel(c)}`}
                         title="Edit nickname / note"
-                        className="rounded-lg p-2 text-fog transition-colors hover:bg-white/[0.06] hover:text-ink"
+                        className="rounded-lg p-2 text-fog transition-colors hover:bg-hover-2 hover:text-ink"
                       >
                         <PencilGlyph />
                       </button>
@@ -362,7 +362,7 @@ function FindPeople({
                 <button
                   onClick={() => onAdd(u.id)}
                   disabled={busyAdd}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-white/[0.05] disabled:opacity-60"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-hover-2 disabled:opacity-60"
                 >
                   <Avatar label={userLabel(u)} src={u.image} size={36} />
                   <span className="min-w-0 flex-1">
@@ -394,7 +394,7 @@ function FindPeople({
         <button
           onClick={onPickFile}
           disabled={importing}
-          className="flex w-full items-center gap-3 rounded-xl border border-line bg-panel-2 px-3 py-2.5 text-left transition-colors hover:bg-white/[0.04] disabled:opacity-60"
+          className="flex w-full items-center gap-3 rounded-xl border border-line bg-panel-2 px-3 py-2.5 text-left transition-colors hover:bg-hover disabled:opacity-60"
         >
           <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/12 text-accent">
             {importing ? <Spinner /> : <UploadGlyph />}

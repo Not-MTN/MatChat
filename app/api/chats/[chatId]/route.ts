@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { leaveChat, setChatArchived, setChatFolder, setChatMuted, setChatPinned } from "@/lib/queries";
 import { badRequest, requireUnlockedUser, notFound, readBody } from "@/lib/api";
+import { MAX_PINNED_CHATS } from "@/lib/constants";
 import { z } from "zod";
 
 /**
@@ -34,8 +35,17 @@ export async function PATCH(
   const parsed = await readBody(req, patchSchema);
   if (!parsed.ok) return parsed.response;
   if (parsed.data.pinned !== undefined) {
-    const ok = await setChatPinned(db, chatId, user.id, parsed.data.pinned);
-    if (!ok) return notFound("Chat");
+    const result = await setChatPinned(db, chatId, user.id, parsed.data.pinned);
+    if (result === "not-found") return notFound("Chat");
+    if (result === "limit") {
+      return NextResponse.json(
+        {
+          error: `You can pin up to ${MAX_PINNED_CHATS} chats`,
+          detail: "Unpin one first, then pin this chat.",
+        },
+        { status: 409 }
+      );
+    }
   }
   if (parsed.data.muted !== undefined) {
     const ok = await setChatMuted(db, chatId, user.id, parsed.data.muted);

@@ -1,11 +1,12 @@
 "use client";
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { Reorder, useDragControls, type DragControls } from "framer-motion";
 import type { ChatSummary } from "@/lib/chat-format";
 import { chatTitle, formatWhen, lastMessagePreview, presenceLabel, unreadBadge } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
 import { usePrefs } from "@/components/providers";
-import { useLeaveChatList, useUpdateChatFlags } from "@/lib/chat-queries";
+import { useLeaveChatList, useReorderPinnedChats, useUpdateChatFlags } from "@/lib/chat-queries";
 import { useChatActivityMap, activityLabel, type ActivityPerson } from "@/lib/use-typing";
 import { Popover, type RectLike } from "@/components/chat/Popover";
 import type { SwipeAction } from "@/lib/app-prefs";
@@ -45,15 +46,32 @@ export function ChatList({
   activeId,
   onSelect,
   onOpen,
+  reorderPinned,
 }: {
   chats: ChatSummary[];
   activeId?: string;
   onSelect: (id: string) => void;
   onOpen: (chat: ChatSummary) => void;
+  /**
+   * Render the pinned chats as their own reorderable group above the list
+   * (drag-grip reorder). The sidebar enables this only when `chats` is the
+   * complete inbox — never while searching or in archive/folders, where a
+   * subset of the pinned set would make the reorder request fail validation.
+   */
+  reorderPinned?: boolean;
 }) {
   const { prefs } = usePrefs();
   const activities = useChatActivityMap();
   const three = prefs.chatListView === "three";
+
+  // Pinned chats always sort to the head of `chats` (compareChats / the server
+  // ORDER BY), so the split is a stable partition.
+  const pinnedChats = useMemo(() => chats.filter((c) => c.isPinned), [chats]);
+  const reorderMode = !!reorderPinned && pinnedChats.length > 0;
+  const listChats = useMemo(
+    () => (reorderMode ? chats.filter((c) => !c.isPinned) : chats),
+    [chats, reorderMode]
+  );
 
   /**
    * Long lists are windowed: only the visible rows are mounted.
@@ -65,6 +83,9 @@ export function ChatList({
    */
   const hostRef = useRef<HTMLDivElement | null>(null);
   const getScroller = useCallback(() => {
+    // Walk up from the windowed host. In reorder mode the host is nested under
+    // the pinned group, so skipping intermediate plain divs still reaches the
+    // sidebar's scroller.
     let node: HTMLElement | null = hostRef.current?.parentElement ?? null;
     while (node) {
       const style = typeof getComputedStyle === "function" ? getComputedStyle(node) : null;
@@ -75,15 +96,16 @@ export function ChatList({
     return null;
   }, []);
   const { start, end, padTop, padBottom } = useListWindow(
-    chats.length,
+    listChats.length,
     three ? ROW_HEIGHT_THREE_LINE : ROW_HEIGHT_TWO_LINE,
     hostRef,
     getScroller
   );
-  const visibleChats = useMemo(() => chats.slice(start, end), [chats, start, end]);
+  const visibleChats = useMemo(() => listChats.slice(start, end), [listChats, start, end]);
   // Both reuse the existing PATCH/DELETE /api/chats/:id endpoints and the
   // shared optimistic-update logic — no second archive/mute system.
   const updateFlags = useUpdateChatFlags();
+  const reorderPinnedChats = useReorderPinnedChats();
   const leaveChat = useLeaveChatList();
   const [menu, setMenu] = useState<{ chat: ChatSummary; anchor: RectLike } | null>(null);
   /** The row that opened the menu, so focus can be handed back on close. */
@@ -147,6 +169,15 @@ export function ChatList({
     [patchChat, leaveChat]
   );
 
+  const commitPinnedOrder = useCallback(
+    (orderedIds: string[]) => {
+      reorderPinnedChats.mutate(orderedIds, {
+        onError: (err) => toast.error((err as Error)?.message ?? "Couldn't reorder chats"),
+      });
+    },
+    [reorderPinnedChats]
+  );
+
   if (chats.length === 0) {
     return (
       <div className="flex flex-col items-center gap-2 px-6 py-14 text-center">
@@ -156,8 +187,63 @@ export function ChatList({
     );
   }
 
-  return (
-    <div className="pb-2" ref={hostRef}>
+  // Shared by both layouts below: the actions menu is anchored to whatever row
+  // opened it and rendered through a portal, so its DOM position relative to
+  // the windowed list is irrelevant.
+  const actionsMenu = (
+    <Popover
+      open={!!menu}
+      anchor={menu?.anchor ?? null}
+      onClose={closeMenu}
+      alignX="start"
+      width={200}
+      className="shadow-pop overflow-hidden rounded-2xl border border-line bg-panel py-1"
+    >
+      {menu ? (
+        <ul
+          role="menu"
+          aria-label={`Actions for ${chatTitle(menu.chat)}`}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              closeMenu();
+            }
+          }}
+        >
+          {(
+            [
+              ["archive", menu.chat.isArchived ? "Unarchive" : "Archive"],
+              ["mute", menu.chat.isMuted ? "Unmute" : "Mute"],
+              ["pin", menu.chat.isPinned ? "Unpin" : "Pin"],
+              ["delete", "Delete"],
+            ] as [SwipeAction, string][]
+          ).map(([action, label], i) => (
+            <li key={action} role="none">
+              <button
+                role="menuitem"
+                // Focus the first item on open so the menu is immediately
+                // operable from the keyboard.
+                autoFocus={i === 0}
+                onClick={() => {
+                  const chat = menu.chat;
+                  closeMenu();
+                  runAction(chat, action);
+                }}
+                className={`w-full px-4 py-2 text-left text-[14px] transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none ${
+                  action === "delete" ? "text-danger" : "text-ink"
+                }`}
+              >
+                {label}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </Popover>
+  );
+
+  const windowedRows = (
+    <>
       {/*
         Spacers stand in for the rows outside the window so the scrollbar keeps
         its full length and every scroll position matches the unwindowed list.
@@ -178,61 +264,202 @@ export function ChatList({
         />
       ))}
       {padBottom > 0 && <div style={{ height: padBottom }} aria-hidden="true" />}
+    </>
+  );
 
-      {/*
-        Desktop (and long-press on touch) entry point for the same actions the
-        swipe performs — the gesture model is not forced onto a mouse.
-      */}
-      <Popover
-        open={!!menu}
-        anchor={menu?.anchor ?? null}
-        onClose={closeMenu}
-        alignX="start"
-        width={200}
-        className="shadow-pop overflow-hidden rounded-2xl border border-line bg-panel py-1"
-      >
-        {menu ? (
-          <ul
-            role="menu"
-            aria-label={`Actions for ${chatTitle(menu.chat)}`}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.stopPropagation();
-                closeMenu();
-              }
+  if (!reorderMode) {
+    return (
+      <div className="pb-2" ref={hostRef}>
+        {windowedRows}
+        {actionsMenu}
+      </div>
+    );
+  }
+
+  // Pinned chats are always mounted above the windowed rows (never more than
+  // MAX_PINNED_CHATS of them), so the window maths on hostRef below starts
+  // exactly where the first unpinned row sits.
+  return (
+    <>
+      <PinnedReorderGroup
+        chats={pinnedChats}
+        activeId={activeId}
+        three={three}
+        activities={activities}
+        swipeAction={prefs.swipeAction}
+        onSelect={onSelect}
+        onOpen={onOpen}
+        onAction={runAction}
+        onMenu={openMenu}
+        onCommitOrder={commitPinnedOrder}
+      />
+      <div className="pb-2" ref={hostRef}>
+        {windowedRows}
+        {actionsMenu}
+      </div>
+    </>
+  );
+}
+
+/**
+ * The pinned section, reorderable by dragging its grip (touch or mouse).
+ *
+ * This is the ONLY place a chat's order can be rearranged, and it deliberately
+ * sits above the ordinary list so the two never share a gesture: dragging a
+ * pinned row reorders it, while every other interaction (tap to open, swipe
+ * actions, the long-press menu, right-click) still lives on the row and is
+ * untouched by the grip. Committing sends the whole pinned arrangement through
+ * useReorderPinnedChats, whose optimistic cache write + per-field rollback keep
+ * the sidebar in sync with the server.
+ */
+function PinnedReorderGroup({
+  chats,
+  activeId,
+  three,
+  activities,
+  swipeAction,
+  onSelect,
+  onOpen,
+  onAction,
+  onMenu,
+  onCommitOrder,
+}: {
+  chats: ChatSummary[];
+  activeId?: string;
+  three: boolean;
+  activities: ReturnType<typeof useChatActivityMap>;
+  swipeAction: SwipeAction;
+  onSelect: (id: string) => void;
+  onOpen: (chat: ChatSummary) => void;
+  onAction: (chat: ChatSummary, action: SwipeAction) => void;
+  onMenu: (chat: ChatSummary, anchor: RectLike, opener: HTMLElement | null) => void;
+  onCommitOrder: (orderedIds: string[]) => void;
+}) {
+  // Local order during the drag; the authoritative order lives in the server
+  // and arrives back through `chats`. Reset whenever the pinned set itself
+  // changes (a pin/unpin elsewhere) — but never mid-drag.
+  const [order, setOrder] = useState<string[]>(() => chats.map((c) => c.id));
+  const dragging = useRef(false);
+  useEffect(() => {
+    if (dragging.current) return;
+    setOrder((prev) => {
+      const prevSet = new Set(prev);
+      const nextSet = chats.map((c) => c.id);
+      if (prev.length === nextSet.length && nextSet.every((id) => prevSet.has(id))) {
+        return prev; // same members — keep the arrangement the user is making
+      }
+      return nextSet;
+    });
+  }, [chats]);
+
+  const byId = useMemo(() => new Map(chats.map((c) => [c.id, c])), [chats]);
+
+  const handleReorder = useCallback((next: string[]) => {
+    setOrder(next);
+  }, []);
+
+  const handleDragEnd = useCallback(() => {
+    dragging.current = false;
+  }, []);
+
+  const commit = useCallback(() => {
+    onCommitOrder(order);
+  }, [onCommitOrder, order]);
+
+  return (
+    <Reorder.Group
+      axis="y"
+      values={order}
+      onReorder={handleReorder}
+      className="m-0 list-none p-0"
+    >
+      {order.map((id, index) => {
+        const c = byId.get(id);
+        if (!c) return null;
+        return (
+          <PinnedChatItem
+            key={id}
+            chat={c}
+            active={activeId === c.id}
+            activity={activities.get(c.id)}
+            three={three}
+            swipeAction={swipeAction}
+            onSelect={onSelect}
+            onOpen={onOpen}
+            onAction={onAction}
+            onMenu={onMenu}
+            onDragStart={() => {
+              dragging.current = true;
             }}
-          >
-            {(
-              [
-                ["archive", menu.chat.isArchived ? "Unarchive" : "Archive"],
-                ["mute", menu.chat.isMuted ? "Unmute" : "Mute"],
-                ["pin", menu.chat.isPinned ? "Unpin" : "Pin"],
-                ["delete", "Delete"],
-              ] as [SwipeAction, string][]
-            ).map(([action, label], i) => (
-              <li key={action} role="none">
-                <button
-                  role="menuitem"
-                  // Focus the first item on open so the menu is immediately
-                  // operable from the keyboard.
-                  autoFocus={i === 0}
-                  onClick={() => {
-                    const chat = menu.chat;
-                    closeMenu();
-                    runAction(chat, action);
-                  }}
-                  className={`w-full px-4 py-2 text-left text-[14px] transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none ${
-                    action === "delete" ? "text-danger" : "text-ink"
-                  }`}
-                >
-                  {label}
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </Popover>
-    </div>
+            onDragEnd={() => {
+              handleDragEnd();
+              commit();
+            }}
+            last={index === order.length - 1}
+          />
+        );
+      })}
+    </Reorder.Group>
+  );
+}
+
+function PinnedChatItem({
+  chat,
+  active,
+  activity,
+  three,
+  swipeAction,
+  onSelect,
+  onOpen,
+  onAction,
+  onMenu,
+  onDragStart,
+  onDragEnd,
+  last,
+}: {
+  chat: ChatSummary;
+  active: boolean;
+  activity: ActivityPerson[] | undefined;
+  three: boolean;
+  swipeAction: SwipeAction;
+  onSelect: (id: string) => void;
+  onOpen: (chat: ChatSummary) => void;
+  onAction: (chat: ChatSummary, action: SwipeAction) => void;
+  onMenu: (chat: ChatSummary, anchor: RectLike, opener: HTMLElement | null) => void;
+  onDragStart: () => void;
+  onDragEnd: () => void;
+  last: boolean;
+}) {
+  const controls: DragControls = useDragControls();
+  return (
+    <Reorder.Item
+      value={chat.id}
+      dragListener={false}
+      dragControls={controls}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      className="m-0 list-none p-0"
+      style={{ marginBottom: last ? 4 : 0 }}
+    >
+      <ChatRow
+        chat={chat}
+        active={active}
+        activity={activity}
+        three={three}
+        swipeAction={swipeAction}
+        onSelect={onSelect}
+        onOpen={onOpen}
+        onAction={onAction}
+        onMenu={onMenu}
+        gripLabel={chatTitle(chat)}
+        onGripPointerDown={(e) => {
+          // Starting the drag from the grip only: the rest of the row keeps its
+          // tap/swipe/long-press behaviour untouched. `snapToCursor` keeps the
+          // row under the finger from the very first pixel.
+          controls.start(e, { snapToCursor: true });
+        }}
+      />
+    </Reorder.Item>
   );
 }
 
@@ -252,6 +479,8 @@ const ChatRow = React.memo(function ChatRow({
   onOpen,
   onAction,
   onMenu,
+  gripLabel,
+  onGripPointerDown,
 }: {
   chat: ChatSummary;
   active: boolean;
@@ -262,6 +491,9 @@ const ChatRow = React.memo(function ChatRow({
   onOpen: (chat: ChatSummary) => void;
   onAction: (chat: ChatSummary, action: SwipeAction) => void;
   onMenu: (chat: ChatSummary, anchor: RectLike, opener: HTMLElement | null) => void;
+  /** When set, the row renders a drag grip labelled with this chat title. */
+  gripLabel?: string;
+  onGripPointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
 }) {
   const title = chatTitle(c);
   const presence = c.peer ? presenceLabel(c.peer) : { text: "", online: false };
@@ -290,27 +522,28 @@ const ChatRow = React.memo(function ChatRow({
       label={label}
       destructive={swipeAction === "delete"}
     >
-      <button
-        onClick={() => onSelect(c.id)}
-        onDoubleClick={() => onOpen(c)}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          onMenu(c, e.currentTarget.getBoundingClientRect(), e.currentTarget);
-        }}
-        onKeyDown={(e) => {
-          // Keyboard equivalent of right-click / long-press. Without this the
-          // chat actions were reachable only by pointer.
-          const menuKey =
-            e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
-          if (!menuKey) return;
-          e.preventDefault();
-          onMenu(c, e.currentTarget.getBoundingClientRect(), e.currentTarget);
-        }}
-        className={`group mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors ${
-          active ? "chat-row-active" : "hover:bg-hover active:bg-hover-2"
-        }`}
-        aria-pressed={active}
-      >
+      <div className="relative mx-1 flex items-stretch overflow-hidden rounded-xl">
+        <button
+          onClick={() => onSelect(c.id)}
+          onDoubleClick={() => onOpen(c)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onMenu(c, e.currentTarget.getBoundingClientRect(), e.currentTarget);
+          }}
+          onKeyDown={(e) => {
+            // Keyboard equivalent of right-click / long-press. Without this the
+            // chat actions were reachable only by pointer.
+            const menuKey =
+              e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+            if (!menuKey) return;
+            e.preventDefault();
+            onMenu(c, e.currentTarget.getBoundingClientRect(), e.currentTarget);
+          }}
+          className={`group flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5 text-left transition-colors ${
+            active ? "chat-row-active" : "hover:bg-hover active:bg-hover-2"
+          }`}
+          aria-pressed={active}
+        >
         <span className="relative shrink-0 pl-1">
           <Avatar label={title} src={c.peer?.image} size={52} online={c.peer?.isOnline} />
         </span>
@@ -372,9 +605,57 @@ const ChatRow = React.memo(function ChatRow({
           )}
         </span>
       </button>
+      {onGripPointerDown ? (
+        <GripHandle label={gripLabel ?? ""} onPointerDown={onGripPointerDown} />
+      ) : null}
+      </div>
     </SwipeRow>
   );
 });
+
+/** Drag grip shown on pinned rows so they can be reordered. */
+function GripHandle({
+  label,
+  onPointerDown,
+}: {
+  label: string;
+  onPointerDown: (e: React.PointerEvent<HTMLElement>) => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={`Reorder ${label}`}
+      title="Drag to reorder pinned chat"
+      // touch-action: none keeps the browser from claiming this touch for
+      // scrolling before the drag has a chance to start.
+      style={{ touchAction: "none" }}
+      onPointerDown={(e) => {
+        // Stop the SwipeRow beneath from treating the press as the start of a
+        // horizontal swipe, and prevent the row button's focus/click noise.
+        e.preventDefault();
+        e.stopPropagation();
+        onPointerDown(e);
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+      className="flex w-8 shrink-0 cursor-grab touch-none items-center justify-center self-stretch text-fog transition-colors hover:bg-hover active:cursor-grabbing active:bg-hover-2"
+    >
+      <GripDots />
+    </button>
+  );
+}
+
+function GripDots() {
+  return (
+    <svg width="10" height="18" viewBox="0 0 10 18" fill="currentColor" aria-hidden="true">
+      <circle cx="3" cy="3" r="1.6" />
+      <circle cx="7" cy="3" r="1.6" />
+      <circle cx="3" cy="9" r="1.6" />
+      <circle cx="7" cy="9" r="1.6" />
+      <circle cx="3" cy="15" r="1.6" />
+      <circle cx="7" cy="15" r="1.6" />
+    </svg>
+  );
+}
 
 /**
  * Horizontal swipe wrapper.

@@ -185,6 +185,12 @@ export const chatParticipants = pgTable("chat_participants", {
   joinedAt: timestamp("joined_at", { withTimezone: true }).defaultNow().notNull(),
   isMuted: boolean("is_muted").default(false),
   isPinned: boolean("is_pinned").default(false),
+  /**
+   * The user's position for this chat inside their pinned section, 1-based.
+   * Null = not pinned. Kept explicit so pinned chats keep the order the user
+   * drags them into, instead of re-sorting by recency on every poll.
+   */
+  pinnedOrder: integer("pinned_order"),
   isArchived: boolean("is_archived").default(false),
   /** Private folder label for this chat (null = inbox). */
   folder: text("folder"),
@@ -208,8 +214,21 @@ export const messages = pgTable("messages", {
   replyToId: uuid("reply_to_id"),
   editedAt: timestamp("edited_at", { withTimezone: true }),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
-  /** When the message was pinned (null = not pinned). Set by the chat's owner. */
+  /** Set when the message is pinned to the top of its chat. */
   pinnedAt: timestamp("pinned_at", { withTimezone: true }),
+  /**
+   * Timed/self-destructing media (photos, videos, video messages).
+   *
+   * `timedSeconds` = how long the media stays viewable after the first
+   * participant opens it. `timedOpenedAt` is stamped by the server when that
+   * first open happens (whoever opens first starts the clock for the whole
+   * chat). Until `timedOpenedAt` is set, the attachment bytes are withheld
+   * from every participant on read; once the clock runs out the row and its
+   * storage objects are removed by the server's expiry sweep — expiry is never
+   * just a client-side hide. Null on ordinary messages.
+   */
+  timedSeconds: integer("timed_seconds"),
+  timedOpenedAt: timestamp("timed_opened_at", { withTimezone: true }),
   /**
    * Set on a forwarded copy: who wrote the original. Nulled on user deletion
    * rather than cascading — the forward is the recipient's message and must not

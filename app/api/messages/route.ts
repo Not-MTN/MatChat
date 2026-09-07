@@ -4,6 +4,7 @@ import { enforceLimit } from "@/lib/rate-limit";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
   createMessage,
+  expireTimedMedia,
   getChatBrief,
   getMessageForUser,
   isParticipant,
@@ -44,6 +45,15 @@ export async function GET(req: NextRequest) {
 
   if (!(await isParticipant(db, chatId, user.id))) return forbidden();
 
+  // Timed media past its viewing window is removed here, server-side, before
+  // the page is read — an expired row can never ride a poll back into a cache.
+  // Anyone else online is told to re-fetch, so their countdown bubble vanishes
+  // in realtime instead of lingering until their next poll.
+  const expired = await expireTimedMedia(db, chatId);
+  if (expired.removed > 0) {
+    void Promise.all(expired.chatIds.map((cid) => notifyChat(db, cid, "message-update")));
+  }
+
   const rows =
     after && afterId
       ? await listMessagesSince(db, chatId, user.id, { createdAt: after, id: afterId }, limit)
@@ -70,7 +80,7 @@ export async function POST(req: NextRequest) {
   const parsed = await readBody(req, sendMessageSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { chatId, content, type, replyToId, attachments } = parsed.data;
+  const { chatId, content, type, replyToId, attachments, timedSeconds } = parsed.data;
 
   // Members of a DM/group may post; in a broadcast channel only the owner may;
   // a DM where either side has blocked the other accepts nothing from either.
@@ -101,6 +111,7 @@ export async function POST(req: NextRequest) {
     type: type ?? (attachments && attachments.length ? attachments[0].type : "text"),
     replyToId,
     attachments: attachments?.length ? attachments : undefined,
+    timedSeconds: timedSeconds ?? null,
   });
 
   // Push to everyone in the chat who is streaming from this instance. Awaited
@@ -130,17 +141,21 @@ export async function POST(req: NextRequest) {
     // In a DM the sender IS the subject; a group needs both names.
     const isDirect = (chat?.type ?? "direct") === "direct";
     const title = isDirect ? sender : chat?.name || "New message";
+    // An unopened timed message hides its caption from everyone — including
+    // push previews, which would otherwise leak it on the lock screen.
+    const isTimed = !!timedSeconds;
     const preview =
       lastMessagePreview(
         {
           id: message.id,
-          content: content?.trim() || null,
+          content: isTimed ? null : content?.trim() || null,
           type: message.type,
           createdAt: message.createdAt,
           senderId: user.id,
           senderName: sender,
           isMine: false,
           deletedAt: null,
+          isTimed,
         },
         isDirect ? "direct" : "group"
       ) ?? "New message";

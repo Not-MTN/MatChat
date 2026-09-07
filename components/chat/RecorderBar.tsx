@@ -1,35 +1,71 @@
 "use client";
-import React, { useEffect, useRef, useState } from "react";
+import React, {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import { usePrefs } from "@/components/providers";
 import type { MicDevice } from "@/lib/app-prefs";
 
 export type RecordingMode = "voice" | "video_message";
 
 /**
+ * Hard cap per clip, mirroring Telegram: voice notes are short and video
+ * messages are capped at a minute so a forgotten hold cannot produce a
+ * gigabyte WebM or hammer the upload limits.
+ */
+export const MAX_VOICE_SECONDS = 60;
+export const MAX_VIDEO_MESSAGE_SECONDS = 60;
+
+/**
  * The getUserMedia constraints for a capture mode. Exported so the composer can
- * acquire the stream inside the user's click handler (iOS requires the
- * permission prompt to originate from a user gesture) and hand it to the bar
- * rather than forcing the prompt on mount after React re-renders.
+ * acquire the stream inside the user's gesture (iOS requires the permission
+ * prompt to originate from a user gesture) and hand it to the bar rather than
+ * forcing the prompt on mount after React re-renders.
  */
 export function recordingConstraints(
   mode: RecordingMode,
-  microphone: MicDevice
+  microphone: MicDevice,
+  facing: "user" | "environment" = "user"
 ): MediaStreamConstraints {
   const audio: MediaTrackConstraints | boolean =
     microphone === "communications"
       ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
       : true;
   return mode === "video_message"
-    ? { video: { facingMode: "user", width: { ideal: 640 } }, audio }
+    ? { video: { facingMode: facing, width: { ideal: 640 } }, audio }
     : { audio };
 }
 
 /**
- * In-browser recorder for voice and video messages using MediaRecorder.
- * Captures the mic (voice) or camera+mic (video message), shows a live preview
- * and an elapsed timer, and hands the finished clip + duration to the parent,
- * which uploads it to object storage (never the DB).
+ * Friendly explanation for a failed getUserMedia, keyed off the DOM error name
+ * so the composer can show the user *why* — a permanently denied permission is
+ * not the same as "no camera exists".
  */
+export function describeMediaError(err: unknown, mode: RecordingMode): string {
+  const name =
+    (err as { name?: string })?.name ??
+    (err as { error?: { name?: string } })?.error?.name ??
+    "";
+  const thing = mode === "video_message" ? "camera" : "microphone";
+  switch (name) {
+    case "NotAllowedError":
+    case "PermissionDeniedError":
+      return `${thing} access was denied. Allow it in your browser's site settings, then try again.`;
+    case "NotFoundError":
+    case "DevicesNotFoundError":
+      return `No ${thing} was found on this device.`;
+    case "NotReadableError":
+    case "TrackStartError":
+      return `Your ${thing} is busy in another app. Close it and try again.`;
+    case "OverconstrainedError":
+      return `The ${thing} could not match the requested settings.`;
+    default:
+      return `Couldn't start your ${thing}. Check permissions and try again.`;
+  }
+}
 
 const pickMime = (wanted: string[]): string => {
   if (typeof MediaRecorder === "undefined") return "";
@@ -45,220 +81,484 @@ const pickMime = (wanted: string[]): string => {
   return "";
 };
 
-export function RecorderBar({
-  mode,
-  initialStream,
-  onCancel,
-  onSend,
-}: {
+export type RecorderBarHandle = {
+  /**
+   * The user lifted the pointer: finalize whatever exists. If the engine is
+   * still starting, wait for it and send immediately once live.
+   */
+  release: () => void;
+  /** The user cancelled (gesture, button, pointercancel, tab hidden). */
+  cancel: () => void;
+  /** Whether a recorder exists and is live (used to ignore stray releases). */
+  isLive: () => boolean;
+};
+
+/**
+ * Hold-to-record bar for voice and video messages.
+ *
+ * Unlike the old tap-to-start recorder this bar never owns the gesture: the
+ * composer starts it (stream acquired inside the user's pointer-down), the user
+ * keeps the pointer held, and a lift of that pointer calls `release()` while a
+ * drag-left arm or an explicit cancel calls `cancel()`. Video mode shows the
+ * live camera in a perfect circle so the framing is honest, with a flip button
+ * to swap front/back mid-recording.
+ */
+export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
+  function RecorderBar(
+    {
+      mode,
+      initialStream,
+      onCancel,
+      onSend,
+      cancelArmed = false,
+    }: RecorderBarProps,
+    ref
+  ) {
+    const isVideo = mode === "video_message";
+    const { prefs } = usePrefs();
+
+    const videoRef = useRef<HTMLVideoElement>(null);
+    const mediaRef = useRef<MediaStream | null>(null);
+    const recorderRef = useRef<MediaRecorder | null>(null);
+    const chunksRef = useRef<BlobPart[]>([]);
+    const startedAtRef = useRef<number>(0);
+    const sentRef = useRef(false);
+    const disposedRef = useRef(false);
+    const pendingRelease = useRef(false);
+    const pendingCancel = useRef(false);
+    const maxMs = useRef((isVideo ? MAX_VIDEO_MESSAGE_SECONDS : MAX_VOICE_SECONDS) * 1000);
+    const facingRef = useRef<"user" | "environment">("user");
+
+    const [state, setState] = useState<"starting" | "recording" | "error">("starting");
+    const [elapsed, setElapsed] = useState(0);
+    const [error, setError] = useState<string | null>(null);
+    const [flipping, setFlipping] = useState(false);
+    const stateRef = useRef(state);
+    stateRef.current = state;
+
+    const finalize = (blob: Blob, durationMs: number) => {
+      if (sentRef.current || disposedRef.current) return;
+      sentRef.current = true;
+      if (mediaRef.current) {
+        mediaRef.current.getTracks().forEach((t) => t.stop());
+        mediaRef.current = null;
+      }
+      if (!disposedRef.current) onSend(blob, durationMs);
+    };
+
+    // Start capture on mount.
+    useEffect(() => {
+      let disposed = false;
+      disposedRef.current = false;
+      sentRef.current = false;
+      pendingRelease.current = false;
+      pendingCancel.current = false;
+
+      const audio: MediaTrackConstraints | boolean =
+        prefs.microphone === "communications"
+          ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+          : true;
+      const constraints: MediaStreamConstraints = isVideo
+        ? { video: { facingMode: "user", width: { ideal: 640 } }, audio }
+        : { audio };
+
+      (async () => {
+        if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+          if (!disposed) {
+            setState("error");
+            setError("Recording isn't supported in this browser");
+          }
+          return;
+        }
+        try {
+          if (document.documentElement.dataset.pauseMusicRecording === "1") {
+            document.querySelectorAll("audio,video").forEach((el) => {
+              try {
+                (el as HTMLMediaElement).pause();
+              } catch {
+                /* ignore */
+              }
+            });
+          }
+          // On iOS the permission prompt must originate in the user's gesture,
+          // so the composer acquires the stream first and hands it to us. Fall
+          // back to acquiring it here when no stream was passed.
+          const stream = initialStream
+            ? initialStream
+            : await navigator.mediaDevices.getUserMedia(constraints);
+          if (disposed) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          mediaRef.current = stream;
+          if (videoRef.current) {
+            videoRef.current.srcObject = stream;
+            videoRef.current.play().catch(() => {});
+          }
+
+          const mimeType = isVideo
+            ? pickMime([
+                "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+                "video/mp4",
+                "video/webm;codecs=vp9,opus",
+                "video/webm;codecs=vp8,opus",
+                "video/webm",
+              ])
+            : pickMime([
+                "audio/mp4;codecs=mp4a.40.2",
+                "audio/mp4",
+                "audio/webm;codecs=opus",
+                "audio/webm",
+              ]);
+
+          const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+          recorderRef.current = recorder;
+          chunksRef.current = [];
+          recorder.ondataavailable = (e) => {
+            if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
+          };
+          recorder.onstop = () => {
+            if (sentRef.current) return;
+            const blob = new Blob(chunksRef.current, { type: mimeType || recorder.mimeType });
+            const durationMs = Math.max(0, Date.now() - startedAtRef.current);
+            finalize(blob, durationMs);
+          };
+          recorder.onerror = () => {
+            if (!disposed && !sentRef.current) {
+              setState("error");
+              setError("Recording failed unexpectedly.");
+            }
+          };
+          recorder.start();
+          startedAtRef.current = Date.now();
+          if (!disposed) {
+            setState("recording");
+            // The gesture ended while the engine was starting. Decide now what
+            // that lift meant, before a single frame of content accrues.
+            if (pendingCancel.current) {
+              sentRef.current = true;
+              onCancel();
+            } else if (pendingRelease.current) {
+              requestStopForSend();
+            }
+          }
+        } catch (err) {
+          if (!disposed) {
+            setState("error");
+            setError(describeMediaError(err, mode));
+          }
+        }
+      })();
+
+      return () => {
+        disposed = true;
+        disposedRef.current = true;
+        try {
+          if (recorderRef.current && recorderRef.current.state !== "inactive") {
+            recorderRef.current.stop();
+          }
+        } catch {
+          /* ignore */
+        }
+        mediaRef.current?.getTracks().forEach((t) => t.stop());
+        mediaRef.current = null;
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [mode, initialStream]);
+
+    function stopAndSendInternal() {
+      const recorder = recorderRef.current;
+      if (!recorder) return;
+      if (recorder.state === "inactive") return;
+      try {
+        // onstop -> finalize -> onSend (the recorder may be mid-"starting",
+        // in which case a stop before start throws and is caught below).
+        recorder.stop();
+      } catch {
+        // Recorder never started (stopped too early): nothing was recorded.
+        if (!sentRef.current && !disposedRef.current) onCancel();
+      }
+    }
+
+    // The engine resolves stop asynchronously (onstop), but a release that
+    // lands before the recorder is live must still send once it starts — so the
+    // release intent is stashed in pendingRelease and honoured the moment the
+    // recorder flips to "recording" (see the start effect).
+    function requestStopForSend() {
+      const recorder = recorderRef.current;
+      if (!recorder || recorder.state === "inactive") {
+        pendingRelease.current = true;
+        return;
+      }
+      try {
+        recorder.stop();
+      } catch {
+        if (!sentRef.current && !disposedRef.current) onCancel();
+      }
+    }
+
+    function requestStopForCancel() {
+      pendingCancel.current = true;
+      sentRef.current = true; // suppress onstop -> onSend
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    useImperativeHandle(ref, () => ({
+      release: () => {
+        if (stateRef.current === "error") {
+          onCancel();
+          return;
+        }
+        if (stateRef.current === "recording") {
+          requestStopForSend();
+        } else {
+          pendingRelease.current = true;
+        }
+      },
+      cancel: () => {
+        if (stateRef.current === "starting") {
+          // Wait for the engine: an immediate recorder.stop() on a recorder
+          // that never started throws. Cancel intent is honoured right after
+          // start instead (see the start effect).
+          pendingCancel.current = true;
+          return;
+        }
+        requestStopForCancel();
+        if (!disposedRef.current) onCancel();
+      },
+      isLive: () => stateRef.current === "recording" || stateRef.current === "starting",
+    }));
+
+    // Elapsed timer while recording, and the hard cap.
+    useEffect(() => {
+      if (state !== "recording") return;
+      const id = window.setInterval(() => {
+        const now = Date.now();
+        const at = now - startedAtRef.current;
+        setElapsed(at);
+        if (at >= maxMs.current) {
+          stopAndSendInternal();
+        }
+      }, 200);
+      return () => window.clearInterval(id);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [state]);
+
+    // A hidden tab keeps capturing (and running the mic) forever otherwise.
+    useEffect(() => {
+      const onHide = () => {
+        if (document.hidden && stateRef.current !== "error") {
+          sentRef.current = true;
+          const recorder = recorderRef.current;
+          if (recorder && recorder.state !== "inactive") {
+            try {
+              recorder.stop();
+            } catch {
+              /* ignore */
+            }
+          }
+          onCancel();
+        }
+      };
+      document.addEventListener("visibilitychange", onHide);
+      return () => document.removeEventListener("visibilitychange", onHide);
+    }, [onCancel]);
+
+    const flipCamera = async () => {
+      if (!isVideo || flipping || !mediaRef.current) return;
+      const next = facingRef.current === "user" ? "environment" : "user";
+      setFlipping(true);
+      try {
+        const swapped = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: next, width: { ideal: 640 } },
+        });
+        const old = mediaRef.current;
+        const oldVideo = old?.getVideoTracks()[0];
+        const newVideo = swapped.getVideoTracks()[0];
+        if (!old || !oldVideo || !newVideo) {
+          swapped.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        // Swap the video track in the SAME stream the MediaRecorder is bound
+        // to: recording continues without a gap. Browsers that cannot change a
+        // live recorder's track set keep the current camera — never a crash.
+        old.removeTrack(oldVideo);
+        oldVideo.stop();
+        old.addTrack(newVideo);
+        facingRef.current = next;
+        if (videoRef.current) {
+          videoRef.current.srcObject = old;
+          videoRef.current.play().catch(() => {});
+        }
+      } catch {
+        /* camera flip failed: keep recording on the current camera */
+      } finally {
+        setFlipping(false);
+      }
+    };
+
+    const sec = Math.floor(elapsed / 1000);
+    const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+    const ss = String(sec % 60).padStart(2, "0");
+
+    const live = state === "recording";
+
+    return (
+      <div
+        data-recorder-mode={mode}
+        data-cancel-armed={cancelArmed ? "true" : "false"}
+        className={`modal-in relative flex items-center gap-3 rounded-3xl border bg-pop/95 px-3 py-2 shadow-lg backdrop-blur-xl transition-colors ${
+          cancelArmed ? "border-danger/60 bg-danger/10" : "border-line"
+        }`}
+      >
+        {/* The slide-to-cancel zone (left edge) is revealed while armed. */}
+        {cancelArmed && (
+          <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[11px] font-semibold uppercase tracking-wide text-danger">
+            Release to cancel
+          </span>
+        )}
+
+        {isVideo ? (
+          <div
+            className="relative shrink-0 overflow-hidden rounded-full bg-black"
+            style={{ width: 56, height: 56 }}
+          >
+            {live ? (
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                // Front camera is mirrored so the user's hand follows the
+                // preview; the SENT clip is not mirrored (rendered normally).
+                className="h-full w-full object-cover"
+                style={{ transform: facingRef.current === "user" ? "scaleX(-1)" : undefined }}
+              />
+            ) : state === "error" ? (
+              <span className="flex h-full w-full items-center justify-center text-mist">
+                <VideoGlyph />
+              </span>
+            ) : (
+              <span className="flex h-full w-full items-center justify-center bg-pressed text-mist">
+                <VideoGlyph />
+              </span>
+            )}
+            {live && (
+              <span className="absolute right-0 top-0 m-1 flex h-2.5 w-2.5">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
+              </span>
+            )}
+          </div>
+        ) : (
+          <span
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
+              state === "error" ? "bg-hover-2 text-mist" : live ? "bg-danger/15 text-danger" : "bg-pressed text-danger"
+            }`}
+          >
+            <MicGlyph />
+          </span>
+        )}
+
+        <div className="min-w-0 flex-1">
+          {state === "error" ? (
+            <>
+              <p className="text-sm font-medium text-danger">{error || "Couldn't start recording"}</p>
+              <p className="mt-0.5 text-xs text-fog">The recording was cancelled.</p>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+                {live && (
+                  <span className="relative flex h-2 w-2">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-danger" />
+                  </span>
+                )}
+                <span className="truncate">
+                  {isVideo ? "Video message" : "Voice message"}
+                  {state === "starting" ? " — getting ready…" : ""}
+                </span>
+                {live && <span className="shrink-0 tabular-nums text-mist">{mm}:{ss}</span>}
+              </div>
+              <div className="mt-0.5 text-xs text-fog">
+                {cancelArmed
+                  ? "Release to cancel"
+                  : live
+                    ? "Release to send · slide left to cancel"
+                    : state === "starting"
+                      ? "Hold on…"
+                      : ""}
+              </div>
+            </>
+          )}
+        </div>
+
+        {live && isVideo && (
+          <button
+            onClick={flipCamera}
+            disabled={flipping}
+            aria-label="Switch camera"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink disabled:opacity-50"
+          >
+            {flipping ? <FlipSpinner /> : <FlipGlyph />}
+          </button>
+        )}
+        {state === "error" ? (
+          <button
+            onClick={onCancel}
+            aria-label="Dismiss recording error"
+            className="flex h-9 items-center rounded-full bg-accent px-3 text-sm font-semibold text-white transition-transform hover:scale-105 active:scale-95"
+          >
+            OK
+          </button>
+        ) : (
+          <button
+            onClick={() => {
+              if (recorderRef.current?.state === "recording") {
+                // Button press is an explicit cancel: it must never race with
+                // the pointer-lift handler in the composer (which would send).
+                sentRef.current = true;
+                try {
+                  recorderRef.current.stop();
+                } catch {
+                  /* ignore */
+                }
+              }
+              onCancel();
+            }}
+            aria-label="Cancel recording"
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+              cancelArmed ? "bg-danger text-white" : "text-mist hover:bg-hover-2 hover:text-ink"
+            }`}
+          >
+            <CloseGlyph />
+          </button>
+        )}
+      </div>
+    );
+  }
+);
+
+type RecorderBarProps = {
   mode: RecordingMode;
   /** Acquired in the click handler (see recordingConstraints). Optional. */
   initialStream?: MediaStream | null;
   onCancel: () => void;
   onSend: (blob: Blob, durationMs: number) => void;
-}) {
-  const isVideo = mode === "video_message";
-  const { prefs } = usePrefs();
-
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const mediaRef = useRef<MediaStream | null>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<BlobPart[]>([]);
-  const startedAtRef = useRef<number>(0);
-  const finishedRef = useRef(false);
-
-  const [state, setState] = useState<"starting" | "recording" | "error">("starting");
-  const [elapsed, setElapsed] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-
-  // Start capture on mount.
-  useEffect(() => {
-    let disposed = false;
-
-    const audio: MediaTrackConstraints | boolean =
-      prefs.microphone === "communications"
-        ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-        : true;
-    const constraints: MediaStreamConstraints = isVideo
-      ? { video: { facingMode: "user", width: { ideal: 640 } }, audio }
-      : { audio };
-
-    (async () => {
-      if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-        if (!disposed) {
-          setState("error");
-          setError("Recording isn't supported in this browser");
-        }
-        return;
-      }
-      try {
-        if (document.documentElement.dataset.pauseMusicRecording === "1") {
-          document.querySelectorAll("audio,video").forEach((el) => {
-            try {
-              (el as HTMLMediaElement).pause();
-            } catch {
-              /* ignore */
-            }
-          });
-        }
-        // On iOS the permission prompt must originate in the user's tap, so the
-        // composer acquires the stream first and hands it to us. Fall back to
-        // acquiring it here when no stream was passed (or tests mount us alone).
-        const stream = initialStream
-          ? initialStream
-          : await navigator.mediaDevices.getUserMedia(constraints);
-        if (disposed) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        mediaRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-
-        const mimeType = isVideo
-          ? pickMime([
-              "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
-              "video/mp4",
-              "video/webm;codecs=vp9,opus",
-              "video/webm;codecs=vp8,opus",
-              "video/webm",
-            ])
-          : pickMime([
-              "audio/mp4;codecs=mp4a.40.2",
-              "audio/mp4",
-              "audio/webm;codecs=opus",
-              "audio/webm",
-            ]);
-
-        const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-        recorderRef.current = recorder;
-        chunksRef.current = [];
-        recorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
-        };
-        recorder.onstop = () => {
-          if (finishedRef.current) return;
-          finishedRef.current = true;
-          const blob = new Blob(chunksRef.current, { type: mimeType || recorder.mimeType });
-          const durationMs = Date.now() - startedAtRef.current;
-          stream.getTracks().forEach((t) => t.stop());
-          if (!disposed) onSend(blob, durationMs);
-        };
-        recorder.start();
-        startedAtRef.current = Date.now();
-        if (!disposed) setState("recording");
-      } catch {
-        if (!disposed) {
-          setState("error");
-          setError("Couldn't access your mic/camera. Check permissions.");
-        }
-      }
-    })();
-
-    return () => {
-      disposed = true;
-      mediaRef.current?.getTracks().forEach((t) => t.stop());
-      mediaRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, initialStream]);
-
-  // Elapsed timer while recording.
-  useEffect(() => {
-    if (state !== "recording") return;
-    const id = window.setInterval(() => setElapsed(Date.now() - startedAtRef.current), 200);
-    return () => window.clearInterval(id);
-  }, [state]);
-
-  const stopAndSend = () => {
-    const recorder = recorderRef.current;
-    if (recorder && recorder.state !== "inactive") {
-      finishedRef.current = false; // let onstop fire onSend
-      try {
-        recorder.stop();
-      } catch {
-        onCancel();
-      }
-    } else {
-      onCancel();
-    }
-  };
-
-  const sec = Math.floor(elapsed / 1000);
-  const mm = String(Math.floor(sec / 60)).padStart(2, "0");
-  const ss = String(sec % 60).padStart(2, "0");
-
-  return (
-    <div className="modal-in flex items-center gap-3 rounded-2xl border border-danger/30 bg-pop/95 px-3 py-2 shadow-lg">
-      {isVideo && state === "recording" ? (
-        <video
-          ref={videoRef}
-          playsInline
-          muted
-          className="h-16 w-12 shrink-0 rounded-lg bg-black object-cover"
-        />
-      ) : (
-        <span
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
-            state === "error" ? "bg-hover-2 text-mist" : "bg-danger/20 text-danger"
-          }`}
-        >
-          {isVideo ? <VideoGlyph /> : <MicGlyph />}
-        </span>
-      )}
-
-      <div className="min-w-0 flex-1">
-        {state === "error" ? (
-          <p className="text-sm text-danger">{error || "Couldn't start recording"}</p>
-        ) : (
-          <>
-            <div className="flex items-center gap-2 text-sm font-semibold text-ink">
-              {state === "recording" && (
-                <span className="relative flex h-2.5 w-2.5">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
-                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
-                </span>
-              )}
-              {isVideo ? "Recording video message" : "Recording voice message"}
-              {state === "recording" && (
-                <span className="tabular-nums text-mist">
-                  {mm}:{ss}
-                </span>
-              )}
-            </div>
-            <div className="mt-0.5 text-xs text-fog">
-              {state === "starting" ? "Getting ready…" : "Tap send when you're done"}
-            </div>
-          </>
-        )}
-      </div>
-
-      <button
-        onClick={onCancel}
-        aria-label="Cancel recording"
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
-      >
-        <CloseGlyph />
-      </button>
-      {state === "recording" && (
-        <button
-          onClick={stopAndSend}
-          aria-label="Send recording"
-          className="flex h-9 items-center gap-1 rounded-full bg-accent px-3 text-sm font-semibold text-white glow-accent transition-transform hover:scale-105 active:scale-95"
-        >
-          <SendGlyph />
-          <span className="hidden sm:inline">Send</span>
-        </button>
-      )}
-    </div>
-  );
-}
+  /** The composer's drag-left arm state: release will cancel, not send. */
+  cancelArmed?: boolean;
+};
 
 function MicGlyph() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
       <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
       <line x1="12" y1="19" x2="12" y2="22" />
@@ -267,15 +567,27 @@ function MicGlyph() {
 }
 function VideoGlyph() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <path d="m22 8-6 4 6 4V8Z" />
       <rect x="2" y="6" width="14" height="12" rx="2" />
     </svg>
   );
 }
-function SendGlyph() {
+function FlipGlyph() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z" /></svg>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20 7h-9a5 5 0 0 0 0 10h1" />
+      <path d="M17 4l3 3-3 3" />
+      <path d="M4 17h9a5 5 0 0 0 0-10h-1" />
+      <path d="M7 20l-3-3 3-3" />
+    </svg>
+  );
+}
+function FlipSpinner() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="animate-spin">
+      <path d="M21 12a9 9 0 1 1-6.2-8.56" />
+    </svg>
   );
 }
 function CloseGlyph() {

@@ -144,6 +144,20 @@ export function ChatListSidebar({
 
   const contactCount = contacts?.length ?? 0;
 
+  /**
+   * Pinned chats get their reorderable strip only on the full, unfiltered
+   * inbox. The reorder request must contain the caller's COMPLETE pinned set,
+   * which a search/archive/folder view never shows; a pinned-but-archived chat
+   * is also invisible here, so the strip is disabled while one exists (pinned
+   * archived chats keep their plain row behaviour in the archive view instead).
+   */
+  const showPinnedReorder =
+    tab === "chats" &&
+    folder === "inbox" &&
+    !q &&
+    chats.some((c) => c.isPinned) &&
+    !chats.some((c) => c.isPinned && c.isArchived);
+
   const openChat = (id: string) => {
     // Return to the Chats list so the thread you just opened is highlighted.
     setTab("chats");
@@ -352,6 +366,7 @@ export function ChatListSidebar({
                 activeId={activeId}
                 onSelect={onSelect}
                 onOpen={onOpen}
+                reorderPinned={showPinnedReorder}
               />
             )}
 

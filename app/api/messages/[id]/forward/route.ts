@@ -45,6 +45,9 @@ export async function POST(
     if (result.reason === "source-not-found" || result.reason === "source-forbidden") {
       return notFound("Message");
     }
+    if (result.reason === "source-timed") {
+      return NextResponse.json({ error: "Timed media can't be forwarded" }, { status: 403 });
+    }
     return forbidden();
   }
 

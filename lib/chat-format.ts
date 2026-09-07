@@ -141,6 +141,11 @@ export interface ChatSummary {
   lastMessageAt: string | null;
   createdAt: string;
   isPinned: boolean | null;
+  /**
+   * The user's 1-based position inside their own pinned section, or null.
+   * Pinned chats sort by this (not by recency) once it is set.
+   */
+  pinnedOrder: number | null;
   isMuted: boolean | null;
   isArchived: boolean | null;
   folder: string | null;
@@ -200,6 +205,12 @@ export interface ChatLastMessage {
   senderName: string | null;
   /** True when the viewer sent it (renders as "You: …"). */
   isMine: boolean;
+  /**
+   * True when the newest message is timed media that nobody has opened yet.
+   * Its caption/content is withheld until open, so the preview shows a typed
+   * "Timed photo / video" label instead of leaking text.
+   */
+  isTimed?: boolean;
 }
 
 /**
@@ -223,6 +234,13 @@ export function lastMessagePreview(
   if (last.type === "system") {
     const notice = last.content?.replace(/\s+/g, " ").trim();
     return notice || null;
+  }
+
+  // An unopened timed message hides its caption until someone opens it; the
+  // list still has to say SOMETHING, so it is labelled like the media it holds.
+  if (last.isTimed && !last.content) {
+    const timed = `Timed ${mediaLabel(last.type).toLowerCase()}`;
+    return last.isMine ? `You: ${timed}` : timed;
   }
 
   const body = last.content?.trim()
@@ -441,6 +459,17 @@ export interface MessageRow {
    */
   isForwarded: boolean;
   createdAt: string;
+  /**
+   * Timed / self-destructing media: how long the content stays viewable after
+   * the first participant opens it. Null on ordinary messages.
+   */
+  timedSeconds: number | null;
+  /**
+   * When the first participant opened a timed message (server-stamped). Until
+   * this is set, media servers withhold the attachment bytes from everyone;
+   * after `timedSeconds` from it, the message is removed entirely.
+   */
+  timedOpenedAt: string | null;
   senderUsername: string | null;
   senderName: string | null;
   senderImage: string | null;

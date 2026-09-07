@@ -20,6 +20,7 @@ import {
 import {
   APP_ICON_HUES,
   MAX_SAVED_ACCOUNTS,
+  MESSAGE_COLORS,
   NAME_COLORS,
   NAME_COLORS_DAY,
   WALLPAPERS,
@@ -29,6 +30,7 @@ import {
   type AppIconId,
   type AutoDeleteAway,
   type ChatListView,
+  type MessageColorId,
   type MessageCorners,
   type MicDevice,
   type NameColorId,
@@ -532,6 +534,44 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
                 />
               ))}
             </div>
+          </div>
+          <div>
+            <div className="mb-2 text-sm font-medium text-ink">Message color</div>
+            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Message color">
+              {(Object.keys(MESSAGE_COLORS) as MessageColorId[]).map((id) => {
+                const c = MESSAGE_COLORS[id];
+                const selected = prefs.messageColor === id;
+                return (
+                  <button
+                    key={id}
+                    onClick={() => setPrefs({ messageColor: id })}
+                    role="radio"
+                    aria-checked={selected}
+                    aria-label={c.label}
+                    title={c.label}
+                    className={`flex h-14 items-center justify-center rounded-xl border transition-shadow ${
+                      selected ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-line-strong"
+                    }`}
+                    style={{
+                      // Preview in the theme actually on screen so the swatch
+                      // shows exactly how the message will read.
+                      backgroundImage: night ? `linear-gradient(180deg, ${c.night[0]} 0%, ${c.night[1]} 100%)` : undefined,
+                      backgroundColor: night ? undefined : c.day,
+                    }}
+                  >
+                    <span
+                      className="rounded-md px-2 py-0.5 text-[12px] font-semibold leading-tight"
+                      style={{ color: night ? c.nightText : c.dayText }}
+                    >
+                      Aa
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1 text-[12px] leading-snug text-fog">
+              Colour of your outgoing messages. Every choice keeps the text readable in Day and Night.
+            </p>
           </div>
           <button onClick={onThemes} className="w-full text-left text-sm text-accent">
             Browse wallpapers

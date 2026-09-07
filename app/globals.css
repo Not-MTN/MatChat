@@ -69,6 +69,14 @@
   --mc-peer-8: #5ddb6d;
   --mc-peer-9: #f6c344;
   --mc-peer-10: #8a7bff;
+
+  /* User-selected outgoing-bubble colour (see lib/app-prefs.ts MESSAGE_COLORS).
+     Set inline by applyPrefsToDocument; these are the defaults painted before
+     the client applies saved preferences, so the server render never flashes a
+     wrong colour. Both ends of the night gradient stay ≥4.5:1 with white text. */
+  --mc-out-bubble-from: #0b7f63;
+  --mc-out-bubble-to: #096851;
+  --mc-out-bubble-day: #effdde;
 }
 
 html,
@@ -292,39 +300,55 @@ body.day-mode .bubble-in {
   background: var(--color-bubble-in);
   box-shadow: 0 1px 2px rgba(16, 35, 47, 0.15);
 }
-/* Outgoing message bubble — teal-to-green gradient at night; in day mode the
-   flat pale green Telegram uses, with dark text and green meta. */
+/* Outgoing message bubble — the colour is user-selectable (Settings → Chat
+   settings → Message colour). It paints a deep, saturated gradient at night with
+   white text, and a pale pastel fill by day with near-black text; the textual
+   pairing is chosen in lib/app-prefs.ts so every option stays readable in both
+   themes. */
 .bubble-out {
-  background: linear-gradient(180deg, #10B981 0%, #14B8A6 100%);
+  background: linear-gradient(
+    180deg,
+    var(--mc-out-bubble-from, #0b7f63) 0%,
+    var(--mc-out-bubble-to, #096851) 100%
+  );
   color: var(--color-out-ink);
 }
 html.day .bubble-out,
 body.day-mode .bubble-out {
-  background: var(--color-sent);
+  background: var(--mc-out-bubble-day, var(--color-sent));
   box-shadow: 0 1px 2px rgba(16, 35, 47, 0.15);
 }
 /* Anything nested in an outgoing bubble that used `text-accent` (links,
-   mentions, reply quotes) reads as green on the light-green bubble, the way
-   Telegram tints own-message accents. */
+   mentions, reply quotes) reads as the bubble's own meta colour on the pale
+   day fill — the way Telegram tints own-message accents. */
 html.day .bubble-out .text-accent,
 body.day-mode .bubble-out .text-accent {
-  color: #3c7940;
+  color: var(--color-out-meta);
 }
 html.day .bubble-out .bg-accent,
 body.day-mode .bubble-out .bg-accent {
-  background-color: #4fae4e;
+  background-color: var(--color-out-meta);
+}
+/* Night mode: the chat's teal accent is unreadable on a coloured bubble, so
+   on your own messages the accent (mentions, links) falls back to a bright
+   white — the underline still marks it as interactive. */
+html.dark .bubble-out .text-accent {
+  color: rgba(255, 255, 255, 0.92);
+}
+html.dark .bubble-out .bg-accent {
+  background-color: rgba(255, 255, 255, 0.22);
 }
 /* Sender names inside an outgoing bubble never render (own messages), but the
-   reply quote well does: give it a green tint on day mode instead of a
-   black wash so it matches the bubble. */
+   reply quote well does: give it a tint of the bubble's meta colour on day
+   mode instead of a black wash so it matches the bubble. */
 html.day .bubble-out .reply-quote,
 body.day-mode .bubble-out .reply-quote {
-  background: rgba(79, 174, 78, 0.12);
-  box-shadow: inset 3px 0 0 #4fae4e;
+  background: color-mix(in srgb, var(--color-out-meta) 12%, transparent);
+  box-shadow: inset 3px 0 0 var(--color-out-meta);
 }
 html.day .bubble-out .reply-quote:hover,
 body.day-mode .bubble-out .reply-quote:hover {
-  background: rgba(79, 174, 78, 0.2);
+  background: color-mix(in srgb, var(--color-out-meta) 20%, transparent);
 }
 html.day .bubble-in .reply-quote,
 body.day-mode .bubble-in .reply-quote {
@@ -344,25 +368,25 @@ body.day-mode .bubble-in .media-well {
 }
 html.day .bubble-out .media-well,
 body.day-mode .bubble-out .media-well {
-  background: rgba(79, 174, 78, 0.12);
-  border-color: rgba(79, 174, 78, 0.3);
+  background: color-mix(in srgb, var(--color-out-meta) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-out-meta) 30%, transparent);
 }
 html.day .bubble-out .media-well:hover,
 body.day-mode .bubble-out .media-well:hover {
-  background: rgba(79, 174, 78, 0.2);
+  background: color-mix(in srgb, var(--color-out-meta) 20%, transparent);
 }
 html.day .bubble-out .media-btn,
 body.day-mode .bubble-out .media-btn {
-  background: #4fae4e;
+  background: var(--color-out-meta);
   color: #fff;
 }
 html.day .bubble-out .media-track,
 body.day-mode .bubble-out .media-track {
-  background: rgba(79, 174, 78, 0.25);
+  background: color-mix(in srgb, var(--color-out-meta) 25%, transparent);
 }
 html.day .bubble-out .media-fill,
 body.day-mode .bubble-out .media-fill {
-  background: #4fae4e;
+  background: var(--color-out-meta);
 }
 html.day .bubble-in .media-track,
 body.day-mode .bubble-in .media-track {
@@ -558,23 +582,23 @@ body.day-mode .bubble-in .reaction-pill.mine:hover {
 }
 html.day .bubble-out .reaction-pill,
 body.day-mode .bubble-out .reaction-pill {
-  background: #cef0ba;
+  background: color-mix(in srgb, var(--color-out-meta) 14%, #ffffff);
   border-color: transparent;
-  color: #3c7940;
+  color: var(--color-out-meta);
 }
 html.day .bubble-out .reaction-pill:hover,
 body.day-mode .bubble-out .reaction-pill:hover {
-  background: #b5e0a4;
+  background: color-mix(in srgb, var(--color-out-meta) 22%, #ffffff);
 }
 html.day .bubble-out .reaction-pill.mine,
 body.day-mode .bubble-out .reaction-pill.mine {
-  background: #4fae4e;
+  background: var(--color-out-meta);
   border-color: transparent;
   color: #fff;
 }
 html.day .bubble-out .reaction-pill.mine:hover,
 body.day-mode .bubble-out .reaction-pill.mine:hover {
-  background: #3f9d4b;
+  background: color-mix(in srgb, var(--color-out-meta) 88%, #000000);
 }
 html.day .reaction-pill .pill-count,
 body.day-mode .reaction-pill .pill-count {

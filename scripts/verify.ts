@@ -3671,7 +3671,7 @@ async function main() {
     );
   }
 
-  section("19. Timed media: server-side expiry, first-open clock, no forwards");
+  section("19. Timed media: recipient-owned clock, server-side expiry, no forwards");
 
   {
     const [timedSender] = await db
@@ -3698,29 +3698,84 @@ async function main() {
       timedSeconds: 30,
     });
 
-    // Until someone opens it, EVERYONE (sender included) sees a locked row: no
-    // caption, no attachment metadata — the bytes only exist server-side.
-    const lockedForSender = await getMessageForUser(db, timed.id, timedSender.id);
+    // The sender is never locked out of their own media. It is their content,
+    // and — the whole point — looking at it must not spend the single viewing
+    // window they gave away.
+    const senderView = await getMessageForUser(db, timed.id, timedSender.id);
     check(
-      lockedForSender?.timedSeconds === 30 &&
-        lockedForSender?.timedOpenedAt === null &&
-        lockedForSender?.content === null &&
-        lockedForSender?.attachments.length === 0,
-      "an unopened timed message is locked for its own sender"
+      senderView?.timedSeconds === 30 &&
+        senderView?.timedOpenedAt === null &&
+        senderView?.content === "classified caption" &&
+        senderView?.attachments.length === 1,
+      "an unopened timed message is readable by its own sender, clock still idle"
     );
+
+    // The recipient, meanwhile, is shown the locked row: no caption, no
+    // attachment metadata — the bytes only exist server-side until they open it.
     const lockedForPeer = await getMessageForUser(db, timed.id, timedPeer.id);
     check(
       lockedForPeer?.content === null && lockedForPeer?.attachments.length === 0,
-      "…and locked for every other participant too"
+      "…and stays sealed for the recipient until they open it"
     );
 
     // A stranger cannot read or open it.
     const stranger = await getMessageForUser(db, timed.id, timedPeer2.id);
     check(stranger === null, "a non-participant cannot even see the timed row");
 
-    // First open: stamps the clock once, returns the revealed row.
+    // Sealed text must not leak through search either — same exemption for the
+    // sender, who could see it in the thread anyway.
+    check(
+      (await searchMessages(db, timedPeer.id, "classified", 10)).length === 0,
+      "search cannot surface a sealed timed caption to the recipient"
+    );
+    check(
+      (await searchMessages(db, timedSender.id, "classified", 10)).length === 1,
+      "…but the sender can still find the media they sent"
+    );
+
+    // THE REGRESSION THIS SECTION EXISTS FOR: the sender opening their own
+    // message used to stamp the one shared clock, so glancing at what you just
+    // sent silently burned the recipient's window — the media expired before
+    // anybody else ever saw it.
+    const senderOpen = await openTimedMedia(db, timed.id, timedSender.id);
+    check(senderOpen.ok, "the sender can re-open their own timed media");
+    check(senderOpen.ok && senderOpen.started === false, "…and that open starts no countdown");
+    const afterSenderOpen = await db
+      .select({ timedOpenedAt: schema.messages.timedOpenedAt })
+      .from(schema.messages)
+      .where(eq(schema.messages.id, timed.id));
+    check(
+      afterSenderOpen[0]?.timedOpenedAt === null,
+      "the sender's open leaves timedOpenedAt untouched in the database"
+    );
+
+    // Which means the media is still patiently waiting for the recipient: with
+    // no clock running there is nothing for the sweep to collect.
+    const premature = await expireTimedMedia(db, chatT);
+    check(premature.removed === 0, "a sender-only open is never swept as expired");
+    check(
+      (await getMessageForUser(db, timed.id, timedPeer.id)) !== null,
+      "…and the recipient's copy is still there to be opened"
+    );
+
+    // Sidebar previews follow the thread: the sender sees their own caption,
+    // the recipient sees the typed label.
+    const senderChats = await listChatsForUser(db, timedSender.id);
+    const peerChats = await listChatsForUser(db, timedPeer.id);
+    check(
+      lastMessagePreview(senderChats.find((c) => c.id === chatT)?.lastMessage ?? null, "direct") ===
+        "You: classified caption",
+      "the sender's chat list shows their own timed caption"
+    );
+    check(
+      lastMessagePreview(peerChats.find((c) => c.id === chatT)?.lastMessage ?? null, "direct") ===
+        "Timed photo",
+      "…while the recipient's shows the sealed label"
+    );
+
+    // First RECIPIENT open: stamps the clock once, returns the revealed row.
     const opened = await openTimedMedia(db, timed.id, timedPeer.id);
-    check(opened.ok && opened.ok === true, "openTimedMedia returns the revealed message");
+    check(opened.ok && opened.started === true, "the recipient's open is the one that starts the countdown");
     if (opened.ok) {
       check(
         opened.message.content === "classified caption" &&
@@ -3731,10 +3786,13 @@ async function main() {
       );
     }
 
-    // A second participant (the sender) opening must not restart the clock —
-    // and everyone else now sees the content for the remaining window.
+    // A later opener never restarts it — and is told it started nothing, which
+    // is what keeps the route from broadcasting a pointless frame.
     const openedAgain = await openTimedMedia(db, timed.id, timedSender.id);
-    check(openedAgain.ok, "a later opener is allowed while the window is live");
+    check(
+      openedAgain.ok && openedAgain.started === false,
+      "a later open is allowed while the window is live and restarts nothing"
+    );
     if (opened.ok && openedAgain.ok) {
       check(
         openedAgain.message.timedOpenedAt === opened.message.timedOpenedAt,
@@ -3781,6 +3839,18 @@ async function main() {
       .from(schema.attachments)
       .where(eq(schema.attachments.messageId, doomed.id));
     check(sweptRows.length === 0, "…and its attachment rows were released");
+
+    // Once the recipient has spent the window it is closed for the sender too —
+    // the row is gone for everybody, not "still mine".
+    await db
+      .update(schema.messages)
+      .set({ timedOpenedAt: new Date(Date.now() - 40_000) })
+      .where(eq(schema.messages.id, timed.id));
+    const afterWindow = await openTimedMedia(db, timed.id, timedSender.id);
+    check(
+      afterWindow.ok === false && afterWindow.reason === "expired",
+      "an expired timed message cannot be re-opened by its sender either"
+    );
   }
 
   section("20. Pinned chats: server-enforced cap of 5 and persisted order");

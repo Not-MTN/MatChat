@@ -165,6 +165,7 @@ export const MessageGroup = React.memo(function MessageGroup({
               <Bubble
                 message={m}
                 mine={mine}
+                group={!!group}
                 createdAt={m.createdAt}
                 editedAt={m.editedAt}
                 top={isBurst}
@@ -294,6 +295,7 @@ function DayPill({ iso }: { iso: string }) {
 export const Bubble = React.memo(function Bubble({
   message,
   mine,
+  group,
   createdAt,
   editedAt,
   top,
@@ -318,6 +320,8 @@ export const Bubble = React.memo(function Bubble({
 }: {
   message: MessageRow;
   mine: boolean;
+  /** Multi-person chat: changes only how a few labels are worded. */
+  group?: boolean;
   createdAt: string;
   editedAt: string | null;
   top: boolean;
@@ -411,11 +415,20 @@ export const Bubble = React.memo(function Bubble({
     !message.content &&
     !message.replyTo;
 
-  // Timed/self-destructing media. Before the first open the server sends the
-  // row with the content withheld (locked tile); after the open the same row
-  // carries the real attachment plus the one shared countdown.
+  // Timed/self-destructing media. Before anybody opens it the server sends the
+  // row with the content withheld (locked tile); after a recipient opens it the
+  // same row carries the real attachment plus the one shared countdown.
+  //
+  // The sender is never locked out of their own media: the server keeps sending
+  // them the attachment (it is their content, and looking at it does not spend
+  // the recipient's single viewing window), so `attachments.length` is the real
+  // signal for "the bytes are still withheld from ME". Rendering off that
+  // instead of off `mine` means a stale client that still holds a locked row
+  // shows the tile rather than an empty bubble.
   const isTimedMedia = !deleted && !!message.timedSeconds && !stickerOnly;
-  const timedLocked = isTimedMedia && !message.timedOpenedAt;
+  const timedLocked = isTimedMedia && message.attachments.length === 0;
+  /** Mine, revealed, but nobody else has opened it yet: no clock is running. */
+  const timedWaiting = isTimedMedia && !message.timedOpenedAt && !timedLocked;
   const timedKind =
     message.type === "video"
       ? "video"
@@ -535,6 +548,11 @@ export const Bubble = React.memo(function Bubble({
                 seconds={message.timedSeconds ?? 0}
                 onExpired={onTimedExpired}
               />
+            </span>
+          ) : timedWaiting ? (
+            <span className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-mist">
+              <TimerGlyph />
+              {group ? "Timer starts when someone views it" : "Timer starts when they view it"}
             </span>
           ) : null}
           <MessageAttachments
@@ -935,7 +953,11 @@ function TimedCountdown({
     return () => window.clearInterval(id);
   }, [expiresAt, onExpired]);
 
-  return <span className="tabular-nums">{remaining}s</span>;
+  return (
+    <span className="tabular-nums" data-timed-countdown="">
+      {remaining}s
+    </span>
+  );
 }
 
 function TimerGlyph() {

@@ -3087,6 +3087,93 @@ async function main() {
     g.fetch = realFetch;
   }
 
+  {
+    // ══ HOLD-TO-RECORD + MEDIA EDITING (the original-spec recorder work) ═════
+    section("16. Hold-to-record, image editor and video trim (structure)");
+
+    const windowSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    const recorderSrc = readFileSync(
+      new URL("../components/chat/RecorderBar.tsx", import.meta.url),
+      "utf8"
+    );
+    const composerSrc = readFileSync(
+      new URL("../components/chat/AttachmentComposer.tsx", import.meta.url),
+      "utf8"
+    );
+    const mediaSrc = readFileSync(
+      new URL("../components/chat/MessageMedia.tsx", import.meta.url),
+      "utf8"
+    );
+    const { MAX_VOICE_SECONDS, MAX_VIDEO_MESSAGE_SECONDS } = await import(
+      "../components/chat/RecorderBar"
+    );
+
+    check(
+      MAX_VOICE_SECONDS === 60 && MAX_VIDEO_MESSAGE_SECONDS === 60,
+      "voice and video messages share the same 60s cap",
+      `voice ${MAX_VOICE_SECONDS}s, video ${MAX_VIDEO_MESSAGE_SECONDS}s`
+    );
+    check(
+      windowSrc.includes("ref={recorderBarRef}") &&
+        windowSrc.includes("cancelArmed={cancelArmed}") &&
+        windowSrc.includes("onPointerDown={holdStart}") &&
+        windowSrc.includes("onPointerUp={holdEnd}") &&
+        windowSrc.includes("onLostPointerCapture={holdEnd}"),
+      "ChatWindow drives the recorder bar from a press-and-hold gesture",
+      "ref + cancelArmed + pointer capture are wired"
+    );
+    check(
+      windowSrc.includes("setPointerCapture(") &&
+        !windowSrc.includes('startRecording("voice")'),
+      "the composer records via pointer capture, not a tap-to-start call",
+      "no leftover onClick recording path"
+    );
+    check(
+      recorderSrc.includes("pendingRelease") &&
+        recorderSrc.includes("sentRef.current = true"),
+      "RecorderBar handles a release/cancel that lands mid-start without races",
+      "pendingRelease queues a send; sentRef suppresses the onstop send on cancel"
+    );
+    check(
+      recorderSrc.includes("scaleX(-1)") &&
+        recorderSrc.includes("facingMode: facing"),
+      "live preview mirrors front-camera capture; the recorded stream is not",
+      "mirrored, and the flip re-requests the stream on the same recorder"
+    );
+    check(
+      windowSrc.includes("function AttachmentComposer") === false &&
+        windowSrc.includes("from \"./AttachmentComposer\"") &&
+        windowSrc.trim().split("\n").length < 2000,
+      "the staged-attachment sheet (and line count) live outside ChatWindow",
+      `${windowSrc.trim().split("\n").length} lines`
+    );
+    check(
+      composerSrc.includes("ImageEditor") &&
+        composerSrc.includes('aria-label={`Edit ${file.name}`}') &&
+        composerSrc.includes("onReplace("),
+      "staged photos can be edited and the edited copy replaces the original",
+      "image editor wired into the confirm sheet"
+    );
+    check(
+      composerSrc.includes("VideoTrimmer") &&
+        composerSrc.includes("Preview and trim") &&
+        composerSrc.includes("onSave={(blob, mime)"),
+      "staged videos get a preview/trim sheet whose result replaces the original",
+      "re-encode + swap wired"
+    );
+    check(
+      mediaSrc.includes('case "video_message"') &&
+        mediaSrc.includes("rounded-full") &&
+        mediaSrc.includes("aspect-square") &&
+        !mediaSrc.includes("aspect-[3/4]"),
+      "sent video messages render as a perfect circle (cover-cropped)",
+      "rounded-full aspect-square bubble, no letterboxed box"
+    );
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

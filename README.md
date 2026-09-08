@@ -89,6 +89,7 @@ Everything an operator needs, in `docs/`:
 | --- | --- |
 | [`EMAIL_SETUP.md`](docs/EMAIL_SETUP.md) | Provider setup (Resend / Postmark / SendGrid / local outbox), what the verification and reset tokens are, and the rate limits around them |
 | [`FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md) | Backends, the **bucket CORS rule** direct uploads need, and what happens when no object store is configured |
+| [`OBSERVABILITY.md`](docs/OBSERVABILITY.md) | Log format, `MATCHAT_LOG_LEVEL`, how `requestId` correlation is bound, what the logger refuses to print, and how to read the in-process counters |
 | [`JOB_SCHEDULING.md`](docs/JOB_SCHEDULING.md) | The maintenance cron on Vercel, containers and locally; the lease, the status codes, and how to tell a job is actually running |
 | [`PUSH_NOTIFICATIONS_SETUP.md`](docs/PUSH_NOTIFICATIONS_SETUP.md) | VAPID keys and how delivery is tracked |
 | [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |

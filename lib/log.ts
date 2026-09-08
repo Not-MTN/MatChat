@@ -16,14 +16,19 @@
  * misses the field someone added last week.
  *
  * ── CORRELATION ─────────────────────────────────────────────────────────────
- * `requestId` is minted (or accepted, from a trusted upstream proxy) once per
- * request in proxy.ts and carried through the AsyncLocalStorage in this module,
- * so a log line written 40 calls deep — inside a query helper, inside a push
- * fan-out — is attributable to the request that caused it without any function
- * in between having to thread a parameter.
+ * `requestId` is minted (or adopted from an upstream `x-request-id`) once per
+ * request by `enterRequestScope`, which `resolveSession` calls — the first line of
+ * nearly every API route — and is then carried by the AsyncLocalStorage in this
+ * module. So a line written 40 calls deep, inside a query helper or a push
+ * fan-out, is attributable to the request that caused it without any function in
+ * between having to thread a parameter. The four routes that answer without a
+ * session (`/api/health`, `/api/cron/cleanup`, `/api/migrate`, the Better Auth
+ * catch-all) call `enterRequestScope` themselves. There is no proxy involved: Next
+ * runs it before the handler and possibly in another process, so an id minted there
+ * could not be carried here by anything except a header round-trip.
  *
  * ── METRICS ─────────────────────────────────────────────────────────────────
- * Counters live in `metrics` because a serverless process is not a good place
+ * Counters live in `counters`/`timings` because a serverless process is not a good place
  * to keep a histogram (it is frozen between invocations and dies eventually),
  * but they are cheap to emit and turn a log search into a rate. Anything that
  * needs to survive a restart belongs in an external sink, and this module is
@@ -94,21 +99,31 @@ export function requestIdFor(req: { headers: { get(name: string): string | null 
  * runs after it in this request's execution, which is exactly the span we care
  * about: the handler body, its queries, its fan-out.
  *
- * Two consequences worth stating plainly, because they are the reason this is safe
- * rather than merely convenient:
- *  • it is IDEMPOTENT — a route that calls three gated helpers keeps one id, since
- *    generating a new one on each call would make the log unreadable;
- *  • nothing outside the request's own async execution inherits it, and there is no
- *    long-lived scope to leak into: the job loop mints its own id per run.
+ * Idempotency is per REQUEST OBJECT, not per async context, and that distinction is
+ * the whole design:
+ *  • a route that calls three gated helpers must log under one id, so the id is
+ *    memoised on the request (WeakMap — the entry dies with the request);
+ *  • `enterWith` binds the *current* execution context, so on any runtime that
+ *    handles consecutive invocations in one context (a warm Lambda/Node function
+ *    reused across requests; a test or harness that awaits handlers in a row) an
+ *    id inherited from the previous request would otherwise be reused and this
+ *    process's logs would attribute one user's lines to another. Re-binding from
+ *    the memo keyed on `req` makes that impossible: whoever is running decides the
+ *    id, and only they see it again.
  *
  * The id is deliberately NOT echoed on responses: adding a header to 63 route files
  * for a debugging nicety is the kind of change that rots, and the proxy cannot
  * post-process a response it never sees.
  */
+const scopeMemo = new WeakMap<object, string>();
+
 export function enterRequestScope(req: { headers: { get(name: string): string | null } }): string {
-  const existing = store.getStore()?.requestId;
-  if (existing) return existing;
-  const requestId = requestIdFor(req);
+  const key = req as unknown as object;
+  let requestId = scopeMemo.get(key);
+  if (requestId === undefined) {
+    requestId = requestIdFor(req);
+    scopeMemo.set(key, requestId);
+  }
   store.enterWith({ requestId });
   return requestId;
 }
@@ -128,7 +143,20 @@ export function withRequestId<T>(requestId: string, fn: () => T): T {
   return store.run({ requestId }, fn);
 }
 
-function scrubValue(value: unknown, keyHint?: string): unknown {
+/**
+ * Depth bound for the walk below.
+ *
+ * `logger` promises never to throw, and a cyclic object (a driver error holding a
+ * reference to its own client, a request reachable through `body.req`) would
+ * otherwise recurse until the stack dies — turning a *handled* error into an
+ * unhandled one at exactly the moment the code is trying to report a failure. A cap
+ * is enough and cheaper than a visited-set: no diagnostic worth reading nests six
+ * levels deep, and a cycle exceeds the cap by definition.
+ */
+const MAX_SCRUB_DEPTH = 6;
+
+function scrubValue(value: unknown, keyHint?: string, depth = 0): unknown {
+  if (depth > MAX_SCRUB_DEPTH) return "[truncated]";
   if (keyHint && PRIVATE_VALUE_KEYS.has(keyHint)) return "[redacted]";
   if (typeof value === "string") {
     const trimmed = value;
@@ -136,9 +164,15 @@ function scrubValue(value: unknown, keyHint?: string): unknown {
     // Cap: a stack trace or a page of HTML in every line buries the signal.
     return trimmed.length > 800 ? `${trimmed.slice(0, 800)}…` : trimmed;
   }
-  if (Array.isArray(value)) return value.slice(0, 20).map((v) => scrubValue(v));
+  if (Array.isArray(value)) return value.slice(0, 20).map((v) => scrubValue(v, undefined, depth + 1));
   if (value instanceof Error) {
-    return { name: value.name, message: scrubValue(value.message, "message") as string };
+    // No key hint here, on purpose. `message` is in PRIVATE_VALUE_KEYS because a
+    // field called `message` on this app is a chat body; an *Error's* message is
+    // developer text, and redacting it turned every `{ error: err }` field into
+    // `{"name":"Error","message":"[redacted]"}` — a log line that says a thing
+    // failed and refuses to say why. The value patterns still apply, so an error
+    // that echoes a connection string or a bearer token is gone all the same.
+    return { name: value.name, message: scrubValue(value.message, undefined, depth + 1) as string };
   }
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
@@ -152,7 +186,7 @@ function scrubValue(value: unknown, keyHint?: string): unknown {
         out[k] = v;
         continue;
       }
-      out[k] = SECRET_KEY_RE.test(k) ? "[redacted]" : scrubValue(v, k);
+      out[k] = SECRET_KEY_RE.test(k) ? "[redacted]" : scrubValue(v, k, depth + 1);
     }
     return out;
   }
@@ -178,8 +212,11 @@ function emit(entry: { level: LogLevel; msg: string; code?: string; fields?: Log
     level: entry.level,
     msg: entry.msg,
     ...(entry.code ? { code: entry.code } : {}),
-    ...(store.getStore()?.requestId ? { requestId: store.getStore()!.requestId } : {}),
     ...(entry.fields ? (scrubValue(entry.fields, "fields") as Record<string, unknown>) : {}),
+    // After the caller's fields, on purpose: `requestId` is the key this module owns
+    // and a field named the same (from a forwarded payload, say) must not be able to
+    // re-attribute a line to some other request.
+    ...(store.getStore()?.requestId ? { requestId: store.getStore()!.requestId } : {}),
   };
   const text = JSON.stringify(line);
   if (entry.level === "error") console.error(text);
@@ -201,11 +238,6 @@ export const logger = {
   debug: (msg: string, fields?: LogFields) => log("debug", msg, fields),
   info: (msg: string, fields?: LogFields) => log("info", msg, fields),
   warn: (msg: string, fields?: LogFields) => log("warn", msg, fields),
-  /**
-   * `error` takes the caught value second so the cause chain is flattened into
-   * the line: a Drizzle failure otherwise logs as "Failed query: …" and the
-   * reason (missing table, timeout, TLS) is one `.cause` deep and invisible.
-   */
   /**
    * `error` takes the caught value second so a cause chain is flattened into the
    * line (a Drizzle failure otherwise logs as "Failed query: …" and the actual

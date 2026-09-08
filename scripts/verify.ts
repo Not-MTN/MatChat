@@ -5972,6 +5972,328 @@ async function main() {
     check(pushEnabled() === false, "and with no VAPID keys configured, push is off rather than throwing (this harness sets none)");
   }
 
+  // ══ 29. OBSERVABILITY: REDACTION, CORRELATION, LOG DISCIPLINE (Phase 13) ═══
+  // The logger is the only thing standing between "a request failed while
+  // handling a private message" and a log stream that contains that message, a
+  // session cookie or a reset token. So its rules are asserted here the same way
+  // a query is: by running it and reading what it actually wrote.
+  section("29 · observability: redaction, correlation, log discipline");
+  {
+    const logs = await import("../lib/log");
+    const { logger, metricsSnapshot, increment, timed, requestIdFor, newRequestId, enterRequestScope, currentRequestId, withRequestId } = logs;
+
+    /** Everything the logger wrote while capturing, parsed. A line that is not
+     * valid JSON is kept raw on purpose: the whole point is to catch that. */
+    const emitted: { kind: string; raw: string; line: Record<string, unknown> | null }[] = [];
+    const sinks = { log: console.log, warn: console.warn, error: console.error };
+    const grab = (kind: string) => (...args: unknown[]) => {
+      const raw = args.map((a) => (typeof a === "string" ? a : String(a))).join(" ");
+      let line: Record<string, unknown> | null = null;
+      try {
+        line = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        line = null;
+      }
+      emitted.push({ kind, raw, line });
+    };
+    console.log = grab("log") as typeof console.log;
+    console.warn = grab("warn") as typeof console.warn;
+    console.error = grab("error") as typeof console.error;
+
+    const priorLevel = process.env.MATCHAT_LOG_LEVEL;
+    const priorNodeEnv = process.env.NODE_ENV;
+    // NODE_ENV is typed read-only (@types/node) on purpose — the *server* must not
+    // decide which mode it runs in. A test that needs to see the production default
+    // has to say so loudly, which is what defineProperty is: it also restores the
+    // value as an own property so nothing downstream sees a leftover override.
+    const setNodeEnv = (value: string | undefined) => {
+      Object.defineProperty(process.env, "NODE_ENV", { value, configurable: true, writable: true, enumerable: true });
+    };
+    const circular: Record<string, unknown> = { note: "visible" };
+    circular["self"] = circular;
+
+    try {
+      process.env.MATCHAT_LOG_LEVEL = "debug";
+
+      logger.info("upload rejected", {
+        code: "upload_rejected",
+        session: "sid-abcdefghijklmnop",
+        authorization: "Bearer abcdefghijklmnop",
+        content: "hey, are you free tonight? the whole message body",
+        chatId: "chat_1",
+        bytes: 209715200,
+      });
+      logger.info("job finished", { code: "job_ran", "sessions.expired": 12, "tokens.expired": 3, signins: 0 });
+      logger.info("nested counts", { code: "nested_counts", sessions: { expired: 12 } });
+      logger.info("nested", { code: "nested_ok", detail: { content: "quoted private text", token: "tok_abcdefghijklmnop", chatId: "chat_2" } });
+      logger.warn("driver said", { code: "storage_url_leak", reason: 'connect failed for postgres://appuser:sup3rs3cret@ep-x.pooler.neon.com/db' });
+      logger.info("header echo", { code: "jwt_leak", detail: "issued eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNfyPmZcJ2p5xwXtxiPcxtMonzqQAVokzSa8mV0" });
+      logger.info("blob", { code: "blob_leak", reason: "PUT rejected: blob_abcdefghijklmnopqrstuvwxyz0123456789" });
+      logger.info("long", { code: "capped", stack: "x".repeat(4000) });
+      logger.error("insert failed", new Error("Failed query: insert into messages", { cause: new Error("relation \"messages\" does not exist") }), { code: "db_write_failed" });
+      logger.error("plain object in the error slot", { code: "field_slot_rescued" });
+      logger.debug("debug is on", { code: "debug_visible" });
+      logger.info("cyclic payload", { code: "circular_ok", payload: circular });
+      logger.warn("backend said no", { code: "error_field_readable", error: new Error("ENOSPC: no space left on device, /data is full") });
+      logger.warn("leaky driver", { code: "error_field_still_guarded", error: new Error("connect postgres://user:s3cr3t@host/db failed") });
+    } catch (err) {
+      sinks.log(`  (logger threw: ${String(err)})`);
+    } finally {
+      if (priorLevel === undefined) delete process.env.MATCHAT_LOG_LEVEL;
+      else process.env.MATCHAT_LOG_LEVEL = priorLevel;
+      console.log = sinks.log;
+      console.warn = sinks.warn;
+      console.error = sinks.error;
+    }
+
+    const line = (code: string): Record<string, unknown> | null =>
+      emitted.find((e) => e.line?.code === code)?.line ?? null;
+    const text = (code: string): string => emitted.find((e) => e.line?.code === code)?.raw ?? "";
+
+    check(emitted.length === 14, "the fourteen logger calls produced exactly fourteen lines", `got ${emitted.length}`);
+    const readable = ((line("error_field_readable") ?? {}).error ?? {}) as Record<string, unknown>;
+    check(
+      readable.name === "Error" && String(readable.message).includes("ENOSPC"),
+      "an Error in a field keeps its message: redacting `message` by name had turned every `{ error: err }` into a shrug",
+      JSON.stringify(readable)
+    );
+    const guarded = ((line("error_field_still_guarded") ?? {}).error ?? {}) as Record<string, unknown>;
+    check(
+      guarded.message === "[redacted]",
+      "and that carve-out still cannot smuggle a DSN: the value patterns apply to an error message too",
+      JSON.stringify(guarded)
+    );
+    check(
+      emitted.every((e) => e.line !== null && typeof e.line.ts === "string" && typeof e.line.level === "string" && typeof e.line.msg === "string"),
+      "every line is one JSON object carrying ts/level/msg, so it is greppable without a parser"
+    );
+    check(
+      emitted.every((e) => e.kind === (e.line?.level === "error" ? "error" : e.line?.level === "warn" ? "warn" : "log")),
+      "severity is routed to the matching stream (error/warn/stdout) rather than flattened to one"
+    );
+
+    const rejected = line("upload_rejected");
+    check(rejected?.session === "[redacted]", "a field named `session` is redacted by NAME, not by a list of known values");
+    check(rejected?.authorization === "[redacted]", "and so is `authorization`");
+    check(rejected?.content === "[redacted]", "`content` becomes [redacted]: message bodies never reach the log");
+    check(!text("upload_rejected").includes("free tonight"), "and the body is nowhere in the line, not even partly", text("upload_rejected").slice(0, 60));
+    check(rejected?.chatId === "chat_1" && rejected?.bytes === 209715200, "diagnostic fields an operator needs are untouched");
+
+    const job = line("job_ran") as Record<string, unknown> | null;
+    check(
+      job?.["sessions.expired"] === 12 && job?.["tokens.expired"] === 3 && job?.signins === 0,
+      "numbers under a secret-sounding key survive, which is what keeps the maintenance job's stats readable",
+      "the job returns a flat Record<string, number> for exactly this reason"
+    );
+    check(
+      (line("nested_counts") as Record<string, unknown> | null)?.sessions === "[redacted]",
+      "a nested object under a secret-sounding key is still redacted wholesale: the allowlist errs towards silence, so counts go flat"
+    );
+
+    const nested = line("nested_ok");
+    const nestedDetail = (nested?.detail ?? {}) as Record<string, unknown>;
+    check(nestedDetail.content === "[redacted]" && nestedDetail.token === "[redacted]", "redaction is recursive, so a body buried one level down is still gone");
+    check(nestedDetail.chatId === "chat_2", "and it still does not over-apply next to it");
+
+    check(!text("storage_url_leak").includes("sup3rs3cret"), "a connection string with embedded credentials is redacted inside free text", text("storage_url_leak").slice(0, 80));
+    check(!text("storage_url_leak").includes("appuser"), "and the username goes with it, not just the password");
+    check(line("storage_url_leak")?.reason === "[redacted]", "the whole value is replaced rather than the secret substring cut out, so no shape is revealed");
+    check(!text("jwt_leak").includes("eyJhbGci"), "a JWT pasted into a detail string is redacted");
+    check(!text("blob_leak").includes("blob_abcdefgh"), "a Vercel Blob read-write token is redacted");
+
+    const capped = line("capped") as { stack?: string } | null;
+    check(!!capped?.stack && capped.stack.length === 801 && capped.stack.endsWith("…"), "free text is capped at 800 chars so one stack trace cannot bury the stream", String(capped?.stack?.length));
+
+    const dbErr = String(line("db_write_failed")?.error ?? "");
+    check(
+      dbErr.includes("Failed query: insert into messages") && dbErr.includes('caused by: relation "messages" does not exist'),
+      "the error slot flattens the cause chain, which is where the real reason lives",
+      dbErr.slice(0, 90)
+    );
+    check(line("db_write_failed")?.code === "db_write_failed", "and an object passed in that slot is still read as fields, not filed under `error`");
+
+    // ── level policy ─────────────────────────────────────────────────────────
+    {
+      const seen: string[] = [];
+      const real = { log: console.log, warn: console.warn, error: console.error };
+      const countSink = (kind: "log" | "warn" | "error") => () => {
+        seen.push(kind);
+      };
+      try {
+        console.log = countSink("log");
+        console.warn = countSink("warn");
+        console.error = countSink("error");
+        process.env.MATCHAT_LOG_LEVEL = "error";
+        logger.debug("d", { code: "hidden_debug" });
+        logger.info("i", { code: "hidden_info" });
+        logger.warn("w", { code: "hidden_warn" });
+        logger.error("e", undefined, { code: "shown_error" });
+        check(seen.length === 1 && seen[0] === "error", "MATCHAT_LOG_LEVEL=error silences everything below it");
+        seen.length = 0;
+        process.env.MATCHAT_LOG_LEVEL = "";
+        setNodeEnv("production");
+        logger.debug("d", { code: "prod_debug" });
+        logger.info("i", { code: "prod_info" });
+        check(seen.length === 1, "in production the default level is info: startup chatter needs opting in", `emitted ${seen.length}`);
+        seen.length = 0;
+        setNodeEnv("test");
+        logger.debug("d", { code: "dev_debug" });
+        check(seen.length === 1, "outside production debug is on, because a local failure you cannot see is a day lost");
+      } finally {
+        console.log = real.log;
+        console.warn = real.warn;
+        console.error = real.error;
+        if (priorLevel === undefined) delete process.env.MATCHAT_LOG_LEVEL;
+        else process.env.MATCHAT_LOG_LEVEL = priorLevel;
+        setNodeEnv(priorNodeEnv);
+      }
+    }
+
+    check(
+      process.env.MATCHAT_LOG_LEVEL === priorLevel && process.env.NODE_ENV === priorNodeEnv,
+      "both blocks put the log environment back exactly, so a later section cannot inherit a silenced logger"
+    );
+
+    // ── correlation ids ──────────────────────────────────────────────────────
+    {
+      const req = (id: string | null) => ({ headers: { get: (name: string) => (name === "x-request-id" ? id : null) } });
+      check(requestIdFor(req("abc-123_XYZ.9")) === "abc-123_XYZ.9", "a well-formed upstream x-request-id is adopted, so a proxy's id and our lines agree");
+      check(/^[0-9a-f]{16}$/.test(requestIdFor(req(null))), "with no header the id is minted", requestIdFor(req(null)));
+      check(/^[0-9a-f]{16}$/.test(requestIdFor(req(`${"a".repeat(40)}`))), "an over-long inbound id is replaced rather than truncated", "the point is that nothing arbitrary is copied into every line");
+      check(/^[0-9a-f]{16}$/.test(requestIdFor(req('ok\r\ninjected: yes'))), "CRLF in an inbound id is refused outright", "one newline in an id forges log lines forever");
+      check(/^[0-9a-f]{16}$/.test(requestIdFor(req("<script>"))), "any other shape is replaced, not sanitised");
+      check(newRequestId() !== newRequestId(), "minted ids do not repeat");
+
+      const before = currentRequestId();
+      const id = withRequestId("cafe0000beef0001", () => currentRequestId());
+      check(id === "cafe0000beef0001", "withRequestId publishes the id to everything running inside it");
+      check(currentRequestId() === before, "and takes it away again on the way out");
+
+      const requestA = req("scope-a");
+      const requestB = req("scope-b");
+      check(
+        enterRequestScope(requestA) === "scope-a" && enterRequestScope(requestA) === "scope-a",
+        "one request object keeps one id however many gated helpers it passes through"
+      );
+      check(
+        enterRequestScope(requestB) === "scope-b" && enterRequestScope(requestA) === "scope-a",
+        "a second request in the same process does not inherit the first one's id — the warm-invocation leak enterWith alone would allow",
+        "this is the case that would silently attribute user B's lines to user A"
+      );
+      check(currentRequestId() === "scope-a", "and the id readable 40 calls deep is the one for the request now running");
+
+      const spoofed: { line: Record<string, unknown> | null } = { line: null };
+      const realSink = console.log;
+      try {
+        console.log = (raw: string) => {
+          try {
+            spoofed.line = JSON.parse(raw) as Record<string, unknown>;
+          } catch {
+            spoofed.line = null;
+          }
+        };
+        withRequestId("real-scope-id", () => logger.info("forwarded payload", { code: "spoof_guard", requestId: "attacker-chosen" }));
+      } finally {
+        console.log = realSink;
+      }
+      check(
+        spoofed.line?.requestId === "real-scope-id",
+        "a caller-supplied `requestId` field cannot re-attribute a line: the scope's id is authoritative",
+        JSON.stringify(spoofed.line)?.slice(0, 80)
+      );
+
+      // The reason enterWith is acceptable here rather than run(): concurrent
+      // requests must not read each other's ids. If this ever fails, the whole
+      // correlation story is a lie, so it is asserted rather than assumed.
+      const interleaved = await Promise.all(
+        ["i1", "i2"].map((tag) =>
+          withRequestId(tag, async () => {
+            await Promise.resolve();
+            await Promise.resolve();
+            return currentRequestId();
+          })
+        )
+      );
+      check(interleaved[0] === "i1" && interleaved[1] === "i2", "two scopes interleaved across awaits keep their own ids");
+    }
+
+    // ── metrics ──────────────────────────────────────────────────────────────
+    {
+      increment("phase13.test");
+      increment("phase13.test", 3);
+      const answer = await timed("phase13.timed", async () => 42);
+      const snapshot = metricsSnapshot();
+      check(answer === 42 && snapshot.durations["phase13.timed"]?.count === 1, "timed() measures without swallowing the return value");
+      check(snapshot.counters["phase13.test"] === 4, "increment accumulates by the requested amount");
+      check(snapshot.durations["phase13.timed"]?.maxMs >= 0, "durations carry count/avg/max");
+      for (let i = 0; i < 200; i++) increment(`phase13.series.${i}`);
+      check(Object.keys(metricsSnapshot().counters).length <= 64, "the series count is capped: a client-controlled label cannot grow an in-process map without limit");
+      // Whether a line carries an id depends on what ran before it in this process,
+      // which is not something to assert on. What IS asserted: the key is added by
+      // condition, never as `currentRequestId() ?? ""`, because an empty `requestId`
+      // on every startup line is exactly the noise that makes `requestId=abc123`
+      // grepping useless.
+      check(
+        readFileSync(join(process.cwd(), "lib/log.ts"), "utf8").includes("...(store.getStore()?.requestId ? { requestId:"),
+        "the correlation key is added only when a scope exists, rather than emitted empty"
+      );
+    }
+
+    // ── the durable part: nobody gets to bypass this ─────────────────────────
+    // A policy that lives only in a docblock decays; the next console.log added at
+    // 2am to debug a 500 is the exact line that leaks a token. So the source itself
+    // is the test: server code that wants to talk goes through the logger.
+    {
+      const ROOT = process.cwd();
+      const walk = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+          if (entry.name === "node_modules" || entry.name === ".next" || entry.name.startsWith(".")) continue;
+          const rel = dir ? `${dir}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) out.push(...walk(rel));
+          else if (/\.ts$/.test(entry.name)) out.push(rel);
+        }
+        return out;
+      };
+      const offenders: string[] = [];
+      const scanned: string[] = [];
+      for (const rel of [...walk("lib"), ...walk("app"), "instrumentation.ts"]) {
+        // Client components are allowed to log to the browser; a *route* or a lib
+        // module runs in the request, where the console writes to the deployment log.
+        const source = readFileSync(join(ROOT, rel), "utf8");
+        const isRouteOrLib = rel.startsWith("lib/") || rel.startsWith("app/api/") || rel === "instrumentation.ts";
+        if (!isRouteOrLib) continue;
+        if (rel === "lib/log.ts") continue; // the sink itself
+        scanned.push(rel);
+        if (/console\.(log|info|warn|error|debug|trace|table)\s*\(/.test(source)) offenders.push(rel);
+      }
+      check(scanned.length > 90, "the scan really looked at the server tree", `${scanned.length} files`);
+      check(offenders.length === 0, "no server module calls console.* directly: every line goes through the redacting logger", offenders.slice(0, 5).join(", "));
+      check(readFileSync(join(ROOT, "lib/log.ts"), "utf8").includes("console.error(text)"), "and the logger is where that console call is allowed to live");
+      check(
+        readFileSync(join(ROOT, "lib/log.ts"), "utf8").includes("SECRET_KEY_RE"),
+        "lib/log.ts is named as the sink in this section's docblock: if the rules move, this section moves with them"
+      );
+
+      const api = readFileSync(join(ROOT, "lib/api.ts"), "utf8");
+      check(/enterRequestScope\(req\)/.test(api), "resolveSession binds the correlation id, so every route gated by requireUser/requireSession/requireUnlockedUser gets it for free");
+      const sessionless = ["app/api/health/route.ts", "app/api/cron/cleanup/route.ts", "app/api/migrate/route.ts", "app/api/auth/[...all]/route.ts"];
+      const unbound = sessionless.filter((f) => !readFileSync(join(ROOT, f), "utf8").includes("enterRequestScope(req)"));
+      check(unbound.length === 0, "the routes that answer without a session bind the id by hand instead", unbound.join(", "));
+      check(
+        readFileSync(join(ROOT, "app/api/health/route.ts"), "utf8").includes("metrics: metricsSnapshot()"),
+        "/api/health (diagnostics only) exposes the counters, so a rate can be read without a log pipeline"
+      );
+      const logSrc = readFileSync(join(ROOT, "lib/log.ts"), "utf8");
+      const imports = logSrc.split("\n").filter((l) => l.startsWith("import "));
+      check(
+        imports.length > 0 && imports.every((l) => l.includes('"node:')),
+        "the logger depends on nothing but node builtins, so any module can import it without a cycle",
+        imports.join(" ")
+      );
+    }
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages"]) {

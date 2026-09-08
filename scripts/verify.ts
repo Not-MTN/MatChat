@@ -5823,8 +5823,13 @@ async function main() {
     );
     const winSrc = readFileSync(join(process.cwd(), "components/chat/ChatWindow.tsx"), "utf8");
     check(
-      /sendAttempt\.current\?\.content === content \? sendAttempt\.current\.key/.test(winSrc),
-      "sending the same unsent text again reuses the key"
+      /previous\?\.failed && previous\.content === content \? previous\.key/.test(winSrc),
+      "the same text is replayed only when its send FAILED, not when it is merely still waiting",
+      "with an undo window open, “hey” typed twice is two messages — a replay key is for a lost response, never for a second thought"
+    );
+    check(
+      /sendAttempt\.current = \{ content, key: clientKey, failed: true \}/.test(winSrc),
+      "…and the error handler is what makes an attempt replayable, so retry still dedupes"
     );
     check(
       /onSuccess: \(\) => \{\s*sendAttempt\.current = null/.test(winSrc),

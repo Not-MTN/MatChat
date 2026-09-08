@@ -547,7 +547,7 @@ export function ChatWindow({
    * because a second "hi" after the first one landed is a new message and the
    * server would otherwise treat it as a replay of the old one and drop it.
    */
-  const sendAttempt = useRef<{ content: string; key: string } | null>(null);
+  const sendAttempt = useRef<{ content: string; key: string; failed: boolean } | null>(null);
 
   const submit = () => {
     const content = draft.trim();
@@ -572,8 +572,15 @@ export function ChatWindow({
       return;
     }
 
-    const clientKey = sendAttempt.current?.content === content ? sendAttempt.current.key : crypto.randomUUID();
-    sendAttempt.current = { content, key: clientKey };
+    // The key is reused only for a retry of the SAME text that already failed. A
+    // send that is merely still waiting — sitting in the undo window, or in flight —
+    // is not a failed attempt, and a second identical message typed inside the window
+    // is a second message, not a replay for the server to swallow. Without the
+    // `failed` flag, the delay turns "hey hey" into one "hey".
+    const previous = sendAttempt.current;
+    const clientKey =
+      previous?.failed && previous.content === content ? previous.key : crypto.randomUUID();
+    sendAttempt.current = { content, key: clientKey, failed: false };
 
     // Emptied here rather than on success: with an undo window open the request has
     // not gone out yet, and a composer still holding the text of a send the user
@@ -598,7 +605,10 @@ export function ChatWindow({
         // already offers retry/discard. The optimistic row keeps the key, so both
         // paths — tapping the bubble, or sending the same text again — repeat the
         // same attempt rather than duplicating it.
-        onError: (err) => console.error("send failed:", err),
+        onError: (err) => {
+          sendAttempt.current = { content, key: clientKey, failed: true };
+          console.error("send failed:", err);
+        },
       }
     );
   };

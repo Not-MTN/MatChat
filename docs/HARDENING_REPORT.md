@@ -11,7 +11,7 @@ workflow-push rights), that limit is stated in §16 rather than glossed over.
 MatChat went from "a feature-complete chat app that could not safely be exposed" to an app that
 fails closed in production, authorizes every read and write in SQL, uploads large media without
 routing bytes through a serverless function, recovers realtime state after a disconnect, cleans up
-after itself idempotently, ships 1,359 + 449 + 32 in-process checks plus four end-to-end suites
+after itself idempotently, ships 1,360 + 449 + 32 in-process checks plus four end-to-end suites
 (41 / 20 / 116 / 44 checks) against a running server, and logs nothing secret. No rewrite, no
 architecture swap, no removed feature. 16 runtime dependencies were deleted; none added.
 
@@ -229,14 +229,14 @@ npm run check            exit 0, twice back-to-back, identical results
                          every WHERE clause in the data layer has a usable index (187 checked)
   verify:limits          rate-limit coverage: 78 routes — 57 mutating and limited,
                          3 mutating and exempt with a reason, 18 read-only
-  verify                 ✅ ALL 1359 CHECKS PASSED   (39 numbered sections)
+  verify                 ✅ ALL 1360 CHECKS PASSED   (39 numbered sections)
   verify:ui              ✅ ALL 449 UI CHECKS PASSED  (34 numbered sections)
   verify:auth            32/32 checks passed
   audit:routes           audited 78 API routes (73 session-gated, 5 allowlisted public) — no findings
   audit:security         scanned 203 files against 16 rules (every pattern proven to fire by its
                          own probe) — no findings
 npm run build            next build + check-build-output + vercel-migrate: clean,
-                         BUILD_ID 9CGIQcPxQ66alCw1iKjtV, 88 routes (78 API), nothing dynamic prerendered
+                         BUILD_ID tLAzr1KS_9FnCITxhaTAN, 88 routes (78 API), nothing dynamic prerendered
 scripts/e2e-smoke.sh     PASS=41 FAIL=0     (with CRON_SECRET; 37/0 without, which it reports)
 scripts/e2e-uploads.sh   PASS=20 FAIL=0
 scripts/e2e-features.sh  PASS=116 FAIL=0    (run twice, both 116/0)
@@ -340,6 +340,6 @@ through `scripts/vercel-migrate.mjs` so a deploy migrates before it serves.
 | Reliability | 8 | Idempotent jobs, send-state with dedup'd retries, delivery ordered durable-then-best-effort, a broken push/VAPID config degrades to off-with-one-line instead of a rejection per message. Not 9: counters reset on deploy; no synthetic monitor. |
 | Performance | 8 | Virtualization, memoization, batched fan-out, 187 `WHERE` clauses index-audited, query-count regressions fail the build. Not 9: no measurements against real Neon latency or a 10k-message thread; the numbers here are harness fixtures. |
 | Storage | 7 | Right architecture for ~200 MB on Vercel, server-minted keys, verified completion, orphan GC, honest proxy fallback with its real ceiling documented. Not 9: never run against a live bucket (item 3). |
-| Testing | 8 | 1,359 + 449 + 32 deterministic in-process checks plus 221 e2e assertions over HTTP covering every route, including the stranger/anonymous half; the harnesses check each other (docs↔env↔code, migrations↔schema, scanner probes, query counts). Not 9: no browser-automation layer (a11y, real media playback), no fuzzing, no coverage instrumentation. |
+| Testing | 8 | 1,360 + 449 + 32 deterministic in-process checks plus 221 e2e assertions over HTTP covering every route, including the stranger/anonymous half; the harnesses check each other (docs↔env↔code, migrations↔schema, scanner probes, query counts). Not 9: no browser-automation layer (a11y, real media playback), no fuzzing, no coverage instrumentation. |
 | Deployment | 6 | `.env.example`, `vercel.json` with both crons, migration-first build, docs complete and cross-checked, and a CI workflow that is committed and asserted — but not *installed*, because an App may not write `.github/**` (item 1) and the storage/email providers have not been exercised against production credentials. |
 | **Overall** | **8** | The app can be exposed today and would survive its first hostile afternoon; the open work is operational (CI activation, real-provider validation), not architectural. |

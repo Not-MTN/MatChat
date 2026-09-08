@@ -13,7 +13,10 @@ fails closed in production, authorizes every read and write in SQL, uploads larg
 routing bytes through a serverless function, recovers realtime state after a disconnect, cleans up
 after itself idempotently, ships 1,360 + 449 + 32 in-process checks plus four end-to-end suites
 (41 / 20 / 116 / 44 checks) against a running server, and logs nothing secret. No rewrite, no
-architecture swap, no removed feature. 16 runtime dependencies were deleted; none added.
+architecture swap, no removed feature. Runtime dependencies went **34 → 16** against `main`: 17
+packages deleted, 2 demoted to `devDependencies` (`drizzle-kit`, `@types/web-push` — neither
+belongs in a deployed install), and exactly one added, `@aws-sdk/s3-request-presigner`, which the
+direct-to-storage upload path needs and nothing else in the app can substitute for.
 
 The 18 round is what turned four half-features into whole ones: two-step recovery codes that can
 actually be spent and printed once; quiet hours that hold a notification instead of dropping it;
@@ -53,7 +56,7 @@ code did not read, and no CI.
 | 11 | Per-operation rate limits: 34 buckets, credential buckets fail **closed**, mutating-route coverage audited by script | `verify:limits` "47 mutating and limited, 2 mutating and exempt with a reason, 14 read-only" |
 | 12 | Web Push: payload fitted to the 4096-byte ceiling, failures classified prune/retry/drop, `syncPushRegistration()` repairs post-rotation subscriptions | `verify.ts` §28 (37 checks), `ui-verify.ts` §30 (22) |
 | 13 | Observability: per-request correlation ids bound at `resolveSession`, all 49 server `console.*` sites moved to a redacting JSON logger with a stable `code` vocabulary, cause chains flattened, in-process counters at `/api/health` behind a token | §29 (52 checks); a source scan fails the build if `lib/**`, `app/api/**`, `instrumentation.ts` touch `console.*` |
-| 14 | Deployment validation: `.env.example` completed (47 names) and *verified in both directions* against the code, docs audit that resolves every reference in the repo, build-output checker, `vercel.json` limits | `verify.ts` §26; `check-build-output.mjs` |
+| 14 | Deployment validation: `.env.example` completed (47 names) and *verified in both directions* against the code, docs audit that resolves every reference in the repo, build-output checker, `vercel.json`'s two crons and the `next.config.ts` body ceiling | `verify.ts` §26; `check-build-output.mjs` |
 | 15 | Attacker-minded pass: push-subscription endpoints are now an SSRF surface and are policed (https-only, port 443, no credentials, no private/metadata resolution, escape hatch `PUSH_ALLOWED_ENDPOINT_HOSTS`); 1 MiB cap on every JSON body, counted against the stream so a chunked body without `Content-Length` is also refused; the security scanner became self-testing (each rule must prove it fires on its own probe) after one rule was found dead | §30 (64 checks), scanner output "16 rules … proven to fire", and the live probes quoted in §14 |
 | 16 | Regression: `npm run check` twice back-to-back, every e2e suite twice, no test deleted or weakened; one earlier harness assertion retired as wrong-by-construction (it asserted a 403 where the product deliberately answers `200 {message:null}`) | §14 |
 | 17 | Feature pass: 26 of 63 routes had never been called over HTTP. `scripts/e2e-features.sh` now drives all of them — pinning, pin reordering, reactions, forwarding, timed media, reply context, group/channel invites, roles, membership, contact sync, email verification state, login history, sessions, the upload intent handshake — and then re-runs the sensitive ones as a non-participant and as an anonymous caller | 90 checks, twice, 0 failures |
@@ -277,8 +280,12 @@ Dependencies: **none added**, `overrides: { "nanoid": "^3.3.18" }` for the trans
 Postgres-backed; 4 unused Radix primitives) with `docs/DEPENDENCIES.md` justifying every remaining
 line — a check that §26 enforces, in both directions. `@electric-sql/pglite` is a devDependency:
 the in-memory Postgres the harnesses and demo mode run on, imported by no request-path code.
-`vercel.json` sets function memory/timeout and the body limits for the upload route; migrations run
-through `scripts/vercel-migrate.mjs` so a deploy migrates before it serves.
+`vercel.json` carries the two crons and **nothing else** — function memory and timeout are
+deliberately not pinned in the repo, which means a deployment inherits whatever the dashboard says
+(a documented gap, not an oversight to rediscover); the upload body ceiling is
+`experimental.proxyClientMaxBodySize` in `next.config.ts`, set to 200 MB so the proxy does not
+truncate below the per-kind limits in `lib/constants.ts`, while JSON bodies are capped at 1 MiB in
+code. Migrations run through `scripts/vercel-migrate.mjs` so a deploy migrates before it serves.
 
 ## 16. Honest remaining issues, and the scores
 

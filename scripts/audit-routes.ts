@@ -35,8 +35,11 @@ const PUBLIC_ALLOWLIST = new Map<string, string>([
   // browser. It authenticates with a bearer CRON_SECRET (timing-safe, 503 when
   // unset in production) and returns sweep counters only — no rows, keys or
   // addresses — so "public" here means "machine-gated", and the reason is recorded
-  // rather than waved through.
+  // rather than waved through. Every route on these two lines shares one gate
+  // (lib/cron-auth.ts), which is the only reason adding a second cron endpoint was
+  // safe at all: a copied check is a check that drifts.
   ["cron/cleanup/route.ts", "Bearer CRON_SECRET machine endpoint; no session by design, counters only."],
+  ["cron/scheduled/route.ts", "Same CRON_SECRET gate as cleanup (lib/cron-auth.ts); delivery counters only."],
 ]);
 
 /** Names that resolve a session or a user from the request's own credentials. */

@@ -1124,6 +1124,64 @@ export function useRecoverTwoStep() {
   });
 }
 
+/* ── scheduled sends ──────────────────────────────────────────────────────────
+ *
+ * The queue is a list of rows the sender owns, and the only mutation offered on it
+ * is a cancel. Deliberately absent: editing a queued message. "Send this at nine"
+ * that can be rewritten in place is a feature that needs its own history, and the
+ * person who changes their mind cancels and types again — which is also what makes
+ * the cancel provably a cancel, with nothing left behind.
+ */
+
+export type ScheduledEntry = {
+  id: string;
+  chatId: string;
+  content: string;
+  scheduledAt: string;
+  status: string;
+  attempts: number;
+  lastError: string | null;
+};
+
+export function useScheduledMessages(chatId: string | null) {
+  return useQuery({
+    queryKey: ["scheduled", chatId ?? ""],
+    queryFn: () =>
+      getJson<{ scheduled: ScheduledEntry[] }>(
+        `/api/messages/scheduled${chatId ? `?chatId=${encodeURIComponent(chatId)}` : ""}`
+      ),
+    enabled: !!chatId,
+    // The queue changes when a person queues or cancels, both of which happen in
+    // this component; a poll would be a request per open chat per tick for a list
+    // that is usually empty.
+    staleTime: 30_000,
+  });
+}
+
+export function useScheduleMessage(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { content: string; scheduledAt: string; replyToId?: string | null }) =>
+      postJson<{ ok: true; scheduled: ScheduledEntry }>("/api/messages/scheduled", {
+        chatId,
+        ...fields,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["scheduled", chatId ?? ""] });
+    },
+  });
+}
+
+export function useCancelScheduled(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => deleteJson<{ ok: boolean }>(`/api/messages/scheduled/${encodeURIComponent(id)}`),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["scheduled", chatId ?? ""] });
+    },
+  });
+}
+
 /** The signed-in user's active sessions (Security → Active sessions). */
 export function useSessions() {
   return useQuery({

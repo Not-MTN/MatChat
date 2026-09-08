@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "node:crypto";
+import { requireCronSecret } from "@/lib/cron-auth";
 import { db } from "@/lib/db";
 import { runCleanup, CLEANUP_JOB_NAME } from "@/lib/jobs";
-import { enterRequestScope, logger } from "@/lib/log";
+import { enterRequestScope } from "@/lib/log";
 
 /**
  * GET|POST /api/cron/cleanup — the scheduled maintenance endpoint.
@@ -14,6 +14,9 @@ import { enterRequestScope, logger } from "@/lib/log";
  * unauthenticated cleanup trigger is not a theoretical problem — it is a
  * publicly reachable button that deletes expired rows, and repeated calls turn
  * into a self-inflicted denial of service on the database.
+ *
+ * The check itself is `requireCronSecret` in lib/cron-auth.ts, shared with
+ * /api/cron/scheduled so the two sessionless mutation endpoints cannot drift apart.
  *
  * There is no development exception. `npm run dev:demo` binds 0.0.0.0 and gets
  * handed out as a preview URL, and a dev process is routinely pointed at a real
@@ -47,56 +50,16 @@ export const dynamic = "force-dynamic";
 /** A full sweep over a large database is not a 10-second job. */
 export const maxDuration = 300;
 
-function expectedSecret(): string | null {
-  const raw = (process.env.CRON_SECRET || "").trim();
-  return raw || null;
-}
-
-function presentedSecret(req: NextRequest): string | null {
-  const header = req.headers.get("authorization") || "";
-  const bearer = /^Bearer\s+(.+)$/i.exec(header.trim())?.[1] ?? null;
-  // A query-string fallback exists for schedulers that cannot set headers. It is
-  // deliberately the LAST thing tried and is never logged: URLs land in access
-  // logs, proxies and browser history, which is exactly why a secret should not
-  // live there.
-  return bearer ?? req.nextUrl.searchParams.get("key");
-}
-
-/** Constant-time compare that does not disclose length through an early return. */
-function matches(got: string, want: string): boolean {
-  const a = Buffer.from(got);
-  const b = Buffer.from(want);
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
-}
-
 async function handle(req: NextRequest) {
   // The job runs outside any user session, so it owns its correlation id: one per
   // invocation, shared by every line the sweeps write.
   enterRequestScope(req);
-  const secret = expectedSecret();
-  if (!secret) {
-    // Fail closed with the same status in every environment.
-    //
-    // A development exception used to be here ("no secret is fine outside
-    // production"), which was wrong for two reasons: `npm run dev:demo` binds
-    // 0.0.0.0 and gets shared as a preview, so an unauthenticated mutation
-    // endpoint was reachable by whoever held the URL; and the state it changes is
-    // not local to the developer's machine when the dev process points at a real
-    // Neon branch. The cost of refusing is one env var in .env.local; the cost of
-    // allowing it is a stranger being able to trigger deletions.
-    logger.error("cron endpoint has no CRON_SECRET configured", { code: "cron_secret_missing" });
-    return NextResponse.json(
-      {
-        error: "Scheduled maintenance is not configured on this deployment.",
-        hint: "Set CRON_SECRET, or run `npm run jobs:cleanup` locally instead of hitting the endpoint.",
-      },
-      { status: 503 }
-    );
-  }
-  if (!matches(presentedSecret(req) ?? "", secret)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+
+  // The gate itself — including why it fails closed in development too — lives in
+  // lib/cron-auth.ts, shared with /api/cron/scheduled. Two mutation endpoints that
+  // both need "is this the scheduler" must not have two answers to that question.
+  const refused = requireCronSecret(req, "npm run jobs:cleanup");
+  if (refused) return refused;
 
   const result = await runCleanup(db);
 

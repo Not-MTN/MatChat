@@ -109,9 +109,18 @@ function startMaintenanceLoop() {
   // Kept off the request path entirely: a dynamic import means a failure in the
   // job module can never break the boot sequence that awaits this function.
   void import("@/lib/jobs")
-    .then(({ runCleanup }) => import("@/lib/db").then(({ db }) => ({ runCleanup, db })))
-    .then(({ runCleanup, db }) => {
+    .then(({ runCleanup, runScheduledDelivery }) =>
+      import("@/lib/db").then(({ db }) => ({ runCleanup, runScheduledDelivery, db }))
+    )
+    .then(({ runCleanup, runScheduledDelivery, db }) => {
       const tick = () => {
+        // The minute-granularity job cannot be promised by a loop whose floor is
+        // five minutes, so this fallback delivers late rather than never: a
+        // self-hosted box that sets the flag gets its scheduled sends, and the
+        // composer's own copy of the queue is what tells the person when.
+        runScheduledDelivery(db).catch(() =>
+          logger.warn("scheduled delivery tick failed", { code: "job_tick_failed" })
+        );
         runCleanup(db)
           .then((result) => {
             if (result.outcome === "skipped-locked") {

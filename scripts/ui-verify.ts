@@ -2326,10 +2326,19 @@ async function main() {
       "…and the menu is announced with the chat it belongs to"
     );
     const items = Array.from(menu?.querySelectorAll('[role="menuitem"]') ?? []);
-    check(items.length === 4, `…exposing all four actions as menu items — ${items.length}`);
+    // Six items, in two groups: the four flags on the row (which change their own
+    // label to match state) and the export pair (which never does — a download is
+    // available whether or not the chat is pinned). The assertion is on both
+    // groups in order, because "the first four are the state actions" is the
+    // property the keyboard user depends on, and `autoFocus` lands on item 0.
+    check(items.length === 6, `…exposing the four actions plus the export pair — ${items.length}`);
     check(
-      items.map((i) => i.textContent).join(",") === "Archive,Mute,Pin,Delete",
+      items.slice(0, 4).map((i) => i.textContent).join(",") === "Archive,Mute,Pin,Delete",
       "…labelled for the chat's current state"
+    );
+    check(
+      items.slice(4).map((i) => i.textContent).join(",") === "Export chat (JSON),Export chat (text)",
+      "…with the export formats as a separate group below them"
     );
     check(
       dom.window.document.activeElement === items[0],
@@ -2371,8 +2380,9 @@ async function main() {
       dom.window.document.querySelectorAll('[role="menuitem"]')
     ).map((i) => i.textContent);
     check(
-      flippedItems.join(",") === "Unarchive,Unmute,Unpin,Delete",
-      `the menu reflects current state (unarchive/unmute/unpin) — ${flippedItems.join(",")}`
+      flippedItems.slice(0, 4).join(",") === "Unarchive,Unmute,Unpin,Delete" &&
+        flippedItems.slice(4).join(",") === "Export chat (JSON),Export chat (text)",
+      `the menu reflects current state (unarchive/unmute/unpin), and export is state-independent — ${flippedItems.join(",")}`
     );
     await act(async () => {
       dom.window.document.dispatchEvent(
@@ -4545,6 +4555,124 @@ async function main() {
     check(
       /useEffect\(\(\) => \{\s*void syncPushRegistration\(\);/.test(src),
       "the repair actually runs: the authenticated shell calls it once per load"
+    );
+  }
+
+  // ══ 31. POLLS AND PINS IN THE THREAD (Phase 18) ════════════════════════════
+  section("31. Poll and location bubbles render with no server at all");
+  {
+    const { MessageGroup } = await import("../components/chat/MessageList");
+
+    const pollRow = {
+      id: "poll-1",
+      chatId: "c1",
+      senderId: "me",
+      content: "Where should we eat?",
+      type: "poll",
+      createdAt: new Date(Date.UTC(2026, 0, 1, 12, 0, 0)).toISOString(),
+      editedAt: null,
+      deletedAt: null,
+      pinnedAt: null,
+      replyToId: null,
+      replyTo: null,
+      reactions: [],
+      attachments: [],
+      senderName: "Me",
+      senderUsername: "me",
+      senderImage: null,
+      forwardedFrom: null,
+      forwardedFromName: null,
+      isForwarded: false,
+      viewCount: null,
+      metadata: {
+        poll: {
+          id: "poll-1",
+          options: [
+            { index: 0, label: "Ramen" },
+            { index: 1, label: "Curry" },
+          ],
+          allowMultiple: false,
+        },
+      },
+    };
+    const pinRow = {
+      ...pollRow,
+      id: "pin-1",
+      type: "location",
+      content: null,
+      metadata: { location: { latitude: 60.1699, longitude: 24.9384, label: "Café" } },
+    };
+
+    const noop = () => {};
+    const props = (messages: unknown[]) =>
+      ({
+        messages,
+        currentUserId: "me",
+        group: true,
+        showAvatars: true,
+        avatarLabel: "Me",
+        avatarSrc: null,
+        reactionPickerFor: null,
+        moreMenuFor: null,
+        highlightedMessageId: null,
+        memberUsernames: new Set<string>(),
+        onMention: noop,
+        onHashtag: noop,
+        selectable: false,
+        selectedIds: new Set<string>(),
+        onToggleSelect: noop,
+        onToggleReactionPicker: noop,
+        onToggleMoreMenu: noop,
+        onReact: noop,
+        onJumpToMessage: noop,
+        onRetryMessage: noop,
+        othersReadAt: null,
+        receiptsVisible: false,
+      }) as unknown as Parameters<typeof MessageGroup>[0];
+
+    // There is no API in this harness: react-query's fetch fails, so what renders
+    // here is exactly and only what the message row carried. That is the property
+    // the design promised — a thread paints its polls from the snapshot in
+    // `metadata`, and the tally arrives afterwards as an enhancement.
+    const poll = await render(withProviders(React.createElement(MessageGroup, props([pollRow]))));
+    const pollText = poll.host.textContent ?? "";
+    check(pollText.includes("Where should we eat?"), "the question is on screen with no network response");
+    check(pollText.includes("Ramen") && pollText.includes("Curry"), "…and both options, in order");
+    check(pollText.includes("Poll"), "…labelled so it is not mistaken for a plain message");
+    check(
+      poll.host.querySelectorAll('button[aria-pressed]').length === 2,
+      "…as two real vote controls, not text",
+      String(poll.host.querySelectorAll('button[aria-pressed]').length)
+    );
+
+    const pin = await render(withProviders(React.createElement(MessageGroup, props([pinRow]))));
+    const link = pin.host.querySelector("a") as HTMLAnchorElement | null;
+    check(!!link, "the pin renders as a link");
+    check(
+      (link?.getAttribute("href") ?? "").startsWith("https://www.openstreetmap.org/?mlat=60.169900"),
+      "…to the map site, at the stored coordinate",
+      link?.getAttribute("href") ?? ""
+    );
+    check(
+      /noopener/.test(link?.getAttribute("rel") ?? "") && /noreferrer/.test(link?.getAttribute("rel") ?? ""),
+      "…with the popup and referrer guards on, because the URL carries the coordinates out of the app",
+      link?.getAttribute("rel") ?? "(no rel)"
+    );
+    check((pin.host.textContent ?? "").includes("Café"), "…and the place label the sender typed is what it says");
+
+    // A row whose metadata is garbage must degrade to ordinary text, not throw and
+    // take the whole thread with it.
+    const junk = await render(
+      withProviders(
+        React.createElement(
+          MessageGroup,
+          props([{ ...pollRow, content: "half a poll", metadata: { poll: { options: "nope" } } }])
+        )
+      )
+    );
+    check(
+      (junk.host.textContent ?? "").includes("half a poll"),
+      "a malformed poll falls back to a text bubble rather than emptying the thread"
     );
   }
 

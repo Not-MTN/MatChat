@@ -17,6 +17,7 @@ import { expireTimedMedia, unreferencedObjectKeys } from "./queries";
 import { deleteObject } from "./storage";
 import { notifyChat } from "./realtime";
 import { increment, logger } from "./log";
+import { sweepScheduledMessages } from "./scheduled";
 import {
   LINK_PREVIEW_RETENTION_MS,
   LOGIN_EVENT_RETENTION_MS,
@@ -484,6 +485,25 @@ export const CLEANUP_SWEEPS = [
 ] as const;
 
 export const CLEANUP_JOB_NAME = "cleanup";
+
+/*
+ * The second scheduled job, deliberately separate from cleanup: it is the only
+ * sweep in this file that WRITES user-visible content, so it wants its own lease
+ * (a slow delivery batch must not block maintenance) and its own schedule
+ * (every minute, not hourly). One name per lease is what keeps the two from
+ * queueing behind each other in `job_runs`.
+ */
+export const SCHEDULED_JOB_NAME = "scheduled";
+
+export const SCHEDULED_SWEEPS = [sweepScheduledMessages] as const;
+
+/** Deliver due scheduled messages. Same runner, same lease rules as cleanup. */
+export async function runScheduledDelivery(
+  db: Db,
+  opts: { force?: boolean; now?: Date } = {}
+): Promise<JobResult> {
+  return runJob(db, SCHEDULED_JOB_NAME, [...SCHEDULED_SWEEPS], opts);
+}
 
 /**
  * Run the maintenance job.

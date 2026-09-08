@@ -27,7 +27,9 @@ export function PollBubble({ pollRef, mine }: { pollRef: PollRef; mine: boolean 
   const closed = !!poll?.closedAt;
   const selected = new Set(poll?.myVotes ?? []);
   const total = poll?.totalVoters ?? 0;
-  const question = poll?.question ?? null;
+  // The server's copy wins if it has one; the row's own text is enough to draw
+  // the bubble meanwhile, which is the whole point of storing the snapshot.
+  const question = poll?.question ?? pollRef.question;
 
   const toggle = (index: number) => {
     if (closed || vote.isPending) return;

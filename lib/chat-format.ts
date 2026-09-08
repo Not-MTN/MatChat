@@ -719,6 +719,12 @@ export interface PollRef {
   pollId: string;
   options: { index: number; label: string }[];
   allowMultiple: boolean;
+  /**
+   * The question, which lives in `messages.content` rather than in the metadata:
+   * one copy of a string, always. It is part of the ref so a bubble can be painted
+   * from the row alone, before (or without) its tally query answering.
+   */
+  question: string | null;
 }
 
 /** A pin drop. The coordinate pair is the whole payload; nothing else is stored. */
@@ -728,7 +734,9 @@ export interface LocationPin {
   label: string | null;
 }
 
-export function pollRefFromMessage(message: { type: string; metadata?: unknown }): PollRef | null {
+export function pollRefFromMessage(
+  message: { type: string; metadata?: unknown; content?: string | null }
+): PollRef | null {
   if (message.type !== "poll") return null;
   const raw = (message.metadata as { poll?: unknown } | null | undefined)?.poll;
   if (!raw || typeof raw !== "object") return null;
@@ -743,7 +751,13 @@ export function pollRefFromMessage(message: { type: string; metadata?: unknown }
     })
     .filter((option): option is { index: number; label: string } => option !== null);
   if (options.length < 2) return null;
-  return { pollId: poll.id, options, allowMultiple: poll.allowMultiple === true };
+  const content = (message as { content?: unknown }).content;
+  return {
+    pollId: poll.id,
+    options,
+    allowMultiple: poll.allowMultiple === true,
+    question: typeof content === "string" && content.trim() ? content.trim() : null,
+  };
 }
 
 export function locationFromMessage(message: { type: string; metadata?: unknown }): LocationPin | null {

@@ -42,10 +42,11 @@ async function loadDb() {
 async function main() {
   const force = process.argv.includes("--force");
   const dryRun = process.argv.includes("--dry-run");
+  const wantScheduled = process.argv.includes("--scheduled");
   const db = await loadDb();
 
   const before = await maintenanceCounts(db);
-  console.log(`maintenance job: ${CLEANUP_SWEEPS.length} sweeps`);
+  console.log(wantScheduled ? "scheduled-delivery job" : `maintenance job: ${CLEANUP_SWEEPS.length} sweeps`);
   console.log(`candidates before: ${JSON.stringify(before)}`);
 
   if (dryRun) {
@@ -55,7 +56,13 @@ async function main() {
     return;
   }
 
-  const result = await runCleanup(db, { force });
+  // `--scheduled` runs the OTHER job in this file's machinery: the scheduled-send
+  // sweep, which is due work rather than maintenance and has its own lease. Same
+  // database, same flags, one CLI — so a self-hosted deployment can put either (or
+  // both, on different schedules) in a crontab without a second script to drift.
+  const result = wantScheduled
+    ? await (await import("@/lib/jobs")).runScheduledDelivery(db, { force })
+    : await runCleanup(db, { force });
   const after = await maintenanceCounts(db);
   console.log(`outcome: ${result.outcome} in ${result.durationMs}ms`);
   console.log(`stats:   ${JSON.stringify(result.stats ?? {}, null, 0)}`);

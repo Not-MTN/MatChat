@@ -33,6 +33,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
 import { PollComposer } from "./PollComposer";
+import { useScheduleComposer } from "./ScheduleStrip";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
@@ -202,6 +203,13 @@ export function ChatWindow({
   /** The "Create poll" sheet. A pin needs no sheet: see shareLocation below. */
   const [pollOpen, setPollOpen] = useState(false);
   const [editing, setEditing] = useState<MessageRow | null>(null);
+  // Owns the queue strip and its form; declared after `replyTo`/`draft` because a
+  // queued send quotes whatever was in the box at the moment it was scheduled.
+  const scheduler = useScheduleComposer(chatId, draft, replyTo?.id ?? null, () => {
+    setDraft("");
+    setReplyTo(null);
+  });
+
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   /** Messages queued for the "forward to…" picker. */
@@ -1778,6 +1786,8 @@ export function ChatWindow({
           </div>
         </Popover>
 
+        {scheduler.strip}
+
         <div className="flex items-center gap-1.5 rounded-[24px] border border-line bg-panel-2 px-2 py-1.5 shadow-composer transition-all focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/25">
           <button
             ref={attachBtnRef}
@@ -1855,14 +1865,30 @@ export function ChatWindow({
           />
 
           {draft.trim() ? (
-            <button
-              onClick={submit}
-              disabled={sendMessage.isPending || editMessage.isPending}
-              aria-label={editing ? "Save edit" : "Send message"}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white glow-accent transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
-            >
-              <Send />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={scheduler.toggle}
+                aria-label="Send later"
+                title="Send later"
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+                  scheduler.open ? "bg-hover-2 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
+                }`}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 7v5l3 2" />
+                </svg>
+              </button>
+              <button
+                onClick={submit}
+                disabled={sendMessage.isPending || editMessage.isPending}
+                aria-label={editing ? "Save edit" : "Send message"}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white glow-accent transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
+              >
+                <Send />
+              </button>
+            </>
           ) : (
             <>
               <button

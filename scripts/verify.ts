@@ -18,7 +18,7 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { betterAuth } from "better-auth";
@@ -6997,6 +6997,262 @@ async function main() {
       link
     );
     check(!/google|api_key|token=/i.test(link), "…and carries no key and no third-party tracking parameters");
+  }
+
+  // ══ 35. CHAT EXPORT (Phase 18) ═════════════════════════════════════════════
+  // An export is the one read path that leaves the app and sits in a Downloads
+  // folder, so the two things worth proving are that it sees no more than the
+  // thread does, and that a chat name cannot ride into a response header.
+  section("35 · export: what you can see, in a file, with a safe name");
+  {
+    const { collectExport, exportFilename, renderExportText, EXPORT_MAX_ROWS, EXPORT_PAGE_SIZE } = await import("@/lib/export");
+    const { createMessage } = await import("@/lib/queries");
+
+    const [exUser] = await db
+      .insert(schema.users)
+      .values({ email: "export-owner@example.com", username: "exportowner", name: "Export Owner" } as any)
+      .returning({ id: schema.users.id });
+    const [exChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: 'a"\r\nX-Evil: 1' } as any)
+      .returning({ id: schema.chats.id });
+    await db.insert(schema.chatParticipants).values({ chatId: exChat.id, userId: exUser.id } as any);
+
+    for (const text of ["first", "second", "third"]) {
+      await createMessage(db, exChat.id, exUser.id, text);
+    }
+    const gone = await createMessage(db, exChat.id, exUser.id, "deleted me");
+    await db.update(schema.messages).set({ deletedAt: new Date() }).where(eq(schema.messages.id, gone.id));
+
+    const data = await collectExport(db, exChat.id, exUser.id);
+    check(!!data, "a participant can build an export");
+    const times = (data?.messages ?? []).map((m) => m.at);
+    check(
+      times.length === 3 && times.join() === [...times].sort().join(),
+      "…oldest first, and the deleted row is not in it",
+      JSON.stringify(times)
+    );
+    check(data?.omitted.deleted === 1, "…and the omission is counted, so the file does not claim to be the whole chat");
+    check(data?.truncated === false && data?.omitted.timedMedia === 0, "…nothing was cut off by the ceiling here");
+    check(
+      (data?.messages ?? []).every((m) => m.sender === "Export Owner" && m.text),
+      "…each entry carries who said it and what they said"
+    );
+    const json = JSON.stringify(data);
+    check(
+      !/"(url|key|signedUrl|endpoint)"/.test(json),
+      "…and no storage key, signed URL or push endpoint travels with it: a file in Downloads is not a session"
+    );
+
+    const text = renderExportText(data!);
+    check(text.startsWith('MatChat export — a"\r\nX-Evil: 1'), "the text export names the chat in its header");
+    check(/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\] Export Owner: first$/m.test(text), "…one grep-able line per message");
+    check(text.includes("1 deleted message(s) are not included"), "…and says what it left out");
+
+    const name = exportFilename(data!.chat.title, "json");
+    check(
+      /^matchat-[A-Za-z0-9._-]+-\d{4}-\d{2}-\d{2}\.json$/.test(name),
+      "the download name is a safe alphabet, whatever the chat was called",
+      name
+    );
+    check(!/["\r\n]/.test(name), "…no quote and no CRLF, so a chat title cannot close the header and start one");
+    check(exportFilename("///", "txt") === "matchat-chat-" + new Date().toISOString().slice(0, 10) + ".txt", "…and a title with nothing left in it falls back to a real name");
+    check(exportFilename("x".repeat(200), "json").length < 80, "…and a long title is capped rather than sprayed into the header");
+
+    // More than one page, because the paging bug this test exists to catch is
+    // invisible below `EXPORT_PAGE_SIZE`: a cursor that walks off the wrong end of
+    // a page returns the SAME page forever, and 500 messages look completely fine.
+    const [bigChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Long haul" } as any)
+      .returning({ id: schema.chats.id });
+    await db.insert(schema.chatParticipants).values({ chatId: bigChat.id, userId: exUser.id } as any);
+    const base = Date.UTC(2026, 0, 1, 12, 0, 0);
+    await db.insert(schema.messages).values(
+      Array.from({ length: EXPORT_PAGE_SIZE + 1 }, (_, i) => ({
+        chatId: bigChat.id,
+        senderId: exUser.id,
+        content: `msg-${String(i).padStart(4, "0")}`,
+        type: "text",
+        createdAt: new Date(base + i * 1000),
+      })) as any
+    );
+    const big = await collectExport(db, bigChat.id, exUser.id);
+    check(
+      big!.messages.length === EXPORT_PAGE_SIZE + 1,
+      "a chat bigger than one page exports whole, not looped, not truncated",
+      `${big!.messages.length} of ${EXPORT_PAGE_SIZE + 1}`
+    );
+    check(
+      big!.messages[0].text === "msg-0000" && big!.messages[big!.messages.length - 1].text === `msg-${String(EXPORT_PAGE_SIZE).padStart(4, "0")}`,
+      "…and the older page really was prepended: first line is the first message ever sent"
+    );
+    check(
+      new Set(big!.messages.map((m) => m.id)).size === big!.messages.length,
+      "…with no row counted twice across the page boundary"
+    );
+
+    // The route's own guarantees, checked where they live: the gate and the cache.
+    const route = readFileSync(join(process.cwd(), "app/api/export/[chatId]/route.ts"), "utf8");
+    check(
+      route.indexOf("isParticipant(db, chatId, user.id)") < route.indexOf("collectExport(db, chatId, user.id)"),
+      "participation is proved before a single message row is read"
+    );
+    check(/Cache-Control": "no-store/.test(route), "…and the file is marked no-store, so a whole conversation never sits in a shared cache");
+    check(/enforceLimit\(db, "chatExport"/.test(route), "…and it is metered, because rendering a chat is the expensive read in this app");
+    // The ceiling is reported rather than silent, and it is the one number in this
+    // feature that changes what the file MEANS.
+    check(EXPORT_MAX_ROWS > EXPORT_PAGE_SIZE, "the row ceiling is above one page, so `truncated` can never be true by accident on a small chat");
+  }
+
+  // ══ 36. SCHEDULED SENDS + THE SHARED CRON GATE (Phase 18) ══════════════════
+  // A future-dated send is a promise, and the ways to break a promise are all
+  // boring infrastructure: run it twice, run it never, run it for a user who left,
+  // leave the secret-gated trigger for it open. The sweep is tested here as the
+  // crash-safe state machine it has to be, and the gate is tested as a function —
+  // because it is now shared by two endpoints, and a shared check that drifts is
+  // worse than two checks that never matched.
+  section("36 · scheduled sends: claimed once, delivered once, refused loudly");
+  {
+    const sc = await import("@/lib/scheduled");
+    const { SCHEDULED_MAX_ATTEMPTS } = sc;
+
+    const [sched] = await db
+      .insert(schema.users)
+      .values({ email: "sched-user@example.com", username: "scheduser", name: "Scheduler" } as any)
+      .returning({ id: schema.users.id });
+    const [schedChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Queued" } as any)
+      .returning({ id: schema.chats.id });
+    await db.insert(schema.chatParticipants).values({ chatId: schedChat.id, userId: sched.id } as any);
+
+    const past = new Date(Date.now() - 60_000);
+    const due = await sc.scheduleMessage(db, {
+      userId: sched.id,
+      chatId: schedChat.id,
+      content: "delivered on the sweep",
+      scheduledAt: past,
+    });
+    const later = await sc.scheduleMessage(db, {
+      userId: sched.id,
+      chatId: schedChat.id,
+      content: "not yet due",
+      scheduledAt: new Date(Date.now() + 60 * 60_000),
+    });
+    check(due.status === "pending" && later.status === "pending", "two rows are queued as pending");
+
+    const list = await sc.listScheduled(db, sched.id, schedChat.id);
+    check(
+      list.length === 2 && list[0].id === due.id,
+      "the composer sees both, soonest first (the past one is due now)",
+      list.map((r) => r.content).join(" / ")
+    );
+    check(
+      (await sc.listScheduled(db, crypto.randomUUID(), schedChat.id)).length === 0,
+      "…and a stranger's queue is empty, not readable"
+    );
+
+    const cancelled = await sc.cancelScheduled(db, later.id, sched.id);
+    check(cancelled === true, "the owner can cancel a row that has not been claimed");
+    check((await sc.cancelScheduled(db, later.id, sched.id)) === false, "…and cancelling it again is a no, not an error turned into success");
+    check((await sc.listScheduled(db, sched.id, schedChat.id)).length === 1, "…the cancelled row is out of the queue");
+
+    const stats = await sc.sweepScheduledMessages(db, new Date());
+    check(stats["scheduled.delivered"] === 1, "the sweep delivers exactly the due row", JSON.stringify(stats));
+    const rows = await db
+      .select()
+      .from(schema.scheduledMessages)
+      .where(eq(schema.scheduledMessages.chatId, schedChat.id));
+    const sentRow = rows.find((r) => r.id === due.id)!;
+    check(sentRow.status === "sent" && !!sentRow.sentAt && !!sentRow.sentMessageId, "…and the row records what it sent and when");
+    const threadRows = await db.select({ id: schema.messages.id }).from(schema.messages).where(eq(schema.messages.chatId, schedChat.id));
+    check(threadRows.length === 1, "…one message in the thread — the queue row became a message, not a copy");
+    check(
+      rows.find((r) => r.id === later.id)!.status === "cancelled",
+      "…and the row that was cancelled is cancelled in the table, not merely hidden from the list"
+    );
+
+    const again = await sc.sweepScheduledMessages(db, new Date());
+    check(again["scheduled.delivered"] === 0, "running the sweep twice delivers nothing twice", JSON.stringify(again));
+    const afterTwo = await db.select({ id: schema.messages.id }).from(schema.messages).where(eq(schema.messages.chatId, schedChat.id));
+    check(afterTwo.length === 1, "…the thread still holds one message");
+
+    // The crash case: a claim that never finished. The reclaim exists so the row
+    // is not orphaned, and the message's clientKey (the queue row's id) is what
+    // makes reclaiming safe.
+    await db
+      .update(schema.scheduledMessages)
+      .set({ status: "pending", sentAt: null, sentMessageId: null })
+      .where(eq(schema.scheduledMessages.id, due.id));
+    const reclaimed = await sc.sweepScheduledMessages(db, new Date());
+    check(reclaimed["scheduled.delivered"] === 1, "a row handed back to the queue is delivered again by the next sweep");
+    const afterReclaim = await db.select({ id: schema.messages.id }).from(schema.messages).where(eq(schema.messages.chatId, schedChat.id));
+    check(
+      afterReclaim.length === 1,
+      "…and the second delivery is absorbed by the attempt key, so the recipient still got ONE message",
+      `${afterReclaim.length} messages`
+    );
+
+    // A send that cannot be honoured stops being retried, and says why.
+    const [exiled] = await db
+      .insert(schema.users)
+      .values({ email: "sched-exiled@example.com", username: "schedexiled", name: "Exiled" } as any)
+      .returning({ id: schema.users.id });
+    await db.insert(schema.chatParticipants).values({ chatId: schedChat.id, userId: exiled.id } as any);
+    await sc.scheduleMessage(db, {
+      userId: exiled.id,
+      chatId: schedChat.id,
+      content: "this will never land",
+      scheduledAt: past,
+    });
+    await db
+      .delete(schema.chatParticipants)
+      .where(and(eq(schema.chatParticipants.chatId, schedChat.id), eq(schema.chatParticipants.userId, exiled.id)));
+
+    let lastStatus = "";
+    for (let i = 0; i < SCHEDULED_MAX_ATTEMPTS + 1; i += 1) {
+      await sc.sweepScheduledMessages(db, new Date());
+      const [r] = await db.select().from(schema.scheduledMessages).where(eq(schema.scheduledMessages.userId, exiled.id));
+      lastStatus = r.status;
+      if (lastStatus === "failed") break;
+    }
+    check(
+      lastStatus === "failed",
+      "a row the sender is no longer allowed to post in fails after the attempt budget instead of retrying forever",
+      lastStatus
+    );
+    const [exiledRow] = await db.select().from(schema.scheduledMessages).where(eq(schema.scheduledMessages.userId, exiled.id));
+    check(/no longer accepts|blocked/i.test(exiledRow.lastError ?? ""), "…and the queue says why in one line", exiledRow.lastError ?? "");
+    check(
+      !/sql|insert|update|parameter/i.test(exiledRow.lastError ?? ""),
+      "…which contains no query text (a driver error quotes its query, and this one held a message body)"
+    );
+
+    // ── the shared cron gate, as a unit ──
+    const { requireCronSecret } = await import("@/lib/cron-auth");
+    const fakeReq = (auth: string | null, key: string | null) =>
+      ({
+        headers: { get: (name: string) => (name === "authorization" ? auth : null) },
+        nextUrl: { searchParams: { get: (name: string) => (name === "key" ? key : null) } },
+      }) as never;
+
+    const saved = process.env.CRON_SECRET;
+    delete process.env.CRON_SECRET;
+    check(requireCronSecret(fakeReq(null, null), "npm run jobs:cleanup")?.status === 503, "no secret configured → 503, in every environment (no dev exception to re-grow)");
+    process.env.CRON_SECRET = "s3cret-for-the-harness";
+    check(requireCronSecret(fakeReq(null, null), "x")?.status === 401, "configured, nothing presented → 401");
+    check(requireCronSecret(fakeReq("Bearer wrong-wrong", null), "x")?.status === 401, "wrong bearer → 401");
+    check(requireCronSecret(fakeReq(null, "short"), "x")?.status === 401, "a short query key is refused rather than compared at the wrong length");
+    check(requireCronSecret(fakeReq(null, "s3cret-for-the-harness"), "x") === null, "the query fallback still works for schedulers that cannot set a header");
+    check(requireCronSecret(fakeReq("Bearer s3cret-for-the-harness", null), "x") === null, "…and the header is accepted");
+    if (saved === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = saved;
+
+    const scheduledRoute = readFileSync(join(process.cwd(), "app/api/cron/scheduled/route.ts"), "utf8");
+    check(/requireCronSecret\(req, "npm run jobs:scheduled"\)/.test(scheduledRoute), "…the delivery endpoint calls the same gate, not a copy of it");
+    const cleanupRoute = readFileSync(join(process.cwd(), "app/api/cron/cleanup/route.ts"), "utf8");
+    check(/requireCronSecret\(req, "npm run jobs:cleanup"\)/.test(cleanupRoute), "…and so does maintenance");
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

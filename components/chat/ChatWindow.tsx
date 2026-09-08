@@ -19,7 +19,6 @@ import {
   usePinMessage,
   useRestoreMessage,
   useSendMessage,
-  useSendLocation,
   useToggleReaction,
   type SenderInfo,
 } from "@/lib/chat-queries";
@@ -32,15 +31,9 @@ import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
-import { PollComposer } from "./PollComposer";
-import { useScheduleComposer } from "./ScheduleStrip";
-import { ReportModal, useReportTarget } from "./ReportModal";
 import { ComposerQuote } from "./ComposerQuote";
 import { UndoSendBar } from "./UndoSendBar";
-import { useLocationShare } from "./use-location-share";
 import { PinnedBanner } from "./PinnedBanner";
-import { ThreadPanel } from "./ThreadPanel";
-import { useThreadNav } from "./use-thread-nav";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
@@ -195,7 +188,6 @@ export function ChatWindow({
   const typingPeople = useTypingIndicator(chatId);
   const { onKeystroke, stopTyping, onActivity } = useActivitySignal(chatId);
 
-  const sendLocation = useSendLocation();
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
@@ -206,17 +198,7 @@ export function ChatWindow({
   const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
   const sendingMedia = mediaProgress !== null;
   const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
-  /** The "Create poll" sheet. A pin needs no sheet: see shareLocation below. */
-  const [pollOpen, setPollOpen] = useState(false);
-  /** The "Report" sheet: see useReportTarget, which owns the shape of a target. */
-  const report = useReportTarget();
   const [editing, setEditing] = useState<MessageRow | null>(null);
-  // Owns the queue strip and its form; declared after `replyTo`/`draft` because a
-  // queued send quotes whatever was in the box at the moment it was scheduled.
-  const scheduler = useScheduleComposer(chatId, draft, replyTo?.id ?? null, () => {
-    setDraft("");
-    setReplyTo(null);
-  });
 
   const [atBottom, setAtBottom] = useState(true);
   /** Messages queued for the "forward to…" picker. */
@@ -345,22 +327,44 @@ export function ChatWindow({
     if (el) el.scrollTop = el.scrollHeight;
   }, []);
 
-  const {
-    thread,
-    threadOpen,
-    openThread,
-    closeThread,
-    sendFromThread,
-    jumpToMessage,
-    highlightedMessageId,
-    clearHighlight,
-  } = useThreadNav({
-    chatId,
-    scrollRef,
-    loadMessageContext,
-    mutateMessage: sendMessage.mutate,
-    stickToBottom,
-  });
+  /**
+   * Bring the reader to a message and flash it.
+   *
+   * This is the jump half of the old `useThreadNav`. It is kept because the chat
+   * line needs it for reasons that have nothing to do with threads: tapping a
+   * quoted reply, or arriving from a notification, has to land on the row even
+   * when that row is outside the loaded window — hence `loadMessageContext`, which
+   * splices the missing neighbourhood in before we look for the node.
+   */
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const clearHighlight = useCallback(() => setHighlightedMessageId(null), []);
+  const jumpToMessage = useCallback(
+    async (messageId: string) => {
+      const find = () =>
+        scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
+
+      let el = find();
+      if (!el) {
+        const loaded = await loadMessageContext(messageId);
+        if (!loaded) {
+          toast("Couldn't find that message");
+          return;
+        }
+        // Let React paint the spliced-in rows before looking for the node.
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+        el = find();
+        if (!el) return;
+      }
+
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      setHighlightedMessageId(messageId);
+      window.setTimeout(
+        () => setHighlightedMessageId((current) => (current === messageId ? null : current)),
+        1400
+      );
+    },
+    [loadMessageContext, scrollRef]
+  );
   // Auto-scroll on load and when a new message arrives, but only if the user
   // hasn't scrolled up to read history. The typing row is the same height as a
   // short bubble, so it is included — otherwise the indicator would hide below
@@ -460,13 +464,10 @@ export function ChatWindow({
       clearHighlight();
       setReplyTo(null);
       setEditing(null);
-      // The panel is the topmost thing on screen, so it is the first thing Escape is
-      // expected to dismiss — before the reply quote, which sits behind it.
-      if (threadOpen) closeThread();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [clearHighlight, closeAllPopovers, closeThread, threadOpen]);
+  }, [clearHighlight, closeAllPopovers]);
 
   /**
    * Pull in older history when the user scrolls near the top, keeping their
@@ -645,19 +646,6 @@ export function ChatWindow({
       description: "This build has no calling infrastructure yet.",
     });
 
-  // The pin itself lives in ./use-location-share: a consent prompt, two distinct
-  // permission errors, and a caption that becomes the place label.
-  const shareLocation = useLocationShare({
-    chatId,
-    draft,
-    replyTo,
-    sendLocation,
-    closePopovers: closeAllPopovers,
-    clearComposer: () => {
-      setDraft("");
-      setReplyTo(null);
-    },
-  });
 
   const startReply = useCallback((message: MessageRow) => {
     closeAllPopovers();
@@ -1315,7 +1303,6 @@ export function ChatWindow({
           onReact={reactToMessage}
           onJumpToMessage={jumpToMessage}
           onRetryMessage={retryMessage}
-          onOpenThread={openThread}
           onOpenTimed={(messageId) => void openTimedFlow(messageId)}
           onTimedExpired={expireTimedLocally}
           timedOpening={timedOpening}
@@ -1373,38 +1360,6 @@ export function ChatWindow({
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
                 Reply
               </MenuItem>
-              {/* A reply to a reply joins the same thread, so the item is offered on
-                  every message and the server flattens the target. */}
-              <MenuItem
-                icon={<ReplyIcon />}
-                onClick={() => {
-                  if (!moreMessage) return;
-                  openThread(moreMessage.parentMessageId ?? moreMessage.id);
-                  closeAllPopovers();
-                }}
-              >
-                {moreMessage?.threadReplyCount ? "Open thread" : "Start thread"}
-              </MenuItem>
-              {/* Reporting is the one item here that is not about the reader's own
-                  copy of the message: it sends a note to an operator. Offered for
-                  deleted rows too is wrong (nothing to read), so the item is hidden
-                  rather than disabled-and-confusing. */}
-              {!moreMsgDeleted ? (
-                <MenuItem
-                  icon={
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                      <path d="M4 21V4m0 0h13l-2.5 4L17 12H4" />
-                    </svg>
-                  }
-                  onClick={() => {
-                    if (!moreMessage) return;
-                    report.reportMessage(moreMessage);
-                    closeAllPopovers();
-                  }}
-                >
-                  Report message
-                </MenuItem>
-              ) : null}
               {/* Timed media is unforwardable (the server refuses it too) and
                   its caption is part of the sealed content — neither action is
                   even offered for it. */}
@@ -1509,33 +1464,8 @@ export function ChatWindow({
         />
       )}
 
-      <ReportModal open={report.open} onClose={report.close} target={report.target} />
 
-      {thread ? (
-        <ThreadPanel
-          chatId={chatId}
-          rootId={thread.rootId}
-          focusMessageId={thread.focusId}
-          currentUserId={currentUserId}
-          memberUsernames={memberUsernames}
-          group={chat?.type === "group"}
-          onClose={closeThread}
-          onSend={sendFromThread}
-          undo={sendMessage.undoPending}
-          onUndo={sendMessage.undoSend}
-          onReact={reactToMessage}
-          // "Open in chat" means leave the panel and land on the row in the line.
-          onOpenInChat={(id) => { closeThread(); void jumpToMessage(id); }}
-          onRequestDelete={requestDelete}
-        />
-      ) : null}
 
-      <PollComposer
-        open={pollOpen}
-        onClose={() => setPollOpen(false)}
-        chatId={chatId}
-        replyToId={replyTo?.id ?? null}
-      />
 
       <ForwardModal
         open={!!forwarding && forwarding.length > 0}
@@ -1777,38 +1707,12 @@ export function ChatWindow({
               <MenuItem icon={<FileBoxIcon />} onClick={() => { closeAllPopovers(); pickDocument(); }}>
                 Document / file
               </MenuItem>
-              <MenuItem
-                icon={
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
-                    <path d="M5 20V10M12 20V4M19 20v-7" />
-                  </svg>
-                }
-                onClick={() => {
-                  closeAllPopovers();
-                  setPollOpen(true);
-                }}
-              >
-                Poll
-              </MenuItem>
-              <MenuItem
-                icon={
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                    <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
-                    <circle cx="12" cy="10" r="3" />
-                  </svg>
-                }
-                onClick={shareLocation}
-              >
-                {draft.trim() ? `Send ${draft.trim().slice(0, 18)} as the place` : "Send my location"}
-              </MenuItem>
               <MenuItem icon={<MusicIcon />} onClick={() => { closeAllPopovers(); pickMusic(); }}>
                 Music / audio
               </MenuItem>
             </MenuGroup>
           </div>
         </Popover>
-
-        {scheduler.strip}
 
         <div className="flex items-center gap-1.5 rounded-[24px] border border-line bg-panel-2 px-2 py-1.5 shadow-composer transition-all focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/25">
           <button
@@ -1888,20 +1792,6 @@ export function ChatWindow({
 
           {draft.trim() ? (
             <>
-              <button
-                type="button"
-                onClick={scheduler.toggle}
-                aria-label="Send later"
-                title="Send later"
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
-                  scheduler.open ? "bg-hover-2 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
-                }`}
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
-                  <circle cx="12" cy="12" r="9" />
-                  <path d="M12 7v5l3 2" />
-                </svg>
-              </button>
               <button
                 onClick={submit}
                 disabled={sendMessage.isPending || editMessage.isPending}

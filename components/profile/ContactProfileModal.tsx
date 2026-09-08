@@ -1,6 +1,5 @@
 "use client";
-import React, { useState } from "react";
-import { ReportModal } from "@/components/chat/ReportModal";
+import React from "react";
 import { toast } from "sonner";
 import {
   useAddContact,
@@ -34,7 +33,6 @@ export function ContactProfileModal({
   const addContact = useAddContact();
   const removeContact = useRemoveContact();
   const setBlocked = useSetBlocked();
-  const [reportOpen, setReportOpen] = useState(false);
 
   const name = profile ? userLabel(profile) : "Loading…";
   const online = !!profile?.isOnline;
@@ -173,19 +171,6 @@ export function ContactProfileModal({
                       : "Block user"}
                 </button>
 
-                {/*
-                  Block and report are different tools and the copy says so: block is
-                  enforced the instant it is set (server-side, on every path that
-                  touches the pair), while a report is a note to an operator about
-                  something that happened. The report modal deliberately does not show
-                  the reporter anything back — not the queue depth, not the outcome.
-                */}
-                <button
-                  onClick={() => setReportOpen(true)}
-                  className="mt-2 w-full rounded-xl border border-line py-2 text-sm font-semibold text-mist transition-colors hover:bg-hover-2 hover:text-ink"
-                >
-                  Report person
-                </button>
 
                 {profile.blocked && (
                   <p className="mt-2 text-center text-xs text-fog">
@@ -264,26 +249,6 @@ export function ContactProfileModal({
           </div>
         )}
       </div>
-      {/*
-        The report sheet is a sibling overlay rather than a nested panel: a person
-        who is reporting someone has often just decided to block them too, and the
-        two flows must not be confused with each other — blocking is instant and
-        enforced everywhere in this app, a report is a note that an operator will
-        read later.
-      */}
-      <ReportModal
-        open={reportOpen}
-        onClose={() => setReportOpen(false)}
-        target={
-          userId
-            ? {
-                kind: "user",
-                id: userId,
-                label: profile?.name || (profile?.username ? `@${profile.username}` : "this person"),
-              }
-            : null
-        }
-      />
     </Modal>
   );
 }

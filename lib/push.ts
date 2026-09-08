@@ -2,6 +2,8 @@ import webpush from "web-push";
 import type { Db } from "@/lib/db";
 import { deletePushEndpoint, pushTargetsForChat } from "@/lib/queries";
 import { increment } from "@/lib/log";
+import { isIP } from "node:net";
+import { isPublicAddress, resolvePublicTargets } from "@/lib/link-preview";
 
 /**
  * Web Push delivery.
@@ -139,6 +141,105 @@ function privateKey(): string | null {
 }
 
 /** Whether this deployment can actually send push. */
+/**
+ * WHICH ENDPOINT THIS SERVER IS WILLING TO POST TO.
+ *
+ * A push subscription is a URL the client supplies and the server later sends an
+ * authenticated POST to. Left unchecked that is an SSRF primitive handed to every
+ * registered user: `https://internal-service/`, `https://169.254.169.254/`, a port
+ * scan from the deployment's own IP, and — because the POST carries our VAPID
+ * signature — traffic that looks like it came from a legitimate push sender.
+ *
+ * The legitimate shape is extremely narrow, so it is enforced rather than trusted:
+ *   • https only (every browser push service is https);
+ *   • port 443 or implicit — nothing real lives elsewhere, and an odd port is what
+ *     "point me at your intranet" looks like;
+ *   • no credentials in the URL;
+ *   • no literal private/loopback/link-local address, and a hostname that has to
+ *     resolve to public addresses before we store it.
+ *
+ * `PUSH_ALLOWED_ENDPOINT_HOSTS` exists for one case: a deployment relaying push
+ * through its own service (or a corporate egress that terminates it). Hosts listed
+ * there are taken on the operator's word and skip DNS validation, which is the
+ * point — an internal relay is *supposed* to be private. It is an explicit
+ * allowlist rather than "disable the check", so forgetting to turn a guard back off
+ * cannot be the failure mode.
+ *
+ * The full check runs when a subscription is stored. `pushEndpointAllowedNow` is
+ * the synchronous half, re-applied on every send: it costs nothing, and it means a
+ * row written before this policy existed (or after an operator edited the table)
+ * is never contacted. Such a row is SKIPPED, not pruned — deleting someone's
+ * device over our own policy change would destroy data we cannot prove is wrong.
+ */
+const PUSH_ENDPOINT_HOSTS_ENV = "PUSH_ALLOWED_ENDPOINT_HOSTS";
+
+/** Hostnames the operator declared themselves, lowercased, trailing dot trimmed. */
+export function allowedPushHosts(env: Record<string, string | undefined> = process.env): Set<string> {
+  return new Set(
+    (env[PUSH_ENDPOINT_HOSTS_ENV] ?? "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase().replace(/\.$/, ""))
+      .filter(Boolean)
+  );
+}
+
+export type PushEndpointVerdict = { ok: true } | { ok: false; reason: string };
+
+/**
+ * The half that needs no network. Returns the reason, but the reason is for the log:
+ * telling a client "that resolves to your intranet" is a hint about what to try next.
+ */
+export function checkPushEndpointShape(raw: string, hosts: Set<string> = allowedPushHosts()): PushEndpointVerdict {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { ok: false, reason: "not a URL" };
+  }
+  if (url.protocol !== "https:") return { ok: false, reason: "not https" };
+  if (url.username || url.password) return { ok: false, reason: "credentials in the URL" };
+  if (/[\s\u0000-\u0020\u007f]/.test(raw)) return { ok: false, reason: "whitespace or control characters" };
+  if (url.port !== "" && url.port !== "443") return { ok: false, reason: `port ${url.port} is not 443` };
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host) return { ok: false, reason: "no host" };
+  if (hosts.has(host)) return { ok: true };
+  if (isIP(host)) return isPublicAddress(host) ? { ok: true } : { ok: false, reason: "literal non-public address" };
+  const labels = host.split(".").filter(Boolean);
+  const tld = labels[labels.length - 1] ?? "";
+  if (!tld || labels.length < 2) return { ok: false, reason: "single-label hostname" };
+  if (["localhost", "local", "internal", "home", "lan", "test", "invalid"].includes(tld)) {
+    return { ok: false, reason: "non-public hostname" };
+  }
+  return { ok: true };
+}
+
+/**
+ * Synchronous gate used on the send path. The DNS half is not re-run per recipient:
+ * resolution happened when the row was written, and a per-send lookup for every
+ * device in every chat would make notification latency depend on a resolver.
+ */
+export function pushEndpointAllowedNow(raw: string, hosts: Set<string> = allowedPushHosts()): boolean {
+  return checkPushEndpointShape(raw, hosts).ok;
+}
+
+/**
+ * Full gate, used before a subscription is stored: shape, then every DNS answer
+ * must be a public address.
+ */
+export async function assertPushEndpointDeliverable(raw: string): Promise<PushEndpointVerdict> {
+  const shape = checkPushEndpointShape(raw);
+  if (!shape.ok) return shape;
+  const host = new URL(raw).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (allowedPushHosts().has(host)) return { ok: true };
+  if (isIP(host)) return { ok: true }; // already checked against the public ranges
+  try {
+    await resolvePublicTargets(host);
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : "hostname does not resolve publicly" };
+  }
+  return { ok: true };
+}
+
 export function pushEnabled(): boolean {
   return !!publicKey() && !!privateKey();
 }
@@ -235,6 +336,10 @@ export async function pushNewMessage(
     const jobs: Promise<void>[] = [];
     for (const r of recipients) {
       for (const t of r.targets) {
+        if (!pushEndpointAllowedNow(t.endpoint)) {
+          increment("push.endpoint_refused");
+          continue;
+        }
         jobs.push(
           (async () => {
             try {

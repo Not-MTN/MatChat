@@ -54,12 +54,16 @@ export async function register() {
     const { bootstrapDemo } = await import("@/lib/demo-db");
     const db = await bootstrapDemo();
     (globalThis as Record<string, unknown>)["__MATCHAT_DEMO_DB__"] = db;
-    logger.info(
-          explicitlyRequested
-            ? "demo database ready (seeded in-memory PGlite)"
-            : "DATABASE_URL is not set — booted the seeded in-memory demo database (dev fallback); set DATABASE_URL for real persistence",
-          { code: "demo_db_ready" }
-        );
+    // Warn, not info, when production asked for this: a deployment serving seeded
+    // demo accounts is either a preview (fine) or a forgotten env var (in which
+    // case every row disappears on the next restart, quietly). The difference is
+    // worth being above the noise floor, and only MATCHAT_LOG_LEVEL=error silences it.
+    logger[process.env.NODE_ENV === "production" ? "warn" : "info"](
+      explicitlyRequested
+        ? "demo database ready (seeded in-memory PGlite)"
+        : "DATABASE_URL is not set — booted the seeded in-memory demo database (dev fallback); set DATABASE_URL for real persistence",
+      { code: "demo_db_ready", production: process.env.NODE_ENV === "production" }
+    );
   } catch (err) {
     logger.error("failed to boot the demo database", err, { code: "demo_db_failed" });
   }

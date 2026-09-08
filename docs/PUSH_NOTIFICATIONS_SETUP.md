@@ -106,6 +106,41 @@ while the server has nothing to send to. The re-registration POST is idempotent,
 creates no subscription, installs no service worker and never prompts — it only
 maintains what the user already granted.
 
+## Which endpoints this server will POST to
+
+A push subscription is a URL the **browser** hands us, and the server later sends an
+authenticated POST to it. Unchecked, that is an SSRF primitive for every registered
+account: `https://169.254.169.254/`, an internal admin panel, a port scan from the
+deployment's own IP — and because the request carries our VAPID signature, it looks
+like legitimate push traffic to whatever is listening.
+
+So an endpoint is validated twice ([`lib/push.ts`](../lib/push.ts)):
+
+| when | what is checked | cost |
+| --- | --- | --- |
+| before a subscription is stored | `https` only · port 443 or implicit · no credentials in the URL · no whitespace or control characters · not a literal private/loopback/link-local/carrier-NAT/multicast address · **and a hostname must resolve entirely to public addresses** | one DNS lookup per registration |
+| on every send (cheap, synchronous) | the same shape rules, without DNS | nothing |
+
+A stored row that fails the shape check at send time is **skipped, not pruned** —
+deleting someone's device over a policy we changed would destroy data we cannot prove
+is wrong. Those skips are counted as `push.endpoint_refused` and visible in the
+diagnostics half of `/api/health` (see
+[`OBSERVABILITY.md`](OBSERVABILITY.md) for the token).
+
+### Relaying push through your own service
+
+If you terminate push behind an internal relay, its hostname will not resolve
+publicly — list it and it is taken on your word:
+
+```bash
+PUSH_ALLOWED_ENDPOINT_HOSTS=push-relay.internal.example.com
+```
+
+An allowlist rather than "turn the check off": the shape rules (https, port 443, no
+credentials) still apply, so the override widens *which hosts*, not *what may be
+tried*. Names are compared lowercased and trailing-dot-insensitive; a blank value
+means no override at all.
+
 ## Deliberately not done
 
 **Push is not suppressed because a tab is open.** It would be easy, and wrong: a

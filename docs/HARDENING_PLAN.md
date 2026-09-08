@@ -18,17 +18,19 @@ Each row is: problem → files → solution → dependencies → risk → verifi
 | 11 | Rate limits missing for reset/verify/invites/create/push/search | `lib/rate-limit.ts`, route handlers | Per-operation buckets in the existing shared table, keyed by account where identity is known, IP otherwise | none | Over-blocking shared-IP demo users (account-keyed where possible) | `verify.ts` §8 (auth buckets) + `npm run verify:limits` (every mutating route is limited or exempt with a reason) |
 | 12 | No structured logs / correlation; secrets could land in logs | `lib/log.ts`, `lib/api.ts` (+4 session-less routes), all 49 server log sites | JSON lines with a stable `code`, `requestId` bound where every request already funnels (`resolveSession`), redaction by key name *and* value shape, cause-chain flattening, in-process counters on the paths a log search cannot answer | none | `enterWith` inherited across warm invocations would misattribute one user's lines to another; a cyclic field would overflow the stack inside an error handler | `verify.ts` §29 (52 checks: redaction incl. nesting/caps/JWT/URL/canary-body/Error-message readability, inbound-id shape, ALS interleaving, per-request memo, metric cap, and a source scan proving **no `console.*` anywhere in `lib/**`, `app/api/**`, `instrumentation.ts`**), plus live checks against `next start`: adopted `x-request-id` on a real line, 40-char id replaced, `/api/health` metrics only with the token, canary password + SSRF target absent from the stream. [`OBSERVABILITY.md`](OBSERVABILITY.md) |
 | 13 | Deployment config does not match reality (`vercel.json` bare, `.env.example` incomplete) | `vercel.json`, `.env.example`, `README.md`, `docs/*` | Cron + function sizes documented, env list complete, limits table | none | Doc drift | `verify.ts` §26: every `process.env.X` read by shipped code is in `.env.example`, every documented key is still read by something, and every `docs/*.md` reference resolves |
-| 14 | Second security pass (XSS/SSRF/IDOR/open redirect/injection) | repo-wide | Grep + targeted route tests; login `?redirect=` restricted to same-origin paths | none | — | `verify.ts` §30 + `scripts/security-scan.mjs` in CI |
+| 14 | Second security pass (XSS/SSRF/IDOR/open redirect/injection) | `lib/push.ts`, `app/api/push/subscribe/route.ts`, `lib/api.ts`, `scripts/security-scan.ts` | **Ran, and it found three things.** (1) a push subscription is a browser-chosen URL the server POSTs to, previously validated only as "is it https" → now https + port 443 + no credentials + not a literal private/link-local/metadata address + must resolve public before storing, re-checked synchronously on every send (legacy rows skipped, never silently pruned), with an explicit `PUSH_ALLOWED_ENDPOINT_HOSTS` allowlist for relays. (2) `readBody` called `req.json()` with no size cap on ~40 mutating routes — zod bounded the *shape* after every byte was already parsed → capped at 1 MB (≈6× the largest legitimate body, the 500-contact import) with 413, `Content-Length` checked first, the stream counted and cancelled past the limit. (3) the `math-random-id` scanner rule had been **unable to fire since it was written** (its regex contained `\\.`, which needs a literal backslash), so "no findings" had meant "no eyes" → every rule now carries a `probe` line it must match and a `clean` line it must not, self-tested before the scan, which immediately caught four more probes of mine; that rule also now reads both directions (`const inviteCode = Math.random()` as well as the reverse) | none | an over-tight endpoint rule could break a self-hosted relay (hence the allowlist) | `verify.ts` §30 (64 checks: 17 refused endpoint shapes, 7 accepted real-service shapes, DNS-at-store-time, both enforcement points, the refusal never echoing its reason; 413 paths incl. a lying `Content-Length`, chunked, malformed, empty, plus "no route parses JSON by hand"; scanner-integrity assertions; 12 open-redirect shapes through the real `safeRedirectTarget`). Reviewed and deliberately unchanged: attachment serving (participant-scoped, SVG downgraded, `nosniff` + sandbox CSP), SSE replay scoping by `userId` in SQL, cookie flags (`useSecureCookies` explicit), the GIF proxy (fixed authority, user text only in the query), `Cache-Control` on JSON (route responses carry no validator or freshness signal, so heuristic caching does not apply, and the proxy is documented as possibly CDN-side — the wrong place for a header that must land) |
 | 15 | A retry after a lost response sends the message twice, and the failed bubble lingered next to the delivered row | `db/schema.ts`, `lib/queries.ts`, `lib/chat-queries.ts`, `lib/chat-format.ts`, `components/chat/ChatWindow.tsx`, `app/api/messages/route.ts` | `messages.client_key`: the composer mints one uuid per attempt, the row is unique per (chat, sender, key), a repeat returns the message that exists (200 + `x-matchat-replay`), and `mergeMessages` evicts an optimistic row when the server delivers the same (sender, key). The key is read back only by its owner. Retry also refuses to fire while `navigator.onLine` is false | none (one column, one index) | A replay must be matched by sender as well as key, or a poll could evict the wrong row | `verify.ts` §27 (26 checks), `verify:ui` §29 (10), `e2e-smoke.sh` (9 new) |
 
 ## Status of this plan
 
-Rows 1–13 and 15 are implemented and verified, including row 12 (observability), whose
-redaction assertions landed with it: `verify.ts` §29 is 52 checks and the no-`console`
-source scan is the part that keeps them true. Row 14 (the second attacker-minded pass)
-has not run yet.
+Rows 1–15 are implemented and verified. Row 12 (observability) landed with its
+assertions: `verify.ts` §29 is 52 checks, and the no-`console` source scan is the part
+that keeps them true. Row 14 ran as an attacker-minded pass and found three things — a
+push-endpoint SSRF, an uncapped JSON body on every mutating route, and a scanner rule
+that had been unable to fire since it was written — all three fixed in the product and
+covered by §30 (64 checks).
 
-Two rows grew beyond the plan because the work exposed what the plan had not:
+Three things grew beyond the plan because the work exposed what the plan had not:
 
 * **Row 13** also means the docs are testable. Two `.env.example` comments pointed at
   `docs/*.md` files that had never been written and shipped that way, so `verify.ts` §26
@@ -39,6 +41,13 @@ Two rows grew beyond the plan because the work exposed what the plan had not:
   the *browser*, so without that rule "direct upload" silently degrades to the proxied
   path — the upload still works, just not for a 200 MB file, which is the worst kind of
   failure to discover in production.
+
+* **Row 16 (added while working, not planned)** — Web Push reliability: the payload is
+  now fitted to the 4096-byte ciphertext ceiling every push service enforces, failures
+  are classified (`prune` / `retry` / `drop`) instead of all being treated as dead
+  subscriptions, and `syncPushRegistration()` repairs the case where a browser cleared
+  its push data while the toggle still read "on". Verified by `verify.ts` §28 (37
+  checks), `verify:ui` §30 (22) and the push section of `e2e-smoke.sh`.
 
 ## Deliberately not done
 - No Redis/Pusher/Socket.IO dependency: the app runs on Vercel + Neon HTTP, so the shared

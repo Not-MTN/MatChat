@@ -6294,6 +6294,226 @@ async function main() {
     }
   }
 
+  // ══ 30. SECOND ATTACKER PASS (Phase 15) ════════════════════════════════════
+  // Everything here is a case found by reading the code as an outsider with a
+  // session and an imagination, then written down so it stays found. Two of the
+  // three are guards that did not exist at all; the third is a scanner rule that
+  // had been silently unable to fire.
+  section("30 · attacker pass: push endpoints, request sizes, and a scanner that must prove it works");
+  {
+    const push = await import("../lib/push");
+    const api = await import("../lib/api");
+    const { z } = await import("zod");
+
+    // ── the push endpoint is a URL the server POSTs to, so it is validated ─────
+    {
+      const refused = [
+        ["plain http", "http://push.example.com/wpush/v2/abc"],
+        ["loopback v4", "https://127.0.0.1/admin"],
+        ["loopback v6", "https://[::1]/admin"],
+        ["cloud metadata (IMDS)", "https://169.254.169.254/latest/meta-data/iam/"],
+        ["GCP metadata hostname shape", "https://metadata.google.internal/x"],
+        ["IPv6 ULA / metadata over Teredo", "https://[fd00:ec2::254]/x"],
+        ["IPv4-mapped loopback", "https://[::ffff:127.0.0.1]/x"],
+        ["RFC1918", "https://10.0.0.5:443/api"],
+        ["carrier NAT range", "https://100.64.0.1/x"],
+        ["single-label intranet name", "https://jira/x"],
+        ["reserved TLD", "https://db.internal/x"],
+        ["non-standard port", "https://push.example.com:8443/wpush"],
+        ["credentials in the URL", "https://user:pw@push.example.com/x"],
+        ["newline smuggling", "https://push.example.com/\nx"],
+        ["not a URL", "push.example.com/x"],
+        ["file scheme", "file:///etc/passwd"],
+        ["javascript scheme", "javascript:alert(1)"]
+      ] as const;
+      for (const [what, url] of refused) {
+        check(!push.pushEndpointAllowedNow(url), `a push endpoint that is ${what} is never contacted`, url);
+      }
+
+      const accepted = [
+        "https://updates.push.services.mozilla.com/wpush/v2/AAAAAAAAAAA",
+        "https://android.googleapis.com/gcm/send/AAAA-BBBB",
+        "https://fcm.googleapis.com/fcm/send/AAAA.BBBB",
+        "https://web.push.apple.com/QDk1aGVhZA",
+        "https://push.notify.windows.com/?tag=AAAA",
+        "https://push.example.com:443/wpush/v2/abc",
+        "https://8.8.8.8/wpush/v2/abc",
+      ];
+      for (const url of accepted) {
+        check(push.pushEndpointAllowedNow(url), `a real push-service shape is accepted without touching DNS: ${url.slice(8, 34)}…`);
+      }
+
+      // The override is an allowlist, not a switch: the shape rules still apply, and
+      // the host has to be named by the operator.
+      const relayed = "https://push-relay.internal.example.com/wpush/v2/abc";
+      // The synchronous half cannot refuse this: the name is under a public TLD, and
+      // "does it resolve to something private?" is a DNS question. That is precisely
+      // why storing is the stricter half — and why the relay needs naming explicitly
+      // rather than passing a shape check by accident.
+      check(!(await push.assertPushEndpointDeliverable(relayed)).ok, "an internal relay is refused on the way in, because it does not resolve publicly");
+      const hosts = push.allowedPushHosts({ PUSH_ALLOWED_ENDPOINT_HOSTS: " Push-Relay.Internal.Example.com. , other " });
+      check(push.pushEndpointAllowedNow(relayed, hosts), "and accepted once the operator names that exact host (case- and trailing-dot-insensitive)");
+      check(!push.pushEndpointAllowedNow("http://push-relay.internal.example.com/x", hosts), "while allowlisting a host does not license plain http to it");
+      check(!push.pushEndpointAllowedNow("https://push-relay.internal.example.com:8443/x", hosts), "nor a different port on it");
+      check(
+        push.allowedPushHosts({}).size === 0 && push.allowedPushHosts({ PUSH_ALLOWED_ENDPOINT_HOSTS: " , , " }).size === 0,
+        "an empty or whitespace-only override means no override, not an empty-string wildcard"
+      );
+
+      // Storing is the stricter half: a hostname has to resolve publicly first.
+      const verdict = await push.assertPushEndpointDeliverable("https://10.0.0.7/wpush/v2/abc");
+      check(verdict.ok === false, "the deliverable check rejects a private literal before a subscription is stored");
+      const verdict2 = await push.assertPushEndpointDeliverable("https://this-host-cannot-exist.invalid/x");
+      check(verdict2.ok === false, "…and a name whose TLD cannot be public, without ever trusting a resolver");
+      const verdict3 = await push.assertPushEndpointDeliverable("https://8.8.8.8/wpush/v2/abc");
+      check(verdict3.ok === true, "…while a public literal needs no resolver at all", JSON.stringify(verdict3));
+
+      // The enforcement points are as important as the function.
+      const pushSrc = readFileSync(join(process.cwd(), "lib/push.ts"), "utf8");
+      check(
+        /if \(!pushEndpointAllowedNow\(t\.endpoint\)\) \{\s*increment\("push\.endpoint_refused"\);\s*continue;/.test(pushSrc),
+        "the send loop screens every target, so a row written before this policy (or edited by hand) is skipped rather than POSTed to"
+      );
+      const routeSrc = readFileSync(join(process.cwd(), "app/api/push/subscribe/route.ts"), "utf8");
+      check(
+        /await assertPushEndpointDeliverable\(endpoint\)/.test(routeSrc),
+        "and a new subscription is screened before it is stored, not after"
+      );
+      const refusal = routeSrc.slice(
+        routeSrc.indexOf("assertPushEndpointDeliverable(endpoint)"),
+        routeSrc.indexOf("await savePushSubscription")
+      );
+      check(refusal.length > 40, "the subscribe route screens the endpoint on the way in", `${refusal.length} chars`);
+      check(
+        !/badRequest\(\s*[`"][^`"]*\$\{/.test(refusal) && /code: "push_endpoint_refused"/.test(refusal),
+        "and the refusal it returns is a fixed sentence: the reason is logged, never echoed, because \"that resolves to a private network\" tells an attacker what to try next"
+      );
+    }
+
+    // ── a body is paid for before validation sees it ───────────────────────────
+    {
+      const bodyOf = (text: string) =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(text));
+            controller.close();
+          },
+        });
+      const fake = (headers: Record<string, string>, body?: ReadableStream<Uint8Array>) =>
+        ({
+          headers: new Headers(headers),
+          body: body ?? null,
+        }) as unknown as Request;
+
+      const schema = z.object({ note: z.string() });
+      const small = await api.readBody(fake({ "content-type": "application/json" }, bodyOf(JSON.stringify({ note: "hi" }))), schema);
+      check(small.ok && small.data.note === "hi", "an ordinary body still parses through the capped reader");
+
+      const oversized = await api.readBody(
+        fake({ "content-type": "application/json" }, bodyOf(`{"note":"${"x".repeat(2 * 1024 * 1024)}"}`)),
+        schema
+      );
+      check(
+        !oversized.ok && oversized.response.status === 413,
+        `a body over the ${Math.floor(api.MAX_JSON_BODY_BYTES / 1024)} KB cap is refused with 413, and refused before validation`,
+        oversized.ok ? "accepted!" : String(oversized.response.status)
+      );
+
+      const lying = await api.readBody(
+        fake({ "content-type": "application/json", "content-length": String(40 * 1024 * 1024) }, bodyOf("{}")),
+        schema
+      );
+      check(!lying.ok && lying.response.status === 413, "a declared Content-Length alone is enough to refuse, so the cost is one header read");
+
+      const chunked = await api.readBody(fake({ "content-type": "application/json" }, bodyOf("x".repeat(3 * 1024 * 1024))), schema);
+      check(!chunked.ok && chunked.response.status === 413, "…and a chunked request with no declared length is counted as it arrives");
+
+      const malformed = await api.readBody(fake({ "content-type": "application/json" }, bodyOf("{not json")), schema);
+      check(!malformed.ok && malformed.response.status === 400, "truncated or malformed JSON is still a 400, not a 500");
+
+      const empty = await api.readBody(fake({ "content-type": "application/json" }), schema);
+      check(!empty.ok && empty.response.status === 400, "and an absent body is a 400, exactly as it was before the cap existed");
+
+      // The funnel has to BE the funnel: a route reading req.json() itself escapes it.
+      const offenders: string[] = [];
+      const walkRoutes = (dir: string): void => {
+        for (const entry of readdirSync(join(process.cwd(), dir), { withFileTypes: true })) {
+          const rel = `${dir}/${entry.name}`;
+          if (entry.isDirectory()) walkRoutes(rel);
+          else if (entry.name.endsWith(".ts")) {
+            const source = readFileSync(join(process.cwd(), rel), "utf8");
+            if (/req\.json\(\)|request\.json\(\)/.test(source)) offenders.push(rel);
+          }
+        }
+      };
+      walkRoutes("app/api");
+      check(offenders.length === 0, "no route parses a JSON body by hand, so every one inherits the cap", offenders.join(", "));
+      check(
+        api.MAX_JSON_BODY_BYTES >= 1024 * 1024 && api.MAX_JSON_BODY_BYTES <= 4 * 1024 * 1024,
+        "the cap sits above the largest legitimate body (the 500-contact import, ~160 KB) with room, not below real traffic"
+      );
+    }
+
+    // ── the scanner: a rule that cannot fire is worse than no rule ─────────────
+    {
+      const scan = readFileSync(join(process.cwd(), "scripts/security-scan.ts"), "utf8");
+      const ruleIds = [...scan.matchAll(/^    id: "([a-z0-9-]+)",$/gm)].map((m) => m[1]!);
+      const probes = [...scan.matchAll(/^    probe: /gm)].length;
+      check(ruleIds.length >= 14, "the rule table is still the single place patterns live", `${ruleIds.length} rules`);
+      check(
+        probes >= ruleIds.length - 2,
+        "every per-line rule carries a probe line it must match (repo-level pseudo-rules are the only exceptions)",
+        `${probes} probes for ${ruleIds.length} ids`
+      );
+      check(
+        /if \(blind\.length\) \{/.test(scan) && /process\.exit\(1\)/.test(scan),
+        "a rule that cannot fire fails the run, instead of reporting a clean scan forever"
+      );
+      check(
+        /rel === "scripts\/security-scan\.ts"/.test(scan),
+        "the scanner does not pattern-match its own probe lines (which are, by construction, copies of what it hunts)"
+      );
+      // The bug that motivated all of this: `/Math\\.random/` needs a literal
+      // backslash before "Math", so the rule had been silent since it was written.
+      const patternLines = scan.split("\n").filter((l) => /^\s*pattern:\s*\//.test(l));
+      check(
+        patternLines.every((l) => !/\\\\\./.test(l)),
+        "no rule pattern double-escapes a dot (the shape that made math-random-id permanently blind)",
+        patternLines.filter((l) => /\\\\\./.test(l))[0]?.trim().slice(0, 70) ?? ""
+      );
+      check(
+        scan.includes("(?:const|let|var)") && scan.includes("Math\\.random\\(\\)"),
+        "and that rule now reads both directions, so `const inviteCode = Math.random()` is caught, not only the reverse"
+      );
+      check(
+        /npm run audit:security/.test(readFileSync(join(process.cwd(), "package.json"), "utf8")) ||
+          /"check":[^\n]*audit:security/.test(readFileSync(join(process.cwd(), "package.json"), "utf8")),
+        "the scan is wired into `npm run check`, so CI and a local gate run the same thing"
+      );
+
+      // The redirect surface the scanner points at must actually be safe, not just named.
+      const { safeRedirectTarget } = await import("../lib/safe-redirect");
+      const rejected = [
+        "https://evil.test/x",
+        "//evil.test",
+        "%2F%2Fevil.test",
+        "/\\evil.test",
+        "/x\t",
+        "javascript:alert(1)",
+        "/api/users",
+        "/login?next=/x",
+        "/register",
+        "http:/evil.test",
+      ];
+      for (const value of rejected) {
+        check(safeRedirectTarget(value) === null, `a post-login redirect to ${JSON.stringify(value)} is ignored`);
+      }
+      check(safeRedirectTarget("/invite/ABC123") === "/invite/ABC123", "the path a visitor actually wanted still works");
+      check(safeRedirectTarget("/settings?tab=sessions") === "/settings?tab=sessions", "including its query");
+      check(safeRedirectTarget(["/chats", "https://evil.test"]) === "/chats", "a repeated parameter uses the first value only");
+    }
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages"]) {

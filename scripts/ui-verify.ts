@@ -4483,10 +4483,13 @@ async function main() {
       unsubscribed = [];
       subscribedWith = [];
       posts = [];
-      currentSub = makeSub("https://push.example/stale", bytes("vapid-public-key-OLD"));
+      currentSub = makeSub("https://push.example/stale", bytes("vapid-public-key-B"));
       check((await syncPushRegistration()) === "synced", "a subscription from before a VAPID rotation is repaired");
       check(unsubscribed.length === 1 && unsubscribed[0] === "https://push.example/stale", "…the undeliverable one is dropped first", unsubscribed.join(","));
-      check(subscribedWith.length === 1 && pushKeysMatch(subscribedWith[0], KEY_A), "…and re-created against the CURRENT key");
+      check(
+        subscribedWith.length === 1 && pushKeysMatch(subscribedWith[0], KEY_A) && !pushKeysMatch(subscribedWith[0], KEY_B),
+        "…and re-created against the CURRENT key, never the stale one it was repaired away from"
+      );
       check(posts.length === 1 && posts[0].body.includes("https://push.example/new"), "…then the fresh subscription is what gets registered");
 
       // 3. The user never granted: no network at all, so no surprise prompts.

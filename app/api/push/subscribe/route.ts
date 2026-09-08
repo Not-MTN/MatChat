@@ -3,7 +3,8 @@ import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 import { deletePushSubscription, savePushSubscription } from "@/lib/queries";
 import { badRequest, readBody, requireUnlockedUser } from "@/lib/api";
-import { pushEnabled, pushPublicKey } from "@/lib/push";
+import { assertPushEndpointDeliverable, pushEnabled, pushPublicKey } from "@/lib/push";
+import { increment, logger } from "@/lib/log";
 import { pushSubscriptionSchema, pushUnsubscribeSchema } from "@/lib/validation";
 
 /**
@@ -50,6 +51,21 @@ export async function POST(req: NextRequest) {
   if (!parsed.ok) return parsed.response;
 
   const { endpoint, keys } = parsed.data;
+
+  // The endpoint is a URL THIS server will POST to later, so it is validated before
+  // it is stored, not merely shape-checked: a browser-supplied subscription is
+  // otherwise a standing offer to send authenticated traffic anywhere the caller
+  // likes, including the deployment's own network. Reason goes to the log, never to
+  // the client, which learns only that it was refused.
+  const deliverable = await assertPushEndpointDeliverable(endpoint);
+  if (!deliverable.ok) {
+    increment("push.endpoint_refused");
+    logger.warn("push subscription refused: the endpoint is not a deliverable public https service", {
+      code: "push_endpoint_refused",
+      reason: deliverable.reason,
+    });
+    return badRequest("That push service cannot be reached from this deployment");
+  }
 
   await savePushSubscription(db, user.id, {
     endpoint,

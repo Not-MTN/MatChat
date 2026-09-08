@@ -31,9 +31,19 @@ function withoutStrings(line: string): string {
     .replace(/`(?:[^`\\]|\\.)*`/g, "``");
 }
 
+/**
+ * `probe` is a line the rule MUST match and `clean` is one it must NOT.
+ *
+ * A scanner whose regex has a typo reports "no findings" forever and is trusted more
+ * than no scanner at all, so every pattern is required to prove it can fire — and, for
+ * the rules whose false positives get them silenced, that it stays quiet on correct
+ * code. The assertions run on every invocation, before any file is read.
+ */
 type Rule = {
   id: string;
   pattern: RegExp;
+  probe: string;
+  clean?: string;
   why: string;
   /** Files where the pattern is legitimate (self-documenting allowlist). */
   allow?: (file: string) => boolean;
@@ -46,6 +56,8 @@ type Rule = {
 const RULES: Rule[] = [
   {
     id: "fallback-secret",
+    probe: "const secret = process.env.BETTER_AUTH_SECRET || \"dev-fallback-secret-value\";",
+    clean: "const secret = process.env.BETTER_AUTH_SECRET;",
     // `SECRET || "literal"` is how a deployment ends up signing sessions with a
     // value that is public on GitHub.
     pattern: /(SECRET|_KEY|TOKEN|PASSWORD|SALT)\s*(?:\|\||\?\?)\s*["'`][^"'`]{6,}["'`]/,
@@ -54,6 +66,8 @@ const RULES: Rule[] = [
   },
   {
     id: "secret-in-repo",
+    probe: "const rw = \"blob_AbCdEfGhIjKlMnOpQrStUvWx\";",
+    clean: "const name = \"blob_service\";",
     // Long high-entropy literals that look like live credentials.
     pattern: /["'](sk-(?:live|proj|ant)[A-Za-z0-9]{18,}|blob_[A-Za-z0-9_]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xkeysib-[a-f0-9]{16}-[A-Za-z0-9]{24})["']/,
     why: "looks like a real provider credential committed to the repository — rotate it and remove it",
@@ -61,23 +75,31 @@ const RULES: Rule[] = [
   },
   {
     id: "token-in-log",
+    probe: "logger.info(\"mail built\", token);",
+    clean: "logger.info(\"mail built\", { code: \"mail_sent\", subject });",
     // The recovery flows are the one place this app handles single-use
-    // credentials; a console.log that includes them turns the app log into a
-    // password reset.
-    pattern: /console\.(?:log|info|warn|error)\([^)]*,\s*(?:\w*(?:resetToken|verifyToken|verificationToken|jwt|jwtPayload|sessionToken)|token)\b/i,
+    // credentials; a log line that includes them turns the app log into a
+    // password reset. Matched on `console` AND `logger`: the second hardening pass
+    // moved every server call onto the logger, and a scanner that only looked at
+    // console would have been guarding a call site that no longer exists.
+    pattern: /(?:console|logger)\.(?:log|info|warn|error|debug)\([^)]*,\s*(?:\w*(?:resetToken|verifyToken|verificationToken|jwt|jwtPayload|sessionToken)|token)\b/i,
     why: "passes a credential-bearing variable into a log call; logs are retained and shipped",
     allow: (f) => f.startsWith("scripts/"),
     codeOnly: true,
   },
   {
     id: "password-in-log",
-    pattern: /console\.(?:log|info|warn|error)\([^)]*,\s*\w*(?:password|passphrase)\w*\b/i,
+    probe: "console.log(\"changed\", password);",
+    clean: "console.log(\"changed\", { userId });",
+    pattern: /(?:console|logger)\.(?:log|info|warn|error|debug)\([^)]*,\s*\w*(?:password|passphrase)\w*\b/i,
     why: "passes a password variable into a log call",
     allow: (f) => f.startsWith("scripts/"),
     codeOnly: true,
   },
   {
     id: "cookie-without-secure",
+    probe: "res.cookies.set(TWO_STEP_COOKIE, value, { httpOnly: true, sameSite: \"lax\" });",
+    clean: "res.cookies.set(TWO_STEP_COOKIE, value, { httpOnly: true, secure: production, sameSite: \"lax\" });",
     // cookies.set / Set-Cookie with an explicit attribute object but no `secure`.
     pattern: /cookies\.set\(\s*[^,]+,\s*[^,]+,\s*\{(?![^}]*secure)[^}]*httpOnly[^}]*\}/,
     why: "a cookie set without `secure` can cross the wire in clear text",
@@ -85,6 +107,8 @@ const RULES: Rule[] = [
   },
   {
     id: "raw-html",
+    probe: "<div dangerouslySetInnerHTML={{ __html: payload.html }} />",
+    clean: "<script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />",
     // Flags the shapes that carry data — a camelCase identifier, a member
     // expression, a template literal, a string — and not an ALL-CAPS module
     // constant, which is a boot script or a style block written by hand. The
@@ -95,31 +119,52 @@ const RULES: Rule[] = [
   },
   {
     id: "sql-concat",
+    probe: "const where = `id = '${params.id}'`;",
+    clean: "const where = sql`id = ${viewer.id}`;",
     pattern: /\$\{[^}]*(?:req\.|body\.|params\.|query\.|searchParams\.)/,
     why: "request data interpolated into a string near SQL-adjacent code — check it is parameterised",
     allow: (f) => !/db\/|queries/.test(f),
   },
   {
     id: "eval-or-function",
+    probe: "const run = new Function(\"return \" + expr);",
+    clean: "const run = compiled.fn(expr);",
     pattern: /(?:^|[^.\w])(?:eval|new\s+Function)\s*\(/,
     why: "dynamic code execution",
     allow: (f) => f.startsWith("scripts/"),
   },
   {
     id: "child-process",
+    probe: "execSync(`pg_dump ${table}`);",
+    clean: "execSync(\"pg_dump mydb\", { cwd });",
     pattern: /(?:execSync|execFile|spawn|exec)\s*\(\s*["'`][^"'`]*\$\{/,
     why: "shell command built from interpolation",
   },
   {
     id: "math-random-id",
+    probe: "const inviteCode = Math.random().toString(36).slice(2);",
+    clean: "const pick = items[Math.floor(Math.random() * items.length)];",
     // Not crypto-random, so predictable: fine for a key in a list, never for a
     // token, invite code, or object key.
-    pattern: /Math\.random\(\)[^;\n]*(?:token|secret|invite|code|key|password)/i,
+    // Both orders matter: `Math.random()…code`, and — far more often — the assignment
+    // that names the secret first: `const inviteCode = Math.random()…`. This rule was
+    // dead when the second pass audited it: its source read `\\.` (an escaped
+    // backslash, then any character), so nothing in the repository could ever have
+    // matched it, and "no findings" was reported for a year of clean scans. The probe
+    // assertion below is what found that, and it is why every rule now carries one.
+    pattern:
+      /(?:const|let|var)\s+\w*(?:token|secret|invite|code|password|nonce|salt)\w*\s*=\s*Math\.random\(\)|Math\.random\(\)[^;\n]*(?:token|secret|invite|code|key|password)/i,
     why: "Math.random is not a CSPRNG; use crypto.randomBytes/randomUUID for anything security-relevant",
     allow: (f) => /components\/|app\/\(app\)\/|hooks\//.test(f),
+    // Literals are stripped first, so a string or a label that *mentions* the
+    // pattern (a test's own assertion text does this constantly) is not a finding.
+    // The shape that matters is code minting an identifier from Math.random().
+    codeOnly: true,
   },
   {
     id: "fetch-user-url",
+    probe: "const res = await fetch(url, { cache: \"no-store\" });",
+    clean: "const res = await fetch(`https://api.giphy.com/v1/search?${params}`);",
     // SSRF: a server-side fetch of an address somebody else chose. The fix is not
     // "never fetch" — it is fetching through a helper that resolves and screens
     // the address (lib/link-preview.ts) or to a host the code itself picked
@@ -139,11 +184,64 @@ const RULES: Rule[] = [
     skipClientComponents: true,
   },
   {
+    id: "secret-in-log-fields",
+    probe: "logger.warn(\"reset built\", { token: raw });",
+    clean: "logger.info(\"sent\", { code: \"mail_sent\", provider });",
+    // The structured logger takes an object of fields, so a leak no longer has to
+    // look like a second argument — `{ token }` inside a fields literal is enough.
+    // The logger redacts by key name, but a rule here keeps the line from being
+    // written at all: redaction is the last line of defence, not the plan.
+    pattern:
+      /\blogger\.(?:debug|info|warn|error)\s*\([^)]*\{[^}]*\b(?:token|resetToken|verifyToken|verificationToken|sessionToken|password|passwd|secret|cookie|authorization|privateKey|vapidPrivateKey|databaseUrl)\b\s*:/i,
+    why: "names a credential-bearing field in a logger call; the value will be redacted, but the line should not exist",
+    allow: (f) => f.startsWith("scripts/"),
+    codeOnly: true,
+  },
+  {
+    id: "webpush-unvalidated-endpoint",
+    probe: "await webpush.sendNotification(sub, body, opts);",
+    clean: "await pushNewMessage(db, args);",
+    // Web Push POSTs to a URL the *browser* chose, which makes every send an
+    // outbound request on a user's say-so. The guard is `pushEndpointAllowedNow`,
+    // applied in lib/push.ts; this rule exists so a second call site cannot appear
+    // beside it without anyone noticing.
+    pattern: /sendNotification\s*\(/,
+    why: "sends to a client-supplied push endpoint; go through pushNewMessage(), which screens the endpoint",
+    allow: (f) => f === "lib/push.ts",
+  },
+  {
     id: "redirect-to-param",
+    probe: "return redirect(searchParams.get(\"next\") ?? \"/\");",
+    clean: "return redirect(safeRedirectTarget(searchParams.get(\"next\")) ?? \"/\");",
     pattern: /redirect\(\s*(?:searchParams|params|query)\b|Location["']?\s*:\s*(?:searchParams|query)/,
     why: "open redirect: pass the value through safeRedirectTarget() first",
   },
 ];
+
+/* ── every rule must be able to fire ──────────────────────────────────────────
+ * Run first, on every invocation, so a broken pattern can never be reported as a
+ * clean scan. `codeOnly` rules see the line with literals stripped, exactly as the
+ * scan does; a probe that only matched inside a string literal would be worthless.
+ */
+{
+  const blind: string[] = [];
+  for (const rule of RULES) {
+    if (rule.pattern.source === "$") continue; // repo-level hits carry a dummy pattern
+    const probe = rule.codeOnly ? withoutStrings(rule.probe) : rule.probe;
+    rule.pattern.lastIndex = 0;
+    if (!rule.pattern.test(probe)) blind.push(`${rule.id}: its own probe line does not match`);
+    if (rule.clean !== undefined) {
+      const clean = rule.codeOnly ? withoutStrings(rule.clean) : rule.clean;
+      rule.pattern.lastIndex = 0;
+      if (rule.pattern.test(clean)) blind.push(`${rule.id}: matches code that is correct (${rule.clean.slice(0, 48)}…)`);
+    }
+  }
+  if (blind.length) {
+    console.error(`❌ the scanner itself is broken — ${blind.length} rule(s) misaligned:`);
+    for (const b of blind) console.error(`    ${b}`);
+    process.exit(1);
+  }
+}
 
 function walk(dir: string): string[] {
   const out: string[] = [];
@@ -171,6 +269,13 @@ for (const dir of SCAN_DIRS) {
   for (const file of walk(join(ROOT, dir))) {
     files++;
     const rel = relative(ROOT, file).replace(/\\/g, "/");
+    // This file is excluded from the per-line patterns, and it is worth being exact
+    // about why: every rule's `probe` is, by construction, a copy of the bad line the
+    // rule hunts, so scanning the scanner would report a finding per rule. Its own
+    // correctness is guarded elsewhere — by the probe assertions below (a rule that
+    // cannot fire fails the run) and by verify.ts, which asserts this file is wired
+    // into `npm run check` at all.
+    if (rel === "scripts/security-scan.ts") continue;
     const source = readFileSync(file, "utf8");
     const isClientComponent = /^\s*["']use client["']/.test(source);
     const lines = source.split("\n");
@@ -189,6 +294,53 @@ for (const dir of SCAN_DIRS) {
   }
 }
 
+/* ── cookie-attribute helpers ────────────────────────────────────────────────
+ * `cookies.set(name, value, { … })` is what the line rule can see. This codebase (and
+ * any codebase that grows past one call site) sets attributes through a shared
+ * `…CookieAttributes()` helper instead — which is better engineering and invisible to
+ * a per-line pattern, because the object literal is not at the call site. So the
+ * helper bodies themselves are checked: a cookie helper that never mentions `secure`
+ * is how a session cookie ends up travelling in clear text.
+ */
+{
+  const helperSources: { file: string; body: string }[] = [];
+  for (const dir of SCAN_DIRS) {
+    for (const file of walk(join(ROOT, dir))) {
+      const rel = relative(ROOT, file).replace(/\\/g, "/");
+      if (!/\.(ts|tsx)$/.test(rel) || rel.startsWith("scripts/")) continue;
+      const source = readFileSync(file, "utf8");
+      const finder = /function\s+(\w*CookieAttributes)\s*\([^)]*\)\s*(?::[^{]+)?\{/g;
+      let m: RegExpExecArray | null;
+      while ((m = finder.exec(source))) {
+        let depth = 1;
+        let i = m.index + m[0].length;
+        while (i < source.length && depth > 0) {
+          const c = source[i];
+          if (c === "{") depth++;
+          else if (c === "}") depth--;
+          i++;
+        }
+        helperSources.push({ file: rel, body: source.slice(m.index + m[0].length, i) });
+      }
+    }
+  }
+  for (const helper of helperSources) {
+    if (!/secure/.test(helper.body)) {
+      hits.push({
+        file: helper.file,
+        line: 1,
+        rule: {
+          id: "cookie-helper-without-secure",
+          pattern: /$/,
+          why: "a shared cookie-attributes helper that never sets `secure`; production cookies must be Secure (see lib/two-step.ts for the shape)",
+          probe: "function unlockCookieAttributes() { return { httpOnly: true }; }",
+        },
+        text: helper.body.replace(/\s+/g, " ").slice(0, 100),
+      });
+    }
+  }
+}
+
 /* Repository-level checks that are not per-line patterns. */
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { scripts?: Record<string, string> };
 for (const [name, command] of Object.entries(pkg.scripts ?? {})) {
@@ -198,6 +350,7 @@ for (const [name, command] of Object.entries(pkg.scripts ?? {})) {
       line: 1,
       rule: {
         id: "secret-in-script",
+        probe: "",
         pattern: /$/,
         why: `"${name}" embeds a credential in a committed script; development must fall back to an ephemeral key instead`,
       },
@@ -251,6 +404,7 @@ if (envExample && undocumented.length) {
     line: 1,
     rule: {
       id: "undocumented-env",
+      probe: "",
       pattern: /$/,
       why: `read by the code but absent from .env.example: ${undocumented.join(", ")}`,
     },
@@ -258,7 +412,7 @@ if (envExample && undocumented.length) {
   });
 }
 
-console.log(`scanned ${files} files against ${RULES.length + 2} rules`);
+console.log(`scanned ${files} files against ${RULES.length + 2} rules (every pattern in the table is proven to fire by its own probe)`);
 
 if (hits.length) {
   console.error(`\n❌ ${hits.length} finding(s):`);

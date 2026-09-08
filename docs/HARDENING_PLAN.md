@@ -42,6 +42,42 @@ Three things grew beyond the plan because the work exposed what the plan had not
   path — the upload still works, just not for a 200 MB file, which is the worst kind of
   failure to discover in production.
 
+* **Row 17 — the feature pass** (`scripts/e2e-features.sh`). Phases 1–16 were verified by
+  four suites, and a coverage sweep over `app/api/**/route.ts` against every assertion in
+  `verify.ts`, `ui-verify.ts`, `verify-auth.ts` and the e2e scripts showed the gap they left:
+  **26 of 63 routes were never called over HTTP**. Those are ordinary user features — pinning
+  a message, reordering pinned chats, reactions, forwarding, timed media, reply context, group
+  and channel invites, roles, contact sync, login history, the upload intent handshake — the
+  exact class of thing that survives a hardening pass by accident and breaks quietly. The new
+  suite drives all of them against a running server (90 checks), and then runs the same routes
+  as a **second user who is not in the chat** and as an **anonymous caller**, because a route
+  that answers 200 to its owner and 200 to a stranger is a leak with good coverage.
+  Where a route returns 200 with an empty body on purpose (`/api/chats/[id]/pinned`,
+  `/views` — deliberately not a 403, so the status cannot be used as an existence oracle),
+  the assertion is about the body, not the code.
+  Its first run was 44 reds and every one of them was the *script* asserting a wrong shape
+  (`kind` instead of `type`, `isPinned` instead of `pinned` on the chat PATCH, `DELETE` where
+  the reactions route toggles by `POST`, `/api/sessions` where the route is
+  `/api/security/sessions`) — its own useful signal: those are exactly the mistakes a new
+  client integrator makes, and the API answered every one with a status code rather than a
+  crash. It now exits 0 and runs twice back-to-back in the regression gate.
+
+* **Row 17 found one real defect, in the server log rather than in an assertion.** The
+  feature pass was run against a live `next start` booted with a truncated
+  `VAPID_PUBLIC_KEY`, and that log filled with `unhandledRejection: Vapid public key should be
+  65 bytes long when decoded` — once per message send, forever. `pushEnabled()` had answered
+  "yes" to a pair that merely *existed*, the browser was handed a public key it could never
+  subscribe with, and `web-push` threw while being configured from inside a fire-and-forget
+  send where nobody was waiting to catch it. `lib/push.ts` now checks both halves (65-byte
+  public, 32-byte private, base64url), treats a malformed pair as "push is off" the same way
+  a missing one is — but *logged once* (`vapid_key_unusable`, byte count only, never the key)
+  and counted (`push.key_unusable`) — and `configure()` catches web-push's own refusal and
+  latches it instead of re-throwing per message. `verify.ts` §31 (23 checks) asserts all of
+  it, including the property no earlier test had claimed: a send never surfaces an unhandled
+  rejection. Two earlier doc slips went with it: a `pushEnabled()` doc comment stranded on
+  the wrong block, and a promise in the sender's docblock ("never throws") that was not true
+  on the path into configuration.
+
 * **Row 16 (added while working, not planned)** — Web Push reliability: the payload is
   now fitted to the 4096-byte ciphertext ceiling every push service enforces, failures
   are classified (`prune` / `retry` / `drop`) instead of all being treated as dead

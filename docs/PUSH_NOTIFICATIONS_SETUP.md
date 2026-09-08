@@ -13,6 +13,20 @@ If you do nothing, the first two layers still work and the "Background
 notifications" switch is **hidden** rather than shown as a control that cannot
 function.
 
+## If push is silent
+
+Nothing here is retried into existence. `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` are
+checked when the app boots into every use: absent keys mean push is **off** and nobody is
+told, because that is the ordinary state of a fresh deployment. Keys that are *present but
+malformed* — a truncated copy-paste, a key with padding, a base64 (not base64url) variant —
+also mean off, but they are **logged once** as `vapid_key_unusable` with the byte count that
+is wrong and nothing else, and counted as `push.key_unusable` (`/api/health` diagnostics).
+
+That distinction exists because of a real deployment: a truncated public key used to leave
+`pushEnabled()` answering "yes", so the browser was handed a key it could never subscribe
+with and `web-push` threw while being configured — once per message send, as an unhandled
+rejection in the log. Now a bad key is a broken *deployment*, and it is reported as one.
+
 ## Enabling Web Push
 
 Generate a VAPID key pair:

@@ -97,6 +97,7 @@ of paths where a log line is the wrong tool:
 | `rate_limit.denied:<bucket>` | is someone being refused, and on which operation |
 | `rate_limit.unavailable:<bucket>` | how much of the app is rejecting work because the counter table is unreachable |
 | `push.sent` · `push.retry` · `push.pruned` | whether delivery is healthy, degrading, or full of dead subscriptions |
+| `push.key_unusable` | a VAPID pair is set but broken, so push is off until someone fixes the deployment |
 | `storage.write_fallback:<backend>` | whether an object store is failing and the chain is hiding it |
 | `messages.replayed` · `messages.replayed_conflict` | how many sends are retries rather than new messages |
 | `events.replayed` | how much realtime traffic is recovery rather than live delivery |

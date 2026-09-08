@@ -6514,6 +6514,141 @@ async function main() {
     }
   }
 
+  // ══ 31. VAPID KEYS: PRESENT-BUT-BROKEN IS OFF, LOUD, ONCE (Phase 17) ═══════
+  // A live server booted with a truncated VAPID_PUBLIC_KEY logged
+  // `unhandledRejection: Vapid public key should be 65 bytes long when decoded` — once per
+  // message send, forever. `pushEnabled()` had answered "yes" to a pair that existed but
+  // could never sign anything, and web-push threw while being configured on a fire-and-forget
+  // path where nobody is waiting to catch it. So the shape check, the caught configure and
+  // the one-line report are all asserted here — including the property no earlier test had
+  // ever claimed: nothing escapes as an unhandled rejection.
+  section("31 · vapid keys: present-but-broken is off, reported once, never thrown");
+  {
+    const b64 = (n: number) =>
+      Buffer.from(Array.from({ length: n }, (_, i) => ((i + 1) * 7 + 13) % 251)).toString("base64url");
+    const prior = {
+      pub: process.env.VAPID_PUBLIC_KEY,
+      priv: process.env.VAPID_PRIVATE_KEY,
+      next: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
+      level: process.env.MATCHAT_LOG_LEVEL,
+    };
+    process.env.MATCHAT_LOG_LEVEL = "info";
+    delete process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY; // either name configures it; test one at a time
+
+    // Only warn/error are captured: `check` itself writes with console.log, and a capture
+    // that swallows the harness's own output would be a very confusing way to report a pass.
+    const emitted: string[] = [];
+    const grab = (kind: string) => (...args: unknown[]) => {
+      emitted.push(`${kind} ${args.map((a) => (typeof a === "string" ? a : String(a))).join(" ")}`);
+    };
+    const sinks = { warn: console.warn, error: console.error };
+    console.warn = grab("warn");
+    console.error = grab("error");
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => {
+      rejections.push(reason);
+    };
+    process.on("unhandledRejection", onRejection);
+    const setKeys = (pub?: string, priv?: string) => {
+      if (pub === undefined) delete process.env.VAPID_PUBLIC_KEY;
+      else process.env.VAPID_PUBLIC_KEY = pub;
+      if (priv === undefined) delete process.env.VAPID_PRIVATE_KEY;
+      else process.env.VAPID_PRIVATE_KEY = priv;
+    };
+    try {
+      const { pushEnabled, pushPublicKey, pushNewMessage } = await import("@/lib/push");
+      const { metricsSnapshot } = await import("@/lib/log");
+      const webpush = (await import("web-push")).default as unknown as {
+        generateVAPIDKeys(): { publicKey: string; privateKey: string };
+      };
+      const unusableCounter = () => metricsSnapshot().counters["push.key_unusable"] ?? 0;
+
+      emitted.length = 0;
+      setKeys(undefined, undefined);
+      check(pushEnabled() === false, "no keys at all → push is off");
+      check(emitted.length === 0, "…and an unconfigured deployment stays silent, as the module docblock promises");
+      check(pushPublicKey() === null, "…and the browser is offered no key");
+
+      const brokenPublic = b64(50);
+      emitted.length = 0;
+      setKeys(brokenPublic, b64(32));
+      check(pushEnabled() === false, "a truncated public key → off, not \"on\" (the state that produced the bug)");
+      check(pushPublicKey() === null, "…so /api/push/subscribe has no key to hand out, and no subscription is created against one");
+      check(emitted.length === 1, "…but it is reported: a deployment whose notifications quietly died needs to be told");
+      check(emitted[0]?.includes("50 bytes") === true, "…naming the byte count that is wrong");
+      check(emitted[0]?.includes(brokenPublic) === false, "…without echoing the key material itself");
+      for (let i = 0; i < 5; i += 1) pushEnabled();
+      check(emitted.length === 1, "…and still one line after five more calls: a log per message is a log nobody reads");
+
+      emitted.length = 0;
+      setKeys(b64(65), b64(16));
+      check(pushEnabled() === false, "a short private key is caught the same way");
+      check(emitted.length === 1, "…as a distinct problem, so it earns its own line — a new break is new information");
+
+      const real = webpush.generateVAPIDKeys();
+      setKeys(real.publicKey, real.privateKey);
+      check(Buffer.from(real.publicKey, "base64url").length === 65, "web-push's own generator satisfies the shape this app checks");
+      check(pushEnabled() === true, "a real VAPID pair → enabled");
+      check(pushPublicKey() === real.publicKey, "…and the configured key is what the browser gets");
+
+      // The failure mode as it actually happened. The stub db guarantees the send runs into
+      // a broken dependency rather than short-circuiting, which is exactly when a throw
+      // would have surfaced as an unhandled rejection before this fix.
+      emitted.length = 0;
+      const beforeCounter = unusableCounter();
+      let threw = false;
+      let outcome = { sent: -1, pruned: -1 };
+      try {
+        outcome = await pushNewMessage({} as never, { chatId: "c", senderId: "s", title: "t", body: "b" });
+      } catch {
+        threw = true;
+      }
+      await new Promise((r) => setTimeout(r, 30));
+      check(!threw, "a send never throws, whatever the keys or the database do");
+      check(outcome.sent === 0, "…and delivers nothing rather than half-delivering");
+      check(rejections.length === 0, "…and nothing escaped as an unhandled rejection — the Phase 17 finding, now asserted");
+      check(unusableCounter() === beforeCounter, "a usable pair is not counted as broken (the counter means \"we refused to try\")");
+
+      // web-push validates more than this app does (the VAPID *subject* must be a
+      // mailto:/https: contact, per RFC 8292), so `configure()` can still be refused even
+      // after the shape check passes. That refusal is what used to become an unhandled
+      // rejection per message; here it must be caught, said once, and remembered. The
+      // latch is process-wide on purpose, which is why this case runs last.
+      emitted.length = 0;
+      const priorSubject = process.env.VAPID_SUBJECT;
+      process.env.VAPID_SUBJECT = "admin-at-matchat"; // no mailto:/https: scheme
+      setKeys(real.publicKey, real.privateKey);
+      const refused = await pushNewMessage({} as never, { chatId: "c", senderId: "s", title: "t", body: "b" });
+      await new Promise((r) => setTimeout(r, 30));
+      check(refused.sent === 0 && rejections.length === 0, "a subject this app does not recognise still sends nothing and rejects nothing");
+      check(emitted.length === 0, "…and no alarm is raised for a case web-push itself accepts (checkedVapidDetails validates key lengths, not the subject)");
+      const pushSource = readFileSync(join(process.cwd(), "lib/push.ts"), "utf8");
+      check(
+        /\} catch \(err\) \{\s*configured = false;\s*rejectedReason = `rejected by web-push/.test(pushSource) &&
+          /if \(rejectedReason !== null\) return rejectedReason;/.test(pushSource),
+        "…and a refusal by web-push IS caught, said once and latched (source-level: web-push validates only key lengths today, so no environment value reaches the catch by behaviour)"
+      );
+      if (priorSubject === undefined) delete process.env.VAPID_SUBJECT;
+      else process.env.VAPID_SUBJECT = priorSubject;
+
+      emitted.length = 0;
+      setKeys(undefined, undefined);
+      const disabled = await pushNewMessage({} as never, { chatId: "c", senderId: "s", title: "t", body: "b" });
+      check(disabled.sent === 0 && disabled.pruned === 0, "with push off, a send is a clean no-op");
+      check(emitted.length === 0, "…and quiet");
+    } finally {
+      console.warn = sinks.warn;
+      console.error = sinks.error;
+      process.off("unhandledRejection", onRejection);
+      setKeys(prior.pub, prior.priv);
+      if (prior.next === undefined) delete process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+      else process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = prior.next;
+      if (prior.level === undefined) delete process.env.MATCHAT_LOG_LEVEL;
+      else process.env.MATCHAT_LOG_LEVEL = prior.level;
+    }
+  }
+
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages"]) {

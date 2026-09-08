@@ -1,7 +1,7 @@
 import webpush from "web-push";
 import type { Db } from "@/lib/db";
 import { deletePushEndpoint, pushTargetsForChat } from "@/lib/queries";
-import { increment } from "@/lib/log";
+import { describeError, increment, logger } from "@/lib/log";
 import { isIP } from "node:net";
 import { isPublicAddress, resolvePublicTargets } from "@/lib/link-preview";
 
@@ -140,7 +140,6 @@ function privateKey(): string | null {
   return process.env.VAPID_PRIVATE_KEY || null;
 }
 
-/** Whether this deployment can actually send push. */
 /**
  * WHICH ENDPOINT THIS SERVER IS WILLING TO POST TO.
  *
@@ -240,8 +239,65 @@ export async function assertPushEndpointDeliverable(raw: string): Promise<PushEn
   return { ok: true };
 }
 
+/**
+ * Whether this deployment can actually send push.
+ *
+ * A key pair that is *present* but malformed is worse than a missing one: a
+ * truthiness check calls it "enabled", so the browser is handed a public key it
+ * can never subscribe with, and `web-push` throws when it is configured with
+ * anything that is not a 65-byte P-256 point — synchronously, from inside a
+ * fire-and-forget send, where nobody is waiting to catch it. That is not a
+ * hypothetical: a copy-paste-truncated key produced an unhandled rejection per
+ * message send until this check existed.
+ *
+ * So both halves are inspected, and an unusable pair disables push exactly the
+ * way a missing pair does (see the module docblock: the honest failure mode is
+ * "off", never "on and broken"). The difference is that a *malformed* pair is
+ * reported once per distinct problem — a deployment should not have to notice
+ * that its notifications silently stopped.
+ */
 export function pushEnabled(): boolean {
-  return !!publicKey() && !!privateKey();
+  const problem = vapidKeyProblem();
+  reportVapidProblem(problem);
+  return problem === null;
+}
+
+/** Why push is off — `"unconfigured"` (never reported), a specific problem, or `null`. */
+function vapidKeyProblem(): string | null {
+  // A pair can pass every check here and still be refused by web-push (the point has to
+  // lie on the curve, not merely be 65 bytes). When that happens the answer is latched:
+  // from then on this process says "push is off", so the subscribe route stops handing
+  // the browser a key that cannot sign anything.
+  if (rejectedReason !== null) return rejectedReason;
+  const pub = publicKey();
+  const priv = privateKey();
+  if (!pub || !priv) return "unconfigured";
+  const pubBytes = Buffer.from(pub, "base64url").length;
+  if (pubBytes !== 65) {
+    return `VAPID_PUBLIC_KEY decodes to ${pubBytes} bytes; a VAPID public key is a 65-byte base64url P-256 point`;
+  }
+  const privBytes = Buffer.from(priv, "base64url").length;
+  if (privBytes !== 32) {
+    return `VAPID_PRIVATE_KEY decodes to ${privBytes} bytes; expected 32`;
+  }
+  return null;
+}
+
+/**
+ * One line per distinct problem, not per call: `pushEnabled()` runs on every
+ * subscribe request and every send, and a log that repeats the same warning at
+ * message rate is a log nobody reads.
+ */
+let rejectedReason: string | null = null;
+let reportedProblem: string | null = null;
+function reportVapidProblem(problem: string | null): void {
+  if (problem === null || problem === "unconfigured" || problem === reportedProblem) return;
+  reportedProblem = problem;
+  logger.error("VAPID keys are set but unusable — push is disabled", {
+    code: "vapid_key_unusable",
+    problem,
+  });
+  increment("push.key_unusable");
 }
 
 /** The key the browser needs to create a subscription. Null when disabled. */
@@ -250,15 +306,38 @@ export function pushPublicKey(): string | null {
 }
 
 let configured = false;
-function configure() {
-  if (configured) return;
+
+/**
+ * Hand the keys to `web-push`. Returns whether sending may proceed.
+ *
+ * `web-push` validates the key itself, so it can reject a pair that passed the
+ * length check above (a valid length is necessary, not sufficient: the point has
+ * to lie on the curve). When it does, push is treated as unusable for the rest of
+ * the process — the alternative is a throw per message, and `pushNewMessage`
+ * promises never to throw.
+ */
+function configure(): boolean {
+  if (configured) return true;
   const pub = publicKey();
   const priv = privateKey();
-  if (!pub || !priv) return;
-  // A mailto: or https: subject is required by the VAPID spec so a push service
-  // can contact the operator about a misbehaving sender.
-  webpush.setVapidDetails(process.env.VAPID_SUBJECT || "mailto:admin@matchat.app", pub, priv);
+  if (!pub || !priv) return false;
+  const problem = vapidKeyProblem();
+  if (problem !== null) {
+    reportVapidProblem(problem);
+    return false; // "unconfigured" lands here too; the caller's own gate already said so
+  }
+  try {
+    // A mailto: or https: subject is required by the VAPID spec so a push service
+    // can contact the operator about a misbehaving sender.
+    webpush.setVapidDetails(process.env.VAPID_SUBJECT || "mailto:admin@matchat.app", pub, priv);
+  } catch (err) {
+    configured = false;
+    rejectedReason = `rejected by web-push: ${describeError(err)}`;
+    reportVapidProblem(rejectedReason);
+    return false;
+  }
   configured = true;
+  return true;
 }
 
 /**
@@ -289,7 +368,7 @@ export async function pushNewMessage(
   }
 ): Promise<{ sent: number; pruned: number }> {
   if (!pushEnabled()) return { sent: 0, pruned: 0 };
-  configure();
+  if (!configure()) return { sent: 0, pruned: 0 };
 
   let sent = 0;
   let pruned = 0;

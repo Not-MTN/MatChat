@@ -8,11 +8,9 @@ import {
   isUniqueViolation,
   createMessage,
   expireTimedMedia,
-  getChatBrief,
   getMessageForUser,
   isParticipant,
   listMessages,
-  resolveMentions,
   listMessagesBefore,
   listMessagesSince,
   mayPostInChat,
@@ -20,10 +18,8 @@ import {
 import { listMessagesQuerySchema, sendMessageSchema } from "@/lib/validation";
 import { forbidden, readBody, readQuery, requireUnlockedUser } from "@/lib/api";
 import { notifyChat } from "@/lib/realtime";
-import { pushNewMessage } from "@/lib/push";
-import { lastMessagePreview, userLabel } from "@/lib/chat-format";
+import { announceMessage } from "@/lib/send";
 import { assertAttachmentsReferenceable, markIntentsAttached, UploadError } from "@/lib/uploads";
-import { mentionedUsernames } from "@/lib/message-entities";
 
 /**
  * GET /api/messages?chatId=… — messages of a chat, oldest-first.
@@ -186,67 +182,18 @@ export async function POST(req: NextRequest) {
     (attachments ?? []).map((a) => a.key).filter((k): k is string => typeof k === "string" && k.length > 0)
   ).catch((err) => logger.error("upload intent marking failed", err, { code: "upload_intent_marking_failed" }));
 
-  // Push to everyone in the chat who is streaming from this instance. Awaited
-  // (it only resolves the participant list) but never able to throw, so a
-  // fan-out problem cannot turn a delivered message into an error response.
-  //
-  // A timed message is the one case that must NOT carry its snapshot: the row
-  // is hydrated for the SENDER, and a sender may always see their own unopened
-  // media — so the row holds exactly the caption and attachment the recipients
-  // are not entitled to yet. Sending the event without a payload makes every
-  // client refetch instead, and each of them gets its own per-viewer row
-  // (sender: the media; recipients: the locked tile).
-  await notifyChat(db, chatId, "message", timedSeconds ? undefined : { message });
-
-  // Web Push for devices with no tab open. Fire-and-forget on purpose: waiting
-  // on third-party push services would add their latency to every send, and a
-  // notification that fails is not a message that failed. pushNewMessage never
-  // throws and enforces mute / notifications-off / blocking itself.
-  void (async () => {
-    const chat = await getChatBrief(db, chatId).catch(() => null);
-    // @mentions are resolved against this chat's actual membership, so message
-    // text can only ever ping someone already in the room.
-    const mentioned = await resolveMentions(
-      db,
-      chatId,
-      user.id,
-      mentionedUsernames(content)
-    ).catch(() => []);
-    const sender = userLabel({
-      name: user.name ?? null,
-      displayName: user.displayName ?? null,
-      username: user.username ?? "",
-    });
-    // In a DM the sender IS the subject; a group needs both names.
-    const isDirect = (chat?.type ?? "direct") === "direct";
-    const title = isDirect ? sender : chat?.name || "New message";
-    // An unopened timed message hides its caption from everyone — including
-    // push previews, which would otherwise leak it on the lock screen.
-    const isTimed = !!timedSeconds;
-    const preview =
-      lastMessagePreview(
-        {
-          id: message.id,
-          content: isTimed ? null : content?.trim() || null,
-          type: message.type,
-          createdAt: message.createdAt,
-          senderId: user.id,
-          senderName: sender,
-          isMine: false,
-          deletedAt: null,
-          isTimed,
-        },
-        isDirect ? "direct" : "group"
-      ) ?? "New message";
-
-    await pushNewMessage(db, {
-      chatId,
-      senderId: user.id,
-      title,
-      body: preview,
-      mentionedUserIds: mentioned.map((m) => m.userId),
-    });
-  })();
+  /*
+   * Realtime + push fan-out lives in announceMessage so that every later writer
+   * of a message row — a poll, a pin, a scheduled send fired by the cron job —
+   * delivers exactly what a normal send delivers.
+   */
+  await announceMessage(db, {
+    chatId,
+    message,
+    sender: user,
+    content: content ?? null,
+    timedSeconds: timedSeconds ?? null,
+  });
 
   return NextResponse.json(message, { status: 201 });
 }

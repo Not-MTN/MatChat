@@ -4,6 +4,7 @@ import { enforceLimit } from "@/lib/rate-limit";
 import { getTwoStepHash, setTwoStepHash } from "@/lib/queries";
 import { twoStepDisableSchema, twoStepEnableSchema } from "@/lib/validation";
 import { badRequest, readBody, requireSession, unauthorized } from "@/lib/api";
+import { clearRecoveryCodes } from "@/lib/recovery-codes";
 import {
   TWO_STEP_COOKIE,
   hashTwoStepPassword,
@@ -55,7 +56,11 @@ export async function DELETE(req: NextRequest) {
     return badRequest("Two-step password is incorrect.");
   }
   await setTwoStepHash(db, user.id, null);
-  const res = NextResponse.json({ ok: true, enabled: false });
+  // A recovery code is only meaningful as a way back into a guarded account.
+  // Turning the guard off must not leave ten spendable secrets behind — they are
+  // the one thing in this table an attacker would happily find.
+  const cleared = await clearRecoveryCodes(db, user.id);
+  const res = NextResponse.json({ ok: true, enabled: false, recoveryCodesCleared: cleared });
   // Clearing two-step must also clear the unlock it granted, with the same
   // attributes it was set with (a cookie can only be deleted by matching path).
   res.cookies.set(TWO_STEP_COOKIE, "", { ...unlockCookieAttributes(), maxAge: 0 });

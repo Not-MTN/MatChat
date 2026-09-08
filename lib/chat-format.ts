@@ -89,7 +89,10 @@ export interface ProfileSummary {
   privacy?: UserPrivacy;
   notificationsEnabled?: boolean;
   twoStepEnabled?: boolean;
+  /** Stored quiet-hours window, validated on read by lib/quiet-hours.ts. */
+  quietHours?: unknown;
 }
+
 
 /** Who can see your last-seen / online activity. */
 export type PrivacyScope = "everyone" | "contacts" | "nobody";
@@ -275,6 +278,12 @@ export function mediaLabel(type: string): string {
       return "Sticker";
     case "gif":
       return "GIF";
+    // A poll's own text is the question, so the bubble shows it; these labels are
+    // for the rows that quote it (a reply preview, a chat-list line, a push).
+    case "poll":
+      return "Poll";
+    case "location":
+      return "Location";
     default:
       return "";
   }
@@ -464,6 +473,13 @@ export interface MessageRow {
    * it is opened. Null on ordinary messages.
    */
   timedSeconds: number | null;
+  /**
+   * Structured extras the bubble renders: `{ poll: { id, options, allowMultiple } }`,
+   * `{ location: { latitude, longitude, label } }`. Deliberately opaque to the
+   * server's query layer — a client that invents a shape gets a bubble it cannot
+   * render, not a privileged row.
+   */
+  metadata?: Record<string, unknown> | null;
   /**
    * When the first RECIPIENT opened a timed message (server-stamped). Until
    * this is set, media servers withhold the attachment bytes from every reader
@@ -682,4 +698,82 @@ export function formatWhen(iso: string | null | undefined, now = Date.now()): st
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),
   });
+}
+
+/* ── poll + pin: the two shapes stored in messages.metadata ───────────────────
+ *
+ * WHY PARSED IN A SHARED MODULE — the server writes these objects, the bubble
+ * reads them, and a verification harness has to prove both agree. A `metadata.poll`
+ * object that only the writer understands is a bug that surfaces as "the poll
+ * never renders" in a browser, which is the least pleasant place to debug it.
+ *
+ * Both readers are defensive by design: they return null for anything malformed,
+ * including a row written by a client that invented its own shape. A bubble that
+ * disappears is a display bug; a bubble that trusts `metadata` for authorization
+ * (who may vote, which chat a pin is in) would be a security bug — which is why
+ * neither type carries a chat id, a user id, or a vote count.
+ */
+
+/** What the bubble needs in order to ask the server about a poll. */
+export interface PollRef {
+  pollId: string;
+  options: { index: number; label: string }[];
+  allowMultiple: boolean;
+}
+
+/** A pin drop. The coordinate pair is the whole payload; nothing else is stored. */
+export interface LocationPin {
+  latitude: number;
+  longitude: number;
+  label: string | null;
+}
+
+export function pollRefFromMessage(message: { type: string; metadata?: unknown }): PollRef | null {
+  if (message.type !== "poll") return null;
+  const raw = (message.metadata as { poll?: unknown } | null | undefined)?.poll;
+  if (!raw || typeof raw !== "object") return null;
+  const poll = raw as { id?: unknown; options?: unknown; allowMultiple?: unknown };
+  if (typeof poll.id !== "string" || !Array.isArray(poll.options)) return null;
+  const options = poll.options
+    .map((option, position) => {
+      const item = option as { index?: unknown; label?: unknown };
+      const label = typeof item?.label === "string" ? item.label : null;
+      if (!label) return null;
+      return { index: typeof item.index === "number" ? item.index : position, label };
+    })
+    .filter((option): option is { index: number; label: string } => option !== null);
+  if (options.length < 2) return null;
+  return { pollId: poll.id, options, allowMultiple: poll.allowMultiple === true };
+}
+
+export function locationFromMessage(message: { type: string; metadata?: unknown }): LocationPin | null {
+  if (message.type !== "location") return null;
+  const raw = (message.metadata as { location?: unknown } | null | undefined)?.location;
+  if (!raw || typeof raw !== "object") return null;
+  const pin = raw as { latitude?: unknown; longitude?: unknown; label?: unknown };
+  const { latitude, longitude } = pin;
+  if (typeof latitude !== "number" || typeof longitude !== "number") return null;
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+  return {
+    latitude,
+    longitude,
+    label: typeof pin.label === "string" && pin.label.trim() ? pin.label.trim().slice(0, 120) : null,
+  };
+}
+
+/**
+ * A map link the reader's own browser opens — no tile server, no API key, and no
+ * request from our server in between. OSM needs nothing to render a marker at a
+ * coordinate, which is exactly what a shared pin is.
+ */
+export function mapLinkFor(pin: Pick<LocationPin, "latitude" | "longitude">): string {
+  const lat = pin.latitude.toFixed(6);
+  const lon = pin.longitude.toFixed(6);
+  return `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=17/${lat}/${lon}`;
+}
+
+/** The bubble's own label, shared with the chat-list preview. */
+export function locationLabel(pin: LocationPin): string {
+  return pin.label ?? `${pin.latitude.toFixed(3)}, ${pin.longitude.toFixed(3)}`;
 }

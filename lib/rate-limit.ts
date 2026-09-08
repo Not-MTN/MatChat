@@ -134,6 +134,26 @@ export const LIMITS = {
   inviteRedeem: { windowSeconds: 10 * 60, max: 15 },
   /** Revoking an invite link, per chat. */
   inviteRevoke: { windowSeconds: 10 * 60, max: 30 },
+  /**
+   * Spending a two-step recovery code. The code itself is 73 bits, so guessing
+   * is not the threat — the threat is a leaked code being tried against any
+   * account until one sticks, plus the plain embarrassment of a locked-out
+   * person hammering a field. Five tries a window is generous for the second
+   * and useless for the first.
+   */
+  twoStepRecover: { windowSeconds: 10 * 60, max: 5 },
+  /** Polls created by one user. A poll is a message, so this is a spam bound. */
+  pollCreate: { windowSeconds: 10 * 60, max: 30 },
+  /** Ballots cast. Re-voting is a write, and "30 a minute" is not a real need. */
+  pollVote: { windowSeconds: 60, max: 30 },
+  /** Pins dropped. Low because a device can only be in one place. */
+  locationSend: { windowSeconds: 60, max: 20 },
+  /** Abuse reports filed. The queue is a person's working time. */
+  reportCreate: { windowSeconds: 60 * 60, max: 10 },
+  /** Scheduled sends queued per user. */
+  messageSchedule: { windowSeconds: 10 * 60, max: 40 },
+  /** Chat exports. Each one renders a whole conversation. */
+  chatExport: { windowSeconds: 10 * 60, max: 6 },
   /** Forwarding, per user: each forward fans out to up to 10 chats. */
   forward: { windowSeconds: 60, max: 20 },
   /** Push endpoint registrations. A browser needs a handful, never hundreds. */
@@ -241,6 +261,9 @@ export const CREDENTIAL_LIMITS = new Set<LimitName>([
   "passwordResetIp",
   "passwordResetConfirm",
   "verificationEmail",
+  // A recovery code IS a second factor, so metering it is the control, not a
+  // courtesy: it must not be the way around the thing it recovers.
+  "twoStepRecover",
 ]);
 
 /** True when a failed counter lookup must block the request. */

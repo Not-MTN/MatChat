@@ -15,6 +15,7 @@ import { signOut } from "@/lib/auth-client";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/validation";
 import type { ActiveSession } from "@/lib/chat-format";
 import { Modal } from "@/components/ui/Modal";
+import { useRecoveryCodes, useRegenerateRecoveryCodes } from "@/lib/chat-queries";
 
 /**
  * Security — change password and manage active sessions ("log out everywhere").
@@ -40,6 +41,7 @@ export function SecurityModal({ open, onClose }: { open: boolean; onClose: () =>
 
         <div className="flex-1 overflow-y-auto p-4">
           <ChangePasswordSection />
+          <RecoveryCodesSection />
           <ActiveSessionsSection />
           <LoginHistorySection />
           <DeleteAccountSection />
@@ -503,5 +505,92 @@ function HistoryGlyph() {
       <circle cx="12" cy="12" r="10" />
       <path d="M12 6v6l4 2" />
     </svg>
+  );
+}
+
+// ── Two-step recovery codes ──────────────────────────────────────────────────
+/**
+ * Codes are minted here and nowhere else, because this is the only moment they
+ * can be shown: the server keeps only an HMAC of each one, so there is no
+ * "reveal them again later" — a settings page that could would mean the table
+ * stores plaintext, and a plaintext list of ten codes is a second password
+ * database, one that is weaker than the passcode it replaces.
+ *
+ * So: the count is live, the codes are shown once per regeneration, and the user
+ * is told plainly that generating a new set invalidates the old one.
+ */
+function RecoveryCodesSection() {
+  const { data: me } = useMe();
+  const enabled = !!me?.twoStepEnabled;
+  const status = useRecoveryCodes(enabled);
+  const regenerate = useRegenerateRecoveryCodes();
+  const [revealed, setRevealed] = useState<string[] | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  if (!enabled) return null;
+
+  const unused = status.data?.unused ?? 0;
+  const total = status.data?.total ?? 10;
+
+  const generate = async () => {
+    const result = await regenerate.mutateAsync();
+    setRevealed(result.codes);
+    setCopied(false);
+  };
+
+  const copyAll = async () => {
+    if (!revealed) return;
+    try {
+      await navigator.clipboard.writeText(revealed.join("\n"));
+      setCopied(true);
+    } catch {
+      // A browser that blocks the clipboard (http, or permission denied) is not
+      // a reason to lose the codes — they can always be selected by hand.
+      setCopied(false);
+    }
+  };
+
+  return (
+    <section className="mt-5 border-t border-line pt-5">
+      <h3 className="text-[13px] font-semibold uppercase tracking-wide text-mist">Recovery codes</h3>
+      <p className="mt-1 text-[13px] leading-snug text-mist">
+        Ten single-use codes for the day you cannot unlock MatChat. Store them somewhere that is
+        not this account — a password manager vault, a printed card.
+      </p>
+
+      {revealed ? (
+        <>
+          <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-xl border border-line bg-canvas p-3 font-mono text-[13px] text-ink">
+            {revealed.map((code) => (
+              <span key={code}>{code}</span>
+            ))}
+          </div>
+          <p className="mt-2 text-[12px] leading-snug text-danger">
+            These replace every code you had before. Copy them now — they will not be shown again.
+          </p>
+          <button
+            onClick={copyAll}
+            className="mt-3 rounded-xl border border-line px-3 py-2 text-[13px] font-semibold text-ink transition-colors hover:bg-hover-2"
+          >
+            {copied ? "Copied" : "Copy all 10"}
+          </button>
+        </>
+      ) : (
+        <div className="mt-3 flex items-center justify-between gap-3">
+          <span className={`text-[13px] ${unused === 0 ? "text-danger" : "text-ink"}`}>
+            {unused === 0
+              ? "No unused codes left — generate a new set"
+              : `${unused} of ${total} unused`}
+          </span>
+          <button
+            onClick={generate}
+            disabled={regenerate.isPending}
+            className="rounded-xl border border-line px-3 py-2 text-[13px] font-semibold text-ink transition-colors hover:bg-hover-2 disabled:opacity-50"
+          >
+            {regenerate.isPending ? "Generating…" : unused === 0 ? "Generate codes" : "Generate new set"}
+          </button>
+        </div>
+      )}
+    </section>
   );
 }

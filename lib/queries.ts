@@ -888,6 +888,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
       prefs: userSettings.prefs,
       theme: userSettings.theme,
       twoStepHash: userSettings.twoStepHash,
+      quietHours: userSettings.quietHours,
     })
     .from(userSettings)
     .where(eq(userSettings.userId, userId))
@@ -928,6 +929,10 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     notificationsEnabled: settings?.notificationsEnabled ?? true,
     prefs,
     twoStepEnabled: !!settings?.twoStepHash,
+    // Passed through raw: the read path that acts on it (lib/push.ts) validates
+    // with the same helper, so a row written before a schema change is ignored
+    // rather than thrown on.
+    quietHours: settings?.quietHours ?? null,
   };
 }
 
@@ -946,6 +951,12 @@ export async function updateUserSettings(
     notificationsEnabled?: boolean;
     privacyExtra?: Record<string, string>;
     prefs?: Record<string, unknown>;
+    quietHours?: {
+      enabled: boolean;
+      start: string;
+      end: string;
+      timeZone: string;
+    } | null;
   }
 ): Promise<ProfileSummary | null> {
   const [existing] = await db
@@ -967,8 +978,22 @@ export async function updateUserSettings(
     .set({ privacySettings: JSON.stringify(next) })
     .where(eq(users.id, userId));
 
-  if (fields.notificationsEnabled !== undefined || fields.prefs !== undefined) {
-    const patch: { notificationsEnabled?: boolean; prefs?: string; theme?: string } = {};
+  if (
+    fields.notificationsEnabled !== undefined ||
+    fields.prefs !== undefined ||
+    fields.quietHours !== undefined
+  ) {
+    const patch: {
+      notificationsEnabled?: boolean;
+      prefs?: string;
+      theme?: string;
+      quietHours?: unknown;
+    } = {};
+    if (fields.quietHours !== undefined) {
+      // null is a real answer here ("turn it off and forget the window"), so the
+      // check is `undefined`, not truthiness.
+      patch.quietHours = fields.quietHours;
+    }
     if (fields.notificationsEnabled !== undefined) patch.notificationsEnabled = fields.notificationsEnabled;
     if (fields.prefs !== undefined) {
       patch.prefs = JSON.stringify(fields.prefs);
@@ -981,6 +1006,10 @@ export async function updateUserSettings(
         notificationsEnabled: fields.notificationsEnabled ?? true,
         prefs: patch.prefs,
         theme: patch.theme ?? "dark",
+        // Set on insert as well as on update: a user's very first settings write
+        // can be "turn quiet hours on", and dropping it here would store the
+        // intent as silence.
+        quietHours: patch.quietHours ?? null,
       })
       .onConflictDoUpdate({
         target: userSettings.userId,
@@ -1414,13 +1443,17 @@ export async function pushTargetsForChat(
    * message text override them would make "notifications off" a lie.
    */
   mentionedUserIds: string[] = []
-): Promise<{ userId: string; targets: PushTarget[] }[]> {
+): Promise<{ userId: string; targets: PushTarget[]; quietHours: unknown }[]> {
   const rows = await db
     .select({
       userId: pushSubscriptions.userId,
       endpoint: pushSubscriptions.endpoint,
       p256dh: pushSubscriptions.p256dh,
       auth: pushSubscriptions.auth,
+      // Read alongside the rest so the push path can apply quiet hours without
+      // a second query per recipient — this join already exists for the
+      // notifications-off check, so the column is free.
+      quietHours: userSettings.quietHours,
     })
     .from(chatParticipants)
     .innerJoin(pushSubscriptions, eq(pushSubscriptions.userId, chatParticipants.userId))
@@ -1459,13 +1492,19 @@ export async function pushTargetsForChat(
   for (const b of blocks) blocked.add(b.owner === senderId ? b.blocked : b.owner);
 
   const byUser = new Map<string, PushTarget[]>();
+  const quietByUser = new Map<string, unknown>();
   for (const r of rows) {
     if (blocked.has(r.userId)) continue;
     const list = byUser.get(r.userId) ?? [];
     list.push({ endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth });
     byUser.set(r.userId, list);
+    if (r.quietHours !== undefined && !quietByUser.has(r.userId)) quietByUser.set(r.userId, r.quietHours);
   }
-  return [...byUser.entries()].map(([userId, targets]) => ({ userId, targets }));
+  return [...byUser.entries()].map(([userId, targets]) => ({
+    userId,
+    targets,
+    quietHours: quietByUser.get(userId) ?? null,
+  }));
 }
 
 // ── Messages ─────────────────────────────────────────────────────────────────
@@ -1520,6 +1559,10 @@ const messageSelect = {
   isForwarded: messages.isForwarded,
   timedSeconds: messages.timedSeconds,
   timedOpenedAt: messages.timedOpenedAt,
+  // Structured extras (poll summary, location pin, edit history marker). Read as
+  // a whole value and never queried by field, so it stays one jsonb column rather
+  // than a migration per feature.
+  metadata: messages.metadata,
   createdAt: messages.createdAt,
   senderUsername: users.username,
   senderName: users.name,
@@ -1548,6 +1591,7 @@ type RawMessageRow = {
   isForwarded: boolean;
   timedSeconds: number | null;
   timedOpenedAt: Date | null;
+  metadata?: Record<string, unknown> | null;
   createdAt: Date;
   senderUsername: string | null;
   senderName: string | null;
@@ -2031,6 +2075,12 @@ export type CreateMessageOptions = {
    * it; server-written rows (service messages, forwards) leave it null.
    */
   clientKey?: string | null;
+  /**
+   * Structured extras stored on the row (poll summary, location pin). Written only
+   * by routes that own the shape; never trusted as authorization, and never used
+   * for a WHERE clause.
+   */
+  metadata?: Record<string, unknown> | null;
 };
 
 /**
@@ -2106,6 +2156,7 @@ export async function createMessage(
       isForwarded: options.isForwarded ?? !!options.forwardedFrom,
       timedSeconds: options.timedSeconds ?? null,
       clientKey: options.clientKey ?? null,
+      metadata: options.metadata ?? null,
     })
     .returning();
 

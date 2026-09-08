@@ -13,11 +13,13 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MessageRow } from "@/lib/chat-format";
-import { attachmentLabel } from "@/lib/chat-format";
+import { attachmentLabel, locationFromMessage, pollRefFromMessage } from "@/lib/chat-format";
 import { tokenizeMessage } from "@/lib/message-entities";
 import { LinkPreviewCards } from "./LinkPreview";
 import { Avatar } from "@/components/ui/Avatar";
 import { MessageAttachments } from "./MessageMedia";
+import { LocationBubble } from "./LocationBubble";
+import { PollBubble } from "./PollBubble";
 import {
   Check,
   CheckMini,
@@ -451,6 +453,13 @@ export const Bubble = React.memo(function Bubble({
           ? "animation"
           : "photo";
 
+  // A poll or a pin is a message whose whole body lives in metadata: parse it here
+  // (so the branch order stays in one place) and render it above the ordinary
+  // text/media paths, which would otherwise show a bubble containing only the
+  // question or the place name.
+  const pollRef = deleted ? null : pollRefFromMessage(message);
+  const pin = deleted ? null : locationFromMessage(message);
+
   const bubble = (
     <div
       data-bubble={message.id}
@@ -558,6 +567,34 @@ export const Bubble = React.memo(function Bubble({
             )}
           </button>
         </div>
+      ) : pollRef ? (
+        <>
+          <PollBubble pollRef={pollRef} mine={mine} />
+          <div className="mt-1 flex justify-end">
+            <TimeRow
+              mine={mine}
+              createdAt={createdAt}
+              editedAt={editedAt}
+              status={status}
+              onRetry={handleRetry}
+              viewCount={message.viewCount ?? null}
+            />
+          </div>
+        </>
+      ) : pin ? (
+        <>
+          <LocationBubble pin={pin} mine={mine} />
+          <div className="mt-1 flex justify-end">
+            <TimeRow
+              mine={mine}
+              createdAt={createdAt}
+              editedAt={editedAt}
+              status={status}
+              onRetry={handleRetry}
+              viewCount={message.viewCount ?? null}
+            />
+          </div>
+        </>
       ) : message.attachments.length > 0 ? (
         <div className="flex flex-col">
           {isTimedMedia && message.timedOpenedAt ? (

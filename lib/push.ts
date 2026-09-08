@@ -4,6 +4,7 @@ import { deletePushEndpoint, pushTargetsForChat } from "@/lib/queries";
 import { describeError, increment, logger } from "@/lib/log";
 import { isIP } from "node:net";
 import { isPublicAddress, resolvePublicTargets } from "@/lib/link-preview";
+import { isQuietNow } from "@/lib/quiet-hours";
 
 /**
  * Web Push delivery.
@@ -413,7 +414,19 @@ export async function pushNewMessage(
 
     // Fan out concurrently: one slow push service must not delay the others.
     const jobs: Promise<void>[] = [];
+    // One instant for the whole fan-out: evaluating quiet hours per device would
+    // let a user with three subscriptions be notified at 23:59, 00:01 and 00:01
+    // and would make the rule depend on how long the earlier sends took.
+    const sentAt = new Date();
     for (const r of recipients) {
+      // Quiet hours, decided here rather than in the client — see
+      // lib/quiet-hours.ts for why a client-side "do not disturb" is a hidden
+      // inbox and not a quiet phone. No exception for @mentions: a window that
+      // message content can open is a window the sender controls.
+      if (isQuietNow(r.quietHours, sentAt)) {
+        increment("push.quiet_hours");
+        continue;
+      }
       for (const t of r.targets) {
         if (!pushEndpointAllowedNow(t.endpoint)) {
           increment("push.endpoint_refused");

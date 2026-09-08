@@ -1,5 +1,6 @@
 "use client";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { parseQuietHours } from "@/lib/quiet-hours";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { useMe, useUpdateMe, useUpdateSettings, useSessions, useRevokeSession, useChats } from "@/lib/chat-queries";
@@ -1166,6 +1167,11 @@ function NotificationsPage() {
         onChange={(v) => update.mutate({ notificationsEnabled: v })}
       />
 
+      <QuietHoursSection
+        value={me?.quietHours as QuietHoursValue | null | undefined}
+        onSave={(next) => update.mutate({ quietHours: next })}
+      />
+
       <div className="h-px bg-line" />
 
       {permission === "unsupported" ? (
@@ -1315,5 +1321,136 @@ function BackGlyph() {
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
       <path d="m15 18-6-6 6-6" />
     </svg>
+  );
+}
+
+// ── Quiet hours ──────────────────────────────────────────────────────────────
+type QuietHoursValue = { enabled: boolean; start: string; end: string; timeZone: string };
+
+/** A short, hand-picked list beats the 400-zone ICU dump, and the detected zone
+ *  is always the first entry, so most people never open the select. */
+const QUIET_ZONES = [
+  "Europe/Helsinki",
+  "Europe/London",
+  "Europe/Berlin",
+  "Europe/Madrid",
+  "Europe/Istanbul",
+  "Asia/Dubai",
+  "Asia/Kolkata",
+  "Asia/Singapore",
+  "Asia/Tokyo",
+  "Australia/Sydney",
+  "America/New_York",
+  "America/Chicago",
+  "America/Los_Angeles",
+  "America/Sao_Paulo",
+  "UTC",
+];
+
+/**
+ * The client offers the window; the server decides whether it applies. That
+ * split matters here: this form cannot stop a notification on its own, and it
+ * does not try to pretend otherwise — the rule is stored with the account, so it
+ * also holds on the devices that never had this settings page open, and it holds
+ * when you turn "Do not disturb" off on one phone.
+ */
+function QuietHoursSection({
+  value,
+  onSave,
+}: {
+  value?: QuietHoursValue | null;
+  onSave: (next: QuietHoursValue | null) => void;
+}) {
+  const detected = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch {
+      return "UTC";
+    }
+  }, []);
+
+  const stored: QuietHoursValue | null = value
+    ? parseQuietHours(value) ?? (value.enabled ? null : value)
+    : null;
+
+  // "What the server has" and "what this form is showing" only diverge while a
+  // person is mid-edit, so the edit is kept as an explicit override rather than a
+  // copy of the setting — which means a settings refetch (a second device, a
+  // revalidation) wins as soon as the form is not dirty, instead of the page
+  // quietly saving over a newer value.
+  const [override, setOverride] = useState<QuietHoursValue | null>(null);
+  const draft: QuietHoursValue = override ?? stored ?? {
+    enabled: false,
+    start: "23:00",
+    end: "07:00",
+    timeZone: detected,
+  };
+  const dirty = JSON.stringify(draft) !== JSON.stringify(stored ?? null);
+
+  return (
+    <div className="py-3">
+      <ToggleRow
+        title="Quiet hours"
+        description="Hold background notifications in this window. Messages keep arriving as unread and are delivered the moment it ends."
+        checked={draft.enabled}
+        onChange={(v) => setOverride({ ...draft, enabled: v })}
+      />
+      {draft.enabled && (
+        <div className="mt-2 space-y-2 pl-1">
+          <div className="flex items-center gap-2">
+            <label className="text-[13px] text-mist">From</label>
+            <input
+              type="time"
+              value={draft.start}
+              onChange={(e) => setOverride({ ...draft, start: e.target.value })}
+              className="mc-input w-[120px]"
+            />
+            <label className="text-[13px] text-mist">to</label>
+            <input
+              type="time"
+              value={draft.end}
+              onChange={(e) => setOverride({ ...draft, end: e.target.value })}
+              className="mc-input w-[120px]"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-[13px] text-mist">In</label>
+            <select
+              value={draft.timeZone}
+              onChange={(e) => setOverride({ ...draft, timeZone: e.target.value })}
+              className="mc-input flex-1"
+            >
+              {!QUIET_ZONES.includes(draft.timeZone) && <option value={draft.timeZone}>{draft.timeZone}</option>}
+              {QUIET_ZONES.map((zone) => (
+                <option key={zone} value={zone}>
+                  {zone === detected ? `${zone} (this device)` : zone}
+                </option>
+              ))}
+            </select>
+          </div>
+          {draft.start === draft.end ? (
+            <p className="text-[12px] leading-snug text-mist">
+              Equal times switch the window off — it would otherwise be quiet all day.
+            </p>
+          ) : (
+            <p className="text-[12px] leading-snug text-mist">
+              {draft.start} → {draft.end} in {draft.timeZone}.
+              {draft.end <= draft.start ? " The window crosses midnight." : ""}
+            </p>
+          )}
+          <button
+            type="button"
+            disabled={!dirty}
+            onClick={() => {
+              onSave(draft);
+              setOverride(null);
+            }}
+            className="rounded-xl bg-accent px-3 py-2 text-[13px] font-semibold text-white disabled:opacity-50"
+          >
+            Save quiet hours
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

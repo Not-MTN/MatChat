@@ -195,6 +195,21 @@ export const updateSettingsSchema = z.object({
   readReceipts: z.boolean().optional(),
   notificationsEnabled: z.boolean().optional(),
   /**
+   * Quiet hours, enforced server-side where pushes are decided (see
+   * lib/quiet-hours.ts for why this is not a client preference). Validated here
+   * rather than stored and checked on read: a nonsense time zone that reaches the
+   * database is a rule that silently never fires, which is the worst of both.
+   */
+  quietHours: z
+    .object({
+      enabled: z.boolean(),
+      start: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/, "Use 24-hour HH:MM"),
+      end: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/, "Use 24-hour HH:MM"),
+      timeZone: z.string().trim().min(1).max(64),
+    })
+    .nullable()
+    .optional(),
+  /**
    * Extra per-field privacy scopes. The key set is closed: an open record let
    * a client write arbitrary keys into the stored privacy JSON, which nothing
    * would ever read — silently accepting a setting that cannot be enforced.
@@ -539,4 +554,105 @@ export const recordViewsSchema = z.object({
     .array(z.uuid("Each message must be a valid id"))
     .min(1, "Nothing to record")
     .max(MAX_MESSAGES_PER_PAGE, "Too many messages in one report"),
+});
+
+/**
+ * Redeeming a recovery code to set a new two-step passcode.
+ *
+ * The code is accepted in whatever shape it was pasted from (see
+ * `normalizeRecoveryCode` in lib/recovery-codes.ts), so the bound here is on the
+ * *input*, not the canonical form: allow a few stray characters, refuse a blob.
+ */
+export const twoStepRecoverSchema = z.object({
+  code: z.string().trim().min(10, "Recovery codes are 15 characters").max(24),
+  password: z
+    .string()
+    .min(PASSWORD_MIN_LENGTH, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`)
+    .max(PASSWORD_MAX_LENGTH),
+});
+
+/** Body of `POST /api/security/two-step/recovery` — regenerate the code set. */
+export const recoveryCodesRegenerateSchema = z.object({
+  /** How many to mint, so a user printing them on paper can ask for more. */
+  count: z.coerce.number().int().min(5).max(20).optional(),
+});
+
+/**
+ * Creating a poll in a chat.
+ *
+ * WHY THE OPTION COUNT IS BOUNDED BOTH WAYS — a 2-option minimum is obvious; the
+ * 10-option ceiling is what keeps a poll inside one bubble on a phone, and it is
+ * also the number that makes `pollSummariesForMessages` and the per-vote tally a
+ * fixed-size job instead of something a curious attacker can grow.
+ *
+ * `allowMultiple` is the only voting rule stored: with it false, `setPollVotes`
+ * refuses a ballot of two options, so the rule is enforced where the write
+ * happens and not in whatever the composer rendered.
+ */
+export const createPollSchema = z
+  .object({
+    question: z.string().trim().min(3, "Ask a real question").max(200, "A poll question is 200 characters at most"),
+    options: z
+      .array(z.string().trim().min(1, "Empty option").max(100, "Options are 100 characters at most"))
+      .min(2, "A poll needs at least two options")
+      .max(10, "A poll has at most 10 options"),
+    allowMultiple: z.boolean().optional(),
+    replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
+    clientKey: z.uuid("clientKey must be a valid uuid").optional(),
+  })
+  .refine((d) => new Set(d.options.map((o) => o.toLowerCase())).size === d.options.length, {
+    message: "Options must be different from each other",
+  });
+
+/** One ballot. An empty array retracts the vote. */
+export const pollVoteSchema = z.object({
+  options: z
+    .array(z.number().int("Option indexes are whole numbers").min(0).max(9))
+    .max(10, "A poll has at most 10 options"),
+});
+
+/**
+ * A pin drop. Coordinates are checked, not trusted: they are stored as numbers
+ * and rendered as a link, and an out-of-range latitude is a client bug we would
+ * rather see fail loudly than a marker plotted in the Pacific.
+ */
+export const sendLocationSchema = z.object({
+  chatId: z.uuid("chatId must be a valid chat id"),
+  latitude: z.number().min(-90).max(90, "Latitude must be between -90 and 90"),
+  longitude: z.number().min(-180).max(180, "Longitude must be between -180 and 180"),
+  label: z.string().trim().max(120, "A place name is 120 characters at most").optional(),
+  replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
+  clientKey: z.uuid("clientKey must be a valid uuid").optional(),
+});
+
+/** Filing an abuse report. */
+export const createReportSchema = z.object({
+  targetType: z.enum(["user", "message", "chat"]),
+  targetId: z.uuid("targetId must be a valid id"),
+  /**
+   * A fixed list, never free text in this field: it is what the queue is sorted
+   * and counted by. Anything the reporter wants to add goes in `details`, which is
+   * never rendered to anyone but an operator.
+   */
+  reason: z.enum(["spam", "harassment", "hate", "violence", "sexual_content", "scam", "other"]),
+  details: z.string().trim().max(500, "Please keep the details under 500 characters").optional(),
+});
+
+/** Queue a send for later. */
+export const scheduleMessageSchema = z.object({
+  chatId: z.uuid("chatId must be a valid chat id"),
+  content: z.string().trim().min(1, "Nothing to send").max(MAX_MESSAGE_LENGTH),
+  scheduledAt: z.iso.datetime("scheduledAt must be an ISO-8601 timestamp"),
+  replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
+})
+  .refine((d) => new Date(d.scheduledAt).getTime() - Date.now() > 30_000, {
+    message: "Schedule at least 30 seconds ahead",
+  })
+  .refine((d) => new Date(d.scheduledAt).getTime() - Date.now() < 1000 * 60 * 60 * 24 * 366, {
+    message: "That is too far in the future",
+  });
+
+/** Admin resolution of a report. */
+export const resolveReportSchema = z.object({
+  status: z.enum(["dismissed", "actioned"]),
 });

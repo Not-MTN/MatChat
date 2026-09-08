@@ -261,6 +261,12 @@ export function useRealtimeSync(queryClient: QueryClient) {
       // unread counts, membership, titles.
       void queryClient.invalidateQueries({ queryKey: ["chats"] });
 
+      // A poll's tally is its own query (see chatKeys.poll), so a ballot never
+      // invalidates a thread page — and a frame that says "a message in this chat
+      // changed" therefore has to say it here as well. Prefix invalidation touches
+      // only the polls with a mounted bubble, which is the whole point of the key.
+      void queryClient.invalidateQueries({ queryKey: ["poll"] });
+
       if (frame.chatId) {
         // Still refetch when we didn't get a snapshot (edits from older
         // publishers, or a chat-level event). With a snapshot the thread is

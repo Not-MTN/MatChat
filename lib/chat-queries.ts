@@ -71,6 +71,12 @@ export const chatKeys = {
    * several messages. A per-URL key would fire one request per message.
    */
   linkPreviews: (urls: readonly string[]) => ["link-previews", urls.join("\n")] as const,
+  /**
+   * A poll's tally lives here, not in the message row, and the key is prefixed
+   * `["poll"]` so a realtime frame can invalidate every open one with a single
+   * call — react-query refetches only the bubbles actually on screen.
+   */
+  poll: (pollId: string) => ["poll", pollId] as const,
 };
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
@@ -928,6 +934,12 @@ export type SettingsPayload = {
     >
   >;
   prefs?: Record<string, unknown>;
+  /**
+   * Server-enforced quiet hours (see lib/quiet-hours.ts). `null` removes the
+   * window; `{ enabled: false, … }` keeps the times but stops the suppression —
+   * which is why the toggle in settings does not have to remember what you had.
+   */
+  quietHours?: { enabled: boolean; start: string; end: string; timeZone: string } | null;
 };
 
 /**
@@ -962,6 +974,151 @@ export function useUpdateSettings() {
       if (ctx?.previous) queryClient.setQueryData(chatKeys.me, ctx.previous);
     },
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.me });
+    },
+  });
+}
+
+/* ── polls and pins ───────────────────────────────────────────────────────────
+ *
+ * The message row carries what a bubble needs to DRAW (question, option labels,
+ * the poll id); the tally — the only part that changes after the send — is its own
+ * query. Splitting it that way means a vote never invalidates a thread page, and a
+ * thread page never has to re-count ballots for the ten messages around it.
+ */
+
+export type PollView = {
+  id: string;
+  chatId: string;
+  messageId: string;
+  question: string;
+  options: { index: number; label: string; votes: number }[];
+  allowMultiple: boolean;
+  closedAt: string | null;
+  totalVoters: number;
+  myVotes: number[];
+  creatorId: string;
+};
+
+export function usePoll(pollId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.poll(pollId ?? ""),
+    queryFn: () => getJson<{ poll: PollView }>(`/api/polls/${encodeURIComponent(pollId!)}`).then((r) => r.poll),
+    enabled: !!pollId,
+    // A vote changes a number, and the realtime frame tells us when. Polling a
+    // tally every few seconds would be a request per visible poll per chat.
+    staleTime: 30_000,
+  });
+}
+
+export function useCreatePoll() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: {
+      chatId: string;
+      question: string;
+      options: string[];
+      allowMultiple?: boolean;
+      replyToId?: string | null;
+      clientKey?: string;
+    }) => postJson<{ ok: boolean; pollId: string; messageId: string }>(`/api/chats/${encodeURIComponent(fields.chatId)}/polls`, fields),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: chatKeys.messages(variables.chatId) });
+      void queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/** Replace this user's ballot. An empty array retracts it. */
+export function usePollVote() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { pollId: string; options: number[] }) =>
+      postJson<{ ok: boolean; poll: PollView }>(`/api/polls/${encodeURIComponent(fields.pollId)}/vote`, {
+        options: fields.options,
+      }),
+    // Write the returned tally straight into the cache: the server counted the
+    // ballots already, and refetching would ask the same question again.
+    onSuccess: (result, variables) => {
+      queryClient.setQueryData(chatKeys.poll(variables.pollId), { poll: result.poll });
+    },
+  });
+}
+
+export function usePollClose() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (pollId: string) =>
+      postJson<{ ok: boolean; poll: PollView }>(`/api/polls/${encodeURIComponent(pollId)}/close`, {}),
+    onSuccess: (result, pollId) => {
+      queryClient.setQueryData(chatKeys.poll(pollId), { poll: result.poll });
+    },
+  });
+}
+
+export function useSendLocation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: {
+      chatId: string;
+      latitude: number;
+      longitude: number;
+      label?: string;
+      replyToId?: string | null;
+      clientKey?: string;
+    }) => postJson<MessageRow>("/api/messages/location", fields),
+    onSuccess: (message) => {
+      // Splice rather than refetch: the sender's own thread gets the pin now, and
+      // a full refetch of a long chat for one new row is the slowest possible way
+      // to show something we already have.
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(message.chatId), (prev) =>
+        prev ? mergeMessages(prev, [message]) : prev
+      );
+      void queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/* ── two-step recovery codes ──────────────────────────────────────────────────
+ *
+ * The list of codes is returned exactly once, by the regenerate call, and is never
+ * fetched: the server stores only hashes, so `useRecoveryCodes` can honestly
+ * report counts and nothing more. A UI that could re-display live codes would be
+ * a UI that asked the server to keep them.
+ */
+
+export type RecoveryCodeStatus = {
+  twoStepEnabled: boolean;
+  total: number;
+  unused: number;
+  used: number;
+};
+
+export function useRecoveryCodes(enabled: boolean) {
+  return useQuery({
+    queryKey: ["recovery-codes"],
+    queryFn: () => getJson<RecoveryCodeStatus>("/api/security/two-step/recovery"),
+    enabled,
+  });
+}
+
+/** Mint a fresh set; the previous one stops working at the same instant. */
+export function useRegenerateRecoveryCodes() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => postJson<{ ok: boolean; codes: string[]; count: number }>("/api/security/two-step/recovery", {}),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["recovery-codes"] }),
+  });
+}
+
+/** Spend one code to set a new passcode while locked out. */
+export function useRecoverTwoStep() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { code: string; password: string }) =>
+      postJson<{ ok: boolean; remaining: number }>("/api/security/two-step/recover", fields),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["recovery-codes"] });
       queryClient.invalidateQueries({ queryKey: chatKeys.me });
     },
   });

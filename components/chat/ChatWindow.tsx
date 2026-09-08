@@ -19,6 +19,7 @@ import {
   usePinMessage,
   useRestoreMessage,
   useSendMessage,
+  useSendLocation,
   useToggleReaction,
   type SenderInfo,
 } from "@/lib/chat-queries";
@@ -31,6 +32,7 @@ import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
+import { PollComposer } from "./PollComposer";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
@@ -186,6 +188,7 @@ export function ChatWindow({
   const typingPeople = useTypingIndicator(chatId);
   const { onKeystroke, stopTyping, onActivity } = useActivitySignal(chatId);
 
+  const sendLocation = useSendLocation();
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
@@ -196,6 +199,8 @@ export function ChatWindow({
   const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
   const sendingMedia = mediaProgress !== null;
   const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
+  /** The "Create poll" sheet. A pin needs no sheet: see shareLocation below. */
+  const [pollOpen, setPollOpen] = useState(false);
   const [editing, setEditing] = useState<MessageRow | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
@@ -586,6 +591,47 @@ export function ChatWindow({
     toast(`${what} aren't available`, {
       description: "This build has no calling infrastructure yet.",
     });
+
+  /**
+   * "Where I am right now" — asked of the browser at the moment of the tap, never
+   * watched. `maximumAge` lets a five-minute-old fix answer a request that is
+   * indoors and slow, which is the difference between a pin and a spinner; the
+   * accuracy the server keeps is ~100 m either way (see lib/queries → metadata).
+   *
+   * Any caption already typed becomes the place label, because "the corner table"
+   * attached to a coordinate is the whole reason people send one.
+   */
+  const shareLocation = () => {
+    closeAllPopovers();
+    if (!("geolocation" in navigator)) {
+      toast.error("This browser cannot share a location");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        sendLocation.mutate({
+          chatId,
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          label: draft.trim() || undefined,
+          replyToId: replyTo?.id ?? null,
+          clientKey: crypto.randomUUID(),
+        });
+        setDraft("");
+        setReplyTo(null);
+      },
+      (err) =>
+        toast.error(
+          // 1 is PERMISSION_DENIED in the Geolocation spec; TS's lib.dom types the
+          // code as a plain number, so the constant is spelled out rather than
+          // reached for off the error object.
+          err.code === 1
+            ? "Location is blocked for this site in your browser settings"
+            : "Could not read your position — check the browser's permission prompt and try again"
+        ),
+      { enableHighAccuracy: false, timeout: 10_000, maximumAge: 5 * 60_000 }
+    );
+  };
 
   const startReply = useCallback((message: MessageRow) => {
     closeAllPopovers();
@@ -1447,6 +1493,13 @@ export function ChatWindow({
         />
       )}
 
+      <PollComposer
+        open={pollOpen}
+        onClose={() => setPollOpen(false)}
+        chatId={chatId}
+        replyToId={replyTo?.id ?? null}
+      />
+
       <ForwardModal
         open={!!forwarding && forwarding.length > 0}
         onClose={() => setForwarding(null)}
@@ -1693,6 +1746,30 @@ export function ChatWindow({
               </MenuItem>
               <MenuItem icon={<FileBoxIcon />} onClick={() => { closeAllPopovers(); pickDocument(); }}>
                 Document / file
+              </MenuItem>
+              <MenuItem
+                icon={
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+                    <path d="M5 20V10M12 20V4M19 20v-7" />
+                  </svg>
+                }
+                onClick={() => {
+                  closeAllPopovers();
+                  setPollOpen(true);
+                }}
+              >
+                Poll
+              </MenuItem>
+              <MenuItem
+                icon={
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+                    <circle cx="12" cy="10" r="3" />
+                  </svg>
+                }
+                onClick={shareLocation}
+              >
+                {draft.trim() ? `Send ${draft.trim().slice(0, 18)} as the place` : "Send my location"}
               </MenuItem>
               <MenuItem icon={<MusicIcon />} onClick={() => { closeAllPopovers(); pickMusic(); }}>
                 Music / audio

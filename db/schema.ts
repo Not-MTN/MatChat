@@ -290,6 +290,19 @@ export const messages = pgTable("messages", {
    * meaning to anyone else: reads strip it for everyone but the sender.
    */
   clientKey: text("client_key"),
+  /**
+   * Structured payload for message kinds that are not files: a location pin
+   * (`{ lat, lon, label }`). Validated per message type at the route — never
+   * read as a bag of arbitrary JSON — and deliberately NOT used for polls,
+   * which have their own tables because votes are written by many users and
+   * would be a read-modify-write race inside one row.
+   *
+   * WHY A COLUMN RATHER THAN A TABLE: the value travels with the message on
+   * every read path, is never queried by itself, and has exactly one row per
+   * message. A side table would add a join to the hottest query in the app
+   * (the thread page) to store a dozen bytes.
+   */
+  metadata: jsonb("metadata").$type<Record<string, unknown> | null>(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   // Idempotent send lookup, and the thing that makes a racing retry a conflict
@@ -398,6 +411,17 @@ export const userSettings = pgTable("user_settings", {
   prefs: text("prefs"),
   /** scrypt hash of the two-step password (`saltHex:hashHex`). Null = off. */
   twoStepHash: text("two_step_hash"),
+  /**
+   * Quiet hours: `{ start: "23:30", end: "07:00", timeZone: "Europe/Helsinki" }`.
+   *
+   * This is a SERVER-side policy, not a client preference, which is why it is a
+   * column and not part of the `prefs` blob: what it suppresses is a push
+   * notification, and a preference the client could rewrite to stay awake would
+   * be enforced by the party it is meant to silence. Minutes are local to
+   * `timeZone` so a trip does not move the window, and `end` < `start` means the
+   * window crosses midnight (the ordinary case for sleeping).
+   */
+  quietHours: jsonb("quiet_hours"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -687,3 +711,176 @@ export const linkPreviews = pgTable("link_previews", {
   /** The prune query deletes by recency, and the client lists by URL. */
   updatedIdx: index("link_previews_updated_at_idx").on(table.updatedAt),
 }));
+
+/**
+ * One-time recovery codes for two-step verification.
+ *
+ * WHY THESE EXIST — without them, the second factor has a cliff: lose the
+ * passcode and the only way out is support. That is both a support burden and a
+ * quiet security downgrade, because the tempting fix is a backdoor. Ten codes,
+ * shown once at setup, each usable exactly once, is the standard answer.
+ *
+ * A code is hashed like the passcode itself (scrypt, `saltHex:hashHex`) so a
+ * database leak cannot be replayed against the app, and the unique index on the
+ * hash is what makes redemption a single lookup that cannot be ambiguous.
+ * `usedAt` is set rather than the row deleted: "the code you tried was already
+ * used" is a different, and more useful, answer than "that code is invalid" —
+ * and it is the audit trail for a passcode reset.
+ */
+export const twoStepRecoveryCodes = pgTable(
+  "two_step_recovery_codes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+  },
+  (table) => ({
+    /** Redemption looks a code up by hash, with no user id supplied. */
+    hashIdx: uniqueIndex("two_step_recovery_codes_hash_idx").on(table.codeHash),
+    /** "How many codes do I have left", and the setup flow's replace-all. */
+    ownerIdx: index("two_step_recovery_codes_owner_idx").on(table.userId, table.usedAt),
+  })
+);
+
+/**
+ * A poll attached to one message.
+ *
+ * The question and its options live here rather than in `messages.metadata`
+ * because voting is a write from every participant, and a JSON column would
+ * make two simultaneous votes a lost update. The message row is what makes the
+ * poll visible in the thread, gets deleted with it (cascade), and carries the
+ * notification; this row is what makes the votes real.
+ */
+export const polls = pgTable(
+  "polls",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    messageId: uuid("message_id")
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    question: text("question").notNull(),
+    /** [{ id: 0..n, label: string }] — order is the id, so a ballot is one integer. */
+    options: jsonb("options").notNull(),
+    allowMultiple: boolean("allow_multiple").default(false).notNull(),
+    /** The creator may close it early; a closed poll is read-only for everyone. */
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** One poll per message, and the thread page resolves polls by message id. */
+    messageIdx: uniqueIndex("polls_message_idx").on(table.messageId),
+  })
+);
+
+/**
+ * One ballot line. Unique on (poll, user, option) so multi-select polls can
+ * allow two choices while a double tap on the same box is impossible — and so
+ * retracting is a delete of exactly the row that matches, never a count guess.
+ */
+export const pollVotes = pgTable(
+  "poll_votes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    pollId: uuid("poll_id")
+      .notNull()
+      .references(() => polls.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    optionIndex: integer("option_index").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    ballotIdx: uniqueIndex("poll_votes_ballot_idx").on(table.pollId, table.userId, table.optionIndex),
+    /** "Did I already vote", and the cascade when a user is deleted. */
+    voterIdx: index("poll_votes_voter_idx").on(table.userId),
+  })
+);
+
+/**
+ * Abuse reports, and the queue an operator works through.
+ *
+ * WHY THIS EXISTS — a chat service with no way to report a stranger is a
+ * service that asks victims to leave instead. The row deliberately stores the
+ * reason and a snapshot of nothing else: the reported content is read through
+ * the target ids at review time, by a route that re-checks what the admin is
+ * allowed to see, so a report can never become a side channel for reading
+ * private messages that were deleted after the report.
+ *
+ * One open report per (reporter, target) is enough; a repeat updates the
+ * existing row rather than filling the queue with duplicates.
+ */
+export const reports = pgTable(
+  "reports",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    reporterId: uuid("reporter_id").references(() => users.id, { onDelete: "set null" }),
+    targetType: text("target_type").notNull(),
+    targetId: uuid("target_id").notNull(),
+    /** A short reason from a fixed list, never free text: it keeps the queue sortable. */
+    reason: text("reason").notNull(),
+    details: text("details"),
+    status: text("status").default("open").notNull(),
+    resolvedBy: uuid("resolved_by").references(() => users.id, { onDelete: "set null" }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** The operator's queue: open reports, newest first. */
+    queueIdx: index("reports_queue_idx").on(table.status, table.createdAt),
+    /** "Has anyone already reported this?", and the dedupe upsert. */
+    targetIdx: index("reports_target_idx").on(table.targetType, table.targetId),
+    reporterIdx: index("reports_reporter_idx").on(table.reporterId),
+  })
+);
+
+/**
+ * Scheduled sends.
+ *
+ * WHY A TABLE AND NOT `messages.scheduled_at` — a future-dated row in
+ * `messages` would have to be excluded from every read path in the app (thread
+ * pages, unread counts, last-message previews, search, realtime replay) and one
+ * forgotten WHERE clause is a message that appears before it was meant to. A
+ * separate queue needs no such discipline to be correct: the thread cannot show
+ * what the thread does not contain.
+ *
+ * The delivery is the same `deliverMessage` the POST route uses, so a scheduled
+ * message is not a second-rate copy: same participant check, same push fan-out,
+ * same events. The attempt key makes the cron re-runnable — the guarantee the
+ * cleanup job has, extended to this one because the same scheduler can fire
+ * twice.
+ */
+export const scheduledMessages = pgTable(
+  "scheduled_messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    replyToId: uuid("reply_to_id"),
+    content: text("content").notNull(),
+    scheduledAt: timestamp("scheduled_at", { withTimezone: true }).notNull(),
+    /** pending | sent | failed | cancelled */
+    status: text("status").default("pending").notNull(),
+    /** Bounded retries: a chat the sender was removed from must not be retried forever. */
+    attempts: integer("attempts").default(0).notNull(),
+    lastError: text("last_error"),
+    sentMessageId: uuid("sent_message_id"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** The job's claim query: due rows, oldest first. */
+    dueIdx: index("scheduled_messages_due_idx").on(table.status, table.scheduledAt),
+    /** "What have I queued in this chat", and cancelling one from the composer. */
+    ownerIdx: index("scheduled_messages_owner_idx").on(table.userId, table.status),
+    chatIdx: index("scheduled_messages_chat_idx").on(table.chatId),
+  })
+);

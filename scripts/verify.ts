@@ -6649,6 +6649,356 @@ async function main() {
   }
 
 
+  // ══ 32. TWO-STEP RECOVERY CODES (Phase 18) ═════════════════════════════════
+  // A second factor with no recovery path ends in a support request, and the
+  // support request ends in someone proposing a backdoor. Ten single-use codes
+  // are the answer — but only if the properties that make them safe are actually
+  // true: hashed not stored, one use enforced under a race, spent codes still
+  // auditable, and (the one that would have been a full account takeover) a code
+  // that belongs to another account must not reset this one's passcode.
+  section("32 · two-step recovery codes: spendable once, by their owner only");
+  {
+    const rc = await import("@/lib/recovery-codes");
+    const { getTwoStepHash, setTwoStepHash } = await import("@/lib/queries");
+    const { verifyTwoStepPassword, hashTwoStepPassword } = await import("@/lib/two-step");
+
+    const [owner] = await db
+      .insert(schema.users)
+      .values({ email: "recovery-owner@example.com", username: "recowner", name: "Recovery Owner" } as any)
+      .returning({ id: schema.users.id });
+    const [other] = await db
+      .insert(schema.users)
+      .values({ email: "recovery-other@example.com", username: "recother", name: "Recovery Other" } as any)
+      .returning({ id: schema.users.id });
+
+    const codes = await rc.regenerateRecoveryCodes(db, owner.id);
+    check(codes.length === 10, "ten codes are minted", String(codes.length));
+    check(new Set(codes).size === codes.length, "no duplicates in a batch of ten");
+    check(
+      codes.every((c) => /^[A-Z2-9]{5}-[A-Z2-9]{5}-[A-Z2-9]{5}$/.test(c)),
+      "each one is three groups of unambiguous characters (no I, L, O, 0, 1 to mistype)"
+    );
+
+    const stored = await db
+      .select({ codeHash: schema.twoStepRecoveryCodes.codeHash })
+      .from(schema.twoStepRecoveryCodes)
+      .where(eq(schema.twoStepRecoveryCodes.userId, owner.id));
+    check(stored.length === 10, "ten rows exist");
+    check(
+      stored.every((r) => /^[0-9a-f]{64}$/.test(r.codeHash ?? "")),
+      "…and every one is a 64-hex HMAC, so nothing plaintext is stored at all"
+    );
+    check(
+      stored.every((r) => !codes.some((c) => r.codeHash.includes(c.replace(/-/g, "")))),
+      "…no plaintext, not even a fragment of one"
+    );
+
+    // Regeneration is scoped to one account. That sounds trivial and is the
+    // property that makes `other` worth having in this test at all: the redemption
+    // path looks a code up without a user id, so the minting path must be the one
+    // that never touches anybody else's rows.
+    check((await rc.recoveryCodeStatus(db, other.id, true)).total === 0, "minting codes for one account leaves another with none");
+
+    const status0 = await rc.recoveryCodeStatus(db, owner.id, true);
+    check(status0.total === 10 && status0.unused === 10 && status0.used === 0, "the settings page can count them without reading them");
+
+    // Input tolerance: pasted from a password manager, typed with spaces.
+    check(rc.normalizeRecoveryCode(codes[0].toLowerCase()) === codes[0], "lowercase is accepted");
+    check(rc.normalizeRecoveryCode(`  ${codes[0]}  `.replace(/-/g, " ")) === codes[0], "spaces where the dashes are, and padding");
+    check(rc.normalizeRecoveryCode(codes[0].slice(0, 14)) === null, "14 characters is not a code");
+    check(rc.normalizeRecoveryCode("OI0L1-AAAAA-AAAAA") === null, "a code containing the ambiguous glyphs is refused, not silently mapped");
+    check(rc.normalizeRecoveryCode("aaaaa-aaaaa-aaaab") === "AAAAA-AAAAA-AAAAB", "a valid code is canonicalised, not rejected for being typed in lower case");
+
+    const bad = await rc.redeemRecoveryCode(db, "ZZZZZ-ZZZZZ-ZZZZZ");
+    check(!bad.ok && bad.reason === "unknown", "an unknown code is refused as unknown");
+
+    const spend = await rc.redeemRecoveryCode(db, codes[0]);
+    check(spend.ok === true && spend.remaining === 9, "a real code spends, and the count left is reported", JSON.stringify(spend));
+    const again = await rc.redeemRecoveryCode(db, codes[0]);
+    check(!again.ok && again.reason === "used", "the same code again is refused as used, not as unknown (the owner needs that distinction)");
+    const statusAfter = await rc.recoveryCodeStatus(db, owner.id, true);
+    check(statusAfter.used === 1 && statusAfter.unused === 9, "…and the ledger shows it");
+
+    // The race: two redemption requests for one code. The conditional UPDATE is
+    // the whole defence, so it has to be proven, not asserted in a comment.
+    const both = await Promise.all([rc.redeemRecoveryCode(db, codes[1]), rc.redeemRecoveryCode(db, codes[1])]);
+    check(
+      both.filter((r) => r.ok).length === 1,
+      "two concurrent redemptions of one code: exactly one succeeds",
+      both.map((r) => (r.ok ? "ok" : r.reason)).join("/")
+    );
+
+    // Cross-account: the code is looked up globally by hash. Without the route's
+    // ownership check this is an account takeover primitive.
+    const alien = await rc.redeemRecoveryCode(db, codes[2]);
+    check(alien.ok === true && alien.userId === owner.id, "a code resolves to ITS owner, wherever it was presented");
+    check(
+      /outcome\.userId !== user\.id/.test(readFileSync(join(process.cwd(), "app/api/security/two-step/recover/route.ts"), "utf8")),
+      "…and the route refuses it when the presenter is not that owner (source-level: the refusal is the only thing standing between a global lookup and a takeover)"
+    );
+
+    // Regeneration must not leave the old set alive.
+    const before = stored.length;
+    const fresh = await rc.regenerateRecoveryCodes(db, owner.id);
+    check(fresh.length === 10 && fresh[0] !== codes[0], "regenerating mints a new set");
+    const replaced = await db
+      .select({ id: schema.twoStepRecoveryCodes.id })
+      .from(schema.twoStepRecoveryCodes)
+      .where(eq(schema.twoStepRecoveryCodes.userId, owner.id));
+    check(replaced.length === 10 && before === 10, "…and the previous ten are gone, not topped up beside");
+    check(!(await rc.redeemRecoveryCode(db, codes[3])).ok, "…a still-valid old code from the old set no longer redeems");
+
+    await setTwoStepHash(db, owner.id, hashTwoStepPassword("a-passcode-123"));
+    const cleared = await rc.clearRecoveryCodes(db, owner.id);
+    check(cleared === 10, "disabling two-step clears the codes with it");
+    const hash = await getTwoStepHash(db, owner.id);
+    check(hash !== null && verifyTwoStepPassword("a-passcode-123", hash), "…and the passcode itself is untouched by that clear");
+  }
+
+  // ══ 33. QUIET HOURS (Phase 18) ═════════════════════════════════════════════
+  // "Do not disturb" that a client enforces is a hidden inbox: the push still
+  // costs a wakeup, and the user's own device decides whether the rule applies.
+  // So the window is stored on the account and applied where the send is
+  // decided — which means the two things worth testing are the arithmetic
+  // (midnight crossing, real time zones) and that the send path actually reads it.
+  section("33 · quiet hours: computed in the user's zone, enforced at the send");
+  {
+    const qh = await import("@/lib/quiet-hours");
+
+    check(qh.parseQuietHours(null) === null, "no stored value means no suppression");
+    check(qh.parseQuietHours({ enabled: false, start: "23:30", end: "07:00", timeZone: "UTC" }) === null, "a window that is switched off never fires");
+    check(qh.parseQuietHours({ enabled: true, start: "25:00", end: "07:00", timeZone: "UTC" }) === null, "an impossible clock is ignored rather than obeyed");
+    check(qh.parseQuietHours({ enabled: true, start: "23:30", end: "07:00", timeZone: "Mars/Olympus" }) === null, "an unknown zone is ignored — the rule fails toward 'notify', not toward silence");
+
+    check(qh.normalizeQuietHours({ enabled: true, start: "23:30", end: "07:00", timeZone: "Europe/Helsinki" }) !== null, "a real zone normalizes for storage");
+    check(qh.normalizeQuietHours({ enabled: true, start: "23:30", end: "7:00", timeZone: "UTC" }) === null, "and a non-padded clock is refused at the write, so the read stays cheap");
+    check(qh.normalizeQuietHours({ enabled: true, start: "23:30", end: "07:00", timeZone: "x".repeat(80) }) === null, "…as is an oversized one");
+
+    const quiet = { enabled: true, start: "23:30", end: "07:00", timeZone: "UTC" };
+    check(qh.isQuietNow(quiet, new Date("2026-01-01T23:45:00Z")), "23:45 is inside a 23:30 → 07:00 window");
+    check(qh.isQuietNow(quiet, new Date("2026-01-02T06:59:59Z")), "…and so is one second before the end");
+    check(!qh.isQuietNow(quiet, new Date("2026-01-02T07:00:00Z")), "…but the end minute is exclusive: 07:00 is morning");
+    check(!qh.isQuietNow(quiet, new Date("2026-01-02T12:00:00Z")), "noon is outside it");
+    check(qh.isQuietNow(quiet, new Date("2026-01-02T02:00:00Z")), "the window crosses midnight, so 02:00 is inside it");
+
+    const day = { enabled: true, start: "09:00", end: "17:00", timeZone: "UTC" };
+    check(qh.isQuietNow(day, new Date("2026-01-02T13:00:00Z")), "a non-wrapping window behaves normally");
+    check(!qh.isQuietNow(day, new Date("2026-01-02T22:00:00Z")), "…and does not wrap by accident");
+    check(!qh.isQuietNow({ ...day, start: "09:00", end: "09:00" }, new Date("2026-01-02T09:30:00Z")), "start === end is OFF, not 'always quiet' (that is what the notifications toggle is for)");
+
+    // The zone is the point, not decoration: the same instant is night in one
+    // place and afternoon in another.
+    const helsinki = { enabled: true, start: "23:30", end: "07:00", timeZone: "Europe/Helsinki" };
+    const instant = new Date("2026-01-02T21:45:00Z"); // 23:45 in Helsinki (UTC+2), 16:45 in New York
+    check(qh.isQuietNow(helsinki, instant), "23:45 in Europe/Helsinki is quiet time");
+    check(!qh.isQuietNow({ ...helsinki, timeZone: "America/New_York" }, instant), "…and the same moment is 16:45 in New York, so it is not");
+
+    // ── the plumbing: the send path must be able to see the setting at all ──
+    const [sender] = await db
+      .insert(schema.users)
+      .values({ email: "quiet-sender@example.com", username: "quieltsender", name: "S" } as any)
+      .returning({ id: schema.users.id });
+    const [sleeper] = await db
+      .insert(schema.users)
+      .values({ email: "quiet-sleeper@example.com", username: "quieltsleeper", name: "Z" } as any)
+      .returning({ id: schema.users.id });
+    const [qchat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Quiet hours test" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [sender.id, sleeper.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: qchat.id, userId: uid } as any);
+    }
+    await db.insert(schema.userSettings).values({
+      userId: sleeper.id,
+      notificationsEnabled: true,
+      quietHours: { enabled: true, start: "00:00", end: "23:59", timeZone: "UTC" },
+    } as any);
+    await db.insert(schema.pushSubscriptions).values([
+      { userId: sleeper.id, endpoint: "https://push.example.com/quiet-1", p256dh: "k", auth: "a" },
+      { userId: sender.id, endpoint: "https://push.example.com/awake-1", p256dh: "k", auth: "a" },
+    ] as any);
+
+    const { pushTargetsForChat } = await import("@/lib/queries");
+    const targets = await pushTargetsForChat(db, qchat.id, sender.id);
+    const sleeperRow = targets.find((t) => t.userId === sleeper.id);
+    check(!!sleeperRow, "the recipient is still selected by SQL (mute/off/block policy unchanged)");
+    check(!!sleeperRow?.quietHours, "…and their quiet window travels with the row — no second query per device");
+    check(!!sleeperRow && qh.isQuietNow(sleeperRow.quietHours, new Date()), "…which is what the sender will evaluate");
+
+    const pushSrc = readFileSync(join(process.cwd(), "lib/push.ts"), "utf8");
+    check(
+      /if \(isQuietNow\(r\.quietHours, sentAt\)\) \{\s*increment\("push\.quiet_hours"\);\s*continue;/.test(pushSrc),
+      "the send loop skips the whole user before touching a single endpoint",
+      "skipping per-endpoint would still be correct but would pay for the fan-out query per device"
+    );
+    check(
+      /const sentAt = new Date\(\);/.test(pushSrc),
+      "…once, from a single instant for the whole fan-out — a three-device user is not notified at 23:59, 00:01 and 00:01"
+    );
+    // The recipient-level decision, sliced out of the file: what matters here is
+    // what the *skip* is allowed to consider, and an @mention must not be in it.
+    const loopStart = pushSrc.indexOf("for (const r of recipients)");
+    const loopBody = pushSrc.slice(loopStart, pushSrc.indexOf("for (const t of r.targets)", loopStart));
+    check(loopStart > 0 && loopBody.length > 0, "the recipient loop was found to inspect");
+    check(/isQuietNow\(r\.quietHours/.test(loopBody), "the whole user is skipped before any device is touched");
+    check(
+      !/mentioned/i.test(loopBody),
+      "…and nothing about @mentions appears in that decision — a mention does punch through mute, and message text must not be able to open a window the owner closed"
+    );
+  }
+
+  // ══ 34. POLLS AND PINS (Phase 18) ══════════════════════════════════════════
+  // A poll looks like the easiest feature in the app and is the easiest one to
+  // get subtly wrong: a tally kept in a jsonb column drifts, a double tap counts
+  // twice, a closed poll stays votable, and the metadata that makes a bubble
+  // render before its query returns can quietly become the thing that decides who
+  // may see it. All four are tested below against real rows.
+  section("34 · polls: ballots as rows, closed means closed, pins as numbers");
+  {
+    const pollsLib = await import("@/lib/polls");
+    const fmt = await import("@/lib/chat-format");
+
+    const [asker] = await db
+      .insert(schema.users)
+      .values({ email: "poll-asker@example.com", username: "pollasker", name: "Asker" } as any)
+      .returning({ id: schema.users.id });
+    const [voter1] = await db
+      .insert(schema.users)
+      .values({ email: "poll-voter1@example.com", username: "pollvoter1", name: "V1" } as any)
+      .returning({ id: schema.users.id });
+    const [voter2] = await db
+      .insert(schema.users)
+      .values({ email: "poll-voter2@example.com", username: "pollvoter2", name: "V2" } as any)
+      .returning({ id: schema.users.id });
+    const [pollChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Poll lab" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [asker.id, voter1.id, voter2.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: pollChat.id, userId: uid } as any);
+    }
+
+    const created = await pollsLib.createPoll(db, {
+      chatId: pollChat.id,
+      senderId: asker.id,
+      question: "Where should we eat?",
+      options: ["Ramen", "Curry", "  Soup  "],
+      allowMultiple: true,
+    });
+    check(created.replayed === false && !!created.pollId && !!created.messageId, "a poll is created and reports both ids");
+
+    const [msgRow] = await db.select().from(schema.messages).where(eq(schema.messages.id, created.messageId));
+    check(msgRow.type === "poll" && msgRow.content === "Where should we eat?", "…as a message of type `poll`, so the thread and the chat list need no new code");
+    const labels = (msgRow.metadata as any).poll.options.map((o: any) => o.label);
+    check(JSON.stringify(labels) === JSON.stringify(["Ramen", "Curry", "Soup"]), "…the option labels keep their order and lose their padding", JSON.stringify(labels));
+
+    const ref = fmt.pollRefFromMessage({ type: "poll", metadata: msgRow.metadata });
+    check(!!ref && ref.pollId === created.pollId && ref.options.length === 3, "…and the bubble can be drawn from that snapshot alone");
+    check(
+      !JSON.stringify(msgRow.metadata).includes("votes") && !JSON.stringify(msgRow.metadata).includes(pollChat.id),
+      "…which holds no tally and no chat id: a count stored twice is a count that drifts, and who-may-see is never decided from a blob"
+    );
+    check(fmt.pollRefFromMessage({ type: "text", metadata: msgRow.metadata }) === null, "the same blob on a text message is not a poll");
+    check(fmt.pollRefFromMessage({ type: "poll", metadata: { poll: { id: "x", options: [] } } }) === null, "a poll with no options cannot be rendered, so it is not rendered");
+
+    const one = await pollsLib.setPollVotes(db, created.pollId, voter1.id, [0, 1]);
+    check(one.ok === true, "a multi-choice ballot of two options is accepted");
+    await pollsLib.setPollVotes(db, created.pollId, voter2.id, [0]);
+    const view = await pollsLib.getPollView(db, created.pollId, voter1.id);
+    check(view?.totalVoters === 2, "two people voted, and the count is of PEOPLE not ballots", String(view?.totalVoters));
+    check(
+      view?.options.map((o) => o.votes).join(",") === "2,1,0",
+      "…the tally is counted from the rows on every read",
+      JSON.stringify(view?.options)
+    );
+    check(view?.myVotes.join(",") === "0,1", "…and the viewer's own boxes come back with it");
+
+    const doubleTap = await Promise.all([
+      pollsLib.setPollVotes(db, created.pollId, voter2.id, [2]),
+      pollsLib.setPollVotes(db, created.pollId, voter2.id, [2]),
+    ]);
+    check(doubleTap.every((r) => r.ok), "two racing re-votes by one person both look fine from the client");
+    const afterRace = await pollsLib.getPollView(db, created.pollId, voter2.id);
+    check(afterRace?.myVotes.join(",") === "2" && afterRace.totalVoters === 2, "…and the outcome is one ballot, not two", JSON.stringify(afterRace?.myVotes));
+
+    check(
+      (await pollsLib.setPollVotes(db, created.pollId, voter1.id, [7])).ok === false,
+      "an option that does not exist is refused (a write cannot invent a box)"
+    );
+
+    const single = await pollsLib.createPoll(db, {
+      chatId: pollChat.id,
+      senderId: asker.id,
+      question: "One answer only",
+      options: ["Yes", "No"],
+      allowMultiple: false,
+    });
+    const greedy = await pollsLib.setPollVotes(db, single.pollId, voter1.id, [0, 1]);
+    check(greedy.ok === false && /one answer/i.test(greedy.error), "…and the same ballot on a single-choice poll is refused", greedy.ok ? "accepted!" : greedy.error);
+
+    const retracted = await pollsLib.setPollVotes(db, single.pollId, voter1.id, []);
+    check(retracted.ok === true && retracted.view.totalVoters === 0, "an empty ballot retracts the vote rather than erroring");
+
+    const closed = await pollsLib.closePoll(db, single.pollId, asker.id);
+    const closedAt = closed.ok ? closed.view.closedAt : null;
+    check(closed.ok === true && !!closedAt, "the creator can end a poll early");
+    const afterClose = await pollsLib.setPollVotes(db, single.pollId, voter2.id, [1]);
+    check(afterClose.ok === false && /closed/i.test(afterClose.error), "…and a closed poll takes no more votes", afterClose.ok ? "accepted!" : afterClose.error);
+    const again = await pollsLib.closePoll(db, single.pollId, asker.id);
+    const againAt = again.ok ? again.view.closedAt : null;
+    check(again.ok === true && againAt === closedAt, "ending it twice changes nothing (a stale tab cannot reopen a result)");
+
+    // The unique index is the last line of defence for a ballot, so it is tested
+    // directly rather than trusted from the helper above.
+    let duplicateRejected = false;
+    try {
+      await db.insert(schema.pollVotes).values([
+        { pollId: created.pollId, userId: voter1.id, optionIndex: 0 },
+        { pollId: created.pollId, userId: voter1.id, optionIndex: 0 },
+      ]);
+    } catch {
+      duplicateRejected = true;
+    }
+    check(duplicateRejected, "the (poll, user, option) index rejects a duplicate ballot at the database");
+
+    // Idempotent creation: the retry of a send that landed must not ask twice.
+    const firstTry = await pollsLib.createPoll(db, {
+      chatId: pollChat.id,
+      senderId: asker.id,
+      question: "Retry me",
+      options: ["A", "B"],
+      allowMultiple: false,
+      clientKey: crypto.randomUUID(),
+    });
+    const replay = await pollsLib.createPoll(db, {
+      chatId: pollChat.id,
+      senderId: asker.id,
+      question: "Retry me",
+      options: ["A", "B"],
+      allowMultiple: false,
+      clientKey: firstTry.message.clientKey ?? "",
+    });
+    check(
+      replay.replayed === true && replay.messageId === firstTry.messageId && replay.pollId === firstTry.pollId,
+      "the same clientKey returns the same poll instead of minting a second question and a second ballot box"
+    );
+
+    // ── pins: numbers in, one link out ──
+    const pin = { latitude: 60.1699, longitude: 24.9384, label: "Helsinki" };
+    const fromRow = fmt.locationFromMessage({ type: "location", metadata: { location: pin } });
+    check(fromRow?.label === "Helsinki", "a stored pin reads back");
+    check(fmt.locationFromMessage({ type: "location", metadata: { location: { latitude: 95, longitude: 0 } } }) === null, "a latitude past 90 is not a place, and is not rendered");
+    check(fmt.locationFromMessage({ type: "location", metadata: { location: { latitude: "60", longitude: 24 } } }) === null, "…nor is a coordinate stored as a string");
+    const link = fmt.mapLinkFor(pin);
+    check(
+      link.startsWith("https://www.openstreetmap.org/?mlat=60.169900&mlon=24.938400"),
+      "the map link is https, on a host we chose, built from the numbers alone",
+      link
+    );
+    check(!/google|api_key|token=/i.test(link), "…and carries no key and no third-party tracking parameters");
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages"]) {

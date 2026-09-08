@@ -1,4 +1,4 @@
-import { bigint, customType, pgTable, text, timestamp, boolean, integer, uuid, index, uniqueIndex } from "drizzle-orm/pg-core";
+import { bigint, boolean, customType, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 /**
  * A Postgres `bytea` column. Drizzle has no built-in binary column type, so the
@@ -88,6 +88,13 @@ export const sessions = pgTable("sessions", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
 }, (table) => ({
   userIdIdx: index("sessions_user_id_idx").on(table.userId),
+  /**
+   * The one index that makes "drop expired sessions" a seek instead of a scan of
+   * every session this deployment has ever issued. Better Auth still decides
+   * whether a session is valid by reading `expires_at`; this exists so the hourly
+   * prune of a table that grows with every login does not get slower forever.
+   */
+  expiryIdx: index("sessions_expires_at_idx").on(table.expiresAt),
 }));
 
 export const accounts = pgTable("accounts", {
@@ -113,6 +120,20 @@ export const accounts = pgTable("accounts", {
   userIdIdx: index("accounts_user_id_idx").on(table.userId),
 }));
 
+/**
+ * Single-use, expiring tokens: password resets and email-verification links.
+ *
+ * `updatedAt` is not decoration — Better Auth's drizzle adapter refuses to
+ * write a verification without it ("The field \"updatedAt\" does not exist in
+ * the \"verification\" Drizzle schema"), which is what a password reset does the
+ * moment the link is clicked. That error was silent until `npm run verify:auth`
+ * started exercising the real flow, so the column belongs here even though
+ * nothing in MatChat reads it.
+ *
+ * The index on `identifier` exists because Better Auth looks tokens up by
+ * `(identifier, value)` and because expiry sweeps would otherwise sequential
+ * scan the table on a schedule.
+ */
 export const verifications = pgTable("verifications", {
   // Same supportsUUIDs/"default" issue as sessions.id — see note there.
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
@@ -120,7 +141,11 @@ export const verifications = pgTable("verifications", {
   value: text("value").notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  identifierIdx: index("verifications_identifier_idx").on(table.identifier),
+  expiryIdx: index("verifications_expires_at_idx").on(table.expiresAt),
+}));
 
 export const chats = pgTable("chats", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -249,8 +274,29 @@ export const messages = pgTable("messages", {
    * someone else's words as if the sender had written them.
    */
   isForwarded: boolean("is_forwarded").default(false).notNull(),
+  /**
+   * Client-generated idempotency key for ONE send attempt (a uuid the composer
+   * invents and keeps on the optimistic row).
+   *
+   * WHY THIS EXISTS — a failed POST is not a message that was not sent. On a
+   * flaky connection the request usually reaches the server and the *response*
+   * is what dies, so "tap to retry" would create a second copy, and the next
+   * poll would show the user their message twice: once as their failed bubble,
+   * once as the delivered row. The key makes both impossible — a repeat of the
+   * same key returns the row that already exists.
+   *
+   * It is a claim about the sender's own attempt, so it is scoped to
+   * (chat, sender, key) rather than being globally unique, and it carries no
+   * meaning to anyone else: reads strip it for everyone but the sender.
+   */
+  clientKey: text("client_key"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
+  // Idempotent send lookup, and the thing that makes a racing retry a conflict
+  // instead of a duplicate. NULLs are exempt in Postgres, so the many messages
+  // with no key (service messages, forwards, anything written server-side)
+  // never collide here.
+  clientKeyIdx: uniqueIndex("messages_client_key_idx").on(table.chatId, table.senderId, table.clientKey),
   chatIdx: index("messages_chat_idx").on(table.chatId),
   createdAtIdx: index("messages_created_at_idx").on(table.createdAt),
   pinnedChatIdx: index("messages_pinned_chat_idx").on(table.chatId, table.pinnedAt),
@@ -289,6 +335,18 @@ export const attachments = pgTable("attachments", {
 }, (table) => ({
   // Attachments are always fetched by their parent message(s).
   messageIdx: index("attachments_message_id_idx").on(table.messageId),
+  /**
+   * …and by their object key, which is a different access path entirely and the
+   * hot one: /api/files resolves key → message → chat → participant on EVERY
+   * authorized media request, and the cleanup job asks the same question for
+   * whole batches of keys. Without this index each of those is a full scan of a
+   * table that only ever grows — one attachment row per photo, per voice note, per
+   * clip, forever. `key` is nullable (legacy rows had URLs only), and a btree
+   * handles that fine; a partial index on `key is not null` would be smaller, and
+   * is the thing to try first if this one ever shows up in pg_stat_user_indexes
+   * as unused.
+   */
+  keyIdx: index("attachments_key_idx").on(table.key),
 }));
 
 /**
@@ -418,6 +476,8 @@ export const loginEvents = pgTable("login_events", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   userIdx: index("login_events_user_idx").on(table.userId),
+  /** Retention pruning walks this table by time, not by user (see lib/jobs.ts). */
+  createdAtIdx: index("login_events_created_at_idx").on(table.createdAt),
 }));
 
 /**
@@ -465,4 +525,165 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
 }, (table) => ({
   endpointUnique: uniqueIndex("push_subscriptions_endpoint_idx").on(table.endpoint),
   userIdx: index("push_subscriptions_user_idx").on(table.userId),
+}));
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Hardening-era tables (multi-instance realtime, direct uploads, scheduled
+ * cleanup). Each exists because a specific failure mode could not be fixed with
+ * the tables above; the comment says which.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/**
+ * Durable, ordered per-chat events — the transport the realtime layer replays
+ * from after a reconnect.
+ *
+ * WHY THIS EXISTS
+ * The in-process bus (lib/realtime.ts) delivers a frame to whoever happens to
+ * be connected at that moment. On a serverless/multi-instance deployment that
+ * means: an event published on instance A never reaches a client streamed by
+ * instance B, and an event published while a client was disconnected is gone
+ * forever. The client's only recourse was the polling fallback, which recovers
+ * *content* but not ordering and burns a query per chat.
+ *
+ * So an event is written to Postgres first and the bus becomes what it should
+ * be: a low-latency hint. The `id` is a monotonic bigserial — the sequence number
+ * a client stores as `lastKnownEventId` and resumes from. Gaps are then
+ * detectable and repairable with one query instead of a full refetch.
+ *
+ * Retention is bounded by the cleanup job (delete after CHAT_EVENT_RETENTION);
+ * the table is append-only and never updated, so it stays cheap to index and to
+ * prune.
+ */
+export const chatEvents = pgTable("chat_events", {
+  /** Global monotonic sequence. Not per-chat: one number orders everything. */
+  id: bigint("id", { mode: "number" }).primaryKey().generatedByDefaultAsIdentity(),
+  chatId: uuid("chat_id")
+    .notNull()
+    .references(() => chats.id, { onDelete: "cascade" }),
+  /** message | message-update | message-delete | chat | typing | presence. */
+  type: text("type").notNull(),
+  /** Frame payload as the client receives it. Never contains credentials. */
+  payload: jsonb("payload").notNull(),
+  /** Wall clock, for retention and for "am I looking at a stale replay" hints. */
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  /** The resume query: events for my chats after a cursor, in id order. */
+  chatIdIdx: index("chat_events_chat_id_id_idx").on(table.chatId, table.id),
+  createdAtIdx: index("chat_events_created_at_idx").on(table.createdAt),
+}));
+
+/**
+ * A claim on storage, opened before the bytes move.
+ *
+ * WHY THIS EXISTS
+ * A direct-to-storage upload means the server authorises a write it cannot see.
+ * Without a record of what was authorised, "the object exists" tells you nothing
+ * about whether it is allowed, who owns it, or whether anything refers to it —
+ * which is how an upload endpoint becomes a free hard drive and how orphaned
+ * objects accumulate forever.
+ *
+ * The row therefore carries the *contract*: owner, destination chat, expected
+ * size ceiling, and the resulting status. A client may only finish an upload it
+ * started (userId) into a chat it belongs to (chatId is authorised at intent
+ * time, not at completion time), and only objects with a `completed` intent can
+ * be attached to a message. `pending` rows that never completed are exactly the
+ * orphans the cleanup job deletes.
+ */
+export const uploadIntents = pgTable("upload_intents", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  /**
+   * The chat the file is destined for. Nullable because an avatar upload has no
+   * chat; a null here is what `attachments` must never reference (enforced in
+   * lib/uploads.ts, since a chat-less object key cannot be access-checked).
+   */
+  chatId: uuid("chat_id").references(() => chats.id, { onDelete: "cascade" }),
+  /** attachments/... or avatars/... — the storage key the bytes land under. */
+  objectKey: text("object_key").notNull().unique(),
+  /** Server-declared ceiling for this intent, bytes. */
+  maxSize: bigint("max_size", { mode: "number" }).notNull(),
+  /** Content type the server will accept; sniffing still has to agree with it. */
+  expectedType: text("expected_type"),
+  /**
+   * pending → completed (bytes verified) → attached (an attachment row points at
+   * it). `failed`/`expired` are terminal and eligible for object deletion.
+   */
+  status: text("status").default("pending").notNull(),
+  /** Real byte length after the transfer — the only size the app trusts. */
+  actualSize: bigint("actual_size", { mode: "number" }),
+  /** Real content type after sniffing the stored bytes. */
+  detectedType: text("detected_type"),
+  /** Which store the bytes went to, so completion reads from the same place. */
+  storage: text("storage").default("blob").notNull(),
+  /** Set when an attachment row consumes it; orphans keep `attachedAt` null. */
+  attachedAt: timestamp("attached_at", { withTimezone: true }),
+  /** Past this, the cleanup job may delete the object and the row. */
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  /** Completion path: look up one intent of one user. */
+  userIdx: index("upload_intents_user_idx").on(table.userId, table.createdAt),
+  /** Cleanup path: find expired unfinished rows without a full scan. */
+  expiryIdx: index("upload_intents_expires_at_idx").on(table.status, table.expiresAt),
+}));
+
+/**
+ * One row per scheduled job, used as both a lock and the audit trail.
+ *
+ * WHY THIS EXISTS
+ * On a platform with no cron guarantees (and where a Vercel cron can overlap a
+ * still-running invocation), two sweeps running at once can double-delete or
+ * fight over the same rows. `lockedUntil` is claimed with a single conditional
+ * UPDATE — the Neon HTTP driver has no transactions, so the compare-and-set has
+ * to be one statement. `lastError` is kept so an operator can see *why* the
+ * nightly prune stopped working without reproducing it locally.
+ */
+export const jobRuns = pgTable("job_runs", {
+  name: text("name").primaryKey(),
+  /** Held exclusively until this moment by whichever instance claimed it. */
+  lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  /** Which instance holds it — for diagnosing a job that never releases. */
+  lockedBy: text("locked_by"),
+  lastStartedAt: timestamp("last_started_at", { withTimezone: true }),
+  lastFinishedAt: timestamp("last_finished_at", { withTimezone: true }),
+  /** Rows affected by the last successful run, as JSON (small, no payloads). */
+  lastResult: text("last_result"),
+  lastError: text("last_error"),
+  /** Consecutive failures; a monitor alert should read this, not the log. */
+  consecutiveFailures: integer("consecutive_failures").default(0).notNull(),
+  totalRuns: integer("total_runs").default(0).notNull(),
+});
+
+/**
+ * Cache for link unfurling.
+ *
+ * WHY THIS EXISTS
+ * Fetching a preview means asking the server to retrieve a URL a user typed.
+ * Doing that on every render is slow, and — far more importantly — it turns
+ * every message with a link into a repeated outbound request: the cache is what
+ * bounds that to once per URL per TTL, next to the SSRF guard in lib/link-preview.ts.
+ */
+export const linkPreviews = pgTable("link_previews", {
+  /** sha256(normalizedUrl) — keys are not user-visible and cannot collide with a path. */
+  urlHash: text("url_hash").primaryKey(),
+  /** The URL the preview describes, kept for display and for cache-busting audits. */
+  url: text("url").notNull(),
+  title: text("title"),
+  description: text("description"),
+  /** Absolute URL of the site's own image, already validated on read. */
+  imageUrl: text("image_url"),
+  siteName: text("site_name"),
+  /** favicon/og:image etc. — the label shown under the preview. */
+  label: text("label"),
+  /** Fetch outcome so a dead host is not retried at line rate. */
+  status: text("status").default("ok").notNull(),
+  hitCount: integer("hit_count").default(1).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  /** The prune query deletes by recency, and the client lists by URL. */
+  updatedIdx: index("link_previews_updated_at_idx").on(table.updatedAt),
 }));

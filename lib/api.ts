@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { z } from "zod";
 import { auth } from "@/lib/auth";
+import { enterRequestScope, logger } from "@/lib/log";
 
 /**
  * Shared helpers for API route handlers.
@@ -45,6 +46,10 @@ export type SessionIdentity = {
 };
 
 async function resolveSession(req: Request): Promise<SessionIdentity> {
+  // Every API route's first act is a session lookup, so binding the correlation id
+  // here gives every log line the request produces — queries, upload verification,
+  // push fan-out — without touching 63 handler files. See enterRequestScope.
+  enterRequestScope(req);
   try {
     const session = await auth.api.getSession({ headers: req.headers });
     return {
@@ -56,13 +61,20 @@ async function resolveSession(req: Request): Promise<SessionIdentity> {
     // previously bubbled as unhandled rejections and turned every /api/* into
     // a 500 with no body. Treat them as unauthenticated, but log so Vercel
     // runtime logs show the root cause.
-    console.error("[api] auth.api.getSession failed (returning 401):", err);
+    logger.error("session lookup failed, answering 401", err, { code: "session_lookup_failed" });
     if (!process.env.DATABASE_URL) {
-      console.error("[api] DATABASE_URL is not set — every authenticated request will be 401 until it is configured.");
+      logger.error("DATABASE_URL is not set — every authenticated request will be 401 until it is configured", {
+        code: "db_unconfigured",
+      });
     }
     const msg = err instanceof Error ? err.message : String(err);
     if (/relation .* does not exist/i.test(msg)) {
-      console.error("[api] Hint: database tables missing — run `npm run db:push` against the Neon DATABASE_URL.");
+      logger.error("database tables missing — run `npm run db:push` against the Neon DATABASE_URL", {
+        code: "db_tables_missing",
+        error: err,
+      });
+    } else {
+      logger.error("session resolution failed", { code: "session_lookup_failed", error: err });
     }
     return { user: null, token: null };
   }

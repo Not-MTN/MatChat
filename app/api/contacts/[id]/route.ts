@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { removeContact, updateContact } from "@/lib/queries";
 import { updateContactSchema } from "@/lib/validation";
 import { badRequest, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
@@ -11,6 +12,11 @@ export async function DELETE(req: NextRequest, ctx: { params: Promise<{ id: stri
   if (!user) return unauthorized();
   const locked = await gateTwoStep(req, user.id);
   if (locked) return locked;
+
+  // One bucket per user: contactOp. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "contactOp", `user:${user.id}`);
+  if (limited) return limited;
 
   const { id } = await ctx.params;
   // id is a user uuid (contacts.contact_user_id); validate before it reaches a
@@ -34,6 +40,11 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
   if (!user) return unauthorized();
   const locked = await gateTwoStep(req, user.id);
   if (locked) return locked;
+
+  // One bucket per user: contactOp. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "contactOp", `user:${user.id}`);
+  if (limited) return limited;
 
   const { id } = await ctx.params;
   const parsed = z.uuid().safeParse(id);

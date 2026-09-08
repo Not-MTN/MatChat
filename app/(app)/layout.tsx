@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { headers } from "next/headers";
 import { CurrentUserProvider } from "@/lib/current-user";
+import { EmailVerificationNotice } from "@/components/EmailVerificationNotice";
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +46,12 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   return (
     <CurrentUserProvider userId={session.user.id}>
-      <div className="flex h-dvh overflow-hidden bg-canvas text-ink">{children}</div>
+      <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-canvas text-ink">
+        {/* Unverified addresses are the reason a lost password stays lost, so the
+            nudge lives above the app frame rather than inside a settings pane. */}
+        <EmailVerificationNotice />
+        <div className="flex min-h-0 flex-1 overflow-hidden">{children}</div>
+      </div>
     </CurrentUserProvider>
   );
 }

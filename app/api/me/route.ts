@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { getSelfProfile, updateProfile } from "@/lib/queries";
 import { updateProfileSchema } from "@/lib/validation";
 import { notFound, readBody, requireUser, unauthorized } from "@/lib/api";
@@ -23,6 +24,11 @@ export async function GET(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
+
+  // One bucket per user: profileEdit. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "profileEdit", `user:${user.id}`);
+  if (limited) return limited;
 
   const parsed = await readBody(req, updateProfileSchema);
   if (!parsed.ok) return parsed.response;

@@ -1,3 +1,4 @@
+import { enterRequestScope, logger } from "@/lib/log";
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -66,7 +67,9 @@ function sanitizeUrl(raw: string): string {
   return s.replace(/&amp;/g, "&").replace(/&#38;/g, "&").replace(/\s+/g, "");
 }
 
+// audit-limit: exempt — authenticated by MIGRATION_SECRET and lease-free by nature (each call re-verifies the journal); it is not a user-facing mutation, so a rate bucket would only hide a stuck deploy
 export async function POST(req: NextRequest) {
+  enterRequestScope(req);
   // Off unless explicitly switched on for this deployment.
   if (!migrationsEnabled()) {
     return NextResponse.json(
@@ -108,7 +111,9 @@ export async function POST(req: NextRequest) {
   const logs: string[] = [];
   const log = (s: string) => {
     logs.push(s);
-    console.log(s);
+    // Debug level on purpose: these are the raw migrator's lines, useful when
+        // something went wrong and noise on every deploy otherwise.
+        logger.debug("migration output", { code: "migrate_output", line: s });
   };
 
   try {
@@ -187,7 +192,7 @@ export async function POST(req: NextRequest) {
     );
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    console.error("[migrate] failed:", e);
+    logger.error("migration run failed", e, { code: "migrate_failed" });
     return NextResponse.json(
       {
         error: "Migration failed",

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import {
   blockedUserIds,
   createGroupChat,
@@ -43,6 +44,11 @@ export async function POST(req: NextRequest) {
   if (!user) return unauthorized();
   const locked = await gateTwoStep(req, user.id);
   if (locked) return locked;
+
+  // One bucket per user: channelCreate. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "channelCreate", `user:${user.id}`);
+  if (limited) return limited;
 
   const parsed = await readBody(req, createChannelSchema);
   if (!parsed.ok) return parsed.response;

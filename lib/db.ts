@@ -1,6 +1,7 @@
 import { drizzle, type NeonHttpDatabase } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
 import * as schema from "@/db/schema";
+import { logger } from "@/lib/log";
 
 /**
  * Single database handle type used across the app and by scripts/verify.ts.
@@ -101,7 +102,7 @@ function createDb(): Db {
 
     // Warn if sanitization changed the value - hints at a copy-paste error.
     if (databaseUrl !== rawUrl.trim() && process.env.NODE_ENV === "production") {
-      console.warn("[db] DATABASE_URL was sanitized (HTML entities / quotes / whitespace removed). Check Vercel env var for stray characters.");
+      logger.warn("DATABASE_URL was sanitized (HTML entities, quotes or whitespace removed) — check the env var for stray characters", { code: "db_url_sanitized" });
     }
 
     // Quick shape validation so a malformed URL fails with a clear message
@@ -110,7 +111,7 @@ function createDb(): Db {
       // URL will throw for obviously bad strings.
       new URL(databaseUrl);
     } catch {
-      console.error("[db] DATABASE_URL is malformed and will not connect:", databaseUrl.slice(0, 80));
+      logger.error("DATABASE_URL is malformed and will not connect", undefined, { code: "db_url_malformed", prefix: databaseUrl.slice(0, 80) });
     }
 
     // `channel_binding=require` is recommended by Neon for direct TCP
@@ -125,7 +126,7 @@ function createDb(): Db {
     try {
       return drizzle(neon(databaseUrl), { schema });
     } catch (err) {
-      console.error("[db] Failed to create Neon client:", err);
+      logger.error("failed to create the Neon client", err, { code: "db_client_failed" });
       return unavailableDb();
     }
   }
@@ -144,7 +145,7 @@ function createDb(): Db {
   // own success/failure, so this stub path only needs to be loud in
   // production, where a missing DATABASE_URL is a misconfiguration.
   if (process.env.NODE_ENV === "production") {
-    console.error("⚠️  DATABASE_URL is missing — every database query will fail.");
+    logger.error("DATABASE_URL is missing — every database query will fail", { code: "db_url_missing" });
   }
   return unavailableDb();
 }

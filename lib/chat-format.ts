@@ -485,6 +485,16 @@ export interface MessageRow {
   /** Sending failed; the row stays visible and can be retried or discarded. */
   failed?: boolean;
   /**
+   * The idempotency key of the send attempt that produced this row
+   * (db/schema.ts → messages.client_key).
+   *
+   * Unlike `pending`/`failed` this DOES come back from the API — but only to the
+   * sender, and only for rows they wrote. It is what makes retrying a failed send
+   * safe (the same key returns the row the first attempt created) and what lets a
+   * poll reconcile an optimistic row into a delivered one instead of showing both.
+   */
+  clientKey?: string | null;
+  /**
    * How many people have seen this post. Channels only — null everywhere else,
    * where per-message view tracking would be surveillance rather than a feature.
    */
@@ -561,8 +571,22 @@ export function initials(label: string): string {
  */
 export function mergeMessages(existing: MessageRow[], incoming: MessageRow[]): MessageRow[] {
   if (incoming.length === 0) return existing;
-  const byId = new Map(existing.map((m) => [m.id, m]));
-  let changed = false;
+
+  // A server row whose clientKey matches an optimistic row IS that row: the send
+  // succeeded and the response died on the way back. Without this the user would
+  // keep their failed bubble *and* gain the delivered one — the same message shown
+  // twice until something else evicts the temp row.
+  // Matched by sender AND key, not by key alone: the key is only meaningful inside
+  // one person's own attempt stream, so somebody else's row can never evict an
+  // optimistic one of mine (a uuid collision is not the reason — the semantics are).
+  const landed = new Set<string>();
+  for (const m of incoming) if (m.clientKey) landed.add(`${m.senderId}\u0000${m.clientKey}`);
+  const kept = landed.size
+    ? existing.filter((m) => !(isTempId(m.id) && m.clientKey && landed.has(`${m.senderId}\u0000${m.clientKey}`)))
+    : existing;
+
+  const byId = new Map(kept.map((m) => [m.id, m]));
+  let changed = kept.length !== existing.length;
   for (const message of incoming) {
     const current = byId.get(message.id);
     if (!current) {

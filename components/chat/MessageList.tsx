@@ -15,6 +15,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { MessageRow } from "@/lib/chat-format";
 import { attachmentLabel } from "@/lib/chat-format";
 import { tokenizeMessage } from "@/lib/message-entities";
+import { LinkPreviewCards } from "./LinkPreview";
 import { Avatar } from "@/components/ui/Avatar";
 import { MessageAttachments } from "./MessageMedia";
 import {
@@ -581,14 +582,17 @@ export const Bubble = React.memo(function Bubble({
             timed={isTimedMedia}
           />
           {message.content ? (
-            <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
-              <MessageText
-                text={message.content}
-                memberUsernames={memberUsernames}
-                onMention={onMention}
-                onHashtag={onHashtag}
-              />
-            </p>
+            <>
+              <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
+                <MessageText
+                  text={message.content}
+                  memberUsernames={memberUsernames}
+                  onMention={onMention}
+                  onHashtag={onHashtag}
+                />
+              </p>
+              {!deleted ? <LinkPreviewCards text={message.content} /> : null}
+            </>
           ) : null}
           <div className="mt-1 flex justify-end">
             <TimeRow
@@ -613,6 +617,7 @@ export const Bubble = React.memo(function Bubble({
               />
             ) : null}
           </p>
+          {!deleted && message.content ? <LinkPreviewCards text={message.content} /> : null}
           <span
             className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
               mine ? "text-out-meta" : "text-mist/75"
@@ -739,6 +744,25 @@ export function MessageText({
             >
               {token.value}
             </button>
+          );
+        }
+        if (token.kind === "link") {
+          // Only http(s) targets reach here as a `link` token — lib/message-entities
+          // is what decides that, and a dangerous scheme arrives as plain text with
+          // no href to hang markup off. `ugc` tells crawlers this was written by a
+          // user, and `noreferrer` keeps the chat URL out of the destination's logs.
+          return (
+            <a
+              key={i}
+              href={token.url}
+              target="_blank"
+              rel="noopener noreferrer nofollow ugc"
+              referrerPolicy="no-referrer"
+              title={token.url}
+              className="font-medium text-accent underline underline-offset-2 break-all hover:opacity-80"
+            >
+              {token.value}
+            </a>
           );
         }
         return <React.Fragment key={i}>{token.value}</React.Fragment>;

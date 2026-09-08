@@ -33,13 +33,56 @@ type RealtimeFrame = {
   kind?: ActivityKind;
   /** Optional message snapshot so the thread can paint without a refetch. */
   message?: unknown;
+  /** Position in the durable event stream, from the SSE `id:` line. */
+  streamId?: number;
 };
 
 type Listener = (frame: RealtimeFrame) => void;
 
+/*
+ * Resume cursor.
+ *
+ * EventSource already survives a dropped connection by itself: the server emits
+ * `id:` on every frame, the browser remembers it, and the reconnect sends
+ * `Last-Event-ID` so the server replays the gap. Nothing is needed here for that
+ * case.
+ *
+ * What the browser does NOT do is survive a *reload* — a page refresh, a crash,
+ * a phone locking and killing the tab. Without help the app comes back, refetches
+ * every chat from scratch and has no idea whether it missed anything while it was
+ * gone. So the last id is mirrored into sessionStorage: cheap, per-tab, cleared
+ * with the session (an event id from another day is not worth replaying, and a
+ * stale cursor is worse than a fresh one), and it turns the first request of a
+ * reload into "give me what I missed" instead of "give me everything".
+ */
+const CURSOR_KEY = "matchat:realtime:cursor";
+
+function readCursor(): number | null {
+  try {
+    const raw = sessionStorage.getItem(CURSOR_KEY);
+    if (!raw) return null;
+    const value = Number(raw);
+    return Number.isInteger(value) && value > 0 ? value : null;
+  } catch {
+    // Private mode / storage disabled: realtime works without a cursor.
+    return null;
+  }
+}
+
+function writeCursor(id: number | undefined): void {
+  if (typeof id !== "number" || !Number.isFinite(id) || id <= 0) return;
+  try {
+    sessionStorage.setItem(CURSOR_KEY, String(id));
+  } catch {
+    /* as above */
+  }
+}
+
 let source: EventSource | null = null;
 let refCount = 0;
 let connected = false;
+/** Highest id seen this page life — mirrored to sessionStorage as the cursor. */
+let lastEventId = 0;
 const listeners = new Set<Listener>();
 const statusListeners = new Set<() => void>();
 
@@ -53,10 +96,14 @@ function emit(frame: RealtimeFrame) {
   for (const l of listeners) l(frame);
 }
 
-function parse(raw: string, fallbackType: RealtimeFrame["type"]): RealtimeFrame | null {
+function parse(raw: string, fallbackType: RealtimeFrame["type"], lastEventId?: string): RealtimeFrame | null {
   try {
     const data = JSON.parse(raw) as Partial<RealtimeFrame>;
+    // `ev.lastEventId` is the SSE `id:` line, which is where the cursor actually
+    // lives (the frame body deliberately does not duplicate it).
+    const streamId = Number(lastEventId);
     return {
+      streamId: Number.isInteger(streamId) && streamId > 0 ? streamId : undefined,
       type: (data.type as RealtimeFrame["type"]) ?? fallbackType,
       chatId: typeof data.chatId === "string" ? data.chatId : null,
       at: typeof data.at === "number" ? data.at : Date.now(),
@@ -76,7 +123,8 @@ function open() {
 
   // Relative URL on purpose: the browser is not the server, so it must reach the
   // stream through whatever origin/proxy served the page.
-  const es = new EventSource("/api/events");
+  const cursor = lastEventId || readCursor() || 0;
+  const es = new EventSource(cursor > 0 ? `/api/events?after=${cursor}` : "/api/events");
   source = es;
 
   // "ready" is sent by the server as soon as the stream is established. We wait
@@ -87,8 +135,18 @@ function open() {
 
   for (const type of ["message", "message-update", "chat", "typing"] as const) {
     es.addEventListener(type, (ev) => {
-      const frame = parse((ev as MessageEvent<string>).data, type);
-      if (frame) emit(frame);
+      const event = ev as MessageEvent<string> & { lastEventId?: string };
+      const frame = parse(event.data, type, event.lastEventId);
+      if (!frame) return;
+      // Monotonic on purpose: a frame whose id is not ahead of the cursor is a
+      // replay of something already applied (the server dedupes too — this is the
+      // cheap half of that, done before the work reaches the query cache).
+      if (frame.streamId !== undefined) {
+        if (frame.streamId <= lastEventId) return;
+        lastEventId = frame.streamId;
+        writeCursor(frame.streamId);
+      }
+      emit(frame);
     });
   }
 
@@ -103,6 +161,20 @@ function close() {
   source?.close();
   source = null;
   setConnected(false);
+  // The cursor SURVIVES a close: `close()` runs when the last component
+  // unsubscribes (sign-out, unmount), and a component re-mounting moments later
+  // must not re-read a gap it already knows about. It is reset on sign-out by the
+  // caller clearing session storage.
+}
+
+/** Forget the resume position (sign-out): a new account has a different stream. */
+export function resetRealtimeCursor(): void {
+  lastEventId = 0;
+  try {
+    sessionStorage.removeItem(CURSOR_KEY);
+  } catch {
+    /* nothing to reset if storage is unavailable */
+  }
 }
 
 /**

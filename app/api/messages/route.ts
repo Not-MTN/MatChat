@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { increment, logger } from "@/lib/log";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
+  findMessageByClientKey,
+  isUniqueViolation,
   createMessage,
   expireTimedMedia,
   getChatBrief,
@@ -19,6 +22,7 @@ import { forbidden, readBody, readQuery, requireUnlockedUser } from "@/lib/api";
 import { notifyChat } from "@/lib/realtime";
 import { pushNewMessage } from "@/lib/push";
 import { lastMessagePreview, userLabel } from "@/lib/chat-format";
+import { assertAttachmentsReferenceable, markIntentsAttached, UploadError } from "@/lib/uploads";
 import { mentionedUsernames } from "@/lib/message-entities";
 
 /**
@@ -80,7 +84,7 @@ export async function POST(req: NextRequest) {
   const parsed = await readBody(req, sendMessageSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { chatId, content, type, replyToId, attachments, timedSeconds } = parsed.data;
+  const { chatId, content, type, replyToId, attachments, timedSeconds, clientKey } = parsed.data;
 
   // Members of a DM/group may post; in a broadcast channel only the owner may;
   // a DM where either side has blocked the other accepts nothing from either.
@@ -107,12 +111,80 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const message = await createMessage(db, chatId, user.id, content?.trim() || null, {
-    type: type ?? (attachments && attachments.length ? attachments[0].type : "text"),
-    replyToId,
-    attachments: attachments?.length ? attachments : undefined,
-    timedSeconds: timedSeconds ?? null,
-  });
+  /*
+   * Idempotent send. The lookup runs BEFORE the attachment assertion, because a
+   * replay is not a new send: its upload intents were already claimed by the
+   * first attempt, and validating them again would fail a request for a message
+   * that is already delivered. Replaying returns the original answer — same row,
+   * same status — and deliberately does none of the side effects: no second event,
+   * no second fan-out, no second push notification.
+   *
+   * This is the whole point of the key. "The request failed" is not evidence that
+   * the message was not sent; on a flaky connection the usual truth is that the
+   * POST landed and the RESPONSE died, and a retry without a key is then a
+   * duplicate message in a group chat.
+   */
+  if (clientKey) {
+    const prior = await findMessageByClientKey(db, chatId, user.id, clientKey);
+    if (prior) {
+      // Counted, not logged: a replay is normal and correct, and the number that
+      // matters is "are replays common", which is a rate — not one line per retry
+      // of a message on a bad connection.
+      increment("messages.replayed");
+      return NextResponse.json(prior, { headers: { "x-matchat-replay": "1" } });
+    }
+  }
+
+  /*
+   * Every attachment key must be one this user is entitled to reference.
+   *
+   * Without this, the read-authorization chain (key → attachment → message →
+   * chat → participant) could be *created* by the attacker: attach a key learned
+   * elsewhere to a message in a chat you are in, and you have just made yourself
+   * a participant of a chat that references the victim's object — which is
+   * exactly what canReadObjectKey then checks. The intent table is the allowlist
+   * that closes that loop, and it also refuses an object that was never verified
+   * (or has since expired), so a message can never point at garbage.
+   */
+  try {
+    await assertAttachmentsReferenceable(db, user.id, attachments ?? []);
+  } catch (err) {
+    if (err instanceof UploadError) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+    }
+    throw err;
+  }
+
+  let message: Awaited<ReturnType<typeof createMessage>>;
+  try {
+    message = await createMessage(db, chatId, user.id, content?.trim() || null, {
+      type: type ?? (attachments && attachments.length ? attachments[0].type : "text"),
+      replyToId,
+      attachments: attachments?.length ? attachments : undefined,
+      timedSeconds: timedSeconds ?? null,
+      clientKey: clientKey ?? null,
+    });
+  } catch (err) {
+    // Two retries in flight at once (double tap, or a retry racing the poll that
+    // was about to reconcile it): the loser hits the unique index. That is a
+    // success with a different answer, so it is turned into the row that won
+    // rather than a 500 — from the client's side there is nothing to retry.
+    if (!clientKey || !isUniqueViolation(err)) throw err;
+    const winner = await findMessageByClientKey(db, chatId, user.id, clientKey);
+    if (!winner) throw err;
+    increment("messages.replayed_conflict");
+    return NextResponse.json(winner, { headers: { "x-matchat-replay": "1" } });
+  }
+
+  // Claim the intent rows so the cleanup job leaves these objects alone. Awaited
+  // on purpose: a row still marked `completed` past its TTL would be swept, and
+  // the message would lose its media. The catch keeps a bookkeeping failure from
+  // turning a sent message into a 500.
+  await markIntentsAttached(
+    db,
+    user.id,
+    (attachments ?? []).map((a) => a.key).filter((k): k is string => typeof k === "string" && k.length > 0)
+  ).catch((err) => logger.error("upload intent marking failed", err, { code: "upload_intent_marking_failed" }));
 
   // Push to everyone in the chat who is streaming from this instance. Awaited
   // (it only resolves the participant list) but never able to throw, so a

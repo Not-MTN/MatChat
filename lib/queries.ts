@@ -1,3 +1,4 @@
+import { logger } from "@/lib/log";
 import { and, asc, desc, eq, gt, ilike, inArray, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { randomBytes } from "crypto";
@@ -78,7 +79,7 @@ import {
   PRESENCE_ONLINE_THRESHOLD_MS,
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
-import { deleteObject, objectKeyUploader } from "@/lib/storage";
+import { deleteObject, errorChainText, objectKeyUploader } from "@/lib/storage";
 
 // ── Privacy ──────────────────────────────────────────────────────────────────
 // Privacy preferences live in the users.privacy_settings JSON column. The value
@@ -1305,6 +1306,31 @@ export async function getChatBrief(
  * The encryption keys are refreshed at the same time because a browser may
  * rotate them when it renews a subscription.
  */
+/**
+ * Register (or refresh) a subscription.
+ *
+ * THE ONE THING THAT LOOKS WRONG HERE, ON PURPOSE: an endpoint that already
+ * belongs to another account is *reassigned* rather than refused, because the
+ * push endpoint identifies a BROWSER registration, not a user — logging out of
+ * Alice and into Bob on the same laptop must move the subscription, or Bob gets
+ * no notifications and Alice keeps sending to a device nobody is using.
+ *
+ * What that does and does not allow, in the direction that matters:
+ *
+ *  • It is not a way to read anybody. The payload is encrypted to the p256dh key
+ *    stored on the row, and the row's keys come from whoever posts them — so a
+ *    claimer can only ever *push* to the endpoint, never decrypt it on the
+ *    victim's device (whose real keypair they do not have).
+ *  • It is a way to silence somebody, if they can learn the endpoint URL — hence
+ *    the endpoint is never echoed by any API (GET /api/push/subscribe answers
+ *    only `enabled` + `publicKey`), and the DELETE path is owner-scoped so a
+ *    stranger cannot remove a subscription they have not claimed.
+ *  • Guessing an endpoint is not realistic: it is a long opaque service URL that
+ *    exists only in this table and in the browser.
+ *
+ * A future "your devices" list is the answer to the residual problem (letting a
+ * user see and revoke what is registered), which is why `userAgent` is kept.
+ */
 export async function savePushSubscription(
   db: Db,
   userId: string,
@@ -1501,12 +1527,15 @@ const messageSelect = {
   // Lets hydrateMessages tell a broadcast from a conversation without paying
   // for another round trip; stripped before the row reaches the client.
   chatType: chats.type,
+  // Read on every row, sent back only to the sender (see toMessageRow).
+  clientKey: messages.clientKey,
 } as const;
 
 type RawMessageRow = {
   id: string;
   chatId: string;
   chatType?: string | null;
+  clientKey?: string | null;
   senderId: string;
   content: string | null;
   type: string;
@@ -1558,14 +1587,23 @@ function toMessageRow(
     replyTo?: RawReplyPreview | null;
     attachments?: MessageRow["attachments"];
     viewCount?: number | null;
+    /** Who is reading this row — the only viewer allowed to see `clientKey`. */
+    viewerId?: string;
   } = {}
 ): MessageRow {
   // chatType is an internal hint for hydrateMessages; it must not reach the
   // client, so it is dropped rather than spread onto the wire row.
   const rest = { ...m };
   delete rest.chatType;
+  // The idempotency key is a claim about the SENDER's own attempt. Nobody else
+  // can do anything with it, so it is withheld rather than broadcast: `undefined`
+  // drops out of the JSON entirely, so other participants do not even see a null.
+  const { clientKey } = rest;
+  delete rest.clientKey;
+  const forSender = opts.viewerId !== undefined && opts.viewerId === m.senderId;
   return {
     ...rest,
+    ...(forSender ? { clientKey: clientKey ?? null } : {}),
     replyTo: opts.replyTo
       ? {
           ...opts.replyTo,
@@ -1676,6 +1714,7 @@ async function hydrateMessages(
       replyTo: row.replyToId ? replyMap.get(row.replyToId) ?? null : null,
       attachments: attachmentMap.get(row.id) ?? [],
       viewCount: viewMap.get(row.id) ?? null,
+      viewerId: currentUserId,
     });
     // Timed media that nobody has opened yet: withhold the attachment bytes
     // AND the caption from every RECIPIENT until a recipient's open stamps
@@ -1987,7 +2026,53 @@ export type CreateMessageOptions = {
    * schema; this layer just stores it.
    */
   timedSeconds?: number | null;
+  /**
+   * Client idempotency key for one send attempt. Only the sender's own POST sets
+   * it; server-written rows (service messages, forwards) leave it null.
+   */
+  clientKey?: string | null;
 };
+
+/**
+ * A Postgres unique-violation, however the driver chose to report it.
+ *
+ * The SQLSTATE is matched through the cause chain because drizzle wraps the
+ * driver error in a `DrizzleQueryError` whose own message is only the query text
+ * (the same trap that made a missing-table check useless — see errorChainText).
+ */
+export function isUniqueViolation(err: unknown): boolean {
+  const text = errorChainText(err);
+  return /code=23505/.test(text) || /duplicate key value violates unique constraint/i.test(text);
+}
+
+/**
+ * The message this send attempt already created, if it did.
+ *
+ * Scoped to (chat, sender, key) on purpose: the key is only ever a claim about
+ * the caller's own attempt, so this cannot be used to look at anyone else's
+ * messages — and the unique index covers exactly this triple.
+ */
+export async function findMessageByClientKey(
+  db: Db,
+  chatId: string,
+  senderId: string,
+  clientKey: string
+): Promise<MessageRow | null> {
+  const [row] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.chatId, chatId),
+        eq(messages.senderId, senderId),
+        eq(messages.clientKey, clientKey)
+      )
+    )
+    .limit(1);
+  // Re-read through the normal path so a replay returns a row identical in shape
+  // to the one the first request returned (hydration, permissions, all of it).
+  return row ? getMessageForUser(db, row.id, senderId) : null;
+}
 
 export async function createMessage(
   db: Db,
@@ -2020,6 +2105,7 @@ export async function createMessage(
       forwardedFromName: options.forwardedFromName ?? null,
       isForwarded: options.isForwarded ?? !!options.forwardedFrom,
       timedSeconds: options.timedSeconds ?? null,
+      clientKey: options.clientKey ?? null,
     })
     .returning();
 
@@ -2163,7 +2249,7 @@ export async function expireTimedMedia(
       for (const key of keys) await deleteObject(key);
     } catch (err) {
       // A storage outage must not stop the clock — the rows still go.
-      console.error("timed-media cleanup failed:", err);
+      logger.warn("timed-media expiry sweep failed during a read", { code: "timed_expiry_failed", error: err });
     }
     await db.delete(messages).where(eq(messages.id, id));
   }
@@ -3892,7 +3978,7 @@ export async function deleteUserAccount(db: Db, userId: string): Promise<void> {
         // Never let a storage hiccup abort the deletion: the account rows are
         // already gone, and a leftover object is a smaller problem than a
         // half-deleted account.
-        console.error("[deleteUserAccount] could not delete object", key, err);
+        logger.error("account deletion could not remove a stored object", err, { code: "orphan_object_left", key });
       }
     }
   }

@@ -498,6 +498,17 @@ export function ChatWindow({
     [toggleMoreFor]
   );
 
+  /**
+   * The idempotency key for the text send currently in flight (or the one that
+   * just failed).
+   *
+   * Reused when the EXACT text that failed is submitted again — that is a retry,
+   * and a retry must not be able to produce two messages. Cleared on success,
+   * because a second "hi" after the first one landed is a new message and the
+   * server would otherwise treat it as a replay of the old one and drop it.
+   */
+  const sendAttempt = useRef<{ content: string; key: string } | null>(null);
+
   const submit = () => {
     const content = draft.trim();
     if (!content || sendMessage.isPending || editMessage.isPending) return;
@@ -521,19 +532,39 @@ export function ChatWindow({
       return;
     }
 
+    const clientKey = sendAttempt.current?.content === content ? sendAttempt.current.key : crypto.randomUUID();
+    sendAttempt.current = { content, key: clientKey };
+
     sendMessage.mutate(
-      { content, replyToId: replyTo?.id ?? null },
+      { content, replyToId: replyTo?.id ?? null, clientKey },
       {
         onSuccess: () => {
+          sendAttempt.current = null;
           setDraft("");
           setReplyTo(null);
           closeAllPopovers();
           requestAnimationFrame(stickToBottom);
         },
+        // The draft is deliberately NOT cleared here: this is the one case where
+        // the user might still want to edit what they typed, and the failed bubble
+        // already offers retry/discard. The optimistic row keeps the key, so both
+        // paths — tapping the bubble, or sending the same text again — repeat the
+        // same attempt rather than duplicating it.
         onError: (err) => console.error("send failed:", err),
       }
     );
   };
+
+  // Once the server's row for a failed attempt shows up — it landed and only the
+  // response was lost, and the poll has since reconciled it into the thread — the
+  // attempt is over. Without this, the next "hi" typed by hand would be treated as
+  // a replay of the old one and silently dropped, which is a worse bug than the
+  // duplicate it prevents.
+  useEffect(() => {
+    const attempt = sendAttempt.current;
+    if (!attempt) return;
+    if (messages.some((m) => m.clientKey === attempt.key && !isTempId(m.id))) sendAttempt.current = null;
+  }, [messages]);
 
   // Grow the composer as the draft wraps to multiple lines (capped height).
   useEffect(() => {
@@ -601,6 +632,9 @@ export function ChatWindow({
           replyToId: replyTo?.id ?? null,
           type: first.type,
           attachments,
+          // One key per media attempt. A retry of the failed bubble reuses the key
+          // stored on that row (see retryMessage); this call is the first attempt.
+          clientKey: crypto.randomUUID(),
           // Omit the field entirely for ordinary sends. The schema now accepts
           // null too, but an omitted key keeps the payload honest: `null` and
           // "no timer" are the same thing here and the server normalizes both.
@@ -716,7 +750,15 @@ export function ChatWindow({
             ? await probeFile(f)
             : { width: null, height: null, duration: null };
         metas.push(
-          await uploadFile(f, { kind, ...probe, onProgress: (fraction) => setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction }) })
+          await uploadFile(f, {
+            kind,
+            ...probe,
+            // The destination chat travels with the upload so the server can
+            // authorize the key against it (only members may park bytes for a
+            // chat) and so the cleanup job knows what the object was for.
+            chatId,
+            onProgress: (fraction) => setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction }),
+          })
         );
       }
       setMediaProgress(null);
@@ -753,6 +795,7 @@ export function ChatWindow({
       setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction: 0 });
       const meta = await uploadFile(file, {
         kind,
+        chatId,
         duration: durationMs,
         onProgress: (fraction) =>
           setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction }),
@@ -971,14 +1014,31 @@ export function ChatWindow({
     });
   }, [closeAllPopovers, deleteMessage, discardMessage, restoreMessage]);
 
-  /** Re-send a message whose upload failed; the failed row goes away with it. */
+  /**
+   * Re-send a message whose send failed (a rejected POST, or a failed upload).
+   *
+   * Two rules, both about not making things worse:
+   *
+   *  • the retry carries the SAME `clientKey` the failed row was created with, so
+   *    if the first attempt actually reached the server the retry returns that
+   *    message instead of adding a second copy for everyone in the chat;
+   *  • nothing is attempted while the browser says it is offline. Firing the
+   *    request anyway is how a user tapping retry four times queues four writes to
+   *    fail again, and it makes the failure land as a 500-shaped error instead of
+   *    the honest reason.
+   */
   const retryMessage = useCallback((messageId: string) => {
     const message = messages.find((m) => m.id === messageId);
     if (!message) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      toast("Still unsent", { description: "You appear to be offline. Reconnect, then tap the message again." });
+      return;
+    }
     discardMessage(messageId);
     sendMessage.mutate({
       content: message.content ?? "",
       replyToId: message.replyToId,
+      ...(message.clientKey ? { clientKey: message.clientKey } : {}),
       type: message.type,
       attachments: message.attachments.map((a) => ({
         type: a.type,

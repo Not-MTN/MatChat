@@ -33,6 +33,11 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   Channel info (add/remove subscribers, rename) and unsubscribe at any time.
   Subscriber posting is blocked server-side.
 - Replies, edits, soft-delete, emoji **reactions**, categorized/searchable emoji picker
+- **Delivery state on your own bubbles**: a clock while the send is in flight, a tick
+  when the server has it, a double tick when they have read it, and a tap-to-retry mark
+  when it failed. A retry repeats the same *attempt* rather than the message — each send
+  carries an idempotency key, so a lost response cannot turn into a duplicate that
+  everyone in the chat has to read past
   with a Telegram-style **Frequently used** section (most-used emoji and reactions
   float to the top; the quick-reaction strip adapts to what you actually use)
 - **Stickers**: built-in animated packs (Reactions, Love, Hands, Party, Animals,
@@ -75,3 +80,22 @@ See [`docs/FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md).
 
 Profile photos are uploaded the same way (Edit profile → tap the avatar); images
 are downscaled in the browser before they are sent.
+
+## Documentation
+
+Everything an operator needs, in `docs/`:
+
+| File | What it covers |
+| --- | --- |
+| [`EMAIL_SETUP.md`](docs/EMAIL_SETUP.md) | Provider setup (Resend / Postmark / SendGrid / local outbox), what the verification and reset tokens are, and the rate limits around them |
+| [`FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md) | Backends, the **bucket CORS rule** direct uploads need, and what happens when no object store is configured |
+| [`JOB_SCHEDULING.md`](docs/JOB_SCHEDULING.md) | The maintenance cron on Vercel, containers and locally; the lease, the status codes, and how to tell a job is actually running |
+| [`PUSH_NOTIFICATIONS_SETUP.md`](docs/PUSH_NOTIFICATIONS_SETUP.md) | VAPID keys and how delivery is tracked |
+| [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
+| [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |
+| [`DEPENDENCIES.md`](docs/DEPENDENCIES.md) | Every dependency and why it is installed, what was removed, and the advisories accepted with reasons |
+| [`HARDENING_PLAN.md`](docs/HARDENING_PLAN.md) | The production-hardening plan, phase by phase, with what each phase verified |
+
+Environment variables all live in [`.env.example`](.env.example), which links to the
+doc that explains each one. `npm run verify` fails if any of those links stops
+resolving, so the docs cannot quietly drift away from the code.

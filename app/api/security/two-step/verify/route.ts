@@ -8,6 +8,7 @@ import {
   TWO_STEP_COOKIE,
   readTwoStepCookie,
   signTwoStepCookie,
+  unlockCookieAttributes,
   verifyTwoStepPassword,
 } from "@/lib/two-step";
 
@@ -28,12 +29,9 @@ export async function POST(req: NextRequest) {
     return badRequest("Two-step password is incorrect.");
   }
   const res = NextResponse.json({ ok: true, unlocked: true });
-  res.cookies.set(TWO_STEP_COOKIE, signTwoStepCookie(user.id, token), {
-    httpOnly: true,
-    sameSite: "lax",
-    path: "/",
-    maxAge: 12 * 60 * 60,
-  });
+  // Attributes come from lib/two-step so every writer gets the same `secure`
+  // rule as the session cookies — an unlock must never cross the wire in clear.
+  res.cookies.set(TWO_STEP_COOKIE, signTwoStepCookie(user.id, token), unlockCookieAttributes());
   return res;
 }
 

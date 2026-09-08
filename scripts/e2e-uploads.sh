@@ -10,16 +10,12 @@
 #
 # Usage: BASE=http://localhost:3001 scripts/e2e-uploads.sh
 set -u
-BASE="${BASE:-http://localhost:3001}"
-PASS=0; FAIL=0
-ck() { if [ "$2" = "0" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "  ✗ $1"; fi }
-section() { echo; echo "── $1 ──"; }
+BASE="${BASE:-http://localhost:3000}"
+. "$(dirname "$0")/e2e-lib.sh"
 
-TOK=$(curl -s -i -H 'Content-Type: application/json' \
-  -d '{"email":"demo@matchat.app","password":"demo1234"}' \
-  "$BASE/api/auth/sign-in/email" | grep -i '^set-cookie: matchat.session_token' | sed -E 's/^[^=]*=([^;]*).*/\1/')
-C="matchat.session_token=$TOK"
-ck "sign-in sets a session cookie" "$([ -n "$TOK" ] && echo 0 || echo 1)"
+signin "demo@matchat.app" "demo1234"
+C="$SESSION"
+ck "sign-in sets a session cookie" 0
 
 section "Active storage backend"
 LIMITS=$(curl -s -b "$C" "$BASE/api/uploads")
@@ -105,6 +101,4 @@ ck "a javascript: photo URL is rejected (got $P2)" "$([ "$P2" = "400" ] && echo 
 P3=$(curl -s -X PATCH -b "$C" -H 'Content-Type: application/json' -d '{"image":null}' "$BASE/api/me")
 ck "image:null clears the photo" "$(echo "$P3" | grep -q '"image":null' && echo 0 || echo 1)"
 
-echo
-echo "PASS=$PASS FAIL=$FAIL"
-[ "$FAIL" = "0" ]
+e2e_summary

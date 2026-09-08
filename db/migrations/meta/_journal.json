@@ -127,6 +127,34 @@
       "when": 1788787999958,
       "tag": "0017_timed_media_pin_order",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1788805847907,
+      "tag": "0018_auth_verification_updated_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1788807442428,
+      "tag": "0019_realtime_events_and_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1788817854334,
+      "tag": "0020_phase7_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1788821854090,
+      "tag": "0021_client_key_idempotency",
+      "breakpoints": true
     }
   ]
 }

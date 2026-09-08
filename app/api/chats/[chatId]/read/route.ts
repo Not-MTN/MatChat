@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { markChatRead } from "@/lib/queries";
 import { badRequest, notFound, requireUnlockedUser } from "@/lib/api";
 import { notifyChat } from "@/lib/realtime";
@@ -27,6 +28,11 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ chatId: st
   const gate = await requireUnlockedUser(req);
   if (!gate.ok) return gate.response;
   const user = gate.user;
+
+  // One bucket per user: readReceipt. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "readReceipt", `user:${user.id}`);
+  if (limited) return limited;
 
   const { chatId } = await ctx.params;
   if (!z.uuid().safeParse(chatId).success) return badRequest("Invalid chat id");

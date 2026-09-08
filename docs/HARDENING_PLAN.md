@@ -1,0 +1,50 @@
+# MatChat production-hardening plan
+
+Working checklist for the hardening pass on branch `arena/01a07d03-matchat`.
+Each row is: problem → files → solution → dependencies → risk → verification.
+
+| # | Problem | Files | Solution | Deps | Risk | Verification |
+|---|---|---|---|---|---|---|
+| 1 | Committed fallback auth secret; production only warns instead of failing closed | `lib/auth.ts`, `lib/two-step.ts`, `package.json` | New `lib/secrets.ts`: resolve `BETTER_AUTH_SECRET`/`AUTH_SECRET`, ≥32 chars, **throw at server start in production**; dev/test get a per-process random secret (never committed, never reused) | none | Dev restarts invalidate sessions (intended) | `verify.ts` §21 (source scan + fail-closed unit tests); `npm run build` without a secret succeeds (build ≠ serve) and `next start` refuses |
+| 2 | Two-step unlock cookie: predictable fallback HMAC key, no `Secure` flag | `lib/two-step.ts`, `app/api/security/two-step/verify/route.ts` | Share the resolved secret; set `secure` in production; constant-time compare | none | Locked sessions if secret rotates mid-session | `verify.ts` §21 |
+| 3 | `/api/health` leaks deployment config to anonymous callers | `app/api/health/route.ts` | Public answer = liveness only; config detail requires non-production or `HEALTH_REPORT_TOKEN` | none | Demo detection in login page | `e2e-smoke.sh`, new assertion |
+| 4 | No password reset or email verification (proxy routes point at pages that do not exist) | `lib/email*.ts`, `lib/auth.ts`, `app/(auth)/*`, `app/api/auth/*` | Better Auth `emailVerification` + `forgotPassword/resetPassword` wired to a provider-agnostic email service; forgot/reset pages; resend + verify UI; rate limits; enumeration-safe | none | New tables none (uses `verifications`) | `verify:auth` (32 checks against the real Better Auth handlers + outbox: issue, expiry, single-use, session revocation, enumeration), `scripts/e2e-recovery.sh` (44 checks over HTTP) |
+| 5 | No CI despite 900 local assertions | `.github/workflows/ci.yml`, `package.json` | Install → typecheck → lint → `verify` → `verify:ui` → route/secret audit → build → e2e smoke on demo server | none | CI-only failures | The workflow itself |
+| 6 | 200 MB uploads cannot survive a serverless request body | `app/api/uploads/*`, `lib/storage.ts`, `components/chat/uploads.ts`, `db/schema.ts` | Authenticated upload **init → direct PUT to object storage → complete/verify** for S3 + Vercel Blob; existing proxy path kept for local/db; `upload_intents` row per upload so orphans are collectable | `@aws-sdk/s3-request-presigner` (S3 family already present) | Fallback path must stay byte-identical | `verify.ts` §24 (init/complete/validation), `e2e-uploads.sh` |
+| 7 | Realtime is process-local; a reconnecting client silently loses events | `lib/realtime.ts`, `app/api/events/route.ts`, `lib/realtime-client.ts`, `db/schema.ts` | Durable `chat_events` log with a Postgres sequence cursor; `notifyChat` writes then publishes; SSE sends `id:` + replays from `Last-Event-ID`/`?after=`; typed events scoped by membership in SQL | none | Write per publish on the send path (one INSERT) | `verify.ts` §5g2 (ordering, dedupe, replay, scoping, multi-instance simulation), `scripts/e2e-recovery.sh` |
+| 8 | No scheduled cleanup; expiring media only expires when someone reads the chat | `lib/jobs.ts`, `app/api/cron/cleanup/route.ts`, `vercel.json` | One idempotent sweep job (timed media, sessions, verifications, rate buckets, orphaned uploads, stale events) + Vercel cron + `CRON_SECRET`; local runner for non-Vercel hosts | none | Cron locked out if `CRON_SECRET` unset in prod (fails closed) | `verify.ts` §23 (runs twice = same result, lease, failure streaks), `e2e-smoke.sh` cron section, `docs/JOB_SCHEDULING.md` |
+| 9 | Long threads render every loaded row | `components/chat/MessageList.tsx`, `app/globals.css` | Measured-height windowing for the thread with jump/select escape hatch; `content-visibility` for off-screen media | none | Chat scroll is fragile — escape hatch keeps jump-to-message exact | `verify:ui` assertions for windowing + jump + pagination |
+| 10 | URLs in messages are inert text | `lib/link-safety.ts`, `MessageList.tsx` | Shared tokenizer for URL detection; render anchors with `rel=noopener noreferrer`, scheme allowlist (no `javascript:`/`data:`), no server-side fetch | none | Regex/React-node mismatch with mentions/hashtags | `verify.ts` §25 + `verify:ui` §25 |
+| 11 | Rate limits missing for reset/verify/invites/create/push/search | `lib/rate-limit.ts`, route handlers | Per-operation buckets in the existing shared table, keyed by account where identity is known, IP otherwise | none | Over-blocking shared-IP demo users (account-keyed where possible) | `verify.ts` §8 (auth buckets) + `npm run verify:limits` (every mutating route is limited or exempt with a reason) |
+| 12 | No structured logs / correlation; secrets could land in logs | `lib/log.ts`, proxy.ts, auth + upload + realtime + cron paths | JSON lines with `requestId`, allowlist redaction of secrets/PII, error classes; never log tokens or message bodies | none | Noise | implemented in `lib/log.ts` (deny-by-default key patterns + value patterns for bearer tokens, Postgres URLs, JWTs, blob tokens); **the redaction assertions are not written yet** — they land with the observability pass |
+| 13 | Deployment config does not match reality (`vercel.json` bare, `.env.example` incomplete) | `vercel.json`, `.env.example`, `README.md`, `docs/*` | Cron + function sizes documented, env list complete, limits table | none | Doc drift | `verify.ts` §26: every `process.env.X` read by shipped code is in `.env.example`, every documented key is still read by something, and every `docs/*.md` reference resolves |
+| 14 | Second security pass (XSS/SSRF/IDOR/open redirect/injection) | repo-wide | Grep + targeted route tests; login `?redirect=` restricted to same-origin paths | none | — | `verify.ts` §30 + `scripts/security-scan.mjs` in CI |
+| 15 | A retry after a lost response sends the message twice, and the failed bubble lingered next to the delivered row | `db/schema.ts`, `lib/queries.ts`, `lib/chat-queries.ts`, `lib/chat-format.ts`, `components/chat/ChatWindow.tsx`, `app/api/messages/route.ts` | `messages.client_key`: the composer mints one uuid per attempt, the row is unique per (chat, sender, key), a repeat returns the message that exists (200 + `x-matchat-replay`), and `mergeMessages` evicts an optimistic row when the server delivers the same (sender, key). The key is read back only by its owner. Retry also refuses to fire while `navigator.onLine` is false | none (one column, one index) | A replay must be matched by sender as well as key, or a poll could evict the wrong row | `verify.ts` §27 (26 checks), `verify:ui` §29 (10), `e2e-smoke.sh` (9 new) |
+
+## Status of this plan
+
+Rows 1–11, 13 and 15 are implemented and verified. Row 12 is implemented in the logger and
+awaiting its assertions. Row 14 (the second attacker-minded pass) has not run yet.
+
+Two rows grew beyond the plan because the work exposed what the plan had not:
+
+* **Row 13** also means the docs are testable. Two `.env.example` comments pointed at
+  `docs/*.md` files that had never been written and shipped that way, so `verify.ts` §26
+  now resolves every documentation reference in the repository, checks the environment
+  contract in both directions, and refuses a dependency that nothing imports or that no
+  line in `DEPENDENCIES.md` justifies.
+* **`FILE_STORAGE_SETUP.md`** gained the bucket CORS rule. A presigned `PUT` is issued by
+  the *browser*, so without that rule "direct upload" silently degrades to the proxied
+  path — the upload still works, just not for a 200 MB file, which is the worst kind of
+  failure to discover in production.
+
+## Deliberately not done
+- No Redis/Pusher/Socket.IO dependency: the app runs on Vercel + Neon HTTP, so the shared
+  mechanism is Postgres. The `pusher`/`socket.io` packages that a previous design left behind
+  are now **gone**, along with 12 other unreferenced packages and 4 Radix primitives the
+  hand-rolled `components/ui/*` never imported (17 of 35 `dependencies`, see
+  [`DEPENDENCIES.md`](DEPENDENCIES.md)). `@electric-sql/pglite` stays, but only as a
+  devDependency: it is the in-memory Postgres the test harness and the demo mode run on, and
+  no request-path code imports it.
+- Server-side video thumbnails/posters need `ffmpeg`/`sharp`, impossible in a Node serverless
+  build; previews stay client-generated (already true for avatars). Documented rather than faked.

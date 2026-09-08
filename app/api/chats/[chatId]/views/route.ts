@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { recordMessageViews } from "@/lib/queries";
 import { recordViewsSchema } from "@/lib/validation";
 import { badRequest, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
@@ -21,6 +22,11 @@ export async function POST(
   if (!user) return unauthorized();
   const locked = await gateTwoStep(req, user.id);
   if (locked) return locked;
+
+  // One bucket per user: messageViews. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "messageViews", `user:${user.id}`);
+  if (limited) return limited;
 
   const raw = Array.isArray((await params).chatId)
     ? ((await params).chatId as string[])[0]

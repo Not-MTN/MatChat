@@ -1,0 +1,175 @@
+# Scheduled maintenance (the cleanup job)
+
+MatChat deletes things on a schedule: expired sign-in sessions, spent reset
+tokens, unread-message events older than their replay window, expired invite
+links, old login events, unfinished uploads and their objects, expired timed
+media, stale rate-limit buckets and expired link previews.
+
+Nothing in the app deletes those inline. A write path that also cleans up is a
+write path whose latency depends on how much garbage has accumulated, and on a
+serverless host a request that "also deletes" is a request that runs out of
+time. So the work lives in one job with one entry point per trigger.
+
+## The short version
+
+| You are | Do |
+| --- | --- |
+| Deploying on Vercel | Set `CRON_SECRET`. `vercel.json` already schedules `GET /api/cron/cleanup` hourly. Nothing else to do. |
+| Running a container / VM | Set `CRON_SECRET` **and** `MATCHAT_RUN_JOBS_IN_PROCESS=1`, or point your own scheduler (systemd timer, k8s CronJob, `curl` in crontab) at the endpoint. |
+| Developing locally | `npm run jobs:cleanup` whenever you want it to run now. It is not running on its own unless you ask for it. |
+
+`CRON_SECRET` is a random string, not a password a user owns:
+
+```bash
+openssl rand -hex 32
+```
+
+Generate a **different** value per environment. Vercel: Project → Settings →
+Environment Variables, for Production *and* Preview (a preview deployment with
+no secret returns 503, which is correct but noisy).
+
+## Endpoints
+
+### `GET|POST /api/cron/cleanup`
+
+Authenticated with `Authorization: Bearer <CRON_SECRET>`. Both verbs exist
+because Vercel's scheduler issues `GET` while everything else (uptime monitors,
+`curl`, a k8s `CronJob`) is more natural as `POST`; both run the same code, so
+they cannot drift.
+
+A `?key=<secret>` query parameter is accepted for schedulers that cannot set
+headers. Prefer the header: URLs end up in access logs, proxy logs and browser
+history, and a secret there is a secret in those places. The query form is never
+logged by the app.
+
+Responses:
+
+| Status | Meaning |
+| --- | --- |
+| `200` | Ran. Body is `{ job, outcome: "ran", stats, durationMs }`. |
+| `409` | Another run holds the lease (`outcome: "skipped-locked"`). This is normal when two triggers overlap. |
+| `401` | Missing or wrong secret. |
+| `503` | `CRON_SECRET` is not configured at all — the deployment is refusing to run an unauthenticated delete job rather than leaving the endpoint open. |
+| `500` | A sweep threw. The body says only `maintenance sweep failed`. |
+
+`stats` is a set of counters (`{"timed-media.expired": 3, "objects.removed": 1, …}`).
+It never contains object keys, chat ids, user ids, e-mail addresses or error
+text: this endpoint is reachable from the internet and is not where the contents
+of your database get printed. Failure causes go to the log and into
+`job_runs.last_error`.
+
+### `npm run jobs:cleanup`
+
+The same sweeps, in-process. `--force` claims regardless of a held lease and
+`--dry-run` reports candidates without deleting; `--force` is deliberately not
+reachable over HTTP, because skipping the lock is how a retry storm becomes a
+stampede. Useful for a first run after a long
+outage, or to verify a migration of the storage backend actually removed objects.
+
+## In-process loop
+
+```bash
+MATCHAT_RUN_JOBS_IN_PROCESS=1
+MATCHAT_JOB_INTERVAL_MINUTES=60   # minimum 5, default 60
+```
+
+`instrumentation.ts` starts a timer on boot. It is off unless you set the flag,
+and it is **never** started when `VERCEL` is set — platform functions are frozen
+between requests, so a timer there fires late or not at all, and a job that
+starts inside a request's time budget gets killed halfway through. On Vercel the
+cron is the only correct answer, and the app says so in the log if you set both.
+
+The loop claims the same database lease as the HTTP endpoint, so running it next
+to a real scheduler is harmless: one of them does the work, the other gets
+`skipped-locked`.
+
+## How overlapping runs are prevented
+
+One row in `job_runs` per job name, claimed by a **single conditional upsert**:
+
+```sql
+INSERT INTO job_runs (name, locked_until, locked_by, last_started_at, total_runs)
+VALUES ($1, now() + interval '9 minutes', $2, now(), 1)
+ON CONFLICT (name) DO UPDATE SET …
+WHERE job_runs.locked_until IS NULL OR job_runs.locked_until < now()
+```
+
+Zero rows updated means someone else holds it. This is not a Redis lock or an
+in-process mutex, because the platform that hosts MatChat has neither: serverless
+instances do not share memory, and they do not survive long enough to be trusted
+with one. The lease is 9 minutes against an hourly schedule, so a crashed
+instance blocks at most one run and then recovers by itself; `lockedBy` is the region or hostname
+plus a per-process random id — not a pid, because every container has the same
+pid — so a job that never releases can be attributed to an instance rather than
+guessed at.
+
+Every sweep is idempotent — it deletes rows matching a predicate, so running it
+twice finds nothing the second time — which is what makes "at least once"
+scheduling safe. Rows are removed in batches (`deleteInBatches`) rather than one
+statement, because `DELETE FROM messages WHERE …` over a year of backlog holds
+locks long enough to be the reason the next request times out. Postgres has no
+`DELETE … LIMIT`, so each batch selects its ids first; the gap between the two
+statements is only safe because the predicates select rows that are already
+invalid.
+
+## Order of sweeps
+
+User-visible expiry first (timed media, tokens, sessions), then the prunes that
+keep request-path queries fast (events, invites, login events, rate buckets), then
+the sweeps that talk to external storage last. Storage is slowest, can fail
+independently of the database, and is the part worth retrying on its own — so it
+never sits in front of something a user is waiting on.
+
+Two rules apply to anything added to `CLEANUP_SWEEPS`:
+
+* **Object before row.** Deleting the row first can orphan an object forever
+  (nothing points at it any more). Deleting the object first leaves a row
+  describing bytes that are gone, and the same sweep cleans that up next pass
+  (deleting an absent object is a no-op).
+* **Defer, don't fail.** A single object that cannot be deleted increments
+  `uploads.retries-deferred` and the sweep continues. One 403 from a bucket
+  policy must not turn into expired media that never gets cleaned *and* a job
+  marked failed.
+
+`scripts/verify.ts` asserts the sweep list contains each of them, so a sweep
+cannot silently drop out of the job.
+
+## Reading the state
+
+```sql
+select name, last_started_at, last_finished_at, consecutive_failures,
+       total_runs, last_error
+from job_runs;
+```
+
+`consecutive_failures` is the field a monitor should page on: it is cleared by
+any successful run, so a transient blip that self-heals never alerts, while a
+five-in-a-row streak means the deployment has not done its janitorial work in
+five hours. `total_runs` is incremented rather than reset for the same
+dashboard-lie reason: a column that is always 1 answers "has this been running"
+wrongly.
+
+Two programmatic reads exist, and neither is exposed over HTTP:
+
+* `maintenanceCounts(db)` — how much each sweep *would* remove. This is how you
+  tell "the job is fine" from "the job is fine and there are 900 000 rows waiting
+  for it". `npm run jobs:cleanup` prints it before and after the run, and
+  `npm run jobs:cleanup -- --dry-run` prints it and deletes nothing.
+* `jobStatus(db)` — the `job_runs` rows, for a dashboard or a `psql`-free REPL.
+
+No route serves either one. `/api/health` is anonymous, and "how much expired
+media is in your database" is not information to hand to a stranger even when the
+numbers are counts: they date the deployment and size the data.
+
+## What a fresh deploy looks like
+
+`/api/health` is 200 with `"job": { "cleanup": { "lastOutcome": … } }`-style
+counters; if `job_runs` is empty the job has never run, which for the first hour
+is expected. To force one:
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $CRON_SECRET" https://your-app/api/cron/cleanup
+```
+
+Expect `200` with counters of 0 on a quiet instance. That response is the proof
+the wiring works; the number of rows is not the point.

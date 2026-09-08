@@ -1,98 +1,155 @@
-import { NextResponse } from "next/server";
+import { currentRequestId, enterRequestScope, logger, metricsSnapshot } from "@/lib/log";
+import { timingSafeEqual } from "node:crypto";
+import { NextRequest, NextResponse } from "next/server";
+import { emailStatus } from "@/lib/email";
 
 // Environment-dependent response: must never be pre-rendered at build time.
 export const dynamic = "force-dynamic";
 
-// No auth required — shows deployment diagnostics.
-// Do NOT return DATABASE_URL itself (it contains the password).
-export async function GET() {
-  const hasDbUrl = !!process.env.DATABASE_URL;
-  const hasSecret = !!process.env.BETTER_AUTH_SECRET;
-  const hasAuthUrl = !!process.env.BETTER_AUTH_URL;
+/**
+ * GET /api/health — liveness for monitors, diagnostics for operators.
+ *
+ * ── WHAT THIS ROUTE USED TO LEAK ────────────────────────────────────────────
+ * It answered anonymous requests with the resolved `baseURL`, the whole
+ * `trustedOrigins` list, which Vercel hostnames were set, and the raw driver
+ * error from a failed connection attempt. That is a free map of the deployment:
+ * an attacker learns the exact origin to spoof for a CSRF attempt, which
+ * preview URL family exists, and (from the error text) details of a database
+ * host. A status page does not need any of that to be useful.
+ *
+ * ── WHAT IT ANSWERS NOW ─────────────────────────────────────────────────────
+ * Public: liveness plus coarse, non-actionable state — enough for an uptime
+ * monitor to alert and for the login page to notice the seeded demo database.
+ * Full diagnostics: only when `NODE_ENV !== "production"`, or when a caller
+ * presents `x-health-token: $HEALTH_REPORT_TOKEN` (compare is constant-time).
+ *
+ * The database error string is logged server-side (where it belongs) and never
+ * returned. Presence booleans for secrets are never returned at all in either
+ * mode: "the signing key is missing" is an announcement that this deployment
+ * can be forged, and the operator learns that from the startup failure instead.
+ */
 
-  // No DATABASE_URL but the dev/demo fallback installed a seeded in-memory
-  // Postgres (instrumentation.ts). That is a healthy database for a preview,
-  // so report it as such instead of telling the user to "fix" it.
+/**
+ * Constant-time compare that does not disclose length through an early exit:
+ * a wrong-length guess still burns a comparison so "too short" and "wrong"
+ * take the same time.
+ */
+function tokenMatches(got: string, expected: string): boolean {
+  const a = Buffer.from(got);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) {
+    timingSafeEqual(b, b);
+    return false;
+  }
+  return timingSafeEqual(a, b);
+}
+
+type DbState = "ok" | "demo" | "missing" | "error" | "missing_tables";
+
+export async function GET(req: NextRequest) {
+  // Bind the correlation id by hand: /api/health is deliberately reachable without a
+  // session, so it never passes through the gate in lib/api.ts where the id is
+  // normally minted — and a failed probe is exactly the log line you want to be
+  // able to tie to the request that asked for it.
+  enterRequestScope(req);
+  const hasDbUrl = !!process.env.DATABASE_URL;
+  const isProduction = process.env.NODE_ENV === "production";
+
+  // The dev/demo fallback may have installed a seeded in-memory Postgres
+  // (instrumentation.ts). That is a healthy database for a preview, so report
+  // it as such rather than telling the operator to "fix" it.
   const demoHandle = (globalThis as Record<string, unknown>)["__MATCHAT_DEMO_DB__"];
   const demoActive = !hasDbUrl && demoHandle !== undefined;
 
-  // Try a cheap DB check if DATABASE_URL exists. We intentionally do NOT
-  // import `@/lib/db` or `@neondatabase/serverless` at the top level here
-  // beyond this handler so a missing driver doesn't crash the route module.
-  let db: "ok" | "missing_url" | "error" | "missing_tables" = demoActive ? "ok" : (hasDbUrl ? "error" : "missing_url");
-  let dbError: string | null = null;
+  let db: DbState = demoActive ? "ok" : hasDbUrl ? "error" : "missing";
+  // Kept out of the response body — see the note at the top.
+  let dbErrorDetail: string | null = null;
 
   if (hasDbUrl) {
     try {
       const raw = process.env.DATABASE_URL!;
-      const sanitized = raw.trim().replace(/^["'`]/, "").replace(/["'`]$/, "").replace(/&amp;/g, "&").replace(/\s+/g, "");
-      // Use the same driver the app uses.
+      const sanitized = raw
+        .trim()
+        .replace(/^["'`]/, "")
+        .replace(/["'`]$/, "")
+        .replace(/&amp;/g, "&")
+        .replace(/\s+/g, "");
+      // Import inside the handler: a missing driver must not make this route
+      // (and therefore the whole build graph) unimportable.
       const { neon } = await import("@neondatabase/serverless");
       const sql = neon(sanitized);
-      // Cheap probe.
       await sql`SELECT 1 as ok`;
-      // Check that migrations have been applied.
       const tbl = await sql`SELECT to_regclass('public.users') as t`;
       const usersExists = (tbl as unknown as { t: string | null }[])?.[0]?.t !== null;
       db = usersExists ? "ok" : "missing_tables";
-      if (!usersExists) dbError = "public.users table not found — run `npm run db:push`";
+      if (!usersExists) dbErrorDetail = "public.users not found — run `npm run db:push`";
     } catch (e) {
       db = "error";
-      const msg = e instanceof Error ? e.message : String(e);
-      // Avoid leaking the connection string; truncate.
-      dbError = msg.slice(0, 400);
-      console.error("[health] DB check failed:", e);
+      dbErrorDetail = e instanceof Error ? e.message : String(e);
+      // Full cause in the runtime log, never in the body.
+      logger.error("health database probe failed", e, { code: "health_probe_failed" });
     }
   }
+
+  const authorized = (() => {
+    const expected = (process.env.HEALTH_REPORT_TOKEN || "").trim();
+    if (!expected) return false;
+    const got =
+      req.headers.get("x-health-token") ??
+      req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
+      "";
+    return tokenMatches(got, expected);
+  })();
 
   const body: Record<string, unknown> = {
     ok: db === "ok",
     checks: {
-      DATABASE_URL: demoActive
-        ? "demo"
-        : db === "ok"
-          ? "ok"
-          : db === "missing_tables"
-            ? "missing_tables"
-            : hasDbUrl
-              ? "error"
-              : "missing",
-      BETTER_AUTH_SECRET: hasSecret ? "ok" : "missing",
-      BETTER_AUTH_URL: hasAuthUrl ? "set" : "auto",
-    },
-    // Where better-auth will think the app lives (critical for cookies + CSRF).
-    baseURL:
-      process.env.BETTER_AUTH_URL ||
-      (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : null) ||
-      (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null) ||
-      "http://localhost:3000",
-    trustedOrigins:
-      [
-        process.env.BETTER_AUTH_URL,
-        process.env.NEXT_PUBLIC_BETTER_AUTH_URL,
-        process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : null,
-        process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null,
-      ].filter(Boolean),
-    dbError,
-    hint:
-      demoActive
-        ? "No DATABASE_URL set — running on the seeded in-memory demo database (automatic in development/preview). Set DATABASE_URL to a Neon connection string for real persistence."
-        : db === "missing_url"
-          ? "Set DATABASE_URL in Vercel → Project → Settings → Environment Variables (Neon connection string with ?sslmode=require)."
-          : db === "missing_tables"
-            ? "Neon DB is empty. Locally run: DATABASE_URL='<your-url>' npm run db:push  (then redeploy)."
-            : !hasSecret
-              ? "Set BETTER_AUTH_SECRET in Vercel to a random 32+ char string (e.g. `openssl rand -base64 32`)."
-              : undefined,
-    // Not secrets, just runtime for debugging.
-    runtime: {
-      NODE_ENV: process.env.NODE_ENV,
-      VERCEL_URL: process.env.VERCEL_URL || null,
-      VERCEL_PROJECT_PRODUCTION_URL: process.env.VERCEL_PROJECT_PRODUCTION_URL || null,
+      DATABASE_URL: db === "ok" && demoActive ? "demo" : db,
     },
   };
 
-  // Use 503 when DB is not OK so Vercel / uptime monitors can alert.
-  const status = db === "ok" ? 200 : 503;
-  return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+  if (!isProduction || authorized) {
+    // Diagnostics. Note what is *not* here: no secret values, no
+    // secret-presence booleans, no origin list, no connection strings.
+    body.diagnostics = {
+      nodeEnv: process.env.NODE_ENV ?? "unknown",
+      demoDatabase: demoActive,
+      migrationsApplied: db !== "missing_tables",
+      email: emailStatus(),
+      cron: {
+        configured: !!process.env.CRON_SECRET?.trim(),
+      },
+      storage: {
+        backendHint: process.env.STORAGE_BACKEND ?? "auto",
+        s3: !!(process.env.STORAGE_BUCKET && process.env.STORAGE_ACCESS_KEY_ID),
+        blob: !!process.env.BLOB_READ_WRITE_TOKEN,
+      },
+      // Per-instance counters, in-process only (see lib/log.ts): two calls to this
+      // route on two instances are not a sum, and they reset on every deploy. That
+      // is enough to answer "is anything being refused, retried or falling back"
+      // while debugging a live box, which is the whole reason it is here.
+      metrics: metricsSnapshot(),
+      logLevel: process.env.MATCHAT_LOG_LEVEL ?? (isProduction ? "info" : "debug"),
+      uptimeSeconds: Math.round(process.uptime()),
+      // Lets an operator match this response to the JSON lines the request wrote.
+      requestId: currentRequestId() ?? null,
+      // Only meaningful, and only safe, in development: what the operator
+      // misconfigured. Never in production.
+      ...(isProduction ? {} : { databaseErrorDetail: dbErrorDetail }),
+    };
+  } else if (db !== "ok" && dbErrorDetail) {
+    // A production monitor still gets an actionable *category*, not the cause.
+    body.hint =
+      db === "missing"
+        ? "DATABASE_URL is not set."
+        : db === "missing_tables"
+          ? "Database is empty — apply the migrations."
+          : "Database unreachable.";
+  }
+
+  // 503 when unhealthy so uptime checks and `vercel deploy` guards can alert.
+  return NextResponse.json(body, {
+    status: db === "ok" ? 200 : 503,
+    headers: { "Cache-Control": "no-store" },
+  });
 }

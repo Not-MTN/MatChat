@@ -97,7 +97,15 @@ export const sendMessageSchema = z
         message: "Unsupported timer length",
       })
       .optional(),
-  })
+  /**
+   * Idempotency key for THIS attempt (see db/schema.ts → messages.client_key).
+   *
+   * A uuid and nothing else: it is looked up inside the caller's own scope, so a
+   * guessable or attacker-chosen value could not reach another user's row — but a
+   * format check still keeps the column from becoming a place to stash text.
+   */
+  clientKey: z.uuid("clientKey must be a valid uuid").optional(),
+})
   .refine((d) => (d.content?.trim()?.length ?? 0) > 0 || (d.attachments?.length ?? 0) > 0, {
     message: "Nothing to send",
     path: ["content"],

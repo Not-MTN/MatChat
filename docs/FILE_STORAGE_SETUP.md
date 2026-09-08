@@ -108,6 +108,72 @@ or set `STORAGE_PUBLIC_URL` to your CloudFront/CDN domain.
 
 For **MinIO / self-hosted** add `STORAGE_ENDPOINT` plus `STORAGE_FORCE_PATH_STYLE=true`.
 
+## Bucket CORS rule — required for direct uploads
+
+Large uploads do **not** pass through the app server. `/api/uploads/init`
+authorises the upload and returns a presigned address; the browser then
+`PUT`s the bytes straight at the bucket. That is the only way a ~200 MB video
+survives on a platform that caps a function request body at a few megabytes.
+
+Because it is the *browser* making that cross-origin request, the bucket must say
+the request is allowed. This is not optional and not detectable from the app's
+side: without the rule, the preflight fails, the browser reports nothing useful,
+and the user sees "the storage service refused the upload".
+
+Add this to the bucket (R2: **Settings → CORS policy**; AWS S3: **Permissions →
+CORS**):
+
+```json
+[
+  {
+    "AllowedOrigins": [
+      "https://matchat.app",
+      "https://www.matchat.app",
+      "http://localhost:3000"
+    ],
+    "AllowedMethods": ["PUT", "GET", "HEAD"],
+    "AllowedHeaders": ["Content-Type"],
+    "MaxAgeSeconds": 86400
+  }
+]
+```
+
+* `AllowedHeaders` only needs `Content-Type`: the presigned S3 `PUT` signs `host`
+  and the client sends exactly one header, the type the server chose. Adding an
+  `x-amz-*` header would break the signature, so an over-broad `*` here buys
+  nothing.
+* `AllowedOrigins` must list every origin that serves the app, including preview
+  URLs if you test uploads there. `*` works and is not dangerous for a
+  `PUT`-only rule to a bucket that is not listable — cookies are deliberately not
+  sent to the bucket, since the URL itself is the authorisation — but it does let
+  any site push objects into your bucket while your presign rate limits are the
+  only thing counting, so list your origins.
+* `GET`/`HEAD` are included because `STORAGE_PUBLIC_URL` is normally the same
+  host; a rule for the host the **PUT** goes to is what matters, i.e. the host in
+  `STORAGE_ENDPOINT`, not the read-only CDN host.
+* `MaxAgeSeconds` keeps the preflight off every single file: a user sending four
+  photos in a row should pay for one preflight, not four.
+
+**Vercel Blob needs nothing**: its `PUT` endpoint accepts cross-origin writes with
+a signed token, and the token here is scoped to one pathname, one operation, the
+size ceiling and the allowed content types (`issueSignedToken`), so the store
+itself rejects an oversized or mis-typed write.
+
+**When the presign path is unavailable** (`STORAGE_BACKEND=fs`, or the Postgres
+fallback) `/api/uploads/init` answers `mode: "proxy"` and the file is posted to
+`/api/uploads` as it always was, with a lower size ceiling. That is a deployment
+fact, not an error, and the UI behaves identically apart from the limit. A
+**failed** `PUT` does not silently fall back — the failure is shown instead. The
+proxied path cannot carry a file that size, so retrying through it would just
+fail again a minute later while the user waits.
+
+A presigned address is short-lived by design: 15 minutes
+(`PRESIGN_TTL_SECONDS`), which is longer than any upload on a reasonable
+connection and shorter than a forgotten tab. It writes exactly one key, under the
+prefix this user's intent reserved, and nothing else.
+
+---
+
 For local dev with a real DB (not demo), files go to `STORAGE_UPLOAD_DIR`
 (default `.data/uploads`) and are served back through the authenticated
 `GET /api/files/...` route — which also serves the Postgres fallback backend

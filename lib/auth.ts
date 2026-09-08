@@ -3,6 +3,16 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { db } from "@/lib/db";
 import { users, sessions, accounts, verifications } from "@/db/schema";
+import { authSecret, isBuildPhase } from "@/lib/secrets";
+import { sendEmail } from "@/lib/email";
+import {
+  RESET_LINK_VALIDITY_MINUTES,
+  VERIFICATION_LINK_VALIDITY_HOURS,
+  passwordChangedEmail,
+  passwordResetEmail,
+  verificationEmail,
+} from "@/lib/email-templates";
+import { logger } from "@/lib/log";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ID generation — read this before touching db/schema.ts
@@ -30,21 +40,51 @@ import { users, sessions, accounts, verifications } from "@/db/schema";
 // Reproduce/verify any change here with:  npx tsx scripts/verify-signup.ts
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Production safety note (non-fatal so build doesn't break).
-// Vercel MUST have BETTER_AUTH_SECRET set for production.
-const BETTER_AUTH_SECRET =
-  process.env.BETTER_AUTH_SECRET ||
-  // Long dev-only fallback (>= 32 chars). Never use real secrets here.
-  "dev-fallback-secret-64-characters-long-for-better-auth-local-build-only-1234567890abcdef";
+/**
+ * There is no fallback signing key. `authSecret()` reads BETTER_AUTH_SECRET
+ * (or AUTH_SECRET) and, in production, THROWS when it is absent or shorter
+ * than 32 characters — a deploy with no key refuses to serve traffic rather
+ * than signing sessions with a value that is public in this repository.
+ *
+ * Development still needs no configuration: the same function hands out a
+ * random per-process key. See lib/secrets.ts for why a committed default here
+ * was an authentication bypass rather than a rough edge.
+ */
+const BETTER_AUTH_SECRET = authSecret();
 
-if (!process.env.BETTER_AUTH_SECRET) {
-  if (process.env.NODE_ENV === "production") {
-    console.warn("⚠️ BETTER_AUTH_SECRET is missing — set it in Vercel for auth to work");
-  } else {
-    console.warn("⚠️ Using development secret for Better Auth (set BETTER_AUTH_SECRET in production)");
+/**
+ * Link the user's browser is sent to, on THIS app's origin.
+ *
+ * Better Auth builds its own `${baseURL}/verify-email?token=…` style URLs,
+ * which point at its API rather than a page. Ours point at pages that can
+ * show a real result state ("verified", "this link expired"), and the page then
+ * calls the API. Same token, same signature — the difference is only what the
+ * human sees, and it keeps the API free of HTML responses.
+ */
+function appUrl(path: string, params: Record<string, string>): string {
+  const origin = publicOrigin();
+  const qs = new URLSearchParams(params).toString();
+  return `${origin}${path}${qs ? `?${qs}` : ""}`;
+}
+
+/** Same origin resolution as getBaseURL(), reduced to scheme+host. */
+function publicOrigin(): string {
+  const candidates = [
+    process.env.NEXT_PUBLIC_SITE_URL,
+    process.env.BETTER_AUTH_URL,
+    process.env.NEXT_PUBLIC_BETTER_AUTH_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`,
+    process.env.VERCEL_URL && `https://${process.env.VERCEL_URL}`,
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      return new URL(raw).origin;
+    } catch {
+      // Not a URL (e.g. a bare host); try the next candidate.
+    }
   }
-} else if (process.env.BETTER_AUTH_SECRET.length < 32) {
-  console.warn("⚠️ BETTER_AUTH_SECRET is shorter than 32 characters — Better Auth requires ≥32");
+  return "http://localhost:3000";
 }
 
 // Compute base URL safely for Better Auth (critical for Vercel + cookies + trusted origins)
@@ -66,7 +106,7 @@ function normalizeOrigin(raw: string | undefined): string | null {
     new URL(s);
     return s;
   } catch {
-    console.warn(`[auth] Ignoring malformed origin: ${s.slice(0, 80)}`);
+    logger.warn("ignoring a malformed TRUSTED_ORIGINS entry", { code: "origin_malformed", entry: s.slice(0, 80) });
     return null;
   }
 }
@@ -102,9 +142,96 @@ export const auth = betterAuth({
     provider: "pg",
     schema: { user: users, session: sessions, account: accounts, verification: verifications },
   }),
+  /**
+   * Password + email identity.
+   *
+   * `requireEmailVerification` stays false. Flipping it is the correct end
+   * state, but it would immediately lock out every account created before
+   * verification emails existed — all of which have `emailVerified = false` —
+   * and a lockout is not a security improvement. Verification is therefore
+   * issued, required for nothing, and *encouraged* (in-app banner + resend),
+   * while an operator can switch this on once accounts have caught up.
+   *
+   * `revokeSessionsOnPasswordReset` is the one Better Auth defaults to false
+   * that must not stay that way: without it, a victim who "fixes" a takeover
+   * by resetting their password leaves the attacker's session alive. Same
+   * reasoning already applied to password *change* (see
+   * app/api/security/password/route.ts).
+   */
   emailAndPassword: {
     enabled: true,
     requireEmailVerification: false,
+    minPasswordLength: 8,
+    maxPasswordLength: 128,
+    // Better Auth's own default is 1 hour; 15 minutes is the window a reset
+    // link actually needs, and it shortens the life of a token sitting in an
+    // inbox.
+    resetPasswordTokenExpiresIn: RESET_LINK_VALIDITY_MINUTES * 60,
+    revokeSessionsOnPasswordReset: true,
+
+    /**
+     * The email itself is ours to compose (lib/email-templates.ts); the token
+     * and its single-use/expiry bookkeeping stay Better Auth's, in the
+     * `verification` table. That split matters: Better Auth generates the token,
+     * stores only enough to look it up, and *deletes the row the moment it is
+     * redeemed*, so a reset token can never be replayed and never outlives the
+     * email that carried it.
+     */
+    async sendResetPassword({ user, token }) {
+      const link = appUrl("/reset-password", { token });
+      // `displayName` is one of our additionalFields, which Better Auth's
+      // callback signature does not model — read it defensively.
+      const name = user.name ?? (user as { displayName?: string | null }).displayName ?? null;
+      const body = passwordResetEmail({ url: link, name });
+      const result = await sendEmail({ to: user.email, ...body });
+      if (!result.ok) {
+        // Loud, but never at the user's expense: Better Auth already answered
+        // the requester with the enumeration-safe generic message, and throwing
+        // here would turn "mail is down" into a failed sign-up.
+        logger.error(
+                  "password-reset email could not be delivered; fix the EMAIL_* configuration",
+                  undefined,
+                  { code: "mail_reset_undeliverable", provider: result.provider ?? "none" }
+                );
+      }
+    },
+
+    /** Security notice after a reset — see passwordChangedEmail. */
+    async onPasswordReset({ user }) {
+      const body = passwordChangedEmail({ name: user.name ?? null });
+      await sendEmail({ to: user.email, ...body });
+    },
+  },
+
+  /**
+   * Email verification.
+   *
+   * The token is a signed JWT (HMAC-SHA256 under the app secret) carrying the
+   * address and an expiry — Better Auth deliberately does NOT also store it.
+   * There is nothing to leak from the database, and a link cannot be revoked
+   * early, which is the accepted trade for not holding reusable secrets at
+   * rest. Expiry is set generously because inboxes are slow, and it is bounded
+   * because a JWT has no other invalidation path.
+   */
+  emailVerification: {
+    expiresIn: VERIFICATION_LINK_VALIDITY_HOURS * 60 * 60,
+    // Sign-up gets a verification email even though sign-in does not require
+    // one yet (see requireEmailVerification above).
+    sendOnSignUp: true,
+    sendOnSignIn: false,
+    autoSignInAfterVerification: true,
+    async sendVerificationEmail({ user, token }) {
+      const link = appUrl("/verify-email", { token });
+      const body = verificationEmail({ url: link, name: user.name ?? null });
+      const result = await sendEmail({ to: user.email, ...body });
+      if (!result.ok) {
+        logger.error(
+                  "verification email could not be delivered; users can request another from the app",
+                  undefined,
+                  { code: "mail_verification_undeliverable", provider: result.provider ?? "none" }
+                );
+      }
+    },
   },
   // Better Auth's built-in rate limiter is IP-keyed (default ~3 attempts per
   // 10s for sign-in/up) and auto-enables when NODE_ENV=production. That is the
@@ -117,6 +244,20 @@ export const auth = betterAuth({
   session: {
     expiresIn: 60 * 60 * 24 * 30,
     updateAge: 60 * 60 * 24,
+    /**
+     * "Fresh" = this session was created recently. Better Auth's
+     * `sensitiveSessionMiddleware` — which guards its own change-password and
+     * delete-account endpoints — refuses anything older than this, so the
+     * 30-day session above cannot be used to take over an account outright.
+     * Without it, `expiresIn` alone means a cookie stolen in month one is
+     * still all-powerful in month one.
+     *
+     * 12 hours: long enough that nobody is nagged for having a normal day,
+     * short enough that a stale cookie cannot reach the settings that matter.
+     * The app's own destructive routes ask for the current password on top of
+     * this (see app/api/security/*), which is stronger than any age check.
+     */
+    freshAge: 60 * 60 * 12,
     // Cookie cache is intentionally DISABLED. With it on, Better Auth can answer
     // getSession from a signed `session_data` cookie for up to ~5 minutes without
     // checking the database — so a session we delete via "log out everywhere" or
@@ -199,8 +340,24 @@ export const auth = betterAuth({
     // Also add the raw host without https normalization in case a custom domain
     // was set without scheme (normalizeOrigin already added https variant).
 
-    // Dev fallbacks
-    urls.push("http://localhost:3000", "http://localhost:3001");
+    // Localhost is a *development* origin. It used to be added
+    // unconditionally, which in production meant a page served from
+    // http://localhost:3000 on the visitor's own machine was a trusted origin
+    // for cross-site requests to the real deployment. Local dev needs it; a
+    // production deploy never should, and nothing breaks by leaving it out
+    // there.
+    if (process.env.NODE_ENV !== "production" || isBuildPhase()) {
+      urls.push("http://localhost:3000", "http://localhost:3001");
+      // The Arena/preview host talks to the dev server across origins, and
+      // MATCHAT_DEV_ORIGINS extends the same list for any other tunnel.
+      for (const extra of (process.env.MATCHAT_DEV_ORIGINS ?? "").split(",")) {
+        const origin = normalizeOrigin(extra.trim());
+        if (origin) urls.push(origin);
+      }
+      for (let port = 3000; port <= 3010; port++) {
+        if (port !== 3000 && port !== 3001) urls.push(`http://localhost:${port}`);
+      }
+    }
 
     // Remove duplicates
     return Array.from(new Set(urls));

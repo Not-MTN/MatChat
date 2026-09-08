@@ -8,6 +8,7 @@ import {
   TWO_STEP_COOKIE,
   hashTwoStepPassword,
   readTwoStepCookie,
+  unlockCookieAttributes,
   verifyTwoStepPassword,
 } from "@/lib/two-step";
 
@@ -29,7 +30,15 @@ export async function POST(req: NextRequest) {
   const existing = await getTwoStepHash(db, user.id);
   if (existing) return badRequest("Two-step is already enabled. Disable it first to change the password.");
   await setTwoStepHash(db, user.id, hashTwoStepPassword(parsed.data.password));
-  return NextResponse.json({ ok: true, enabled: true });
+  // Enabling also unlocks: the person who just proved the password should not
+  // be immediately locked out of their own session by the switch they flipped.
+  const res = NextResponse.json({ ok: true, enabled: true });
+  const { token } = await requireSession(req);
+  if (token) {
+    const { TWO_STEP_COOKIE, signTwoStepCookie, unlockCookieAttributes } = await import("@/lib/two-step");
+    res.cookies.set(TWO_STEP_COOKIE, signTwoStepCookie(user.id, token), unlockCookieAttributes());
+  }
+  return res;
 }
 
 export async function DELETE(req: NextRequest) {
@@ -47,6 +56,9 @@ export async function DELETE(req: NextRequest) {
   }
   await setTwoStepHash(db, user.id, null);
   const res = NextResponse.json({ ok: true, enabled: false });
+  // Clearing two-step must also clear the unlock it granted, with the same
+  // attributes it was set with (a cookie can only be deleted by matching path).
+  res.cookies.set(TWO_STEP_COOKIE, "", { ...unlockCookieAttributes(), maxAge: 0 });
   res.cookies.delete(TWO_STEP_COOKIE);
   return res;
 }

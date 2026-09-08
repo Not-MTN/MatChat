@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { getGroupDetail, removeGroupMember, setMemberRole } from "@/lib/queries";
 import { setRoleSchema } from "@/lib/validation";
 import { notifyChat } from "@/lib/realtime";
@@ -29,6 +30,11 @@ export async function DELETE(
   if (!user) return unauthorized();
   const locked = await gateTwoStep(req, user.id);
   if (locked) return locked;
+
+  // One bucket per user: membershipOp. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "membershipOp", `user:${user.id}`);
+  if (limited) return limited;
 
   const resolved = await params;
   const chatId = await uuidParam(resolved, "chatId");
@@ -59,6 +65,11 @@ export async function PATCH(
   if (!user) return unauthorized();
   const locked = await gateTwoStep(req, user.id);
   if (locked) return locked;
+
+  // One bucket per user: membershipOp. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "membershipOp", `user:${user.id}`);
+  if (limited) return limited;
 
   const resolved = await params;
   const chatId = await uuidParam(resolved, "chatId");

@@ -65,6 +65,12 @@ export const chatKeys = {
   contacts: ["contacts"] as const,
   discoverChannels: ["channels", "discover"] as const,
   loginHistory: ["security", "login-history"] as const,
+  /**
+   * Keyed by the exact set of URLs asked for, not per URL: the preview endpoint
+   * is a batch, and one chat page usually contains the same handful of links in
+   * several messages. A per-URL key would fire one request per message.
+   */
+  linkPreviews: (urls: readonly string[]) => ["link-previews", urls.join("\n")] as const,
 };
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
@@ -118,6 +124,50 @@ export function useImportContacts() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: chatKeys.contacts });
     },
+  });
+}
+
+/** One cached link preview, as the server's outcome code describes it. */
+export interface LinkPreviewResult {
+  requested: string;
+  url: string;
+  outcome: "ok" | "dead" | "blocked";
+  title?: string;
+  description?: string;
+  siteName?: string;
+  /** A path on our own origin (see app/api/links/image). */
+  imageUrl?: string;
+}
+
+/**
+ * Previews for the links in a set of messages.
+ *
+ * `retry: false` and a day of freshness are both load-bearing: a refused or
+ * dead host is a *result*, and re-asking on every re-render would turn a closed
+ * third-party site into an endless outbound dialler. The server caches per URL
+ * for a week; this cache is what stops a virtualized list re-requesting the same
+ * four links each time a message scrolls back into view.
+ */
+export function useLinkPreviews(urls: readonly string[]) {
+  const key = [...new Set(urls)].slice(0, 4);
+  return useQuery({
+    queryKey: chatKeys.linkPreviews(key),
+    queryFn: async () => {
+      const res = await fetch("/api/links/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ urls: key }),
+      });
+      if (!res.ok) throw new ApiError(res.status, `Preview request failed (${res.status})`);
+      const body = (await res.json()) as { previews?: LinkPreviewResult[] };
+      const byUrl = new Map<string, LinkPreviewResult>();
+      for (const item of body.previews ?? []) byUrl.set(item.requested, item);
+      return byUrl;
+    },
+    enabled: key.length > 0,
+    staleTime: 24 * 60 * 60 * 1000,
+    gcTime: 24 * 60 * 60 * 1000,
+    retry: false,
   });
 }
 
@@ -429,6 +479,12 @@ export type SendMessageInput = string | {
   attachments?: AttachmentPayload[];
   /** Timed/self-destructing media: seconds the content stays visible after open. */
   timedSeconds?: number | null;
+  /**
+   * Idempotency key for this attempt. The caller owns it, because a retry has to
+   * reuse the SAME key while a genuinely new message must not — and only the
+   * composer knows which of the two it is (see ChatWindow's `sendAttempt`).
+   */
+  clientKey?: string;
 };
 
 /** Who the optimistic copy of an outgoing message is from. */
@@ -639,6 +695,11 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
         senderName: sender?.name ?? null,
         senderImage: sender?.image ?? null,
         pending: true,
+        // The key rides on the optimistic row so a retry of THIS bubble repeats the
+        // same attempt instead of creating a second message, and so that when the
+        // server row eventually arrives mergeMessages() can recognise it as the
+        // delivery of this row and evict the local one.
+        clientKey: draft.clientKey,
       };
 
       queryClient.setQueryData<MessageRow[]>(key, (prev) => [...(prev ?? []), optimistic]);

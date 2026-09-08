@@ -1,5 +1,5 @@
 "use client";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ChatListSidebar } from "@/components/chat/ChatListSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { NewChatModal } from "@/components/chat/NewChatModal";
@@ -15,6 +15,7 @@ import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
 import { ContactsModal } from "@/components/contacts/ContactsModal";
 import { DiscoverChannelsModal } from "@/components/channels/DiscoverChannelsModal";
 import { useChats, useMe, usePresenceHeartbeat } from "@/lib/chat-queries";
+import { syncPushRegistration } from "@/lib/notifications";
 import { useCurrentUserId } from "@/lib/current-user";
 import { usePrefs } from "@/components/providers";
 import { DEFAULT_CHAT_PREFS, type ChatPrefs } from "@/lib/app-prefs";
@@ -30,6 +31,13 @@ export default function ChatApp() {
 
   // Mark this user online + keep last-seen fresh (privacy settings gate who sees it).
   usePresenceHeartbeat();
+  // Repair the Web Push registration if the server has forgotten it (see
+  // syncPushRegistration). Fire-and-forget: this is a background tidy-up, and the
+  // result only matters to a user who is about to open the settings toggle, which
+  // re-reads the state itself.
+  useEffect(() => {
+    void syncPushRegistration();
+  }, []);
   const { data: me } = useMe();
   const { replacePrefs } = usePrefs();
   React.useEffect(() => {

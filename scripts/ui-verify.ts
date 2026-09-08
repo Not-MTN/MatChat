@@ -53,6 +53,17 @@ async function main() {
   const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { Popover } = await import("../components/chat/Popover");
+  const { Providers } = await import("../components/providers");
+  /**
+   * Wrap a node in the app's real providers.
+   *
+   * A message bubble is no longer a leaf: it renders link previews, which is a
+   * react-query read, and it takes appearance from context. Rendering MessageGroup
+   * bare therefore throws in the provider lookup rather than testing anything, and
+   * re-implementing a fake QueryClientProvider per section is how a harness ends
+   * up testing a wrapper the app does not have.
+   */
+  const withProviders = (node: React.ReactElement) => React.createElement(Providers, null, node);
   const { EmojiPickerPanel } = await import("../components/chat/EmojiPicker");
   const { EMOJI_CATEGORIES } = await import("../lib/emoji-data");
 
@@ -1709,7 +1720,7 @@ async function main() {
     // rendering was buried inside ChatWindow, which cannot be constructed in a
     // test (it opens SSE, fetches, and needs a query client), so these checks
     // could only ever inspect source text.
-    const { host, root } = await render(React.createElement(MessageGroup, baseProps));
+    const { host, root } = await render(withProviders(React.createElement(MessageGroup, baseProps)));
     check(
       host.querySelectorAll("[data-message-id]").length === 120,
       "the extracted message list renders a full page of messages on its own"
@@ -1721,7 +1732,7 @@ async function main() {
     const sameStart = Date.now();
     for (let i = 0; i < 20; i++) {
       await act(async () => {
-        root.render(React.createElement(MessageGroup, baseProps));
+        root.render(withProviders(React.createElement(MessageGroup, baseProps)));
       });
     }
     const sameMs = Date.now() - sameStart;
@@ -1730,7 +1741,7 @@ async function main() {
     for (let i = 0; i < 20; i++) {
       await act(async () => {
         root.render(
-          React.createElement(MessageGroup, { ...baseProps, selectedIds: new Set<string>() })
+          withProviders(React.createElement(MessageGroup, { ...baseProps, selectedIds: new Set<string>() }))
         );
       });
     }
@@ -3384,7 +3395,7 @@ async function main() {
     const opened: string[] = [];
     const sealed = timedRow({ senderId: "peer", content: null, attachments: [] });
     const recipientView = await render(
-      React.createElement(MessageGroup, props([sealed], "me", (id) => void opened.push(id)))
+      withProviders(React.createElement(MessageGroup, props([sealed], "me", (id) => void opened.push(id))))
     );
     check(
       fm_query(recipientView.host, "img") === null,
@@ -3442,7 +3453,7 @@ async function main() {
     // locked tile left to tap. Timed media renders only from a fully local
     // copy (download-before-open), so the img is the cached Blob.
     const senderView = await render(
-      React.createElement(MessageGroup, props([timedRow()], "me", (id) => void opened.push(id)))
+      withProviders(React.createElement(MessageGroup, props([timedRow()], "me", (id) => void opened.push(id))))
     );
     await act(async () => {
       await flush();
@@ -3471,7 +3482,7 @@ async function main() {
     // (c) Once a recipient has opened it, both sides watch the same countdown.
     const revealed = timedRow({ timedOpenedAt: new Date(Date.now() - 5_000).toISOString() });
     const countdownView = await render(
-      React.createElement(MessageGroup, props([revealed], "me", noop))
+      withProviders(React.createElement(MessageGroup, props([revealed], "me", noop)))
     );
     // Scoped to the countdown element itself: the whole bubble's textContent
     // runs the day pill into the clock ("January 1" + "25s"), which no
@@ -3970,6 +3981,568 @@ async function main() {
     await act(async () => {
       modalView.root.unmount();
     });
+  }
+
+  // ══ 25. MESSAGE LINKS: SAFE ANCHORS AND PREVIEW CARDS ═══════════════════════
+  section("25. Message links: anchors, rel attributes, preview cards");
+
+  {
+    const { MessageText, MessageGroup } = await import("../components/chat/MessageList");
+    const members = new Set<string>(["mira"]);
+    const noop = () => {};
+    const renderText = async (text: string) =>
+      render(
+        React.createElement(MessageText, {
+          text,
+          memberUsernames: members,
+          onMention: noop,
+          onHashtag: noop,
+        })
+      );
+
+    const linkView = await renderText("read https://example.com/a now");
+    const anchor = linkView.host.querySelector("a");
+    check(
+      !!anchor && anchor.getAttribute("href") === "https://example.com/a",
+      "a URL in a message becomes a real link",
+      anchor?.getAttribute("href") ?? "no anchor"
+    );
+    check(anchor?.getAttribute("target") === "_blank", "…that opens in a new tab");
+    const rel = anchor?.getAttribute("rel") ?? "";
+    check(
+      ["noopener", "noreferrer", "nofollow", "ugc"].every((t) => rel.includes(t)),
+      "…with the full rel set (no opener handle, no referrer, no SEO weight, user-generated)",
+      rel
+    );
+    check(
+      anchor?.getAttribute("referrerpolicy") === "no-referrer",
+      "…and the chat URL stays out of the destination's logs"
+    );
+    check(anchor?.textContent === "https://example.com/a", "the label is what the sender typed");
+    await act(async () => linkView.root.unmount());
+
+    const schemeView = await renderText("click javascript:alert(document.cookie) now");
+    check(
+      schemeView.host.querySelector("a") === null,
+      "a javascript: target is rendered as the text it is, with no anchor to click"
+    );
+    check(
+      ![...schemeView.host.querySelectorAll("[href]")].some((n) =>
+        (n.getAttribute("href") ?? "").includes("javascript:")
+      ),
+      "…and the dangerous scheme never lands in an href attribute",
+      [...schemeView.host.querySelectorAll("[href]")].map((n) => n.getAttribute("href")).join(",")
+    );
+    await act(async () => schemeView.root.unmount());
+
+    const bareView = await renderText("see example.com/pricing for details");
+    check(
+      bareView.host.querySelector("a")?.getAttribute("href") === "https://example.com/pricing",
+      "a bare host is linked over https while still showing what was typed",
+      bareView.host.querySelector("a")?.getAttribute("href") ?? "no anchor"
+    );
+    await act(async () => bareView.root.unmount());
+
+    // ── the preview card, against a stubbed endpoint ───────────────────────────
+    const { Providers } = await import("../components/providers");
+    type Row = Parameters<typeof MessageGroup>[0]["messages"][number];
+    const rowWith = (content: string): Row =>
+      ({
+        id: "l1",
+        chatId: "c1",
+        senderId: "u2",
+        senderUsername: "mira",
+        senderName: "Mira",
+        senderDisplayName: null,
+        senderImage: null,
+        content,
+        createdAt: "2026-01-01T10:00:00.000Z",
+        editedAt: null,
+        deletedAt: null,
+        replyToId: null,
+        replyTo: null,
+        status: "sent",
+        isOwn: false,
+        attachments: [],
+        reactions: [],
+        viewCount: null,
+        timedExpiresAt: null,
+        timedOpenedAt: null,
+        pinnedByMe: false,
+      }) as unknown as Row;
+
+    const baseMessageProps = (content: string) =>
+      ({
+        messages: [rowWith(content)],
+        currentUserId: "u1",
+        memberUsernames: new Set<string>(["mira"]),
+        onMention: noop,
+        onHashtag: noop,
+        selectable: false,
+        selectedIds: new Set<string>(),
+        onToggleSelect: noop,
+        onToggleReactionPicker: noop,
+        onToggleMoreMenu: noop,
+        onReact: noop,
+        onJumpToMessage: noop,
+        onRetryMessage: noop,
+        othersReadAt: null,
+        receiptsVisible: false,
+        reactionPickerFor: null,
+        moreMenuFor: null,
+        highlightedMessageId: null,
+      }) as unknown as Parameters<typeof MessageGroup>[0];
+
+    const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+    const realFetch = g.fetch;
+    let previewRequests: string[] = [];
+
+    // (a) a preview that came back ok: title, host label, and a thumbnail that is
+    // OUR proxy path rather than the third-party URL.
+    g.fetch = (async (url: string, init?: { body?: string }) => {
+      previewRequests.push(String(url));
+      const urls = JSON.parse(String(init?.body ?? "{}")).urls as string[];
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          previews: urls.map((requested: string) => ({
+            requested,
+            url: requested,
+            outcome: "ok",
+            title: "Pricing — <img src=x onerror=alert(1)>",
+            description: "What it costs",
+            siteName: "Example",
+            imageUrl: "/api/links/image?url=https%3A%2F%2Fexample.com%2Fog.png",
+          })),
+        }),
+      };
+    }) as unknown as typeof g.fetch;
+
+    const previewView = await render(
+      React.createElement(
+        Providers,
+        null,
+        React.createElement(MessageGroup, baseMessageProps("https://example.com/pricing"))
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    check(
+      previewRequests.some((u) => u === "/api/links/preview"),
+      "the bubble asks the server for a preview of the link it contains",
+      previewRequests.join(",")
+    );
+    const card = previewView.host.querySelector("[data-link-preview]");
+    check(!!card, "the preview is a link to the page, not a separate clickable region");
+    check(
+      !!card && card.textContent?.includes("Example"),
+      "…labelled by the site name",
+      card?.textContent ?? "no card"
+    );
+    check(
+      !!card && !card.innerHTML.includes("<img src=x") && !!card.textContent?.includes("onerror"),
+      "a hostile preview title is shown as literal text, never as markup",
+      card?.innerHTML.slice(0, 160) ?? ""
+    );
+    check(
+      fm_query(previewView.host, "img[src^='/api/links/image']") !== null,
+      "the thumbnail is loaded from our proxy, so the linked site learns nothing about the reader"
+    );
+    check(
+      ![...previewView.host.querySelectorAll("img")].some((n) =>
+        /^https?:/i.test(n.getAttribute("src") ?? "")
+      ),
+      "…and no image on the page points at a third-party origin",
+      [...previewView.host.querySelectorAll("img")].map((n) => n.getAttribute("src")).join(",")
+    );
+    check(
+      previewView.host
+        .querySelector("img")
+        ?.getAttribute("src")
+        ?.startsWith("/api/links/image?url=") === true,
+      "…every image is requested through the proxy path",
+      previewView.host.querySelector("img")?.getAttribute("src") ?? "none"
+    );
+    await act(async () => previewView.root.unmount());
+
+    // (b) a refused or dead preview renders nothing at all — the link itself is
+    // already there, and a card saying "could not load" for every dead domain is
+    // noise the user cannot dismiss.
+    g.fetch = (async (url: string, init?: { body?: string }) => {
+      const urls = JSON.parse(String(init?.body ?? "{}")).urls as string[];
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          previews: urls.map((requested: string) => ({ requested, url: requested, outcome: "blocked" })),
+        }),
+      };
+    }) as unknown as typeof g.fetch;
+    const blockedView = await render(
+      React.createElement(
+        Providers,
+        null,
+        React.createElement(MessageGroup, baseMessageProps("http://127.0.0.1:9/admin"))
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    check(
+      blockedView.host.querySelectorAll("img").length === 0 &&
+        !blockedView.host.textContent?.includes("could not load"),
+      "a blocked link gets no card and no error message",
+      blockedView.host.textContent?.slice(0, 80) ?? ""
+    );
+    check(
+      blockedView.host.querySelector("a[href='http://127.0.0.1:9/admin']") !== null,
+      "…while the link text itself is still selectable and clickable by its author"
+    );
+    await act(async () => blockedView.root.unmount());
+    g.fetch = realFetch;
+
+    // (c) no links, no request: the hook is `enabled:false`, so a chat full of
+    // ordinary messages must not touch the preview endpoint at all.
+    previewRequests = [];
+    g.fetch = (async (url: string) => {
+      previewRequests.push(String(url));
+      return { ok: true, status: 200, json: async () => ({}) };
+    }) as unknown as typeof g.fetch;
+    const plainView = await render(
+      React.createElement(
+        Providers,
+        null,
+        React.createElement(MessageGroup, baseMessageProps("see you at seven, bring the report.pdf"))
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    check(
+      !previewRequests.includes("/api/links/preview"),
+      "a message with no link asks the preview endpoint for nothing",
+      previewRequests.join(",")
+    );
+    await act(async () => plainView.root.unmount());
+    g.fetch = realFetch;
+  }
+
+
+  // ══ 29. DELIVERY STATE ON THE BUBBLE (pending / failed / sent / read) ═══════
+  section("29. Message delivery state and the retry affordance");
+
+  {
+    const { MessageGroup } = await import("../components/chat/MessageList");
+    const { Providers } = await import("../components/providers");
+    type Row = Parameters<typeof MessageGroup>[0]["messages"][number];
+    const noop = () => {};
+    const base = {
+      chatId: "c1",
+      editedAt: null,
+      deletedAt: null,
+      pinnedAt: null,
+      replyToId: null,
+      replyTo: null,
+      attachments: [],
+      reactions: [],
+      viewCount: null,
+      timedSeconds: null,
+      timedOpenedAt: null,
+      forwardedFrom: null,
+      forwardedFromName: null,
+      isForwarded: false,
+      senderName: "Demo",
+      senderUsername: "demo",
+      senderImage: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+    };
+    const row = (over: Record<string, unknown>): Row =>
+      ({ id: "r", senderId: "u1", content: "x", type: "text", ...base, ...over }) as unknown as Row;
+
+    const retried: string[] = [];
+    const props = (messages: Row[]) =>
+      ({
+        messages,
+        currentUserId: "u1",
+        showAvatars: true,
+        memberUsernames: new Set<string>(["demo"]),
+        onMention: noop,
+        onHashtag: noop,
+        selectable: false,
+        selectedIds: new Set<string>(),
+        onToggleSelect: noop,
+        onToggleReactionPicker: noop,
+        onToggleMoreMenu: noop,
+        onReact: noop,
+        onJumpToMessage: noop,
+        onRetryMessage: (id: string) => retried.push(id),
+        reactionPickerFor: null,
+        moreMenuFor: null,
+        highlightedMessageId: null,
+      }) as unknown as Parameters<typeof MessageGroup>[0];
+
+    const view = await render(
+      React.createElement(
+        Providers,
+        null,
+        React.createElement(
+          MessageGroup,
+          props([
+            row({ id: "temp-1", content: "still flying", pending: true, clientKey: "k1" }),
+            row({ id: "temp-2", content: "did not arrive", pending: false, failed: true, clientKey: "k2" }),
+            row({ id: "m3", content: "plain sent" }),
+            row({ id: "m4", content: "seen by them" }),
+            row({ id: "m5", content: "someone else wrote this", senderId: "u2" }),
+          ])
+        )
+      )
+    );
+    const host: HTMLElement = view.host;
+    const text = host.textContent ?? "";
+    check(
+      text.includes("still flying") && text.includes("did not arrive"),
+      "an in-flight and a failed message both stay on screen with their text — neither is silently swallowed"
+    );
+
+    const marks = Array.from(host.querySelectorAll("[role=img][aria-label]")).map((n) =>
+      (n.getAttribute("aria-label") ?? "").trim()
+    );
+    check(marks.filter((m) => m === "Sent").length >= 1, "a delivered message is labelled Sent, not just drawn with a tick", marks.join("|"));
+    // A real assertion, not a tautology: with no othersReadAt and receipts off,
+    // nothing in this render may claim the messages were Seen.
+    check(!marks.includes("Seen"), "read receipts stay off unless the privacy settings allow them (this render has none)", marks.join("|"));
+
+    const retryButtons = Array.from(host.querySelectorAll("button")).filter(
+      (b) => (b.getAttribute("aria-label") ?? "").includes("failed to send")
+    );
+    check(retryButtons.length === 1, "exactly one retry affordance — only the FAILED row offers it", `${retryButtons.length}`);
+    check(
+      !host.textContent?.includes("Sent · still flying"),
+      "the pending row claims nothing about delivery"
+    );
+
+    await act(async () => {
+      retryButtons[0]?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(
+      retried.length === 1 && retried[0] === "temp-2",
+      "tapping the failed mark asks to retry THAT message, by its row id",
+      retried.join(",")
+    );
+
+    // The read state is the same affordance, driven by receipts rather than by the
+    // send response: a second render with othersReadAt past the row's timestamp.
+    const readView = await render(
+      React.createElement(
+        Providers,
+        null,
+        React.createElement(
+          MessageGroup,
+          {
+            ...props([row({ id: "m4", content: "seen by them" })]),
+            othersReadAt: "2026-01-01T11:00:00.000Z",
+            receiptsVisible: true,
+          } as never
+        )
+      )
+    );
+    const readMarks = Array.from(readView.host.querySelectorAll("[role=img][aria-label]")).map((n) =>
+      (n.getAttribute("aria-label") ?? "").trim()
+    );
+    check(readMarks.includes("Seen"), "…and once they have read it, the mark says Seen", readMarks.join("|"));
+    await act(async () => readView.root.unmount());
+
+    // Wiring that the render cannot reach: the key that makes the retry safe.
+    const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+    const hook = src("../lib/chat-queries.ts");
+    check(
+      /clientKey: draft\.clientKey/.test(hook),
+      "the optimistic row carries the attempt key, so it survives into the failed bubble"
+    );
+    check(
+      /pending: false,\s*\n\s*failed: true/.test(hook),
+      "…and a failure flips the row to failed rather than deleting it"
+    );
+    const win = src("../components/chat/ChatWindow.tsx");
+    check(
+      /clientKey \? \{ clientKey: message\.clientKey \}/.test(win) &&
+        /navigator\.onLine === false/.test(win),
+      "the retry reuses that key and refuses to fire while offline"
+    );
+    const fmt = src("../lib/chat-format.ts");
+    check(
+      /isTempId\(m\.id\) && m\.clientKey && landed\.has/.test(fmt),
+      "a poll that delivers the message evicts the optimistic row by (sender, key)"
+    );
+    await act(async () => view.root.unmount());
+  }
+
+
+  // ══ 30. WEB PUSH REGISTRATION REPAIR (syncPushRegistration) ════════════════
+  section("30. Web Push registration repair after pruning and key rotation");
+
+  {
+    const notifications = await import("../lib/notifications");
+    const { pushKeysMatch, syncPushRegistration } = notifications;
+
+    const bytes = (s: string) => new Uint8Array(Buffer.from(s, "utf8"));
+    const b64url = (s: string) => Buffer.from(s, "utf8").toString("base64url");
+    const KEY_A = b64url("vapid-public-key-A");
+    const KEY_B = b64url("vapid-public-key-B");
+
+    check(pushKeysMatch(bytes("vapid-public-key-A"), KEY_A), "a subscription minted with the current key matches, ArrayBuffer form");
+    check(pushKeysMatch(KEY_A, KEY_A), "…and so does the base64 form some engines return");
+    check(!pushKeysMatch(bytes("vapid-public-key-B"), KEY_A), "a different key does not match (that subscription is undeliverable)");
+    check(!pushKeysMatch(undefined, KEY_A), "a browser that reports no key is treated as a mismatch, so it gets repaired");
+    check(!pushKeysMatch(bytes("vapid-public-key-A"), null), "and with no key configured nothing matches — there is nothing to deliver with");
+
+    /* ── drive the real function against a fake browser and a fake API ──────── */
+    type Sub = {
+      endpoint: string;
+      options: { applicationServerKey?: unknown };
+      toJSON: () => { endpoint: string; keys: { p256dh: string; auth: string } };
+      unsubscribe: () => Promise<void>;
+    };
+    const makeSub = (endpoint: string, appServerKey: unknown): Sub => ({
+      endpoint,
+      options: { applicationServerKey: appServerKey },
+      toJSON: () => ({ endpoint, keys: { p256dh: "pub-" + endpoint.slice(-1), auth: "auth-" + endpoint.slice(-1) } }),
+      unsubscribe: async () => {
+        unsubscribed.push(endpoint);
+      },
+    });
+
+    let unsubscribed: string[] = [];
+    let subscribedWith: unknown[] = [];
+    let posts: { body: string; cache?: string }[] = [];
+    let gets = 0;
+
+    let currentSub: Sub | null = null;
+    let permission: string = "granted";
+    let serverConfig: unknown = { enabled: true, publicKey: KEY_A };
+    let pushEnabledOnBrowser = true;
+
+    const fakeNavigator = {
+      serviceWorker: {
+        getRegistration: async () =>
+          pushEnabledOnBrowser
+            ? {
+                pushManager: {
+                  getSubscription: async () => currentSub,
+                  subscribe: async (opts: { applicationServerKey?: unknown }) => {
+                    subscribedWith.push(opts.applicationServerKey);
+                    currentSub = makeSub("https://push.example/new", opts.applicationServerKey);
+                    return currentSub;
+                  },
+                },
+              }
+            : undefined,
+      },
+    };
+    const realNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { value: fakeNavigator, configurable: true, writable: true });
+    const realNotification = g.Notification;
+    const realPushManager = (dom.window as Record<string, unknown>).PushManager;
+    (dom.window as Record<string, unknown>).PushManager = realPushManager ?? function PushManager() {};
+    const permissionStub = { get permission() { return permission; } };
+    g.Notification = permissionStub;
+    (dom.window as Record<string, unknown>).Notification = permissionStub;
+    const realFetch = g.fetch;
+    g.fetch = (async (input: RequestInfo | URL, init?: { method?: string; body?: string; cache?: string }) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/push/subscribe") && method === "GET") {
+        gets++;
+        return { ok: true, status: 200, json: async () => serverConfig } as never;
+      }
+      if (url.endsWith("/api/push/subscribe") && method === "POST") {
+        posts.push({ body: String(init?.body ?? ""), cache: init?.cache });
+        return { ok: true, status: 200, json: async () => ({ ok: true }) } as never;
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    }) as unknown as typeof fetch;
+
+    try {
+      // 1. Server forgot a live subscription: re-register it, touch nothing else.
+      unsubscribed = [];
+      subscribedWith = [];
+      posts = [];
+      gets = 0;
+      currentSub = makeSub("https://push.example/keep", bytes("vapid-public-key-A"));
+      check((await syncPushRegistration()) === "synced", "a subscription the server has forgotten is re-registered");
+      check(posts.length === 1 && posts[0].body.includes("https://push.example/keep"), "…with one POST carrying the existing endpoint", posts.map((p) => p.body).join("|"));
+      check(unsubscribed.length === 0 && subscribedWith.length === 0, "…and without disturbing the browser's subscription");
+      check(posts[0]?.cache === "no-store", "…and not from a cache: a stale 200 would look like a successful re-registration");
+
+      // 2. The rotation case.
+      unsubscribed = [];
+      subscribedWith = [];
+      posts = [];
+      currentSub = makeSub("https://push.example/stale", bytes("vapid-public-key-OLD"));
+      check((await syncPushRegistration()) === "synced", "a subscription from before a VAPID rotation is repaired");
+      check(unsubscribed.length === 1 && unsubscribed[0] === "https://push.example/stale", "…the undeliverable one is dropped first", unsubscribed.join(","));
+      check(subscribedWith.length === 1 && pushKeysMatch(subscribedWith[0], KEY_A), "…and re-created against the CURRENT key");
+      check(posts.length === 1 && posts[0].body.includes("https://push.example/new"), "…then the fresh subscription is what gets registered");
+
+      // 3. The user never granted: no network at all, so no surprise prompts.
+      unsubscribed = [];
+      posts = [];
+      gets = 0;
+      permission = "denied";
+      currentSub = makeSub("https://push.example/keep", bytes("vapid-public-key-A"));
+      check((await syncPushRegistration()) === "none", "a user who declined notifications is left completely alone");
+      check(gets === 0 && posts.length === 0, "…no request is even made for them", `gets=${gets} posts=${posts.length}`);
+      permission = "granted";
+
+      // 4. Deployment without VAPID keys: the toggle stays hidden, nothing churns.
+      posts = [];
+      subscribedWith = [];
+      serverConfig = { enabled: false, publicKey: null };
+      check((await syncPushRegistration()) === "disabled", "with push unconfigured the sync gives up instead of failing loudly");
+      check(posts.length === 0 && subscribedWith.length === 0, "…and creates no subscription against a key that cannot sign anything");
+      serverConfig = { enabled: true, publicKey: KEY_A };
+
+      // 5. No local subscription: there is nothing to repair.
+      posts = [];
+      currentSub = null;
+      check((await syncPushRegistration()) === "none", "a browser with no subscription is not subscribed by a background path");
+      check(posts.length === 0, "…and nothing is registered on the server");
+
+      // 6. A dead API must not surface as an app error.
+      posts = [];
+      currentSub = makeSub("https://push.example/keep", bytes("vapid-public-key-A"));
+      const realFetch2 = g.fetch;
+      g.fetch = (async () => {
+        throw new TypeError("fetch failed");
+      }) as unknown as typeof fetch;
+      // The config read is what fails, and an unreachable server is answered the
+      // same way as an unconfigured one — quietly, because the next load tries
+      // again. Inventing a fifth outcome here would only give the caller a new way
+      // to get it wrong.
+      check((await syncPushRegistration()) === "disabled", "an unreachable server is as quiet as an unconfigured one, never a throw at app start");
+      g.fetch = realFetch2;
+      pushEnabledOnBrowser = false;
+      check((await syncPushRegistration()) === "none", "and a browser without a registered worker is not touched");
+      pushEnabledOnBrowser = true;
+    } finally {
+      g.fetch = realFetch;
+      g.Notification = realNotification;
+      (dom.window as Record<string, unknown>).Notification = realNotification;
+      if (realPushManager === undefined) delete (dom.window as Record<string, unknown>).PushManager;
+      else (dom.window as Record<string, unknown>).PushManager = realPushManager;
+      if (realNavigator) Object.defineProperty(globalThis, "navigator", realNavigator);
+    }
+
+    const src = readFileSync(new URL("../app/(app)/page.tsx", import.meta.url), "utf8");
+    check(
+      /useEffect\(\(\) => \{\s*void syncPushRegistration\(\);/.test(src),
+      "the repair actually runs: the authenticated shell calls it once per load"
+    );
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

@@ -265,10 +265,17 @@ through `scripts/vercel-migrate.mjs` so a deploy migrates before it serves.
 
 ## 16. Honest remaining issues, and the scores
 
-1. **CI is not running.** `.github/workflows/ci.yml` is complete (install, typecheck, lint,
-   migrations, schema parity, limits, verify, ui-verify, auth, route audit, security scan, build,
-   build-output, four e2e suites against a booted server) but this agent cannot push
-   `.github/**` — the file is on disk and in `.git/info/exclude`. A human has to add it once.
+1. **CI is not running.** The workflow is complete (install, typecheck, lint, migrations, schema
+   parity, limits, verify, ui-verify, auth, route audit, security scan, build, build-output, four
+   e2e suites against a booted server), and the block is a platform rule rather than an
+   inconvenience: committing it and pushing produced
+   `! [remote rejected] refusing to allow a GitHub App to create or update workflow
+   '.github/workflows/ci.yml' without 'workflows' permission`. That was re-tested during Phase 18
+   rather than assumed — and it is why the file is now committed at `docs/ci.yml` instead of only
+   living at `.github/workflows/ci.yml`, where a mid-project sandbox reset had already deleted it
+   once. `cp docs/ci.yml .github/workflows/ci.yml` installs it; §26 of the harness fails if the
+   two differ, so an installed gate cannot drift from the documented one. A human with the
+   `workflows` permission still has to commit it at the real path once.
 2. **History for Phases 1–12 is one commit.** A sandbox reset destroyed `.git` mid-project; that
    work exists as snapshot `0d0909a`, so per-phase bisect/revert is impossible for those phases
    (13–17 are individual commits).

@@ -132,6 +132,10 @@ Everything an operator needs, in `docs/`:
 | [`DEPENDENCIES.md`](docs/DEPENDENCIES.md) | Every dependency and why it is installed, what was removed, and the advisories accepted with reasons |
 | [`HARDENING_PLAN.md`](docs/HARDENING_PLAN.md) | The production-hardening plan, phase by phase, with what each phase verified |
 | [`HARDENING_REPORT.md`](docs/HARDENING_REPORT.md) | The finished hardening report: exact test results, every environment variable, what was and was not verified, and the honest score per subsystem |
+| [`ci.yml`](docs/ci.yml) | The CI pipeline itself (typecheck → lint → migrations → parity → limits → all five suites → prod-dependency audit → build → four e2e suites). Copied to `.github/workflows/ci.yml` by a human, because a GitHub App is not allowed to write workflow files |
+
+`cp docs/ci.yml .github/workflows/ci.yml` installs the gate; `npm run verify` fails if the two
+ever differ, so a working tree cannot run a CI file that is not the documented one.
 
 Environment variables all live in [`.env.example`](.env.example), which links to the
 doc that explains each one. `npm run verify` fails if any of those links stops

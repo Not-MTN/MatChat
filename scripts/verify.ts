@@ -5532,7 +5532,7 @@ async function main() {
 
     // The reverse direction: a variable in .env.example that nothing reads is a
     // rename that silently disabled a feature.
-    const everything = [...referrers, ".github/workflows/ci.yml", "vercel.json", "package.json"]
+    const everything = [...referrers, "docs/ci.yml", "vercel.json", "package.json"]
       .filter((f) => existsSync(join(ROOT, f)))
       .map((f) => read(f))
       .join("\n");
@@ -5653,13 +5653,46 @@ async function main() {
     check(misplaced.length === 0, "types packages and drizzle-kit live in devDependencies", misplaced.join(", "));
     check(pkg.overrides?.nanoid !== undefined, "the nanoid override is still present", "GHSA-2v37-7h3g-55p8");
 
-    // The CI gate that keeps the production tree honest.
-    const ci = read(".github/workflows/ci.yml");
+    // The CI gate that keeps the production tree honest. The workflow lives at
+    // docs/ci.yml rather than .github/workflows/ because GitHub refuses to let a
+    // GitHub App write workflow files, so a working-tree copy at the real path is
+    // both unpushable and — as a sandbox reset proved the hard way — deletable.
+    // The template is the committed promise; the installed copy may not disagree.
+    const ci = read("docs/ci.yml");
     check(
       ci.includes("npm audit --omit=dev --audit-level=high"),
       "CI audits the production dependency tree at high and above",
       "removing this line is how a high severity dependency becomes permanent"
     );
+    for (const step of [
+      "npm run typecheck",
+      "npm run lint",
+      "npm run check:migrations",
+      "npm run verify:schema",
+      "npm run verify:limits",
+      "npm run verify\n",
+      "npm run verify:ui",
+      "npm run verify:auth",
+      "npm run audit:routes",
+      "npm run audit:security",
+      "npm run build",
+      "npm run check:build",
+      "scripts/e2e-smoke.sh",
+      "scripts/e2e-features.sh",
+      "scripts/e2e-uploads.sh",
+      "scripts/e2e-recovery.sh",
+    ]) {
+      check(ci.includes(step), `CI runs ${step.trim()}`, "a suite a workflow does not run is a suite nobody runs twice");
+    }
+    const body = (text: string) => text.slice(text.indexOf("name: CI"));
+    if (existsSync(join(ROOT, ".github/workflows/ci.yml"))) {
+      const installed = read(".github/workflows/ci.yml");
+      check(
+        installed.includes("name: CI") && body(installed).trimEnd() === body(ci).trimEnd(),
+        "an installed .github/workflows/ci.yml is the committed template, not a fork of it",
+        "cp docs/ci.yml .github/workflows/ci.yml — a gate that drifted from its docs is two gates"
+      );
+    }
   }
 
 

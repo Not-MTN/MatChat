@@ -77,6 +77,13 @@ export const sendMessageSchema = z
       .optional(),
     type: z.enum(["text", "photo", "video", "audio", "voice", "video_message", "document", "sticker", "gif"]).optional(),
     replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
+    /**
+     * Post this message inside a thread. Any message id in the thread works — the
+     * server flattens a nested target to its root (see `resolveThreadRoot`) — so the
+     * client never has to track which message opened the conversation, and a stale
+     * or hand-edited payload cannot create a thread within a thread.
+     */
+    parentMessageId: z.uuid("parentMessageId must be a valid message id").nullable().optional(),
     attachments: z.array(attachmentMetaSchema).max(30).optional(),
     /**
      * Timed / self-destructing media: how long the content stays viewable once
@@ -149,6 +156,15 @@ export const listMessagesQuerySchema = z
   .object({
     chatId: z.uuid("chatId must be a valid chat id"),
     limit: z.coerce.number().int().min(1).max(MAX_MESSAGES_PER_PAGE).optional(),
+    /**
+     * `rootOnly=1` returns the chat's line of top-level messages only: the bubbles
+     * the thread panel shows. Without it a page includes thread replies inline,
+     * which is what the export and the unread-badge paths need.
+     */
+    rootOnly: z
+      .union([z.literal("1"), z.literal("0"), z.boolean()])
+      .optional()
+      .transform((v) => v === "1" || v === true),
     /** Keyset cursor for polling: only messages newer than this are returned. */
     after: z.iso.datetime("after must be an ISO-8601 timestamp").optional(),
     /** Id of the cursor message; breaks ties when timestamps are identical. */
@@ -487,6 +503,24 @@ export const messageContextQuerySchema = z.object({
   chatId: z.uuid("chatId must be a valid chat id"),
   messageId: z.uuid("messageId must be a valid message id"),
   radius: z.coerce.number().int().min(1).max(MAX_MESSAGES_PER_PAGE).optional(),
+});
+
+/**
+ * GET /api/messages/thread — one thread: its root, a page of replies, the total.
+ *
+ * `limit` bounds the reply page; the root is always returned even when the page is
+ * empty, because "there are no replies yet" is a state the panel has to render (the
+ * composer is inside it) rather than an error.
+ */
+export const threadQuerySchema = z.object({
+  rootId: z.uuid("rootId must be a valid message id"),
+  limit: z.coerce.number().int().min(1).max(MAX_MESSAGES_PER_PAGE).optional(),
+  /** Keyset cursor for older replies inside the thread. */
+  before: z.iso.datetime("before must be an ISO-8601 timestamp").optional(),
+  beforeId: z.uuid("beforeId must be a valid message id").optional(),
+}).refine((v) => (v.before == null) === (v.beforeId == null), {
+  message: "before and beforeId must be provided together",
+  path: ["before"],
 });
 
 /** Edit a saved contact's private nickname/note. */

@@ -2,7 +2,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ActivityKind } from "./realtime";
-import { mergeMessages, type MessageRow } from "./chat-format";
+import { mergeMessages, type MessageRow, type ThreadPage } from "./chat-format";
 
 /**
  * Browser side of realtime: ONE EventSource for the whole tab.
@@ -251,10 +251,34 @@ export function useRealtimeSync(queryClient: QueryClient) {
         isMessageRow(frame.message)
       ) {
         const incoming = frame.message;
-        queryClient.setQueryData<MessageRow[]>(["messages", frame.chatId], (prev) => {
-          if (!prev) return prev;
-          return mergeMessages(prev, [incoming]);
-        });
+        if (incoming.parentMessageId) {
+          // A reply belongs to its thread, not to the chat line: the line is roots
+          // only, so merging this row in would paint a bubble for the sender that
+          // nobody else's client will ever show, and drop it again on the next
+          // poll. The thread page gets it, and only if the panel is open with that
+          // page cached — a closed panel fetches fresh when it opens.
+          queryClient.setQueryData<ThreadPage>(
+            ["thread", frame.chatId, incoming.parentMessageId, ""],
+            (prev) =>
+              prev
+                ? {
+                    ...prev,
+                    replies: mergeMessages(prev.replies, [incoming]),
+                    // The total is the server's number; a locally-inserted reply
+                    // would be a lie by one the moment the page is refetched, so the
+                    // count is only advanced when this row is genuinely new.
+                    total: prev.replies.some((m) => m.id === incoming.id)
+                      ? prev.total
+                      : prev.total + 1,
+                  }
+                : prev
+          );
+        } else {
+          queryClient.setQueryData<MessageRow[]>(["messages", frame.chatId], (prev) => {
+            if (!prev) return prev;
+            return mergeMessages(prev, [incoming]);
+          });
+        }
       }
 
       // The chat list reflects every kind of change: new message previews,
@@ -273,6 +297,13 @@ export function useRealtimeSync(queryClient: QueryClient) {
         // already current; a background reconcile is enough.
         if (!isMessageRow(frame.message)) {
           void queryClient.invalidateQueries({ queryKey: ["messages", frame.chatId] });
+          // Edits, deletes and pins inside a thread arrive as a chat-level frame with
+          // no row, and a mounted panel must not keep showing the old text: prefix
+          // invalidation touches the threads of this chat that are actually open.
+          void queryClient.invalidateQueries({
+            queryKey: ["thread", frame.chatId],
+            refetchType: "active",
+          });
         }
       } else {
         // Fallback tick: we know something changed but not where. Refresh only
@@ -280,6 +311,10 @@ export function useRealtimeSync(queryClient: QueryClient) {
         // this cannot fan out into a request per chat ever opened.
         void queryClient.invalidateQueries({
           queryKey: ["messages"],
+          refetchType: "active",
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ["thread"],
           refetchType: "active",
         });
       }

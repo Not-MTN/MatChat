@@ -442,6 +442,15 @@ export function attachmentLabel(a: Pick<MessageAttachment, "type" | "filename" |
   }
 }
 
+/** One page of a thread: the root, its newest replies first-in-order, and the total. */
+export interface ThreadPage {
+  root: MessageRow;
+  /** Oldest-first, so the panel can render it like any other run of messages. */
+  replies: MessageRow[];
+  /** Every reply, deleted ones aside — larger than `replies.length` when there is an older page. */
+  total: number;
+}
+
 export interface MessageRow {
   id: string;
   chatId: string;
@@ -451,6 +460,18 @@ export interface MessageRow {
   /** text | photo | video | audio | voice | video_message | document */
   type: string;
   replyToId: string | null;
+  /**
+   * The thread's root when this row is a reply inside a thread, else null. Threads
+   * are flat: this never points at another reply, only at the message that opened
+   * the thread (and see `promoteThreadReplies` for what happens if that row dies).
+   */
+  parentMessageId: string | null;
+  /**
+   * Replies to this message, as the chat line sees it. Computed from the votes of
+   * the moment, never stored — a denormalised counter would need a trigger and would
+   * drift the first time a reply was deleted.
+   */
+  threadReplyCount: number;
   replyTo: MessageReplyPreview | null;
   reactions: MessageReactionSummary[];
   attachments: MessageAttachment[];

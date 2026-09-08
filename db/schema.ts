@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core/columns/common";
 import { bigint, boolean, customType, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 /**
@@ -253,6 +254,32 @@ export const messages = pgTable("messages", {
   content: text("content"),
   type: text("type").default("text").notNull(),
   replyToId: uuid("reply_to_id"),
+  /**
+   * Set when this row is a reply INSIDE a thread; the value is the thread's root.
+   *
+   * Threads are flat here on purpose. Nested replies would need a reader to follow
+   * a chain of parents to reconstruct one conversation, and the "how deep did this
+   * argument go" query would stop being an index seek. So a reply written inside a
+   * thread is attached to the root, and quoting a specific reply within the thread
+   * stays what `replyToId` is for — the two are different facts and are stored
+   * separately rather than overloaded onto one column.
+   *
+   * `SET NULL` on delete, not a cascade: hard-deleting the root — an expired
+   * self-destructing photo, a pruned service notice, a deleted account's message
+   * going out through a cascade — must not take other people's replies with it, and
+   * it must not strand them either. With the link cleared they become ordinary
+   * messages in the chat, where they can still be read. The database enforces that
+   * for every path, including the ones nobody writes an UPDATE into, which is the
+   * reason this is a constraint rather than a rule the data layer agrees to follow.
+   *
+   * The `AnyPgColumn` annotation is what lets a table reference itself here: with a
+   * bare `() => messages.id` the inferred type of `messages` cycles through its own
+   * column list, and the file stops typechecking.
+   */
+  parentMessageId: uuid("parent_message_id").references(
+    (): AnyPgColumn => messages.id,
+    { onDelete: "set null" }
+  ),
   editedAt: timestamp("edited_at", { withTimezone: true }),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
   /** Set when the message is pinned to the top of its chat. */
@@ -334,6 +361,16 @@ export const messages = pgTable("messages", {
   // partial WHERE lives in migration 0010 — drizzle's index builder does not
   // express partial indexes, so this declaration is the non-partial shadow of
   // it and drizzle-kit is not used to generate that migration.
+  /**
+   * The thread reader: "the replies to this root, in order". Leading on the parent
+   * is also what makes the FK check and the `parent_message_id is null` filter on
+   * the main line cheap.
+   */
+  threadIdx: index("messages_thread_idx").on(
+    table.parentMessageId,
+    table.createdAt.desc(),
+    table.id.desc()
+  ),
   unreadIdx: index("messages_unread_idx").on(table.chatId, table.senderId, table.createdAt),
   // Matches the pagination keyset exactly: newest-first within a chat.
   chatCreatedIdIdx: index("messages_chat_created_id_idx").on(

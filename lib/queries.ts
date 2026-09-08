@@ -609,7 +609,14 @@ async function unreadCountsFor(
         // Service notices ("Ben left") are context, not correspondence: they
         // must not raise an unread badge that the user cannot meaningfully
         // "reply" to.
+        //
+        // Thread replies are excluded for the same shape of reason, and this is a
+        // decision rather than an oversight: the chat line shows roots only, so a
+        // badge counting replies would promise unread content the reader cannot
+        // scroll to. The activity is not hidden — the chat surfaces at the top of
+        // the list, and the root's chip says how many replies are waiting.
         ne(messages.type, "system"),
+        isNull(messages.parentMessageId),
         sql`${messages.createdAt} > coalesce(${chatParticipants.lastReadAt}, to_timestamp(0))`
       )
     )
@@ -1559,6 +1566,8 @@ const messageSelect = {
   content: messages.content,
   type: messages.type,
   replyToId: messages.replyToId,
+  /** Set when this row is a reply inside a thread; see db/schema.ts. */
+  parentMessageId: messages.parentMessageId,
   editedAt: messages.editedAt,
   deletedAt: messages.deletedAt,
   pinnedAt: messages.pinnedAt,
@@ -1591,6 +1600,13 @@ type RawMessageRow = {
   content: string | null;
   type: string;
   replyToId: string | null;
+  parentMessageId: string | null;
+  /**
+   * Only present on the chat line's pages, where `pageSelect` folds it into the page
+   * query itself: the count of replies under this message, computed in the same
+   * statement rather than in a second round trip.
+   */
+  threadReplyCount?: number;
   editedAt: Date | null;
   deletedAt: Date | null;
   pinnedAt: Date | null;
@@ -1639,6 +1655,8 @@ function toMessageRow(
     replyTo?: RawReplyPreview | null;
     attachments?: MessageRow["attachments"];
     viewCount?: number | null;
+    /** How many replies this message has, when it is the root of a thread. */
+    threadReplyCount?: number;
     /** Who is reading this row — the only viewer allowed to see `clientKey`. */
     viewerId?: string;
   } = {}
@@ -1662,6 +1680,7 @@ function toMessageRow(
           deletedAt: opts.replyTo.deletedAt?.toISOString() ?? null,
         }
       : null,
+    threadReplyCount: opts.threadReplyCount ?? m.threadReplyCount ?? 0,
     reactions: opts.reactions ?? [],
     attachments: opts.attachments ?? [],
     viewCount: opts.viewCount ?? null,
@@ -1766,6 +1785,7 @@ async function hydrateMessages(
       replyTo: row.replyToId ? replyMap.get(row.replyToId) ?? null : null,
       attachments: attachmentMap.get(row.id) ?? [],
       viewCount: viewMap.get(row.id) ?? null,
+      threadReplyCount: row.threadReplyCount,
       viewerId: currentUserId,
     });
     // Timed media that nobody has opened yet: withhold the attachment bytes
@@ -1799,22 +1819,60 @@ async function hydrateMessages(
 }
 
 /** Newest `limit` messages of a chat, returned oldest-first for rendering. */
+/**
+ * What a paged read of a chat should contain.
+ *
+ * `rootOnly` is opt-in, and deliberately so. The chat window wants the line of
+ * top-level messages; *every other reader in the app* — export, search, the chat
+ * list preview, an admin snapshot — must keep seeing thread replies, because a
+ * reply that only exists inside a thread is still a message in that chat. Flipping
+ * the default would have quietly deleted those rows from history for features that
+ * were not part of this change, which is the exact failure mode a flag avoids.
+ */
+export type ThreadReadOptions = { rootOnly?: boolean };
+
+function threadScope(opts: ThreadReadOptions) {
+  return opts.rootOnly ? [isNull(messages.parentMessageId)] : [];
+}
+
+/**
+ * The page's select list.
+ *
+ * The chat line is the only reader that needs reply counts (a chip is meaningless on a
+ * page that already shows the replies), and it gets them as a correlated subquery
+ * inside the page statement rather than a second query: the line is the hottest read
+ * in the app, `verify.ts` pins its statement count, and `messages_thread_idx` makes
+ * each probe an index seek. A batched `GROUP BY` after the page would have been the
+ * same work with an extra round trip in front of it.
+ */
+function pageSelect(opts: ThreadReadOptions) {
+  if (!opts.rootOnly) return messageSelect;
+  return {
+    ...messageSelect,
+    threadReplyCount: sql<number>`(
+      select count(*)::int from messages reply
+      where reply.parent_message_id = ${messages.id} and reply.deleted_at is null
+    )`,
+  };
+}
+
 export async function listMessages(
   db: Db,
   chatId: string,
   currentUserIdOrLimit: string | number = "",
-  limit: number = DEFAULT_MESSAGES_PER_PAGE
+  limit: number = DEFAULT_MESSAGES_PER_PAGE,
+  opts: ThreadReadOptions = {}
 ): Promise<MessageRow[]> {
   const currentUserId = typeof currentUserIdOrLimit === "string" ? currentUserIdOrLimit : "";
   const effectiveLimit = typeof currentUserIdOrLimit === "number" ? currentUserIdOrLimit : limit;
   const capped = normalizeLimit(effectiveLimit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
 
   const rows = await db
-    .select(messageSelect)
+    .select(pageSelect(opts))
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
     .innerJoin(chats, eq(chats.id, messages.chatId))
-    .where(eq(messages.chatId, chatId))
+    .where(and(eq(messages.chatId, chatId), ...threadScope(opts)))
     .orderBy(desc(messages.createdAt))
     .limit(capped);
 
@@ -1991,20 +2049,22 @@ export async function listMessagesBefore(
   chatId: string,
   currentUserId: string,
   before: { createdAt: string; id: string },
-  limit: number = DEFAULT_MESSAGES_PER_PAGE
+  limit: number = DEFAULT_MESSAGES_PER_PAGE,
+  opts: ThreadReadOptions = {}
 ): Promise<MessageRow[]> {
   const capped = normalizeLimit(limit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
   const cursorTime = new Date(before.createdAt);
 
   const rows = await db
-    .select(messageSelect)
+    .select(pageSelect(opts))
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
     .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(
       and(
         eq(messages.chatId, chatId),
-        sql`(${messages.createdAt}, ${messages.id}) < (${cursorTime}, ${before.id})`
+        sql`(${messages.createdAt}, ${messages.id}) < (${cursorTime}, ${before.id})`,
+        ...threadScope(opts)
       )
     )
     .orderBy(desc(messages.createdAt), desc(messages.id))
@@ -2018,7 +2078,8 @@ export async function listMessagesSince(
   chatId: string,
   currentUserIdOrAfter: string | { createdAt: string; id: string },
   afterOrLimit?: { createdAt: string; id: string } | number,
-  limit: number = DEFAULT_MESSAGES_PER_PAGE
+  limit: number = DEFAULT_MESSAGES_PER_PAGE,
+  opts: ThreadReadOptions = {}
 ): Promise<MessageRow[]> {
   const currentUserId = typeof currentUserIdOrAfter === "string" ? currentUserIdOrAfter : "";
   const after = typeof currentUserIdOrAfter === "string"
@@ -2029,14 +2090,15 @@ export async function listMessagesSince(
   const cursorTime = new Date(after.createdAt);
 
   const rows = await db
-    .select(messageSelect)
+    .select(pageSelect(opts))
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
     .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(
       and(
         eq(messages.chatId, chatId),
-        sql`(${messages.createdAt}, ${messages.id}) > (${cursorTime}, ${after.id})`
+        sql`(${messages.createdAt}, ${messages.id}) > (${cursorTime}, ${after.id})`,
+        ...threadScope(opts)
       )
     )
     .orderBy(messages.createdAt, messages.id)
@@ -2065,6 +2127,12 @@ export type CreateMessageOptions = {
   /** Message.type — defaults to "text". */
   type?: string;
   replyToId?: string | null;
+  /**
+   * The thread this row belongs to, by ROOT id. The caller is responsible for
+   * flattening it: pass the root, not the message being quoted, and not a reply
+   * inside the thread (see the column's note in db/schema.ts).
+   */
+  parentMessageId?: string | null;
   attachments?: NewAttachment[];
   /** Original author, when this row is a forwarded copy. */
   forwardedFrom?: string | null;
@@ -2157,6 +2225,7 @@ export async function createMessage(
       senderId,
       content,
       replyToId,
+      parentMessageId: options.parentMessageId ?? null,
       type,
       createdAt,
       forwardedFrom: options.forwardedFrom ?? null,
@@ -2283,6 +2352,121 @@ export async function restoreMessage(
  * does not. Never throws: storage cleanup is best-effort like ordinary message
  * deletion.
  */
+/**
+ * The message a thread reply should actually be attached to: the root.
+ *
+ * One lookup, one hop, and the rule lives here rather than in the composer: a client
+ * that posts `parentMessageId` = the reply it was quoting would create a thread
+ * inside a thread, which the schema says cannot exist and the UI has no way to render.
+ * Returning the root for a nested target is the difference between "we forbid that"
+ * (a 400 the user cannot act on) and "we read your intent" (a reply in the right
+ * place). `null` means the target does not exist or the sender cannot see it, which
+ * the route turns into the same 404 as any other invisible message.
+ */
+export async function resolveThreadRoot(
+  db: Db,
+  targetId: string,
+  currentUserId: string
+): Promise<{ rootId: string; chatId: string } | null> {
+  const [row] = await db
+    .select({ id: messages.id, chatId: messages.chatId, parentMessageId: messages.parentMessageId })
+    .from(messages)
+    .innerJoin(
+      chatParticipants,
+      and(eq(chatParticipants.chatId, messages.chatId), eq(chatParticipants.userId, currentUserId))
+    )
+    .where(eq(messages.id, targetId))
+    .limit(1);
+  if (!row) return null;
+  if (!row.parentMessageId) return { rootId: row.id, chatId: row.chatId };
+
+  const [root] = await db
+    .select({ id: messages.id, chatId: messages.chatId })
+    .from(messages)
+    .innerJoin(
+      chatParticipants,
+      and(eq(chatParticipants.chatId, messages.chatId), eq(chatParticipants.userId, currentUserId))
+    )
+    .where(eq(messages.id, row.parentMessageId))
+    .limit(1);
+  // The FK makes a dangling parent impossible in stored data, so this branch only
+  // fires in the instant a root is being deleted underneath this request: the reply
+  // then starts its own thread rather than failing the send with a 500.
+  return root ? { rootId: root.id, chatId: root.chatId } : { rootId: row.id, chatId: row.chatId };
+}
+
+export type ThreadRead = { root: MessageRow; replies: MessageRow[]; total: number };
+
+/**
+ * One thread: its root, a page of replies (oldest-first) and the reply total.
+ *
+ * `null` means "you may not see this", which the route turns into a 404 rather than a
+ * 403: whether a given message id exists at all is the thing a stranger is not
+ * entitled to learn.
+ *
+ * The root and the page are hydrated together so a thread read costs the same
+ * handful of queries a chat page does — reactions, attachments, quoted previews and
+ * reply counts are all batched across both.
+ */
+export async function listThread(
+  db: Db,
+  rootId: string,
+  currentUserId: string,
+  opts: { before?: { createdAt: string; id: string } | null; limit?: number } = {}
+): Promise<ThreadRead | null> {
+  const capped = normalizeLimit(
+    opts.limit ?? DEFAULT_MESSAGES_PER_PAGE,
+    DEFAULT_MESSAGES_PER_PAGE,
+    MAX_MESSAGES_PER_PAGE
+  );
+
+  // The participant join is the authorization: a thread is a slice of a chat, so
+  // membership of the chat is exactly the right scope, and even the root's content
+  // is withheld from anyone who is not in it.
+  const [rawRoot] = await db
+    .select(messageSelect)
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
+    .innerJoin(
+      chatParticipants,
+      and(eq(chatParticipants.chatId, messages.chatId), eq(chatParticipants.userId, currentUserId))
+    )
+    .where(eq(messages.id, rootId))
+    .limit(1);
+  if (!rawRoot) return null;
+
+  const scoped = and(eq(messages.parentMessageId, rootId), isNull(messages.deletedAt));
+  const [replyRows, tallyRows] = await Promise.all([
+    db
+      .select(messageSelect)
+      .from(messages)
+      .innerJoin(users, eq(users.id, messages.senderId))
+      .innerJoin(chats, eq(chats.id, messages.chatId))
+      .where(
+        opts.before
+          ? and(
+              scoped,
+              sql`(${messages.createdAt}, ${messages.id}) < (${new Date(opts.before.createdAt)}, ${opts.before.id})`
+            )
+          : scoped
+      )
+      .orderBy(desc(messages.createdAt), desc(messages.id))
+      .limit(capped),
+    db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(messages)
+      .where(scoped),
+  ]);
+
+  const hydrated = await hydrateMessages(db, [rawRoot, ...replyRows.reverse()], currentUserId);
+  return {
+    root: hydrated[0],
+    replies: hydrated.slice(1),
+    total: Number((tallyRows as unknown as Array<{ n: number }>)[0]?.n ?? 0),
+  };
+}
+
 export async function expireTimedMedia(
   db: Db,
   chatId?: string
@@ -2310,6 +2494,9 @@ export async function expireTimedMedia(
       // A storage outage must not stop the clock — the rows still go.
       logger.warn("timed-media expiry sweep failed during a read", { code: "timed_expiry_failed", error: err });
     }
+    // The replies of a deleted root are kept and un-threaded by the FK on
+    // messages.parent_message_id (ON DELETE SET NULL), which is what puts them back
+    // in the line — nobody's message disappears because someone else's photo expired.
     await db.delete(messages).where(eq(messages.id, id));
   }
   return { removed: due.length, chatIds };
@@ -4152,6 +4339,10 @@ export async function pruneSystemMessages(db: Db, chatId: string): Promise<numbe
       )
     )
     .returning({ id: messages.id });
+  // A service notice can be the root of a thread — "who added whom" attracts a
+  // conversation of its own — and this is a sweep that deletes rows by itself, so the
+  // ON DELETE SET NULL on messages.parent_message_id is what keeps the replies
+  // reachable instead of parented to an id that no longer exists.
   return gone.length;
 }
 

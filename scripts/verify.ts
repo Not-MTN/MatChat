@@ -7473,6 +7473,260 @@ async function main() {
     return files;
   }
 
+  // ═─ 38. THREADS: ONE LEVEL DEEP, AND NOTHING INVISIBLE (Phase 18) ───────────
+  // A thread moves messages OUT of the line, so every check here is about a message
+  // being either visible or accounted for: the count, the export, the unread badge,
+  // and what happens to a reply when its root is hard-deleted under it.
+  section("38 · threads: flat by construction, and never a hole in the history");
+  {
+    const { createMessage, listMessages, listMessagesBefore, listThread, resolveThreadRoot } =
+      await import("@/lib/queries");
+
+    const [tA] = await db
+      .insert(schema.users)
+      .values({ email: "thread-a@example.com", username: "threada", name: "Ann Thread" } as any)
+      .returning({ id: schema.users.id });
+    const [tB] = await db
+      .insert(schema.users)
+      .values({ email: "thread-b@example.com", username: "threadb", name: "Bo Thread" } as any)
+      .returning({ id: schema.users.id });
+    const [tOutsider] = await db
+      .insert(schema.users)
+      .values({ email: "thread-out@example.com", username: "threadout", name: "Out" } as any)
+      .returning({ id: schema.users.id });
+    const [tChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Threaded room" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [tA.id, tB.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: tChat.id, userId: uid } as any);
+    }
+
+    // Something older, so that paging backwards through the line has somewhere to
+    // go — a page that is empty proves nothing about the filter.
+    const beforeRoot = await createMessage(db, tChat.id, tB.id, "anyone around this week?");
+    const root = await createMessage(db, tChat.id, tA.id, "which date works for everyone?");
+    const r1 = await createMessage(db, tChat.id, tB.id, "friday", {
+      parentMessageId: root.id,
+    });
+    const r2 = await createMessage(db, tChat.id, tA.id, "friday works, saturday not", {
+      parentMessageId: root.id,
+      replyToId: r1.id,
+    });
+
+    const line = await listMessages(db, tChat.id, tA.id, 50, { rootOnly: true });
+    check(
+      line.map((m) => m.id).join(",") === `${beforeRoot.id},${root.id}`,
+      "with rootOnly the chat's page drops threaded replies — that is the whole point of the feature",
+      line.map((m) => m.id).join(",")
+    );
+    check(
+      line[0].threadReplyCount === 0,
+      "…a message with no thread gets a zero, not a missing field the UI has to guess about"
+    );
+    check(
+      line[1].threadReplyCount === 2,
+      "…and the root carries the count that tells the reader the replies exist",
+      String(line[1].threadReplyCount)
+    );
+    const all = await listMessages(db, tChat.id, tA.id, 50, { rootOnly: false });
+    check(
+      all.length === 4,
+      "…and with the flag off the same reader sees everything, which is what export and search rely on",
+      String(all.length)
+    );
+
+    const lineOlder = await listMessagesBefore(
+      db,
+      tChat.id,
+      tA.id,
+      { createdAt: root.createdAt, id: root.id },
+      50,
+      { rootOnly: true }
+    );
+    check(
+      lineOlder.map((m) => m.id).join(",") === beforeRoot.id,
+      "and paging back through history keeps the same rule: replies never surface in the line",
+      lineOlder.map((m) => m.id).join(",")
+    );
+
+    const thread = await listThread(db, root.id, tA.id, {});
+    check(
+      !!thread && thread.root.id === root.id && thread.replies.length === 2 && thread.total === 2,
+      "the thread read returns the root, its replies oldest-first, and the total"
+    );
+    check(
+      !!thread && thread.replies.map((m) => m.id).join(",") === `${r1.id},${r2.id}`,
+      "…in the order they were written, not the order they were fetched"
+    );
+    check(
+      !!thread && thread.replies[1].replyTo?.id === r1.id,
+      "…and a reply inside a thread still quotes the row it answers — quoting and threading are separate facts"
+    );
+
+    const outsiderView = await listThread(db, root.id, tOutsider.id, {});
+    check(outsiderView === null, "a non-member cannot read the thread, not even the root");
+
+    // A reply to a reply joins the ROOT's thread. The client could send the root, and
+    // usually will; the server flattens anyway, because a nested thread is a shape the
+    // schema permits and no UI can render.
+    const nested = await resolveThreadRoot(db, r2.id, tA.id);
+    check(
+      !!nested && nested.rootId === root.id && nested.chatId === tChat.id,
+      "aiming at a reply inside a thread flattens to the thread's root",
+      JSON.stringify(nested)
+    );
+    const direct = await resolveThreadRoot(db, root.id, tA.id);
+    check(!!direct && direct.rootId === root.id, "…and aiming at the root stays at the root");
+    check(
+      (await resolveThreadRoot(db, root.id, tOutsider.id)) === null,
+      "…and an outsider cannot use it to test whether an id exists in somebody else's chat"
+    );
+
+    const nestedRow = await createMessage(db, tChat.id, tB.id, "friday it is", {
+      parentMessageId: root.id,
+    });
+    const afterNested = await listThread(db, root.id, tA.id, {});
+    check(
+      !!afterNested && afterNested.total === 3 && afterNested.replies[2].id === nestedRow.id,
+      "…so the new message lands in the one thread, and the count follows"
+    );
+
+    // Backwards paging inside a thread uses the same keyset shape as the chat line.
+    const olderPage = await listThread(db, root.id, tA.id, {
+      before: { createdAt: afterNested!.replies[2].createdAt, id: afterNested!.replies[2].id },
+      limit: 50,
+    });
+    check(
+      !!olderPage && olderPage.replies.map((m) => m.id).join(",") === `${r1.id},${r2.id}`,
+      "a cursor inside the thread returns the earlier replies, not a shifted window",
+      olderPage?.replies.map((m) => m.id).join(",")
+    );
+    check(
+      !!olderPage && olderPage.total === 3,
+      "…while the total stays the whole thread, which is how the UI knows to offer 'earlier'"
+    );
+
+    /*
+     * A reply is unread content in the chat that nobody can scroll past, so the badge
+     * must not count it — but the chat still moves, because the activity is real. That
+     * asymmetry is deliberate, and both halves are asserted: a badge counting an
+     * invisible reply and a chat that looks dead while a thread is on fire are the two
+     * ways this feature could be wrong in opposite directions.
+     */
+    {
+      const { listChatsForUser } = await import("@/lib/queries");
+      const [freshA] = await db
+        .insert(schema.users)
+        .values({ email: "thread-c@example.com", username: "threadc", name: "Cy" } as any)
+        .returning({ id: schema.users.id });
+      const [freshB] = await db
+        .insert(schema.users)
+        .values({ email: "thread-d@example.com", username: "threadd", name: "Dee" } as any)
+        .returning({ id: schema.users.id });
+      const [freshChat] = await db
+        .insert(schema.chats)
+        .values({ type: "group", name: "Badge room" } as any)
+        .returning({ id: schema.chats.id });
+      for (const uid of [freshA.id, freshB.id]) {
+        await db
+          .insert(schema.chatParticipants)
+          .values({ chatId: freshChat.id, userId: uid, lastReadAt: null } as any);
+      }
+      const fRoot = await createMessage(db, freshChat.id, freshA.id, "root for the badge");
+      await db
+        .update(schema.chatParticipants)
+        .set({ lastReadAt: new Date(fRoot.createdAt) })
+        .where(and(eq(schema.chatParticipants.chatId, freshChat.id), eq(schema.chatParticipants.userId, freshB.id)));
+      await createMessage(db, freshChat.id, freshA.id, "reply that must not raise a badge", {
+        parentMessageId: fRoot.id,
+      });
+
+      const seen = await listChatsForUser(db, freshB.id);
+      const row = seen.find((c) => c.id === freshChat.id);
+      check(!!row && row.unreadCount === 0, "a reply inside a thread raises no unread badge on the chat", `unread=${row?.unreadCount}`);
+      check(
+        !!row && !!row.lastMessageAt && new Date(row.lastMessageAt) > new Date(fRoot.createdAt),
+        "…and the chat still surfaces as active, because somebody did write something"
+      );
+    }
+
+    /*
+     * A hard-deleted root must not strand its replies. This is the case no application
+     * code can be trusted with — a cascade from a deleted account, a sweep that batched
+     * its deletes, a future path someone forgot about — so the assertion is that the
+     * CONSTRAINT does it: delete the row in raw SQL and watch the reply come back.
+     */
+    {
+      const doomed = await createMessage(db, tChat.id, tA.id, "root that will vanish");
+      const kid = await createMessage(db, tChat.id, tB.id, "reply outliving it", {
+        parentMessageId: doomed.id,
+      });
+      const beforeDelete = await db
+        .select({ parent: schema.messages.parentMessageId })
+        .from(schema.messages)
+        .where(eq(schema.messages.id, kid.id));
+      check(
+        String(beforeDelete[0]?.parent) === doomed.id,
+        "the reply is threaded while its root exists",
+        String(beforeDelete[0]?.parent)
+      );
+      await db.delete(schema.messages).where(eq(schema.messages.id, doomed.id));
+      const afterDelete = await db
+        .select({ parent: schema.messages.parentMessageId })
+        .from(schema.messages)
+        .where(eq(schema.messages.id, kid.id));
+      check(
+        afterDelete.length === 1 && afterDelete[0].parent === null,
+        "deleting the root clears the replies' parent on its own — ON DELETE SET NULL, not an UPDATE someone remembered to write",
+        String(afterDelete[0]?.parent)
+      );
+      const lineAfter = await listMessages(db, tChat.id, tA.id, 100, { rootOnly: true });
+      check(
+        lineAfter.some((m) => m.id === kid.id),
+        "…and the reply is therefore readable in the line rather than parented to nothing"
+      );
+      const threadOfGone = await listThread(db, doomed.id, tA.id, {});
+      check(threadOfGone === null, "…and the dead thread is simply gone, with no half-page to render");
+    }
+
+    // A soft-deleted reply stops counting, but the thread still reads.
+    {
+      const { softDeleteMessage } = await import("@/lib/queries");
+      await softDeleteMessage(db, r2.id, tA.id);
+      const afterDelete = await listMessages(db, tChat.id, tA.id, 50, { rootOnly: true });
+      check(
+        afterDelete.find((m) => m.id === root.id)?.threadReplyCount === 2,
+        "a soft-deleted reply stops counting, because a chip that opens to a shorter list is a lie",
+        String(afterDelete.find((m) => m.id === root.id)?.threadReplyCount)
+      );
+      const threadAfter = await listThread(db, root.id, tA.id, {});
+      check(
+        !!threadAfter && !threadAfter.replies.some((m) => m.id === r2.id),
+        "…and the deleted row is out of the thread page too — one rule, both readers"
+      );
+    }
+
+    /*
+     * The route's own contract: the chat the body names is not trusted when a thread
+     * target is given, and a target from a chat the sender is not in is a 404. Both
+     * live in the handler, so they are asserted where they are written — the data layer
+     * above cannot make a route that forgot them safe.
+     */
+    const sendRoute = readFileSync(join(process.cwd(), "app/api/messages/route.ts"), "utf8");
+    check(
+      /resolveThreadRoot\(db, parentMessageId, user\.id\)/.test(sendRoute) &&
+        /Thread target not found/.test(sendRoute) &&
+        /root\.chatId !== chatId/.test(sendRoute),
+      "POST /api/messages resolves the thread target through the participant-checked helper and refuses a target from another chat"
+    );
+    check(
+      /rootOnly/.test(sendRoute) && /const scope = \{ rootOnly \};/.test(sendRoute),
+      "…and the line's GET passes the caller's flag instead of deciding it in the reader"
+    );
+
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages"]) {

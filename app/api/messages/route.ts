@@ -11,6 +11,7 @@ import {
   getMessageForUser,
   isParticipant,
   listMessages,
+  resolveThreadRoot,
   listMessagesBefore,
   listMessagesSince,
   mayPostInChat,
@@ -41,7 +42,7 @@ export async function GET(req: NextRequest) {
   const parsed = readQuery(req, listMessagesQuerySchema);
   if (!parsed.ok) return parsed.response;
 
-  const { chatId, limit, after, afterId, before, beforeId } = parsed.data;
+  const { chatId, limit, after, afterId, before, beforeId, rootOnly } = parsed.data;
 
   if (!(await isParticipant(db, chatId, user.id))) return forbidden();
 
@@ -54,12 +55,18 @@ export async function GET(req: NextRequest) {
     void Promise.all(expired.chatIds.map((cid) => notifyChat(db, cid, "message-update")));
   }
 
+  // `rootOnly` is the chat line's view: top-level messages, with each root carrying
+  // the count of replies the thread panel will show. Every other reader of these
+  // three queries — the export above all — leaves the flag off and still sees the
+  // replies, because they are messages in the chat and an export that quietly
+  // dropped them would be a smaller lie than an empty thread.
+  const scope = { rootOnly };
   const rows =
     after && afterId
-      ? await listMessagesSince(db, chatId, user.id, { createdAt: after, id: afterId }, limit)
+      ? await listMessagesSince(db, chatId, user.id, { createdAt: after, id: afterId }, limit, scope)
       : before && beforeId
-        ? await listMessagesBefore(db, chatId, user.id, { createdAt: before, id: beforeId }, limit)
-        : await listMessages(db, chatId, user.id, limit ?? DEFAULT_MESSAGES_PER_PAGE);
+        ? await listMessagesBefore(db, chatId, user.id, { createdAt: before, id: beforeId }, limit, scope)
+        : await listMessages(db, chatId, user.id, limit ?? DEFAULT_MESSAGES_PER_PAGE, scope);
 
   return NextResponse.json(rows);
 }
@@ -80,7 +87,8 @@ export async function POST(req: NextRequest) {
   const parsed = await readBody(req, sendMessageSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { chatId, content, type, replyToId, attachments, timedSeconds, clientKey } = parsed.data;
+  const { chatId, content, type, replyToId, parentMessageId, attachments, timedSeconds, clientKey } =
+    parsed.data;
 
   // Members of a DM/group may post; in a broadcast channel only the owner may;
   // a DM where either side has blocked the other accepts nothing from either.
@@ -105,6 +113,25 @@ export async function POST(req: NextRequest) {
     if (!replied || replied.chatId !== chatId) {
       return NextResponse.json({ error: "Reply target not found" }, { status: 404 });
     }
+  }
+
+  /*
+   * "Reply in thread" is a claim about a message in THIS chat, so it is checked as
+   * one: an id from a chat the sender is not in must not be able to attach their
+   * words to somebody else's conversation (or learn, by trial, that the id exists).
+   *
+   * The id is then flattened to the thread's root, and the reply lands in the chat
+   * the root lives in — not the chat id in the body, if they disagree. Silently
+   * correcting the chat would be its own bug, so a mismatch is a plain 400.
+   */
+  let threadRootId: string | null = null;
+  if (parentMessageId) {
+    const root = await resolveThreadRoot(db, parentMessageId, user.id);
+    if (!root) return NextResponse.json({ error: "Thread target not found" }, { status: 404 });
+    if (root.chatId !== chatId) {
+      return NextResponse.json({ error: "That message is in a different chat" }, { status: 400 });
+    }
+    threadRootId = root.rootId;
   }
 
   /*
@@ -156,6 +183,7 @@ export async function POST(req: NextRequest) {
     message = await createMessage(db, chatId, user.id, content?.trim() || null, {
       type: type ?? (attachments && attachments.length ? attachments[0].type : "text"),
       replyToId,
+      parentMessageId: threadRootId,
       attachments: attachments?.length ? attachments : undefined,
       timedSeconds: timedSeconds ?? null,
       clientKey: clientKey ?? null,

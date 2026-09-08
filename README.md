@@ -33,6 +33,13 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   Channel info (add/remove subscribers, rename) and unsubscribe at any time.
   Subscriber posting is blocked server-side.
 - Replies, edits, soft-delete, emoji **reactions**, categorized/searchable emoji picker
+- **Threads**: "Reply in thread" from a message's ⋯ menu (or the chip under a message
+  that already has one) opens a panel with the root at the top and its replies below,
+  and you answer there. Threads are one level deep — a reply to a reply joins the
+  original thread, so nothing is buried three clicks from where it was said — and the
+  chat line shows only the roots, with a count on each. Replies are not invisible:
+  they keep the chat at the top of your list, they arrive in your export and your
+  search results, and jumping to one from a notification opens the thread it lives in
 - **Pinned messages**: pin from a message's ⋯ menu or the chat's list entry, and a
   bar at the top of the thread jumps to the pinned message or unpins it. The pin is a
   link to the message, not a copy — an edited or deleted target stays honest instead

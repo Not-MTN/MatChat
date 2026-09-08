@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, TEMP_ID_PREFIX, isTempId, mergeMessages } from "@/lib/chat-format";
 import type {
+  ThreadPage,
   ActiveSession,
   ChannelDirectoryEntry,
   ChatLastMessage,
@@ -55,6 +56,14 @@ export const chatKeys = {
   userSearch: (term: string) => ["user-search", term] as const,
   messageSearch: (term: string) => ["message-search", term] as const,
   pinned: (chatId: string) => ["pinned", chatId] as const,
+  /**
+   * One thread page. Keyed by the CHAT as well as the root, so a realtime frame for
+   * the chat can invalidate every open thread of that chat with one prefix match —
+   * a root-keyed key alone would have to know which chat a root belongs to, which is
+   * the fact the client is trying to find out by fetching.
+   */
+  thread: (chatId: string, rootId: string, cursor: string) =>
+    ["thread", chatId, rootId, cursor] as const,
   me: ["me"] as const,
   userProfile: (userId: string) => ["user-profile", userId] as const,
   sessions: ["security", "sessions"] as const,
@@ -346,7 +355,10 @@ export function useMessages(chatId: string | null) {
         }
       }
 
-      const baseUrl = `/api/messages?chatId=${encodeURIComponent(chatId)}`;
+      // rootOnly: the chat line is the line of top-level messages. Replies live in
+      // their thread's panel, and merging them into this page would show them twice
+      // for anybody who has the panel open.
+      const baseUrl = `/api/messages?chatId=${encodeURIComponent(chatId)}&rootOnly=1`;
       const now = Date.now();
       const wanted = fullRefreshRequested.get(chatId) ?? false;
       if (wanted) fullRefreshRequested.delete(chatId);
@@ -441,7 +453,7 @@ export function useMessages(chatId: string | null) {
     loadingOlder.current = chatId;
     try {
       const url =
-        `/api/messages?chatId=${encodeURIComponent(chatId)}` +
+        `/api/messages?chatId=${encodeURIComponent(chatId)}&rootOnly=1` +
         `&before=${encodeURIComponent(oldest.createdAt)}` +
         `&beforeId=${encodeURIComponent(oldest.id)}`;
       const older = await getJson<MessageRow[]>(url);
@@ -465,6 +477,93 @@ export function useMessages(chatId: string | null) {
   return { ...query, loadOlder, hasMoreOlder };
 }
 
+/**
+ * One thread, and the paging that goes with it.
+ *
+ * The page a panel shows is the NEWEST replies — the conversation is ongoing, and
+ * opening a thread to read "what did I miss" means the end of it, not the start — so
+ * earlier pages are pulled by moving the cursor back, the same keyset shape the chat
+ * line uses. `loadOlderReplies` does that through `fetchQuery` rather than a second
+ * hook: the pages accumulate in the panel, and a cache entry per cursor means a
+ * scroll back and forth costs nothing the second time.
+ */
+export function useThread(chatId: string | null, rootId: string | null) {
+  const queryClient = useQueryClient();
+  const cursor = "";
+
+  const query = useQuery({
+    queryKey: chatKeys.thread(chatId ?? "", rootId ?? "", cursor),
+    enabled: !!chatId && !!rootId,
+    queryFn: () =>
+      getJson<ThreadPage>(
+        `/api/messages/thread?rootId=${encodeURIComponent(rootId!)}` +
+          `&limit=${DEFAULT_MESSAGES_PER_PAGE}`
+      ),
+  });
+
+  const loadOlderReplies = useCallback(async (): Promise<number> => {
+    if (!chatId || !rootId) return 0;
+    const page = queryClient.getQueryData<ThreadPage>(chatKeys.thread(chatId, rootId, ""));
+    const oldest = page?.replies[0];
+    if (!page || !oldest) return 0;
+
+    const older = await queryClient.fetchQuery({
+      queryKey: chatKeys.thread(chatId, rootId, oldest.createdAt + oldest.id),
+      queryFn: () =>
+        getJson<ThreadPage>(
+          `/api/messages/thread?rootId=${encodeURIComponent(rootId)}` +
+            `&limit=${DEFAULT_MESSAGES_PER_PAGE}` +
+            `&before=${encodeURIComponent(oldest.createdAt)}` +
+            `&beforeId=${encodeURIComponent(oldest.id)}`
+        ),
+      staleTime: 60_000,
+    });
+    if (older.replies.length === 0) return 0;
+
+    // Merge into the page the panel is rendering, rather than keeping a second list
+    // in component state: the panel reads one cache entry, an invalidation resets it
+    // to the newest page, and nothing can desynchronise between the two.
+    queryClient.setQueryData<ThreadPage>(chatKeys.thread(chatId, rootId, ""), (prev) =>
+      prev ? { ...prev, replies: [...older.replies, ...prev.replies] } : prev
+    );
+    return older.replies.length;
+  }, [chatId, queryClient, rootId]);
+
+  return { ...query, loadOlderReplies };
+}
+
+/**
+ * Apply a send-state change to the page the message actually lives on.
+ *
+ * A thread reply is not in the chat line — the line shows roots only, which is what
+ * `rootOnly` asks the server for — so an optimistic reply spliced into the line cache
+ * would be a bubble the sender can see and nobody else can, vanishing on the next
+ * refetch. Same rule as the server's: the row goes where its `parentMessageId` says.
+ *
+ * Callers pass the ROOT id as `parentMessageId`, which is what the panel and the
+ * message menu both know how to do; the server flattens anything else.
+ */
+function mutateSendPage(
+  queryClient: ReturnType<typeof useQueryClient>,
+  chatId: string,
+  parentMessageId: string | null | undefined,
+  transform: (rows: MessageRow[]) => MessageRow[]
+) {
+  if (!parentMessageId) {
+    queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+      transform(prev ?? [])
+    );
+    return;
+  }
+  const key = chatKeys.thread(chatId, parentMessageId, "");
+  const page = queryClient.getQueryData<ThreadPage>(key);
+  // No cached page means the panel is closed: there is nothing to reconcile, and the
+  // row will be there when it opens. Creating a partial page here would be a cache
+  // entry that looks complete and is not.
+  if (!page) return;
+  queryClient.setQueryData<ThreadPage>(key, { ...page, replies: transform(page.replies) });
+}
+
 /** Send a message and splice it into the thread without waiting for a poll. */
 export type AttachmentPayload = {
   type: string;
@@ -481,6 +580,8 @@ export type AttachmentPayload = {
 export type SendMessageInput = string | {
   content?: string;
   replyToId?: string | null;
+  /** Post into this thread (any message in it; the server flattens to the root). */
+  parentMessageId?: string | null;
   type?: string;
   attachments?: AttachmentPayload[];
   /** Timed/self-destructing media: seconds the content stays visible after open. */
@@ -664,6 +765,11 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
       const previous = queryClient.getQueryData<MessageRow[]>(key);
 
       const draft = typeof input === "string" ? { content: input } : input;
+      if (draft.parentMessageId) {
+        await queryClient.cancelQueries({
+          queryKey: chatKeys.thread(chatId, draft.parentMessageId, ""),
+        });
+      }
       const tempId = TEMP_ID_PREFIX + crypto.randomUUID();
       const now = new Date().toISOString();
       const attachments = draft.attachments ?? [];
@@ -674,6 +780,10 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
         content: draft.content?.trim() ? draft.content.trim() : null,
         type: draft.type ?? (attachments.length ? attachments[0].type : "text"),
         replyToId: draft.replyToId ?? null,
+        // A pending row is not in a thread view's cache, and the count is the
+        // server's business; both are placeholders the real row overwrites.
+        parentMessageId: draft.parentMessageId ?? null,
+        threadReplyCount: 0,
         replyTo: null,
         reactions: [],
         attachments: attachments.map((a, i) => ({
@@ -708,7 +818,10 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
         clientKey: draft.clientKey,
       };
 
-      queryClient.setQueryData<MessageRow[]>(key, (prev) => [...(prev ?? []), optimistic]);
+      mutateSendPage(queryClient, chatId, draft.parentMessageId, (rows) => [...rows, optimistic]);
+      // The chat list previews the newest message in a chat, thread replies
+      // included — activity is activity, and a chat whose only movement is in a
+      // thread still belongs at the top of the list.
       bumpChat(queryClient, chatId, now, {
         id: tempId,
         senderId: sender?.id ?? "",
@@ -721,21 +834,32 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
       });
       return { tempId, previous };
     },
-    onError: (_err, _input, context) => {
+    onError: (_err, input, context) => {
       if (!chatId || !context?.tempId) return;
-      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
-        updateMessageLocally(prev, context.tempId!, (message) => ({
+      const parentOnError = typeof input === "string" ? null : (input.parentMessageId ?? null);
+      mutateSendPage(queryClient, chatId, parentOnError, (rows) =>
+        updateMessageLocally(rows, context.tempId!, (message) => ({
           ...message,
           pending: false,
           failed: true,
-        }))
+        })) ?? rows
       );
     },
-    onSuccess: (message, _input, context) => {
+    onSuccess: (message, input, context) => {
       if (!chatId) return;
-      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
-        mergeMessages((prev ?? []).filter((m) => m.id !== context?.tempId), [message])
+      // Where the row lands is decided by the SERVER's answer: if the sender quoted a
+      // reply inside a thread, the server flattened that to the root, and the message
+      // belongs on the root's page rather than on a page for the id the client guessed.
+      const parent =
+        message.parentMessageId ?? (typeof input === "string" ? null : (input.parentMessageId ?? null));
+      mutateSendPage(queryClient, chatId, parent, (rows) =>
+        mergeMessages(rows.filter((m) => m.id !== context?.tempId), [message])
       );
+      if (!parent) {
+        queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+          mergeMessages((prev ?? []).filter((m) => m.id !== context?.tempId), [message])
+        );
+      }
       bumpChat(queryClient, chatId, message.createdAt);
     },
   });
@@ -753,6 +877,15 @@ export function useDiscardMessage(chatId: string | null) {
       if (!chatId) return;
       queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
         (prev ?? []).filter((m) => m.id !== messageId)
+      );
+      // A failed reply lives on a thread page, and the caller only knows the id —
+      // so every cached page of THIS chat is filtered. Ids are unique, which makes
+      // "remove it wherever it is" exact rather than a sweep that might hit a
+      // neighbour's row.
+      queryClient.setQueriesData<ThreadPage>(
+        { queryKey: ["thread", chatId] },
+        (page) =>
+          page ? { ...page, replies: page.replies.filter((m) => m.id !== messageId) } : page
       );
     },
     [queryClient, chatId]
@@ -2086,23 +2219,31 @@ export function useLoadMessageContext(chatId: string | null) {
   const queryClient = useQueryClient();
 
   return useCallback(
-    async (messageId: string): Promise<boolean> => {
-      if (!chatId) return false;
+    async (messageId: string): Promise<MessageRow | null> => {
+      if (!chatId) return null;
       const key = chatKeys.messages(chatId);
 
       const existing = queryClient.getQueryData<MessageRow[]>(key) ?? [];
-      if (existing.some((m) => m.id === messageId)) return true;
+      const already = existing.find((m) => m.id === messageId);
+      if (already) return already;
 
       try {
         const rows = await getJson<MessageRow[]>(
           `/api/messages/context?chatId=${encodeURIComponent(chatId)}` +
             `&messageId=${encodeURIComponent(messageId)}`
         );
-        if (rows.length === 0) return false;
-        queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(rows, prev ?? []));
-        return rows.some((m) => m.id === messageId);
+        if (rows.length === 0) return null;
+        // The row is returned whatever it is, but only top-level messages are spliced
+        // into the line: this cache holds the root-only page the server just filtered,
+        // and re-adding a reply here would put a bubble on screen that every other
+        // reader of this chat will not see — until the next poll quietly removed it.
+        const line = rows.filter((r) => !r.parentMessageId);
+        if (line.length > 0) {
+          queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(line, prev ?? []));
+        }
+        return rows.find((m) => m.id === messageId) ?? null;
       } catch {
-        return false;
+        return null;
       }
     },
     [chatId, queryClient]

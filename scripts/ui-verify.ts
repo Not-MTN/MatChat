@@ -12,6 +12,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import type { MessageRow } from "../lib/chat-format";
 
 // ── DOM first: React and the components read these at import time ────────────
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -4947,6 +4948,341 @@ async function main() {
     admin.root.unmount();
     modal.root.unmount();
     g.fetch = prevFetch as typeof fetch;
+  }
+
+  // ══ 33. THREADS IN THE BUBBLE AND THE PANEL (Phase 18) ══════════════════════
+  section("33. The thread chip and the thread panel (Phase 18)");
+
+  {
+    const { Bubble } = await import("../components/chat/MessageList");
+    const { ThreadPanel } = await import("../components/chat/ThreadPanel");
+
+    const mk = (over: Record<string, unknown> = {}) => ({
+      id: "m1",
+      chatId: "c1",
+      senderId: "u1",
+      content: "which date works for everyone?",
+      type: "text",
+      replyToId: null,
+      replyTo: null,
+      parentMessageId: null,
+      threadReplyCount: 0,
+      reactions: [],
+      attachments: [],
+      editedAt: null,
+      deletedAt: null,
+      pinnedAt: null,
+      forwardedFrom: null,
+      forwardedFromName: null,
+      isForwarded: false,
+      createdAt: "2026-09-08T10:00:00.000Z",
+      senderUsername: "ann",
+      senderName: "Ann",
+      senderImage: null,
+      timedSeconds: null,
+      timedOpenedAt: null,
+      pending: undefined,
+      ...over,
+    });
+    const bubble = (over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+      React.createElement(Bubble, {
+        message: mk(over),
+        mine: false,
+        group: true,
+        createdAt: "2026-09-08T10:00:00.000Z",
+        editedAt: null,
+        top: true,
+        continuesBelow: false,
+        reactActive: false,
+        moreActive: false,
+        onToggleReactionPicker: () => {},
+        onToggleMoreMenu: () => {},
+        onReact: () => {},
+        onJumpToMessage: () => {},
+        onRetry: () => {},
+        memberUsernames: new Set(["ann", "bo"]),
+        onMention: () => {},
+        onHashtag: () => {},
+        selectable: false,
+        selected: false,
+        onToggleSelect: () => {},
+        ...extra,
+      });
+
+    const opened: string[] = [];
+    const withChip = await render(
+      withProviders(bubble({ threadReplyCount: 3 }, { onOpenThread: (id: string) => opened.push(id) }))
+    );
+    const chipText = withChip.host.textContent ?? "";
+    check(
+      chipText.includes("3 replies") && chipText.includes("View thread"),
+      "a root with replies says how many there are, in the page where they are not shown"
+    );
+    const chip = Array.from(withChip.host.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("View thread")
+    ) as HTMLButtonElement | undefined;
+    check(!!chip, "…as a real control, not a decoration");
+    await act(async () => {
+      chip!.click();
+    });
+    check(opened.join(",") === "m1", "…and it asks for THIS message's thread", opened.join(","));
+    withChip.root.unmount();
+
+    const singular = await render(
+      withProviders(bubble({ threadReplyCount: 1 }, { onOpenThread: () => {} }))
+    );
+    check(
+      (singular.host.textContent ?? "").includes("1 reply") &&
+        !(singular.host.textContent ?? "").includes("1 replies"),
+      "one reply is '1 reply', because a chat app that can't count in English cannot be trusted to count anything"
+    );
+    singular.root.unmount();
+
+    const none = await render(withProviders(bubble({})));
+    check(
+      !(none.host.textContent ?? "").includes("View thread"),
+      "no replies means no chip — an empty thread you can open is an invitation to a dead end"
+    );
+    none.root.unmount();
+
+    const replyRow = await render(
+      withProviders(bubble({ parentMessageId: "m1", threadReplyCount: 0, content: "friday" }))
+    );
+    check(
+      (replyRow.host.textContent ?? "").includes("friday") &&
+        !(replyRow.host.textContent ?? "").includes("View thread"),
+      "a reply inside a thread offers no thread of its own — threads are one level deep, and the bubble says so by being quiet"
+    );
+    replyRow.root.unmount();
+
+    const noActions = await render(withProviders(bubble({}, { showActions: false })));
+    check(
+      !noActions.host.querySelector("[data-more-trigger], [data-react-trigger]"),
+      "showActions=false removes the id-anchored trigger buttons entirely (the panel needs this: two copies of one id cannot share a popover anchor)"
+    );
+    noActions.root.unmount();
+
+    // ── the panel ──────────────────────────────────────────────────────────────
+    const prevFetch = g.fetch as unknown;
+    const urls: string[] = [];
+    const rootRow = mk({ id: "root1" });
+    const r1 = mk({
+      id: "rep1",
+      senderId: "u2",
+      senderName: "Bo",
+      senderUsername: "bo",
+      parentMessageId: "root1",
+      content: "friday",
+      createdAt: "2026-09-08T10:01:00.000Z",
+    });
+    const r2 = mk({
+      id: "rep2",
+      content: "friday works, saturday not",
+      parentMessageId: "root1",
+      createdAt: "2026-09-08T10:02:00.000Z",
+      replyToId: "rep1",
+      replyTo: { id: "rep1", senderName: "Bo", senderUsername: "bo", content: "friday", deletedAt: null },
+    });
+    const older = mk({
+      id: "rep0",
+      senderId: "u2",
+      senderName: "Bo",
+      senderUsername: "bo",
+      parentMessageId: "root1",
+      content: "thursday?",
+      createdAt: "2026-09-08T09:59:00.000Z",
+    });
+    g.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      urls.push(url);
+      const json = (data: unknown) =>
+        new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      if (url.startsWith("/api/messages/thread")) {
+        if (url.includes("before=")) {
+          return json({ root: rootRow, replies: [older], total: 5 });
+        }
+        return json({ root: rootRow, replies: [r1, r2], total: 5 });
+      }
+      return json([]);
+    }) as unknown as typeof fetch;
+
+    const sent: Array<{ content: string; replyToId: string | null }> = [];
+    const reacted: string[] = [];
+    const openedInChat: string[] = [];
+    const deleted: string[] = [];
+    const panel = await render(
+      withProviders(
+        React.createElement(ThreadPanel, {
+          chatId: "c1",
+          rootId: "root1",
+          focusMessageId: null,
+          currentUserId: "u1",
+          memberUsernames: new Set(["ann", "bo"]),
+          group: true,
+          onClose: () => {},
+          onSend: (content: string, replyToId: string | null) => sent.push({ content, replyToId }),
+          onReact: (id: string, emoji: string) => reacted.push(`${id}:${emoji}`),
+          onOpenInChat: (id: string) => openedInChat.push(id),
+          onRequestDelete: (message: MessageRow) => {
+            deleted.push(message.id);
+          },
+        })
+      )
+    );
+    const settle = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await new Promise<void>((r) => setTimeout(r, 0));
+        });
+      }
+    };
+    await settle();
+    const ptext = () => panel.host.textContent ?? "";
+    const pbuttons = () => Array.from(panel.host.querySelectorAll("button")) as HTMLButtonElement[];
+
+    check(
+      urls.some((u) => u.startsWith("/api/messages/thread?rootId=root1")),
+      "opening a thread asks the thread endpoint for the root, not the whole chat",
+      urls[0]
+    );
+    check(ptext().includes("5 replies"), "the header states the size of the thread");
+    check(ptext().includes("which date works"), "…and the root is on screen, above everything");
+    check(
+      ptext().includes("Thread started by Ann"),
+      "…labelled as the thing it is, so a reader never mistakes it for another reply"
+    );
+    check(
+      ptext().includes("friday") && ptext().includes("friday works, saturday not"),
+      "…and the replies, with their own text"
+    );
+    check(ptext().includes("3 earlier"), "and the count of what is NOT loaded, since 5 ≠ 2")
+    ;
+    const earlier = pbuttons().find((b) => (b.textContent ?? "").includes("earlier"))!;
+    await act(async () => {
+      earlier.click();
+    });
+    await settle();
+    check(
+      urls.some((u) => u.includes("before=") && u.includes("beforeId=rep1")),
+      "loading earlier replies pages by cursor inside the thread",
+      urls[urls.length - 1]
+    );
+    check(ptext().includes("thursday?"), "…and the older reply appears above the newer ones");
+
+    // Quoting a reply. The rows are the panel's own wrappers, and the quote is taken
+    // from a specific one: the root is quotable too, and clicking "the first button
+    // that matches" would have asserted the root's row while reading it as a reply's.
+    const rowsAt = () =>
+      Array.from(panel.host.querySelectorAll("[data-thread-row]")) as HTMLElement[];
+    const rowButtons = (row: HTMLElement) =>
+      Array.from(row.querySelectorAll("button")) as HTMLButtonElement[];
+    check(rowsAt().length === 4, "the root, the earlier page and the two newest replies are four distinct rows", `rows=${rowsAt().length}`);
+    const lastRow = () => rowsAt()[rowsAt().length - 1]!;
+    const quote = rowButtons(lastRow()).find((b) =>
+      (b.getAttribute("aria-label") ?? "").includes("Reply to this")
+    )!;
+    await act(async () => {
+      quote.click();
+    });
+    check(ptext().includes("Replying to"), "quoting a reply says who is being quoted, inside the panel");
+
+    const ta = panel.host.querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!;
+      setter.call(ta, "friday then");
+      ta.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    const sendBtn = pbuttons().find((b) => b.textContent === "Send")!;
+    await act(async () => {
+      sendBtn.click();
+    });
+    check(
+      sent.length === 1 && sent[0].content === "friday then" && sent[0].replyToId === "rep2",
+      "the panel sends with the quote it is holding, and nothing else",
+      JSON.stringify(sent[0] ?? null)
+    );
+    check(
+      (panel.host.querySelector("textarea") as HTMLTextAreaElement).value === "",
+      "…and the composer is empty afterwards, because a leftover draft sends twice"
+    );
+
+    const reactBtn = rowButtons(lastRow()).find((b) => (b.getAttribute("aria-label") ?? "") === "React 👍")!;
+    await act(async () => {
+      reactBtn.click();
+    });
+    check(
+      reacted.join(",") === "rep2:👍",
+      "a quick reaction on a reply is one mutation from the panel — no popover to anchor, no chat to leave, and it names the row that was clicked",
+      reacted.join(",")
+    );
+
+    const openInChat = pbuttons().find((b) => b.textContent?.trim() === "Open in chat")!;
+    await act(async () => {
+      openInChat.click();
+    });
+    check(
+      openedInChat.includes("root1"),
+      "and the way out to the full message menu is explicit, not hidden behind a long press"
+    );
+
+    // The delete affordance only exists where it is allowed.
+    const mine = pbuttons().filter((b) => (b.getAttribute("aria-label") ?? "") === "Delete this message");
+    check(mine.length === 2, "your own replies offer delete; Bo's do not", `count=${mine.length}`);
+    await act(async () => {
+      mine[0].click();
+    });
+    check(deleted.length === 1, "…and it goes through the chat's own delete path (with its undo toast)", deleted.join(","));
+
+    panel.root.unmount();
+    g.fetch = prevFetch as typeof fetch;
+
+    /*
+     * Wiring that cannot be observed in a single component's render: where the line
+     * asks for root-only pages, and that a reply's optimistic row, its failure state
+     * and its retry all follow the thread link. Those are cache-routing rules, and the
+     * bug they prevent — a reply visible only to its author — is invisible in any one
+     * component's DOM.
+     */
+    const queries = readFileSync(new URL("../lib/chat-queries.ts", import.meta.url), "utf8");
+    const lineCalls = queries.match(/\/api\/messages\?chatId=\$\{encodeURIComponent\(chatId\)\}(&amp;)?/g) ?? [];
+    check(
+      lineCalls.length >= 1 && (queries.match(/&rootOnly=1/g) ?? []).length >= 2,
+      "both chat-line reads — the page and the older-page walk — ask for root-only",
+      `urls=${lineCalls.length} rootOnly=${(queries.match(/&rootOnly=1/g) ?? []).length}`
+    );
+    check(
+      /mutateSendPage\(queryClient, chatId, draft\.parentMessageId/.test(queries) &&
+        /const parent =\s*\n?\s*message\.parentMessageId/.test(queries),
+      "the optimistic row and the delivered row are both routed by the thread link, not by guesswork"
+    );
+    check(
+      /if \(!page\) return;/.test(queries),
+      "…and a closed panel is left alone rather than given a cache entry that looks complete"
+    );
+
+    const realtime = readFileSync(new URL("../lib/realtime-client.ts", import.meta.url), "utf8");
+    check(
+      /if \(incoming\.parentMessageId\) \{[\s\S]*?\} else \{\s*queryClient\.setQueryData<MessageRow\[\]>\(\["messages", frame\.chatId\]/.test(
+        realtime
+      ),
+      "a threaded reply is merged into its thread page and NOT into the line — otherwise the sender sees a bubble nobody else will"
+    );
+
+    const windowSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      /parentMessageId: message\.parentMessageId/.test(windowSrc),
+      "retrying a failed thread reply keeps it in the thread instead of re-sending it to the line"
+    );
+    check(
+      /useThreadNav\(\{/.test(windowSrc) && /onOpenThread=\{openThread\}/.test(windowSrc),
+      "the line, the chip and the jump share one thread-state owner"
+    );
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

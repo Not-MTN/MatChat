@@ -35,6 +35,10 @@ import { ForwardModal } from "@/components/chat/ForwardModal";
 import { PollComposer } from "./PollComposer";
 import { useScheduleComposer } from "./ScheduleStrip";
 import { ReportModal, useReportTarget } from "./ReportModal";
+import { ComposerQuote } from "./ComposerQuote";
+import { PinnedBanner } from "./PinnedBanner";
+import { ThreadPanel } from "./ThreadPanel";
+import { useThreadNav } from "./use-thread-nav";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
@@ -46,13 +50,11 @@ import {
   MenuItem,
   MessageGroup,
   TypingIndicator,
-  previewText,
   senderLabel,
 } from "./MessageList";
 import {
   ArrowBack,
   CheckIcon,
-  Close,
   CopyIcon,
   Dots,
   Down,
@@ -66,7 +68,6 @@ import {
   Phone,
   PhotoIcon,
   PinIcon,
-  PinMini,
   ReplyIcon,
   Send,
   Smile,
@@ -213,7 +214,6 @@ export function ChatWindow({
     setReplyTo(null);
   });
 
-  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   /** Messages queued for the "forward to…" picker. */
   const [forwarding, setForwarding] = useState<MessageRow[] | null>(null);
@@ -284,6 +284,7 @@ export function ChatWindow({
   const { data: pinnedMessage } = usePinnedMessage(chatId);
   const loadMessageContext = useLoadMessageContext(chatId);
 
+
   const peerUsername = chat?.peer?.username ?? null;
   const myUsername = me?.username ?? null;
   const groupMembers = (groupDetail ?? channelDetail)?.members;
@@ -340,6 +341,22 @@ export function ChatWindow({
     if (el) el.scrollTop = el.scrollHeight;
   }, []);
 
+  const {
+    thread,
+    threadOpen,
+    openThread,
+    closeThread,
+    sendFromThread,
+    jumpToMessage,
+    highlightedMessageId,
+    clearHighlight,
+  } = useThreadNav({
+    chatId,
+    scrollRef,
+    loadMessageContext,
+    mutateMessage: sendMessage.mutate,
+    stickToBottom,
+  });
   // Auto-scroll on load and when a new message arrives, but only if the user
   // hasn't scrolled up to read history. The typing row is the same height as a
   // short bubble, so it is included — otherwise the indicator would hide below
@@ -436,13 +453,16 @@ export function ChatWindow({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       closeAllPopovers();
-      setHighlightedMessageId(null);
+      clearHighlight();
       setReplyTo(null);
       setEditing(null);
+      // The panel is the topmost thing on screen, so it is the first thing Escape is
+      // expected to dismiss — before the reply quote, which sits behind it.
+      if (threadOpen) closeThread();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeAllPopovers]);
+  }, [clearHighlight, closeAllPopovers, closeThread, threadOpen]);
 
   /**
    * Pull in older history when the user scrolls near the top, keeping their
@@ -987,34 +1007,6 @@ export function ChatWindow({
    * the pinned banner), fetch the window around it first — previously this just
    * gave up with a toast.
    */
-  const jumpToMessage = useCallback(
-    async (messageId: string) => {
-      const find = () =>
-        scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
-
-      let el = find();
-      if (!el) {
-        const loaded = await loadMessageContext(messageId);
-        if (!loaded) {
-          toast("Couldn't find that message");
-          return;
-        }
-        // Let React paint the spliced-in rows before looking for the node.
-        await new Promise((r) => requestAnimationFrame(() => r(null)));
-        el = find();
-        if (!el) return;
-      }
-
-      el.scrollIntoView({ block: "center", behavior: "smooth" });
-      setHighlightedMessageId(messageId);
-      window.setTimeout(
-        () => setHighlightedMessageId((current) => (current === messageId ? null : current)),
-        1400
-      );
-    },
-    [loadMessageContext]
-  );
-
   /** Tapping @someone opens their profile — the same place the header goes. */
   const handleMention = useCallback(
     (username: string) => {
@@ -1095,6 +1087,10 @@ export function ChatWindow({
     sendMessage.mutate({
       content: message.content ?? "",
       replyToId: message.replyToId,
+      // A failed reply retried without its thread link would arrive as a new
+      // top-level message — the same content in a different place, which reads as
+      // the retry having been ignored.
+      ...(message.parentMessageId ? { parentMessageId: message.parentMessageId } : {}),
       ...(message.clientKey ? { clientKey: message.clientKey } : {}),
       type: message.type,
       attachments: message.attachments.map((a) => ({
@@ -1185,33 +1181,13 @@ export function ChatWindow({
         </IconButton>
       </header>
 
-      {/*
-        Pinned banner. Sits between the header and the thread, like Telegram's:
-        the pin already existed in the database but nothing ever displayed it,
-        so a pinned message was invisible unless you scrolled onto it.
-      */}
       {pinnedMessage && !selectable && (
-        <div className="flex items-center gap-2 border-b border-line bg-panel/80 px-3 py-1.5 backdrop-blur sm:px-6">
-          <span className="text-accent">
-            <PinMini />
-          </span>
-          <button
-            onClick={() => void jumpToMessage(pinnedMessage.id)}
-            className="min-w-0 flex-1 text-left"
-          >
-            <span className="block text-[11px] font-semibold uppercase tracking-wide text-accent">
-              Pinned message
-            </span>
-            <span className="block truncate text-[13px] text-mist">
-              {previewText(pinnedMessage)}
-            </span>
-          </button>
-          {canPin && (
-            <IconButton label="Unpin message" onClick={() => togglePin(pinnedMessage.id)}>
-              <XMini />
-            </IconButton>
-          )}
-        </div>
+        <PinnedBanner
+          message={pinnedMessage}
+          canUnpin={canPin}
+          onOpen={() => void jumpToMessage(pinnedMessage.id)}
+          onUnpin={() => togglePin(pinnedMessage.id)}
+        />
       )}
 
       {/* Bulk-selection bar, replacing the pinned banner while it is active. */}
@@ -1343,6 +1319,7 @@ export function ChatWindow({
           onReact={reactToMessage}
           onJumpToMessage={jumpToMessage}
           onRetryMessage={retryMessage}
+          onOpenThread={openThread}
           onOpenTimed={(messageId) => void openTimedFlow(messageId)}
           onTimedExpired={expireTimedLocally}
           timedOpening={timedOpening}
@@ -1399,6 +1376,18 @@ export function ChatWindow({
             <MenuGroup>
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
                 Reply
+              </MenuItem>
+              {/* A reply to a reply joins the same thread, so the item is offered on
+                  every message and the server flattens the target. */}
+              <MenuItem
+                icon={<ReplyIcon />}
+                onClick={() => {
+                  if (!moreMessage) return;
+                  openThread(moreMessage.parentMessageId ?? moreMessage.id);
+                  closeAllPopovers();
+                }}
+              >
+                {moreMessage?.threadReplyCount ? "Open thread" : "Start thread"}
               </MenuItem>
               {/* Reporting is the one item here that is not about the reader's own
                   copy of the message: it sends a note to an operator. Offered for
@@ -1526,6 +1515,23 @@ export function ChatWindow({
 
       <ReportModal open={report.open} onClose={report.close} target={report.target} />
 
+      {thread ? (
+        <ThreadPanel
+          chatId={chatId}
+          rootId={thread.rootId}
+          focusMessageId={thread.focusId}
+          currentUserId={currentUserId}
+          memberUsernames={memberUsernames}
+          group={chat?.type === "group"}
+          onClose={closeThread}
+          onSend={sendFromThread}
+          onReact={reactToMessage}
+          // "Open in chat" means leave the panel and land on the row in the line.
+          onOpenInChat={(id) => { closeThread(); void jumpToMessage(id); }}
+          onRequestDelete={requestDelete}
+        />
+      ) : null}
+
       <PollComposer
         open={pollOpen}
         onClose={() => setPollOpen(false)}
@@ -1630,26 +1636,13 @@ export function ChatWindow({
           </div>
         )}
 
-        {(replyTo || editing) && (
-          <div className="mb-1.5 flex items-center gap-2 rounded-2xl border border-line bg-pop/95 px-3 py-2 text-left shadow-sm">
-            <span className="h-8 w-1 rounded-full bg-accent" />
-            <span className="min-w-0 flex-1">
-              <span className="block text-xs font-semibold text-accent">
-                {editing ? "Editing message" : "Replying"}
-              </span>
-              <span className="block truncate text-sm text-mist">
-                {previewText(editing ?? replyTo)}
-              </span>
-            </span>
-            <button
-              onClick={clearComposerMode}
-              aria-label="Cancel reply or edit"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
-            >
-              <Close />
-            </button>
-          </div>
-        )}
+        {replyTo || editing ? (
+          <ComposerQuote
+            label={editing ? "Editing message" : "Replying"}
+            message={editing ?? replyTo!}
+            onCancel={clearComposerMode}
+          />
+        ) : null}
 
         {/* Emoji picker (composer insert) */}
         <Popover

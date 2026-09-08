@@ -58,6 +58,8 @@ export const MessageGroup = React.memo(function MessageGroup({
   onReact,
   onJumpToMessage,
   onRetryMessage,
+  onOpenThread,
+  showActions,
   onOpenTimed,
   onTimedExpired,
   timedOpening,
@@ -88,6 +90,19 @@ export const MessageGroup = React.memo(function MessageGroup({
   onReact: (messageId: string, emoji: string) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetryMessage: (messageId: string) => void;
+  /**
+   * Opens the thread under a message. Optional because the same bubble renders inside
+   * the thread panel, where "open the thread" is a nonsense instruction — and
+   * absence, not a boolean flag, is what suppresses the chip there.
+   */
+  onOpenThread?: (messageId: string) => void;
+  /**
+   * Whether the bubbles here get the hover action cluster (react, more). The thread
+   * panel turns it off: those buttons anchor their popovers by message id, and in the
+   * panel the same message is on screen twice, so a shared menu would open on the copy
+   * hidden behind it. The panel carries its own row actions instead.
+   */
+  showActions?: boolean;
   /** Tap a locked timed tile to start its (server-owned) countdown. */
   onOpenTimed?: (messageId: string) => void;
   /** A revealed timed message's countdown reached zero — remove it (server sweep). */
@@ -187,6 +202,8 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onReact={onReact}
                 onJumpToMessage={onJumpToMessage}
                 onRetry={onRetryMessage}
+                onOpenThread={onOpenThread}
+                showActions={showActions}
                 seen={
                   !!receiptsVisible &&
                   !!othersReadAt &&
@@ -318,6 +335,8 @@ export const Bubble = React.memo(function Bubble({
   onReact,
   onJumpToMessage,
   onRetry,
+  onOpenThread,
+  showActions = true,
   seen,
   memberUsernames,
   onMention,
@@ -346,6 +365,10 @@ export const Bubble = React.memo(function Bubble({
   onReact: (messageId: string, emoji: string) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetry: (messageId: string) => void;
+  /** Opens this message's thread, when it is the root of one. */
+  onOpenThread?: (messageId: string) => void;
+  /** False hides the hover action cluster; see MessageGroup's prop of the same name. */
+  showActions?: boolean;
   /** This message has been read by everyone else in the chat. */
   seen?: boolean;
   /** Usernames actually in this chat — only these render as live mentions. */
@@ -396,7 +419,7 @@ export const Bubble = React.memo(function Bubble({
   // The action cluster sits on the inward-facing edge of the bubble so it never
   // runs off the side of the screen. (incoming bubble on the left → icons to the
   // right; outgoing bubble on the right → icons to the left)
-  const actions = !deleted && (
+  const actions = showActions && !deleted && (
     <div className="bubble-actions flex shrink-0 flex-col gap-0.5 self-end pb-0.5">
       <BubbleAction
         label="React"
@@ -688,6 +711,26 @@ export const Bubble = React.memo(function Bubble({
   // In selection mode the whole row becomes one big toggle and the hover
   // actions are suppressed — otherwise tapping a message to select it would
   // race with the reaction/more buttons sitting on top of it.
+  /*
+   * A footer on the root's own column rather than a hover action: "12 people answered
+   * below here" has to be readable while you read, and a control that only exists on
+   * hover is a control a touch user never finds. It is also the only signal that a
+   * thread exists at all — the replies themselves are not in this page.
+   */
+  const threadChip =
+    onOpenThread && !message.parentMessageId && message.threadReplyCount > 0 ? (
+      <button
+        type="button"
+        onClick={() => onOpenThread(message.id)}
+        className={`mt-0.5 flex items-center gap-1 px-1.5 text-[11.5px] font-semibold transition-colors hover:underline ${
+          mine ? "text-out-meta" : "text-accent"
+        }`}
+      >
+        {message.threadReplyCount} {message.threadReplyCount === 1 ? "reply" : "replies"}
+        <span className="opacity-70">· View thread</span>
+      </button>
+    ) : null;
+
   if (selectable) {
     return (
       <div
@@ -723,11 +766,17 @@ export const Bubble = React.memo(function Bubble({
       {mine ? (
         <>
           {actions}
-          <div className="min-w-0">{bubble}</div>
+          <div className="min-w-0">
+            {bubble}
+            {threadChip}
+          </div>
         </>
       ) : (
         <>
-          <div className="min-w-0">{bubble}</div>
+          <div className="min-w-0">
+            {bubble}
+            {threadChip}
+          </div>
           {actions}
         </>
       )}

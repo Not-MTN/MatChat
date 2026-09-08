@@ -96,6 +96,7 @@ Everything an operator needs, in `docs/`:
 | [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |
 | [`DEPENDENCIES.md`](docs/DEPENDENCIES.md) | Every dependency and why it is installed, what was removed, and the advisories accepted with reasons |
 | [`HARDENING_PLAN.md`](docs/HARDENING_PLAN.md) | The production-hardening plan, phase by phase, with what each phase verified |
+| [`HARDENING_REPORT.md`](docs/HARDENING_REPORT.md) | The finished hardening report: exact test results, every environment variable, what was and was not verified, and the honest score per subsystem |
 
 Environment variables all live in [`.env.example`](.env.example), which links to the
 doc that explains each one. `npm run verify` fails if any of those links stops

@@ -34,6 +34,7 @@ import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
 import { PollComposer } from "./PollComposer";
 import { useScheduleComposer } from "./ScheduleStrip";
+import { ReportModal, useReportTarget } from "./ReportModal";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
@@ -202,6 +203,8 @@ export function ChatWindow({
   const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
   /** The "Create poll" sheet. A pin needs no sheet: see shareLocation below. */
   const [pollOpen, setPollOpen] = useState(false);
+  /** The "Report" sheet: see useReportTarget, which owns the shape of a target. */
+  const report = useReportTarget();
   const [editing, setEditing] = useState<MessageRow | null>(null);
   // Owns the queue strip and its form; declared after `replyTo`/`draft` because a
   // queued send quotes whatever was in the box at the moment it was scheduled.
@@ -1397,6 +1400,26 @@ export function ChatWindow({
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
                 Reply
               </MenuItem>
+              {/* Reporting is the one item here that is not about the reader's own
+                  copy of the message: it sends a note to an operator. Offered for
+                  deleted rows too is wrong (nothing to read), so the item is hidden
+                  rather than disabled-and-confusing. */}
+              {!moreMsgDeleted ? (
+                <MenuItem
+                  icon={
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                      <path d="M4 21V4m0 0h13l-2.5 4L17 12H4" />
+                    </svg>
+                  }
+                  onClick={() => {
+                    if (!moreMessage) return;
+                    report.reportMessage(moreMessage);
+                    closeAllPopovers();
+                  }}
+                >
+                  Report message
+                </MenuItem>
+              ) : null}
               {/* Timed media is unforwardable (the server refuses it too) and
                   its caption is part of the sealed content — neither action is
                   even offered for it. */}
@@ -1500,6 +1523,8 @@ export function ChatWindow({
           }}
         />
       )}
+
+      <ReportModal open={report.open} onClose={report.close} target={report.target} />
 
       <PollComposer
         open={pollOpen}

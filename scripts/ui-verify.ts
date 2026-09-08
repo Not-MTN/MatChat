@@ -4676,6 +4676,279 @@ async function main() {
     );
   }
 
+  // ══ 32. REPORTING AND THE MODERATION QUEUE (Phase 18) ════════════════════════
+  section("32. Filing a report and reading it (Phase 18)");
+
+  {
+    const { ReportModal } = await import("../components/chat/ReportModal");
+    const { ModerationSection } = await import("../components/settings/ModerationSection");
+    const { REPORT_REASONS } = await import("../lib/chat-queries");
+
+    /*
+     * One stub for both sides of the feature. The reporter's POST is asserted on its
+     * body — the label it files under is the whole point of the form — and the
+     * operator's reads are answered with fixed rows so the panel's decisions
+     * (what it refuses to show, what it refuses to offer) are visible in a render.
+     */
+    const prevFetch = g.fetch as unknown;
+    const sent: Array<{ url: string; method: string; body: Record<string, unknown> | null }> = [];
+    let meRole: string = "member";
+    let queueEmpty = false;
+    g.fetch = (async (input: RequestInfo | URL, init?: { method?: string; body?: BodyInit | null }) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      const body =
+        typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+      sent.push({ url, method, body });
+      const json = (data: unknown, status = 200) =>
+        new Response(JSON.stringify(data), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        });
+      if (url.startsWith("/api/me")) return json({ id: "u1", username: "reporter", role: meRole });
+      if (url.startsWith("/api/reports") && method === "POST") return json({ ok: true }, 201);
+      if (url.startsWith("/api/admin/reports?")) {
+        return json(
+          queueEmpty
+            ? { reports: [], openCount: 0 }
+            : {
+                reports: [
+                  {
+                    id: "r1",
+                    targetType: "message",
+                    targetId: "m9",
+                    reason: "harassment",
+                    details: "he will not stop",
+                    status: "open",
+                    createdAt: "2026-09-08T10:00:00.000Z",
+                    reporter: { label: "Ada", username: "ada" },
+                  },
+                ],
+                openCount: 1,
+              }
+        );
+      }
+      if (url.startsWith("/api/admin/reports/") && method === "POST") return json({ ok: true, resolved: true });
+      if (url.startsWith("/api/admin/reports/")) {
+        return json({
+          report: { id: "r1", reason: "harassment", details: "he will not stop", status: "open" },
+          target: { kind: "message", exists: true, content: "you are worthless", deletedAt: null },
+        });
+      }
+      return json({});
+    }) as unknown as typeof fetch;
+
+    // ── the reporter's side ───────────────────────────────────────────────────
+    let closed = 0;
+    const modal = await render(
+      withProviders(
+        React.createElement(ReportModal, {
+          open: true,
+          onClose: () => {
+            closed++;
+          },
+          target: { kind: "message", id: "m9", label: "a message from Bob" },
+        })
+      )
+    );
+    const text = () => modal.host.textContent ?? "";
+    const q = (sel: string) => modal.host.querySelector(sel) as HTMLElement | null;
+    const all = (sel: string) => Array.from(modal.host.querySelectorAll(sel)) as HTMLElement[];
+
+    check(
+      text().includes("About this message") && text().includes("a message from Bob"),
+      "the sheet says what is being reported, so the id cannot silently belong to something else"
+    );
+    const radios = all('input[type="radio"]');
+    check(
+      radios.length === REPORT_REASONS.length,
+      `the fixed reason list is the product's list, not a second copy in the UI`,
+      `${radios.length} vs ${REPORT_REASONS.length}`
+    );
+    check(
+      REPORT_REASONS.every(([, label]) => text().includes(label)),
+      "…every reason the API will accept is offered, so nothing can be filed as a value the UI never showed"
+    );
+    /** Radios are matched by the words on screen, the way a person finds them. */
+    const radioFor = (value: string) => {
+      const [, label] = REPORT_REASONS.find(([v]) => v === value)!;
+      const el = (Array.from(modal.host.querySelectorAll("label")) as HTMLLabelElement[]).find((l) =>
+        (l.textContent ?? "").includes(label)
+      );
+      return el?.querySelector("input") as HTMLInputElement | undefined;
+    };
+    check(
+      radios.every((r) => !(r as HTMLInputElement).checked),
+      "no reason arrives pre-selected: a report under a category nobody read is how a queue loses its meaning"
+    );
+    const send = () => all("button").find((b) => (b.textContent ?? "").includes("Send report")) as HTMLButtonElement;
+    check(send().disabled, "and Send is inert until one is picked");
+    check(text().includes("Pick a reason"), "…with a line saying what is missing rather than a dead button");
+
+    await act(async () => {
+      radioFor("harassment")!.click();
+    });
+    const ta = q('textarea[aria-label="Details for the operator"]') as HTMLTextAreaElement;
+    await act(async () => {
+      // React tracks the value through the prototype's own setter: assigning to
+      // `.value` directly is invisible to it, and the field would post as empty —
+      // which would have looked like a bug in the modal rather than in the harness.
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!;
+      setter.call(ta, "  he will not stop  ");
+      ta.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    check(!send().disabled, "picking a reason arms the button");
+    await act(async () => {
+      send().click();
+    });
+    const filing = sent.find((r) => r.url === "/api/reports" && r.method === "POST");
+    check(
+      !!filing &&
+        filing.body?.reason === "harassment" &&
+        filing.body?.targetType === "message" &&
+        filing.body?.targetId === "m9",
+      "the report is filed with the chosen reason and the exact target id",
+      JSON.stringify(filing?.body ?? null)
+    );
+    check(
+      !!filing && filing.body?.details === "he will not stop",
+      "…and the note is trimmed but not otherwise rewritten — the operator reads what was typed"
+    );
+    check(closed === 1, "the sheet closes itself on success; it does not linger on a receipt", `closed=${closed}`);
+    check(
+      !/open count|queue depth|resolved|dismissed|actioned/i.test(text()),
+      "nothing on the reporter's screen tells them where the report got to — that is information about somebody else's account"
+    );
+
+    // A report about a person reads differently, and the wording is the only thing
+    // telling the reporter who will (and will not) see it.
+    const person = await render(
+      withProviders(
+        React.createElement(ReportModal, {
+          open: true,
+          onClose: () => {},
+          target: { kind: "user", id: "u2", label: "bob" },
+        })
+      )
+    );
+    check(
+      (person.host.textContent ?? "").includes("this person") &&
+        (person.host.textContent ?? "").includes("not by the account you are"),
+      "reporting a person says it is about that person and that they will not be told"
+    );
+    person.root.unmount();
+
+    // ── the operator's side ───────────────────────────────────────────────────
+    meRole = "member";
+    /** `me` gates the queue, so two chained reads have to land before asserting. */
+    const settle = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await new Promise<void>((r) => setTimeout(r, 0));
+        });
+      }
+    };
+    const notAdmin = await render(withProviders(React.createElement(ModerationSection, null)));
+    await settle();
+    check(
+      (notAdmin.host.textContent ?? "").length === 0,
+      "for a member the panel renders nothing at all — not an empty queue, not a disabled button",
+      JSON.stringify(notAdmin.host.textContent ?? "")
+    );
+    check(
+      !sent.some((r) => r.url.startsWith("/api/admin/reports")),
+      "…and being a member never even asks the admin endpoint; the queue is hidden by not fetching, which is what keeps the route's own 403 honest"
+    );
+    notAdmin.root.unmount();
+
+    meRole = "admin";
+    const admin = await render(withProviders(React.createElement(ModerationSection, null)));
+    await settle();
+    const aText = () => admin.host.textContent ?? "";
+    check(aText().includes("Moderation") && aText().includes("1 open"), "an operator sees the queue and its depth");
+    check(aText().includes("harassment"), "…by reason, in the shape the triage list is sorted by");
+    check(aText().includes("from Ada"), "…with who filed it, because a report with no reporter cannot be followed up");
+    check(
+      !aText().includes("he will not stop"),
+      "…but the reporter's prose is not sprayed across the list: 500 characters per row is how a queue stops being scannable"
+    );
+    check(
+      !aText().includes("you are worthless"),
+      "the reported text is not in the list — it is behind opening the row, which is the logged step"
+    );
+
+    const row = admin.host.querySelector("li button") as HTMLElement;
+    await act(async () => {
+      row.click();
+    });
+    await settle();
+    check(
+      aText().includes("Reported message") &&
+        aText().includes("you are worthless") &&
+        aText().includes("he will not stop"),
+      "opening the row is what pulls the bounded snapshot and the note that goes with it",
+      aText().slice(0, 80)
+    );
+    const buttons = () =>
+      Array.from(admin.host.querySelectorAll("button")) as HTMLButtonElement[];
+    check(
+      buttons().some((b) => b.textContent === "Dismiss") &&
+        buttons().some((b) => b.textContent === "Mark actioned"),
+      "the only two dispositions are the two the product can actually perform"
+    );
+    check(
+      !buttons().some((b) => /suspend|delete|mute|block|remove account/i.test(b.textContent ?? "")),
+      "…and there is no suspend button: a control that lies about an outcome is worse than no control"
+    );
+    const dismiss = buttons().find((b) => b.textContent === "Dismiss")!;
+    await act(async () => {
+      dismiss.click();
+    });
+    const acted = sent.find((r) => r.method === "POST" && r.url === "/api/admin/reports/r1");
+    check(!!acted && acted.body?.status === "dismissed", "Dismiss sends the disposition, nothing else", JSON.stringify(acted?.body ?? null));
+    check(
+      !(acted?.body && "targetId" in (acted.body as Record<string, unknown>)),
+      "…the route derives whose report it is from the row, so the body cannot point it at another id"
+    );
+
+    queueEmpty = true;
+    meRole = "admin";
+    const empty = await render(withProviders(React.createElement(ModerationSection, null)));
+    await settle();
+    check(
+      (empty.host.textContent ?? "").includes("Nothing open"),
+      "an empty queue says so instead of rendering a header with no rows"
+    );
+    empty.root.unmount();
+
+    /*
+     * Where these two are mounted is a decision, so it is asserted rather than
+     * trusted: a report affordance that is reachable from nowhere is the same as one
+     * that was never built, and the moderation panel living outside the signed-in
+     * security screen would put the queue on a page anyone can bookmark.
+     */
+    const chatWindow = readFileSync("components/chat/ChatWindow.tsx", "utf8");
+    check(
+      /report\.reportMessage\(moreMessage\)/.test(chatWindow) &&
+        /<ReportModal open={report\.open}/.test(chatWindow),
+      "a message's menu opens the sheet, and the one hook owns the target on both sides"
+    );
+    const profileSheet = readFileSync("components/profile/ContactProfileModal.tsx", "utf8");
+    check(
+      /reportPerson|ReportModal/.test(profileSheet),
+      "a person can be reported from their profile, which is where a complaint actually starts"
+    );
+    const security = readFileSync("components/settings/SecurityModal.tsx", "utf8");
+    check(
+      /<ModerationSection \/>/.test(security),
+      "the queue is mounted inside the security panel exactly once"
+    );
+
+    admin.root.unmount();
+    modal.root.unmount();
+    g.fetch = prevFetch as typeof fetch;
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

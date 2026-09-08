@@ -33,6 +33,27 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   Channel info (add/remove subscribers, rename) and unsubscribe at any time.
   Subscriber posting is blocked server-side.
 - Replies, edits, soft-delete, emoji **reactions**, categorized/searchable emoji picker
+- **Pinned messages**: pin from a message's ⋯ menu or the chat's list entry, and a
+  bar at the top of the thread jumps to the pinned message or unpins it. The pin is a
+  link to the message, not a copy — an edited or deleted target stays honest instead
+  of showing a stale snapshot
+- **Polls**: "Create poll" in the attachment sheet — a question, 2–10 distinct
+  options, single- or multi-choice. One ballot per person; voting again replaces your
+  previous vote rather than adding to the tally, and the counts are computed from the
+  votes so a message's stored text can never disagree with them
+- **Location**: a map pin with the coordinates the sender actually had, rendered as a
+  link out to the map rather than an embedded tile, so no third-party map script or
+  key is needed to read a message
+- **Scheduled send**: queue a message for a specific minute (at least half a minute
+  out, at most a year). It lives in a queue table, not in the thread, so nothing can
+  leak it early; a strip above the composer lists what is waiting and cancels it. The
+  per-minute job delivers it through the same path as a live send — same participant
+  check, same push fan-out — and retries a failed row up to three times
+  (`docs/JOB_SCHEDULING.md`)
+- **Export a chat**: JSON or plain text, from the chat's menu. It walks the same
+  paginated reader the thread uses, so an export can never contain a message the
+  person exporting could not already read, and it carries attachment filenames and
+  sizes but no storage keys and no signed URLs
 - **Delivery state on your own bubbles**: a clock while the send is in flight, a tick
   when the server has it, a double tick when they have read it, and a tap-to-retry mark
   when it failed. A retry repeats the same *attempt* rather than the message — each send
@@ -58,6 +79,12 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
 - **Notifications** preference and a lightweight presence heartbeat
 - **Settings → Security**: change your password (requires the current one) and
   manage **active sessions** — review/revoke devices and "log out everywhere else"
+- **Reporting**: "Report" on a message or a person files a fixed reason (spam,
+  harassment, hate, violence, sexual content, something else) plus an optional note.
+  An operator works the queue in **Settings → Privacy & security → Moderation**, sees
+  only the reported item, and can dismiss it or mark it actioned. Reports never show
+  the reporter what happened, and MatChat offers no in-app suspend button — see
+  [`docs/MODERATION.md`](docs/MODERATION.md) for what an operator can and cannot do
 
 ## Sending media & storage
 
@@ -90,7 +117,8 @@ Everything an operator needs, in `docs/`:
 | [`EMAIL_SETUP.md`](docs/EMAIL_SETUP.md) | Provider setup (Resend / Postmark / SendGrid / local outbox), what the verification and reset tokens are, and the rate limits around them |
 | [`FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md) | Backends, the **bucket CORS rule** direct uploads need, and what happens when no object store is configured |
 | [`OBSERVABILITY.md`](docs/OBSERVABILITY.md) | Log format, `MATCHAT_LOG_LEVEL`, how `requestId` correlation is bound, what the logger refuses to print, and how to read the in-process counters |
-| [`JOB_SCHEDULING.md`](docs/JOB_SCHEDULING.md) | The maintenance cron on Vercel, containers and locally; the lease, the status codes, and how to tell a job is actually running |
+| [`JOB_SCHEDULING.md`](docs/JOB_SCHEDULING.md) | Both scheduled jobs (cleanup, scheduled-send delivery) on Vercel, containers and locally; the lease, the status codes, and how to tell each one is actually running |
+| [`MODERATION.md`](docs/MODERATION.md) | What a report contains, what an operator is shown and logged, how an account becomes an admin, and the enforcement MatChat deliberately does not fake |
 | [`PUSH_NOTIFICATIONS_SETUP.md`](docs/PUSH_NOTIFICATIONS_SETUP.md) | VAPID keys and how delivery is tracked |
 | [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
 | [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |

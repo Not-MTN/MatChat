@@ -1,4 +1,9 @@
-# Scheduled maintenance (the cleanup job)
+# Scheduled jobs (cleanup, and the queue that sends what is due)
+
+There are two scheduled jobs. They share one gate, one lease table and one
+response shape, and differ in what they do and how often they are asked to do
+it. `## Cleanup` is the delete job; `## Scheduled delivery` is the one that
+writes user-visible messages into chats.
 
 MatChat deletes things on a schedule: expired sign-in sessions, spent reset
 tokens, unread-message events older than their replay window, expired invite
@@ -14,9 +19,9 @@ time. So the work lives in one job with one entry point per trigger.
 
 | You are | Do |
 | --- | --- |
-| Deploying on Vercel | Set `CRON_SECRET`. `vercel.json` already schedules `GET /api/cron/cleanup` hourly. Nothing else to do. |
-| Running a container / VM | Set `CRON_SECRET` **and** `MATCHAT_RUN_JOBS_IN_PROCESS=1`, or point your own scheduler (systemd timer, k8s CronJob, `curl` in crontab) at the endpoint. |
-| Developing locally | `npm run jobs:cleanup` whenever you want it to run now. It is not running on its own unless you ask for it. |
+| Deploying on Vercel | Set `CRON_SECRET`. `vercel.json` already schedules `GET /api/cron/cleanup` hourly and `GET /api/cron/scheduled` every minute. Nothing else to do. |
+| Running a container / VM | Set `CRON_SECRET` **and** `MATCHAT_RUN_JOBS_IN_PROCESS=1`, or point your own scheduler (systemd timer, k8s CronJob, `curl` in crontab) at both endpoints. **If you skip the per-minute one, scheduled sends simply do not send** — see “Scheduled delivery” below. |
+| Developing locally | `npm run jobs:cleanup` whenever you want it to run now, `npm run jobs:scheduled` to flush the send queue. Neither runs on its own unless you ask for it. |
 
 `CRON_SECRET` is a random string, not a password a user owns:
 
@@ -28,7 +33,7 @@ Generate a **different** value per environment. Vercel: Project → Settings →
 Environment Variables, for Production *and* Preview (a preview deployment with
 no secret returns 503, which is correct but noisy).
 
-## Endpoints
+## Endpoints and CLI
 
 ### `GET|POST /api/cron/cleanup`
 
@@ -58,9 +63,45 @@ text: this endpoint is reachable from the internet and is not where the contents
 of your database get printed. Failure causes go to the log and into
 `job_runs.last_error`.
 
+### `GET|POST /api/cron/scheduled`
+
+The second job, and the second entry in `vercel.json`. Same `Authorization:
+Bearer <CRON_SECRET>` gate, and it is the same code path in
+`lib/cron-auth.ts` rather than a copied check — two cron endpoints with two
+hand-written auth checks is how one of them quietly loses a condition.
+
+Responses and status codes are identical to cleanup's (`200` ran, `409` another
+run holds the lease, `401`/`503` secret problems, `500` the sweep threw), and the
+stats are counts only:
+
+```json
+{ "job": "scheduled", "outcome": "ran",
+  "stats": { "scheduled.delivered": 2, "scheduled.failed": 0, "scheduled.reclaimed": 0 },
+  "durationMs": 41 }
+```
+
+No message text, no chat ids, no failure cause — this is a public URL, and the
+cause of a Postgres failure is a string that quotes the query it failed on, which
+here contains somebody's message. The cause goes to the log with a correlation id
+and into `job_runs.last_error`.
+
+**Every minute is a real requirement, not a preference.** `messages_scheduled`
+rows are claimed with `WHERE scheduled_at <= now()`, so a job that runs hourly
+delivers a "send at 09:00" message at some point before 10:00 and reports no
+error while doing it. The lead time the composer accepts is bounded by the same
+assumption (`SCHEDULED_MIN_LEAD_MS` is 30 seconds).
+
+It has its own lease name (`scheduled`) precisely because it writes user-visible
+content: a slow delivery batch must not block maintenance, and maintenance must
+not delay a send by holding the lock.
+
 ### `npm run jobs:cleanup`
 
-The same sweeps, in-process. `--force` claims regardless of a held lease and
+`npm run jobs:scheduled` is the same script with `--scheduled`: the delivery sweep
+instead of the cleanup sweeps, with the same `--force` / `--dry-run` flags. Useful
+when a host has no per-minute timer and you would rather the queue drained now.
+
+The cleanup sweeps, in-process. `--force` claims regardless of a held lease and
 `--dry-run` reports candidates without deleting; `--force` is deliberately not
 reachable over HTTP, because skipping the lock is how a retry storm becomes a
 stampede. Useful for a first run after a long
@@ -82,6 +123,12 @@ cron is the only correct answer, and the app says so in the log if you set both.
 The loop claims the same database lease as the HTTP endpoint, so running it next
 to a real scheduler is harmless: one of them does the work, the other gets
 `skipped-locked`.
+
+It runs **cleanup only**. Scheduled delivery is not in the loop on purpose: the
+loop's floor is 5 minutes, which is fine for garbage and is exactly the kind of
+latency that makes a feature called "send at 9:00" a bug report. A non-Vercel host
+that wants scheduled sends points its own one-minute timer at
+`/api/cron/scheduled`, or runs `npm run jobs:scheduled` from crontab.
 
 ## How overlapping runs are prevented
 
@@ -173,3 +220,9 @@ curl -fsS -X POST -H "Authorization: Bearer $CRON_SECRET" https://your-app/api/c
 
 Expect `200` with counters of 0 on a quiet instance. That response is the proof
 the wiring works; the number of rows is not the point.
+
+For the other job, the same request against `/api/cron/scheduled`. `job_runs`
+holds one row per job name, so `cleanup` and `scheduled` are two rows with two
+`total_runs` counters — checking that maintenance is alive tells you nothing about
+whether the send queue is being drained, which is the difference between a job that
+is broken and a job nobody ever scheduled.

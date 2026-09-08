@@ -7255,6 +7255,224 @@ async function main() {
     check(/requireCronSecret\(req, "npm run jobs:cleanup"\)/.test(cleanupRoute), "…and so does maintenance");
   }
 
+  // ═─ 37. REPORTS, OPERATORS AND THE PRIVILEGE CEILING (Phase 18) ─────────────
+  // A moderation feature is two features: the queue, and the boundary around it. The
+  // boundary is what these checks mostly test — that a report cannot be pointed at
+  // content its author cannot see, that the operator's read is bounded and logged,
+  // and that nothing a user can send can name them an admin. The last one is the
+  // only finding on this list that would have been a catastrophe rather than a bug.
+  section("37 · reports: bounded reads, one admin column, no fake power");
+  {
+    const rep = await import("@/lib/reports");
+    const { createMessage } = await import("@/lib/queries");
+    const { updateProfileSchema } = await import("@/lib/validation");
+
+    const [reporter] = await db
+      .insert(schema.users)
+      .values({ email: "reporter@example.com", username: "reporter", name: "Rita Reporter" } as any)
+      .returning({ id: schema.users.id });
+    const [offender] = await db
+      .insert(schema.users)
+      .values({ email: "offender@example.com", username: "offender", name: "Oscar Offender", bio: "I am unpleasant" } as any)
+      .returning({ id: schema.users.id });
+    const [admin] = await db
+      .insert(schema.users)
+      .values({ email: "operator@example.com", username: "operator", name: "Op", platformRole: "admin" } as any)
+      .returning({ id: schema.users.id });
+    const [reportChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Reported room" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [reporter.id, offender.id, admin.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: reportChat.id, userId: uid } as any);
+    }
+    const bad = await createMessage(db, reportChat.id, offender.id, "you will never work again");
+
+    const first = await rep.fileReport(db, {
+      reporterId: reporter.id,
+      targetType: "message",
+      targetId: bad.id,
+      reason: "harassment",
+      details: "first note",
+    });
+    check(!first.deduped && !!first.id, "a report is filed");
+    const second = await rep.fileReport(db, {
+      reporterId: reporter.id,
+      targetType: "message",
+      targetId: bad.id,
+      reason: "harassment",
+      details: "second note",
+    });
+    check(second.deduped && second.id === first.id, "…and the same person reporting the same thing again refreshes the row");
+    const queue = await rep.listReports(db, { status: "open", limit: 50 });
+    const mine = queue.reports.filter((r) => r.id === first.id);
+    check(mine.length === 1 && mine[0].details === "second note", "…one ticket, with the newest note on it");
+    check(queue.openCount >= 1 && queue.reports[0].reporter?.label === "Rita Reporter", "…the queue counts itself and names who filed each row");
+
+    const snapshot = await rep.describeTarget(db, { targetType: "message", targetId: bad.id });
+    check(
+      snapshot.kind === "message" && snapshot.exists && snapshot.content === "you will never work again",
+      "the operator can read the reported message — that is the minimum an adjudication needs"
+    );
+    check(
+      snapshot.kind === "message" && snapshot.chatId === reportChat.id,
+      "…and they get the chat id to act in, but no thread: neighbours are not in the snapshot"
+    );
+    const userSnapshot = await rep.describeTarget(db, { targetType: "user", targetId: offender.id });
+    check(userSnapshot.kind === "user" && userSnapshot.exists && userSnapshot.bio === "I am unpleasant", "a reported person is read as their public profile");
+    check(
+      !Object.keys(userSnapshot).some((k) => /email|phone|birthday|password|twoStep|session/i.test(k)),
+      "…which never carries the private fields an operator has no reason to see",
+      Object.keys(userSnapshot).join(",")
+    );
+    const gone = await rep.describeTarget(db, { targetType: "message", targetId: crypto.randomUUID() });
+    check(gone.kind === "message" && gone.exists === false, "a deleted or unknown target says so instead of 500ing");
+
+    const resolved = await rep.resolveReport(db, { id: first.id, adminId: admin.id, status: "actioned" });
+    check(resolved.resolved === true, "an operator dispositions the report");
+    const double = await rep.resolveReport(db, { id: first.id, adminId: reporter.id, status: "dismissed" });
+    check(double.resolved === false, "…and a second disposition of the same row is refused, not silently overwritten");
+    const afterResolve = await rep.fileReport(db, {
+      reporterId: reporter.id,
+      targetType: "message",
+      targetId: bad.id,
+      reason: "harassment",
+    });
+    check(!afterResolve.deduped, "once it is closed, the same person may report the same message again");
+
+    /*
+     * The constraint, not the code, is what keeps a report filed twice into one
+     * ticket. Both statements below are about that: the row count across a
+     * simultaneous pair, and the index definition that made it true. The re-report
+     * after close is already covered above — that `afterResolve` insert could happen
+     * at all is the partial predicate doing its job.
+     */
+    {
+      const rows = await db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(schema.reports)
+        .where(and(eq(schema.reports.reporterId, reporter.id), eq(schema.reports.targetId, bad.id)));
+      check(Number(rows[0]?.n ?? 0) === 2, "both tickets exist — one closed, one open", `rows=${rows[0]?.n}`);
+    }
+
+    // The index itself, since a schema entry that never became SQL is the failure
+    // mode this project has been bitten by before.
+    {
+      const idx = await db
+        .select({ def: sql<string>`indexdef` })
+        .from(sql`pg_indexes`)
+        .where(sql`indexname = 'reports_open_dedupe_idx'`);
+      const def = String(idx[0]?.def ?? "");
+      check(
+        /UNIQUE/.test(def) && /WHERE/.test(def) && /status/.test(def),
+        "the dedupe really is a UNIQUE partial index in the database, not an idea in a comment",
+        def
+      );
+
+      // …and it refuses a duplicate, which is the entire point of moving this off
+      // the JavaScript side.
+      let refused = false;
+      try {
+        await db.insert(schema.reports).values({
+          reporterId: reporter.id,
+          targetType: "message",
+          targetId: bad.id,
+          reason: "spam",
+        } as any);
+      } catch {
+        refused = true;
+      }
+      check(refused, "a hand-written duplicate open report is rejected by the constraint");
+    }
+
+    // ── the ceiling: who can be an admin, and what an admin can press ─────────
+    check(await isAdminCheck(db, reporter.id) === false, "an ordinary account is not an admin");
+    check(await isAdminCheck(db, admin.id) === true, "…and the column is what says so, per request");
+
+    const serverFiles = await readTree();
+    // Line-based, not one big regex over a concatenation: a `.set({` that spans
+    // lines is exactly where a writer would hide, and the target of this build
+    // does not even allow the `s` flag to paper over it.
+    const writers = serverFiles
+      .flatMap((file) =>
+        file.text
+          .split("\n")
+          .map((line, i) => ({ line, where: `${file.path}:${i + 1}` }))
+          .filter(({ line }) => line.includes("platformRole") || line.includes("platform_role"))
+      );
+    const settingRole = writers.filter(({ line }) =>
+      /set\(\s*\{[^)]*platformRole|platformRole:\s*(?:args|body|data|parsed|fields|req)/.test(line)
+    );
+    check(
+      settingRole.length === 0,
+      "nothing anywhere can WRITE users.platform_role — not a route, not a helper; promotion is a database statement by whoever owns the deployment",
+      settingRole.map((w) => w.where).join(", ")
+    );
+    check(
+      writers.length > 0 && writers.every(({ where }) => /^app\/api\/admin|^lib\/(queries|reports)/.test(where.replace(/^\//, "").replace(/^home\/.*?\/MatChat\//, ""))),
+      "…and the only places that READ it are the admin gate and the two query helpers",
+      [...new Set(writers.map((w) => w.where.split(":")[0]))].join(", ")
+    );
+    const escalated = updateProfileSchema.safeParse({
+      username: "victim",
+      platformRole: "admin",
+      role: "admin",
+      accountStatus: "suspended",
+    });
+    check(
+      escalated.success &&
+        escalated.data !== undefined &&
+        !("platformRole" in escalated.data) &&
+        !("role" in escalated.data) &&
+        !("accountStatus" in escalated.data),
+      "the profile PATCH accepts a body containing role fields and drops them, because zod strips unknown keys — the column is unreachable from a client"
+    );
+    const benign = updateProfileSchema.safeParse({ bio: "x" });
+    check(
+      benign.success && benign.data !== undefined && !("quietHours" in benign.data) && !("platformRole" in benign.data),
+      "…and settings-shaped keys are not smugglable through the profile route either"
+    );
+
+    const resolveSchema = (await import("@/lib/validation")).resolveReportSchema;
+    const adminBody = resolveSchema.safeParse({ status: "actioned", suspend: true, targetId: offender.id });
+    check(
+      adminBody.success && !("suspend" in adminBody.data) && !("targetId" in adminBody.data),
+      "an admin disposition cannot name a victim: the only accepted field is the decision itself"
+    );
+
+    for (const file of ["app/api/admin/reports/route.ts", "app/api/admin/reports/[id]/route.ts"]) {
+      const src = readFileSync(join(process.cwd(), file), "utf8");
+      check(/requireAdmin\(db, req\)/.test(src), `${file} gates on requireAdmin, not on a role field in the session`);
+    }
+    const postRoute = readFileSync(join(process.cwd(), "app/api/reports/route.ts"), "utf8");
+    check(
+      postRoute.includes("getMessageForUser(db, targetId, user.id)"),
+      "…and a report about a message can only be filed about a message the reporter can already read (otherwise this is a free oracle over private history)"
+    );
+  }
+
+  async function isAdminCheck(handle: typeof db, userId: string) {
+    const { isAdmin } = await import("@/lib/queries");
+    return isAdmin(handle, userId);
+  }
+
+  /** Every server source file, for the "nothing writes this column" scan. */
+  async function readTree(): Promise<Array<{ path: string; text: string }>> {
+    const files: Array<{ path: string; text: string }> = [];
+    const root = process.cwd();
+    function walk(dir: string) {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.ts$/.test(entry.name)) {
+          files.push({ path: full.replace(`${root}/`, ""), text: readFileSync(full, "utf8") });
+        }
+      }
+    }
+    for (const dir of ["app/api", "lib"]) walk(join(root, dir));
+    return files;
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages"]) {

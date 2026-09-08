@@ -152,6 +152,8 @@ export const LIMITS = {
   reportCreate: { windowSeconds: 60 * 60, max: 10 },
   /** Scheduled sends queued per user. */
   messageSchedule: { windowSeconds: 10 * 60, max: 40 },
+  /** Dispositions and account actions by an operator. */
+  adminModeration: { windowSeconds: 60, max: 60 },
   /** Chat exports. Each one renders a whole conversation. */
   chatExport: { windowSeconds: 10 * 60, max: 6 },
   /** Forwarding, per user: each forward fans out to up to 10 chats. */

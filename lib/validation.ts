@@ -652,7 +652,19 @@ export const scheduleMessageSchema = z.object({
     message: "That is too far in the future",
   });
 
-/** Admin resolution of a report. */
+/**
+ * Admin resolution of a report — and the only thing an operator may do through the
+ * API: record the decision and who made it.
+ *
+ * There is deliberately no `suspend`, no `delete`, no `mute` field here, and that is
+ * not modesty, it is honesty. `users.account_status` is read in exactly one place in
+ * this app — when listing people in search — so an admin "suspend" button would flip
+ * a column that changes nothing the suspended person's client notices: their session
+ * still resolves, their sends still post. A control that lies is worse than no
+ * control, because the operator believes they acted. Real enforcement needs a status
+ * check in session resolution plus a sign-in refusal, which is a change to the auth
+ * core rather than to this endpoint, and is recorded as the remaining work for it.
+ */
 export const resolveReportSchema = z.object({
   status: z.enum(["dismissed", "actioned"]),
 });

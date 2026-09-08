@@ -1079,6 +1079,82 @@ export function useSendLocation() {
   });
 }
 
+/* ── reports and moderation ─────────────────────────────────────────────────
+ *
+ * Filing a report is a fire-and-forget write: the response is deliberately
+ * identical whether the row was created or an open one was refreshed, so nothing
+ * here can show the reporter "how many reports already exist about this person",
+ * which is information the reporter has no business having.
+ */
+
+export const REPORT_REASONS = [
+  ["spam", "Spam or scams"],
+  ["harassment", "Harassment or bullying"],
+  ["hate", "Hate speech"],
+  ["violence", "Violence or threats"],
+  ["sexual_content", "Sexual content"],
+  ["other", "Something else"],
+] as const;
+
+export type ReportTargetKind = "user" | "message" | "chat";
+
+export function useFileReport() {
+  return useMutation({
+    mutationFn: (fields: {
+      targetType: ReportTargetKind;
+      targetId: string;
+      reason: string;
+      details?: string;
+    }) => postJson<{ ok: boolean }>("/api/reports", fields),
+  });
+}
+
+export type AdminReport = {
+  id: string;
+  targetType: ReportTargetKind;
+  targetId: string;
+  reason: string;
+  details: string | null;
+  status: string;
+  createdAt: string;
+  reporter: { id: string; label: string } | null;
+};
+
+export type AdminReportDetail = {
+  report: AdminReport & { reporterLabel: string | null };
+  target: Record<string, unknown> & { kind: string; exists: boolean };
+};
+
+export function useAdminReports(enabled: boolean) {
+  return useQuery({
+    queryKey: ["admin-reports"],
+    queryFn: () => getJson<{ reports: AdminReport[]; openCount: number }>("/api/admin/reports?status=open&limit=50"),
+    enabled,
+  });
+}
+
+export function useAdminReportDetail(id: string | null) {
+  return useQuery({
+    queryKey: ["admin-report", id ?? ""],
+    queryFn: () => getJson<AdminReportDetail>(`/api/admin/reports/${encodeURIComponent(id!)}`),
+    enabled: !!id,
+  });
+}
+
+export function useResolveReport() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { id: string; status: "dismissed" | "actioned" }) =>
+      postJson<{ ok: boolean; resolved: boolean }>(`/api/admin/reports/${encodeURIComponent(fields.id)}`, {
+        status: fields.status,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-reports"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-report"] });
+    },
+  });
+}
+
 /* ── two-step recovery codes ──────────────────────────────────────────────────
  *
  * The list of codes is returned exactly once, by the regenerate call, and is never

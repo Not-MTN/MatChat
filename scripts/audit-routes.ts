@@ -45,6 +45,11 @@ const PUBLIC_ALLOWLIST = new Map<string, string>([
 /** Names that resolve a session or a user from the request's own credentials. */
 const GATES = [
   "requireUser",
+  // `requireAdmin` (lib/reports.ts) is a session gate plus a role re-read, and it
+  // calls requireUnlockedUser inside. Counted as a gate rather than allowlisted:
+  // an admin route that forgot it must still be a finding, whereas an allowlist
+  // entry would make EVERY file named admin/* permanently exempt.
+  "requireAdmin",
   "requireSession",
   "requireUnlockedUser",
   "gateTwoStep",
@@ -107,7 +112,18 @@ for (const file of walk(API_DIR).sort()) {
     });
   } else if (!isPublic) {
     /* A gate imported but never acted on is the same hole with better optics. */
-    const used = DECISIONS.some((re) => re.test(src)) || /await\s+(requireUser|requireSession|requireUnlockedUser|gateTwoStep)\s*\(/.test(src);
+    // The gate names are derived from GATES rather than repeated here. They were
+    // duplicated, and the duplication was a bug in the loud direction: a file gated
+    // by a helper added later (requireAdmin) read as "imports a gate it never uses"
+    // — a false accusation that trains people to add allowlist entries.
+    const identifiers = GATES.filter((g) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(g));
+    const members = GATES.filter((g) => !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(g));
+    const used =
+      DECISIONS.some((re) => re.test(src)) ||
+      identifiers.some((g) => new RegExp(`await\\s+${g}\\s*\\(`).test(src)) ||
+      // `auth.api.getSession` and friends: no await-of-a-bare-name to look for, so
+      // the call site itself has to be there.
+      members.some((g) => src.includes(`${g}(`));
     if (!used) {
       findings.push({
         file: rel,

@@ -91,6 +91,8 @@ export interface ProfileSummary {
   twoStepEnabled?: boolean;
   /** Stored quiet-hours window, validated on read by lib/quiet-hours.ts. */
   quietHours?: unknown;
+  /** "member" | "admin". Presentation only; the admin routes re-read the column. */
+  role?: string;
 }
 
 

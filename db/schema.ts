@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { bigint, boolean, customType, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 /**
@@ -49,6 +50,21 @@ export const users = pgTable("users", {
   displayName: text("display_name"),
   image: text("image"),
   bio: text("bio"),
+  /**
+   * Platform role — "member" | "admin" — and NOT the same thing as
+   * chat_participants.role, which is a group's owner/admin for one chat. Two
+   * kinds of authority in one column is how "chat admin" turns into "site admin"
+   * the first time someone reuses a helper.
+   *
+   * WHY A COLUMN RATHER THAN AN ALLOWLIST IN AN ENV VAR: the reports queue needs
+   * an actor, the disposition has to be attributable to an account (the row stores
+   * `resolved_by`), and an env-var list of emails cannot be audited after the
+   * person leaves. Nothing in the app can WRITE this column — no profile PATCH
+   * accepts it, no route sets it — so becoming an admin is a database statement by
+   * whoever owns the deployment. That is the whole security model of this column,
+   * and verify.ts asserts the write paths stay shut.
+   */
+  platformRole: text("platform_role").default("member").notNull(),
   /** A short current-status line shown under a person's name on their profile. */
   status: text("status"),
   /** Free-text pronouns (e.g. "she/her"), shown as a badge by the name. */
@@ -834,6 +850,18 @@ export const reports = pgTable(
     queueIdx: index("reports_queue_idx").on(table.status, table.createdAt),
     /** "Has anyone already reported this?", and the dedupe upsert. */
     targetIdx: index("reports_target_idx").on(table.targetType, table.targetId),
+    /*
+     * One OPEN report per (reporter, target), as a constraint rather than as a
+     * read-then-insert in `fileReport`. That helper does check first, and a check
+     * and a write in two statements is a race: two taps of the same button, or a
+     * client retrying the request it lost the response to, and the queue gets two
+     * tickets from one complaint — which is precisely the inflation a dedupe exists
+     * to prevent. Partial because it must stop applying the moment a report is
+     * closed: a re-report after a dismissal is a new complaint, not a duplicate.
+     */
+    openDedupe: uniqueIndex("reports_open_dedupe_idx")
+      .on(table.targetType, table.targetId, table.reporterId)
+      .where(sql`${table.status} = 'open'`),
     reporterIdx: index("reports_reporter_idx").on(table.reporterId),
   })
 );

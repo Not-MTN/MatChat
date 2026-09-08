@@ -871,6 +871,13 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
       image: users.image,
       bio: users.bio,
       ...profileIdentitySelect,
+      // Self only, and only so the settings menu can offer "Moderation" at all.
+      // It is a display affordance: every admin route re-reads the column (see
+      // requireAdmin in lib/reports.ts), because hiding a menu item is not
+      // authorization and a hand-typed URL is one request away. It is absent from
+      // `getUserProfileForViewer` on purpose — publishing who the operators are
+      // turns an admin list into a target list.
+      platformRole: users.platformRole,
       isOnline: users.isOnline,
       lastSeen: users.lastSeen,
       privacySettings: users.privacySettings,
@@ -925,6 +932,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     lastSeen: row.lastSeen?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     isSelf: true,
+    role: row.platformRole ?? "member",
     privacy: parsePrivacySettings(row.privacySettings),
     notificationsEnabled: settings?.notificationsEnabled ?? true,
     prefs,
@@ -4524,3 +4532,18 @@ export async function messageViewCounts(
   for (const r of rows) out.set(r.messageId, Number(r.n));
   return out;
 }
+
+/**
+ * Is this account an operator? One indexed read, at the moment a route needs it.
+ *
+ * Deliberately NOT folded into the session payload: a role change should take
+ * effect on the next request, not on the next sign-in, and a cookie that says
+ * "admin" for thirty days after the person was demoted is a bug with a long tail.
+ */
+export async function isAdmin(db: Db, userId: string): Promise<boolean> {
+  const [row] = await db.select({ platformRole: users.platformRole }).from(users).where(eq(users.id, userId)).limit(1);
+  return row?.platformRole === "admin";
+}
+
+
+/** Suspend or restore an account. Returns whether a row actually changed. */

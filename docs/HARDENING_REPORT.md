@@ -11,7 +11,7 @@ workflow-push rights), that limit is stated in §16 rather than glossed over.
 MatChat went from "a feature-complete chat app that could not safely be exposed" to an app that
 fails closed in production, authorizes every read and write in SQL, uploads large media without
 routing bytes through a serverless function, recovers realtime state after a disconnect, cleans up
-after itself idempotently, ships 1,360 + 449 + 32 in-process checks plus four end-to-end suites
+after itself idempotently, ships 1,384 + 449 + 32 in-process checks plus four end-to-end suites
 (41 / 20 / 116 / 44 checks) against a running server, and logs nothing secret. No rewrite, no
 architecture swap, no removed feature. Runtime dependencies went **34 → 16** against `main`: 17
 packages deleted, 2 demoted to `devDependencies` (`drizzle-kit`, `@types/web-push` — neither
@@ -56,7 +56,7 @@ code did not read, and no CI.
 | 11 | Per-operation rate limits: 34 buckets, credential buckets fail **closed**, mutating-route coverage audited by script | `verify:limits` "47 mutating and limited, 2 mutating and exempt with a reason, 14 read-only" |
 | 12 | Web Push: payload fitted to the 4096-byte ceiling, failures classified prune/retry/drop, `syncPushRegistration()` repairs post-rotation subscriptions | `verify.ts` §28 (37 checks), `ui-verify.ts` §30 (22) |
 | 13 | Observability: per-request correlation ids bound at `resolveSession`, all 49 server `console.*` sites moved to a redacting JSON logger with a stable `code` vocabulary, cause chains flattened, in-process counters at `/api/health` behind a token | §29 (52 checks); a source scan fails the build if `lib/**`, `app/api/**`, `instrumentation.ts` touch `console.*` |
-| 14 | Deployment validation: `.env.example` completed (47 names) and *verified in both directions* against the code, docs audit that resolves every reference in the repo, build-output checker, `vercel.json`'s two crons and the `next.config.ts` body ceiling | `verify.ts` §26; `check-build-output.mjs` |
+| 14 | Deployment validation: `.env.example` completed (47 names) and *verified in both directions* against the code, docs audit that resolves every reference in the repo, build-output checker, the `next.config.ts` body ceiling, and a `vercel.json` the platform will actually accept (see row “Deploy”) | `verify.ts` §26, §40; `check-build-output.mjs` |
 | 15 | Attacker-minded pass: push-subscription endpoints are now an SSRF surface and are policed (https-only, port 443, no credentials, no private/metadata resolution, escape hatch `PUSH_ALLOWED_ENDPOINT_HOSTS`); 1 MiB cap on every JSON body, counted against the stream so a chunked body without `Content-Length` is also refused; the security scanner became self-testing (each rule must prove it fires on its own probe) after one rule was found dead | §30 (64 checks), scanner output "16 rules … proven to fire", and the live probes quoted in §14 |
 | 16 | Regression: `npm run check` twice back-to-back, every e2e suite twice, no test deleted or weakened; one earlier harness assertion retired as wrong-by-construction (it asserted a 403 where the product deliberately answers `200 {message:null}`) | §14 |
 | 17 | Feature pass: 26 of 63 routes had never been called over HTTP. `scripts/e2e-features.sh` now drives all of them — pinning, pin reordering, reactions, forwarding, timed media, reply context, group/channel invites, roles, membership, contact sync, email verification state, login history, sessions, the upload intent handshake — and then re-runs the sensitive ones as a non-participant and as an anonymous caller | 90 checks, twice, 0 failures |
@@ -66,6 +66,7 @@ code did not read, and no CI.
 | 18(e) | Threads: `messages.parent_message_id` with a self-referencing `ON DELETE SET NULL` FK and `messages_thread_idx`, `GET /api/messages?rootOnly=1` for the chat line, `GET /api/messages/thread` for a page of replies with the root, nested targets flattened to the root, one 404 shape for every kind of miss, and a panel that reuses the real bubbles | `verify.ts` §38, `verify:ui` §33, `e2e-features.sh` (26 thread + idempotency checks over HTTP), migration `0025` |
 | 18(f) | Undo send: 0/3/5/10 s in front of the POST, held on the device only — nothing enters a cache until the send dispatches, a second send discharges the held one, `pagehide` flushes over `keepalive`, unmounting sends, retries opt out | `verify.ts` §39 (52 checks), `verify:ui` §34 (30 checks on real timers), no migration and no new endpoint |
 | 18(×) | The CI workflow moved to `docs/ci.yml` after a sandbox reset deleted the only copy and a re-test proved GitHub refuses an App writing workflow files; §26 asserts the template runs all 16 steps and that an installed copy is byte-identical | `verify.ts` §26, §16 item 1 |
+| Deploy | The red Vercel check from §16 was diagnosed rather than left red: `vercel.json` declared `crons` with `0 * * * *`, and Vercel validates cron schedules when it *accepts* a deployment — on Hobby any expression that can fire more than once a day is refused there, so nothing built and nothing shipped. Fourteen consecutive commits failed four seconds after their push, while `next build` stayed green locally, because the failure is a plan limit in the platform's config validator, not a defect in the tree. The block is gone; cadence is now an explicit operator choice (Pro, or an external caller) written down in `docs/JOB_SCHEDULING.md` | `verify.ts` §40 (24 checks, sabotage-tested: re-adding `"schedule": "0 * * * *"` turns exactly two of them red); status history on GitHub: every `crons`-bearing commit `failure`, the last cron-free commit `success` |
 
 **Phase 17's one real finding.** The suite was run against a live `next start` booted with a
 truncated `VAPID_PUBLIC_KEY`. The log filled with `unhandledRejection: Vapid public key should be
@@ -232,7 +233,7 @@ npm run check            exit 0, twice back-to-back, identical results
                          every WHERE clause in the data layer has a usable index (187 checked)
   verify:limits          rate-limit coverage: 78 routes — 57 mutating and limited,
                          3 mutating and exempt with a reason, 18 read-only
-  verify                 ✅ ALL 1360 CHECKS PASSED   (39 numbered sections)
+  verify                 ✅ ALL 1384 CHECKS PASSED   (40 numbered sections)
   verify:ui              ✅ ALL 449 UI CHECKS PASSED  (34 numbered sections)
   verify:auth            32/32 checks passed
   audit:routes           audited 78 API routes (73 session-gated, 5 allowlisted public) — no findings
@@ -280,7 +281,12 @@ Dependencies: **none added**, `overrides: { "nanoid": "^3.3.18" }` for the trans
 Postgres-backed; 4 unused Radix primitives) with `docs/DEPENDENCIES.md` justifying every remaining
 line — a check that §26 enforces, in both directions. `@electric-sql/pglite` is a devDependency:
 the in-memory Postgres the harnesses and demo mode run on, imported by no request-path code.
-`vercel.json` carries the two crons and **nothing else** — function memory and timeout are
+`vercel.json` carries `framework` and **nothing else**: it used to declare two `crons`, and that
+declaration is what stopped every deployment in this round from building at all (Vercel rejects
+sub-daily cron expressions on Hobby when it accepts the deployment, which is a config error rather
+than a build error, and therefore invisible to `next build`). The schedules now belong to the
+operator — Pro, or any caller that can send a bearer token — as `docs/JOB_SCHEDULING.md` sets out.
+Function memory and timeout are
 deliberately not pinned in the repo, which means a deployment inherits whatever the dashboard says
 (a documented gap, not an oversight to rediscover); the upload body ceiling is
 `experimental.proxyClientMaxBodySize` in `next.config.ts`, set to 200 MB so the proxy does not
@@ -336,6 +342,14 @@ code. Migrations run through `scripts/vercel-migrate.mjs` so a deploy migrates b
     a "delete for everyone" button — the honest version of taking a message back is not sending it,
     and this app now says so in the strip's own words instead of offering a control that would have
     to lie.
+14. **Nothing schedules the two jobs on Vercel, and this repo cannot fix that for you.** Vercel
+    Hobby rejects any cron expression that fires more than once a day, and it rejects it while
+    accepting the deployment, so the choice was "schedule and never ship" or "ship and schedule
+    elsewhere". The config now ships clean; the cadence has to come from Pro or from a caller with a
+    bearer token, and `docs/JOB_SCHEDULING.md` lists what each option actually buys (including why a
+    GitHub Actions `schedule:` is a trap on a private repo). A deployment that drains neither
+    endpoint accumulates expired rows and never sends a scheduled message — which is why the health
+    route reports job-run age instead of leaving the gap to be discovered.
 
 ### Scores
 
@@ -347,6 +361,6 @@ code. Migrations run through `scripts/vercel-migrate.mjs` so a deploy migrates b
 | Reliability | 8 | Idempotent jobs, send-state with dedup'd retries, delivery ordered durable-then-best-effort, a broken push/VAPID config degrades to off-with-one-line instead of a rejection per message. Not 9: counters reset on deploy; no synthetic monitor. |
 | Performance | 8 | Virtualization, memoization, batched fan-out, 187 `WHERE` clauses index-audited, query-count regressions fail the build. Not 9: no measurements against real Neon latency or a 10k-message thread; the numbers here are harness fixtures. |
 | Storage | 7 | Right architecture for ~200 MB on Vercel, server-minted keys, verified completion, orphan GC, honest proxy fallback with its real ceiling documented. Not 9: never run against a live bucket (item 3). |
-| Testing | 8 | 1,360 + 449 + 32 deterministic in-process checks plus 221 e2e assertions over HTTP covering every route, including the stranger/anonymous half; the harnesses check each other (docs↔env↔code, migrations↔schema, scanner probes, query counts). Not 9: no browser-automation layer (a11y, real media playback), no fuzzing, no coverage instrumentation. |
-| Deployment | 6 | `.env.example`, `vercel.json` with both crons, migration-first build, docs complete and cross-checked, and a CI workflow that is committed and asserted — but not *installed*, because an App may not write `.github/**` (item 1) and the storage/email providers have not been exercised against production credentials. |
+| Testing | 8 | 1,384 + 449 + 32 deterministic in-process checks plus 221 e2e assertions over HTTP covering every route, including the stranger/anonymous half; the harnesses check each other (docs↔env↔code, migrations↔schema, scanner probes, query counts). Not 9: no browser-automation layer (a11y, real media playback), no fuzzing, no coverage instrumentation. |
+| Deployment | 6 | `.env.example`, `vercel.json` reduced to the one key that must be there, migration-first build, docs complete and cross-checked, and a CI workflow that is committed and asserted — but not *installed*, because an App may not write `.github/**` (item 1) and the storage/email providers have not been exercised against production credentials. §40 now refuses any config that would repeat the Hobby-cron rejection, but it cannot make a *useful* schedule exist on that plan: nothing runs the two jobs until an operator chooses Pro or points a caller at them (item 14). |
 | **Overall** | **8** | The app can be exposed today and would survive its first hostile afternoon; the open work is operational (CI activation, real-provider validation), not architectural. |

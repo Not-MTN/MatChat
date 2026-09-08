@@ -7889,6 +7889,157 @@ async function main() {
     );
   }
 
+  /* ══════════════════════════════════════════════════════════════════════════
+     40 · Vercel deployability: a cron Hobby rejects is a deploy that never ran
+     ══════════════════════════════════════════════════════════════════════════
+     `vercel.json` once carried two cron entries, and every deployment of every
+     commit after that failed with `Vercel: failure — "Deployment failed."` about
+     four seconds after the push. Four seconds is not a build: Vercel validates the
+     cron schedules when it accepts the deployment, and Hobby rejects anything that
+     could fire more than once a day, so the app was refused before it was compiled.
+     A green `next build` locally said nothing, because the failure lives in the
+     platform's config validator, not in the code.
+
+     So this section asserts the one thing that was missing: that the committed
+     `vercel.json` is acceptable to the plan this repo is deployed on, and — since a
+     rule nobody can test is a rule nobody follows — that the frequency analyzer
+     behind that assertion is right about the expressions a human would reach for.
+  */
+  section("40 · Vercel deployability: cron schedules the platform will reject");
+  {
+    const readAt = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    const vercelRaw = readAt("vercel.json");
+
+    check(
+      (() => {
+        try {
+          JSON.parse(vercelRaw);
+          return true;
+        } catch {
+          return false;
+        }
+      })(),
+      "vercel.json is strict JSON — no comments, no trailing commas",
+      "Vercel's parser and this gate must agree about what the deployment config says"
+    );
+    const vconf = JSON.parse(vercelRaw) as { framework?: string; crons?: { path: string; schedule: string }[] };
+
+    /**
+     * True when a 5-field expression can fire more than once in a day.
+     *
+     * Only the minute and hour fields can do that: day-of-month, month and
+     * day-of-week restrict *which* days, never how many times within one. A day is
+     * therefore legal exactly when both time fields resolve to a single instant —
+     * which is why a daily expression passes, an hourly one does not, and a
+     * step-over-every-hour one fails twice over.
+     */
+    const onceDailyOrLess = (expr: string): boolean => {
+      const fields = expr.trim().split(/\s+/);
+      if (fields.length !== 5 || fields.some((f) => f === "")) return false;
+      const singleInstant = (field: string): boolean => {
+        if (field === "*") return false;
+        // A step over a range or a bare step multiplies instants: `*​/15`, `1-5/2`.
+        if (field.includes("/")) return false;
+        // A list or range is more than one instant unless it names exactly one value.
+        if (/[,\-]/.test(field)) {
+          const parts = field.split(",").flatMap((p) => (p.includes("-") ? p.split("-") : [p]));
+          if (parts.length !== 2) return parts.length !== 1;
+          return parts[0] === parts[1];
+        }
+        return /^\d+$/.test(field);
+      };
+      return singleInstant(fields[0]) && singleInstant(fields[1]);
+    };
+
+    // The analyzer is the thing doing the blocking, so it gets tested directly —
+    // an over-permissive rule re-ships the outage and an over-strict one makes the
+    // gate a thing people route around.
+    for (const [expr, legal] of [
+      ["0 0 * * *", true],
+      ["30 2 * * *", true],
+      ["0 0 * * 0", true],
+      ["0 0 1 * *", true],
+      ["0 0 15 6 *", true],
+      ["0 * * * *", false],
+      ["* * * * *", false],
+      ["*/15 * * * *", false],
+      ["0,30 * * * *", false],
+      ["0 0,12 * * *", false],
+      ["0 9-17 * * 1-5", false],
+      ["0 * 1 * *", false],
+      ["nonsense", false],
+      ["", false],
+      ["0 0 * *", false],
+    ] as [string, boolean][]) {
+      check(
+        onceDailyOrLess(expr) === legal,
+        `the schedule \`${expr || "(empty)"}\` is classified ${legal ? "as deployable" : "as Hobby-illegal"}`,
+        legal ? "once a day or less is what the platform accepts" : "anything that can fire twice a day is what it rejects"
+      );
+    }
+
+    const crons = Array.isArray(vconf.crons) ? vconf.crons : [];
+    check(
+      vconf.framework === "nextjs",
+      "vercel.json still names the framework explicitly",
+      "the one key whose removal costs a deploy for a reason nobody would guess"
+    );
+    const rejected = crons.filter((c) => !onceDailyOrLess(String(c?.schedule ?? "")));
+    check(
+      rejected.length === 0,
+      "no cron in vercel.json can fire more than once a day",
+      rejected.length
+        ? `${rejected.map((c) => `${c.path} (${c.schedule})`).join(", ")} — Vercel Hobby rejects these at deploy time and the build never starts. Either drop the entry and call the endpoint from outside (docs/JOB_SCHEDULING.md), or accept that this deployment targets Pro.`
+        : "the schedule that broke PR #20 must not return by reflex"
+    );
+    // The committed state, pinned: no `crons` key at all, because this deployment
+    // runs on the plan that cannot honour a useful one. Restore deliberately.
+    check(
+      vconf.crons === undefined,
+      "vercel.json ships without a crons block (Hobby-safe default)",
+      "re-adding it is a plan decision, not a config tidy-up — see docs/JOB_SCHEDULING.md before turning this red on purpose"
+    );
+
+    // Whatever the file schedules, it must schedule something that exists and that
+    // answers GET, because Vercel's cron issues GET and a typo is silent.
+    const appRoot = join(process.cwd(), "app");
+    const routeExists = (rel: string) => existsSync(join(appRoot, rel, "route.ts"));
+    for (const path of ["/api/cron/cleanup", "/api/cron/scheduled"]) {
+      const rel = path.replace(/^\/api\//, "api/");
+      const src = routeExists(rel) ? readFileSync(join(appRoot, rel, "route.ts"), "utf8") : "";
+      check(routeExists(rel) && /export (async function GET|const GET)/.test(src), `${path} exists and answers GET`, "a cron path that 404s or 405s is a job that never runs and never reports it");
+    }
+
+    // The in-process loop is the documented fallback for hosts with no scheduler,
+    // and it must stay refused on Vercel — otherwise the honest answer to "who
+    // runs this on Hobby?" becomes "something that is frozen between requests".
+    const instr = readAt("instrumentation.ts");
+    check(
+      /if \(process\.env\.VERCEL\)[\s\S]{0,400}jobs_loop_refused/.test(instr),
+      "the in-process job loop still refuses to run on Vercel",
+      "and the log line that says so must not point back at a vercel.json cron that the platform rejects"
+    );
+    check(
+      !instr.includes("use the deployment cron in vercel.json"),
+      "no code or log line sends an operator to the vercel.json cron as the fix",
+      "that advice is exactly what failed the deploy; the docs are the answer now"
+    );
+
+    // And the docs must not drift back into promising a schedule the file refuses
+    // to declare.
+    const jobDoc = readAt("docs/JOB_SCHEDULING.md");
+    check(
+      jobDoc.includes("Hobby accounts are limited to daily Cron Jobs"),
+      "docs/JOB_SCHEDULING.md states the plan limit that caused the failure",
+      "the reason is the part an operator needs, or they re-add the block and lose the deploy again"
+    );
+    check(
+      !/`vercel\.json` already schedules/.test(jobDoc),
+      "no doc claims vercel.json already schedules the jobs",
+      "the sentence was true for about six hours and cost every deployment after it"
+    );
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages"]) {

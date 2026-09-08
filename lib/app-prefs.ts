@@ -7,6 +7,8 @@
  * values survive a restart even if the network is down.
  */
 
+import { clampUndoWindow } from "@/lib/undo-send";
+
 export const PREFS_STORAGE_KEY = "matchat.prefs.v1";
 export const ACCOUNTS_STORAGE_KEY = "matchat.accounts.v1";
 export const MAX_SAVED_ACCOUNTS = 3;
@@ -85,6 +87,13 @@ export interface ChatPrefs {
   directShare: boolean;
   showAdult: boolean;
   sendWithEnter: boolean;
+  /**
+   * Seconds a composer send waits before it leaves the device, so "Undo" can
+   * still mean something (0 = off). Local only, on purpose: the server never
+   * holds a message, so this cannot make a send slower for anyone else, and a
+   * value the user changes on one device has no promise to keep on another.
+   */
+  undoSendWindow: number;
   twoStep: boolean;
   autoDeleteMessages: boolean;
   /**
@@ -121,6 +130,7 @@ export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   directShare: true,
   showAdult: false,
   sendWithEnter: true,
+  undoSendWindow: 0,
   twoStep: false,
   autoDeleteMessages: false,
   passcodeLock: false,
@@ -164,6 +174,8 @@ export function loadLocalPrefs(): ChatPrefs {
     // Old saved prefs may hold a message colour that no longer exists; fall back
     // to the default rather than painting an unknown value onto the page.
     if (!(next.messageColor in MESSAGE_COLORS)) next.messageColor = DEFAULT_CHAT_PREFS.messageColor;
+    // Same reasoning for the undo window: an unusable stored value is off, not 7.
+    next.undoSendWindow = clampUndoWindow(next.undoSendWindow);
     return next;
   } catch {
     return { ...DEFAULT_CHAT_PREFS };

@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { Bubble } from "@/components/chat/MessageList";
+import { UndoSendBar } from "./UndoSendBar";
 import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { useThread } from "@/lib/chat-queries";
 import type { MessageRow } from "@/lib/chat-format";
@@ -35,6 +36,8 @@ export function ThreadPanel({
   focusMessageId,
   onClose,
   onSend,
+  undo,
+  onUndo,
   onReact,
   onOpenInChat,
   onRequestDelete,
@@ -51,6 +54,13 @@ export function ThreadPanel({
   onClose: () => void;
   /** Posts into this thread. Owned by ChatWindow, so retry and idempotency stay one path. */
   onSend: (content: string, replyToId: string | null) => void;
+  /**
+   * A reply the sender has committed to but not released, because an undo window is
+   * open. The chat's own strip is behind this modal, so the panel has to show it —
+   * otherwise a reply sent from a thread would wait in silence with no way back.
+   */
+  undo?: { label: string; secondsLeft: number } | null;
+  onUndo?: () => void;
   onReact: (messageId: string, emoji: string) => void;
   onOpenInChat: (messageId: string) => void;
   onRequestDelete: (message: MessageRow) => void;
@@ -188,6 +198,7 @@ export function ThreadPanel({
         </div>
 
         <footer className="border-t border-line px-3 py-2.5">
+          <UndoSendBar pending={undo ?? null} onUndo={onUndo ?? (() => undefined)} />
           {quoting ? (
             <div className="mb-1.5 flex items-center gap-2 rounded-xl bg-hover-2 px-2 py-1 text-[12.5px]">
               <span className="min-w-0 flex-1 truncate text-mist">

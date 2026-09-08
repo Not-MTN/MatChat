@@ -36,6 +36,8 @@ import { PollComposer } from "./PollComposer";
 import { useScheduleComposer } from "./ScheduleStrip";
 import { ReportModal, useReportTarget } from "./ReportModal";
 import { ComposerQuote } from "./ComposerQuote";
+import { UndoSendBar } from "./UndoSendBar";
+import { useLocationShare } from "./use-location-share";
 import { PinnedBanner } from "./PinnedBanner";
 import { ThreadPanel } from "./ThreadPanel";
 import { useThreadNav } from "./use-thread-nav";
@@ -170,7 +172,6 @@ export function ChatWindow({
     };
   }, [me, currentUserId]);
 
-  const sendMessage = useSendMessage(chatId, sender);
   const editMessage = useEditMessage(chatId);
   const deleteMessage = useDeleteMessage(chatId);
   const discardMessage = useDiscardMessage(chatId);
@@ -186,6 +187,9 @@ export function ChatWindow({
   );
 
   const [draft, setDraft] = useState("");
+  // The undo window lives on the send mutation (lib/undo-send), so the chat
+  // composer and the thread panel's both get it without either one knowing.
+  const sendMessage = useSendMessage(chatId, sender, { restoreTo: setDraft });
 
   // Typing/recording: who else is active here, and how we announce our own.
   const typingPeople = useTypingIndicator(chatId);
@@ -571,6 +575,14 @@ export function ChatWindow({
     const clientKey = sendAttempt.current?.content === content ? sendAttempt.current.key : crypto.randomUUID();
     sendAttempt.current = { content, key: clientKey };
 
+    // Emptied here rather than on success: with an undo window open the request has
+    // not gone out yet, and a composer still holding the text of a send the user
+    // has committed to is a composer that invites a second copy of it. `onUndo`
+    // puts the text back, so nothing is lost by clearing now.
+    setDraft("");
+    setReplyTo(null);
+    closeAllPopovers();
+
     sendMessage.mutate(
       { content, replyToId: replyTo?.id ?? null, clientKey },
       {
@@ -623,46 +635,19 @@ export function ChatWindow({
       description: "This build has no calling infrastructure yet.",
     });
 
-  /**
-   * "Where I am right now" — asked of the browser at the moment of the tap, never
-   * watched. `maximumAge` lets a five-minute-old fix answer a request that is
-   * indoors and slow, which is the difference between a pin and a spinner; the
-   * accuracy the server keeps is ~100 m either way (see lib/queries → metadata).
-   *
-   * Any caption already typed becomes the place label, because "the corner table"
-   * attached to a coordinate is the whole reason people send one.
-   */
-  const shareLocation = () => {
-    closeAllPopovers();
-    if (!("geolocation" in navigator)) {
-      toast.error("This browser cannot share a location");
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        sendLocation.mutate({
-          chatId,
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-          label: draft.trim() || undefined,
-          replyToId: replyTo?.id ?? null,
-          clientKey: crypto.randomUUID(),
-        });
-        setDraft("");
-        setReplyTo(null);
-      },
-      (err) =>
-        toast.error(
-          // 1 is PERMISSION_DENIED in the Geolocation spec; TS's lib.dom types the
-          // code as a plain number, so the constant is spelled out rather than
-          // reached for off the error object.
-          err.code === 1
-            ? "Location is blocked for this site in your browser settings"
-            : "Could not read your position — check the browser's permission prompt and try again"
-        ),
-      { enableHighAccuracy: false, timeout: 10_000, maximumAge: 5 * 60_000 }
-    );
-  };
+  // The pin itself lives in ./use-location-share: a consent prompt, two distinct
+  // permission errors, and a caption that becomes the place label.
+  const shareLocation = useLocationShare({
+    chatId,
+    draft,
+    replyTo,
+    sendLocation,
+    closePopovers: closeAllPopovers,
+    clearComposer: () => {
+      setDraft("");
+      setReplyTo(null);
+    },
+  });
 
   const startReply = useCallback((message: MessageRow) => {
     closeAllPopovers();
@@ -1087,6 +1072,7 @@ export function ChatWindow({
     sendMessage.mutate({
       content: message.content ?? "",
       replyToId: message.replyToId,
+      noUndo: true,
       // A failed reply retried without its thread link would arrive as a new
       // top-level message — the same content in a different place, which reads as
       // the retry having been ignored.
@@ -1525,6 +1511,8 @@ export function ChatWindow({
           group={chat?.type === "group"}
           onClose={closeThread}
           onSend={sendFromThread}
+          undo={sendMessage.undoPending}
+          onUndo={sendMessage.undoSend}
           onReact={reactToMessage}
           // "Open in chat" means leave the panel and land on the row in the line.
           onOpenInChat={(id) => { closeThread(); void jumpToMessage(id); }}
@@ -1635,6 +1623,12 @@ export function ChatWindow({
             </span>
           </div>
         )}
+
+        <UndoSendBar
+          pending={sendMessage.undoPending}
+          onUndo={sendMessage.undoSend}
+          onSendNow={sendMessage.sendUndoNow}
+        />
 
         {replyTo || editing ? (
           <ComposerQuote

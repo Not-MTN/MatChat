@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, TEMP_ID_PREFIX, isTempId, mergeMessages } from "@/lib/chat-format";
 import type {
@@ -27,6 +27,8 @@ import {
   SEARCH_DEBOUNCE_MS,
 } from "@/lib/constants";
 import { useRealtimeStatus } from "@/lib/realtime-client";
+import { loadLocalPrefs } from "@/lib/app-prefs";
+import { undoLabelFor, undoWindowMs, useUndoGate } from "@/lib/undo-send";
 
 /**
  * Client data layer — this is what makes conversations live.
@@ -592,6 +594,15 @@ export type SendMessageInput = string | {
    * composer knows which of the two it is (see ChatWindow's `sendAttempt`).
    */
   clientKey?: string;
+  /**
+   * Client-only flag: send this one immediately, without the undo window.
+   *
+   * A retry of a failed bubble is the same thought that already failed once — the
+   * sender is not reconsidering it, they are fighting the network — so holding it
+   * for five seconds would only make a resend feel broken. Stripped before the
+   * request is built, so it never reaches the server.
+   */
+  noUndo?: boolean;
 };
 
 /** Who the optimistic copy of an outgoing message is from. */
@@ -750,14 +761,58 @@ function bumpChat(
  * place. If the request fails the row stays put, flagged `failed`, so it can be
  * retried or discarded instead of silently vanishing.
  */
-export function useSendMessage(chatId: string | null, sender?: SenderInfo | null) {
+/**
+ * The body of a send, built in exactly one place.
+ *
+ * The mutation and the unload-flush must not maintain two ideas of what a send
+ * looks like on the wire: the second one drifts, and the drift shows up as a
+ * message that was sent by closing a tab and stored differently.
+ */
+export function sendPayload(chatId: string | null, input: SendMessageInput) {
+  if (typeof input === "string") return { chatId, content: input };
+  const body = { ...input };
+  // `noUndo` steers the client's undo window and is not a field of the API.
+  delete body.noUndo;
+  return { chatId, ...body };
+}
+
+/**
+ * Send a held message from a page that is on its way out.
+ *
+ * `keepalive` is the only fetch allowed to finish after `pagehide`, and its body
+ * has to be small — which it is, because attachments are storage references and
+ * never bytes. Failures are swallowed on purpose: there is no UI left to tell,
+ * and the retry key means the next load either finds the row or shows a failed
+ * bubble the sender can act on.
+ */
+export function flushMessageSend(chatId: string | null, input: SendMessageInput): Promise<void> {
+  if (typeof fetch !== "function") return Promise.resolve();
+  return fetch("/api/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(sendPayload(chatId, input)),
+    keepalive: true,
+  }).then(
+    () => undefined,
+    () => undefined
+  );
+}
+
+export function useSendMessage(
+  chatId: string | null,
+  sender?: SenderInfo | null,
+  /**
+   * Where an undone send hands its text back to. A setter rather than a callback
+   * because that is what the composer has, and because the two rules below —
+   * only text is restorable, only into an empty box — belong with the send, not
+   * at every call site that could ever make one.
+   */
+  hooks?: { restoreTo?: Dispatch<SetStateAction<string>> }
+) {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: (input: SendMessageInput) => {
-      const payload = typeof input === "string" ? { chatId, content: input } : { chatId, ...input };
-      return postJson<MessageRow>("/api/messages", payload);
-    },
+  const mutation = useMutation({
+    mutationFn: (input: SendMessageInput) => postJson<MessageRow>("/api/messages", sendPayload(chatId, input)),
     onMutate: async (input) => {
       if (!chatId) return { tempId: undefined as string | undefined, previous: undefined };
       const key = chatKeys.messages(chatId);
@@ -863,6 +918,58 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
       bumpChat(queryClient, chatId, message.createdAt);
     },
   });
+
+  /** One held send: the body plus the caller's callbacks, so a deferred send
+   * still runs the bookkeeping that was attached to it (clearing the draft,
+   * closing the popovers, sticking the view to the bottom). */
+  type HeldSend = { input: SendMessageInput; options?: Parameters<typeof mutation.mutate>[1] };
+
+  const mutateRef = useRef(mutation.mutate);
+  useEffect(() => {
+    mutateRef.current = mutation.mutate;
+  });
+
+  /**
+   * The undo window, wrapped around the mutation rather than around a composer.
+   *
+   * Both surfaces that can send — the chat input and the thread panel's — go
+   * through this hook, so a window installed here covers both without either one
+   * knowing it exists, and `mutate` keeps its old shape: no call site had to
+   * change to become undoable. The value is read at the moment of the send rather
+   * than subscribed to, because a settings change should apply to the next
+   * message and to nothing else, and because this module has no business reading
+   * React context.
+   */
+  const windowMs = useCallback(() => undoWindowMs(loadLocalPrefs().undoSendWindow), []);
+  const { arm, held, secondsLeft, undo, sendNow } = useUndoGate<HeldSend>({
+    windowMs,
+    dispatch: (entry) => mutateRef.current(entry.input, entry.options),
+    flush: (entry) => {
+      void flushMessageSend(chatId, entry.input);
+    },
+    onUndo: ({ input }) => {
+      const text = typeof input === "string" ? input : (input.content ?? "");
+      // A cancelled media send does not re-open the picker, and a composer someone
+      // has started typing into again is theirs, not a place to dump old text.
+      if (text) hooks?.restoreTo?.((current) => (current.trim() ? current : text));
+    },
+    label: ({ input }) => undoLabelFor(typeof input === "string" ? { content: input } : input),
+    skip: ({ input }) => typeof input === "object" && !!input.noUndo,
+  });
+
+  const mutate = useCallback(
+    (input: SendMessageInput, options?: HeldSend["options"]) => arm({ input, options }),
+    [arm]
+  );
+
+  return {
+    ...mutation,
+    mutate,
+    /** The send sitting in the window, as the bar needs it: what and how long. */
+    undoPending: held ? { label: held.label, secondsLeft } : null,
+    undoSend: undo,
+    sendUndoNow: sendNow,
+  };
 }
 
 /**

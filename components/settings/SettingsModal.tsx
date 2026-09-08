@@ -40,6 +40,7 @@ import {
   type SwipeAction,
   type WallpaperId,
 } from "@/lib/app-prefs";
+import { UNDO_WINDOW_SECONDS, clampUndoWindow } from "@/lib/undo-send";
 
 type Page = "home" | "account" | "chat" | "privacy" | "blocked" | "devices" | "themes" | "notifications";
 
@@ -680,6 +681,21 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
           <ToggleRow title="Show 18+ content" checked={prefs.showAdult} onChange={(v) => setPrefs({ showAdult: v })} />
           <div className="border-t border-line/60" />
           <ToggleRow title="Send with Enter" description="Shift+Enter still inserts a new line." checked={prefs.sendWithEnter} onChange={(v) => setPrefs({ sendWithEnter: v })} />
+          <div className="border-t border-line/60 py-3">
+            <SelectRow
+              label="Undo send window"
+              value={String(prefs.undoSendWindow)}
+              options={UNDO_WINDOW_SECONDS.map((seconds) => ({
+                id: String(seconds),
+                label: seconds === 0 ? "Off — send immediately" : `${seconds} seconds`,
+              }))}
+              onChange={(v) => setPrefs({ undoSendWindow: clampUndoWindow(v) })}
+            />
+            <p className="mt-1 text-xs text-fog">
+              A send you cancel was never sent — nothing reaches the other side, and no copy of it is left
+              in the chat. Leaving the tab while one is waiting still sends it; only Undo stops it.
+            </p>
+          </div>
         </div>
       </section>
     </div>

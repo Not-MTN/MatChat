@@ -7760,6 +7760,130 @@ async function main() {
 
   }
 
+  // ═─ 39. UNDO SEND: A WINDOW ON THE DEVICE, NO RETRACT ANYWHERE (Phase 18) ──
+  // There is no unsend here, which is the only honest option: a message other
+  // people have already been told about cannot be taken back by a wish on the
+  // sender's keyboard. So this feature is a delay, and the checks are about the
+  // delay being bounded, about a held send never being lost, and about the server
+  // knowing nothing at all about it.
+  section("39 · undo send: hold it locally, or not at all");
+  {
+    const { clampUndoWindow, undoWindowMs, secondsLeft, undoLabelFor, UNDO_WINDOW_SECONDS, UNDO_LABEL_MAX } =
+      await import("@/lib/undo-send");
+    const { sendPayload } = await import("@/lib/chat-queries");
+    const { DEFAULT_CHAT_PREFS } = await import("@/lib/app-prefs");
+    const readAt = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+
+    check(
+      UNDO_WINDOW_SECONDS.join(",") === "0,3,5,10",
+      "the offered windows are off, 3, 5 and 10 seconds — a menu, not a free field",
+      UNDO_WINDOW_SECONDS.join(",")
+    );
+    for (const seconds of UNDO_WINDOW_SECONDS) {
+      check(clampUndoWindow(seconds) === seconds, `a stored ${seconds}s window is honoured`);
+      check(clampUndoWindow(String(seconds)) === seconds, `…and the same value as a string, as a <select> hands it back`);
+    }
+    const shown = (v: unknown) => (typeof v === "object" || typeof v === "number" || v === null ? String(v) : JSON.stringify(v));
+    for (const junk of [1, 7, -3, 2.5, NaN, Infinity, "", "seven", null, undefined, true, {}, [3]]) {
+      check(
+        clampUndoWindow(junk) === 0,
+        `an unusable window (${shown(junk)}) means off, not “weird”`,
+        "prefs are JSON from the server and storage: a value nobody chose must not change how sends behave"
+      );
+    }
+    check(undoWindowMs(5) === 5000 && undoWindowMs(7) === 0, "the window becomes milliseconds the same way for valid and invalid input");
+    check(
+      DEFAULT_CHAT_PREFS.undoSendWindow === 0,
+      "undo send is off until the user turns it on",
+      "existing users must not find their messages arriving five seconds late because a build changed"
+    );
+
+    // The countdown is display, but a countdown that lies about the deadline is
+    // what makes people tap "send now" — so the boundaries are pinned.
+    check(secondsLeft(10_000, 10_000) === 0, "a send whose time is up shows no countdown left");
+    check(secondsLeft(13_000, 10_000) === 3, "three seconds to go reads as 3");
+    check(secondsLeft(12_999, 10_000) === 3, "…and 2.999 has not become 2 yet");
+    check(secondsLeft(13_001, 10_000) === 4, "2.001 seconds left never rounds down to 2 and then sits there");
+    check(secondsLeft(9_000, 10_000) === 0, "a clock that jumped forward cannot produce a negative countdown");
+
+    // What the strip says about the send it is holding.
+    check(undoLabelFor({ content: "  hi there  \nsecond line" }) === "hi there", "a held send is described by its first line");
+    check(undoLabelFor({ content: "line one\nline two" }) === "line one", "…and the rest stays out of the strip");
+    const long = undoLabelFor({ content: "x".repeat(400) });
+    check(
+      long.length === UNDO_LABEL_MAX && long.endsWith("…"),
+      "a wall of text is cut to the bar's budget with an ellipsis",
+      `${long.length} chars`
+    );
+    check(undoLabelFor({ content: "   " }) === "Message", "an empty held send still has a name, so the bar cannot read “Sending “””");
+    for (const [type, label] of [
+      ["photo", "Photo"],
+      ["voice", "Voice message"],
+      ["sticker", "Sticker"],
+      ["gif", "GIF"],
+      ["document", "File"],
+    ] as const) {
+      check(undoLabelFor({ type, attachments: [{ type }] }) === label, `a held ${type} is called “${label}”, not a filename`);
+    }
+    check(undoLabelFor({ type: "poll" }) === "Poll", "a poll is named, even though nothing arms one through the window");
+
+    // One builder for the wire body: the mutation and the unload-flush cannot
+    // disagree about what a send is.
+    const built = sendPayload("chat-1", { content: "hey", noUndo: true, replyToId: "m-9", clientKey: "k-1" });
+    check(
+      JSON.stringify(built) === JSON.stringify({ chatId: "chat-1", content: "hey", replyToId: "m-9", clientKey: "k-1" }),
+      "the undo flag steers the client only and never reaches the payload",
+      JSON.stringify(built)
+    );
+    check(
+      JSON.stringify(sendPayload("chat-1", "plain string send")) === JSON.stringify({ chatId: "chat-1", content: "plain string send" }),
+      "…and a bare-string send keeps working through the same builder"
+    );
+    const media = sendPayload("c", { content: "", attachments: [{ type: "photo", url: "u", key: "kk" } as never] });
+    check(media.attachments?.length === 1 && (media.attachments as { key: string }[])[0].key === "kk", "attachment metadata rides through untouched");
+
+    // The server has no idea any of this happens: no field, no status, no delay.
+    const validation = readAt("lib/validation.ts");
+    const fromSchema = validation.indexOf("export const sendMessageSchema");
+    const nextExport = validation.indexOf("\nexport const", fromSchema + 10);
+    const schemaBody = validation.slice(fromSchema, nextExport > 0 ? nextExport : fromSchema + 2400);
+    check(
+      fromSchema > 0 && !/undo|holdUntil|delay/i.test(schemaBody),
+      "the send schema has no undo, hold or delay field",
+      "a server that waits five seconds for a client has to explain why it waited"
+    );
+    const sendRoute = readAt("app/api/messages/route.ts");
+    check(!/undo/i.test(sendRoute), "the send route does not know the word “undo”");
+    check(
+      !existsSync(join(process.cwd(), "app/api/messages/[id]/undo")),
+      "…and there is no undo endpoint for a client to call",
+      "a DELETE that means “take it back” would have to lie the moment anyone had read the message"
+    );
+
+    // The paths that must exist because the countdown is not the point.
+    const gate = readAt("lib/undo-send.ts");
+    check(gate.includes('window.addEventListener("pagehide", onHide)'), "closing the tab flushes a held send instead of dropping it");
+    check(gate.includes("if (previous) dispatchRef.current(previous.body)"), "a second send discharges the one already held, it does not replace it");
+    check(
+      /useEffect\(\s*\(\) => \(\) => \{\s*stop\(\);/.test(gate),
+      "unmounting (a chat switch, a route change) sends what is held — the bar is gone, so nothing is left to undo"
+    );
+    check(!/visibilitychange/.test(gate), "the flush hangs on pagehide, not visibilitychange");
+    const queries = readAt("lib/chat-queries.ts");
+    check(queries.includes("keepalive: true"), "…and it goes out over a request the browser is allowed to finish");
+    check(
+      queries.includes("JSON.stringify(sendPayload(chatId, input))") && queries.includes("postJson<MessageRow>(\"/api/messages\", sendPayload(chatId, input))"),
+      "the flush and the mutation build their body with the same function",
+      "two builders is how “sent by closing a tab” ends up stored differently from “sent”"
+    );
+    const chatWindow = readAt("components/chat/ChatWindow.tsx");
+    check(
+      /sendMessage\.mutate\(\{[^}]*noUndo: true/.test(chatWindow),
+      "retrying a failed bubble opts out of the window",
+      "a resend is the same thought fighting the network, not a new one to reconsider"
+    );
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages"]) {

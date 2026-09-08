@@ -4920,7 +4920,9 @@ async function main() {
       (empty.host.textContent ?? "").includes("Nothing open"),
       "an empty queue says so instead of rendering a header with no rows"
     );
-    empty.root.unmount();
+    await act(async () => {
+      empty.root.unmount();
+    });
 
     /*
      * Where these two are mounted is a decision, so it is asserted rather than
@@ -5282,6 +5284,211 @@ async function main() {
     check(
       /useThreadNav\(\{/.test(windowSrc) && /onOpenThread=\{openThread\}/.test(windowSrc),
       "the line, the chip and the jump share one thread-state owner"
+    );
+  }
+
+  section("34. The undo window: a strip, a timer, and a send that cannot be lost (Phase 18)");
+
+  {
+    const { UndoSendBar } = await import("../components/chat/UndoSendBar");
+    const { useUndoGate } = await import("../lib/undo-send");
+    const { loadLocalPrefs, PREFS_STORAGE_KEY } = await import("../lib/app-prefs");
+
+    // ── the strip itself ──
+    let undone = 0;
+    let sentNow = 0;
+    const bar = await render(
+      withProviders(
+        React.createElement(UndoSendBar, {
+          pending: { label: "are we still on?", secondsLeft: 4 },
+          onUndo: () => {
+            undone++;
+          },
+          onSendNow: () => {
+            sentNow++;
+          },
+        })
+      )
+    );
+    const barText = bar.host.textContent ?? "";
+    check(
+      barText.includes("are we still on?") && barText.includes("4s"),
+      "the strip says what is waiting and for how long",
+      barText
+    );
+    check(
+      /Sending/.test(barText) && !/Sent\b/.test(barText),
+      "…and says “Sending”, because “Sent” would be a lie with a countdown next to it"
+    );
+    check(barText.includes("Nothing has left this device yet"), "…and it says so plainly, in the sender's terms");
+    const buttons = Array.from(bar.host.querySelectorAll("button"));
+    const undoBtn = buttons.find((b) => (b.textContent ?? "").trim() === "Undo");
+    const nowBtn = buttons.find((b) => (b.textContent ?? "").trim() === "Send now");
+    check(!!undoBtn && !!nowBtn, "Undo and Send now are both real controls");
+    await act(async () => {
+      undoBtn!.click();
+    });
+    check(undone === 1 && sentNow === 0, "tapping Undo cancels the held send, once");
+    await act(async () => {
+      nowBtn!.click();
+    });
+    check(sentNow === 1, "…and “Send now” cuts the window short instead of waiting it out");
+    const empty = await render(withProviders(React.createElement(UndoSendBar, { pending: null, onUndo: () => {} })));
+    check(empty.host.textContent === "", "no held send, no strip — the composer is not permanently one row taller");
+    await act(async () => {
+      bar.root.unmount();
+    });
+    await act(async () => {
+      empty.root.unmount();
+    });
+
+    const barSrc = readFileSync("components/chat/UndoSendBar.tsx", "utf8");
+    check(
+      !/aria-live|role="status"/.test(barSrc),
+      "the countdown is not a live region",
+      "a node that announces itself five times a second is a fire alarm, not a courtesy"
+    );
+
+    // ── the gate, on real timers: 40 ms is long enough to observe and short
+    //    enough that the suite does not wait on a human-scale window ──
+    const log: string[] = [];
+    function Probe({ ms }: { ms: number }) {
+      const gate = useUndoGate<{ t: string }>({
+        windowMs: () => ms,
+        dispatch: (b) => log.push(`dispatch:${b.t}`),
+        flush: (b) => log.push(`flush:${b.t}`),
+        onUndo: (b) => log.push(`undo:${b.t}`),
+        label: (b) => b.t,
+      });
+      return React.createElement(
+        "div",
+        { "data-probe": "1" },
+        ["a", "b", "c", "d", "e", "f"].map((t) =>
+          React.createElement("button", { key: t, "data-arm": t, onClick: () => gate.arm({ t }) }, t)
+        ),
+        React.createElement("button", { "data-act": "undo", onClick: () => gate.undo() }, "undo"),
+        React.createElement("button", { "data-act": "now", onClick: () => gate.sendNow() }, "now"),
+        React.createElement("span", { "data-held": "1" }, gate.held ? `${gate.held.label}|${gate.secondsLeft}` : "none")
+      );
+    }
+    const probe = await render(React.createElement(Probe, { ms: 40 }));
+    const tap = async (sel: string) => {
+      await act(async () => {
+        (probe.host.querySelector(sel) as HTMLButtonElement).click();
+      });
+    };
+    const held = () => probe.host.querySelector("[data-held]")?.textContent ?? "";
+    const settle = (ms = 140) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+
+    await tap('[data-arm="a"]');
+    check(held() === "a|1", "an armed send is held, and the strip has a second left on it", held());
+    check(log.length === 0, "…and nothing has been dispatched while it waits");
+    await tap('[data-arm="b"]');
+    check(
+      log.join(",") === "dispatch:a",
+      "a second send discharges the one already held rather than replacing it",
+      log.join(",")
+    );
+    await settle();
+    check(log.join(",") === "dispatch:a,dispatch:b", "…and the second one goes out when ITS window ends", log.join(","));
+    check(held() === "none", "the strip clears itself, because there is nothing in it any more");
+
+    await tap('[data-arm="c"]');
+    await tap('[data-act="undo"]');
+    check(
+      log.join(",") === "dispatch:a,dispatch:b,undo:c",
+      "Undo hands the send back to whoever was typing, and does not send it",
+      log.join(",")
+    );
+    check(held() === "none", "…and the strip is gone the moment it is cancelled");
+    await settle();
+    check(
+      !log.includes("dispatch:c"),
+      "a cancelled send stays cancelled — no request leaves when the timer would have fired",
+      "the whole feature rests on this; a late dispatch is a message they thought they had removed"
+    );
+
+    await tap('[data-arm="d"]');
+    await tap('[data-act="now"]');
+    check(log[log.length - 1] === "dispatch:d", "“Send now” dispatches immediately", log.join(","));
+
+    await tap('[data-arm="e"]');
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    check(
+      log[log.length - 1] === "flush:e",
+      "closing the tab flushes the held send over the unload-safe path instead of dropping it",
+      log.join(",")
+    );
+    await settle();
+    check(
+      !log.includes("dispatch:e"),
+      "…and the pagehide flush wins the race with the timer — one send, not two"
+    );
+
+    await tap('[data-arm="f"]');
+    await act(async () => {
+      probe.root.unmount();
+    });
+    check(
+      log[log.length - 1] === "dispatch:f",
+      "leaving the chat sends what was held, because the strip is gone and nothing is left to undo",
+      log.join(",")
+    );
+
+    // ── what the stored preference is allowed to say ──
+    const written = (value: unknown) => {
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ undoSendWindow: value }));
+      return loadLocalPrefs().undoSendWindow;
+    };
+    check(written(5) === 5, "a stored 5s window comes back as 5 seconds");
+    check(written(7) === 0, "a stored 7 is not a window anyone was offered, so it is off", String(written(7)));
+    check(written("nonsense") === 0, "…and so is anything that is not a number");
+    window.localStorage.removeItem(PREFS_STORAGE_KEY);
+
+    // ── the wiring the strip depends on ──
+    const queries = readFileSync("lib/chat-queries.ts", "utf8");
+    check(
+      /const mutate = useCallback\(\s*\(input: SendMessageInput, options\?: HeldSend\["options"\]\) => arm\(\{ input, options \}\)/.test(
+        queries
+      ),
+      "the mutation's own `mutate` is the gate: every caller became undoable without changing",
+      "a window implemented in one composer is a window that forgets the other one"
+    );
+    check(
+      /onUndo: \(\{ input \}\) =>\s*{/.test(queries) && queries.includes("current.trim() ? current : text"),
+      "an undone send puts its text back only into an empty composer",
+      "what someone has typed since is theirs, not a place to dump an old draft"
+    );
+    const panel = readFileSync("components/chat/ThreadPanel.tsx", "utf8");
+    check(
+      panel.includes("<UndoSendBar pending={undo ?? null}") && panel.includes("border-t border-line px-3 py-2.5"),
+      "the thread panel shows the strip too, in its own footer",
+      "the chat's copy is behind the modal, and a reply waiting in silence cannot be undone"
+    );
+    const chatWindow = readFileSync("components/chat/ChatWindow.tsx", "utf8");
+    check(
+      chatWindow.includes("pending={sendMessage.undoPending}") && chatWindow.includes("onUndo={sendMessage.undoSend}"),
+      "…and the chat composer's strip is driven by the same held send"
+    );
+    const settings = readFileSync("components/settings/SettingsModal.tsx", "utf8");
+    check(
+      settings.includes("UNDO_WINDOW_SECONDS.map") && settings.includes("setPrefs({ undoSendWindow: clampUndoWindow(v) })"),
+      "the setting offers exactly the values the clamping code accepts",
+      "a select whose options the validator does not know about is a control that turns itself off"
+    );
+    const mediaStart = chatWindow.indexOf("const sendMedia = useCallback");
+    const mediaBody = chatWindow.slice(mediaStart, chatWindow.indexOf("\n  );", mediaStart));
+    check(
+      mediaStart > 0 && /sendMessage\.mutate\(/.test(mediaBody),
+      "a media send goes through the same `mutate`, so the same window holds it",
+      "the delay sits after the upload, because uploading is work and sending is a decision"
+    );
+    check(
+      mediaBody.length > 0 && !/useUndoGate|undoPending/.test(mediaBody),
+      "…and the media path does not grow its own copy of the gate",
+      "two undo windows means two countdowns on one send"
     );
   }
 

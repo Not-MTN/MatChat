@@ -40,6 +40,13 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   chat line shows only the roots, with a count on each. Replies are not invisible:
   they keep the chat at the top of your list, they arrive in your export and your
   search results, and jumping to one from a notification opens the thread it lives in
+- **Undo send** (off by default, in Settings → Other settings): give yourself 3, 5
+  or 10 seconds before a send leaves the device, with **Undo** on the strip above the
+  composer. It is a delay, not a retract — nothing is stored, counted, exported or
+  notified until the window closes, so cancelling one leaves no trace anywhere; and a
+  strip that said "sent" while the request was still in the tab would be the kind of
+  confirmation this app refuses to print. Leaving the tab while a send is waiting
+  *sends* it rather than dropping it; only Undo stops it
 - **Pinned messages**: pin from a message's ⋯ menu or the chat's list entry, and a
   bar at the top of the thread jumps to the pinned message or unpins it. The pin is a
   link to the message, not a copy — an edited or deleted target stays honest instead

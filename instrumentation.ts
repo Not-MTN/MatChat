@@ -94,7 +94,7 @@ function startMaintenanceLoop() {
   if (process.env.MATCHAT_RUN_JOBS_IN_PROCESS !== "1") return;
   if (process.env.VERCEL) {
     logger.warn(
-          "MATCHAT_RUN_JOBS_IN_PROCESS is set but this is Vercel — the in-process loop is ignored; use the deployment cron in vercel.json",
+          "MATCHAT_RUN_JOBS_IN_PROCESS is set but this is Vercel — the in-process loop is ignored; schedule the endpoints from outside instead (docs/JOB_SCHEDULING.md explains why Vercel's own cron is not the default here)",
           { code: "jobs_loop_refused" }
         );
     return;

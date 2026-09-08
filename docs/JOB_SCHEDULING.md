@@ -19,9 +19,78 @@ time. So the work lives in one job with one entry point per trigger.
 
 | You are | Do |
 | --- | --- |
-| Deploying on Vercel | Set `CRON_SECRET`. `vercel.json` already schedules `GET /api/cron/cleanup` hourly and `GET /api/cron/scheduled` every minute. Nothing else to do. |
+| Deploying on Vercel (Hobby) | Set `CRON_SECRET`, **and** point an external caller at both endpoints (see “Why Vercel does not schedule these”). `vercel.json` deliberately declares no `crons`, because a sub-daily cron expression is rejected on Hobby *at deploy time* — see “Why Vercel does not schedule these”. |
+| Deploying on Vercel (Pro) | Set `CRON_SECRET`, then add the `crons` block back to `vercel.json` (the two expressions below). Pro accepts per-minute schedules, so the app self-schedules and there is nothing else to do. |
 | Running a container / VM | Set `CRON_SECRET` **and** `MATCHAT_RUN_JOBS_IN_PROCESS=1`, or point your own scheduler (systemd timer, k8s CronJob, `curl` in crontab) at both endpoints. **If you skip the per-minute one, scheduled sends simply do not send** — see “Scheduled delivery” below. |
 | Developing locally | `npm run jobs:cleanup` whenever you want it to run now, `npm run jobs:scheduled` to flush the send queue. Neither runs on its own unless you ask for it. |
+
+## Why Vercel does not schedule these
+
+`vercel.json` used to carry:
+
+```json
+"crons": [
+  { "path": "/api/cron/cleanup",   "schedule": "0 * * * *" },
+  { "path": "/api/cron/scheduled", "schedule": "* * * * *" }
+]
+```
+
+It is not there any more, and that is not a simplification — it is the reason the
+project deploys again. **Vercel validates cron schedules while it accepts the
+deployment, before it builds anything**, and on the Hobby plan any expression that
+could fire more than once a day is rejected with
+`Hobby accounts are limited to daily Cron Jobs`. A rejected config fails the whole
+deployment, so an app that scheduled a cleanup sweep hourly did not deploy *at
+all*: GitHub reported `Vercel: failure — "Deployment failed."` four seconds after
+the push, and four seconds is not enough time to compile a Next.js app. The check
+was not a build error to fix; it was a plan limit, and the only fix on Hobby is to
+stop asking Vercel for the schedule.
+
+What that leaves, stated plainly:
+
+* `GET|POST /api/cron/cleanup` — every hour was the intent; nothing runs it now
+  unless something outside Vercel does. Untouched, expired timed media and orphaned
+  uploads accumulate until the next caller, and every read path still filters them
+  correctly, so this one degrades silently rather than visibly.
+* `GET|POST /api/cron/scheduled` — every minute was the intent, and a scheduled send
+  is the feature that dies noisily: “send at 09:00” means nothing if the queue is
+  drained once a day.
+
+Choose one:
+
+1. **Upgrade the Vercel plan to Pro** and restore the block above. Simplest, and
+   the only option where the schedule ships with the deployment and rolls back with
+   it. `verify.ts` §40 will let it pass: the gate forbids *Hobby-illegal*
+   expressions, not crons.
+2. **Keep Hobby and call the endpoints from somewhere else.** A daily `crons` entry
+   (`0 0 * * *`) is still allowed for the cleanup sweep, and a per-minute caller can
+   come from anything that can make an HTTP request:
+   - a **Cloudflare Worker cron trigger** (free tier, minute-precision) whose
+     `scheduled` handler fetches `/api/cron/scheduled` with the bearer secret;
+   - a **`curl` in a crontab** on any box, including the one hosting Postgres;
+   - a **GitHub Actions `schedule:` workflow** — noting two real caveats: scheduled
+     workflows run only from the default branch, they are best-effort with delays of
+     minutes under load, and on GitHub Free they **do not run at all on private
+     repositories**. It is the wrong tool for a 09:00 promise precisely because of
+     that third caveat; it is fine for the cleanup sweep on a public repo.
+3. **Do not schedule at all**, and accept that scheduled sends are dead on that
+   deployment. This is a legitimate answer for a preview or a demo; it is not
+   legitimate for production. Telling "nothing is calling this" apart from "the
+   caller is pointed at the wrong URL" is one query, not a guess — `job_runs` keeps
+   `last_started_at` / `last_finished_at` / `last_error` / `consecutive_failures`
+   per job, and a row that never moves means nobody is calling:
+
+   ```sql
+   select name, last_finished_at, consecutive_failures
+   from job_runs order by name;
+   ```
+
+   `/api/health` will not answer this: its gated `diagnostics.cron.configured` only
+   says `CRON_SECRET` exists, which is true whether or not anything ever arrives.
+
+Whichever you pick, the endpoints stay authenticated with `Authorization: Bearer
+<CRON_SECRET>`, and both are idempotent and lease-guarded, so a caller that fires
+twice, or twice in a row, is harmless by construction rather than by luck.
 
 `CRON_SECRET` is a random string, not a password a user owns:
 

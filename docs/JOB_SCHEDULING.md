@@ -75,8 +75,18 @@ Choose one:
      that third caveat; it is fine for the cleanup sweep on a public repo.
 3. **Do not schedule at all**, and accept that scheduled sends are dead on that
    deployment. This is a legitimate answer for a preview or a demo; it is not
-   legitimate for production, and the app says so — `/api/health` reports
-   `job.lastRun` age so the gap is visible instead of inferred.
+   legitimate for production. Telling "nothing is calling this" apart from "the
+   caller is pointed at the wrong URL" is one query, not a guess — `job_runs` keeps
+   `last_started_at` / `last_finished_at` / `last_error` / `consecutive_failures`
+   per job, and a row that never moves means nobody is calling:
+
+   ```sql
+   select name, last_finished_at, consecutive_failures
+   from job_runs order by name;
+   ```
+
+   `/api/health` will not answer this: its gated `diagnostics.cron.configured` only
+   says `CRON_SECRET` exists, which is true whether or not anything ever arrives.
 
 Whichever you pick, the endpoints stay authenticated with `Authorization: Bearer
 <CRON_SECRET>`, and both are idempotent and lease-guarded, so a caller that fires

@@ -348,8 +348,10 @@ code. Migrations run through `scripts/vercel-migrate.mjs` so a deploy migrates b
     elsewhere". The config now ships clean; the cadence has to come from Pro or from a caller with a
     bearer token, and `docs/JOB_SCHEDULING.md` lists what each option actually buys (including why a
     GitHub Actions `schedule:` is a trap on a private repo). A deployment that drains neither
-    endpoint accumulates expired rows and never sends a scheduled message — which is why the health
-    route reports job-run age instead of leaving the gap to be discovered.
+    endpoint accumulates expired rows and never sends a scheduled message, and nothing in the app
+    shouts about it: `/api/health`'s `diagnostics.cron.configured` only proves `CRON_SECRET` exists.
+    The truth is a query on `job_runs` (`last_finished_at`, `consecutive_failures`), which `docs/JOB_SCHEDULING.md`
+    now gives instead of pretending the health route covers it.
 
 ### Scores
 

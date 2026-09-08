@@ -1,6 +1,7 @@
 # MatChat Production Hardening Report
 
-Working branch `arena/01a07d03-matchat`, HEAD `0030a69`. Phases 0–17 are implemented and verified.
+Working branch `arena/01a07d03-matchat`, HEAD `abbf7c0`. Phases 0–17 are implemented and verified,
+and so is the feature round that followed them, 18(a)–(f).
 Every claim below is something that was run in this session against this tree, not something
 intended. Where a phase could not be fully verified here (no cloud credentials, no GitHub
 workflow-push rights), that limit is stated in §16 rather than glossed over.
@@ -10,9 +11,19 @@ workflow-push rights), that limit is stated in §16 rather than glossed over.
 MatChat went from "a feature-complete chat app that could not safely be exposed" to an app that
 fails closed in production, authorizes every read and write in SQL, uploads large media without
 routing bytes through a serverless function, recovers realtime state after a disconnect, cleans up
-after itself idempotently, ships 1,119 + 352 + 32 in-process checks plus four end-to-end suites
-(41 / 20 / 90 / 44 checks) against a running server, and logs nothing secret. No rewrite, no
+after itself idempotently, ships 1,359 + 449 + 32 in-process checks plus four end-to-end suites
+(41 / 20 / 116 / 44 checks) against a running server, and logs nothing secret. No rewrite, no
 architecture swap, no removed feature. 16 runtime dependencies were deleted; none added.
+
+The 18 round is what turned four half-features into whole ones: two-step recovery codes that can
+actually be spent and printed once; quiet hours that hold a notification instead of dropping it;
+polls whose counts come from the ballots; location pins with a caption that becomes the place
+label; a per-chat export that reads through the same reader the app does; "send at 09:00" in a
+queue table with a per-minute sweep; abuse reports with an operator queue and no fake suspend
+button; one-level threads that take replies out of the chat line only where the caller asks; and
+undo-send, which is a delay on the device rather than a retract on the server. Six migrations
+(`0022`–`0025`), no new dependency, and every one of them verified by an assertion that fails if
+the behaviour regresses.
 
 ## 2. Where it started
 
@@ -46,6 +57,12 @@ code did not read, and no CI.
 | 15 | Attacker-minded pass: push-subscription endpoints are now an SSRF surface and are policed (https-only, port 443, no credentials, no private/metadata resolution, escape hatch `PUSH_ALLOWED_ENDPOINT_HOSTS`); 1 MiB cap on every JSON body, counted against the stream so a chunked body without `Content-Length` is also refused; the security scanner became self-testing (each rule must prove it fires on its own probe) after one rule was found dead | §30 (64 checks), scanner output "16 rules … proven to fire", and the live probes quoted in §14 |
 | 16 | Regression: `npm run check` twice back-to-back, every e2e suite twice, no test deleted or weakened; one earlier harness assertion retired as wrong-by-construction (it asserted a 403 where the product deliberately answers `200 {message:null}`) | §14 |
 | 17 | Feature pass: 26 of 63 routes had never been called over HTTP. `scripts/e2e-features.sh` now drives all of them — pinning, pin reordering, reactions, forwarding, timed media, reply context, group/channel invites, roles, membership, contact sync, email verification state, login history, sessions, the upload intent handshake — and then re-runs the sensitive ones as a non-participant and as an anonymous caller | 90 checks, twice, 0 failures |
+| 18(a) | Recovery codes (hashed at rest, one spend each, printed once, rotate-to-revoke), quiet hours that hold pushes rather than drop them, polls stored as ballots (`polls` + `poll_votes`, one ballot per option per person, re-voting replaces), location pins with a caption-as-label and a client-side accuracy note | `verify.ts` §32–§34 (76 checks: spend-once codes, owner-only listing, the tz-aware quiet window, ballots and closing), `verify:ui` §31 (poll and location bubbles with no server at all), migration `0022` |
+| 18(b) | Chat export as JSON or plain text through **the same keyset reader and hydrator the thread uses** (so an export cannot contain a row the app would not show), streamed, filename filtered against header injection, no storage key or signed URL in the file; scheduled sends in `scheduled_messages`, delivered by a per-minute sweep with a lease, an attempt ceiling and idempotency by queue-row id; one shared `requireCronSecret` for both cron routes | `verify.ts` §35–§36, migration `0023`; the paging tests found and fixed three real export bugs |
+| 18(c–d) | Abuse reports (six fixed reasons, optional note, dedupe that refreshes an open ticket) and an admin queue that reads one message, logs every open, and offers exactly two dispositions; `platform_role` reachable only by SQL, and deliberately **no** suspend button | `verify.ts` §37, `verify:ui` §32, migration `0024`, `docs/MODERATION.md` |
+| 18(e) | Threads: `messages.parent_message_id` with a self-referencing `ON DELETE SET NULL` FK and `messages_thread_idx`, `GET /api/messages?rootOnly=1` for the chat line, `GET /api/messages/thread` for a page of replies with the root, nested targets flattened to the root, one 404 shape for every kind of miss, and a panel that reuses the real bubbles | `verify.ts` §38, `verify:ui` §33, `e2e-features.sh` (26 thread + idempotency checks over HTTP), migration `0025` |
+| 18(f) | Undo send: 0/3/5/10 s in front of the POST, held on the device only — nothing enters a cache until the send dispatches, a second send discharges the held one, `pagehide` flushes over `keepalive`, unmounting sends, retries opt out | `verify.ts` §39 (52 checks), `verify:ui` §34 (30 checks on real timers), no migration and no new endpoint |
+| 18(×) | The CI workflow moved to `docs/ci.yml` after a sandbox reset deleted the only copy and a re-test proved GitHub refuses an App writing workflow files; §26 asserts the template runs all 16 steps and that an installed copy is byte-identical | `verify.ts` §26, §16 item 1 |
 
 **Phase 17's one real finding.** The suite was run against a live `next start` booted with a
 truncated `VAPID_PUBLIC_KEY`. The log filled with `unhandledRejection: Vapid public key should be
@@ -205,24 +222,24 @@ Run in this session against this tree:
 ```
 npm run check            exit 0, twice back-to-back, identical results
   typecheck              clean
-  lint                   clean
-  check:migrations       migrations: 22 entries and 22 files agree, snapshots chain to the
-                         current schema, 22 files parse with balanced statements
-  verify:schema          schema parity: 23 tables and every migrated column match db/schema.ts;
-                         every WHERE clause in the data layer has a usable index (183 checked)
-  verify:limits          rate-limit coverage: 63 routes — 47 mutating and limited,
-                         2 mutating and exempt with a reason, 14 read-only
-  verify                 ✅ ALL 1119 CHECKS PASSED   (31 numbered sections)
-  verify:ui              ✅ ALL 352 UI CHECKS PASSED
+  lint                   clean (0 warnings)
+  check:migrations       migrations: 26 entries and 26 files agree, snapshots chain to the
+                         current schema, 26 files parse with balanced statements
+  verify:schema          schema parity: 28 tables and every migrated column match db/schema.ts;
+                         every WHERE clause in the data layer has a usable index (187 checked)
+  verify:limits          rate-limit coverage: 78 routes — 57 mutating and limited,
+                         3 mutating and exempt with a reason, 18 read-only
+  verify                 ✅ ALL 1359 CHECKS PASSED   (39 numbered sections)
+  verify:ui              ✅ ALL 449 UI CHECKS PASSED  (34 numbered sections)
   verify:auth            32/32 checks passed
-  audit:routes           audited 63 API routes (59 session-gated, 4 allowlisted public) — no findings
-  audit:security         scanned 167 files against 16 rules (every pattern proven to fire by its
+  audit:routes           audited 78 API routes (73 session-gated, 5 allowlisted public) — no findings
+  audit:security         scanned 203 files against 16 rules (every pattern proven to fire by its
                          own probe) — no findings
 npm run build            next build + check-build-output + vercel-migrate: clean,
-                         BUILD_ID 8JtOq6tfsJ5qU0cCjVdVw, 73 routes (63 API), nothing dynamic prerendered
+                         BUILD_ID 9CGIQcPxQ66alCw1iKjtV, 88 routes (78 API), nothing dynamic prerendered
 scripts/e2e-smoke.sh     PASS=41 FAIL=0     (with CRON_SECRET; 37/0 without, which it reports)
 scripts/e2e-uploads.sh   PASS=20 FAIL=0
-scripts/e2e-features.sh  PASS=90 FAIL=0     (run twice, both 90/0)
+scripts/e2e-features.sh  PASS=116 FAIL=0    (run twice, both 116/0)
 scripts/e2e-recovery.sh  PASS=44 FAIL=0
 ```
 
@@ -306,17 +323,23 @@ through `scripts/vercel-migrate.mjs` so a deploy migrates before it serves.
 12. **`NODE_ENV=production` with demo mode enabled** still serves the seeded in-memory database.
     Intentionally not banned (preview deploys depend on it), but it must never be mistaken for a
     multi-instance configuration — `verify:limits` and `audit:routes` do not cover that.
+13. **Undo send is one tab's business.** The window is a client-side delay, so it cancels a send
+    only in the tab that armed it: a second device, another browser, or a different tab has nothing
+    to undo, and a send flushed by `pagehide` has already left. That is the whole reason it is not
+    a "delete for everyone" button — the honest version of taking a message back is not sending it,
+    and this app now says so in the strip's own words instead of offering a control that would have
+    to lie.
 
 ### Scores
 
 | Dimension | Score | Why, and what would move it |
 |---|---|---|
-| Security | 8 | Fail-closed config, one body funnel with a counted cap, SQL-level authorization on 63 routes, both SSRF surfaces on one policy, a scanner whose rules must prove they fire. Not 9: DNS TOCTOU (item 6), no CSP hardening of the app shell beyond the file-serving route, no third-party pentest. |
+| Security | 8 | Fail-closed config, one body funnel with a counted cap, SQL-level authorization on 78 routes, both SSRF surfaces on one policy, a scanner whose rules must prove they fire. Not 9: DNS TOCTOU (item 6), no CSP hardening of the app shell beyond the file-serving route, no third-party pentest. |
 | Authentication | 9 | No fallback secret can ship; sessions revocable and revocation is enforced on password change and deletion; 2FA gate on security routes; CSRF shape is strict enough that a wrong `Origin` loses the cookie; login ledger is the truth for failures. Not 10: no WebAuthn/passkey step-up, no device approval flow. |
 | Realtime | 8 | Cursor + replay + per-viewer SQL scoping, single-instance fallback that says so out loud, live assertions in the feature pass. Not 9: cross-instance behaviour is proven against the event table, not a two-Firecracker deployment; no load test. |
 | Reliability | 8 | Idempotent jobs, send-state with dedup'd retries, delivery ordered durable-then-best-effort, a broken push/VAPID config degrades to off-with-one-line instead of a rejection per message. Not 9: counters reset on deploy; no synthetic monitor. |
-| Performance | 8 | Virtualization, memoization, batched fan-out, 183 `WHERE` clauses index-audited, query-count regressions fail the build. Not 9: no measurements against real Neon latency or a 10k-message thread; the numbers here are harness fixtures. |
+| Performance | 8 | Virtualization, memoization, batched fan-out, 187 `WHERE` clauses index-audited, query-count regressions fail the build. Not 9: no measurements against real Neon latency or a 10k-message thread; the numbers here are harness fixtures. |
 | Storage | 7 | Right architecture for ~200 MB on Vercel, server-minted keys, verified completion, orphan GC, honest proxy fallback with its real ceiling documented. Not 9: never run against a live bucket (item 3). |
-| Testing | 8 | 1,119 + 352 + 32 deterministic in-process checks plus 195 e2e assertions over HTTP covering every route, including the stranger/anonymous half; the harnesses check each other (docs↔env↔code, migrations↔schema, scanner probes, query counts). Not 9: no browser-automation layer (a11y, real media playback), no fuzzing, no coverage instrumentation. |
-| Deployment | 6 | `.env.example`, `vercel.json`, migration-first build, docs complete and cross-checked, and everything wired for CI — but the workflow is not live (item 1) and the storage/email providers have not been exercised against production credentials. |
+| Testing | 8 | 1,359 + 449 + 32 deterministic in-process checks plus 221 e2e assertions over HTTP covering every route, including the stranger/anonymous half; the harnesses check each other (docs↔env↔code, migrations↔schema, scanner probes, query counts). Not 9: no browser-automation layer (a11y, real media playback), no fuzzing, no coverage instrumentation. |
+| Deployment | 6 | `.env.example`, `vercel.json` with both crons, migration-first build, docs complete and cross-checked, and a CI workflow that is committed and asserted — but not *installed*, because an App may not write `.github/**` (item 1) and the storage/email providers have not been exercised against production credentials. |
 | **Overall** | **8** | The app can be exposed today and would survive its first hostile afternoon; the open work is operational (CI activation, real-provider validation), not architectural. |

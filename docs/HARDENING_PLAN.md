@@ -57,7 +57,8 @@ Three things grew beyond the plan because the work exposed what the plan had not
   a message, reordering pinned chats, reactions, forwarding, timed media, reply context, group
   and channel invites, roles, contact sync, login history, the upload intent handshake — the
   exact class of thing that survives a hardening pass by accident and breaks quietly. The new
-  suite drives all of them against a running server (90 checks), and then runs the same routes
+  suite drives all of them against a running server (90 checks when it was written, 116 now, after the
+  thread and idempotency sections), and then runs the same routes
   as a **second user who is not in the chat** and as an **anonymous caller**, because a route
   that answers 200 to its owner and 200 to a stranger is a leak with good coverage.
   Where a route returns 200 with an empty body on purpose (`/api/chats/[id]/pinned`,

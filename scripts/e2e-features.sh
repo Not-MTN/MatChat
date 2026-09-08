@@ -47,6 +47,19 @@ call() {
   printf '%s\t%s' "$code" "$(cat "$BODY")"
 }
 
+# callj <method> <path> <session> <json-body> <js expression over `o`> — a field of
+# a response body.
+#
+# This exists because `call | jget` looks right and is not: `call` prints
+# "status<TAB>body", and JSON.parse of that returns nothing, so a field read that
+# way comes back empty rather than wrong. An empty fixture then either aborts (good)
+# or quietly makes one assertion about `undefined` forever (what it did here once).
+callj() {
+  local spec
+  spec=$(call "$1" "$2" "$3" "$4")
+  printf '%s' "${spec#*$'\t'}" | jget "$5"
+}
+
 expect_status() {
   local label="$1" got="$2"; shift 2
   local allowed="$*" ok=1 want
@@ -100,7 +113,7 @@ for cid in $MIRA_CHAT $DIRECT_IDS; do
 done
 if [ -z "$MSG" ] && [ -n "$MIRA_CHAT" ]; then
   CHAT="$MIRA_CHAT"
-  MSG=$(call POST /api/messages "$OWNER" "{\"chatId\":\"$CHAT\",\"content\":\"feature pass seed $RANDOM\"}" | jget 'o.id')
+  MSG=$(callj POST /api/messages "$OWNER" "{\"chatId\":\"$CHAT\",\"content\":\"feature pass seed $RANDOM\"}" 'o.id')
 fi
 CHAT2=$(printf '%s' "$DIRECT_IDS" | tr ' ' '\n' | grep -v "^$CHAT$" | head -1)
 
@@ -180,6 +193,68 @@ R=$(call GET "/api/messages/context?chatId=$CHAT&messageId=$MSG&radius=2" "$OWNE
 ck "GET /api/messages/context returns the window around a message" "$(printf '%s' "${R#*$'\t'}" | grep -q "$MSG" && echo 0 || echo 1)"
 R=$(call GET "/api/messages/context?chatId=not-a-uuid&messageId=$MSG&radius=2" "$OWNER")
 expect_status "…and a malformed id is a 400, never a Postgres cast error" "${R%%$'\t'*}" 400
+
+section "Threads over HTTP: a reply, a flattened reply, and one 404 shape"
+ROOT=$(callj POST /api/messages "$OWNER" "{\"chatId\":\"$CHAT\",\"content\":\"thread root $RANDOM\"}" 'o.id')
+must_be_set "a root message to thread under" "$ROOT"
+R=$(call POST /api/messages "$OWNER" "{\"chatId\":\"$CHAT\",\"content\":\"first reply $RANDOM\",\"parentMessageId\":\"$ROOT\"}")
+# 201, not 200: a thread reply is a created row like any other send, and it is the
+# REPLAY of a lost response that answers 200 (see the key check below).
+expect_status "POST /api/messages with a parentMessageId is a 201, not a new top-level message" "${R%%$'\t'*}" 201
+REPLY=$(printf '%s' "${R#*$'\t'}" | jget 'o.id')
+must_be_set "the reply's id" "$REPLY"
+ck "…and it comes back parented to the root the client named" "$(printf '%s' "${R#*$'\t'}" | jget 'o.parentMessageId' | grep -q "^$ROOT$" && echo 0 || echo 1)"
+
+# Why the window is safe to open at all: the send that races its own timer resolves
+# to ONE message. Undo-send defers the POST, a closing tab flushes it over
+# keepalive, and if both happen the idempotency key turns the second attempt into a
+# read of the first. This is that contract, over HTTP, on the real route.
+KEY=$(node -e 'console.log(crypto.randomUUID())')
+SEND=$(call POST /api/messages "$OWNER" "{\"chatId\":\"$CHAT\",\"content\":\"keyed send $RANDOM\",\"clientKey\":\"$KEY\"}")
+expect_status "a first send of a key is a 201 — created" "${SEND%%$'\t'*}" 201
+REPLAY=$(call POST /api/messages "$OWNER" "{\"chatId\":\"$CHAT\",\"content\":\"keyed send $RANDOM\",\"clientKey\":\"$KEY\"}")
+expect_status "…and the same key again is a 200 carrying the message that exists" "${REPLAY%%$'\t'*}" 200
+ck "…with the same id both times, so a flush racing its timer cannot store twice" "$([ "$(printf '%s' "${SEND#*$'\t'}" | jget 'o.id')" = "$(printf '%s' "${REPLAY#*$'\t'}" | jget 'o.id')" ] && echo 0 || echo 1)"
+
+THREAD=$(call GET "/api/messages/thread?rootId=$ROOT" "$OWNER")
+expect_status "GET /api/messages/thread is a 200 for a member of the chat" "${THREAD%%$'\t'*}" 200
+TB="${THREAD#*$'\t'}"
+ck "…whose root is the root" "$(printf '%s' "$TB" | jget 'o.root.id' | grep -q "^$ROOT$" && echo 0 || echo 1)"
+ck "…carrying exactly the one reply" "$(printf '%s' "$TB" | jget 'o.replies.length' | grep -qx '1' && echo 0 || echo 1)"
+ck "…and a total that agrees with the page it returned" "$(printf '%s' "$TB" | jget 'o.total' | grep -qx '1' && echo 0 || echo 1)"
+
+NESTED=$(callj POST /api/messages "$OWNER" "{\"chatId\":\"$CHAT\",\"content\":\"reply to a reply $RANDOM\",\"parentMessageId\":\"$REPLY\"}" 'o.parentMessageId')
+ck "a reply to a reply lands on the root — flattened, not rejected with a 400 nobody can act on" "$(printf '%s' "$NESTED" | grep -q "^$ROOT$" && echo 0 || echo 1)"
+
+LINE=$(call GET "/api/messages?chatId=$CHAT&rootOnly=1" "$OWNER")
+expect_status "the chat line asks for roots only" "${LINE%%$'\t'*}" 200
+ck "…and finds the root there" "$(printf '%s' "${LINE#*$'\t'}" | grep -q "$ROOT" && echo 0 || echo 1)"
+ck "…but none of its replies" "$(printf '%s' "${LINE#*$'\t'}" | grep -q "$REPLY" && echo 1 || echo 0)"
+ck "…while the unfiltered page — what export and search read — does contain the reply" "$(curl -s -b "$OWNER" "$BASE/api/messages?chatId=$CHAT" | grep -q "$REPLY" && echo 0 || echo 1)"
+CHIP=$(printf '%s' "${LINE#*$'\t'}" | jget "(o.find(m=>m.id==='$ROOT')||{}).threadReplyCount")
+ck "…and the root carries the count the chip reads (2, after the flattened one)" "$([ "$CHIP" = 2 ] && echo 0 || echo 1)"
+
+# The 404 is the interesting part: one shape for every kind of miss, so that a
+# stranger cannot use this endpoint to find out whether an id is real.
+NOPE=$(node -e 'console.log(crypto.randomUUID())')
+OUT=$(call GET "/api/messages/thread?rootId=$ROOT" "$OUTSIDER")
+MISS=$(call GET "/api/messages/thread?rootId=$NOPE" "$OWNER")
+expect_status "a non-member gets a 404 from the thread route" "${OUT%%$'\t'*}" 404
+expect_status "…and a member asking for a message that does not exist gets a 404 too" "${MISS%%$'\t'*}" 404
+ck "…and the two bodies are byte-identical, so neither one leaks which case it was" "$([ "${OUT#*$'\t'}" = "${MISS#*$'\t'}" ] && echo 0 || echo 1)"
+R=$(call GET "/api/messages/thread?rootId=not-a-uuid" "$OWNER")
+expect_status "a malformed rootId is a 400 that says so, not a 500" "${R%%$'\t'*}" 400
+R=$(call POST /api/messages "$OUTSIDER" "{\"chatId\":\"$CHAT\",\"content\":\"crash the party\",\"parentMessageId\":\"$ROOT\"}")
+expect_status "a non-member cannot post into somebody else's thread" "${R%%$'\t'*}" 403 404
+
+# Deleting the root must not bury the replies: they are other people's messages,
+# and the person who deletes a root does not own what grew under it.
+R=$(call DELETE "/api/messages/$ROOT" "$OWNER")
+expect_status "the sender can delete their own root (soft)" "${R%%$'\t'*}" 200
+THREAD=$(call GET "/api/messages/thread?rootId=$ROOT" "$OWNER")
+expect_status "…and the thread is still openable afterwards" "${THREAD%%$'\t'*}" 200
+ck "…with both replies still in it, because a reply is not the root's to delete" "$(printf '%s' "${THREAD#*$'\t'}" | jget 'o.replies.length' | grep -qx '2' && echo 0 || echo 1)"
+ck "…and the tombstone root still holds its place in the line, which is where the chip lives" "$(curl -s -b "$OWNER" "$BASE/api/messages?chatId=$CHAT&rootOnly=1" | grep -q "$ROOT" && echo 0 || echo 1)"
 
 section "Groups: roles, invites, joining, leaving"
 GROUP_NAME="Feature pass $RANDOM"

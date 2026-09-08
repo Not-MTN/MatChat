@@ -13,13 +13,11 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MessageRow } from "@/lib/chat-format";
-import { attachmentLabel, locationFromMessage, pollRefFromMessage } from "@/lib/chat-format";
+import { attachmentLabel } from "@/lib/chat-format";
 import { tokenizeMessage } from "@/lib/message-entities";
 import { LinkPreviewCards } from "./LinkPreview";
 import { Avatar } from "@/components/ui/Avatar";
 import { MessageAttachments } from "./MessageMedia";
-import { LocationBubble } from "./LocationBubble";
-import { PollBubble } from "./PollBubble";
 import {
   Check,
   CheckMini,
@@ -58,7 +56,6 @@ export const MessageGroup = React.memo(function MessageGroup({
   onReact,
   onJumpToMessage,
   onRetryMessage,
-  onOpenThread,
   showActions,
   onOpenTimed,
   onTimedExpired,
@@ -90,12 +87,6 @@ export const MessageGroup = React.memo(function MessageGroup({
   onReact: (messageId: string, emoji: string) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetryMessage: (messageId: string) => void;
-  /**
-   * Opens the thread under a message. Optional because the same bubble renders inside
-   * the thread panel, where "open the thread" is a nonsense instruction — and
-   * absence, not a boolean flag, is what suppresses the chip there.
-   */
-  onOpenThread?: (messageId: string) => void;
   /**
    * Whether the bubbles here get the hover action cluster (react, more). The thread
    * panel turns it off: those buttons anchor their popovers by message id, and in the
@@ -202,7 +193,6 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onReact={onReact}
                 onJumpToMessage={onJumpToMessage}
                 onRetry={onRetryMessage}
-                onOpenThread={onOpenThread}
                 showActions={showActions}
                 seen={
                   !!receiptsVisible &&
@@ -335,7 +325,6 @@ export const Bubble = React.memo(function Bubble({
   onReact,
   onJumpToMessage,
   onRetry,
-  onOpenThread,
   showActions = true,
   seen,
   memberUsernames,
@@ -365,8 +354,6 @@ export const Bubble = React.memo(function Bubble({
   onReact: (messageId: string, emoji: string) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetry: (messageId: string) => void;
-  /** Opens this message's thread, when it is the root of one. */
-  onOpenThread?: (messageId: string) => void;
   /** False hides the hover action cluster; see MessageGroup's prop of the same name. */
   showActions?: boolean;
   /** This message has been read by everyone else in the chat. */
@@ -476,12 +463,6 @@ export const Bubble = React.memo(function Bubble({
           ? "animation"
           : "photo";
 
-  // A poll or a pin is a message whose whole body lives in metadata: parse it here
-  // (so the branch order stays in one place) and render it above the ordinary
-  // text/media paths, which would otherwise show a bubble containing only the
-  // question or the place name.
-  const pollRef = deleted ? null : pollRefFromMessage(message);
-  const pin = deleted ? null : locationFromMessage(message);
 
   const bubble = (
     <div
@@ -590,34 +571,6 @@ export const Bubble = React.memo(function Bubble({
             )}
           </button>
         </div>
-      ) : pollRef ? (
-        <>
-          <PollBubble pollRef={pollRef} mine={mine} />
-          <div className="mt-1 flex justify-end">
-            <TimeRow
-              mine={mine}
-              createdAt={createdAt}
-              editedAt={editedAt}
-              status={status}
-              onRetry={handleRetry}
-              viewCount={message.viewCount ?? null}
-            />
-          </div>
-        </>
-      ) : pin ? (
-        <>
-          <LocationBubble pin={pin} mine={mine} />
-          <div className="mt-1 flex justify-end">
-            <TimeRow
-              mine={mine}
-              createdAt={createdAt}
-              editedAt={editedAt}
-              status={status}
-              onRetry={handleRetry}
-              viewCount={message.viewCount ?? null}
-            />
-          </div>
-        </>
       ) : message.attachments.length > 0 ? (
         <div className="flex flex-col">
           {isTimedMedia && message.timedOpenedAt ? (
@@ -711,26 +664,6 @@ export const Bubble = React.memo(function Bubble({
   // In selection mode the whole row becomes one big toggle and the hover
   // actions are suppressed — otherwise tapping a message to select it would
   // race with the reaction/more buttons sitting on top of it.
-  /*
-   * A footer on the root's own column rather than a hover action: "12 people answered
-   * below here" has to be readable while you read, and a control that only exists on
-   * hover is a control a touch user never finds. It is also the only signal that a
-   * thread exists at all — the replies themselves are not in this page.
-   */
-  const threadChip =
-    onOpenThread && !message.parentMessageId && message.threadReplyCount > 0 ? (
-      <button
-        type="button"
-        onClick={() => onOpenThread(message.id)}
-        className={`mt-0.5 flex items-center gap-1 px-1.5 text-[11.5px] font-semibold transition-colors hover:underline ${
-          mine ? "text-out-meta" : "text-accent"
-        }`}
-      >
-        {message.threadReplyCount} {message.threadReplyCount === 1 ? "reply" : "replies"}
-        <span className="opacity-70">· View thread</span>
-      </button>
-    ) : null;
-
   if (selectable) {
     return (
       <div
@@ -768,14 +701,12 @@ export const Bubble = React.memo(function Bubble({
           {actions}
           <div className="min-w-0">
             {bubble}
-            {threadChip}
           </div>
         </>
       ) : (
         <>
           <div className="min-w-0">
             {bubble}
-            {threadChip}
           </div>
           {actions}
         </>

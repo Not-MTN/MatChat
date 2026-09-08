@@ -2,7 +2,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ActivityKind } from "./realtime";
-import { mergeMessages, type MessageRow } from "./chat-format";
+import { mergeMessages, type MessageRow, type ThreadPage } from "./chat-format";
 
 /**
  * Browser side of realtime: ONE EventSource for the whole tab.
@@ -33,13 +33,56 @@ type RealtimeFrame = {
   kind?: ActivityKind;
   /** Optional message snapshot so the thread can paint without a refetch. */
   message?: unknown;
+  /** Position in the durable event stream, from the SSE `id:` line. */
+  streamId?: number;
 };
 
 type Listener = (frame: RealtimeFrame) => void;
 
+/*
+ * Resume cursor.
+ *
+ * EventSource already survives a dropped connection by itself: the server emits
+ * `id:` on every frame, the browser remembers it, and the reconnect sends
+ * `Last-Event-ID` so the server replays the gap. Nothing is needed here for that
+ * case.
+ *
+ * What the browser does NOT do is survive a *reload* — a page refresh, a crash,
+ * a phone locking and killing the tab. Without help the app comes back, refetches
+ * every chat from scratch and has no idea whether it missed anything while it was
+ * gone. So the last id is mirrored into sessionStorage: cheap, per-tab, cleared
+ * with the session (an event id from another day is not worth replaying, and a
+ * stale cursor is worse than a fresh one), and it turns the first request of a
+ * reload into "give me what I missed" instead of "give me everything".
+ */
+const CURSOR_KEY = "matchat:realtime:cursor";
+
+function readCursor(): number | null {
+  try {
+    const raw = sessionStorage.getItem(CURSOR_KEY);
+    if (!raw) return null;
+    const value = Number(raw);
+    return Number.isInteger(value) && value > 0 ? value : null;
+  } catch {
+    // Private mode / storage disabled: realtime works without a cursor.
+    return null;
+  }
+}
+
+function writeCursor(id: number | undefined): void {
+  if (typeof id !== "number" || !Number.isFinite(id) || id <= 0) return;
+  try {
+    sessionStorage.setItem(CURSOR_KEY, String(id));
+  } catch {
+    /* as above */
+  }
+}
+
 let source: EventSource | null = null;
 let refCount = 0;
 let connected = false;
+/** Highest id seen this page life — mirrored to sessionStorage as the cursor. */
+let lastEventId = 0;
 const listeners = new Set<Listener>();
 const statusListeners = new Set<() => void>();
 
@@ -53,10 +96,14 @@ function emit(frame: RealtimeFrame) {
   for (const l of listeners) l(frame);
 }
 
-function parse(raw: string, fallbackType: RealtimeFrame["type"]): RealtimeFrame | null {
+function parse(raw: string, fallbackType: RealtimeFrame["type"], lastEventId?: string): RealtimeFrame | null {
   try {
     const data = JSON.parse(raw) as Partial<RealtimeFrame>;
+    // `ev.lastEventId` is the SSE `id:` line, which is where the cursor actually
+    // lives (the frame body deliberately does not duplicate it).
+    const streamId = Number(lastEventId);
     return {
+      streamId: Number.isInteger(streamId) && streamId > 0 ? streamId : undefined,
       type: (data.type as RealtimeFrame["type"]) ?? fallbackType,
       chatId: typeof data.chatId === "string" ? data.chatId : null,
       at: typeof data.at === "number" ? data.at : Date.now(),
@@ -76,7 +123,8 @@ function open() {
 
   // Relative URL on purpose: the browser is not the server, so it must reach the
   // stream through whatever origin/proxy served the page.
-  const es = new EventSource("/api/events");
+  const cursor = lastEventId || readCursor() || 0;
+  const es = new EventSource(cursor > 0 ? `/api/events?after=${cursor}` : "/api/events");
   source = es;
 
   // "ready" is sent by the server as soon as the stream is established. We wait
@@ -87,8 +135,18 @@ function open() {
 
   for (const type of ["message", "message-update", "chat", "typing"] as const) {
     es.addEventListener(type, (ev) => {
-      const frame = parse((ev as MessageEvent<string>).data, type);
-      if (frame) emit(frame);
+      const event = ev as MessageEvent<string> & { lastEventId?: string };
+      const frame = parse(event.data, type, event.lastEventId);
+      if (!frame) return;
+      // Monotonic on purpose: a frame whose id is not ahead of the cursor is a
+      // replay of something already applied (the server dedupes too — this is the
+      // cheap half of that, done before the work reaches the query cache).
+      if (frame.streamId !== undefined) {
+        if (frame.streamId <= lastEventId) return;
+        lastEventId = frame.streamId;
+        writeCursor(frame.streamId);
+      }
+      emit(frame);
     });
   }
 
@@ -103,6 +161,20 @@ function close() {
   source?.close();
   source = null;
   setConnected(false);
+  // The cursor SURVIVES a close: `close()` runs when the last component
+  // unsubscribes (sign-out, unmount), and a component re-mounting moments later
+  // must not re-read a gap it already knows about. It is reset on sign-out by the
+  // caller clearing session storage.
+}
+
+/** Forget the resume position (sign-out): a new account has a different stream. */
+export function resetRealtimeCursor(): void {
+  lastEventId = 0;
+  try {
+    sessionStorage.removeItem(CURSOR_KEY);
+  } catch {
+    /* nothing to reset if storage is unavailable */
+  }
 }
 
 /**
@@ -179,15 +251,45 @@ export function useRealtimeSync(queryClient: QueryClient) {
         isMessageRow(frame.message)
       ) {
         const incoming = frame.message;
-        queryClient.setQueryData<MessageRow[]>(["messages", frame.chatId], (prev) => {
-          if (!prev) return prev;
-          return mergeMessages(prev, [incoming]);
-        });
+        if (incoming.parentMessageId) {
+          // A reply belongs to its thread, not to the chat line: the line is roots
+          // only, so merging this row in would paint a bubble for the sender that
+          // nobody else's client will ever show, and drop it again on the next
+          // poll. The thread page gets it, and only if the panel is open with that
+          // page cached — a closed panel fetches fresh when it opens.
+          queryClient.setQueryData<ThreadPage>(
+            ["thread", frame.chatId, incoming.parentMessageId, ""],
+            (prev) =>
+              prev
+                ? {
+                    ...prev,
+                    replies: mergeMessages(prev.replies, [incoming]),
+                    // The total is the server's number; a locally-inserted reply
+                    // would be a lie by one the moment the page is refetched, so the
+                    // count is only advanced when this row is genuinely new.
+                    total: prev.replies.some((m) => m.id === incoming.id)
+                      ? prev.total
+                      : prev.total + 1,
+                  }
+                : prev
+          );
+        } else {
+          queryClient.setQueryData<MessageRow[]>(["messages", frame.chatId], (prev) => {
+            if (!prev) return prev;
+            return mergeMessages(prev, [incoming]);
+          });
+        }
       }
 
       // The chat list reflects every kind of change: new message previews,
       // unread counts, membership, titles.
       void queryClient.invalidateQueries({ queryKey: ["chats"] });
+
+      // A poll's tally is its own query (see chatKeys.poll), so a ballot never
+      // invalidates a thread page — and a frame that says "a message in this chat
+      // changed" therefore has to say it here as well. Prefix invalidation touches
+      // only the polls with a mounted bubble, which is the whole point of the key.
+      void queryClient.invalidateQueries({ queryKey: ["poll"] });
 
       if (frame.chatId) {
         // Still refetch when we didn't get a snapshot (edits from older
@@ -195,6 +297,13 @@ export function useRealtimeSync(queryClient: QueryClient) {
         // already current; a background reconcile is enough.
         if (!isMessageRow(frame.message)) {
           void queryClient.invalidateQueries({ queryKey: ["messages", frame.chatId] });
+          // Edits, deletes and pins inside a thread arrive as a chat-level frame with
+          // no row, and a mounted panel must not keep showing the old text: prefix
+          // invalidation touches the threads of this chat that are actually open.
+          void queryClient.invalidateQueries({
+            queryKey: ["thread", frame.chatId],
+            refetchType: "active",
+          });
         }
       } else {
         // Fallback tick: we know something changed but not where. Refresh only
@@ -202,6 +311,10 @@ export function useRealtimeSync(queryClient: QueryClient) {
         // this cannot fan out into a request per chat ever opened.
         void queryClient.invalidateQueries({
           queryKey: ["messages"],
+          refetchType: "active",
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ["thread"],
           refetchType: "active",
         });
       }

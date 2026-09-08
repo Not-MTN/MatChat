@@ -33,6 +33,46 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   Channel info (add/remove subscribers, rename) and unsubscribe at any time.
   Subscriber posting is blocked server-side.
 - Replies, edits, soft-delete, emoji **reactions**, categorized/searchable emoji picker
+- **Threads**: "Reply in thread" from a message's ⋯ menu (or the chip under a message
+  that already has one) opens a panel with the root at the top and its replies below,
+  and you answer there. Threads are one level deep — a reply to a reply joins the
+  original thread, so nothing is buried three clicks from where it was said — and the
+  chat line shows only the roots, with a count on each. Replies are not invisible:
+  they keep the chat at the top of your list, they arrive in your export and your
+  search results, and jumping to one from a notification opens the thread it lives in
+- **Undo send** (off by default, in Settings → Other settings): give yourself 3, 5
+  or 10 seconds before a send leaves the device, with **Undo** on the strip above the
+  composer. It is a delay, not a retract — nothing is stored, counted, exported or
+  notified until the window closes, so cancelling one leaves no trace anywhere; and a
+  strip that said "sent" while the request was still in the tab would be the kind of
+  confirmation this app refuses to print. Leaving the tab while a send is waiting
+  *sends* it rather than dropping it; only Undo stops it
+- **Pinned messages**: pin from a message's ⋯ menu or the chat's list entry, and a
+  bar at the top of the thread jumps to the pinned message or unpins it. The pin is a
+  link to the message, not a copy — an edited or deleted target stays honest instead
+  of showing a stale snapshot
+- **Polls**: "Create poll" in the attachment sheet — a question, 2–10 distinct
+  options, single- or multi-choice. One ballot per person; voting again replaces your
+  previous vote rather than adding to the tally, and the counts are computed from the
+  votes so a message's stored text can never disagree with them
+- **Location**: a map pin with the coordinates the sender actually had, rendered as a
+  link out to the map rather than an embedded tile, so no third-party map script or
+  key is needed to read a message
+- **Scheduled send**: queue a message for a specific minute (at least half a minute
+  out, at most a year). It lives in a queue table, not in the thread, so nothing can
+  leak it early; a strip above the composer lists what is waiting and cancels it. The
+  per-minute job delivers it through the same path as a live send — same participant
+  check, same push fan-out — and retries a failed row up to three times
+  (`docs/JOB_SCHEDULING.md`)
+- **Export a chat**: JSON or plain text, from the chat's menu. It walks the same
+  paginated reader the thread uses, so an export can never contain a message the
+  person exporting could not already read, and it carries attachment filenames and
+  sizes but no storage keys and no signed URLs
+- **Delivery state on your own bubbles**: a clock while the send is in flight, a tick
+  when the server has it, a double tick when they have read it, and a tap-to-retry mark
+  when it failed. A retry repeats the same *attempt* rather than the message — each send
+  carries an idempotency key, so a lost response cannot turn into a duplicate that
+  everyone in the chat has to read past
   with a Telegram-style **Frequently used** section (most-used emoji and reactions
   float to the top; the quick-reaction strip adapts to what you actually use)
 - **Stickers**: built-in animated packs (Reactions, Love, Hands, Party, Animals,
@@ -53,6 +93,12 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
 - **Notifications** preference and a lightweight presence heartbeat
 - **Settings → Security**: change your password (requires the current one) and
   manage **active sessions** — review/revoke devices and "log out everywhere else"
+- **Reporting**: "Report" on a message or a person files a fixed reason (spam,
+  harassment, hate, violence, sexual content, something else) plus an optional note.
+  An operator works the queue in **Settings → Privacy & security → Moderation**, sees
+  only the reported item, and can dismiss it or mark it actioned. Reports never show
+  the reporter what happened, and MatChat offers no in-app suspend button — see
+  [`docs/MODERATION.md`](docs/MODERATION.md) for what an operator can and cannot do
 
 ## Sending media & storage
 
@@ -75,3 +121,29 @@ See [`docs/FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md).
 
 Profile photos are uploaded the same way (Edit profile → tap the avatar); images
 are downscaled in the browser before they are sent.
+
+## Documentation
+
+Everything an operator needs, in `docs/`:
+
+| File | What it covers |
+| --- | --- |
+| [`EMAIL_SETUP.md`](docs/EMAIL_SETUP.md) | Provider setup (Resend / Postmark / SendGrid / local outbox), what the verification and reset tokens are, and the rate limits around them |
+| [`FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md) | Backends, the **bucket CORS rule** direct uploads need, and what happens when no object store is configured |
+| [`OBSERVABILITY.md`](docs/OBSERVABILITY.md) | Log format, `MATCHAT_LOG_LEVEL`, how `requestId` correlation is bound, what the logger refuses to print, and how to read the in-process counters |
+| [`JOB_SCHEDULING.md`](docs/JOB_SCHEDULING.md) | Both scheduled jobs (cleanup, scheduled-send delivery) on Vercel, containers and locally; the lease, the status codes, and how to tell each one is actually running |
+| [`MODERATION.md`](docs/MODERATION.md) | What a report contains, what an operator is shown and logged, how an account becomes an admin, and the enforcement MatChat deliberately does not fake |
+| [`PUSH_NOTIFICATIONS_SETUP.md`](docs/PUSH_NOTIFICATIONS_SETUP.md) | VAPID keys and how delivery is tracked |
+| [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
+| [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |
+| [`DEPENDENCIES.md`](docs/DEPENDENCIES.md) | Every dependency and why it is installed, what was removed, and the advisories accepted with reasons |
+| [`HARDENING_PLAN.md`](docs/HARDENING_PLAN.md) | The production-hardening plan, phase by phase, with what each phase verified |
+| [`HARDENING_REPORT.md`](docs/HARDENING_REPORT.md) | The finished hardening report: exact test results, every environment variable, what was and was not verified, and the honest score per subsystem |
+| [`ci.yml`](docs/ci.yml) | The CI pipeline itself (typecheck → lint → migrations → parity → limits → all five suites → prod-dependency audit → build → four e2e suites). Copied to `.github/workflows/ci.yml` by a human, because a GitHub App is not allowed to write workflow files |
+
+`cp docs/ci.yml .github/workflows/ci.yml` installs the gate; `npm run verify` fails if the two
+ever differ, so a working tree cannot run a CI file that is not the documented one.
+
+Environment variables all live in [`.env.example`](.env.example), which links to the
+doc that explains each one. `npm run verify` fails if any of those links stops
+resolving, so the docs cannot quietly drift away from the code.

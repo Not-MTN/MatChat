@@ -89,7 +89,12 @@ export interface ProfileSummary {
   privacy?: UserPrivacy;
   notificationsEnabled?: boolean;
   twoStepEnabled?: boolean;
+  /** Stored quiet-hours window, validated on read by lib/quiet-hours.ts. */
+  quietHours?: unknown;
+  /** "member" | "admin". Presentation only; the admin routes re-read the column. */
+  role?: string;
 }
+
 
 /** Who can see your last-seen / online activity. */
 export type PrivacyScope = "everyone" | "contacts" | "nobody";
@@ -275,6 +280,12 @@ export function mediaLabel(type: string): string {
       return "Sticker";
     case "gif":
       return "GIF";
+    // A poll's own text is the question, so the bubble shows it; these labels are
+    // for the rows that quote it (a reply preview, a chat-list line, a push).
+    case "poll":
+      return "Poll";
+    case "location":
+      return "Location";
     default:
       return "";
   }
@@ -431,6 +442,15 @@ export function attachmentLabel(a: Pick<MessageAttachment, "type" | "filename" |
   }
 }
 
+/** One page of a thread: the root, its newest replies first-in-order, and the total. */
+export interface ThreadPage {
+  root: MessageRow;
+  /** Oldest-first, so the panel can render it like any other run of messages. */
+  replies: MessageRow[];
+  /** Every reply, deleted ones aside — larger than `replies.length` when there is an older page. */
+  total: number;
+}
+
 export interface MessageRow {
   id: string;
   chatId: string;
@@ -440,6 +460,18 @@ export interface MessageRow {
   /** text | photo | video | audio | voice | video_message | document */
   type: string;
   replyToId: string | null;
+  /**
+   * The thread's root when this row is a reply inside a thread, else null. Threads
+   * are flat: this never points at another reply, only at the message that opened
+   * the thread (and see `promoteThreadReplies` for what happens if that row dies).
+   */
+  parentMessageId: string | null;
+  /**
+   * Replies to this message, as the chat line sees it. Computed from the votes of
+   * the moment, never stored — a denormalised counter would need a trigger and would
+   * drift the first time a reply was deleted.
+   */
+  threadReplyCount: number;
   replyTo: MessageReplyPreview | null;
   reactions: MessageReactionSummary[];
   attachments: MessageAttachment[];
@@ -465,6 +497,13 @@ export interface MessageRow {
    */
   timedSeconds: number | null;
   /**
+   * Structured extras the bubble renders: `{ poll: { id, options, allowMultiple } }`,
+   * `{ location: { latitude, longitude, label } }`. Deliberately opaque to the
+   * server's query layer — a client that invents a shape gets a bubble it cannot
+   * render, not a privileged row.
+   */
+  metadata?: Record<string, unknown> | null;
+  /**
    * When the first RECIPIENT opened a timed message (server-stamped). Until
    * this is set, media servers withhold the attachment bytes from every reader
    * except the sender; after `timedSeconds` from it, the message is removed
@@ -484,6 +523,16 @@ export interface MessageRow {
   pending?: boolean;
   /** Sending failed; the row stays visible and can be retried or discarded. */
   failed?: boolean;
+  /**
+   * The idempotency key of the send attempt that produced this row
+   * (db/schema.ts → messages.client_key).
+   *
+   * Unlike `pending`/`failed` this DOES come back from the API — but only to the
+   * sender, and only for rows they wrote. It is what makes retrying a failed send
+   * safe (the same key returns the row the first attempt created) and what lets a
+   * poll reconcile an optimistic row into a delivered one instead of showing both.
+   */
+  clientKey?: string | null;
   /**
    * How many people have seen this post. Channels only — null everywhere else,
    * where per-message view tracking would be surveillance rather than a feature.
@@ -561,8 +610,22 @@ export function initials(label: string): string {
  */
 export function mergeMessages(existing: MessageRow[], incoming: MessageRow[]): MessageRow[] {
   if (incoming.length === 0) return existing;
-  const byId = new Map(existing.map((m) => [m.id, m]));
-  let changed = false;
+
+  // A server row whose clientKey matches an optimistic row IS that row: the send
+  // succeeded and the response died on the way back. Without this the user would
+  // keep their failed bubble *and* gain the delivered one — the same message shown
+  // twice until something else evicts the temp row.
+  // Matched by sender AND key, not by key alone: the key is only meaningful inside
+  // one person's own attempt stream, so somebody else's row can never evict an
+  // optimistic one of mine (a uuid collision is not the reason — the semantics are).
+  const landed = new Set<string>();
+  for (const m of incoming) if (m.clientKey) landed.add(`${m.senderId}\u0000${m.clientKey}`);
+  const kept = landed.size
+    ? existing.filter((m) => !(isTempId(m.id) && m.clientKey && landed.has(`${m.senderId}\u0000${m.clientKey}`)))
+    : existing;
+
+  const byId = new Map(kept.map((m) => [m.id, m]));
+  let changed = kept.length !== existing.length;
   for (const message of incoming) {
     const current = byId.get(message.id);
     if (!current) {
@@ -658,4 +721,96 @@ export function formatWhen(iso: string | null | undefined, now = Date.now()): st
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),
   });
+}
+
+/* ── poll + pin: the two shapes stored in messages.metadata ───────────────────
+ *
+ * WHY PARSED IN A SHARED MODULE — the server writes these objects, the bubble
+ * reads them, and a verification harness has to prove both agree. A `metadata.poll`
+ * object that only the writer understands is a bug that surfaces as "the poll
+ * never renders" in a browser, which is the least pleasant place to debug it.
+ *
+ * Both readers are defensive by design: they return null for anything malformed,
+ * including a row written by a client that invented its own shape. A bubble that
+ * disappears is a display bug; a bubble that trusts `metadata` for authorization
+ * (who may vote, which chat a pin is in) would be a security bug — which is why
+ * neither type carries a chat id, a user id, or a vote count.
+ */
+
+/** What the bubble needs in order to ask the server about a poll. */
+export interface PollRef {
+  pollId: string;
+  options: { index: number; label: string }[];
+  allowMultiple: boolean;
+  /**
+   * The question, which lives in `messages.content` rather than in the metadata:
+   * one copy of a string, always. It is part of the ref so a bubble can be painted
+   * from the row alone, before (or without) its tally query answering.
+   */
+  question: string | null;
+}
+
+/** A pin drop. The coordinate pair is the whole payload; nothing else is stored. */
+export interface LocationPin {
+  latitude: number;
+  longitude: number;
+  label: string | null;
+}
+
+export function pollRefFromMessage(
+  message: { type: string; metadata?: unknown; content?: string | null }
+): PollRef | null {
+  if (message.type !== "poll") return null;
+  const raw = (message.metadata as { poll?: unknown } | null | undefined)?.poll;
+  if (!raw || typeof raw !== "object") return null;
+  const poll = raw as { id?: unknown; options?: unknown; allowMultiple?: unknown };
+  if (typeof poll.id !== "string" || !Array.isArray(poll.options)) return null;
+  const options = poll.options
+    .map((option, position) => {
+      const item = option as { index?: unknown; label?: unknown };
+      const label = typeof item?.label === "string" ? item.label : null;
+      if (!label) return null;
+      return { index: typeof item.index === "number" ? item.index : position, label };
+    })
+    .filter((option): option is { index: number; label: string } => option !== null);
+  if (options.length < 2) return null;
+  const content = (message as { content?: unknown }).content;
+  return {
+    pollId: poll.id,
+    options,
+    allowMultiple: poll.allowMultiple === true,
+    question: typeof content === "string" && content.trim() ? content.trim() : null,
+  };
+}
+
+export function locationFromMessage(message: { type: string; metadata?: unknown }): LocationPin | null {
+  if (message.type !== "location") return null;
+  const raw = (message.metadata as { location?: unknown } | null | undefined)?.location;
+  if (!raw || typeof raw !== "object") return null;
+  const pin = raw as { latitude?: unknown; longitude?: unknown; label?: unknown };
+  const { latitude, longitude } = pin;
+  if (typeof latitude !== "number" || typeof longitude !== "number") return null;
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+  return {
+    latitude,
+    longitude,
+    label: typeof pin.label === "string" && pin.label.trim() ? pin.label.trim().slice(0, 120) : null,
+  };
+}
+
+/**
+ * A map link the reader's own browser opens — no tile server, no API key, and no
+ * request from our server in between. OSM needs nothing to render a marker at a
+ * coordinate, which is exactly what a shared pin is.
+ */
+export function mapLinkFor(pin: Pick<LocationPin, "latitude" | "longitude">): string {
+  const lat = pin.latitude.toFixed(6);
+  const lon = pin.longitude.toFixed(6);
+  return `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=17/${lat}/${lon}`;
+}
+
+/** The bubble's own label, shared with the chat-list preview. */
+export function locationLabel(pin: LocationPin): string {
+  return pin.label ?? `${pin.latitude.toFixed(3)}, ${pin.longitude.toFixed(3)}`;
 }

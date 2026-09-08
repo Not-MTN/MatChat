@@ -19,6 +19,7 @@ import {
   usePinMessage,
   useRestoreMessage,
   useSendMessage,
+  useSendLocation,
   useToggleReaction,
   type SenderInfo,
 } from "@/lib/chat-queries";
@@ -31,6 +32,15 @@ import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
+import { PollComposer } from "./PollComposer";
+import { useScheduleComposer } from "./ScheduleStrip";
+import { ReportModal, useReportTarget } from "./ReportModal";
+import { ComposerQuote } from "./ComposerQuote";
+import { UndoSendBar } from "./UndoSendBar";
+import { useLocationShare } from "./use-location-share";
+import { PinnedBanner } from "./PinnedBanner";
+import { ThreadPanel } from "./ThreadPanel";
+import { useThreadNav } from "./use-thread-nav";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
@@ -42,13 +52,11 @@ import {
   MenuItem,
   MessageGroup,
   TypingIndicator,
-  previewText,
   senderLabel,
 } from "./MessageList";
 import {
   ArrowBack,
   CheckIcon,
-  Close,
   CopyIcon,
   Dots,
   Down,
@@ -62,7 +70,6 @@ import {
   Phone,
   PhotoIcon,
   PinIcon,
-  PinMini,
   ReplyIcon,
   Send,
   Smile,
@@ -165,7 +172,6 @@ export function ChatWindow({
     };
   }, [me, currentUserId]);
 
-  const sendMessage = useSendMessage(chatId, sender);
   const editMessage = useEditMessage(chatId);
   const deleteMessage = useDeleteMessage(chatId);
   const discardMessage = useDiscardMessage(chatId);
@@ -181,11 +187,15 @@ export function ChatWindow({
   );
 
   const [draft, setDraft] = useState("");
+  // The undo window lives on the send mutation (lib/undo-send), so the chat
+  // composer and the thread panel's both get it without either one knowing.
+  const sendMessage = useSendMessage(chatId, sender, { restoreTo: setDraft });
 
   // Typing/recording: who else is active here, and how we announce our own.
   const typingPeople = useTypingIndicator(chatId);
   const { onKeystroke, stopTyping, onActivity } = useActivitySignal(chatId);
 
+  const sendLocation = useSendLocation();
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
@@ -196,8 +206,18 @@ export function ChatWindow({
   const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
   const sendingMedia = mediaProgress !== null;
   const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
+  /** The "Create poll" sheet. A pin needs no sheet: see shareLocation below. */
+  const [pollOpen, setPollOpen] = useState(false);
+  /** The "Report" sheet: see useReportTarget, which owns the shape of a target. */
+  const report = useReportTarget();
   const [editing, setEditing] = useState<MessageRow | null>(null);
-  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  // Owns the queue strip and its form; declared after `replyTo`/`draft` because a
+  // queued send quotes whatever was in the box at the moment it was scheduled.
+  const scheduler = useScheduleComposer(chatId, draft, replyTo?.id ?? null, () => {
+    setDraft("");
+    setReplyTo(null);
+  });
+
   const [atBottom, setAtBottom] = useState(true);
   /** Messages queued for the "forward to…" picker. */
   const [forwarding, setForwarding] = useState<MessageRow[] | null>(null);
@@ -268,6 +288,7 @@ export function ChatWindow({
   const { data: pinnedMessage } = usePinnedMessage(chatId);
   const loadMessageContext = useLoadMessageContext(chatId);
 
+
   const peerUsername = chat?.peer?.username ?? null;
   const myUsername = me?.username ?? null;
   const groupMembers = (groupDetail ?? channelDetail)?.members;
@@ -324,6 +345,22 @@ export function ChatWindow({
     if (el) el.scrollTop = el.scrollHeight;
   }, []);
 
+  const {
+    thread,
+    threadOpen,
+    openThread,
+    closeThread,
+    sendFromThread,
+    jumpToMessage,
+    highlightedMessageId,
+    clearHighlight,
+  } = useThreadNav({
+    chatId,
+    scrollRef,
+    loadMessageContext,
+    mutateMessage: sendMessage.mutate,
+    stickToBottom,
+  });
   // Auto-scroll on load and when a new message arrives, but only if the user
   // hasn't scrolled up to read history. The typing row is the same height as a
   // short bubble, so it is included — otherwise the indicator would hide below
@@ -420,13 +457,16 @@ export function ChatWindow({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       closeAllPopovers();
-      setHighlightedMessageId(null);
+      clearHighlight();
       setReplyTo(null);
       setEditing(null);
+      // The panel is the topmost thing on screen, so it is the first thing Escape is
+      // expected to dismiss — before the reply quote, which sits behind it.
+      if (threadOpen) closeThread();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeAllPopovers]);
+  }, [clearHighlight, closeAllPopovers, closeThread, threadOpen]);
 
   /**
    * Pull in older history when the user scrolls near the top, keeping their
@@ -498,6 +538,17 @@ export function ChatWindow({
     [toggleMoreFor]
   );
 
+  /**
+   * The idempotency key for the text send currently in flight (or the one that
+   * just failed).
+   *
+   * Reused when the EXACT text that failed is submitted again — that is a retry,
+   * and a retry must not be able to produce two messages. Cleared on success,
+   * because a second "hi" after the first one landed is a new message and the
+   * server would otherwise treat it as a replay of the old one and drop it.
+   */
+  const sendAttempt = useRef<{ content: string; key: string; failed: boolean } | null>(null);
+
   const submit = () => {
     const content = draft.trim();
     if (!content || sendMessage.isPending || editMessage.isPending) return;
@@ -521,19 +572,57 @@ export function ChatWindow({
       return;
     }
 
+    // The key is reused only for a retry of the SAME text that already failed. A
+    // send that is merely still waiting — sitting in the undo window, or in flight —
+    // is not a failed attempt, and a second identical message typed inside the window
+    // is a second message, not a replay for the server to swallow. Without the
+    // `failed` flag, the delay turns "hey hey" into one "hey".
+    const previous = sendAttempt.current;
+    const clientKey =
+      previous?.failed && previous.content === content ? previous.key : crypto.randomUUID();
+    sendAttempt.current = { content, key: clientKey, failed: false };
+
+    // Emptied here rather than on success: with an undo window open the request has
+    // not gone out yet, and a composer still holding the text of a send the user
+    // has committed to is a composer that invites a second copy of it. `onUndo`
+    // puts the text back, so nothing is lost by clearing now.
+    setDraft("");
+    setReplyTo(null);
+    closeAllPopovers();
+
     sendMessage.mutate(
-      { content, replyToId: replyTo?.id ?? null },
+      { content, replyToId: replyTo?.id ?? null, clientKey },
       {
         onSuccess: () => {
+          sendAttempt.current = null;
           setDraft("");
           setReplyTo(null);
           closeAllPopovers();
           requestAnimationFrame(stickToBottom);
         },
-        onError: (err) => console.error("send failed:", err),
+        // The draft is deliberately NOT cleared here: this is the one case where
+        // the user might still want to edit what they typed, and the failed bubble
+        // already offers retry/discard. The optimistic row keeps the key, so both
+        // paths — tapping the bubble, or sending the same text again — repeat the
+        // same attempt rather than duplicating it.
+        onError: (err) => {
+          sendAttempt.current = { content, key: clientKey, failed: true };
+          console.error("send failed:", err);
+        },
       }
     );
   };
+
+  // Once the server's row for a failed attempt shows up — it landed and only the
+  // response was lost, and the poll has since reconciled it into the thread — the
+  // attempt is over. Without this, the next "hi" typed by hand would be treated as
+  // a replay of the old one and silently dropped, which is a worse bug than the
+  // duplicate it prevents.
+  useEffect(() => {
+    const attempt = sendAttempt.current;
+    if (!attempt) return;
+    if (messages.some((m) => m.clientKey === attempt.key && !isTempId(m.id))) sendAttempt.current = null;
+  }, [messages]);
 
   // Grow the composer as the draft wraps to multiple lines (capped height).
   useEffect(() => {
@@ -555,6 +644,20 @@ export function ChatWindow({
     toast(`${what} aren't available`, {
       description: "This build has no calling infrastructure yet.",
     });
+
+  // The pin itself lives in ./use-location-share: a consent prompt, two distinct
+  // permission errors, and a caption that becomes the place label.
+  const shareLocation = useLocationShare({
+    chatId,
+    draft,
+    replyTo,
+    sendLocation,
+    closePopovers: closeAllPopovers,
+    clearComposer: () => {
+      setDraft("");
+      setReplyTo(null);
+    },
+  });
 
   const startReply = useCallback((message: MessageRow) => {
     closeAllPopovers();
@@ -601,6 +704,9 @@ export function ChatWindow({
           replyToId: replyTo?.id ?? null,
           type: first.type,
           attachments,
+          // One key per media attempt. A retry of the failed bubble reuses the key
+          // stored on that row (see retryMessage); this call is the first attempt.
+          clientKey: crypto.randomUUID(),
           // Omit the field entirely for ordinary sends. The schema now accepts
           // null too, but an omitted key keeps the payload honest: `null` and
           // "no timer" are the same thing here and the server normalizes both.
@@ -716,7 +822,15 @@ export function ChatWindow({
             ? await probeFile(f)
             : { width: null, height: null, duration: null };
         metas.push(
-          await uploadFile(f, { kind, ...probe, onProgress: (fraction) => setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction }) })
+          await uploadFile(f, {
+            kind,
+            ...probe,
+            // The destination chat travels with the upload so the server can
+            // authorize the key against it (only members may park bytes for a
+            // chat) and so the cleanup job knows what the object was for.
+            chatId,
+            onProgress: (fraction) => setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction }),
+          })
         );
       }
       setMediaProgress(null);
@@ -753,6 +867,7 @@ export function ChatWindow({
       setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction: 0 });
       const meta = await uploadFile(file, {
         kind,
+        chatId,
         duration: durationMs,
         onProgress: (fraction) =>
           setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction }),
@@ -887,34 +1002,6 @@ export function ChatWindow({
    * the pinned banner), fetch the window around it first — previously this just
    * gave up with a toast.
    */
-  const jumpToMessage = useCallback(
-    async (messageId: string) => {
-      const find = () =>
-        scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
-
-      let el = find();
-      if (!el) {
-        const loaded = await loadMessageContext(messageId);
-        if (!loaded) {
-          toast("Couldn't find that message");
-          return;
-        }
-        // Let React paint the spliced-in rows before looking for the node.
-        await new Promise((r) => requestAnimationFrame(() => r(null)));
-        el = find();
-        if (!el) return;
-      }
-
-      el.scrollIntoView({ block: "center", behavior: "smooth" });
-      setHighlightedMessageId(messageId);
-      window.setTimeout(
-        () => setHighlightedMessageId((current) => (current === messageId ? null : current)),
-        1400
-      );
-    },
-    [loadMessageContext]
-  );
-
   /** Tapping @someone opens their profile — the same place the header goes. */
   const handleMention = useCallback(
     (username: string) => {
@@ -971,14 +1058,36 @@ export function ChatWindow({
     });
   }, [closeAllPopovers, deleteMessage, discardMessage, restoreMessage]);
 
-  /** Re-send a message whose upload failed; the failed row goes away with it. */
+  /**
+   * Re-send a message whose send failed (a rejected POST, or a failed upload).
+   *
+   * Two rules, both about not making things worse:
+   *
+   *  • the retry carries the SAME `clientKey` the failed row was created with, so
+   *    if the first attempt actually reached the server the retry returns that
+   *    message instead of adding a second copy for everyone in the chat;
+   *  • nothing is attempted while the browser says it is offline. Firing the
+   *    request anyway is how a user tapping retry four times queues four writes to
+   *    fail again, and it makes the failure land as a 500-shaped error instead of
+   *    the honest reason.
+   */
   const retryMessage = useCallback((messageId: string) => {
     const message = messages.find((m) => m.id === messageId);
     if (!message) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      toast("Still unsent", { description: "You appear to be offline. Reconnect, then tap the message again." });
+      return;
+    }
     discardMessage(messageId);
     sendMessage.mutate({
       content: message.content ?? "",
       replyToId: message.replyToId,
+      noUndo: true,
+      // A failed reply retried without its thread link would arrive as a new
+      // top-level message — the same content in a different place, which reads as
+      // the retry having been ignored.
+      ...(message.parentMessageId ? { parentMessageId: message.parentMessageId } : {}),
+      ...(message.clientKey ? { clientKey: message.clientKey } : {}),
       type: message.type,
       attachments: message.attachments.map((a) => ({
         type: a.type,
@@ -1068,33 +1177,13 @@ export function ChatWindow({
         </IconButton>
       </header>
 
-      {/*
-        Pinned banner. Sits between the header and the thread, like Telegram's:
-        the pin already existed in the database but nothing ever displayed it,
-        so a pinned message was invisible unless you scrolled onto it.
-      */}
       {pinnedMessage && !selectable && (
-        <div className="flex items-center gap-2 border-b border-line bg-panel/80 px-3 py-1.5 backdrop-blur sm:px-6">
-          <span className="text-accent">
-            <PinMini />
-          </span>
-          <button
-            onClick={() => void jumpToMessage(pinnedMessage.id)}
-            className="min-w-0 flex-1 text-left"
-          >
-            <span className="block text-[11px] font-semibold uppercase tracking-wide text-accent">
-              Pinned message
-            </span>
-            <span className="block truncate text-[13px] text-mist">
-              {previewText(pinnedMessage)}
-            </span>
-          </button>
-          {canPin && (
-            <IconButton label="Unpin message" onClick={() => togglePin(pinnedMessage.id)}>
-              <XMini />
-            </IconButton>
-          )}
-        </div>
+        <PinnedBanner
+          message={pinnedMessage}
+          canUnpin={canPin}
+          onOpen={() => void jumpToMessage(pinnedMessage.id)}
+          onUnpin={() => togglePin(pinnedMessage.id)}
+        />
       )}
 
       {/* Bulk-selection bar, replacing the pinned banner while it is active. */}
@@ -1226,6 +1315,7 @@ export function ChatWindow({
           onReact={reactToMessage}
           onJumpToMessage={jumpToMessage}
           onRetryMessage={retryMessage}
+          onOpenThread={openThread}
           onOpenTimed={(messageId) => void openTimedFlow(messageId)}
           onTimedExpired={expireTimedLocally}
           timedOpening={timedOpening}
@@ -1283,6 +1373,38 @@ export function ChatWindow({
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
                 Reply
               </MenuItem>
+              {/* A reply to a reply joins the same thread, so the item is offered on
+                  every message and the server flattens the target. */}
+              <MenuItem
+                icon={<ReplyIcon />}
+                onClick={() => {
+                  if (!moreMessage) return;
+                  openThread(moreMessage.parentMessageId ?? moreMessage.id);
+                  closeAllPopovers();
+                }}
+              >
+                {moreMessage?.threadReplyCount ? "Open thread" : "Start thread"}
+              </MenuItem>
+              {/* Reporting is the one item here that is not about the reader's own
+                  copy of the message: it sends a note to an operator. Offered for
+                  deleted rows too is wrong (nothing to read), so the item is hidden
+                  rather than disabled-and-confusing. */}
+              {!moreMsgDeleted ? (
+                <MenuItem
+                  icon={
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                      <path d="M4 21V4m0 0h13l-2.5 4L17 12H4" />
+                    </svg>
+                  }
+                  onClick={() => {
+                    if (!moreMessage) return;
+                    report.reportMessage(moreMessage);
+                    closeAllPopovers();
+                  }}
+                >
+                  Report message
+                </MenuItem>
+              ) : null}
               {/* Timed media is unforwardable (the server refuses it too) and
                   its caption is part of the sealed content — neither action is
                   even offered for it. */}
@@ -1387,6 +1509,34 @@ export function ChatWindow({
         />
       )}
 
+      <ReportModal open={report.open} onClose={report.close} target={report.target} />
+
+      {thread ? (
+        <ThreadPanel
+          chatId={chatId}
+          rootId={thread.rootId}
+          focusMessageId={thread.focusId}
+          currentUserId={currentUserId}
+          memberUsernames={memberUsernames}
+          group={chat?.type === "group"}
+          onClose={closeThread}
+          onSend={sendFromThread}
+          undo={sendMessage.undoPending}
+          onUndo={sendMessage.undoSend}
+          onReact={reactToMessage}
+          // "Open in chat" means leave the panel and land on the row in the line.
+          onOpenInChat={(id) => { closeThread(); void jumpToMessage(id); }}
+          onRequestDelete={requestDelete}
+        />
+      ) : null}
+
+      <PollComposer
+        open={pollOpen}
+        onClose={() => setPollOpen(false)}
+        chatId={chatId}
+        replyToId={replyTo?.id ?? null}
+      />
+
       <ForwardModal
         open={!!forwarding && forwarding.length > 0}
         onClose={() => setForwarding(null)}
@@ -1484,26 +1634,19 @@ export function ChatWindow({
           </div>
         )}
 
-        {(replyTo || editing) && (
-          <div className="mb-1.5 flex items-center gap-2 rounded-2xl border border-line bg-pop/95 px-3 py-2 text-left shadow-sm">
-            <span className="h-8 w-1 rounded-full bg-accent" />
-            <span className="min-w-0 flex-1">
-              <span className="block text-xs font-semibold text-accent">
-                {editing ? "Editing message" : "Replying"}
-              </span>
-              <span className="block truncate text-sm text-mist">
-                {previewText(editing ?? replyTo)}
-              </span>
-            </span>
-            <button
-              onClick={clearComposerMode}
-              aria-label="Cancel reply or edit"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
-            >
-              <Close />
-            </button>
-          </div>
-        )}
+        <UndoSendBar
+          pending={sendMessage.undoPending}
+          onUndo={sendMessage.undoSend}
+          onSendNow={sendMessage.sendUndoNow}
+        />
+
+        {replyTo || editing ? (
+          <ComposerQuote
+            label={editing ? "Editing message" : "Replying"}
+            message={editing ?? replyTo!}
+            onCancel={clearComposerMode}
+          />
+        ) : null}
 
         {/* Emoji picker (composer insert) */}
         <Popover
@@ -1634,12 +1777,38 @@ export function ChatWindow({
               <MenuItem icon={<FileBoxIcon />} onClick={() => { closeAllPopovers(); pickDocument(); }}>
                 Document / file
               </MenuItem>
+              <MenuItem
+                icon={
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+                    <path d="M5 20V10M12 20V4M19 20v-7" />
+                  </svg>
+                }
+                onClick={() => {
+                  closeAllPopovers();
+                  setPollOpen(true);
+                }}
+              >
+                Poll
+              </MenuItem>
+              <MenuItem
+                icon={
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+                    <circle cx="12" cy="10" r="3" />
+                  </svg>
+                }
+                onClick={shareLocation}
+              >
+                {draft.trim() ? `Send ${draft.trim().slice(0, 18)} as the place` : "Send my location"}
+              </MenuItem>
               <MenuItem icon={<MusicIcon />} onClick={() => { closeAllPopovers(); pickMusic(); }}>
                 Music / audio
               </MenuItem>
             </MenuGroup>
           </div>
         </Popover>
+
+        {scheduler.strip}
 
         <div className="flex items-center gap-1.5 rounded-[24px] border border-line bg-panel-2 px-2 py-1.5 shadow-composer transition-all focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/25">
           <button
@@ -1718,14 +1887,30 @@ export function ChatWindow({
           />
 
           {draft.trim() ? (
-            <button
-              onClick={submit}
-              disabled={sendMessage.isPending || editMessage.isPending}
-              aria-label={editing ? "Save edit" : "Send message"}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white glow-accent transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
-            >
-              <Send />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={scheduler.toggle}
+                aria-label="Send later"
+                title="Send later"
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+                  scheduler.open ? "bg-hover-2 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
+                }`}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 7v5l3 2" />
+                </svg>
+              </button>
+              <button
+                onClick={submit}
+                disabled={sendMessage.isPending || editMessage.isPending}
+                aria-label={editing ? "Save edit" : "Send message"}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white glow-accent transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
+              >
+                <Send />
+              </button>
+            </>
           ) : (
             <>
               <button

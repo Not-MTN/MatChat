@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { rateLimits } from "@/db/schema";
+import { increment, logger } from "@/lib/log";
 
 /**
  * Shared, deployment-wide rate limiting.
@@ -60,10 +61,16 @@ export interface LimitRule {
  * Every limited operation, in one table so the policy is reviewable at a glance.
  *
  * Keying choice per rule is deliberate:
- *   • Credential endpoints key on the ACCOUNT under attack, not the IP. The
+ *   • Credential endpoints key on the ACCOUNT under attack *first*. The
  *     preview/demo deployment puts every user behind one shared proxy address,
- *     so IP keying would lock everyone out together, while account keying
- *     throttles a password-spray regardless of how many IPs it rotates through.
+ *     so a tight IP bucket would lock everyone out together, while account keying
+ *     throttles a password-guessing run regardless of how many IPs it rotates
+ *     through.
+ *   • `signInIp` is the one loose IP-keyed exception, and it exists because
+ *     account keying alone has the mirror-image hole: a spray that tries ONE
+ *     password against ten thousand addresses never touches any single account
+ *     bucket. It is set an order of magnitude above anything a crowd behind one
+ *     address can generate, so it only ever catches the automation case.
  *   • Registration keys on IP, because there is no account yet.
  *   • Authenticated actions key on the user id, which is server-derived and
  *     cannot be spoofed.
@@ -73,6 +80,18 @@ export const LIMITS = {
   signIn: { windowSeconds: 10 * 60, max: 8 },
   /** New accounts from one IP. Generous: a shared office/school NAT is normal. */
   signUp: { windowSeconds: 60 * 60, max: 20 },
+  /**
+   * Failed-or-not sign-in attempts from one address — the backstop for a
+   * password spray that never revisits the same account.
+   *
+   * 1200/hour is ~1 attempt every 3 seconds from a single address, which no
+   * human does and no useful attack sustains. The ceiling is set from the
+   * other direction, too: a 400-person office behind one NAT where everyone
+   * signs in three times an hour is 1200, so a legitimate crowd cannot trip it
+   * by being busy. `signUp` is far tighter (20/hour) because creating accounts
+   * is a rarer, more expensive action than typing a password.
+   */
+  signInIp: { windowSeconds: 60 * 60, max: 1200 },
   /** Password changes for one account. */
   passwordChange: { windowSeconds: 60 * 60, max: 10 },
   /** Security operations: session revocation, two-step enable/disable/verify. */
@@ -85,6 +104,141 @@ export const LIMITS = {
   userSearch: { windowSeconds: 60, max: 60 },
   /** File uploads by one user. */
   upload: { windowSeconds: 60 * 10, max: 60 },
+
+  /*
+   * Recovery and mail endpoints. These matter because each one is both
+   * rate-limited-by-nature (a provider bill, an inbox) and a probe: whoever
+   * calls them is by definition unauthenticated or half-authenticated, so
+   * there is no session to lean on for identity.
+   *
+   * Both key on the ACCOUNT rather than the IP for the same reason sign-in
+   * does: an attacker rotating addresses to dodge an IP bucket keeps hammering
+   * the same inbox, and a shared proxy (the preview deployment, a corporate
+   * NAT) would otherwise punish everyone behind it at once.
+   */
+  /** "Send me a reset link" for one account. ~3 per 15 min is plenty. */
+  passwordResetRequest: { windowSeconds: 15 * 60, max: 3 },
+  /** Hard ceiling on reset requests per IP, to stop directory spraying. */
+  passwordResetIp: { windowSeconds: 60 * 60, max: 25 },
+  /** Redeeming a reset token — low ceiling because it should happen once. */
+  passwordResetConfirm: { windowSeconds: 10 * 60, max: 6 },
+  /** Verification emails to one account. */
+  verificationEmail: { windowSeconds: 10 * 60, max: 4 },
+  /** Creating a group per user: rooms are cheap, so the cap is about spam. */
+  groupCreate: { windowSeconds: 60 * 60, max: 10 },
+  /** Creating a channel per user. */
+  channelCreate: { windowSeconds: 60 * 60, max: 10 },
+  /** Creating a direct chat per user — the classic unsolicited-message vector. */
+  chatCreate: { windowSeconds: 60 * 60, max: 40 },
+  /** Redeeming an invite link (unauthenticated caller). */
+  inviteRedeem: { windowSeconds: 10 * 60, max: 15 },
+  /** Revoking an invite link, per chat. */
+  inviteRevoke: { windowSeconds: 10 * 60, max: 30 },
+  /**
+   * Spending a two-step recovery code. The code itself is 73 bits, so guessing
+   * is not the threat — the threat is a leaked code being tried against any
+   * account until one sticks, plus the plain embarrassment of a locked-out
+   * person hammering a field. Five tries a window is generous for the second
+   * and useless for the first.
+   */
+  twoStepRecover: { windowSeconds: 10 * 60, max: 5 },
+  /** Polls created by one user. A poll is a message, so this is a spam bound. */
+  pollCreate: { windowSeconds: 10 * 60, max: 30 },
+  /** Ballots cast. Re-voting is a write, and "30 a minute" is not a real need. */
+  pollVote: { windowSeconds: 60, max: 30 },
+  /** Pins dropped. Low because a device can only be in one place. */
+  locationSend: { windowSeconds: 60, max: 20 },
+  /** Abuse reports filed. The queue is a person's working time. */
+  reportCreate: { windowSeconds: 60 * 60, max: 10 },
+  /** Scheduled sends queued per user. */
+  messageSchedule: { windowSeconds: 10 * 60, max: 40 },
+  /** Dispositions and account actions by an operator. */
+  adminModeration: { windowSeconds: 60, max: 60 },
+  /** Chat exports. Each one renders a whole conversation. */
+  chatExport: { windowSeconds: 10 * 60, max: 6 },
+  /** Forwarding, per user: each forward fans out to up to 10 chats. */
+  forward: { windowSeconds: 60, max: 20 },
+  /** Push endpoint registrations. A browser needs a handful, never hundreds. */
+  pushSubscribe: { windowSeconds: 60 * 60, max: 12 },
+  /**
+   * Typing pings, per user. The client throttles itself to one per second per
+   * chat, and a person with two threads open is legitimately 120/min, so the
+   * ceiling sits above that rather than next to it. Dropping a typing ping is
+   * invisible to the sender (fire-and-forget), so this bound is about the
+   * streaming cost, not about the user.
+   */
+  typing: { windowSeconds: 60, max: 180 },
+  /** Mutating a message (edit / delete / restore / pin / react). */
+  messageMutate: { windowSeconds: 60, max: 60 },
+  /*
+   * The rest of the write surface. These exist because "mutations are cheap" is
+   * only true until something writes a row, fans out a realtime frame and wakes
+   * the push workers — at which point an unbounded endpoint is a denial of service
+   * you can trigger by tapping. Windows are set from the human side (what a real
+   * client does in a minute of use) and the ceiling from the machine side, so no
+   * limit here is reachable by an actual conversation.
+   */
+  /** Editing/renaming/leaving a chat, pin order — per-user, not per-chat, so an
+   *  account spread across fifty rooms is still one throttled account. Sized for
+   *  an inbox-cleanup session (mute + pin + archive across dozens of chats),
+   *  because tidying up is the one time a user genuinely batches these. */
+  chatEdit: { windowSeconds: 60 * 60, max: 120 },
+  /**
+   * Read receipts. Fired on open *and* for each arrival in a chat that is
+   * already open, so a busy channel is the worst case; a dropped one is
+   * corrected by the next poll (the client deliberately does not retry).
+   */
+  readReceipt: { windowSeconds: 60, max: 240 },
+  /** "Viewed once" receipts: batched per viewport, idempotent, scroll-driven. */
+  messageViews: { windowSeconds: 60, max: 240 },
+  /**
+   * Presence heartbeat. Derived, not guessed: PRESENCE_HEARTBEAT_MS is 25s, so
+   * one tab is 144/hour and the ceiling is ~4× that — enough for several open
+   * tabs, low enough that a wedged interval loop still gets cut off. A limit
+   * that a healthy client can reach is not a limit, it is an outage.
+   */
+  presence: { windowSeconds: 60 * 60, max: 600 },
+  /** Block/unblock: each one rewrites the participant rows of every shared chat.
+   *  Roomy because a spam wave is cleared by blocking dozens of accounts in one
+   *  sitting, and that is the behaviour we want to keep cheap. */
+  blockOp: { windowSeconds: 60 * 60, max: 120 },
+  /** Saving a contact (one request each) or importing an address book (one
+   *  request, many rows) — the ceiling counts requests, so an import of 500
+   *  numbers is a single hit here. */
+  contactOp: { windowSeconds: 60 * 60, max: 120 },
+  /** Profile and settings writes: a settings sheet with a PATCH per toggle is
+   *  normal use, so this is deliberately not tight. */
+  profileEdit: { windowSeconds: 60 * 60, max: 120 },
+  /**
+   * Adding, removing or joining members — the operation that notifies people,
+   * which is why it is bounded at all. Sized against MAX_GROUP_MEMBERS: building
+   * a full 50-seat room one member at a time is 50 requests, so the ceiling
+   * covers several such rooms and a script still gets stopped.
+   */
+  membershipOp: { windowSeconds: 60 * 60, max: 300 },
+  /** Minting an invite link. */
+  inviteCreate: { windowSeconds: 60 * 60, max: 30 },
+  /** Opening timed media: a read, but one that starts a shared countdown and
+   *  mutates the row, so it is metered like a write. */
+  openTimed: { windowSeconds: 60, max: 30 },
+  /**
+   * Link-preview fetches requested by one account.
+   *
+   * Each miss costs an outbound request to a third-party host, so this is the
+   * one limit whose purpose is to protect somebody *outside* the app (and our
+   * egress bill). 30/hour is permissive against the cache: a preview is fetched
+   * once per URL per seven days, so 30 unseen links in an hour is a person
+   * pasting a lot of links, not someone reading a chat.
+   */
+  linkPreview: { windowSeconds: 60 * 60, max: 30 },
+  /**
+   * Proxied preview images, which is a small capped read rather than a page
+   * fetch. Higher than `linkPreview` because scrolling a chat with several
+   * linked messages loads a thumbnail per card per screen, and the client's
+   * react-query cache means a re-render is not a re-request. 120/minute is
+   * around two image loads per second of continuous scrolling.
+   */
+  linkImage: { windowSeconds: 60, max: 120 },
 } as const satisfies Record<string, LimitRule>;
 
 export type LimitName = keyof typeof LIMITS;
@@ -96,10 +250,22 @@ export type LimitName = keyof typeof LIMITS;
  */
 export const CREDENTIAL_LIMITS = new Set<LimitName>([
   "signIn",
+  "signInIp",
   "signUp",
   "passwordChange",
   "securityOp",
   "accountDelete",
+  // Recovery is the highest-value target in the app — a reset token is a
+  // session — and every one of these is reachable without being signed in.
+  // If the counter table cannot be read, refusing is correct: the user retries
+  // a minute later, and an attacker does not get an unmetered shot at a token.
+  "passwordResetRequest",
+  "passwordResetIp",
+  "passwordResetConfirm",
+  "verificationEmail",
+  // A recovery code IS a second factor, so metering it is the control, not a
+  // courtesy: it must not be the way around the thing it recovers.
+  "twoStepRecover",
 ]);
 
 /** True when a failed counter lookup must block the request. */
@@ -174,10 +340,10 @@ export async function consume(
     // See FAILURE MODE at the top of this file: credential endpoints refuse,
     // everything else proceeds.
     const closed = failsClosed(name);
-    console.error(
-      `[rate-limit] counter unavailable for ${name}, ${closed ? "refusing" : "allowing"} request:`,
-      err
-    );
+    logger.error("rate-limit counter unavailable", err, {
+          code: closed ? "rate_limit_failing_closed" : "rate_limit_failing_open",
+          bucket: name,
+        });
     if (closed) return { allowed: true, retryAfterSeconds: 0, unavailable: true };
     return { allowed: true, retryAfterSeconds: 0 };
   }
@@ -204,8 +370,15 @@ export async function enforceLimit(
   subject: string
 ): Promise<NextResponse | null> {
   const result = await consume(db, name, subject);
-  if (result.unavailable && failsClosed(name)) return limiterUnavailable();
-  return result.allowed ? null : tooManyRequests(result.retryAfterSeconds);
+  if (result.unavailable && failsClosed(name)) {
+    // The number an operator needs at 3am: how much of the app is currently
+    // refusing work because the counter table is unreachable.
+    increment(`rate_limit.unavailable:${name}`);
+    return limiterUnavailable();
+  }
+  if (result.allowed) return null;
+  increment(`rate_limit.denied:${name}`);
+  return tooManyRequests(result.retryAfterSeconds);
 }
 
 /**

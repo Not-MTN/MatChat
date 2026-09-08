@@ -18,7 +18,7 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { betterAuth } from "better-auth";
@@ -1503,7 +1503,10 @@ async function main() {
 
     // The wire frame must not disclose who is in the chat.
     const frame = formatSseFrame(received.gina[0]);
-    check(frame.startsWith("event: message\n"), "frames carry a typed SSE event name");
+    // `id:` first, then the event name — the id line is what makes a reconnect
+    // resumable (see lib/events.ts), and it must precede `event:` for EventSource
+    // to associate it with this frame.
+    check(/^id: \d+\nevent: message\n/.test(frame), "frames carry a resume id and a typed SSE event name");
     check(!frame.includes(hank.id), "the serialised frame never leaks the audience list");
     check(!frame.includes("audience"), "the audience field is stripped from the wire format");
 
@@ -1541,6 +1544,118 @@ async function main() {
       repeat.latest === after.latest && repeat.chats === after.chats,
       "the fingerprint is stable when nothing changes (no spurious wakeups)"
     );
+  }
+
+  // ══ 5g2. DURABLE EVENT STREAM (lib/events.ts) ══════════════════════════════
+  // The reconnect path is the part of realtime that cannot be eyeballed: it only
+  // misbehaves after a dropped connection, which is exactly when nobody is
+  // watching. So every property below is asserted against the real table.
+  section("5g2. Durable event stream: cursor, replay, dedupe, pruning");
+
+  {
+    const {
+      recordChatEvent,
+      listEventsAfter,
+      listEventsAfterForChats,
+      pruneChatEventsBatch,
+      latestEventId,
+      eventStreamStats,
+      PRUNE_BATCH_ROWS,
+    } = await import("@/lib/events");
+
+    const first = await recordChatEvent(db, { chatId: chatGH, type: "message", payload: { n: 1 } });
+    const second = await recordChatEvent(db, { chatId: chatGH, type: "message", payload: { n: 2 } });
+    check(typeof first === "number" && typeof second === "number", "recording returns a numeric id");
+    check(second! > first!, "ids are monotonic — a cursor can compare them");
+
+    // The bus event carries the id, so a live delivery and a replay share one
+    // numbering scheme (the client's dedupe depends on it).
+    const streamed: RealtimeEvent[] = [];
+    const offStream = subscribe(gina.id, (e) => streamed.push(e));
+    await notifyChat(db, chatGH, "message", { message: { id: "m-replay" } });
+    const third = streamed[0]?.id;
+    check(streamed.length === 1, "notifyChat still publishes on the bus");
+    check(typeof third === "number" && third > 0, "…and records a durable row whose id it publishes");
+    check(streamed[0]?.id === third, "the live frame carries the stream id it was stored under");
+    const frame = formatSseFrame(streamed[0]!);
+    check(
+      typeof third === "number" && frame.startsWith(`id: ${third}\n`),
+      "the SSE frame leads with the id line EventSource resumes from"
+    );
+    offStream();
+
+    // Replay is scoped by participation, in SQL — the same mistake as an IDOR
+    // read endpoint would be "filter it in JS afterwards", so check the outsider
+    // gets nothing even though it holds a valid id.
+    const forMember = await listEventsAfter(db, gina.id, 0, 50);
+    check(forMember.some((row) => row.id === first), "a participant replays the chat's events");
+    const forStranger = await listEventsAfter(db, wild.id, 0, 50);
+    check(forStranger.length === 0, "a non-participant replays nothing, whatever cursor it sends");
+
+    // Ordering and the resume point.
+    const afterFirst = await listEventsAfter(db, gina.id, first!, 50);
+    check(afterFirst.every((row) => row.id > first!), "a cursor excludes everything at or below it");
+    check(
+      afterFirst.every((row, i) => i === 0 || row.id > afterFirst[i - 1]!.id),
+      "replay is oldest-first, so the client applies events in order"
+    );
+    const one = await listEventsAfter(db, gina.id, 0, 1);
+    check(one.length === 1, "the page size is honoured (a week offline is not one huge query)");
+    check(
+      one[0]!.id === Math.min(...forMember.map((row) => row.id)),
+      "and it starts at the oldest event this reader is missing, not at an arbitrary row"
+    );
+
+    // Narrowed variant, used when a client only cares about open chats.
+    const scoped = await listEventsAfterForChats(db, gina.id, 0, [chatGH]);
+    check(scoped.length >= 2, "the per-chat variant returns the same rows for a chat in scope");
+    check((await listEventsAfterForChats(db, gina.id, 0, [])).length === 0, "…and nothing for an empty scope");
+
+    // Payload shape survives the round trip (jsonb must not come back as a string).
+    const replayed = forMember.find((row) => row.id === second);
+    check(replayed?.payload?.n === 2, "the payload is parsed JSON, not a string");
+
+    // Typing: durable so another instance can deliver it, but pruned aggressively.
+    const beforeTyping = await latestEventId(db);
+    await notifyTyping(db, chatGH, { id: hank.id, name: "Hank" }, true);
+    const afterTyping = await latestEventId(db);
+    check(afterTyping > beforeTyping, "a typing burst is written down so other instances can see it");
+    const throttled = await latestEventId(db);
+    await notifyTyping(db, chatGH, { id: hank.id, name: "Hank" }, true);
+    await notifyTyping(db, chatGH, { id: hank.id, name: "Hank" }, true);
+    check((await latestEventId(db)) === throttled, "the throttle holds: keystroke rate does not become write rate");
+    await notifyTyping(db, chatGH, { id: hank.id, name: "Hank" }, false);
+    check((await latestEventId(db)) > throttled, "…and the stop signal is always written");
+
+    // Retention, including the two different windows.
+    const stats = await eventStreamStats(db, gina.id);
+    check(stats.maxId >= stats.lastSeenId && stats.lastSeenId > 0, "stats expose the stream position, not content");
+
+    // Age the rows by hand: the cutoffs are relative to now().
+    await db.execute(sql`UPDATE chat_events SET created_at = now() - interval '5 minutes'`);
+    const pruned = await pruneChatEventsBatch(db);
+    check(pruned.typing > 0, "typing rows past their (short) window are deleted");
+    check(pruned.other === 0, "message events inside their window are kept — that is the reconnect promise");
+    await db.execute(sql`UPDATE chat_events SET created_at = now() - interval '3 days'`);
+    const pruned2 = await pruneChatEventsBatch(db);
+    check(pruned2.other > 0, "message events past the retention window are deleted too");
+    check((await listEventsAfter(db, gina.id, 0, 100)).length === 0, "…and the replay is empty afterwards");
+    check(PRUNE_BATCH_ROWS > 0, "pruning is batched (a first run must not time out the job)");
+
+    // A caller that never migrated the table must still be able to send messages.
+    const broken = {
+      insert: () => {
+        throw new Error('relation "chat_events" does not exist');
+      },
+    } as never;
+    const survived = await recordChatEvent(broken, { chatId: chatGH, type: "message" });
+    check(survived === null, "a missing event table degrades to null instead of failing the write");
+
+    // An out-of-range or hostile cursor must be treated as "no cursor", not an error.
+    const huge = await listEventsAfter(db, gina.id, Number.MAX_SAFE_INTEGER, 50);
+    check(huge.length === 0, "a cursor beyond the end yields nothing rather than throwing");
+    const overLimit = await listEventsAfter(db, gina.id, 0, 100_000);
+    check(overLimit.length <= 1000, "an absurd page size is clamped, not honoured");
   }
 
   // ══ 5h. NOTIFICATION TARGETING ═════════════════════════════════════════════
@@ -4004,6 +4119,3774 @@ async function main() {
       "rejected reorders leave the stored order untouched"
     );
     check(MAX_PINNED_CHATS === 5, "the shared limit constant is 5");
+  }
+
+  // ══ 21. HARDENING: secrets, mail transport, link/redirect safety ═══════════
+  // These are the invariants the recovery-feature work introduced. They need no
+  // database — they are pure functions whose only job is to refuse the wrong
+  // input — so they are checked here, while scripts/verify-auth.ts covers the
+  // same code end to end against real Postgres.
+  section("21. Hardening: secret resolution, mail transport, redirect safety");
+
+  {
+    const { MIN_SECRET_LENGTH } = await import("@/lib/secrets");
+    const saved = {
+      env: process.env.NODE_ENV,
+      secret: process.env.BETTER_AUTH_SECRET,
+      auth: process.env.AUTH_SECRET,
+      phase: process.env.NEXT_PHASE,
+    };
+    // The module memoizes the resolved key on purpose; every case below has to
+    // clear it first or it is measuring the previous case.
+    const { authSecret, isBuildPhase, __resetSecretCache } = await import("@/lib/secrets");
+    const env = process.env as Record<string, string | undefined>;
+    try {
+      // 1. Production without a secret must throw. This is the exact condition
+      //    the committed fallback used to satisfy silently.
+      __resetSecretCache();
+      env.NODE_ENV = "production";
+      env.NEXT_PHASE = "phase-production-serve";
+      delete env.BETTER_AUTH_SECRET;
+      delete env.AUTH_SECRET;
+      let threw = false;
+      try {
+        authSecret();
+      } catch {
+        threw = true;
+      }
+      check(threw, "production without BETTER_AUTH_SECRET refuses to resolve a key");
+      check(!isBuildPhase(), "serving is not treated as a build phase");
+
+      // 2. Too short is a failure too, not a truncation or a warning.
+      __resetSecretCache();
+      env.BETTER_AUTH_SECRET = "way-too-short";
+      let shortThrew = false;
+      try {
+        authSecret();
+      } catch {
+        shortThrew = true;
+      }
+      check(shortThrew, "a 13-character secret is rejected in production");
+
+      // 3. The build phase is exempt — and the exemption must not become a
+      //    value that could leak into a real session.
+      __resetSecretCache();
+      delete env.BETTER_AUTH_SECRET;
+      env.NEXT_PHASE = "phase-production-build";
+      check(isBuildPhase(), "next build is recognised as a build phase");
+      const buildKey = authSecret();
+      check(
+        typeof buildKey === "string" && buildKey.length >= MIN_SECRET_LENGTH,
+        "…and gets an ephemeral key long enough to be usable"
+      );
+
+      // 4. Two resolutions with nothing configured produce DIFFERENT keys: proof
+      //    that no constant stands in.
+      __resetSecretCache();
+      env.NODE_ENV = "test";
+      env.NEXT_PHASE = "phase-development-server";
+      const a = authSecret();
+      __resetSecretCache();
+      const b = authSecret();
+      check(a !== b, "no fallback constant: two unconfigured dev resolutions differ");
+      check(
+        !a.includes("dev-fallback") && !a.includes("matchat-dev") && !b.includes("secret-123"),
+        "…and neither looks like a value from this repository"
+      );
+
+      // 5. Derived keys are deterministic and domain-separated.
+      __resetSecretCache();
+      env.BETTER_AUTH_SECRET = "verification-secret-0123456789abcdefghij";
+      const { derivedSecret } = await import("@/lib/secrets");
+      const k1 = derivedSecret("matchat/two-step-cookie/v1");
+      const k2 = derivedSecret("matchat/other-purpose/v1");
+      check(k1.length === 64, "a derived key is 32 bytes of hex");
+      check(k1 !== k2, "two purposes never share a signing key");
+      check(derivedSecret("matchat/two-step-cookie/v1") === k1, "derivation is deterministic");
+      let badPurpose = false;
+      try {
+        derivedSecret("bad purpose with spaces");
+      } catch {
+        badPurpose = true;
+      }
+      check(badPurpose, "a malformed purpose is refused rather than hashed anyway");
+    } finally {
+      env.NODE_ENV = saved.env;
+      if (saved.secret) env.BETTER_AUTH_SECRET = saved.secret;
+      else delete env.BETTER_AUTH_SECRET;
+      if (saved.auth) env.AUTH_SECRET = saved.auth;
+      else delete env.AUTH_SECRET;
+      if (saved.phase) env.NEXT_PHASE = saved.phase;
+      else delete env.NEXT_PHASE;
+      __resetSecretCache();
+    }
+  }
+
+  {
+    // Templates are the only place a token leaves the process, so the guard on
+    // the link inside them is checked here rather than trusted.
+    const savedBaseUrl = process.env.BETTER_AUTH_URL;
+    (process.env as Record<string, string | undefined>).BETTER_AUTH_URL = "https://matchat.app";
+    const {
+      verificationEmail,
+      passwordResetEmail,
+      passwordChangedEmail,
+      RESET_LINK_VALIDITY_MINUTES,
+    } = await import("@/lib/email-templates");
+    try {
+      const good = passwordResetEmail({ url: "https://matchat.app/reset-password?token=TOK123", name: "Ada" });
+      check(good.html.includes("TOK123"), "the reset link is present in the HTML part");
+      check(good.text.includes("https://matchat.app/reset-password"), "…and in the plain-text part");
+      check(
+        good.text.includes(`${RESET_LINK_VALIDITY_MINUTES} minutes`),
+        "the stated expiry matches the configured one"
+      );
+      check(!/undefined|\[object Object\]/.test(good.html + good.text), "no unrendered template holes");
+
+      const anon = passwordResetEmail({ url: "https://matchat.app/reset-password?token=TOK123", name: null });
+      check(!anon.html.includes("Hi,") === false, "an anonymous recipient gets a greeting, not a blank");
+      check(!/null|undefined/.test(anon.html), "…without leaking a placeholder");
+
+      for (const [label, url] of [
+        ["off-origin", "https://evil.test/reset-password?token=STEAL"],
+        ["javascript:", "javascript:alert(1)"],
+        ["data:", "data:text/html,hi"],
+        ["protocol-relative", "//evil.test/x"],
+      ] as const) {
+        const hostile = verificationEmail({ url, name: "Ada" });
+        check(!hostile.html.includes(url), `a ${label} link is never rendered as a link`);
+        check(
+          !hostile.html.includes("STEAL") && !hostile.text.includes("STEAL"),
+          `…and its token is not repeated in the ${label} variant`
+        );
+      }
+
+      const injected = passwordResetEmail({
+        url: "https://matchat.app/reset-password?token=X",
+        name: '<img src=x onerror="alert(1)">',
+      });
+      check(!injected.html.includes("<img src=x"), "a profile name cannot inject markup into the HTML mail");
+      check(injected.html.includes("&lt;img"), "…it is escaped instead");
+
+      const notice = passwordChangedEmail({ name: "Ada", when: new Date() });
+      check(
+        /if you did not do this/i.test(notice.html + notice.text),
+        "the password-changed notice tells an unaware owner what to do"
+      );
+      check(
+        /signed out|sign(ed)? out/i.test(notice.html + notice.text),
+        "…and states that other sessions were ended"
+      );
+      check(!/token|password(?!:)/i.test(notice.text.replace(/password/gi, "")), "…and carries no credential");
+    } finally {
+      if (savedBaseUrl) process.env.BETTER_AUTH_URL = savedBaseUrl;
+      else delete process.env.BETTER_AUTH_URL;
+    }
+  }
+
+  {
+    const { safeRedirectTarget } = await import("@/lib/safe-redirect");
+    check(safeRedirectTarget("/chat/abc") === "/chat/abc", "a same-origin path is honoured");
+    check(safeRedirectTarget("/a?x=1#y") === "/a?x=1#y", "query and hash survive");
+    check(safeRedirectTarget("https://evil.test") === null, "an absolute URL is refused");
+    check(safeRedirectTarget("//evil.test") === null, "a protocol-relative URL is refused");
+    check(safeRedirectTarget("/%2F%2Fevil.test") === null, "an encoded protocol-relative URL is refused");
+    check(safeRedirectTarget("/\\evil.test") === null, "backslash smuggling is refused");
+    check(safeRedirectTarget("/login") === null, "a redirect back to the auth screens is refused");
+    check(safeRedirectTarget("/api/auth/sign-out") === null, "an API path is refused as a landing page");
+    check(safeRedirectTarget(undefined) === null, "an absent redirect resolves to nothing, not to root");
+    check(safeRedirectTarget(["/a", "/b"]) === "/a", "a repeated parameter uses the first value");
+  }
+
+  {
+    const { LIMITS, CREDENTIAL_LIMITS } = await import("@/lib/rate-limit");
+    const required = [
+      "passwordResetRequest",
+      "passwordResetIp",
+      "passwordResetConfirm",
+      "verificationEmail",
+      "groupCreate",
+      "channelCreate",
+      "chatCreate",
+      "inviteRedeem",
+      "forward",
+      "pushSubscribe",
+      "typing",
+      "messageMutate",
+    ] as const;
+    for (const name of required) {
+      check(name in LIMITS, `a limit is defined for ${name}`);
+      const rule = LIMITS[name];
+      check(rule.windowSeconds > 0 && rule.max > 0 && rule.max < 500, `…with a bounded window (${name})`);
+    }
+    // A recovery limit missing from the fail-closed set would wave attackers
+    // through exactly when the counter table is unavailable.
+    for (const name of ["passwordResetRequest", "passwordResetConfirm", "verificationEmail", "signIn"] as const) {
+      check(CREDENTIAL_LIMITS.has(name), `${name} fails closed when the counter is unavailable`);
+    }
+  }
+
+  {
+    const { classifyAuthAction } = await import("@/lib/auth-rate-limit");
+    const mk = (path: string, method = "POST") => new Request(`http://x${path}`, { method });
+    check(classifyAuthAction(mk("/api/auth/sign-in/email"))?.kind === "sign-in", "sign-in is metered");
+    check(
+      classifyAuthAction(mk("/api/auth/request-password-reset"))?.kind === "password-reset-request",
+      "reset requests are metered"
+    );
+    check(
+      classifyAuthAction(mk("/api/auth/reset-password"))?.kind === "password-reset-confirm",
+      "token redemption is metered"
+    );
+    check(
+      classifyAuthAction(mk("/api/auth/reset-password/abc?callbackURL=/x", "GET")) === null,
+      "the redirect handler is not mistaken for a token redemption"
+    );
+    check(
+      classifyAuthAction(mk("/api/auth/send-verification-email"))?.kind === "send-verification",
+      "verification sends are metered"
+    );
+    check(classifyAuthAction(mk("/api/auth/get-session", "GET")) === null, "ordinary session reads are untouched");
+  }
+
+  {
+    const { unlockCookieAttributes, signTwoStepCookie, readTwoStepCookie } = await import("@/lib/two-step");
+    const prod = unlockCookieAttributes(true);
+    check(prod.secure === true, "the 2FA unlock cookie is Secure in production");
+    check(prod.httpOnly === true && prod.sameSite === "lax" && prod.path === "/", "…and HttpOnly/Lax/scoped to /");
+    check(unlockCookieAttributes(false).secure === false, "…while a plain-HTTP dev server can still use it");
+
+    const token = "session-token-A";
+    const uid = crypto.randomUUID();
+    const signed = signTwoStepCookie(uid, token);
+    check(readTwoStepCookie(signed, uid, token) === true, "a freshly signed cookie reads back for its own user");
+    check(readTwoStepCookie(signed, uid, token) === true, "an unlock signature verifies for its own session");
+    check(readTwoStepCookie(signed, crypto.randomUUID(), token) === false, "…and not for another user");
+    check(readTwoStepCookie(signed, uid, "session-token-B") === false, "…nor for another session");
+    check(readTwoStepCookie(`${signed}x`, uid, token) === false, "a signature with a trailing byte is refused");
+    // Flip the last nibble to a DIFFERENT digit. Hardcoding "0" here used to make
+    // this check quietly tautological: one signature in sixteen already ended in
+    // "0", the "tampered" cookie was the valid one, and the assertion failed for
+    // reasons that had nothing to do with the product. The guard below is what
+    // keeps that class of mistake from coming back.
+    const flipped = `${signed.slice(0, -1)}${signed.endsWith("0") ? "1" : "0"}`;
+    check(flipped !== signed, "the tampered cookie really differs from the signed one");
+    check(readTwoStepCookie(flipped, uid, token) === false, "a flipped signature nibble is refused");
+    check(
+      readTwoStepCookie(`${signed.slice(1)}`, uid, token) === false,
+      "a truncated signature is refused"
+    );
+    check(readTwoStepCookie(signed.toUpperCase(), uid, token) === false, "an uppercase-hex signature is refused");
+    check(readTwoStepCookie(undefined, uid, token) === false, "an absent cookie is refused");
+    check(readTwoStepCookie("", uid, token) === false, "an empty cookie is refused");
+    check(readTwoStepCookie(`${uid}.${Date.now() + 60000}.`, uid, token) === false, "an empty signature is refused");
+    // `userId.exp.signature` — so a forged expiry keeps all three parts and only
+    // changes the number, which is the attack (a malformed cookie is rejected for
+    // the wrong reason and proves nothing).
+    const [idPart, expPart, sigPart] = signed.split(".") as [string, string, string];
+    const forgedExpiry = `${idPart}.${Date.now() + 10 * 60 * 60 * 1000}.${sigPart}`;
+    check(
+      readTwoStepCookie(forgedExpiry, uid, token) === false,
+      "extending the expiry while keeping the old signature is refused"
+    );
+    check(
+      readTwoStepCookie(`${idPart}.${expPart}.${"0".repeat(sigPart.length)}`, uid, token) === false,
+      "a zeroed signature of the right length is refused"
+    );
+    const expiry = Number(expPart);
+    check(
+      expiry > Date.now() - 1000 && expiry < Date.now() + 13 * 60 * 60 * 1000,
+      "the expiry is roughly 12 hours out, not indefinite"
+    );
+  }
+
+  {
+    // Health must not hand deployment internals to an anonymous caller.
+    const { GET: health } = await import("@/app/api/health/route");
+    const res = await health(new Request("http://x/api/health") as never);
+    const body = (await res.json()) as Record<string, unknown>;
+    const text = JSON.stringify(body);
+    check(!text.includes("trustedOrigins"), "no trusted-origins list in the health payload");
+    check(!/postgresql:\/\/|postgres:\/\//.test(text), "no connection string in the health payload");
+    check(!text.includes("dev-fallback"), "no secret material of any kind");
+    check(
+      (body as { checks?: Record<string, string> }).checks?.DATABASE_URL !== undefined,
+      "the demo-mode signal the login page reads still exists"
+    );
+  }
+
+  // ══ 23. MAINTENANCE JOB (Phase 6) ══════════════════════════════════════════
+  section("23. DB-backed maintenance job");
+  {
+    const jobs = await import("../lib/jobs");
+    const { jobRuns } = schema;
+
+    // A run that overlaps the schedule must not join in: the lease is the whole
+    // mechanism, and a second sweep of the same rows is what turns a periodic
+    // job into a stampede.
+    const held = new Date(Date.now() + 60_000);
+    await db
+      .insert(jobRuns)
+      .values({ name: jobs.CLEANUP_JOB_NAME, lockedUntil: held, lockedBy: "other-instance:cafe0000" })
+      .onConflictDoNothing();
+    const locked = await jobs.runCleanup(db);
+    check(locked.outcome === "skipped-locked", "a held lease makes the run skip", locked.outcome);
+    const [stillHeld] = await db
+      .select()
+      .from(jobRuns)
+      .where(eq(jobRuns.name, jobs.CLEANUP_JOB_NAME));
+    check(
+      stillHeld?.lockedBy === "other-instance:cafe0000",
+      "…and the loser does not steal the lease or overwrite its holder",
+      stillHeld?.lockedBy ?? "none"
+    );
+    check(
+      (stillHeld?.totalRuns ?? -1) === 0,
+      "…and does not count itself as a run (the counter is for completed claims)"
+    );
+
+    // `force` is the CLI's escape hatch and must actually bypass the lease.
+    const forced = await jobs.runCleanup(db, { force: true });
+    check(forced.outcome === "ran", "force overrides a held lease", forced.outcome);
+    const afterForced = (await db.select().from(jobRuns).where(eq(jobRuns.name, jobs.CLEANUP_JOB_NAME)))[0]!;
+    check(
+      afterForced.lockedUntil === null && afterForced.lockedBy === null,
+      "a finished run releases the lease (a held-over lease would stop the schedule forever)"
+    );
+    check(
+      (afterForced.totalRuns ?? 0) >= 1 && (afterForced.totalRuns ?? 0) <= 2,
+      "total_runs increments per claimed run instead of sticking at 1",
+      String(afterForced.totalRuns)
+    );
+    check(
+      afterForced.lastError === null && afterForced.consecutiveFailures === 0,
+      "a clean run clears the failure bookkeeping"
+    );
+    const resultText = JSON.stringify(forced.stats ?? {});
+    check(
+      !/alice|bob@example|attachments\/|chat_participants/.test(resultText),
+      "the recorded result carries counters only — no keys, ids or addresses",
+      resultText.slice(0, 80)
+    );
+
+    // ── every sweep, on real rows ─────────────────────────────────────────────
+    const past = new Date(Date.now() - 60_000);
+    const [victorUser] = await db
+      .insert(schema.users)
+      .values({ email: "sweeper@example.com", username: "sweeper", name: "Sweeper" } as any)
+      .returning({ id: schema.users.id });
+
+    await db.insert(schema.verifications).values([
+      { identifier: "reset-password:expired-token", value: "v", expiresAt: past },
+      { identifier: "reset-password:future-token", value: "v", expiresAt: new Date(Date.now() + 3_600_000) },
+    ]);
+    const tokens1 = await jobs.sweepExpiredTokens(db);
+    check(tokens1["tokens.expired"] === 1, "expired verification tokens are removed", JSON.stringify(tokens1));
+    const leftTokens = await db.select().from(schema.verifications).where(lt(schema.verifications.expiresAt, new Date()));
+    check(leftTokens.length === 0, "…and only the expired ones", String(leftTokens.length));
+
+    await db.insert(schema.sessions).values([
+      { id: "sess-expired-1", token: "tok-expired-1", userId: victorUser.id, expiresAt: past },
+      { id: "sess-live-1", token: "tok-live-1", userId: victorUser.id, expiresAt: new Date(Date.now() + 86_400_000) },
+    ]);
+    const sessions1 = await jobs.sweepExpiredSessions(db);
+    check(sessions1["sessions.expired"] === 1, "expired sessions are pruned", JSON.stringify(sessions1));
+    const liveSession = await db
+      .select()
+      .from(schema.sessions)
+      .where(eq(schema.sessions.id, "sess-live-1"));
+    check(liveSession.length === 1, "…while a live session is untouched");
+
+    await db.insert(schema.rateLimits).values([
+      // windowStart is epoch milliseconds (a bigint), not a timestamp — the
+      // limiter compares numbers, so the row shape here has to match it.
+      { key: "stale-bucket", windowStart: past.getTime(), hits: 1, updatedAt: new Date(Date.now() - 8 * 3_600_000) },
+      { key: "fresh-bucket", windowStart: Date.now(), hits: 1, updatedAt: new Date() },
+    ]);
+    const buckets = await jobs.sweepStaleRateBuckets(db);
+    check(buckets["rate-limits.stale"] >= 1, "stale rate-limit buckets are removed", JSON.stringify(buckets));
+    check(
+      (await db.select().from(schema.rateLimits).where(eq(schema.rateLimits.key, "fresh-bucket"))).length === 1,
+      "…and a bucket inside a live window survives (deleting it would reset someone's limiter)"
+    );
+
+    const chatId = await createDirectChat(db, victorUser.id, aliceId);
+    const insertEvent = (cid: string, type: string, at: Date, payload: Record<string, unknown> = { test: true }) =>
+      db.insert(schema.chatEvents).values({ chatId: cid, type, payload, createdAt: at });
+    // Two retention classes, so the two rows have to be old in different ways:
+    // typing is garbage after a minute (it is only ever useful live), content
+    // after a day (a client may still be catching up from it).
+    await insertEvent(chatId, "typing", past);
+    await insertEvent(chatId, "message", new Date(Date.now() - 2 * 86_400_000));
+    await insertEvent(chatId, "message", new Date());
+    const events = await jobs.sweepChatEvents(db);
+    check(
+      events["events.typing-pruned"] === 1 && events["events.content-pruned"] === 1,
+      "old realtime events are pruned by their own retention class",
+      JSON.stringify(events)
+    );
+    const [kept] = await db.select().from(schema.chatEvents).where(eq(schema.chatEvents.chatId, chatId));
+    check(!!kept && kept.type === "message", "…and the recent event that a client may still replay from is kept");
+
+    const inviteChat = await createDirectChat(db, victorUser.id, bob.id);
+    await db.insert(schema.chatInvites).values([
+      { chatId: inviteChat, code: "EXPIRED-CODE-1", createdBy: victorUser.id, expiresAt: past },
+      { chatId: inviteChat, code: "REVOKED-CODE-1", createdBy: victorUser.id, revokedAt: past },
+      { chatId: inviteChat, code: "LIVE-CODE-1", createdBy: victorUser.id, expiresAt: new Date(Date.now() + 86_400_000) },
+    ]);
+    const invites = await jobs.sweepExpiredInvites(db);
+    check(invites["invites.removed"] === 2, "expired and revoked invite links are removed", JSON.stringify(invites));
+    check(
+      (await db.select().from(schema.chatInvites).where(eq(schema.chatInvites.code, "LIVE-CODE-1"))).length === 1,
+      "…while a redeemable link survives"
+    );
+
+    await db.insert(schema.loginEvents).values([
+      { userId: victorUser.id, method: "password", ipAddress: "203.0.113.9", createdAt: new Date(Date.now() - 200 * 86_400_000) },
+      { userId: victorUser.id, method: "password", ipAddress: "203.0.113.9", createdAt: new Date() },
+    ]);
+    const logins = await jobs.sweepLoginEvents(db);
+    check(logins["login-events.pruned"] === 1, "login history past retention is pruned", JSON.stringify(logins));
+
+    // Batching: 1200 rows is more than one batch of 500, and the loop must keep
+    // going — a sweep that deletes one batch and reports success leaves the table
+    // growing forever after a backfill.
+    const bulkChat = await createDirectChat(db, victorUser.id, carol.id);
+    const old = new Date(Date.now() - 3 * 86_400_000);
+    await db.insert(schema.chatEvents).values(
+      Array.from({ length: 1200 }, (_, i) => ({
+        chatId: bulkChat,
+        type: "typing",
+        payload: { i },
+        createdAt: old,
+      }))
+    );
+    const bulk = await jobs.sweepChatEvents(db);
+    check(
+      (bulk["events.typing-pruned"] ?? 0) === 1200,
+      "a backlog larger than one batch is fully drained in a single run",
+      JSON.stringify(bulk)
+    );
+    check(
+      (await db.select().from(schema.chatEvents).where(eq(schema.chatEvents.chatId, bulkChat))).length === 0,
+      "…verified against the table, not just the counter"
+    );
+
+    // The sweep with a user-visible consequence, exercised end to end: a photo
+    // whose viewing window closed must be gone from the table *and* from storage,
+    // because "the timer ran out" is only real if the bytes cannot be fetched
+    // again afterwards.
+    const timedChat = await createDirectChat(db, victorUser.id, aliceId);
+    const timedKey = newObjectKey("image/png", "photo", victorUser.id);
+    const timedMsg = await createMessage(db, timedChat, victorUser.id, null, {
+      type: "photo",
+      timedSeconds: 5,
+      attachments: [{ type: "photo", key: timedKey, url: `/api/files/${timedKey}`, size: 1, mimeType: "image/png" }],
+    });
+    await openTimedMedia(db, timedMsg.id, aliceId);
+    await db
+      .update(schema.messages)
+      .set({ timedOpenedAt: new Date(Date.now() - 60_000) })
+      .where(eq(schema.messages.id, timedMsg.id));
+    const timed = await jobs.sweepTimedMedia(db);
+    check((timed["timed-media.expired"] ?? 0) >= 1, "a timed message past its window is expired by the job", JSON.stringify(timed));
+    check(
+      (await db.select().from(schema.messages).where(eq(schema.messages.id, timedMsg.id))).length === 0,
+      "…and the row is gone, not merely hidden"
+    );
+    check(
+      (await db.select().from(schema.attachments).where(eq(schema.attachments.key, timedKey))).length === 0,
+      "…and the attachment row went with it (a dangling key would outlive the message)"
+    );
+
+    // ── failure handling ──────────────────────────────────────────────────────
+    const boom = "boom " + "x".repeat(600);
+    const failing = await jobs.runJob(db, "failing-test-job", [
+      async () => {
+        throw new Error(boom);
+      },
+    ]);
+    check(failing.outcome === "failed", "a throwing sweep is reported as failed, not swallowed", failing.outcome);
+    check((failing.error ?? "").length <= 200, "…and the message handed to callers is truncated", String((failing.error ?? "").length));
+    const [failedRun] = await db.select().from(jobRuns).where(eq(jobRuns.name, "failing-test-job"));
+    check(
+      (failedRun?.lastError ?? "").length > 0 && (failedRun?.lastError ?? "").length <= 500,
+      "the failure is recorded in job_runs, bounded to 500 chars",
+      String((failedRun?.lastError ?? "").length)
+    );
+    check(failedRun?.consecutiveFailures === 1, "consecutive_failures counts the failure");
+    check(failedRun?.lockedUntil === null, "…and the lease is still released, so a crash cannot stop the schedule");
+    const second = await jobs.runJob(db, "failing-test-job", [
+      async () => {
+        throw new Error("boom again");
+      },
+    ]);
+    const [failedTwice] = await db.select().from(jobRuns).where(eq(jobRuns.name, "failing-test-job"));
+    check(
+      second.outcome === "failed" && failedTwice?.consecutiveFailures === 2,
+      "a second failure raises the streak (which is what an alert should watch)",
+      String(failedTwice?.consecutiveFailures)
+    );
+    await jobs.runJob(db, "failing-test-job", [async () => ({ "ok.count": 1 })]);
+    const [recovered] = await db.select().from(jobRuns).where(eq(jobRuns.name, "failing-test-job"));
+    check(
+      recovered?.consecutiveFailures === 0 && recovered?.lastError === null,
+      "a success clears the streak and the error"
+    );
+
+    // ── status / counts surface ───────────────────────────────────────────────
+    const status = await jobs.jobStatus(db);
+    const cleanupRow = status.find((s) => s.name === jobs.CLEANUP_JOB_NAME);
+    check(!!cleanupRow && !!cleanupRow.lastFinishedAt, "jobStatus reports when maintenance last finished", JSON.stringify(cleanupRow));
+    const counts = await jobs.maintenanceCounts(db);
+    check(
+      counts.expiredSessions === 0 && counts.expiredTokens === 0 && counts.pendingUploads === 0,
+      "after the sweeps there is nothing left for the sweeps to do (idempotent end state)",
+      JSON.stringify(counts)
+    );
+    check(
+      (await jobs.runCleanup(db, { force: true })).outcome === "ran",
+      "an immediate re-run of the whole job is safe (the point of idempotence)"
+    );
+  }
+
+  // ══ 24. UPLOAD INTENTS + DIRECT-TO-STORAGE PUT (Phase 4) ═══════════════════
+  section("24. Upload intents and the presigned direct upload");
+  {
+    const http = await import("node:http");
+    const { __resetStorageCache } = await import("../lib/storage");
+    const uploads = await import("../lib/uploads");
+    const direct = await import("../lib/upload-direct");
+
+    // A stand-in object store: PUT/HEAD/GET-with-Range, no signature checks.
+    // Everything about the *policy* is what is under test; the signature itself
+    // is computed by the AWS SDK from the same credentials the app uses.
+    const objects = new Map<string, { buf: Buffer; type: string }>();
+    let headCount = 0;
+    let getCount = 0;
+    let putCount = 0;
+    let copies = 0;
+    const server = http.createServer((req, res) => {
+      const rawUrl = req.url ?? "/";
+      const key = decodeURIComponent(rawUrl.slice(1).split("?")[0]!.replace(/^matchat-test\//, ""));
+      if (req.method === "PUT") {
+        // CopyObject with MetadataDirective=REPLACE arrives as a PUT with a
+        // copy-source header and no body: the store rewrites metadata in place.
+        const copySource = req.headers["x-amz-copy-source"];
+        if (typeof copySource === "string" && copySource) {
+          // `x-amz-copy-source` is "/bucket/key" or "bucket/key" (both appear in
+          // the wild and in SDK versions), so the bucket is dropped by splitting
+          // off the first segment rather than by matching a leading slash.
+          const src = decodeURIComponent(copySource.replace(/^\/+/, "").replace(/^[^/]+\//, "")).split("?")[0]!;
+          const existing = objects.get(src);
+          if (!existing) {
+            res.writeHead(404, { "Content-Type": "application/xml" });
+            res.end("<Error><Code>NoSuchKey</Code></Error>");
+            return;
+          }
+          copies++;
+          objects.set(key, { buf: existing.buf, type: String(req.headers["content-type"] ?? existing.type) });
+          res.writeHead(200, { "Content-Type": "application/xml" });
+          res.end("<CopyObjectResult><ETag>\"fake-etag\"</ETag></CopyObjectResult>");
+          return;
+        }
+        const chunks: Buffer[] = [];
+        req.on("data", (c) => chunks.push(c as Buffer));
+        req.on("end", () => {
+          putCount++;
+          objects.set(key, { buf: Buffer.concat(chunks), type: String(req.headers["content-type"] ?? "") });
+          res.writeHead(200, { ETag: '"fake-etag"' });
+          res.end();
+        });
+        return;
+      }
+      const entry = objects.get(key);
+      if (!entry) {
+        res.writeHead(404, { "Content-Type": "application/xml" });
+        res.end("<Error><Code>NoSuchKey</Code></Error>");
+        return;
+      }
+      if (req.method === "HEAD") {
+        headCount++;
+        res.writeHead(200, {
+          "Content-Length": String(entry.buf.length),
+          "Content-Type": entry.type,
+          ETag: '"fake-etag"',
+        });
+        res.end();
+        return;
+      }
+      if (req.method === "GET") {
+        getCount++;
+        const m = /bytes=(\d+)-(\d+)/.exec(String(req.headers.range ?? ""));
+        if (m) {
+          const start = Number(m[1]);
+          const end = Math.min(Number(m[2]), entry.buf.length - 1);
+          const slice = entry.buf.subarray(start, end + 1);
+          res.writeHead(206, {
+            "Content-Length": String(slice.length),
+            "Content-Range": `bytes ${start}-${end}/${entry.buf.length}`,
+            "Content-Type": entry.type,
+          });
+          res.end(slice);
+          return;
+        }
+        res.writeHead(200, { "Content-Length": String(entry.buf.length), "Content-Type": entry.type });
+        res.end(entry.buf);
+        return;
+      }
+      if (req.method === "DELETE") {
+        objects.delete(key);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(405);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    const savedEnv: Record<string, string | undefined> = {};
+    const setEnv = (name: string, value: string) => {
+      savedEnv[name] = process.env[name];
+      process.env[name] = value;
+    };
+    const clearEnv = (name: string) => {
+      savedEnv[name] = process.env[name];
+      delete process.env[name];
+    };
+    for (const [k, v] of Object.entries({
+      STORAGE_BACKEND: "s3",
+      STORAGE_BUCKET: "matchat-test",
+      STORAGE_REGION: "us-east-1",
+      STORAGE_ENDPOINT: `http://127.0.0.1:${port}`,
+      STORAGE_FORCE_PATH_STYLE: "true",
+      STORAGE_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE",
+      STORAGE_SECRET_ACCESS_KEY: "secret-value-for-the-test-store",
+    })) {
+      setEnv(k, v);
+    }
+    __resetStorageCache();
+
+    try {
+      check(direct.directUploadAvailable() === "s3", "an S3-shaped environment enables the direct path");
+      check((await uploads.ceilingFor("photo")) === 20 * 1024 * 1024, "the photo ceiling comes from the product limits, not the client");
+
+      // ── begin: authorize before any byte moves ─────────────────────────────
+      const begun = await uploads.beginUpload({
+        db,
+        userId: aliceId,
+        kind: "photo",
+        declaredSize: 1024,
+        declaredType: "image/png",
+        chatId: chatAB,
+      });
+      check(begun.grant.mode === "presigned", "a configured store yields a presigned grant, not a proxied one");
+      const [intentRow] = await db
+        .select()
+        .from(schema.uploadIntents)
+        .where(eq(schema.uploadIntents.id, begun.grant.intentId));
+      check(!!intentRow && intentRow.status === "pending", "the intent row is written before the bytes are sent");
+      check(
+        intentRow?.objectKey === begun.grant.objectKey && intentRow?.userId === aliceId,
+        "…and it binds that key to this user, so the grant cannot be replayed as somebody else"
+      );
+      const presigned = begun.grant.mode === "presigned" ? begun.grant.upload : null;
+      check(
+        !!presigned && presigned.url.includes("X-Amz-Signature=") && presigned.url.includes("X-Amz-Expires=900"),
+        "the URL is a real SigV4 presign with a bounded lifetime",
+        presigned?.url.slice(0, 0) ?? ""
+      );
+      // Measured against the SDK rather than assumed: a presigned S3 PUT signs
+      // `host` only. That is a fact this design has to live with (the client may
+      // store any Content-Type), so the read path never trusts the label and
+      // completion rewrites it from the sniffed type — asserted below.
+      check(
+        !!presigned && /X-Amz-SignedHeaders=host(&|$)/.test(presigned.url),
+        "the presign binds host (and, per the SDK, nothing else) — the assumption below depends on this"
+      );
+      check(
+        !!presigned && presigned.url.includes(encodeURIComponent(intentRow!.objectKey.split("/").pop()!)),
+        "…and it addresses exactly the one key this intent owns"
+      );
+
+      // A key the caller invents is not accepted anywhere in this API, so the
+      // traversal/overwrite question cannot be asked of it.
+      const evil = await uploads
+        .beginUpload({ db, userId: aliceId, kind: "photo", chatId: chatAB })
+        .then((r) => r.grant.objectKey);
+      check(
+        /^attachments\/photo\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.[a-z]+$/.test(evil),
+        "keys are minted server-side in a fixed shape (kind folder, owner uuid, random leaf)",
+        evil
+      );
+      check(/^attachments\/photo\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.png$/.test(begun.grant.objectKey), "…with the extension taken from the declared type when there is one");
+      check(!evil.includes("..") && !evil.startsWith("/"), "…with no traversal surface at all");
+
+      // ── authorization: a stranger's chat is refused before storage is touched
+      const strangerChat = await createDirectChat(db, bob.id, carol.id);
+      const before = (await db.select().from(schema.uploadIntents)).length;
+      let denied: unknown = null;
+      try {
+        await uploads.beginUpload({ db, userId: aliceId, kind: "photo", chatId: strangerChat });
+      } catch (err) {
+        denied = err;
+      }
+      check(
+        denied instanceof uploads.UploadError && denied.status === 403,
+        "uploading into a chat you are not in is refused",
+        denied instanceof Error ? denied.message : "no error"
+      );
+      check((await db.select().from(schema.uploadIntents)).length === before, "…and no intent row (or presign) is left behind");
+
+      // ── size: the declared ceiling is applied at init, the real one at completion
+      let tooBig: unknown = null;
+      try {
+        await uploads.beginUpload({
+          db,
+          userId: aliceId,
+          kind: "photo",
+          chatId: chatAB,
+          declaredSize: 21 * 1024 * 1024,
+          declaredType: "image/png",
+        });
+      } catch (err) {
+        tooBig = err;
+      }
+      check(
+        tooBig instanceof uploads.UploadError && tooBig.status === 413,
+        "an oversized declaration is refused without minting storage",
+        tooBig instanceof Error ? tooBig.message : "no error"
+      );
+
+      // ── the happy path: PUT, then measure, then allow
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==",
+        "base64"
+      );
+      const putUrl = begun.grant.mode === "presigned" ? begun.grant.upload.url : "";
+      const putRes = await fetch(putUrl, {
+        method: "PUT",
+        headers: { "Content-Type": "image/png" },
+        body: new Uint8Array(png),
+      });
+      check(putRes.ok, "the browser-side PUT to the presigned URL lands in the store", String(putRes.status));
+      check(objects.get(intentRow!.objectKey)?.buf.length === png.length, "…with the bytes intact");
+
+      const completed = await uploads.completeUpload({ db, userId: aliceId, intentId: begun.grant.intentId });
+      check(completed.size === png.length, "the reported size is what the STORE says, not what the client claimed", String(completed.size));
+      check(completed.mimeType === "image/png", "the reported type is what the BYTES sniff as");
+      check(completed.key === intentRow!.objectKey, "the attachment key is the intent's key");
+      const [afterComplete] = await db.select().from(schema.uploadIntents).where(eq(schema.uploadIntents.id, begun.grant.intentId));
+      check(afterComplete?.status === "completed" && afterComplete?.actualSize === png.length, "…and the row records the verified outcome");
+      check(!!afterComplete?.expiresAt && afterComplete.expiresAt.getTime() > Date.now(), "…with the send window opened");
+
+      // The bytes were PUT with `Content-Type: image/png`, which is also what the
+      // sniff said — so no rewrite is needed here; the next check proves the
+      // rewrite does happen when the client lies about the label.
+      check(
+        objects.get(intentRow!.objectKey)?.type === "image/png",
+        "an honest upload keeps its verified type on the object itself"
+      );
+
+      // …and when the label DOES disagree with the bytes, the object is rewritten
+      // to the verified type instead of keeping the client's claim: a GIF PUT
+      // with `Content-Type: image/png` is a valid photo, so it is accepted — and
+      // its stored metadata must not then say something the bytes are not.
+      const gif = Buffer.from("GIF89a\u0001\u0000\u0001\u0000\u0000\u0000\u0000;", "binary");
+      const relabelled = await uploads.beginUpload({
+        db,
+        userId: aliceId,
+        kind: "photo",
+        chatId: chatAB,
+        declaredType: "image/png",
+      });
+      await fetch(relabelled.grant.mode === "presigned" ? relabelled.grant.upload.url : "", {
+        method: "PUT",
+        headers: { "Content-Type": "image/png" },
+        body: new Uint8Array(gif),
+      });
+      objects.set(relabelled.grant.objectKey, { buf: gif, type: "image/png" });
+      const relabelledDone = await uploads.completeUpload({ db, userId: aliceId, intentId: relabelled.grant.intentId });
+      check(relabelledDone.mimeType === "image/gif", "a photo whose bytes are a GIF is verified as image/gif");
+      check(
+        objects.get(relabelled.grant.objectKey)?.type === "image/gif" && copies > 0,
+        "…and the object's own Content-Type is corrected in the store (metadata-only CopyObject), so a public CDN URL cannot serve a lie"
+      );
+
+      // Idempotent completion: a retry must not re-read the object (that is the
+      // 200 MB read we are avoiding) and must not change state.
+      const headsBefore = headCount;
+      const getsBefore = getCount;
+      const putsBefore = putCount;
+      const again = await uploads.completeUpload({ db, userId: aliceId, intentId: begun.grant.intentId });
+      check(again.key === completed.key && again.size === completed.size, "completing twice returns the same metadata");
+      check(
+        headCount === headsBefore && getCount === getsBefore,
+        "…without asking the store again (an idempotent ack, not a re-measure of the bytes)"
+      );
+
+      // Verification is read-only apart from the metadata rewrite: a completion
+      // that could not accept the file must not have written a replacement object
+      // on the way out.
+      check(putCount === putsBefore, "completing an already-complete intent never writes to the store");
+
+      // ── the lie: a file whose bytes contradict its label
+      const lying = await uploads.beginUpload({
+        db,
+        userId: aliceId,
+        kind: "photo",
+        chatId: chatAB,
+        declaredType: "image/png",
+      });
+      await fetch(lying.grant.mode === "presigned" ? lying.grant.upload.url : "", {
+        method: "PUT",
+        headers: { "Content-Type": "image/png" },
+        body: new Uint8Array(Buffer.from("<script>alert(1)</script><svg onload=alert(1)>", "utf8")),
+      });
+      let wrongType: unknown = null;
+      try {
+        await uploads.completeUpload({ db, userId: aliceId, intentId: lying.grant.intentId });
+      } catch (err) {
+        wrongType = err;
+      }
+      check(
+        wrongType instanceof uploads.UploadError && wrongType.status === 415,
+        "an image/png that sniffs as markup is refused outright — the client's type is a claim",
+        wrongType instanceof Error ? wrongType.message : "no error"
+      );
+      check(!objects.has(lying.grant.objectKey), "…and the rejected object is deleted rather than left to rot");
+      const [failedRow] = await db.select().from(schema.uploadIntents).where(eq(schema.uploadIntents.id, lying.grant.intentId));
+      check(failedRow?.status === "failed", "…with the row marked failed, so nothing can attach it");
+
+      // ── the other lie: it claimed 1 KB and sent a bigger file
+      const oversized = await uploads.beginUpload({
+        db,
+        userId: aliceId,
+        kind: "photo",
+        chatId: chatAB,
+        declaredSize: 64,
+        declaredType: "image/png",
+      });
+      await db
+        .update(schema.uploadIntents)
+        .set({ maxSize: 1024 })
+        .where(eq(schema.uploadIntents.id, oversized.grant.intentId));
+      await fetch(oversized.grant.mode === "presigned" ? oversized.grant.upload.url : "", {
+        method: "PUT",
+        headers: { "Content-Type": "image/png" },
+        body: new Uint8Array(png),
+      });
+      await db
+        .update(schema.uploadIntents)
+        .set({ maxSize: 8 })
+        .where(eq(schema.uploadIntents.id, oversized.grant.intentId));
+      let over: unknown = null;
+      try {
+        await uploads.completeUpload({ db, userId: aliceId, intentId: oversized.grant.intentId });
+      } catch (err) {
+        over = err;
+      }
+      check(
+        over instanceof uploads.UploadError && over.status === 413,
+        "the size limit is applied to the bytes that arrived, not to the declared size",
+        over instanceof Error ? over.message : "no error"
+      );
+      check(!objects.has(oversized.grant.objectKey), "…and an over-ceiling object is removed on the spot");
+
+      // ── nothing arrived
+      const abandoned = await uploads.beginUpload({ db, userId: aliceId, kind: "photo", chatId: chatAB });
+      let noBytes: unknown = null;
+      try {
+        await uploads.completeUpload({ db, userId: aliceId, intentId: abandoned.grant.intentId });
+      } catch (err) {
+        noBytes = err;
+      }
+      check(
+        noBytes instanceof uploads.UploadError && noBytes.status === 400,
+        "completing an upload whose bytes never landed is an error, not an empty attachment"
+      );
+
+      // ── another user may not complete (or even see) someone else's intent
+      const foreign: unknown = await uploads
+        .completeUpload({ db, userId: bob.id, intentId: begun.grant.intentId })
+        .then(() => "no error")
+        .catch((err) => err);
+      check(
+        foreign instanceof uploads.UploadError && foreign.status === 404,
+        "a completion for somebody else's intent 404s (no existence oracle, no attach)"
+      );
+
+      // ── attachment referencing is gated on the intent
+      await uploads.assertAttachmentsReferenceable(db, aliceId, [{ key: completed.key }]);
+      check(true, "the uploader may reference a completed upload");
+      const stolenKey = newObjectKey("image/png", "photo", bob.id);
+      let steal: unknown = null;
+      try {
+        await uploads.assertAttachmentsReferenceable(db, aliceId, [{ key: stolenKey }]);
+      } catch (err) {
+        steal = err;
+      }
+      check(
+        steal instanceof uploads.UploadError && steal.code === "foreign_object",
+        "…but not a key belonging to somebody else — that used to be enough to read it",
+        steal instanceof Error ? steal.message : "no error"
+      );
+      let traversal: unknown = null;
+      try {
+        await uploads.assertAttachmentsReferenceable(db, aliceId, [{ key: "../../etc/passwd" }]);
+      } catch (err) {
+        traversal = err;
+      }
+      check(traversal instanceof uploads.UploadError && traversal.status === 400, "…and a malformed key is rejected outright");
+      check(
+        (await uploads.consumableIntents(db, aliceId, ["attachments/avatar/" + aliceId + "/x.png"])).rejected.length === 1,
+        "an unknown key is reported as rejected rather than guessed at"
+      );
+      const attached = await uploads.markIntentsAttached(db, aliceId, [completed.key]);
+      check(attached === undefined, "marking the intent attached is total (no rows means a bug, so the return is not trusted)");
+      const [attachedRow] = await db.select().from(schema.uploadIntents).where(eq(schema.uploadIntents.id, begun.grant.intentId));
+      check(attachedRow?.status === "attached" && !!attachedRow?.attachedAt, "…and the row now says attached, which is what exempts it from the TTL");
+
+      // ── GC: an in-flight object is not garbage
+      const jobs24 = await import("../lib/jobs");
+      const live = await db
+        .update(schema.uploadIntents)
+        .set({ expiresAt: new Date(Date.now() + 600_000) })
+        .where(eq(schema.uploadIntents.id, abandoned.grant.intentId))
+        .returning({ key: schema.uploadIntents.objectKey });
+      check((await uploads.keysWithLiveIntent(db, [live[0]!.key, stolenKey])).has(live[0]!.key), "a live intent holds its object open");
+      check(
+        !(await uploads.keysWithLiveIntent(db, [stolenKey])).has(stolenKey),
+        "…while a key with no row has nothing holding it"
+      );
+      await db
+        .update(schema.uploadIntents)
+        .set({ status: "pending", expiresAt: new Date(Date.now() - 1000) })
+        .where(eq(schema.uploadIntents.id, abandoned.grant.intentId));
+      const swept = await jobs24.sweepUploadIntents(db);
+      check(
+        (swept["uploads.rows-removed"] ?? 0) >= 1 &&
+          (await db.select().from(schema.uploadIntents).where(eq(schema.uploadIntents.id, abandoned.grant.intentId))).length === 0,
+        "an expired unfinished upload is collected — row and object together",
+        JSON.stringify(swept)
+      );
+      check(
+        (await db.select().from(schema.uploadIntents).where(eq(schema.uploadIntents.id, begun.grant.intentId))).length === 1,
+        "…and the attached row survives the same sweep"
+      );
+      // The row is deleted only after the object is gone, so re-running the sweep
+      // is a no-op instead of an orphan-maker.
+      const reSwept = await jobs24.sweepUploadIntents(db);
+      check((reSwept["uploads.rows-removed"] ?? 0) === 0, "re-running the upload sweep finds nothing left (idempotent)");
+
+      check(uploads.isUploadKind("voice") && !uploads.isUploadKind("../photo"), "the kind set is closed");
+      check(uploads.resolveContentType("image/png", "image/gif") === "image/gif", "sniffing wins over the declared type");
+      check(uploads.resolveContentType("audio/mp4", "video/mp4") === "audio/mp4", "…except where the container is genuinely ambiguous");
+      check(uploads.resolveContentType("image/png", null) === "application/octet-stream", "and unrecognised bytes may not claim to be media");
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      __resetStorageCache();
+      server.close();
+      void clearEnv;
+    }
+  }
+
+  // ══ 25. LINKS: safe parsing, SSRF-guarded previews, cache ══════════════════
+  section("25. Links: safe parsing, SSRF guard, metadata, preview cache");
+  {
+    const L = await import("../lib/link-preview");
+    const { linkPreviews } = await import("../db/schema");
+    const { eq: eqCol } = await import("drizzle-orm");
+    const { sweepLinkPreviews, runCleanup } = await import("../lib/jobs");
+    const { LINK_PREVIEW_TTL_MS } = await import("../lib/constants");
+    const { linksIn } = await import("../lib/message-entities");
+
+    const linkTokens = (text: string) => tokenizeMessage(text).filter((t) => t.kind === "link");
+    const kinds = (text: string) => tokenizeMessage(text).map((t) => t.kind);
+
+    // The join invariant first: whatever the tokenizer decides, the text the
+    // renderer prints must be the text the sender wrote, character for character.
+    const samples = [
+      "plain text only",
+      "go to https://example.com/a?b=1&c=2 now",
+      "www.example.com and example.org/x",
+      "javascript:alert(1) and data:text/html,<b>x</b>",
+      "email bob@example.com or ping @alice",
+      "see https://example.com/@alice for the profile",
+      "https://en.wikipedia.org/wiki/Rocket_(crab) is real",
+      "(https://a.io/b) then [https://c.io/d]",
+      "report.pdf notes.md archive.tar.gz",
+      "https://x.io/a, https://y.io/b.",
+    ];
+    check(
+      samples.every((t) => tokenizeMessage(t).map((x) => x.value).join("") === t),
+      "tokenizing never adds, drops or rewrites a character",
+      samples.find((t) => tokenizeMessage(t).map((x) => x.value).join("") !== t) ?? ""
+    );
+
+    check(linkTokens("go to https://example.com/a").length === 1, "an https URL becomes one link token");
+    const bare = linkTokens("visit example.com/x today")[0];
+    check(bare?.url === "https://example.com/x", "a bare host is normalised to https", bare?.url ?? "");
+    const www = linkTokens("www.example.com/y")[0];
+    check(www?.url === "https://www.example.com/y", "www. keeps its host", www?.url ?? "");
+
+    for (const dangerous of [
+      "javascript:alert(document.cookie)",
+      "data:text/html;base64,PHNjcmlwdD4=",
+      "vbscript:msgbox(1)",
+      "file:///etc/passwd",
+      "blob:https://x.io/abc",
+    ]) {
+      check(kinds(dangerous).every((k) => k === "text"), `a ${dangerous.slice(0, 11)} target is never a link`);
+    }
+    check(
+      linkTokens("https://apple.com@evil.io/pwn").length === 0,
+      "credentials-in-URL (the classic status-bar spoof) is not linkified at all"
+    );
+    check(
+      kinds("email me at bob@example.com or @alice").includes("mention") &&
+        linkTokens("email me at bob@example.com").length === 0,
+      "an e-mail address is neither a link nor a bare host, while a real mention still is"
+    );
+    check(
+      !kinds("see https://example.com/@alice for the profile").includes("mention"),
+      "an @ inside a URL cannot ping someone (links are parsed before mentions)"
+    );
+    check(
+      linkTokens("look at https://x.io/a, ok?").map((t) => t.value).join() === "https://x.io/a",
+      "sentence punctuation is not swallowed into the target"
+    );
+    check(
+      linkTokens("https://en.wikipedia.org/wiki/Rocket_(crab) rocks")[0]?.value ===
+        "https://en.wikipedia.org/wiki/Rocket_(crab)",
+      "balanced parentheses stay part of the URL"
+    );
+    check(
+      linkTokens("(see https://x.io/a)")[0]?.value === "https://x.io/a",
+      "an unbalanced trailing paren is prose, not part of the URL"
+    );
+    check(
+      linkTokens("report.pdf and notes.md and archive.tar.gz").length === 0,
+      "filenames are not mistaken for domains"
+    );
+    check(
+      linkTokens("https://пример.рф/тест")[0]?.host === "xn--e1afmkfd.xn--p1ai",
+      "an international host is displayed as the punycode the browser resolves"
+    );
+    check(
+      linkTokens("a https://x.io/1 b https://x.io/1 c").length === 2,
+      "each occurrence is rendered (the same link twice in one message is two tokens)"
+    );
+    check(
+      JSON.stringify(linksIn("https://x.io/a https://x.io/a https://y.io/b")) ===
+        JSON.stringify(["https://x.io/a", "https://y.io/b"]),
+      "linksIn de-duplicates in first-seen order"
+    );
+
+    // ── normalisation and the cache key ───────────────────────────────────────
+    check(
+      L.normalizePreviewUrl("HTTPS://Example.COM:443/a?b=1#frag") === "https://example.com/a?b=1",
+      "scheme/host case, the default port and the fragment are not part of identity"
+    );
+    check(
+      L.previewCacheKey(L.normalizePreviewUrl("https://x.io/a")) === L.previewCacheKey("https://x.io/a"),
+      "equivalent spellings share one cache row"
+    );
+    check(
+      L.previewCacheKey("https://x.io/a") !== L.previewCacheKey("https://x.io/b"),
+      "different pages do not share one cache row"
+    );
+
+    // ── the SSRF predicate, address by address ────────────────────────────────
+    const privateAddresses = [
+      "127.0.0.1",
+      "127.0.0.53",
+      "10.1.2.3",
+      "172.16.0.1",
+      "192.168.0.9",
+      "169.254.169.254",
+      "100.64.0.1",
+      "0.0.0.0",
+      "192.0.2.1",
+      "224.0.0.1",
+      "255.255.255.255",
+      "::1",
+      "::",
+      "fe80::1",
+      "fc00::1",
+      "fd12::34",
+      "ff02::1",
+      "::ffff:127.0.0.1",
+      "::ffff:169.254.169.254",
+      "2002:7f00:1::",
+      "2001:0::1",
+    ];
+    for (const addr of privateAddresses) {
+      check(L.isPublicAddress(addr) === false, `${addr} is refused as a fetch target`);
+    }
+    for (const addr of ["93.184.216.34", "8.8.8.8", "2606:4700:4700::1111", "151.101.1.69"]) {
+      check(L.isPublicAddress(addr) === true, `${addr} is allowed`);
+    }
+    check(L.isPublicAddress("not-an-ip") === false, "a non-address is never trusted");
+
+    // Both halves: syntax AND resolution. Asserting on the shape check alone once
+    // passed for `https://localhost/admin`, which is exactly the wrong lesson.
+    //
+    // The resolver is stubbed rather than used: a test that needs the internet is
+    // a test that passes in one environment and fails in the next, and the case
+    // that matters most — "a name that resolves to a private address" — cannot be
+    // produced by a real DNS name at all.
+    const { promises: dnsPromise } = await import("node:dns");
+    const realLookup = dnsPromise.lookup;
+    const dnsAnswers = new Map<string, { address: string; family: number }[]>();
+    (dnsPromise as unknown as { lookup: unknown }).lookup = async (
+      hostname: string
+    ): Promise<{ address: string; family: number }[]> => {
+      const key = hostname.replace(/^\[|\]$/g, "");
+      const answers = dnsAnswers.get(key);
+      if (!answers) throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
+      return answers;
+    };
+    const refused = (input: string) =>
+      L.assertFetchableTarget(input).then(
+        () => false,
+        (err: unknown) => err instanceof L.UnsafeLinkError
+      );
+    for (const target of [
+      "file:///etc/passwd",
+      "http://[::1]/",
+      "http://127.0.0.1:3000/api/health",
+      "https://localhost/admin",
+      "http://metadata.google.internal/",
+      "http://example.com:8080/",
+      "https://example.com:8443/",
+      "http://user:pass@example.com/",
+      "https://example.com/ space",
+    ]) {
+      check((await refused(target)) === true, `refused before any socket opens: ${target}`);
+    }
+    dnsAnswers.set("example.com", [{ address: "93.184.216.34", family: 4 }]);
+    for (const target of ["https://example.com/x", "http://example.com:80/x", "https://93.184.216.34/"]) {
+      check((await refused(target)) === false, `allowed by shape and resolution: ${target}`);
+    }
+    let dnsRefused = false;
+    try {
+      await L.resolvePublicTargets("localhost");
+    } catch (err) {
+      dnsRefused = err instanceof L.UnsafeLinkError;
+    }
+    check(dnsRefused, "a name that is not a public hostname never reaches the resolver");
+
+    // ── the DNS-based SSRF, which is the part a shape check cannot see ─────────
+    dnsAnswers.set("internal.example.com", [{ address: "10.4.5.6", family: 4 }]);
+    check(
+      (await refused("https://internal.example.com/")) === true,
+      "a public-looking hostname that resolves to RFC1918 is refused"
+    );
+    dnsAnswers.set("split.example.com", [
+      { address: "93.184.216.34", family: 4 },
+      { address: "169.254.169.254", family: 4 },
+    ]);
+    check(
+      (await refused("https://split.example.com/latest/meta-data/")) === true,
+      "one private record among the answers is enough to refuse (round-robin would find it)"
+    );
+    dnsAnswers.set("v6.example.com", [{ address: "::ffff:127.0.0.1", family: 6 }]);
+    check((await refused("https://v6.example.com/")) === true, "an IPv4-mapped v6 answer is refused");
+    dnsAnswers.set("empty.example.com", []);
+    check((await refused("https://empty.example.com/")) === true, "a name with no usable answer is refused");
+    check((await refused("https://nosuch.example.com/")) === true, "a name that does not resolve at all is refused");
+    (dnsPromise as unknown as { lookup: unknown }).lookup = realLookup;
+
+    // ── metadata parsing ──────────────────────────────────────────────────────
+    const html = [
+      `<!doctype html><html><head><title>Plain &amp; Simple</title>`,
+      `<meta content="Og &quot;Title&quot; &#39;here&#39;" property="og:title">`,
+      `<meta property="og:description" content="A description with <b>markup</b> and a &mdash; dash.">`,
+      `<meta property="og:site_name" content="Example">`,
+      `<meta property="og:image" content="/img/og.png">`,
+      `<meta name="description" content="fallback description"></head><body></body></html>`,
+    ].join("");
+    const meta = L.parseLinkMetadata(html, new URL("https://example.com/a"));
+    check(meta.title === `Og "Title" 'here'`, "og:title wins over <title> and entities decode", meta.title ?? "");
+    check(
+      meta.description === "A description with markup and a \u2014 dash.",
+      "tags inside metadata are stripped, not rendered",
+      meta.description ?? ""
+    );
+    check(meta.siteName === "Example", "og:site_name is read");
+    check(
+      meta.imageUrl === "/api/links/image?url=" + encodeURIComponent("https://example.com/img/og.png"),
+      "og:image is resolved and rewritten to our own proxy path",
+      meta.imageUrl ?? ""
+    );
+    const swapped = L.parseLinkMetadata(
+      `<meta property="og:title" content="A"><meta content="B" name="twitter:description">`,
+      new URL("https://x.io/")
+    );
+    check(swapped.title === "A" && swapped.description === "B", "either attribute order is understood");
+    const fallback = L.parseLinkMetadata(`<title>Only a title</title>`, new URL("https://x.io/"));
+    check(fallback.title === "Only a title" && !fallback.description, "a page with no og: tags still gets a title");
+    const hostile = L.parseLinkMetadata(
+      `<meta property="og:title" content="&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;">`,
+      new URL("https://x.io/")
+    );
+    check(
+      !!hostile.title && !hostile.title.includes("<script>") && hostile.title.includes("alert(1)"),
+      "a title that tries to close its tag ends up as inert text",
+      hostile.title ?? ""
+    );
+    const long = "x".repeat(400);
+    const capped = L.parseLinkMetadata(`<meta property="og:title" content="${long}">`, new URL("https://x.io/"));
+    check(
+      capped.title!.length <= 200 && capped.title!.endsWith("\u2026"),
+      "an oversized title is capped and marked as shortened"
+    );
+    const control = L.parseLinkMetadata(
+      `<meta property="og:description" content="a${String.fromCharCode(0)}b${String.fromCharCode(7)}c">`,
+      new URL("https://x.io/")
+    );
+    check(
+      control.description === "abc",
+      "invisible control characters do not survive into displayed text",
+      JSON.stringify(control.description)
+    );
+    const entityEdge = L.decodeEntities("&#0; &#12; &#x0000; &#xD800; &nope;");
+    check(
+      !entityEdge.includes("\0") && entityEdge.includes("nope"),
+      "numeric entities that would produce a control or lone surrogate become a space",
+      JSON.stringify(entityEdge)
+    );
+    const evilImage = L.parseLinkMetadata(
+      `<meta property="og:image" content="javascript:alert(1)">`,
+      new URL("https://x.io/")
+    );
+    check(!evilImage.imageUrl, "an og:image that is not http(s) is dropped");
+
+    // ── the cache, and the sweep that bounds it ───────────────────────────────
+    const blockedUrl = "http://127.0.0.1:9/nope";
+    const first = await L.getLinkPreview(db, blockedUrl);
+    check(first.outcome === "blocked", "a private target is reported as blocked, not fetched", first.outcome);
+    // Exactly the fields a preview carries: no `error`, no reason, no resolver
+    // text. The difference between "refused by policy" and "connection refused"
+    // is what an attacker wants to learn about your network.
+    check(
+      Object.keys(first).sort().join(",") === "outcome,url",
+      "the refusal carries no failure detail (no reason, no port oracle)",
+      JSON.stringify(first)
+    );
+    const stored = await db
+      .select()
+      .from(linkPreviews)
+      .where(eqCol(linkPreviews.urlHash, L.previewCacheKey(L.normalizePreviewUrl(blockedUrl))));
+    check(stored.length === 1 && stored[0]!.status === "blocked", "…and is cached so the next reader does not try again");
+    const second = await L.getLinkPreview(db, blockedUrl);
+    await new Promise((r) => setTimeout(r, 60)); // the hit counter is deliberately unawaited
+    const afterHit = await db
+      .select()
+      .from(linkPreviews)
+      .where(eqCol(linkPreviews.urlHash, L.previewCacheKey(L.normalizePreviewUrl(blockedUrl))));
+    check(second.outcome === "blocked", "a cached refusal is served as a refusal");
+    check(Number(afterHit[0]?.hitCount ?? 1) >= 2, "cache hits are counted", String(afterHit[0]?.hitCount));
+
+    const agedKey = "a".repeat(64);
+    await db.insert(linkPreviews).values({
+      urlHash: agedKey,
+      url: "https://aged.example/x",
+      title: "old",
+      status: "ok",
+      hitCount: 3,
+      createdAt: new Date(Date.now() - LINK_PREVIEW_TTL_MS - 60_000),
+      updatedAt: new Date(Date.now() - LINK_PREVIEW_TTL_MS - 60_000),
+    });
+    const swept = await sweepLinkPreviews(db);
+    check(swept["link-previews.pruned"] === 1, "an unreachable-by-definition preview row is pruned", JSON.stringify(swept));
+    const survivors = await db.select({ urlHash: linkPreviews.urlHash, status: linkPreviews.status }).from(linkPreviews);
+    check(
+      survivors.some((r: { urlHash: string }) => r.urlHash === L.previewCacheKey(L.normalizePreviewUrl(blockedUrl))) &&
+        !survivors.some((r: { urlHash: string }) => r.urlHash === agedKey),
+      "…while a fresh row is left alone and only that one",
+      JSON.stringify(survivors.map((r: { status: string }) => r.status))
+    );
+    const again = await sweepLinkPreviews(db);
+    check(again["link-previews.pruned"] === 0, "re-running the sweep finds nothing left (idempotent)");
+
+    const job = await runCleanup(db, { force: true });
+    check(
+      Boolean(job.outcome === "ran" && job.stats && "link-previews.pruned" in job.stats),
+      "the scheduled job includes the link sweep, so it cannot silently stop running",
+      JSON.stringify(job.stats ?? {})
+    );
+  }
+
+
+  /* ══════════════════════════════════════════════════════════════════════════
+     26. The operator contract: documentation, environment variables, dependencies
+     ══════════════════════════════════════════════════════════════════════════
+     These checks exist because two `.env.example` comments pointed at docs/*.md
+     files that had never been written, and nothing in the suite could notice. A
+     reference to a file is a claim about the repository; here it is a claim that
+     gets tested. The same logic covers the environment contract (a variable the
+     code reads and `.env.example` omits is an outage on the first deploy) and the
+     dependency list (a package nothing imports is attack surface that ships).
+  */
+  section("26. Deployment contract: docs resolve, env is complete, deps are justified");
+
+  {
+    const ROOT = process.cwd();
+    const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+        if (entry.name === "node_modules" || entry.name === ".next" || entry.name.startsWith(".")) continue;
+        const rel = dir ? `${dir}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) out.push(...walk(rel));
+        else if (/\.(ts|tsx|mjs|cjs|js)$/.test(entry.name)) out.push(rel);
+      }
+      return out;
+    };
+
+    const sourceFiles = [
+      ...["app", "lib", "components", "db", "scripts"].flatMap((d) => walk(d)),
+      "instrumentation.ts",
+      "drizzle.config.ts",
+      "next.config.ts",
+      "postcss.config.mjs",
+      "eslint.config.mjs",
+    ].filter((f) => existsSync(join(ROOT, f)));
+
+    const docFiles = readdirSync(join(ROOT, "docs"))
+      .filter((f) => f.endsWith(".md"))
+      .sort();
+
+    // ── every docs/*.md reference resolves, in every file that could contain one ──
+    const referrers = [".env.example", "README.md", ...docFiles.map((f) => `docs/${f}`), ...sourceFiles];
+    const missingDocs = new Set<string>();
+    for (const rel of referrers) {
+      const text = read(rel);
+      for (const m of text.matchAll(/docs\/([A-Za-z0-9_-]+\.md)/g)) {
+        if (!docFiles.includes(m[1])) missingDocs.add(`${m[1]} (from ${rel})`);
+      }
+      // Docs also link to each other by bare filename.
+      if (rel.startsWith("docs/")) {
+        for (const m of text.matchAll(/\]\(([A-Za-z0-9_-]+\.md)\)/g)) {
+          if (!docFiles.includes(m[1])) missingDocs.add(`${m[1]} (from ${rel})`);
+        }
+      }
+    }
+    check(missingDocs.size === 0, "every docs/*.md reference in the repo resolves to a real file", [...missingDocs].join(", "));
+
+    // ── no doc is unreachable: each one is linked from the README or .env.example ──
+    const front = `${read("README.md")}\n${read(".env.example")}`;
+    const orphans = docFiles.filter((f) => !front.includes(f));
+    check(orphans.length === 0, "every doc is discoverable from the README or .env.example", orphans.join(", "));
+
+    // ── the environment contract, in both directions ──
+    const envExample = read(".env.example");
+    const documented = new Set([...envExample.matchAll(/^#?\s*([A-Z][A-Z0-9_]{2,})=/gm)].map((m) => m[1]));
+
+    // Provided by the platform or the runtime, never by an operator, so requiring
+    // them in .env.example would teach people to set things they must not.
+    const PLATFORM = new Set([
+      "HOSTNAME",
+      "NODE_ENV",
+      "NEXT_PHASE",
+      "NEXT_RUNTIME",
+      "PORT",
+      "CI",
+      "PATH",
+      "HOME",
+      "TZ",
+      "VERCEL",
+      "VERCEL_ENV",
+      "VERCEL_URL",
+      "VERCEL_BRANCH_URL",
+      "VERCEL_PROJECT_PRODUCTION_URL",
+      "VERCEL_REGION",
+      "NEXT_PUBLIC_VERCEL_URL",
+    ]);
+
+    const readNames = new Map<string, string>();
+    for (const rel of sourceFiles) {
+      const text = read(rel);
+      const hasEnvAlias = /=\s*process\.env\b/.test(text);
+      const patterns = [/process\.env\.([A-Z][A-Z0-9_]+)/g, /process\.env\[\s*["']([A-Z][A-Z0-9_]+)["']\s*\]/g];
+      if (hasEnvAlias) patterns.push(/\benv\.([A-Z][A-Z0-9_]+)/g);
+      for (const re of patterns) {
+        for (const m of text.matchAll(re)) if (!readNames.has(m[1])) readNames.set(m[1], rel);
+      }
+    }
+    const undocumented = [...readNames.keys()]
+      .filter((k) => !PLATFORM.has(k) && !documented.has(k))
+      .sort();
+    check(
+      undocumented.length === 0,
+      "every environment variable the code reads is documented in .env.example",
+      undocumented.map((k) => `${k} (${readNames.get(k)})`).join(", ")
+    );
+
+    // The reverse direction: a variable in .env.example that nothing reads is a
+    // rename that silently disabled a feature.
+    const everything = [...referrers, "docs/ci.yml", "vercel.json", "package.json"]
+      .filter((f) => existsSync(join(ROOT, f)))
+      .map((f) => read(f))
+      .join("\n");
+    const unused = [...documented].filter((k) => !everything.includes(k)).sort();
+    check(unused.length === 0, "every variable in .env.example is still read by something", unused.join(", "));
+
+    // ── the mail transport behaves the way EMAIL_SETUP.md says it does ──
+    const { resolveProvider } = await import("@/lib/email");
+    const savedEnv: Record<string, string | undefined> = {
+      NODE_ENV: process.env.NODE_ENV,
+      EMAIL_PROVIDER: process.env.EMAIL_PROVIDER,
+      EMAIL_DEV_OUTBOX: process.env.EMAIL_DEV_OUTBOX,
+      RESEND_API_KEY: process.env.RESEND_API_KEY,
+      POSTMARK_SERVER_TOKEN: process.env.POSTMARK_SERVER_TOKEN,
+      SENDGRID_API_KEY: process.env.SENDGRID_API_KEY,
+    };
+    const env = process.env as Record<string, string | undefined>;
+    const clearMail = () => {
+      env.NODE_ENV = "production";
+      env.EMAIL_PROVIDER = "";
+      env.EMAIL_DEV_OUTBOX = "";
+      delete env.RESEND_API_KEY;
+      delete env.POSTMARK_SERVER_TOKEN;
+      delete env.SENDGRID_API_KEY;
+    };
+    try {
+      // 1. Nothing configured in production: no provider, and no fake success.
+      clearMail();
+      check(resolveProvider() === null, "production with no mail credentials resolves no provider");
+
+      // 2. The outbox is inert in production unless explicitly opted in — the
+      //    documented pair is BOTH EMAIL_PROVIDER=outbox and EMAIL_DEV_OUTBOX=1.
+      env.EMAIL_PROVIDER = "outbox";
+      check(resolveProvider() === null, "the disk outbox is inert in production without the opt-in flag");
+      env.EMAIL_DEV_OUTBOX = "1";
+      check(resolveProvider()?.name === "outbox", "EMAIL_DEV_OUTBOX=1 is what enables it in production");
+
+      // 3. Outside production it works with no flags, which is why tests need no key.
+      clearMail();
+      env.NODE_ENV = "test";
+      check(resolveProvider()?.name === "outbox", "the outbox is the default transport outside production");
+
+      // 4. A typo disables sending and says so, rather than picking another provider.
+      clearMail();
+      env.EMAIL_PROVIDER = "ses";
+      check(resolveProvider() === null, "an unknown EMAIL_PROVIDER value refuses to send");
+
+      // 5. Naming a provider whose key is missing is a configuration error, not a
+      //    silent fallback to whatever else is set.
+      env.EMAIL_PROVIDER = "resend";
+      env.RESEND_API_KEY = "";
+      check(resolveProvider() === null, "a selected provider without its key does not send");
+      env.RESEND_API_KEY = "re_test_only_key_not_a_real_one_0123456789";
+      check(resolveProvider()?.name === "resend", "and the key is all it needed");
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete env[k];
+        else env[k] = v;
+      }
+    }
+
+    // ── EMAIL_SETUP.md describes the providers that exist, and only those ──
+    const emailDoc = read("docs/EMAIL_SETUP.md");
+    const providerNames = [...read("lib/email.ts").matchAll(/\n  name: "([a-z]+)",\n  configured/g)].map((m) => m[1]);
+    check(providerNames.length >= 4, "the provider list is read from lib/email.ts, not hardcoded into the test", providerNames.join("/"));
+    const undocumentedProviders = providerNames.filter((n) => !emailDoc.toLowerCase().includes(n));
+    check(undocumentedProviders.length === 0, "every provider in lib/email.ts has a section in EMAIL_SETUP.md", undocumentedProviders.join(", "));
+    const headings = [...emailDoc.matchAll(/^### ([A-Z][A-Za-z0-9 ]+)$/gm)].map((m) => m[1].toLowerCase());
+    const invented = headings.filter((h) => !providerNames.some((n) => h.includes(n)) && !h.includes("local development"));
+    check(invented.length === 0, "EMAIL_SETUP.md does not document a provider the code does not implement", invented.join(", "));
+
+    // ── the deployment facts that used to be missing from the docs ──
+    const storageDoc = read("docs/FILE_STORAGE_SETUP.md");
+    check(
+      /AllowedMethods/.test(storageDoc) && /"PUT"/.test(storageDoc) && /CORS/.test(storageDoc),
+      "FILE_STORAGE_SETUP.md documents the bucket CORS rule a presigned PUT needs",
+      "the direct path is silently unusable without it"
+    );
+    check(/STORAGE_ENDPOINT/.test(storageDoc), "and names the host the PUT goes to");
+    const jobDoc = read("docs/JOB_SCHEDULING.md");
+    check(
+      /api\/cron\/cleanup/.test(jobDoc) && /jobs:cleanup/.test(jobDoc) && /CRON_SECRET/.test(jobDoc),
+      "JOB_SCHEDULING.md covers all three triggers the code supports",
+      jobDoc.match(/api\/cron\/cleanup|jobs:cleanup|CRON_SECRET/g)?.length.toString() ?? ""
+    );
+
+    // ── dependencies: justified, and none of them build tooling in prod ──
+    const pkg = JSON.parse(read("package.json")) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+      overrides?: Record<string, unknown>;
+    };
+    const depsDoc = read("docs/DEPENDENCIES.md");
+    const unjustified = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).filter(
+      (name) => !depsDoc.includes(`\`${name}\``)
+    );
+    check(unjustified.length === 0, "every dependency is justified in docs/DEPENDENCIES.md", unjustified.join(", "));
+
+    // A production dependency must be imported by shipped code, or be a runtime tool
+    // the operator invokes (tsx runs the cron script on an --omit=dev install).
+    const CLI_ONLY = new Set(["tsx"]);
+    const unusedDeps: string[] = [];
+    const allSources = sourceFiles.map((f) => read(f)).join("\n");
+    for (const name of Object.keys(pkg.dependencies)) {
+      if (CLI_ONLY.has(name)) continue;
+      const quoted = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const imported =
+        new RegExp(`from\\s+"${quoted}`).test(allSources) ||
+        new RegExp(`import\\(\\s*"${quoted}"`).test(allSources) ||
+        new RegExp(`"${quoted}/`).test(allSources);
+      if (!imported) unusedDeps.push(name);
+    }
+    check(unusedDeps.length === 0, "no production dependency is imported by nothing", unusedDeps.join(", "));
+
+    // Build-time tooling in `dependencies` is what made the dev-only esbuild
+    // advisory part of the deployed install surface.
+    const misplaced = Object.keys(pkg.dependencies).filter((n) => n.startsWith("@types/") || n === "drizzle-kit");
+    check(misplaced.length === 0, "types packages and drizzle-kit live in devDependencies", misplaced.join(", "));
+    check(pkg.overrides?.nanoid !== undefined, "the nanoid override is still present", "GHSA-2v37-7h3g-55p8");
+
+    // The CI gate that keeps the production tree honest. The workflow lives at
+    // docs/ci.yml rather than .github/workflows/ because GitHub refuses to let a
+    // GitHub App write workflow files, so a working-tree copy at the real path is
+    // both unpushable and — as a sandbox reset proved the hard way — deletable.
+    // The template is the committed promise; the installed copy may not disagree.
+    const ci = read("docs/ci.yml");
+    check(
+      ci.includes("npm audit --omit=dev --audit-level=high"),
+      "CI audits the production dependency tree at high and above",
+      "removing this line is how a high severity dependency becomes permanent"
+    );
+    for (const step of [
+      "npm run typecheck",
+      "npm run lint",
+      "npm run check:migrations",
+      "npm run verify:schema",
+      "npm run verify:limits",
+      "npm run verify\n",
+      "npm run verify:ui",
+      "npm run verify:auth",
+      "npm run audit:routes",
+      "npm run audit:security",
+      "npm run build",
+      "npm run check:build",
+      "scripts/e2e-smoke.sh",
+      "scripts/e2e-features.sh",
+      "scripts/e2e-uploads.sh",
+      "scripts/e2e-recovery.sh",
+    ]) {
+      check(ci.includes(step), `CI runs ${step.trim()}`, "a suite a workflow does not run is a suite nobody runs twice");
+    }
+    const body = (text: string) => text.slice(text.indexOf("name: CI"));
+    if (existsSync(join(ROOT, ".github/workflows/ci.yml"))) {
+      const installed = read(".github/workflows/ci.yml");
+      check(
+        installed.includes("name: CI") && body(installed).trimEnd() === body(ci).trimEnd(),
+        "an installed .github/workflows/ci.yml is the committed template, not a fork of it",
+        "cp docs/ci.yml .github/workflows/ci.yml — a gate that drifted from its docs is two gates"
+      );
+    }
+  }
+
+
+  /* ══════════════════════════════════════════════════════════════════════════
+     27. Idempotent sends: a retry must not become a second message
+     ══════════════════════════════════════════════════════════════════════════
+     "The request failed" is not evidence that the message was not sent. On a flaky
+     connection the usual truth is that the POST landed and the RESPONSE died — and
+     an unguarded retry then puts the same sentence in the group chat twice, while
+     the poll brings back a delivered row next to the failed bubble the user is
+     still looking at. Both are fixed by one thing: the send attempt carries a
+     client-generated key, the row is unique per (chat, sender, key), and a replay
+     returns the message that already exists.
+  */
+  section("27. Idempotent sends: retry, replay, and reconciliation");
+
+  {
+    const { findMessageByClientKey, isUniqueViolation, getMessageForUser } = await import("@/lib/queries");
+    const { mergeMessages, isTempId, TEMP_ID_PREFIX } = await import("@/lib/chat-format");
+    const { sendMessageSchema } = await import("@/lib/validation");
+    const { messages: messagesTable } = await import("@/db/schema");
+    const { and: andCols } = await import("drizzle-orm");
+
+    const key = () => crypto.randomUUID();
+    const mk = (content: string, clientKey?: string, senderId: string = aliceId) =>
+      createMessage(db, chatAB, senderId, content, clientKey ? { clientKey } : {});
+
+    /* ── the key is stored, returned to its owner, and hidden from everyone else ── */
+    const attemptKey = key();
+    const first = await mk("are we still on", attemptKey);
+    check(first.clientKey === attemptKey, "the sender's own row carries the attempt key back", first.clientKey ?? "missing");
+
+    const forBob = await getMessageForUser(db, first.id, bob.id);
+    check(
+      forBob !== null && !("clientKey" in forBob),
+      "…and the other participant's copy of the same row does not even have the field",
+      forBob ? Object.keys(forBob).filter((k) => k.toLowerCase().includes("key")).join(",") || "none" : "row missing"
+    );
+    const listed = await listMessages(db, chatAB, bob.id, 50);
+    const foreign = listed.filter((m) => m.senderId !== bob.id);
+    check(
+      foreign.length > 0 && foreign.every((m) => !("clientKey" in m)),
+      "…nor does the thread list leak anyone else's key (bob's own rows carry the field as null, his view of alice's do not have it at all)",
+      `${foreign.length} foreign rows, ${foreign.filter((m) => "clientKey" in m).length} with the field`
+    );
+    const asAlice = await listMessages(db, chatAB, aliceId, 50);
+    check(
+      asAlice.some((m) => m.id === first.id && m.clientKey === attemptKey),
+      "…while the sender's own thread view keeps the key, so a later poll can reconcile the row"
+    );
+
+    /* ── a repeat of the key finds the original instead of inserting ── */
+    const replayed = await findMessageByClientKey(db, chatAB, aliceId, attemptKey);
+    check(replayed?.id === first.id, "the key looks up the message the first attempt created");
+    let collided = false;
+    try {
+      await mk("are we still on", attemptKey);
+    } catch (err) {
+      collided = isUniqueViolation(err);
+    }
+    check(collided, "a racing second insert is a unique violation, detected through drizzle's wrapper");
+
+    let inserted = 0;
+    for (const m of await db.select({ id: messagesTable.id }).from(messagesTable).where(eq(messagesTable.chatId, chatAB))) {
+      if (m.id) inserted++;
+    }
+    check(inserted >= 1, "the chat still has its messages", `${inserted} rows`);
+    const dupes = await db
+      .select({ id: messagesTable.id })
+      .from(messagesTable)
+      .where(andCols(eq(messagesTable.chatId, chatAB), eq(messagesTable.clientKey, attemptKey)));
+    check(dupes.length === 1, "…and exactly ONE row for that key — the duplicate never existed", `${dupes.length}`);
+
+    /* ── the scoping is (chat, sender, key), not global ── */
+    const bobSameKey = await mk("bob says the same thing", attemptKey, bob.id);
+    check(
+      bobSameKey.id !== first.id && bobSameKey.clientKey === attemptKey,
+      "another sender may reuse the same key: it identifies MY attempt, not a global message id"
+    );
+    const notMine = await findMessageByClientKey(db, chatAB, aliceId, "55555555-5555-4555-8555-555555555555");
+    check(notMine === null, "and looking up a key you never sent finds nothing");
+
+    /* ── keyless rows are unaffected (server-written traffic, forwards) ── */
+    const noKeyA = await mk("system message one");
+    const noKeyB = await mk("system message two");
+    check(
+      noKeyA.id !== noKeyB.id && noKeyA.clientKey == null && noKeyB.clientKey == null,
+      "many messages with no key coexist: NULLs never collide in a unique index"
+    );
+
+    /* ── validation: a uuid or nothing ── */
+    check(
+      sendMessageSchema.safeParse({ chatId: chatAB, content: "hi", clientKey: attemptKey }).success,
+      "the request schema accepts a uuid key"
+    );
+    for (const bad of ["", "1", "key-from-another-app", "a".repeat(64), "*/ DROP TABLE messages; --"]) {
+      check(
+        !sendMessageSchema.safeParse({ chatId: chatAB, content: "hi", clientKey: bad }).success,
+        `…and refuses "${bad.slice(0, 18)}": the column is a key, not somewhere to put text`
+      );
+    }
+
+    /* ── reconciliation: the delivered row evicts the optimistic one ── */
+    const tempId = `${TEMP_ID_PREFIX}${key()}`;
+    const optimistic = { id: tempId, chatId: chatAB, senderId: aliceId, content: "are we still on", clientKey: attemptKey, pending: true };
+    const before = [optimistic as never];
+    const after = mergeMessages(before, [first as never]);
+    check(after.length === 1 && after[0].id === first.id, "a poll that delivers the message replaces the failed bubble instead of adding to it");
+    check(
+      mergeMessages(before, [bobSameKey as never]).length === 2,
+      "…while an unrelated delivery leaves the optimistic row alone"
+    );
+    check(
+      mergeMessages(after, [first as never]) === after,
+      "and merging a row that is already there returns the SAME array, so React Query can skip the render"
+    );
+    check(isTempId(tempId) && !isTempId(first.id), "temp ids are recognisable, which is what makes that eviction safe");
+
+    /* ── the wiring the data layer cannot prove on its own ── */
+    const routeSrc = readFileSync(join(process.cwd(), "app/api/messages/route.ts"), "utf8");
+    const dedupeAt = routeSrc.indexOf("if (clientKey)");
+    const attachAt = routeSrc.indexOf("assertAttachmentsReferenceable(db");
+    check(dedupeAt > 0 && attachAt > 0 && dedupeAt < attachAt,
+      "the replay check runs BEFORE the attachment assertion (a replay's intents were already claimed by the first attempt)");
+    check(
+      (routeSrc.slice(dedupeAt, dedupeAt + 900).match(/notifyChat|pushNewMessage/g) ?? []).length === 0,
+      "a replay answers from cache-like state without re-fanning out or re-notifying anyone"
+    );
+    const winSrc = readFileSync(join(process.cwd(), "components/chat/ChatWindow.tsx"), "utf8");
+    check(
+      /previous\?\.failed && previous\.content === content \? previous\.key/.test(winSrc),
+      "the same text is replayed only when its send FAILED, not when it is merely still waiting",
+      "with an undo window open, “hey” typed twice is two messages — a replay key is for a lost response, never for a second thought"
+    );
+    check(
+      /sendAttempt\.current = \{ content, key: clientKey, failed: true \}/.test(winSrc),
+      "…and the error handler is what makes an attempt replayable, so retry still dedupes"
+    );
+    check(
+      /onSuccess: \(\) => \{\s*sendAttempt\.current = null/.test(winSrc),
+      "…and a success ends the attempt, so a second identical message is genuinely new"
+    );
+    check(
+      /message\.clientKey \? \{ clientKey: message\.clientKey \}/.test(winSrc),
+      "tapping a failed bubble retries with ITS key, not a fresh one"
+    );
+    check(/navigator\.onLine === false/.test(winSrc), "retry while offline says so instead of burning the write"
+    );
+    const jobSrc = readFileSync(join(process.cwd(), "lib/jobs.ts"), "utf8");
+    check(!/client_key|clientKey/.test(jobSrc), "nothing sweeps the key: it is a column on the message, so it dies with the message");
+  }
+
+
+  /* ══════════════════════════════════════════════════════════════════════════
+     28. Web Push delivery: fit, retry once, prune what is really dead
+     ══════════════════════════════════════════════════════════════════════════
+     Push is the one notification path with no fallback: if the POST to a push
+     service fails, that device learns nothing until the next time the user opens
+     the app. Two failure modes made that silent — a payload over the 4096-byte
+     ciphertext ceiling (rejected as though the SUBSCRIPTION were bad), and a dead
+     subscription kept forever because pruning only recognised two status codes.
+     Both are decided by pure functions here, so they can be tested without a push
+     service, which is the only honest way to test them at all.
+  */
+  section("28. Web Push: payload ceiling, failure classes, subscription hygiene");
+
+  {
+    const { fitPushPayload, classifyPushFailure, PUSH_PAYLOAD_LIMIT_BYTES, pushEnabled } = await import(
+      "@/lib/push"
+    );
+
+    const tiny = { title: "Mira", body: "hi", chatId: "c-1", tag: "chat:c-1" };
+    check(
+      fitPushPayload(tiny) === JSON.stringify(tiny),
+      "a payload that already fits is passed through untouched — no reformatting, no re-key ordering"
+    );
+
+    // 1. The overflow case that used to lose the notification entirely.
+    const huge = { ...tiny, body: "x".repeat(9000) };
+    const fitted = fitPushPayload(huge);
+    check(
+      Buffer.byteLength(fitted, "utf8") <= PUSH_PAYLOAD_LIMIT_BYTES,
+      "an over-long message body is shortened to what the push service will accept",
+      `${Buffer.byteLength(fitted, "utf8")} bytes from ${Buffer.byteLength(JSON.stringify(huge), "utf8")}`
+    );
+    const parsedHuge = JSON.parse(fitted) as typeof huge;
+    check(parsedHuge.chatId === "c-1" && parsedHuge.tag === "chat:c-1", "…and the parts that make it clickable and collapsible survive");
+    check(parsedHuge.title === "Mira", "…the conversation is still named");
+    check(parsedHuge.body.endsWith("\u2026"), "…only the preview text is elided", parsedHuge.body.slice(-4));
+
+    // 2. Bytes, not characters: the ceiling is on the wire.
+    const accent = { ...tiny, body: "\u00e9".repeat(3000) }; // 2 bytes each, 1 char each
+    const accentFitted = fitPushPayload(accent);
+    check(
+      Buffer.byteLength(accentFitted, "utf8") <= PUSH_PAYLOAD_LIMIT_BYTES && accentFitted.length < JSON.stringify(accent).length,
+      "truncation is measured in BYTES, so a 3000-character accented body (6 KB) is still refused at the char level",
+      `${Buffer.byteLength(accentFitted, "utf8")} bytes`
+    );
+
+    // 3. Emoji must not be cut in half.
+    const emoji = { ...tiny, body: "\u{1F600}".repeat(1500) };
+    const emojiFitted = fitPushPayload(emoji);
+    const emojiBody = (JSON.parse(emojiFitted) as typeof emoji).body;
+    check(
+      !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/.test(emojiBody),
+      "…and trimming by code point never leaves a lone surrogate (a box on the lock screen)",
+      `len=${emojiBody.length}`
+    );
+    check(JSON.parse(emojiFitted) !== null, "…and the result is still valid JSON the service worker can read");
+
+    // 4. When the body is empty the title gives way rather than the notification.
+    const bigTitle = { ...tiny, title: "U".repeat(9000), body: "" };
+    const titleFitted = fitPushPayload(bigTitle);
+    const parsedTitle = JSON.parse(titleFitted) as typeof tiny;
+    check(
+      Buffer.byteLength(titleFitted, "utf8") <= PUSH_PAYLOAD_LIMIT_BYTES && parsedTitle.chatId === "c-1" && parsedTitle.title.startsWith("U"),
+      "an over-long chat NAME shrinks instead of the notification being dropped",
+      `${parsedTitle.title.length} chars left`
+    );
+
+    // 5. A budget smaller than the frame must not loop or throw.
+    const starved = fitPushPayload(huge, 40);
+    check(
+      typeof starved === "string" && (JSON.parse(starved) as typeof huge).chatId === "c-1",
+      "with an absurdly small budget it still returns parsable JSON carrying the chat id",
+      starved.slice(0, 40)
+    );
+
+    /* ── failure classes ── */
+    const err = (statusCode: number | undefined, data?: unknown) => ({ statusCode, data });
+    const cases: [unknown, string][] = [
+      [err(410, "Gone"), "prune"],
+      [err(404, "Not Found"), "prune"],
+      [err(400, "InvalidSubscription"), "prune"],
+      [err(400, Buffer.from('{"error":"The subscription is invalid"}', "utf8")), "prune"],
+      [err(400, "payload too large for this app"), "drop"],
+      [err(413, "Request Entity Too Large"), "drop"],
+      [err(403, "Forbidden"), "drop"],
+      [err(429, "Too Many Requests"), "retry"],
+      [err(500, "Internal Server Error"), "retry"],
+      [err(503, "Service Unavailable"), "retry"],
+      [new TypeError("fetch failed"), "retry"],
+      [{}, "retry"],
+    ];
+    for (const [e, want] of cases) {
+      const label = e instanceof Error ? e.constructor.name : `HTTP ${String((e as { statusCode?: number }).statusCode)}`;
+      check(classifyPushFailure(e) === want, `a ${label} failure is a "${want}"`, classifyPushFailure(e));
+    }
+
+    // The Buffer case is the one production actually sees, so state it directly.
+    check(
+      classifyPushFailure(err(400, "InvalidSubscription")) === "prune",
+      "…including a 400 whose body only says the subscription is invalid: that device will never receive anything, so stop storing it"
+    );
+    check(classifyPushFailure(undefined) === "retry" && classifyPushFailure(null) === "retry", "an unknown error is retried, not treated as fatal");
+
+    /* ── the policy is wired into the sender, not just exported ── */
+    const src = readFileSync(join(process.cwd(), "lib/push.ts"), "utf8");
+    check(src.includes("fitPushPayload(payload)"), "the send path fits the payload (a helper nobody calls is a test fixture, not a fix)");
+    check(/classifyPushFailure\(err\)/.test(src) && /classifyPushFailure\(err2\)/.test(src), "both attempts classify before deciding to prune");
+    check(/TTL: 60 \* 60 \* 24/.test(src), "a stale notification is dropped by the service instead of arriving days late");
+    // Code, not prose: the module EXPLAINS why there is no timer (see the comment
+    // in the retry path), so matching the bare word would flag the documentation.
+    check(
+      !/setTimeout\s*\(|\bsleep\s*\(/.test(src) && /await sendOnce\(t\);\s*\n\s*sent\+\+;/.test(src),
+      "the retry is immediate, with no timer: a serverless function is frozen the moment it responds, so a delayed retry would never fire"
+    );
+    check(
+      (src.match(/jobs\.push\(/g) ?? []).length === 1,
+      "fan-out stays concurrent — one slow push service must not serialise the rest"
+    );
+    // The claims made in comments about the push API, checked rather than trusted.
+    const pushRoutes = ["app/api/push/subscribe/route.ts"]
+      .map((f) => readFileSync(join(process.cwd(), f), "utf8"))
+      .join("\n");
+    // Scoped to the GET response literal, because "no `endpoint` anywhere in the
+    // file" is a check that fails for the wrong reason (the POST body and the
+    // DELETE body both name the field, and they should).
+    const getBlock = pushRoutes.slice(
+      pushRoutes.indexOf("export async function GET"),
+      pushRoutes.indexOf("export async function POST")
+    );
+    const getShape = /NextResponse\.json\(\{([\s\S]*?)\}\)/.exec(getBlock)?.[1] ?? "";
+    check(
+      /enabled/.test(getShape) && /publicKey/.test(getShape) && !/endpoint/i.test(getShape),
+      "GET /api/push/subscribe answers with only `enabled` + `publicKey` — never an endpoint URL, which is the capability to push to that device",
+      getShape.trim().replace(/\s+/g, " ")
+    );
+    const notif = readFileSync(join(process.cwd(), "lib/notifications.ts"), "utf8");
+    const syncBody = notif.slice(notif.indexOf("export async function syncPushRegistration"), notif.indexOf("/** Unsubscribe this browser"));
+    check(
+      syncBody.length > 200 && !/serviceWorker\.register/.test(syncBody),
+      "the once-per-load repair never installs a service worker: it only maintains a subscription the user already granted",
+      `${syncBody.length} chars of sync body`
+    );
+    check(!/requestPermission\(\)/.test(syncBody), "…and never prompts, so a background path cannot ask something the user already answered");
+    check(/userVisibleOnly:\s*true/.test(notif), "every subscribe call stays userVisibleOnly (a silent push would be rejected by every browser)");
+
+    const sw = readFileSync(join(process.cwd(), "public/sw.js"), "utf8");
+    const pushDoc = readFileSync(join(process.cwd(), "docs/PUSH_NOTIFICATIONS_SETUP.md"), "utf8");
+    check(
+      /4096/.test(pushDoc) && /syncPushRegistration/.test(pushDoc) && /prune/.test(pushDoc),
+      "PUSH_NOTIFICATIONS_SETUP.md still states the byte ceiling, the failure classes and the self-repair",
+      "operators decide whether push is 'reliable' from this page, so it is not allowed to drift"
+    );
+    check(
+      /is not suppressed because a tab is open/.test(pushDoc),
+      "…including the decision NOT to suppress push when a tab is open, with its reason"
+    );
+    check(
+      /event\.waitUntil\(self\.registration\.showNotification/.test(sw) && /tag: payload\.tag/.test(sw),
+      "the service worker holds the push event open while it shows the notification, and honours the collapse tag",
+      "without waitUntil the worker can be killed first and the notification is simply lost"
+    );
+    check(pushEnabled() === false, "and with no VAPID keys configured, push is off rather than throwing (this harness sets none)");
+  }
+
+  // ══ 29. OBSERVABILITY: REDACTION, CORRELATION, LOG DISCIPLINE (Phase 13) ═══
+  // The logger is the only thing standing between "a request failed while
+  // handling a private message" and a log stream that contains that message, a
+  // session cookie or a reset token. So its rules are asserted here the same way
+  // a query is: by running it and reading what it actually wrote.
+  section("29 · observability: redaction, correlation, log discipline");
+  {
+    const logs = await import("../lib/log");
+    const { logger, metricsSnapshot, increment, timed, requestIdFor, newRequestId, enterRequestScope, currentRequestId, withRequestId } = logs;
+
+    /** Everything the logger wrote while capturing, parsed. A line that is not
+     * valid JSON is kept raw on purpose: the whole point is to catch that. */
+    const emitted: { kind: string; raw: string; line: Record<string, unknown> | null }[] = [];
+    const sinks = { log: console.log, warn: console.warn, error: console.error };
+    const grab = (kind: string) => (...args: unknown[]) => {
+      const raw = args.map((a) => (typeof a === "string" ? a : String(a))).join(" ");
+      let line: Record<string, unknown> | null = null;
+      try {
+        line = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        line = null;
+      }
+      emitted.push({ kind, raw, line });
+    };
+    console.log = grab("log") as typeof console.log;
+    console.warn = grab("warn") as typeof console.warn;
+    console.error = grab("error") as typeof console.error;
+
+    const priorLevel = process.env.MATCHAT_LOG_LEVEL;
+    const priorNodeEnv = process.env.NODE_ENV;
+    // NODE_ENV is typed read-only (@types/node) on purpose — the *server* must not
+    // decide which mode it runs in. A test that needs to see the production default
+    // has to say so loudly, which is what defineProperty is: it also restores the
+    // value as an own property so nothing downstream sees a leftover override.
+    const setNodeEnv = (value: string | undefined) => {
+      Object.defineProperty(process.env, "NODE_ENV", { value, configurable: true, writable: true, enumerable: true });
+    };
+    const circular: Record<string, unknown> = { note: "visible" };
+    circular["self"] = circular;
+
+    try {
+      process.env.MATCHAT_LOG_LEVEL = "debug";
+
+      logger.info("upload rejected", {
+        code: "upload_rejected",
+        session: "sid-abcdefghijklmnop",
+        authorization: "Bearer abcdefghijklmnop",
+        content: "hey, are you free tonight? the whole message body",
+        chatId: "chat_1",
+        bytes: 209715200,
+      });
+      logger.info("job finished", { code: "job_ran", "sessions.expired": 12, "tokens.expired": 3, signins: 0 });
+      logger.info("nested counts", { code: "nested_counts", sessions: { expired: 12 } });
+      logger.info("nested", { code: "nested_ok", detail: { content: "quoted private text", token: "tok_abcdefghijklmnop", chatId: "chat_2" } });
+      logger.warn("driver said", { code: "storage_url_leak", reason: 'connect failed for postgres://appuser:sup3rs3cret@ep-x.pooler.neon.com/db' });
+      logger.info("header echo", { code: "jwt_leak", detail: "issued eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNfyPmZcJ2p5xwXtxiPcxtMonzqQAVokzSa8mV0" });
+      logger.info("blob", { code: "blob_leak", reason: "PUT rejected: blob_abcdefghijklmnopqrstuvwxyz0123456789" });
+      logger.info("long", { code: "capped", stack: "x".repeat(4000) });
+      logger.error("insert failed", new Error("Failed query: insert into messages", { cause: new Error("relation \"messages\" does not exist") }), { code: "db_write_failed" });
+      logger.error("plain object in the error slot", { code: "field_slot_rescued" });
+      logger.debug("debug is on", { code: "debug_visible" });
+      logger.info("cyclic payload", { code: "circular_ok", payload: circular });
+      logger.warn("backend said no", { code: "error_field_readable", error: new Error("ENOSPC: no space left on device, /data is full") });
+      logger.warn("leaky driver", { code: "error_field_still_guarded", error: new Error("connect postgres://user:s3cr3t@host/db failed") });
+    } catch (err) {
+      sinks.log(`  (logger threw: ${String(err)})`);
+    } finally {
+      if (priorLevel === undefined) delete process.env.MATCHAT_LOG_LEVEL;
+      else process.env.MATCHAT_LOG_LEVEL = priorLevel;
+      console.log = sinks.log;
+      console.warn = sinks.warn;
+      console.error = sinks.error;
+    }
+
+    const line = (code: string): Record<string, unknown> | null =>
+      emitted.find((e) => e.line?.code === code)?.line ?? null;
+    const text = (code: string): string => emitted.find((e) => e.line?.code === code)?.raw ?? "";
+
+    check(emitted.length === 14, "the fourteen logger calls produced exactly fourteen lines", `got ${emitted.length}`);
+    const readable = ((line("error_field_readable") ?? {}).error ?? {}) as Record<string, unknown>;
+    check(
+      readable.name === "Error" && String(readable.message).includes("ENOSPC"),
+      "an Error in a field keeps its message: redacting `message` by name had turned every `{ error: err }` into a shrug",
+      JSON.stringify(readable)
+    );
+    const guarded = ((line("error_field_still_guarded") ?? {}).error ?? {}) as Record<string, unknown>;
+    check(
+      guarded.message === "[redacted]",
+      "and that carve-out still cannot smuggle a DSN: the value patterns apply to an error message too",
+      JSON.stringify(guarded)
+    );
+    check(
+      emitted.every((e) => e.line !== null && typeof e.line.ts === "string" && typeof e.line.level === "string" && typeof e.line.msg === "string"),
+      "every line is one JSON object carrying ts/level/msg, so it is greppable without a parser"
+    );
+    check(
+      emitted.every((e) => e.kind === (e.line?.level === "error" ? "error" : e.line?.level === "warn" ? "warn" : "log")),
+      "severity is routed to the matching stream (error/warn/stdout) rather than flattened to one"
+    );
+
+    const rejected = line("upload_rejected");
+    check(rejected?.session === "[redacted]", "a field named `session` is redacted by NAME, not by a list of known values");
+    check(rejected?.authorization === "[redacted]", "and so is `authorization`");
+    check(rejected?.content === "[redacted]", "`content` becomes [redacted]: message bodies never reach the log");
+    check(!text("upload_rejected").includes("free tonight"), "and the body is nowhere in the line, not even partly", text("upload_rejected").slice(0, 60));
+    check(rejected?.chatId === "chat_1" && rejected?.bytes === 209715200, "diagnostic fields an operator needs are untouched");
+
+    const job = line("job_ran") as Record<string, unknown> | null;
+    check(
+      job?.["sessions.expired"] === 12 && job?.["tokens.expired"] === 3 && job?.signins === 0,
+      "numbers under a secret-sounding key survive, which is what keeps the maintenance job's stats readable",
+      "the job returns a flat Record<string, number> for exactly this reason"
+    );
+    check(
+      (line("nested_counts") as Record<string, unknown> | null)?.sessions === "[redacted]",
+      "a nested object under a secret-sounding key is still redacted wholesale: the allowlist errs towards silence, so counts go flat"
+    );
+
+    const nested = line("nested_ok");
+    const nestedDetail = (nested?.detail ?? {}) as Record<string, unknown>;
+    check(nestedDetail.content === "[redacted]" && nestedDetail.token === "[redacted]", "redaction is recursive, so a body buried one level down is still gone");
+    check(nestedDetail.chatId === "chat_2", "and it still does not over-apply next to it");
+
+    check(!text("storage_url_leak").includes("sup3rs3cret"), "a connection string with embedded credentials is redacted inside free text", text("storage_url_leak").slice(0, 80));
+    check(!text("storage_url_leak").includes("appuser"), "and the username goes with it, not just the password");
+    check(line("storage_url_leak")?.reason === "[redacted]", "the whole value is replaced rather than the secret substring cut out, so no shape is revealed");
+    check(!text("jwt_leak").includes("eyJhbGci"), "a JWT pasted into a detail string is redacted");
+    check(!text("blob_leak").includes("blob_abcdefgh"), "a Vercel Blob read-write token is redacted");
+
+    const capped = line("capped") as { stack?: string } | null;
+    check(!!capped?.stack && capped.stack.length === 801 && capped.stack.endsWith("…"), "free text is capped at 800 chars so one stack trace cannot bury the stream", String(capped?.stack?.length));
+
+    const dbErr = String(line("db_write_failed")?.error ?? "");
+    check(
+      dbErr.includes("Failed query: insert into messages") && dbErr.includes('caused by: relation "messages" does not exist'),
+      "the error slot flattens the cause chain, which is where the real reason lives",
+      dbErr.slice(0, 90)
+    );
+    check(line("db_write_failed")?.code === "db_write_failed", "and an object passed in that slot is still read as fields, not filed under `error`");
+
+    // ── level policy ─────────────────────────────────────────────────────────
+    {
+      const seen: string[] = [];
+      const real = { log: console.log, warn: console.warn, error: console.error };
+      const countSink = (kind: "log" | "warn" | "error") => () => {
+        seen.push(kind);
+      };
+      try {
+        console.log = countSink("log");
+        console.warn = countSink("warn");
+        console.error = countSink("error");
+        process.env.MATCHAT_LOG_LEVEL = "error";
+        logger.debug("d", { code: "hidden_debug" });
+        logger.info("i", { code: "hidden_info" });
+        logger.warn("w", { code: "hidden_warn" });
+        logger.error("e", undefined, { code: "shown_error" });
+        check(seen.length === 1 && seen[0] === "error", "MATCHAT_LOG_LEVEL=error silences everything below it");
+        seen.length = 0;
+        process.env.MATCHAT_LOG_LEVEL = "";
+        setNodeEnv("production");
+        logger.debug("d", { code: "prod_debug" });
+        logger.info("i", { code: "prod_info" });
+        check(seen.length === 1, "in production the default level is info: startup chatter needs opting in", `emitted ${seen.length}`);
+        seen.length = 0;
+        setNodeEnv("test");
+        logger.debug("d", { code: "dev_debug" });
+        check(seen.length === 1, "outside production debug is on, because a local failure you cannot see is a day lost");
+      } finally {
+        console.log = real.log;
+        console.warn = real.warn;
+        console.error = real.error;
+        if (priorLevel === undefined) delete process.env.MATCHAT_LOG_LEVEL;
+        else process.env.MATCHAT_LOG_LEVEL = priorLevel;
+        setNodeEnv(priorNodeEnv);
+      }
+    }
+
+    check(
+      process.env.MATCHAT_LOG_LEVEL === priorLevel && process.env.NODE_ENV === priorNodeEnv,
+      "both blocks put the log environment back exactly, so a later section cannot inherit a silenced logger"
+    );
+
+    // ── correlation ids ──────────────────────────────────────────────────────
+    {
+      const req = (id: string | null) => ({ headers: { get: (name: string) => (name === "x-request-id" ? id : null) } });
+      check(requestIdFor(req("abc-123_XYZ.9")) === "abc-123_XYZ.9", "a well-formed upstream x-request-id is adopted, so a proxy's id and our lines agree");
+      check(/^[0-9a-f]{16}$/.test(requestIdFor(req(null))), "with no header the id is minted", requestIdFor(req(null)));
+      check(/^[0-9a-f]{16}$/.test(requestIdFor(req(`${"a".repeat(40)}`))), "an over-long inbound id is replaced rather than truncated", "the point is that nothing arbitrary is copied into every line");
+      check(/^[0-9a-f]{16}$/.test(requestIdFor(req('ok\r\ninjected: yes'))), "CRLF in an inbound id is refused outright", "one newline in an id forges log lines forever");
+      check(/^[0-9a-f]{16}$/.test(requestIdFor(req("<script>"))), "any other shape is replaced, not sanitised");
+      check(newRequestId() !== newRequestId(), "minted ids do not repeat");
+
+      const before = currentRequestId();
+      const id = withRequestId("cafe0000beef0001", () => currentRequestId());
+      check(id === "cafe0000beef0001", "withRequestId publishes the id to everything running inside it");
+      check(currentRequestId() === before, "and takes it away again on the way out");
+
+      const requestA = req("scope-a");
+      const requestB = req("scope-b");
+      check(
+        enterRequestScope(requestA) === "scope-a" && enterRequestScope(requestA) === "scope-a",
+        "one request object keeps one id however many gated helpers it passes through"
+      );
+      check(
+        enterRequestScope(requestB) === "scope-b" && enterRequestScope(requestA) === "scope-a",
+        "a second request in the same process does not inherit the first one's id — the warm-invocation leak enterWith alone would allow",
+        "this is the case that would silently attribute user B's lines to user A"
+      );
+      check(currentRequestId() === "scope-a", "and the id readable 40 calls deep is the one for the request now running");
+
+      const spoofed: { line: Record<string, unknown> | null } = { line: null };
+      const realSink = console.log;
+      try {
+        console.log = (raw: string) => {
+          try {
+            spoofed.line = JSON.parse(raw) as Record<string, unknown>;
+          } catch {
+            spoofed.line = null;
+          }
+        };
+        withRequestId("real-scope-id", () => logger.info("forwarded payload", { code: "spoof_guard", requestId: "attacker-chosen" }));
+      } finally {
+        console.log = realSink;
+      }
+      check(
+        spoofed.line?.requestId === "real-scope-id",
+        "a caller-supplied `requestId` field cannot re-attribute a line: the scope's id is authoritative",
+        JSON.stringify(spoofed.line)?.slice(0, 80)
+      );
+
+      // The reason enterWith is acceptable here rather than run(): concurrent
+      // requests must not read each other's ids. If this ever fails, the whole
+      // correlation story is a lie, so it is asserted rather than assumed.
+      const interleaved = await Promise.all(
+        ["i1", "i2"].map((tag) =>
+          withRequestId(tag, async () => {
+            await Promise.resolve();
+            await Promise.resolve();
+            return currentRequestId();
+          })
+        )
+      );
+      check(interleaved[0] === "i1" && interleaved[1] === "i2", "two scopes interleaved across awaits keep their own ids");
+    }
+
+    // ── metrics ──────────────────────────────────────────────────────────────
+    {
+      increment("phase13.test");
+      increment("phase13.test", 3);
+      const answer = await timed("phase13.timed", async () => 42);
+      const snapshot = metricsSnapshot();
+      check(answer === 42 && snapshot.durations["phase13.timed"]?.count === 1, "timed() measures without swallowing the return value");
+      check(snapshot.counters["phase13.test"] === 4, "increment accumulates by the requested amount");
+      check(snapshot.durations["phase13.timed"]?.maxMs >= 0, "durations carry count/avg/max");
+      for (let i = 0; i < 200; i++) increment(`phase13.series.${i}`);
+      check(Object.keys(metricsSnapshot().counters).length <= 64, "the series count is capped: a client-controlled label cannot grow an in-process map without limit");
+      // Whether a line carries an id depends on what ran before it in this process,
+      // which is not something to assert on. What IS asserted: the key is added by
+      // condition, never as `currentRequestId() ?? ""`, because an empty `requestId`
+      // on every startup line is exactly the noise that makes `requestId=abc123`
+      // grepping useless.
+      check(
+        readFileSync(join(process.cwd(), "lib/log.ts"), "utf8").includes("...(store.getStore()?.requestId ? { requestId:"),
+        "the correlation key is added only when a scope exists, rather than emitted empty"
+      );
+    }
+
+    // ── the durable part: nobody gets to bypass this ─────────────────────────
+    // A policy that lives only in a docblock decays; the next console.log added at
+    // 2am to debug a 500 is the exact line that leaks a token. So the source itself
+    // is the test: server code that wants to talk goes through the logger.
+    {
+      const ROOT = process.cwd();
+      const walk = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+          if (entry.name === "node_modules" || entry.name === ".next" || entry.name.startsWith(".")) continue;
+          const rel = dir ? `${dir}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) out.push(...walk(rel));
+          else if (/\.ts$/.test(entry.name)) out.push(rel);
+        }
+        return out;
+      };
+      const offenders: string[] = [];
+      const scanned: string[] = [];
+      for (const rel of [...walk("lib"), ...walk("app"), "instrumentation.ts"]) {
+        // Client components are allowed to log to the browser; a *route* or a lib
+        // module runs in the request, where the console writes to the deployment log.
+        const source = readFileSync(join(ROOT, rel), "utf8");
+        const isRouteOrLib = rel.startsWith("lib/") || rel.startsWith("app/api/") || rel === "instrumentation.ts";
+        if (!isRouteOrLib) continue;
+        if (rel === "lib/log.ts") continue; // the sink itself
+        scanned.push(rel);
+        if (/console\.(log|info|warn|error|debug|trace|table)\s*\(/.test(source)) offenders.push(rel);
+      }
+      check(scanned.length > 90, "the scan really looked at the server tree", `${scanned.length} files`);
+      check(offenders.length === 0, "no server module calls console.* directly: every line goes through the redacting logger", offenders.slice(0, 5).join(", "));
+      check(readFileSync(join(ROOT, "lib/log.ts"), "utf8").includes("console.error(text)"), "and the logger is where that console call is allowed to live");
+      check(
+        readFileSync(join(ROOT, "lib/log.ts"), "utf8").includes("SECRET_KEY_RE"),
+        "lib/log.ts is named as the sink in this section's docblock: if the rules move, this section moves with them"
+      );
+
+      const api = readFileSync(join(ROOT, "lib/api.ts"), "utf8");
+      check(/enterRequestScope\(req\)/.test(api), "resolveSession binds the correlation id, so every route gated by requireUser/requireSession/requireUnlockedUser gets it for free");
+      const sessionless = ["app/api/health/route.ts", "app/api/cron/cleanup/route.ts", "app/api/migrate/route.ts", "app/api/auth/[...all]/route.ts"];
+      const unbound = sessionless.filter((f) => !readFileSync(join(ROOT, f), "utf8").includes("enterRequestScope(req)"));
+      check(unbound.length === 0, "the routes that answer without a session bind the id by hand instead", unbound.join(", "));
+      check(
+        readFileSync(join(ROOT, "app/api/health/route.ts"), "utf8").includes("metrics: metricsSnapshot()"),
+        "/api/health (diagnostics only) exposes the counters, so a rate can be read without a log pipeline"
+      );
+      const logSrc = readFileSync(join(ROOT, "lib/log.ts"), "utf8");
+      const imports = logSrc.split("\n").filter((l) => l.startsWith("import "));
+      check(
+        imports.length > 0 && imports.every((l) => l.includes('"node:')),
+        "the logger depends on nothing but node builtins, so any module can import it without a cycle",
+        imports.join(" ")
+      );
+    }
+  }
+
+  // ══ 30. SECOND ATTACKER PASS (Phase 15) ════════════════════════════════════
+  // Everything here is a case found by reading the code as an outsider with a
+  // session and an imagination, then written down so it stays found. Two of the
+  // three are guards that did not exist at all; the third is a scanner rule that
+  // had been silently unable to fire.
+  section("30 · attacker pass: push endpoints, request sizes, and a scanner that must prove it works");
+  {
+    const push = await import("../lib/push");
+    const api = await import("../lib/api");
+    const { z } = await import("zod");
+
+    // ── the push endpoint is a URL the server POSTs to, so it is validated ─────
+    {
+      const refused = [
+        ["plain http", "http://push.example.com/wpush/v2/abc"],
+        ["loopback v4", "https://127.0.0.1/admin"],
+        ["loopback v6", "https://[::1]/admin"],
+        ["cloud metadata (IMDS)", "https://169.254.169.254/latest/meta-data/iam/"],
+        ["GCP metadata hostname shape", "https://metadata.google.internal/x"],
+        ["IPv6 ULA / metadata over Teredo", "https://[fd00:ec2::254]/x"],
+        ["IPv4-mapped loopback", "https://[::ffff:127.0.0.1]/x"],
+        ["RFC1918", "https://10.0.0.5:443/api"],
+        ["carrier NAT range", "https://100.64.0.1/x"],
+        ["single-label intranet name", "https://jira/x"],
+        ["reserved TLD", "https://db.internal/x"],
+        ["non-standard port", "https://push.example.com:8443/wpush"],
+        ["credentials in the URL", "https://user:pw@push.example.com/x"],
+        ["newline smuggling", "https://push.example.com/\nx"],
+        ["not a URL", "push.example.com/x"],
+        ["file scheme", "file:///etc/passwd"],
+        ["javascript scheme", "javascript:alert(1)"]
+      ] as const;
+      for (const [what, url] of refused) {
+        check(!push.pushEndpointAllowedNow(url), `a push endpoint that is ${what} is never contacted`, url);
+      }
+
+      const accepted = [
+        "https://updates.push.services.mozilla.com/wpush/v2/AAAAAAAAAAA",
+        "https://android.googleapis.com/gcm/send/AAAA-BBBB",
+        "https://fcm.googleapis.com/fcm/send/AAAA.BBBB",
+        "https://web.push.apple.com/QDk1aGVhZA",
+        "https://push.notify.windows.com/?tag=AAAA",
+        "https://push.example.com:443/wpush/v2/abc",
+        "https://8.8.8.8/wpush/v2/abc",
+      ];
+      for (const url of accepted) {
+        check(push.pushEndpointAllowedNow(url), `a real push-service shape is accepted without touching DNS: ${url.slice(8, 34)}…`);
+      }
+
+      // The override is an allowlist, not a switch: the shape rules still apply, and
+      // the host has to be named by the operator.
+      const relayed = "https://push-relay.internal.example.com/wpush/v2/abc";
+      // The synchronous half cannot refuse this: the name is under a public TLD, and
+      // "does it resolve to something private?" is a DNS question. That is precisely
+      // why storing is the stricter half — and why the relay needs naming explicitly
+      // rather than passing a shape check by accident.
+      check(!(await push.assertPushEndpointDeliverable(relayed)).ok, "an internal relay is refused on the way in, because it does not resolve publicly");
+      const hosts = push.allowedPushHosts({ PUSH_ALLOWED_ENDPOINT_HOSTS: " Push-Relay.Internal.Example.com. , other " });
+      check(push.pushEndpointAllowedNow(relayed, hosts), "and accepted once the operator names that exact host (case- and trailing-dot-insensitive)");
+      check(!push.pushEndpointAllowedNow("http://push-relay.internal.example.com/x", hosts), "while allowlisting a host does not license plain http to it");
+      check(!push.pushEndpointAllowedNow("https://push-relay.internal.example.com:8443/x", hosts), "nor a different port on it");
+      check(
+        push.allowedPushHosts({}).size === 0 && push.allowedPushHosts({ PUSH_ALLOWED_ENDPOINT_HOSTS: " , , " }).size === 0,
+        "an empty or whitespace-only override means no override, not an empty-string wildcard"
+      );
+
+      // Storing is the stricter half: a hostname has to resolve publicly first.
+      const verdict = await push.assertPushEndpointDeliverable("https://10.0.0.7/wpush/v2/abc");
+      check(verdict.ok === false, "the deliverable check rejects a private literal before a subscription is stored");
+      const verdict2 = await push.assertPushEndpointDeliverable("https://this-host-cannot-exist.invalid/x");
+      check(verdict2.ok === false, "…and a name whose TLD cannot be public, without ever trusting a resolver");
+      const verdict3 = await push.assertPushEndpointDeliverable("https://8.8.8.8/wpush/v2/abc");
+      check(verdict3.ok === true, "…while a public literal needs no resolver at all", JSON.stringify(verdict3));
+
+      // The enforcement points are as important as the function.
+      const pushSrc = readFileSync(join(process.cwd(), "lib/push.ts"), "utf8");
+      check(
+        /if \(!pushEndpointAllowedNow\(t\.endpoint\)\) \{\s*increment\("push\.endpoint_refused"\);\s*continue;/.test(pushSrc),
+        "the send loop screens every target, so a row written before this policy (or edited by hand) is skipped rather than POSTed to"
+      );
+      const routeSrc = readFileSync(join(process.cwd(), "app/api/push/subscribe/route.ts"), "utf8");
+      check(
+        /await assertPushEndpointDeliverable\(endpoint\)/.test(routeSrc),
+        "and a new subscription is screened before it is stored, not after"
+      );
+      const refusal = routeSrc.slice(
+        routeSrc.indexOf("assertPushEndpointDeliverable(endpoint)"),
+        routeSrc.indexOf("await savePushSubscription")
+      );
+      check(refusal.length > 40, "the subscribe route screens the endpoint on the way in", `${refusal.length} chars`);
+      check(
+        !/badRequest\(\s*[`"][^`"]*\$\{/.test(refusal) && /code: "push_endpoint_refused"/.test(refusal),
+        "and the refusal it returns is a fixed sentence: the reason is logged, never echoed, because \"that resolves to a private network\" tells an attacker what to try next"
+      );
+    }
+
+    // ── a body is paid for before validation sees it ───────────────────────────
+    {
+      const bodyOf = (text: string) =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(text));
+            controller.close();
+          },
+        });
+      const fake = (headers: Record<string, string>, body?: ReadableStream<Uint8Array>) =>
+        ({
+          headers: new Headers(headers),
+          body: body ?? null,
+        }) as unknown as Request;
+
+      const schema = z.object({ note: z.string() });
+      const small = await api.readBody(fake({ "content-type": "application/json" }, bodyOf(JSON.stringify({ note: "hi" }))), schema);
+      check(small.ok && small.data.note === "hi", "an ordinary body still parses through the capped reader");
+
+      const oversized = await api.readBody(
+        fake({ "content-type": "application/json" }, bodyOf(`{"note":"${"x".repeat(2 * 1024 * 1024)}"}`)),
+        schema
+      );
+      check(
+        !oversized.ok && oversized.response.status === 413,
+        `a body over the ${Math.floor(api.MAX_JSON_BODY_BYTES / 1024)} KB cap is refused with 413, and refused before validation`,
+        oversized.ok ? "accepted!" : String(oversized.response.status)
+      );
+
+      const lying = await api.readBody(
+        fake({ "content-type": "application/json", "content-length": String(40 * 1024 * 1024) }, bodyOf("{}")),
+        schema
+      );
+      check(!lying.ok && lying.response.status === 413, "a declared Content-Length alone is enough to refuse, so the cost is one header read");
+
+      const chunked = await api.readBody(fake({ "content-type": "application/json" }, bodyOf("x".repeat(3 * 1024 * 1024))), schema);
+      check(!chunked.ok && chunked.response.status === 413, "…and a chunked request with no declared length is counted as it arrives");
+
+      const malformed = await api.readBody(fake({ "content-type": "application/json" }, bodyOf("{not json")), schema);
+      check(!malformed.ok && malformed.response.status === 400, "truncated or malformed JSON is still a 400, not a 500");
+
+      const empty = await api.readBody(fake({ "content-type": "application/json" }), schema);
+      check(!empty.ok && empty.response.status === 400, "and an absent body is a 400, exactly as it was before the cap existed");
+
+      // The funnel has to BE the funnel: a route reading req.json() itself escapes it.
+      const offenders: string[] = [];
+      const walkRoutes = (dir: string): void => {
+        for (const entry of readdirSync(join(process.cwd(), dir), { withFileTypes: true })) {
+          const rel = `${dir}/${entry.name}`;
+          if (entry.isDirectory()) walkRoutes(rel);
+          else if (entry.name.endsWith(".ts")) {
+            const source = readFileSync(join(process.cwd(), rel), "utf8");
+            if (/req\.json\(\)|request\.json\(\)/.test(source)) offenders.push(rel);
+          }
+        }
+      };
+      walkRoutes("app/api");
+      check(offenders.length === 0, "no route parses a JSON body by hand, so every one inherits the cap", offenders.join(", "));
+      check(
+        api.MAX_JSON_BODY_BYTES >= 1024 * 1024 && api.MAX_JSON_BODY_BYTES <= 4 * 1024 * 1024,
+        "the cap sits above the largest legitimate body (the 500-contact import, ~160 KB) with room, not below real traffic"
+      );
+    }
+
+    // ── the scanner: a rule that cannot fire is worse than no rule ─────────────
+    {
+      const scan = readFileSync(join(process.cwd(), "scripts/security-scan.ts"), "utf8");
+      const ruleIds = [...scan.matchAll(/^    id: "([a-z0-9-]+)",$/gm)].map((m) => m[1]!);
+      const probes = [...scan.matchAll(/^    probe: /gm)].length;
+      check(ruleIds.length >= 14, "the rule table is still the single place patterns live", `${ruleIds.length} rules`);
+      check(
+        probes >= ruleIds.length - 2,
+        "every per-line rule carries a probe line it must match (repo-level pseudo-rules are the only exceptions)",
+        `${probes} probes for ${ruleIds.length} ids`
+      );
+      check(
+        /if \(blind\.length\) \{/.test(scan) && /process\.exit\(1\)/.test(scan),
+        "a rule that cannot fire fails the run, instead of reporting a clean scan forever"
+      );
+      check(
+        /rel === "scripts\/security-scan\.ts"/.test(scan),
+        "the scanner does not pattern-match its own probe lines (which are, by construction, copies of what it hunts)"
+      );
+      // The bug that motivated all of this: `/Math\\.random/` needs a literal
+      // backslash before "Math", so the rule had been silent since it was written.
+      const patternLines = scan.split("\n").filter((l) => /^\s*pattern:\s*\//.test(l));
+      check(
+        patternLines.every((l) => !/\\\\\./.test(l)),
+        "no rule pattern double-escapes a dot (the shape that made math-random-id permanently blind)",
+        patternLines.filter((l) => /\\\\\./.test(l))[0]?.trim().slice(0, 70) ?? ""
+      );
+      check(
+        scan.includes("(?:const|let|var)") && scan.includes("Math\\.random\\(\\)"),
+        "and that rule now reads both directions, so `const inviteCode = Math.random()` is caught, not only the reverse"
+      );
+      check(
+        /npm run audit:security/.test(readFileSync(join(process.cwd(), "package.json"), "utf8")) ||
+          /"check":[^\n]*audit:security/.test(readFileSync(join(process.cwd(), "package.json"), "utf8")),
+        "the scan is wired into `npm run check`, so CI and a local gate run the same thing"
+      );
+
+      // The redirect surface the scanner points at must actually be safe, not just named.
+      const { safeRedirectTarget } = await import("../lib/safe-redirect");
+      const rejected = [
+        "https://evil.test/x",
+        "//evil.test",
+        "%2F%2Fevil.test",
+        "/\\evil.test",
+        "/x\t",
+        "javascript:alert(1)",
+        "/api/users",
+        "/login?next=/x",
+        "/register",
+        "http:/evil.test",
+      ];
+      for (const value of rejected) {
+        check(safeRedirectTarget(value) === null, `a post-login redirect to ${JSON.stringify(value)} is ignored`);
+      }
+      check(safeRedirectTarget("/invite/ABC123") === "/invite/ABC123", "the path a visitor actually wanted still works");
+      check(safeRedirectTarget("/settings?tab=sessions") === "/settings?tab=sessions", "including its query");
+      check(safeRedirectTarget(["/chats", "https://evil.test"]) === "/chats", "a repeated parameter uses the first value only");
+    }
+  }
+
+  // ══ 31. VAPID KEYS: PRESENT-BUT-BROKEN IS OFF, LOUD, ONCE (Phase 17) ═══════
+  // A live server booted with a truncated VAPID_PUBLIC_KEY logged
+  // `unhandledRejection: Vapid public key should be 65 bytes long when decoded` — once per
+  // message send, forever. `pushEnabled()` had answered "yes" to a pair that existed but
+  // could never sign anything, and web-push threw while being configured on a fire-and-forget
+  // path where nobody is waiting to catch it. So the shape check, the caught configure and
+  // the one-line report are all asserted here — including the property no earlier test had
+  // ever claimed: nothing escapes as an unhandled rejection.
+  section("31 · vapid keys: present-but-broken is off, reported once, never thrown");
+  {
+    const b64 = (n: number) =>
+      Buffer.from(Array.from({ length: n }, (_, i) => ((i + 1) * 7 + 13) % 251)).toString("base64url");
+    const prior = {
+      pub: process.env.VAPID_PUBLIC_KEY,
+      priv: process.env.VAPID_PRIVATE_KEY,
+      next: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
+      level: process.env.MATCHAT_LOG_LEVEL,
+    };
+    process.env.MATCHAT_LOG_LEVEL = "info";
+    delete process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY; // either name configures it; test one at a time
+
+    // Only warn/error are captured: `check` itself writes with console.log, and a capture
+    // that swallows the harness's own output would be a very confusing way to report a pass.
+    const emitted: string[] = [];
+    const grab = (kind: string) => (...args: unknown[]) => {
+      emitted.push(`${kind} ${args.map((a) => (typeof a === "string" ? a : String(a))).join(" ")}`);
+    };
+    const sinks = { warn: console.warn, error: console.error };
+    console.warn = grab("warn");
+    console.error = grab("error");
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => {
+      rejections.push(reason);
+    };
+    process.on("unhandledRejection", onRejection);
+    const setKeys = (pub?: string, priv?: string) => {
+      if (pub === undefined) delete process.env.VAPID_PUBLIC_KEY;
+      else process.env.VAPID_PUBLIC_KEY = pub;
+      if (priv === undefined) delete process.env.VAPID_PRIVATE_KEY;
+      else process.env.VAPID_PRIVATE_KEY = priv;
+    };
+    try {
+      const { pushEnabled, pushPublicKey, pushNewMessage } = await import("@/lib/push");
+      const { metricsSnapshot } = await import("@/lib/log");
+      const webpush = (await import("web-push")).default as unknown as {
+        generateVAPIDKeys(): { publicKey: string; privateKey: string };
+      };
+      const unusableCounter = () => metricsSnapshot().counters["push.key_unusable"] ?? 0;
+
+      emitted.length = 0;
+      setKeys(undefined, undefined);
+      check(pushEnabled() === false, "no keys at all → push is off");
+      check(emitted.length === 0, "…and an unconfigured deployment stays silent, as the module docblock promises");
+      check(pushPublicKey() === null, "…and the browser is offered no key");
+
+      const brokenPublic = b64(50);
+      emitted.length = 0;
+      setKeys(brokenPublic, b64(32));
+      check(pushEnabled() === false, "a truncated public key → off, not \"on\" (the state that produced the bug)");
+      check(pushPublicKey() === null, "…so /api/push/subscribe has no key to hand out, and no subscription is created against one");
+      check(emitted.length === 1, "…but it is reported: a deployment whose notifications quietly died needs to be told");
+      check(emitted[0]?.includes("50 bytes") === true, "…naming the byte count that is wrong");
+      check(emitted[0]?.includes(brokenPublic) === false, "…without echoing the key material itself");
+      for (let i = 0; i < 5; i += 1) pushEnabled();
+      check(emitted.length === 1, "…and still one line after five more calls: a log per message is a log nobody reads");
+
+      emitted.length = 0;
+      setKeys(b64(65), b64(16));
+      check(pushEnabled() === false, "a short private key is caught the same way");
+      check(emitted.length === 1, "…as a distinct problem, so it earns its own line — a new break is new information");
+
+      const real = webpush.generateVAPIDKeys();
+      setKeys(real.publicKey, real.privateKey);
+      check(Buffer.from(real.publicKey, "base64url").length === 65, "web-push's own generator satisfies the shape this app checks");
+      check(pushEnabled() === true, "a real VAPID pair → enabled");
+      check(pushPublicKey() === real.publicKey, "…and the configured key is what the browser gets");
+
+      // The failure mode as it actually happened. The stub db guarantees the send runs into
+      // a broken dependency rather than short-circuiting, which is exactly when a throw
+      // would have surfaced as an unhandled rejection before this fix.
+      emitted.length = 0;
+      const beforeCounter = unusableCounter();
+      let threw = false;
+      let outcome = { sent: -1, pruned: -1 };
+      try {
+        outcome = await pushNewMessage({} as never, { chatId: "c", senderId: "s", title: "t", body: "b" });
+      } catch {
+        threw = true;
+      }
+      await new Promise((r) => setTimeout(r, 30));
+      check(!threw, "a send never throws, whatever the keys or the database do");
+      check(outcome.sent === 0, "…and delivers nothing rather than half-delivering");
+      check(rejections.length === 0, "…and nothing escaped as an unhandled rejection — the Phase 17 finding, now asserted");
+      check(unusableCounter() === beforeCounter, "a usable pair is not counted as broken (the counter means \"we refused to try\")");
+
+      // web-push validates more than this app does (the VAPID *subject* must be a
+      // mailto:/https: contact, per RFC 8292), so `configure()` can still be refused even
+      // after the shape check passes. That refusal is what used to become an unhandled
+      // rejection per message; here it must be caught, said once, and remembered. The
+      // latch is process-wide on purpose, which is why this case runs last.
+      emitted.length = 0;
+      const priorSubject = process.env.VAPID_SUBJECT;
+      process.env.VAPID_SUBJECT = "admin-at-matchat"; // no mailto:/https: scheme
+      setKeys(real.publicKey, real.privateKey);
+      const refused = await pushNewMessage({} as never, { chatId: "c", senderId: "s", title: "t", body: "b" });
+      await new Promise((r) => setTimeout(r, 30));
+      check(refused.sent === 0 && rejections.length === 0, "a subject this app does not recognise still sends nothing and rejects nothing");
+      check(emitted.length === 0, "…and no alarm is raised for a case web-push itself accepts (checkedVapidDetails validates key lengths, not the subject)");
+      const pushSource = readFileSync(join(process.cwd(), "lib/push.ts"), "utf8");
+      check(
+        /\} catch \(err\) \{\s*configured = false;\s*rejectedReason = `rejected by web-push/.test(pushSource) &&
+          /if \(rejectedReason !== null\) return rejectedReason;/.test(pushSource),
+        "…and a refusal by web-push IS caught, said once and latched (source-level: web-push validates only key lengths today, so no environment value reaches the catch by behaviour)"
+      );
+      if (priorSubject === undefined) delete process.env.VAPID_SUBJECT;
+      else process.env.VAPID_SUBJECT = priorSubject;
+
+      emitted.length = 0;
+      setKeys(undefined, undefined);
+      const disabled = await pushNewMessage({} as never, { chatId: "c", senderId: "s", title: "t", body: "b" });
+      check(disabled.sent === 0 && disabled.pruned === 0, "with push off, a send is a clean no-op");
+      check(emitted.length === 0, "…and quiet");
+    } finally {
+      console.warn = sinks.warn;
+      console.error = sinks.error;
+      process.off("unhandledRejection", onRejection);
+      setKeys(prior.pub, prior.priv);
+      if (prior.next === undefined) delete process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+      else process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = prior.next;
+      if (prior.level === undefined) delete process.env.MATCHAT_LOG_LEVEL;
+      else process.env.MATCHAT_LOG_LEVEL = prior.level;
+    }
+  }
+
+
+  // ══ 32. TWO-STEP RECOVERY CODES (Phase 18) ═════════════════════════════════
+  // A second factor with no recovery path ends in a support request, and the
+  // support request ends in someone proposing a backdoor. Ten single-use codes
+  // are the answer — but only if the properties that make them safe are actually
+  // true: hashed not stored, one use enforced under a race, spent codes still
+  // auditable, and (the one that would have been a full account takeover) a code
+  // that belongs to another account must not reset this one's passcode.
+  section("32 · two-step recovery codes: spendable once, by their owner only");
+  {
+    const rc = await import("@/lib/recovery-codes");
+    const { getTwoStepHash, setTwoStepHash } = await import("@/lib/queries");
+    const { verifyTwoStepPassword, hashTwoStepPassword } = await import("@/lib/two-step");
+
+    const [owner] = await db
+      .insert(schema.users)
+      .values({ email: "recovery-owner@example.com", username: "recowner", name: "Recovery Owner" } as any)
+      .returning({ id: schema.users.id });
+    const [other] = await db
+      .insert(schema.users)
+      .values({ email: "recovery-other@example.com", username: "recother", name: "Recovery Other" } as any)
+      .returning({ id: schema.users.id });
+
+    const codes = await rc.regenerateRecoveryCodes(db, owner.id);
+    check(codes.length === 10, "ten codes are minted", String(codes.length));
+    check(new Set(codes).size === codes.length, "no duplicates in a batch of ten");
+    check(
+      codes.every((c) => /^[A-Z2-9]{5}-[A-Z2-9]{5}-[A-Z2-9]{5}$/.test(c)),
+      "each one is three groups of unambiguous characters (no I, L, O, 0, 1 to mistype)"
+    );
+
+    const stored = await db
+      .select({ codeHash: schema.twoStepRecoveryCodes.codeHash })
+      .from(schema.twoStepRecoveryCodes)
+      .where(eq(schema.twoStepRecoveryCodes.userId, owner.id));
+    check(stored.length === 10, "ten rows exist");
+    check(
+      stored.every((r) => /^[0-9a-f]{64}$/.test(r.codeHash ?? "")),
+      "…and every one is a 64-hex HMAC, so nothing plaintext is stored at all"
+    );
+    check(
+      stored.every((r) => !codes.some((c) => r.codeHash.includes(c.replace(/-/g, "")))),
+      "…no plaintext, not even a fragment of one"
+    );
+
+    // Regeneration is scoped to one account. That sounds trivial and is the
+    // property that makes `other` worth having in this test at all: the redemption
+    // path looks a code up without a user id, so the minting path must be the one
+    // that never touches anybody else's rows.
+    check((await rc.recoveryCodeStatus(db, other.id, true)).total === 0, "minting codes for one account leaves another with none");
+
+    const status0 = await rc.recoveryCodeStatus(db, owner.id, true);
+    check(status0.total === 10 && status0.unused === 10 && status0.used === 0, "the settings page can count them without reading them");
+
+    // Input tolerance: pasted from a password manager, typed with spaces.
+    check(rc.normalizeRecoveryCode(codes[0].toLowerCase()) === codes[0], "lowercase is accepted");
+    check(rc.normalizeRecoveryCode(`  ${codes[0]}  `.replace(/-/g, " ")) === codes[0], "spaces where the dashes are, and padding");
+    check(rc.normalizeRecoveryCode(codes[0].slice(0, 14)) === null, "14 characters is not a code");
+    check(rc.normalizeRecoveryCode("OI0L1-AAAAA-AAAAA") === null, "a code containing the ambiguous glyphs is refused, not silently mapped");
+    check(rc.normalizeRecoveryCode("aaaaa-aaaaa-aaaab") === "AAAAA-AAAAA-AAAAB", "a valid code is canonicalised, not rejected for being typed in lower case");
+
+    const bad = await rc.redeemRecoveryCode(db, "ZZZZZ-ZZZZZ-ZZZZZ");
+    check(!bad.ok && bad.reason === "unknown", "an unknown code is refused as unknown");
+
+    const spend = await rc.redeemRecoveryCode(db, codes[0]);
+    check(spend.ok === true && spend.remaining === 9, "a real code spends, and the count left is reported", JSON.stringify(spend));
+    const again = await rc.redeemRecoveryCode(db, codes[0]);
+    check(!again.ok && again.reason === "used", "the same code again is refused as used, not as unknown (the owner needs that distinction)");
+    const statusAfter = await rc.recoveryCodeStatus(db, owner.id, true);
+    check(statusAfter.used === 1 && statusAfter.unused === 9, "…and the ledger shows it");
+
+    // The race: two redemption requests for one code. The conditional UPDATE is
+    // the whole defence, so it has to be proven, not asserted in a comment.
+    const both = await Promise.all([rc.redeemRecoveryCode(db, codes[1]), rc.redeemRecoveryCode(db, codes[1])]);
+    check(
+      both.filter((r) => r.ok).length === 1,
+      "two concurrent redemptions of one code: exactly one succeeds",
+      both.map((r) => (r.ok ? "ok" : r.reason)).join("/")
+    );
+
+    // Cross-account: the code is looked up globally by hash. Without the route's
+    // ownership check this is an account takeover primitive.
+    const alien = await rc.redeemRecoveryCode(db, codes[2]);
+    check(alien.ok === true && alien.userId === owner.id, "a code resolves to ITS owner, wherever it was presented");
+    check(
+      /outcome\.userId !== user\.id/.test(readFileSync(join(process.cwd(), "app/api/security/two-step/recover/route.ts"), "utf8")),
+      "…and the route refuses it when the presenter is not that owner (source-level: the refusal is the only thing standing between a global lookup and a takeover)"
+    );
+
+    // Regeneration must not leave the old set alive.
+    const before = stored.length;
+    const fresh = await rc.regenerateRecoveryCodes(db, owner.id);
+    check(fresh.length === 10 && fresh[0] !== codes[0], "regenerating mints a new set");
+    const replaced = await db
+      .select({ id: schema.twoStepRecoveryCodes.id })
+      .from(schema.twoStepRecoveryCodes)
+      .where(eq(schema.twoStepRecoveryCodes.userId, owner.id));
+    check(replaced.length === 10 && before === 10, "…and the previous ten are gone, not topped up beside");
+    check(!(await rc.redeemRecoveryCode(db, codes[3])).ok, "…a still-valid old code from the old set no longer redeems");
+
+    await setTwoStepHash(db, owner.id, hashTwoStepPassword("a-passcode-123"));
+    const cleared = await rc.clearRecoveryCodes(db, owner.id);
+    check(cleared === 10, "disabling two-step clears the codes with it");
+    const hash = await getTwoStepHash(db, owner.id);
+    check(hash !== null && verifyTwoStepPassword("a-passcode-123", hash), "…and the passcode itself is untouched by that clear");
+  }
+
+  // ══ 33. QUIET HOURS (Phase 18) ═════════════════════════════════════════════
+  // "Do not disturb" that a client enforces is a hidden inbox: the push still
+  // costs a wakeup, and the user's own device decides whether the rule applies.
+  // So the window is stored on the account and applied where the send is
+  // decided — which means the two things worth testing are the arithmetic
+  // (midnight crossing, real time zones) and that the send path actually reads it.
+  section("33 · quiet hours: computed in the user's zone, enforced at the send");
+  {
+    const qh = await import("@/lib/quiet-hours");
+
+    check(qh.parseQuietHours(null) === null, "no stored value means no suppression");
+    check(qh.parseQuietHours({ enabled: false, start: "23:30", end: "07:00", timeZone: "UTC" }) === null, "a window that is switched off never fires");
+    check(qh.parseQuietHours({ enabled: true, start: "25:00", end: "07:00", timeZone: "UTC" }) === null, "an impossible clock is ignored rather than obeyed");
+    check(qh.parseQuietHours({ enabled: true, start: "23:30", end: "07:00", timeZone: "Mars/Olympus" }) === null, "an unknown zone is ignored — the rule fails toward 'notify', not toward silence");
+
+    check(qh.normalizeQuietHours({ enabled: true, start: "23:30", end: "07:00", timeZone: "Europe/Helsinki" }) !== null, "a real zone normalizes for storage");
+    check(qh.normalizeQuietHours({ enabled: true, start: "23:30", end: "7:00", timeZone: "UTC" }) === null, "and a non-padded clock is refused at the write, so the read stays cheap");
+    check(qh.normalizeQuietHours({ enabled: true, start: "23:30", end: "07:00", timeZone: "x".repeat(80) }) === null, "…as is an oversized one");
+
+    const quiet = { enabled: true, start: "23:30", end: "07:00", timeZone: "UTC" };
+    check(qh.isQuietNow(quiet, new Date("2026-01-01T23:45:00Z")), "23:45 is inside a 23:30 → 07:00 window");
+    check(qh.isQuietNow(quiet, new Date("2026-01-02T06:59:59Z")), "…and so is one second before the end");
+    check(!qh.isQuietNow(quiet, new Date("2026-01-02T07:00:00Z")), "…but the end minute is exclusive: 07:00 is morning");
+    check(!qh.isQuietNow(quiet, new Date("2026-01-02T12:00:00Z")), "noon is outside it");
+    check(qh.isQuietNow(quiet, new Date("2026-01-02T02:00:00Z")), "the window crosses midnight, so 02:00 is inside it");
+
+    const day = { enabled: true, start: "09:00", end: "17:00", timeZone: "UTC" };
+    check(qh.isQuietNow(day, new Date("2026-01-02T13:00:00Z")), "a non-wrapping window behaves normally");
+    check(!qh.isQuietNow(day, new Date("2026-01-02T22:00:00Z")), "…and does not wrap by accident");
+    check(!qh.isQuietNow({ ...day, start: "09:00", end: "09:00" }, new Date("2026-01-02T09:30:00Z")), "start === end is OFF, not 'always quiet' (that is what the notifications toggle is for)");
+
+    // The zone is the point, not decoration: the same instant is night in one
+    // place and afternoon in another.
+    const helsinki = { enabled: true, start: "23:30", end: "07:00", timeZone: "Europe/Helsinki" };
+    const instant = new Date("2026-01-02T21:45:00Z"); // 23:45 in Helsinki (UTC+2), 16:45 in New York
+    check(qh.isQuietNow(helsinki, instant), "23:45 in Europe/Helsinki is quiet time");
+    check(!qh.isQuietNow({ ...helsinki, timeZone: "America/New_York" }, instant), "…and the same moment is 16:45 in New York, so it is not");
+
+    // ── the plumbing: the send path must be able to see the setting at all ──
+    const [sender] = await db
+      .insert(schema.users)
+      .values({ email: "quiet-sender@example.com", username: "quieltsender", name: "S" } as any)
+      .returning({ id: schema.users.id });
+    const [sleeper] = await db
+      .insert(schema.users)
+      .values({ email: "quiet-sleeper@example.com", username: "quieltsleeper", name: "Z" } as any)
+      .returning({ id: schema.users.id });
+    const [qchat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Quiet hours test" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [sender.id, sleeper.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: qchat.id, userId: uid } as any);
+    }
+    await db.insert(schema.userSettings).values({
+      userId: sleeper.id,
+      notificationsEnabled: true,
+      quietHours: { enabled: true, start: "00:00", end: "23:59", timeZone: "UTC" },
+    } as any);
+    await db.insert(schema.pushSubscriptions).values([
+      { userId: sleeper.id, endpoint: "https://push.example.com/quiet-1", p256dh: "k", auth: "a" },
+      { userId: sender.id, endpoint: "https://push.example.com/awake-1", p256dh: "k", auth: "a" },
+    ] as any);
+
+    const { pushTargetsForChat } = await import("@/lib/queries");
+    const targets = await pushTargetsForChat(db, qchat.id, sender.id);
+    const sleeperRow = targets.find((t) => t.userId === sleeper.id);
+    check(!!sleeperRow, "the recipient is still selected by SQL (mute/off/block policy unchanged)");
+    check(!!sleeperRow?.quietHours, "…and their quiet window travels with the row — no second query per device");
+    check(!!sleeperRow && qh.isQuietNow(sleeperRow.quietHours, new Date()), "…which is what the sender will evaluate");
+
+    const pushSrc = readFileSync(join(process.cwd(), "lib/push.ts"), "utf8");
+    check(
+      /if \(isQuietNow\(r\.quietHours, sentAt\)\) \{\s*increment\("push\.quiet_hours"\);\s*continue;/.test(pushSrc),
+      "the send loop skips the whole user before touching a single endpoint",
+      "skipping per-endpoint would still be correct but would pay for the fan-out query per device"
+    );
+    check(
+      /const sentAt = new Date\(\);/.test(pushSrc),
+      "…once, from a single instant for the whole fan-out — a three-device user is not notified at 23:59, 00:01 and 00:01"
+    );
+    // The recipient-level decision, sliced out of the file: what matters here is
+    // what the *skip* is allowed to consider, and an @mention must not be in it.
+    const loopStart = pushSrc.indexOf("for (const r of recipients)");
+    const loopBody = pushSrc.slice(loopStart, pushSrc.indexOf("for (const t of r.targets)", loopStart));
+    check(loopStart > 0 && loopBody.length > 0, "the recipient loop was found to inspect");
+    check(/isQuietNow\(r\.quietHours/.test(loopBody), "the whole user is skipped before any device is touched");
+    check(
+      !/mentioned/i.test(loopBody),
+      "…and nothing about @mentions appears in that decision — a mention does punch through mute, and message text must not be able to open a window the owner closed"
+    );
+  }
+
+  // ══ 34. POLLS AND PINS (Phase 18) ══════════════════════════════════════════
+  // A poll looks like the easiest feature in the app and is the easiest one to
+  // get subtly wrong: a tally kept in a jsonb column drifts, a double tap counts
+  // twice, a closed poll stays votable, and the metadata that makes a bubble
+  // render before its query returns can quietly become the thing that decides who
+  // may see it. All four are tested below against real rows.
+  section("34 · polls: ballots as rows, closed means closed, pins as numbers");
+  {
+    const pollsLib = await import("@/lib/polls");
+    const fmt = await import("@/lib/chat-format");
+
+    const [asker] = await db
+      .insert(schema.users)
+      .values({ email: "poll-asker@example.com", username: "pollasker", name: "Asker" } as any)
+      .returning({ id: schema.users.id });
+    const [voter1] = await db
+      .insert(schema.users)
+      .values({ email: "poll-voter1@example.com", username: "pollvoter1", name: "V1" } as any)
+      .returning({ id: schema.users.id });
+    const [voter2] = await db
+      .insert(schema.users)
+      .values({ email: "poll-voter2@example.com", username: "pollvoter2", name: "V2" } as any)
+      .returning({ id: schema.users.id });
+    const [pollChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Poll lab" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [asker.id, voter1.id, voter2.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: pollChat.id, userId: uid } as any);
+    }
+
+    const created = await pollsLib.createPoll(db, {
+      chatId: pollChat.id,
+      senderId: asker.id,
+      question: "Where should we eat?",
+      options: ["Ramen", "Curry", "  Soup  "],
+      allowMultiple: true,
+    });
+    check(created.replayed === false && !!created.pollId && !!created.messageId, "a poll is created and reports both ids");
+
+    const [msgRow] = await db.select().from(schema.messages).where(eq(schema.messages.id, created.messageId));
+    check(msgRow.type === "poll" && msgRow.content === "Where should we eat?", "…as a message of type `poll`, so the thread and the chat list need no new code");
+    const labels = (msgRow.metadata as any).poll.options.map((o: any) => o.label);
+    check(JSON.stringify(labels) === JSON.stringify(["Ramen", "Curry", "Soup"]), "…the option labels keep their order and lose their padding", JSON.stringify(labels));
+
+    const ref = fmt.pollRefFromMessage({ type: "poll", metadata: msgRow.metadata });
+    check(!!ref && ref.pollId === created.pollId && ref.options.length === 3, "…and the bubble can be drawn from that snapshot alone");
+    check(
+      !JSON.stringify(msgRow.metadata).includes("votes") && !JSON.stringify(msgRow.metadata).includes(pollChat.id),
+      "…which holds no tally and no chat id: a count stored twice is a count that drifts, and who-may-see is never decided from a blob"
+    );
+    check(fmt.pollRefFromMessage({ type: "text", metadata: msgRow.metadata }) === null, "the same blob on a text message is not a poll");
+    check(fmt.pollRefFromMessage({ type: "poll", metadata: { poll: { id: "x", options: [] } } }) === null, "a poll with no options cannot be rendered, so it is not rendered");
+
+    const one = await pollsLib.setPollVotes(db, created.pollId, voter1.id, [0, 1]);
+    check(one.ok === true, "a multi-choice ballot of two options is accepted");
+    await pollsLib.setPollVotes(db, created.pollId, voter2.id, [0]);
+    const view = await pollsLib.getPollView(db, created.pollId, voter1.id);
+    check(view?.totalVoters === 2, "two people voted, and the count is of PEOPLE not ballots", String(view?.totalVoters));
+    check(
+      view?.options.map((o) => o.votes).join(",") === "2,1,0",
+      "…the tally is counted from the rows on every read",
+      JSON.stringify(view?.options)
+    );
+    check(view?.myVotes.join(",") === "0,1", "…and the viewer's own boxes come back with it");
+
+    const doubleTap = await Promise.all([
+      pollsLib.setPollVotes(db, created.pollId, voter2.id, [2]),
+      pollsLib.setPollVotes(db, created.pollId, voter2.id, [2]),
+    ]);
+    check(doubleTap.every((r) => r.ok), "two racing re-votes by one person both look fine from the client");
+    const afterRace = await pollsLib.getPollView(db, created.pollId, voter2.id);
+    check(afterRace?.myVotes.join(",") === "2" && afterRace.totalVoters === 2, "…and the outcome is one ballot, not two", JSON.stringify(afterRace?.myVotes));
+
+    check(
+      (await pollsLib.setPollVotes(db, created.pollId, voter1.id, [7])).ok === false,
+      "an option that does not exist is refused (a write cannot invent a box)"
+    );
+
+    const single = await pollsLib.createPoll(db, {
+      chatId: pollChat.id,
+      senderId: asker.id,
+      question: "One answer only",
+      options: ["Yes", "No"],
+      allowMultiple: false,
+    });
+    const greedy = await pollsLib.setPollVotes(db, single.pollId, voter1.id, [0, 1]);
+    check(greedy.ok === false && /one answer/i.test(greedy.error), "…and the same ballot on a single-choice poll is refused", greedy.ok ? "accepted!" : greedy.error);
+
+    const retracted = await pollsLib.setPollVotes(db, single.pollId, voter1.id, []);
+    check(retracted.ok === true && retracted.view.totalVoters === 0, "an empty ballot retracts the vote rather than erroring");
+
+    const closed = await pollsLib.closePoll(db, single.pollId, asker.id);
+    const closedAt = closed.ok ? closed.view.closedAt : null;
+    check(closed.ok === true && !!closedAt, "the creator can end a poll early");
+    const afterClose = await pollsLib.setPollVotes(db, single.pollId, voter2.id, [1]);
+    check(afterClose.ok === false && /closed/i.test(afterClose.error), "…and a closed poll takes no more votes", afterClose.ok ? "accepted!" : afterClose.error);
+    const again = await pollsLib.closePoll(db, single.pollId, asker.id);
+    const againAt = again.ok ? again.view.closedAt : null;
+    check(again.ok === true && againAt === closedAt, "ending it twice changes nothing (a stale tab cannot reopen a result)");
+
+    // The unique index is the last line of defence for a ballot, so it is tested
+    // directly rather than trusted from the helper above.
+    let duplicateRejected = false;
+    try {
+      await db.insert(schema.pollVotes).values([
+        { pollId: created.pollId, userId: voter1.id, optionIndex: 0 },
+        { pollId: created.pollId, userId: voter1.id, optionIndex: 0 },
+      ]);
+    } catch {
+      duplicateRejected = true;
+    }
+    check(duplicateRejected, "the (poll, user, option) index rejects a duplicate ballot at the database");
+
+    // Idempotent creation: the retry of a send that landed must not ask twice.
+    const firstTry = await pollsLib.createPoll(db, {
+      chatId: pollChat.id,
+      senderId: asker.id,
+      question: "Retry me",
+      options: ["A", "B"],
+      allowMultiple: false,
+      clientKey: crypto.randomUUID(),
+    });
+    const replay = await pollsLib.createPoll(db, {
+      chatId: pollChat.id,
+      senderId: asker.id,
+      question: "Retry me",
+      options: ["A", "B"],
+      allowMultiple: false,
+      clientKey: firstTry.message.clientKey ?? "",
+    });
+    check(
+      replay.replayed === true && replay.messageId === firstTry.messageId && replay.pollId === firstTry.pollId,
+      "the same clientKey returns the same poll instead of minting a second question and a second ballot box"
+    );
+
+    // ── pins: numbers in, one link out ──
+    const pin = { latitude: 60.1699, longitude: 24.9384, label: "Helsinki" };
+    const fromRow = fmt.locationFromMessage({ type: "location", metadata: { location: pin } });
+    check(fromRow?.label === "Helsinki", "a stored pin reads back");
+    check(fmt.locationFromMessage({ type: "location", metadata: { location: { latitude: 95, longitude: 0 } } }) === null, "a latitude past 90 is not a place, and is not rendered");
+    check(fmt.locationFromMessage({ type: "location", metadata: { location: { latitude: "60", longitude: 24 } } }) === null, "…nor is a coordinate stored as a string");
+    const link = fmt.mapLinkFor(pin);
+    check(
+      link.startsWith("https://www.openstreetmap.org/?mlat=60.169900&mlon=24.938400"),
+      "the map link is https, on a host we chose, built from the numbers alone",
+      link
+    );
+    check(!/google|api_key|token=/i.test(link), "…and carries no key and no third-party tracking parameters");
+  }
+
+  // ══ 35. CHAT EXPORT (Phase 18) ═════════════════════════════════════════════
+  // An export is the one read path that leaves the app and sits in a Downloads
+  // folder, so the two things worth proving are that it sees no more than the
+  // thread does, and that a chat name cannot ride into a response header.
+  section("35 · export: what you can see, in a file, with a safe name");
+  {
+    const { collectExport, exportFilename, renderExportText, EXPORT_MAX_ROWS, EXPORT_PAGE_SIZE } = await import("@/lib/export");
+    const { createMessage } = await import("@/lib/queries");
+
+    const [exUser] = await db
+      .insert(schema.users)
+      .values({ email: "export-owner@example.com", username: "exportowner", name: "Export Owner" } as any)
+      .returning({ id: schema.users.id });
+    const [exChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: 'a"\r\nX-Evil: 1' } as any)
+      .returning({ id: schema.chats.id });
+    await db.insert(schema.chatParticipants).values({ chatId: exChat.id, userId: exUser.id } as any);
+
+    for (const text of ["first", "second", "third"]) {
+      await createMessage(db, exChat.id, exUser.id, text);
+    }
+    const gone = await createMessage(db, exChat.id, exUser.id, "deleted me");
+    await db.update(schema.messages).set({ deletedAt: new Date() }).where(eq(schema.messages.id, gone.id));
+
+    const data = await collectExport(db, exChat.id, exUser.id);
+    check(!!data, "a participant can build an export");
+    const times = (data?.messages ?? []).map((m) => m.at);
+    check(
+      times.length === 3 && times.join() === [...times].sort().join(),
+      "…oldest first, and the deleted row is not in it",
+      JSON.stringify(times)
+    );
+    check(data?.omitted.deleted === 1, "…and the omission is counted, so the file does not claim to be the whole chat");
+    check(data?.truncated === false && data?.omitted.timedMedia === 0, "…nothing was cut off by the ceiling here");
+    check(
+      (data?.messages ?? []).every((m) => m.sender === "Export Owner" && m.text),
+      "…each entry carries who said it and what they said"
+    );
+    const json = JSON.stringify(data);
+    check(
+      !/"(url|key|signedUrl|endpoint)"/.test(json),
+      "…and no storage key, signed URL or push endpoint travels with it: a file in Downloads is not a session"
+    );
+
+    const text = renderExportText(data!);
+    check(text.startsWith('MatChat export — a"\r\nX-Evil: 1'), "the text export names the chat in its header");
+    check(/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\] Export Owner: first$/m.test(text), "…one grep-able line per message");
+    check(text.includes("1 deleted message(s) are not included"), "…and says what it left out");
+
+    const name = exportFilename(data!.chat.title, "json");
+    check(
+      /^matchat-[A-Za-z0-9._-]+-\d{4}-\d{2}-\d{2}\.json$/.test(name),
+      "the download name is a safe alphabet, whatever the chat was called",
+      name
+    );
+    check(!/["\r\n]/.test(name), "…no quote and no CRLF, so a chat title cannot close the header and start one");
+    check(exportFilename("///", "txt") === "matchat-chat-" + new Date().toISOString().slice(0, 10) + ".txt", "…and a title with nothing left in it falls back to a real name");
+    check(exportFilename("x".repeat(200), "json").length < 80, "…and a long title is capped rather than sprayed into the header");
+
+    // More than one page, because the paging bug this test exists to catch is
+    // invisible below `EXPORT_PAGE_SIZE`: a cursor that walks off the wrong end of
+    // a page returns the SAME page forever, and 500 messages look completely fine.
+    const [bigChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Long haul" } as any)
+      .returning({ id: schema.chats.id });
+    await db.insert(schema.chatParticipants).values({ chatId: bigChat.id, userId: exUser.id } as any);
+    const base = Date.UTC(2026, 0, 1, 12, 0, 0);
+    await db.insert(schema.messages).values(
+      Array.from({ length: EXPORT_PAGE_SIZE + 1 }, (_, i) => ({
+        chatId: bigChat.id,
+        senderId: exUser.id,
+        content: `msg-${String(i).padStart(4, "0")}`,
+        type: "text",
+        createdAt: new Date(base + i * 1000),
+      })) as any
+    );
+    const big = await collectExport(db, bigChat.id, exUser.id);
+    check(
+      big!.messages.length === EXPORT_PAGE_SIZE + 1,
+      "a chat bigger than one page exports whole, not looped, not truncated",
+      `${big!.messages.length} of ${EXPORT_PAGE_SIZE + 1}`
+    );
+    check(
+      big!.messages[0].text === "msg-0000" && big!.messages[big!.messages.length - 1].text === `msg-${String(EXPORT_PAGE_SIZE).padStart(4, "0")}`,
+      "…and the older page really was prepended: first line is the first message ever sent"
+    );
+    check(
+      new Set(big!.messages.map((m) => m.id)).size === big!.messages.length,
+      "…with no row counted twice across the page boundary"
+    );
+
+    // The route's own guarantees, checked where they live: the gate and the cache.
+    const route = readFileSync(join(process.cwd(), "app/api/export/[chatId]/route.ts"), "utf8");
+    check(
+      route.indexOf("isParticipant(db, chatId, user.id)") < route.indexOf("collectExport(db, chatId, user.id)"),
+      "participation is proved before a single message row is read"
+    );
+    check(/Cache-Control": "no-store/.test(route), "…and the file is marked no-store, so a whole conversation never sits in a shared cache");
+    check(/enforceLimit\(db, "chatExport"/.test(route), "…and it is metered, because rendering a chat is the expensive read in this app");
+    // The ceiling is reported rather than silent, and it is the one number in this
+    // feature that changes what the file MEANS.
+    check(EXPORT_MAX_ROWS > EXPORT_PAGE_SIZE, "the row ceiling is above one page, so `truncated` can never be true by accident on a small chat");
+  }
+
+  // ══ 36. SCHEDULED SENDS + THE SHARED CRON GATE (Phase 18) ══════════════════
+  // A future-dated send is a promise, and the ways to break a promise are all
+  // boring infrastructure: run it twice, run it never, run it for a user who left,
+  // leave the secret-gated trigger for it open. The sweep is tested here as the
+  // crash-safe state machine it has to be, and the gate is tested as a function —
+  // because it is now shared by two endpoints, and a shared check that drifts is
+  // worse than two checks that never matched.
+  section("36 · scheduled sends: claimed once, delivered once, refused loudly");
+  {
+    const sc = await import("@/lib/scheduled");
+    const { SCHEDULED_MAX_ATTEMPTS } = sc;
+
+    const [sched] = await db
+      .insert(schema.users)
+      .values({ email: "sched-user@example.com", username: "scheduser", name: "Scheduler" } as any)
+      .returning({ id: schema.users.id });
+    const [schedChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Queued" } as any)
+      .returning({ id: schema.chats.id });
+    await db.insert(schema.chatParticipants).values({ chatId: schedChat.id, userId: sched.id } as any);
+
+    const past = new Date(Date.now() - 60_000);
+    const due = await sc.scheduleMessage(db, {
+      userId: sched.id,
+      chatId: schedChat.id,
+      content: "delivered on the sweep",
+      scheduledAt: past,
+    });
+    const later = await sc.scheduleMessage(db, {
+      userId: sched.id,
+      chatId: schedChat.id,
+      content: "not yet due",
+      scheduledAt: new Date(Date.now() + 60 * 60_000),
+    });
+    check(due.status === "pending" && later.status === "pending", "two rows are queued as pending");
+
+    const list = await sc.listScheduled(db, sched.id, schedChat.id);
+    check(
+      list.length === 2 && list[0].id === due.id,
+      "the composer sees both, soonest first (the past one is due now)",
+      list.map((r) => r.content).join(" / ")
+    );
+    check(
+      (await sc.listScheduled(db, crypto.randomUUID(), schedChat.id)).length === 0,
+      "…and a stranger's queue is empty, not readable"
+    );
+
+    const cancelled = await sc.cancelScheduled(db, later.id, sched.id);
+    check(cancelled === true, "the owner can cancel a row that has not been claimed");
+    check((await sc.cancelScheduled(db, later.id, sched.id)) === false, "…and cancelling it again is a no, not an error turned into success");
+    check((await sc.listScheduled(db, sched.id, schedChat.id)).length === 1, "…the cancelled row is out of the queue");
+
+    const stats = await sc.sweepScheduledMessages(db, new Date());
+    check(stats["scheduled.delivered"] === 1, "the sweep delivers exactly the due row", JSON.stringify(stats));
+    const rows = await db
+      .select()
+      .from(schema.scheduledMessages)
+      .where(eq(schema.scheduledMessages.chatId, schedChat.id));
+    const sentRow = rows.find((r) => r.id === due.id)!;
+    check(sentRow.status === "sent" && !!sentRow.sentAt && !!sentRow.sentMessageId, "…and the row records what it sent and when");
+    const threadRows = await db.select({ id: schema.messages.id }).from(schema.messages).where(eq(schema.messages.chatId, schedChat.id));
+    check(threadRows.length === 1, "…one message in the thread — the queue row became a message, not a copy");
+    check(
+      rows.find((r) => r.id === later.id)!.status === "cancelled",
+      "…and the row that was cancelled is cancelled in the table, not merely hidden from the list"
+    );
+
+    const again = await sc.sweepScheduledMessages(db, new Date());
+    check(again["scheduled.delivered"] === 0, "running the sweep twice delivers nothing twice", JSON.stringify(again));
+    const afterTwo = await db.select({ id: schema.messages.id }).from(schema.messages).where(eq(schema.messages.chatId, schedChat.id));
+    check(afterTwo.length === 1, "…the thread still holds one message");
+
+    // The crash case: a claim that never finished. The reclaim exists so the row
+    // is not orphaned, and the message's clientKey (the queue row's id) is what
+    // makes reclaiming safe.
+    await db
+      .update(schema.scheduledMessages)
+      .set({ status: "pending", sentAt: null, sentMessageId: null })
+      .where(eq(schema.scheduledMessages.id, due.id));
+    const reclaimed = await sc.sweepScheduledMessages(db, new Date());
+    check(reclaimed["scheduled.delivered"] === 1, "a row handed back to the queue is delivered again by the next sweep");
+    const afterReclaim = await db.select({ id: schema.messages.id }).from(schema.messages).where(eq(schema.messages.chatId, schedChat.id));
+    check(
+      afterReclaim.length === 1,
+      "…and the second delivery is absorbed by the attempt key, so the recipient still got ONE message",
+      `${afterReclaim.length} messages`
+    );
+
+    // A send that cannot be honoured stops being retried, and says why.
+    const [exiled] = await db
+      .insert(schema.users)
+      .values({ email: "sched-exiled@example.com", username: "schedexiled", name: "Exiled" } as any)
+      .returning({ id: schema.users.id });
+    await db.insert(schema.chatParticipants).values({ chatId: schedChat.id, userId: exiled.id } as any);
+    await sc.scheduleMessage(db, {
+      userId: exiled.id,
+      chatId: schedChat.id,
+      content: "this will never land",
+      scheduledAt: past,
+    });
+    await db
+      .delete(schema.chatParticipants)
+      .where(and(eq(schema.chatParticipants.chatId, schedChat.id), eq(schema.chatParticipants.userId, exiled.id)));
+
+    let lastStatus = "";
+    for (let i = 0; i < SCHEDULED_MAX_ATTEMPTS + 1; i += 1) {
+      await sc.sweepScheduledMessages(db, new Date());
+      const [r] = await db.select().from(schema.scheduledMessages).where(eq(schema.scheduledMessages.userId, exiled.id));
+      lastStatus = r.status;
+      if (lastStatus === "failed") break;
+    }
+    check(
+      lastStatus === "failed",
+      "a row the sender is no longer allowed to post in fails after the attempt budget instead of retrying forever",
+      lastStatus
+    );
+    const [exiledRow] = await db.select().from(schema.scheduledMessages).where(eq(schema.scheduledMessages.userId, exiled.id));
+    check(/no longer accepts|blocked/i.test(exiledRow.lastError ?? ""), "…and the queue says why in one line", exiledRow.lastError ?? "");
+    check(
+      !/sql|insert|update|parameter/i.test(exiledRow.lastError ?? ""),
+      "…which contains no query text (a driver error quotes its query, and this one held a message body)"
+    );
+
+    // ── the shared cron gate, as a unit ──
+    const { requireCronSecret } = await import("@/lib/cron-auth");
+    const fakeReq = (auth: string | null, key: string | null) =>
+      ({
+        headers: { get: (name: string) => (name === "authorization" ? auth : null) },
+        nextUrl: { searchParams: { get: (name: string) => (name === "key" ? key : null) } },
+      }) as never;
+
+    const saved = process.env.CRON_SECRET;
+    delete process.env.CRON_SECRET;
+    check(requireCronSecret(fakeReq(null, null), "npm run jobs:cleanup")?.status === 503, "no secret configured → 503, in every environment (no dev exception to re-grow)");
+    process.env.CRON_SECRET = "s3cret-for-the-harness";
+    check(requireCronSecret(fakeReq(null, null), "x")?.status === 401, "configured, nothing presented → 401");
+    check(requireCronSecret(fakeReq("Bearer wrong-wrong", null), "x")?.status === 401, "wrong bearer → 401");
+    check(requireCronSecret(fakeReq(null, "short"), "x")?.status === 401, "a short query key is refused rather than compared at the wrong length");
+    check(requireCronSecret(fakeReq(null, "s3cret-for-the-harness"), "x") === null, "the query fallback still works for schedulers that cannot set a header");
+    check(requireCronSecret(fakeReq("Bearer s3cret-for-the-harness", null), "x") === null, "…and the header is accepted");
+    if (saved === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = saved;
+
+    const scheduledRoute = readFileSync(join(process.cwd(), "app/api/cron/scheduled/route.ts"), "utf8");
+    check(/requireCronSecret\(req, "npm run jobs:scheduled"\)/.test(scheduledRoute), "…the delivery endpoint calls the same gate, not a copy of it");
+    const cleanupRoute = readFileSync(join(process.cwd(), "app/api/cron/cleanup/route.ts"), "utf8");
+    check(/requireCronSecret\(req, "npm run jobs:cleanup"\)/.test(cleanupRoute), "…and so does maintenance");
+  }
+
+  // ═─ 37. REPORTS, OPERATORS AND THE PRIVILEGE CEILING (Phase 18) ─────────────
+  // A moderation feature is two features: the queue, and the boundary around it. The
+  // boundary is what these checks mostly test — that a report cannot be pointed at
+  // content its author cannot see, that the operator's read is bounded and logged,
+  // and that nothing a user can send can name them an admin. The last one is the
+  // only finding on this list that would have been a catastrophe rather than a bug.
+  section("37 · reports: bounded reads, one admin column, no fake power");
+  {
+    const rep = await import("@/lib/reports");
+    const { createMessage } = await import("@/lib/queries");
+    const { updateProfileSchema } = await import("@/lib/validation");
+
+    const [reporter] = await db
+      .insert(schema.users)
+      .values({ email: "reporter@example.com", username: "reporter", name: "Rita Reporter" } as any)
+      .returning({ id: schema.users.id });
+    const [offender] = await db
+      .insert(schema.users)
+      .values({ email: "offender@example.com", username: "offender", name: "Oscar Offender", bio: "I am unpleasant" } as any)
+      .returning({ id: schema.users.id });
+    const [admin] = await db
+      .insert(schema.users)
+      .values({ email: "operator@example.com", username: "operator", name: "Op", platformRole: "admin" } as any)
+      .returning({ id: schema.users.id });
+    const [reportChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Reported room" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [reporter.id, offender.id, admin.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: reportChat.id, userId: uid } as any);
+    }
+    const bad = await createMessage(db, reportChat.id, offender.id, "you will never work again");
+
+    const first = await rep.fileReport(db, {
+      reporterId: reporter.id,
+      targetType: "message",
+      targetId: bad.id,
+      reason: "harassment",
+      details: "first note",
+    });
+    check(!first.deduped && !!first.id, "a report is filed");
+    const second = await rep.fileReport(db, {
+      reporterId: reporter.id,
+      targetType: "message",
+      targetId: bad.id,
+      reason: "harassment",
+      details: "second note",
+    });
+    check(second.deduped && second.id === first.id, "…and the same person reporting the same thing again refreshes the row");
+    const queue = await rep.listReports(db, { status: "open", limit: 50 });
+    const mine = queue.reports.filter((r) => r.id === first.id);
+    check(mine.length === 1 && mine[0].details === "second note", "…one ticket, with the newest note on it");
+    check(queue.openCount >= 1 && queue.reports[0].reporter?.label === "Rita Reporter", "…the queue counts itself and names who filed each row");
+
+    const snapshot = await rep.describeTarget(db, { targetType: "message", targetId: bad.id });
+    check(
+      snapshot.kind === "message" && snapshot.exists && snapshot.content === "you will never work again",
+      "the operator can read the reported message — that is the minimum an adjudication needs"
+    );
+    check(
+      snapshot.kind === "message" && snapshot.chatId === reportChat.id,
+      "…and they get the chat id to act in, but no thread: neighbours are not in the snapshot"
+    );
+    const userSnapshot = await rep.describeTarget(db, { targetType: "user", targetId: offender.id });
+    check(userSnapshot.kind === "user" && userSnapshot.exists && userSnapshot.bio === "I am unpleasant", "a reported person is read as their public profile");
+    check(
+      !Object.keys(userSnapshot).some((k) => /email|phone|birthday|password|twoStep|session/i.test(k)),
+      "…which never carries the private fields an operator has no reason to see",
+      Object.keys(userSnapshot).join(",")
+    );
+    const gone = await rep.describeTarget(db, { targetType: "message", targetId: crypto.randomUUID() });
+    check(gone.kind === "message" && gone.exists === false, "a deleted or unknown target says so instead of 500ing");
+
+    const resolved = await rep.resolveReport(db, { id: first.id, adminId: admin.id, status: "actioned" });
+    check(resolved.resolved === true, "an operator dispositions the report");
+    const double = await rep.resolveReport(db, { id: first.id, adminId: reporter.id, status: "dismissed" });
+    check(double.resolved === false, "…and a second disposition of the same row is refused, not silently overwritten");
+    const afterResolve = await rep.fileReport(db, {
+      reporterId: reporter.id,
+      targetType: "message",
+      targetId: bad.id,
+      reason: "harassment",
+    });
+    check(!afterResolve.deduped, "once it is closed, the same person may report the same message again");
+
+    /*
+     * The constraint, not the code, is what keeps a report filed twice into one
+     * ticket. Both statements below are about that: the row count across a
+     * simultaneous pair, and the index definition that made it true. The re-report
+     * after close is already covered above — that `afterResolve` insert could happen
+     * at all is the partial predicate doing its job.
+     */
+    {
+      const rows = await db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(schema.reports)
+        .where(and(eq(schema.reports.reporterId, reporter.id), eq(schema.reports.targetId, bad.id)));
+      check(Number(rows[0]?.n ?? 0) === 2, "both tickets exist — one closed, one open", `rows=${rows[0]?.n}`);
+    }
+
+    // The index itself, since a schema entry that never became SQL is the failure
+    // mode this project has been bitten by before.
+    {
+      const idx = await db
+        .select({ def: sql<string>`indexdef` })
+        .from(sql`pg_indexes`)
+        .where(sql`indexname = 'reports_open_dedupe_idx'`);
+      const def = String(idx[0]?.def ?? "");
+      check(
+        /UNIQUE/.test(def) && /WHERE/.test(def) && /status/.test(def),
+        "the dedupe really is a UNIQUE partial index in the database, not an idea in a comment",
+        def
+      );
+
+      // …and it refuses a duplicate, which is the entire point of moving this off
+      // the JavaScript side.
+      let refused = false;
+      try {
+        await db.insert(schema.reports).values({
+          reporterId: reporter.id,
+          targetType: "message",
+          targetId: bad.id,
+          reason: "spam",
+        } as any);
+      } catch {
+        refused = true;
+      }
+      check(refused, "a hand-written duplicate open report is rejected by the constraint");
+    }
+
+    // ── the ceiling: who can be an admin, and what an admin can press ─────────
+    check(await isAdminCheck(db, reporter.id) === false, "an ordinary account is not an admin");
+    check(await isAdminCheck(db, admin.id) === true, "…and the column is what says so, per request");
+
+    const serverFiles = await readTree();
+    // Line-based, not one big regex over a concatenation: a `.set({` that spans
+    // lines is exactly where a writer would hide, and the target of this build
+    // does not even allow the `s` flag to paper over it.
+    const writers = serverFiles
+      .flatMap((file) =>
+        file.text
+          .split("\n")
+          .map((line, i) => ({ line, where: `${file.path}:${i + 1}` }))
+          .filter(({ line }) => line.includes("platformRole") || line.includes("platform_role"))
+      );
+    const settingRole = writers.filter(({ line }) =>
+      /set\(\s*\{[^)]*platformRole|platformRole:\s*(?:args|body|data|parsed|fields|req)/.test(line)
+    );
+    check(
+      settingRole.length === 0,
+      "nothing anywhere can WRITE users.platform_role — not a route, not a helper; promotion is a database statement by whoever owns the deployment",
+      settingRole.map((w) => w.where).join(", ")
+    );
+    check(
+      writers.length > 0 && writers.every(({ where }) => /^app\/api\/admin|^lib\/(queries|reports)/.test(where.replace(/^\//, "").replace(/^home\/.*?\/MatChat\//, ""))),
+      "…and the only places that READ it are the admin gate and the two query helpers",
+      [...new Set(writers.map((w) => w.where.split(":")[0]))].join(", ")
+    );
+    const escalated = updateProfileSchema.safeParse({
+      username: "victim",
+      platformRole: "admin",
+      role: "admin",
+      accountStatus: "suspended",
+    });
+    check(
+      escalated.success &&
+        escalated.data !== undefined &&
+        !("platformRole" in escalated.data) &&
+        !("role" in escalated.data) &&
+        !("accountStatus" in escalated.data),
+      "the profile PATCH accepts a body containing role fields and drops them, because zod strips unknown keys — the column is unreachable from a client"
+    );
+    const benign = updateProfileSchema.safeParse({ bio: "x" });
+    check(
+      benign.success && benign.data !== undefined && !("quietHours" in benign.data) && !("platformRole" in benign.data),
+      "…and settings-shaped keys are not smugglable through the profile route either"
+    );
+
+    const resolveSchema = (await import("@/lib/validation")).resolveReportSchema;
+    const adminBody = resolveSchema.safeParse({ status: "actioned", suspend: true, targetId: offender.id });
+    check(
+      adminBody.success && !("suspend" in adminBody.data) && !("targetId" in adminBody.data),
+      "an admin disposition cannot name a victim: the only accepted field is the decision itself"
+    );
+
+    for (const file of ["app/api/admin/reports/route.ts", "app/api/admin/reports/[id]/route.ts"]) {
+      const src = readFileSync(join(process.cwd(), file), "utf8");
+      check(/requireAdmin\(db, req\)/.test(src), `${file} gates on requireAdmin, not on a role field in the session`);
+    }
+    const postRoute = readFileSync(join(process.cwd(), "app/api/reports/route.ts"), "utf8");
+    check(
+      postRoute.includes("getMessageForUser(db, targetId, user.id)"),
+      "…and a report about a message can only be filed about a message the reporter can already read (otherwise this is a free oracle over private history)"
+    );
+  }
+
+  async function isAdminCheck(handle: typeof db, userId: string) {
+    const { isAdmin } = await import("@/lib/queries");
+    return isAdmin(handle, userId);
+  }
+
+  /** Every server source file, for the "nothing writes this column" scan. */
+  async function readTree(): Promise<Array<{ path: string; text: string }>> {
+    const files: Array<{ path: string; text: string }> = [];
+    const root = process.cwd();
+    function walk(dir: string) {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.ts$/.test(entry.name)) {
+          files.push({ path: full.replace(`${root}/`, ""), text: readFileSync(full, "utf8") });
+        }
+      }
+    }
+    for (const dir of ["app/api", "lib"]) walk(join(root, dir));
+    return files;
+  }
+
+  // ═─ 38. THREADS: ONE LEVEL DEEP, AND NOTHING INVISIBLE (Phase 18) ───────────
+  // A thread moves messages OUT of the line, so every check here is about a message
+  // being either visible or accounted for: the count, the export, the unread badge,
+  // and what happens to a reply when its root is hard-deleted under it.
+  section("38 · threads: flat by construction, and never a hole in the history");
+  {
+    const { createMessage, listMessages, listMessagesBefore, listThread, resolveThreadRoot } =
+      await import("@/lib/queries");
+
+    const [tA] = await db
+      .insert(schema.users)
+      .values({ email: "thread-a@example.com", username: "threada", name: "Ann Thread" } as any)
+      .returning({ id: schema.users.id });
+    const [tB] = await db
+      .insert(schema.users)
+      .values({ email: "thread-b@example.com", username: "threadb", name: "Bo Thread" } as any)
+      .returning({ id: schema.users.id });
+    const [tOutsider] = await db
+      .insert(schema.users)
+      .values({ email: "thread-out@example.com", username: "threadout", name: "Out" } as any)
+      .returning({ id: schema.users.id });
+    const [tChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Threaded room" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [tA.id, tB.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: tChat.id, userId: uid } as any);
+    }
+
+    // Something older, so that paging backwards through the line has somewhere to
+    // go — a page that is empty proves nothing about the filter.
+    const beforeRoot = await createMessage(db, tChat.id, tB.id, "anyone around this week?");
+    const root = await createMessage(db, tChat.id, tA.id, "which date works for everyone?");
+    const r1 = await createMessage(db, tChat.id, tB.id, "friday", {
+      parentMessageId: root.id,
+    });
+    const r2 = await createMessage(db, tChat.id, tA.id, "friday works, saturday not", {
+      parentMessageId: root.id,
+      replyToId: r1.id,
+    });
+
+    const line = await listMessages(db, tChat.id, tA.id, 50, { rootOnly: true });
+    check(
+      line.map((m) => m.id).join(",") === `${beforeRoot.id},${root.id}`,
+      "with rootOnly the chat's page drops threaded replies — that is the whole point of the feature",
+      line.map((m) => m.id).join(",")
+    );
+    check(
+      line[0].threadReplyCount === 0,
+      "…a message with no thread gets a zero, not a missing field the UI has to guess about"
+    );
+    check(
+      line[1].threadReplyCount === 2,
+      "…and the root carries the count that tells the reader the replies exist",
+      String(line[1].threadReplyCount)
+    );
+    const all = await listMessages(db, tChat.id, tA.id, 50, { rootOnly: false });
+    check(
+      all.length === 4,
+      "…and with the flag off the same reader sees everything, which is what export and search rely on",
+      String(all.length)
+    );
+
+    const lineOlder = await listMessagesBefore(
+      db,
+      tChat.id,
+      tA.id,
+      { createdAt: root.createdAt, id: root.id },
+      50,
+      { rootOnly: true }
+    );
+    check(
+      lineOlder.map((m) => m.id).join(",") === beforeRoot.id,
+      "and paging back through history keeps the same rule: replies never surface in the line",
+      lineOlder.map((m) => m.id).join(",")
+    );
+
+    const thread = await listThread(db, root.id, tA.id, {});
+    check(
+      !!thread && thread.root.id === root.id && thread.replies.length === 2 && thread.total === 2,
+      "the thread read returns the root, its replies oldest-first, and the total"
+    );
+    check(
+      !!thread && thread.replies.map((m) => m.id).join(",") === `${r1.id},${r2.id}`,
+      "…in the order they were written, not the order they were fetched"
+    );
+    check(
+      !!thread && thread.replies[1].replyTo?.id === r1.id,
+      "…and a reply inside a thread still quotes the row it answers — quoting and threading are separate facts"
+    );
+
+    const outsiderView = await listThread(db, root.id, tOutsider.id, {});
+    check(outsiderView === null, "a non-member cannot read the thread, not even the root");
+
+    // A reply to a reply joins the ROOT's thread. The client could send the root, and
+    // usually will; the server flattens anyway, because a nested thread is a shape the
+    // schema permits and no UI can render.
+    const nested = await resolveThreadRoot(db, r2.id, tA.id);
+    check(
+      !!nested && nested.rootId === root.id && nested.chatId === tChat.id,
+      "aiming at a reply inside a thread flattens to the thread's root",
+      JSON.stringify(nested)
+    );
+    const direct = await resolveThreadRoot(db, root.id, tA.id);
+    check(!!direct && direct.rootId === root.id, "…and aiming at the root stays at the root");
+    check(
+      (await resolveThreadRoot(db, root.id, tOutsider.id)) === null,
+      "…and an outsider cannot use it to test whether an id exists in somebody else's chat"
+    );
+
+    const nestedRow = await createMessage(db, tChat.id, tB.id, "friday it is", {
+      parentMessageId: root.id,
+    });
+    const afterNested = await listThread(db, root.id, tA.id, {});
+    check(
+      !!afterNested && afterNested.total === 3 && afterNested.replies[2].id === nestedRow.id,
+      "…so the new message lands in the one thread, and the count follows"
+    );
+
+    // Backwards paging inside a thread uses the same keyset shape as the chat line.
+    const olderPage = await listThread(db, root.id, tA.id, {
+      before: { createdAt: afterNested!.replies[2].createdAt, id: afterNested!.replies[2].id },
+      limit: 50,
+    });
+    check(
+      !!olderPage && olderPage.replies.map((m) => m.id).join(",") === `${r1.id},${r2.id}`,
+      "a cursor inside the thread returns the earlier replies, not a shifted window",
+      olderPage?.replies.map((m) => m.id).join(",")
+    );
+    check(
+      !!olderPage && olderPage.total === 3,
+      "…while the total stays the whole thread, which is how the UI knows to offer 'earlier'"
+    );
+
+    /*
+     * A reply is unread content in the chat that nobody can scroll past, so the badge
+     * must not count it — but the chat still moves, because the activity is real. That
+     * asymmetry is deliberate, and both halves are asserted: a badge counting an
+     * invisible reply and a chat that looks dead while a thread is on fire are the two
+     * ways this feature could be wrong in opposite directions.
+     */
+    {
+      const { listChatsForUser } = await import("@/lib/queries");
+      const [freshA] = await db
+        .insert(schema.users)
+        .values({ email: "thread-c@example.com", username: "threadc", name: "Cy" } as any)
+        .returning({ id: schema.users.id });
+      const [freshB] = await db
+        .insert(schema.users)
+        .values({ email: "thread-d@example.com", username: "threadd", name: "Dee" } as any)
+        .returning({ id: schema.users.id });
+      const [freshChat] = await db
+        .insert(schema.chats)
+        .values({ type: "group", name: "Badge room" } as any)
+        .returning({ id: schema.chats.id });
+      for (const uid of [freshA.id, freshB.id]) {
+        await db
+          .insert(schema.chatParticipants)
+          .values({ chatId: freshChat.id, userId: uid, lastReadAt: null } as any);
+      }
+      const fRoot = await createMessage(db, freshChat.id, freshA.id, "root for the badge");
+      await db
+        .update(schema.chatParticipants)
+        .set({ lastReadAt: new Date(fRoot.createdAt) })
+        .where(and(eq(schema.chatParticipants.chatId, freshChat.id), eq(schema.chatParticipants.userId, freshB.id)));
+      await createMessage(db, freshChat.id, freshA.id, "reply that must not raise a badge", {
+        parentMessageId: fRoot.id,
+      });
+
+      const seen = await listChatsForUser(db, freshB.id);
+      const row = seen.find((c) => c.id === freshChat.id);
+      check(!!row && row.unreadCount === 0, "a reply inside a thread raises no unread badge on the chat", `unread=${row?.unreadCount}`);
+      check(
+        !!row && !!row.lastMessageAt && new Date(row.lastMessageAt) > new Date(fRoot.createdAt),
+        "…and the chat still surfaces as active, because somebody did write something"
+      );
+    }
+
+    /*
+     * A hard-deleted root must not strand its replies. This is the case no application
+     * code can be trusted with — a cascade from a deleted account, a sweep that batched
+     * its deletes, a future path someone forgot about — so the assertion is that the
+     * CONSTRAINT does it: delete the row in raw SQL and watch the reply come back.
+     */
+    {
+      const doomed = await createMessage(db, tChat.id, tA.id, "root that will vanish");
+      const kid = await createMessage(db, tChat.id, tB.id, "reply outliving it", {
+        parentMessageId: doomed.id,
+      });
+      const beforeDelete = await db
+        .select({ parent: schema.messages.parentMessageId })
+        .from(schema.messages)
+        .where(eq(schema.messages.id, kid.id));
+      check(
+        String(beforeDelete[0]?.parent) === doomed.id,
+        "the reply is threaded while its root exists",
+        String(beforeDelete[0]?.parent)
+      );
+      await db.delete(schema.messages).where(eq(schema.messages.id, doomed.id));
+      const afterDelete = await db
+        .select({ parent: schema.messages.parentMessageId })
+        .from(schema.messages)
+        .where(eq(schema.messages.id, kid.id));
+      check(
+        afterDelete.length === 1 && afterDelete[0].parent === null,
+        "deleting the root clears the replies' parent on its own — ON DELETE SET NULL, not an UPDATE someone remembered to write",
+        String(afterDelete[0]?.parent)
+      );
+      const lineAfter = await listMessages(db, tChat.id, tA.id, 100, { rootOnly: true });
+      check(
+        lineAfter.some((m) => m.id === kid.id),
+        "…and the reply is therefore readable in the line rather than parented to nothing"
+      );
+      const threadOfGone = await listThread(db, doomed.id, tA.id, {});
+      check(threadOfGone === null, "…and the dead thread is simply gone, with no half-page to render");
+    }
+
+    // A soft-deleted reply stops counting, but the thread still reads.
+    {
+      const { softDeleteMessage } = await import("@/lib/queries");
+      await softDeleteMessage(db, r2.id, tA.id);
+      const afterDelete = await listMessages(db, tChat.id, tA.id, 50, { rootOnly: true });
+      check(
+        afterDelete.find((m) => m.id === root.id)?.threadReplyCount === 2,
+        "a soft-deleted reply stops counting, because a chip that opens to a shorter list is a lie",
+        String(afterDelete.find((m) => m.id === root.id)?.threadReplyCount)
+      );
+      const threadAfter = await listThread(db, root.id, tA.id, {});
+      check(
+        !!threadAfter && !threadAfter.replies.some((m) => m.id === r2.id),
+        "…and the deleted row is out of the thread page too — one rule, both readers"
+      );
+    }
+
+    /*
+     * The route's own contract: the chat the body names is not trusted when a thread
+     * target is given, and a target from a chat the sender is not in is a 404. Both
+     * live in the handler, so they are asserted where they are written — the data layer
+     * above cannot make a route that forgot them safe.
+     */
+    const sendRoute = readFileSync(join(process.cwd(), "app/api/messages/route.ts"), "utf8");
+    check(
+      /resolveThreadRoot\(db, parentMessageId, user\.id\)/.test(sendRoute) &&
+        /Thread target not found/.test(sendRoute) &&
+        /root\.chatId !== chatId/.test(sendRoute),
+      "POST /api/messages resolves the thread target through the participant-checked helper and refuses a target from another chat"
+    );
+    check(
+      /rootOnly/.test(sendRoute) && /const scope = \{ rootOnly \};/.test(sendRoute),
+      "…and the line's GET passes the caller's flag instead of deciding it in the reader"
+    );
+
+  }
+
+  // ═─ 39. UNDO SEND: A WINDOW ON THE DEVICE, NO RETRACT ANYWHERE (Phase 18) ──
+  // There is no unsend here, which is the only honest option: a message other
+  // people have already been told about cannot be taken back by a wish on the
+  // sender's keyboard. So this feature is a delay, and the checks are about the
+  // delay being bounded, about a held send never being lost, and about the server
+  // knowing nothing at all about it.
+  section("39 · undo send: hold it locally, or not at all");
+  {
+    const { clampUndoWindow, undoWindowMs, secondsLeft, undoLabelFor, UNDO_WINDOW_SECONDS, UNDO_LABEL_MAX } =
+      await import("@/lib/undo-send");
+    const { sendPayload } = await import("@/lib/chat-queries");
+    const { DEFAULT_CHAT_PREFS } = await import("@/lib/app-prefs");
+    const readAt = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+
+    check(
+      UNDO_WINDOW_SECONDS.join(",") === "0,3,5,10",
+      "the offered windows are off, 3, 5 and 10 seconds — a menu, not a free field",
+      UNDO_WINDOW_SECONDS.join(",")
+    );
+    for (const seconds of UNDO_WINDOW_SECONDS) {
+      check(clampUndoWindow(seconds) === seconds, `a stored ${seconds}s window is honoured`);
+      check(clampUndoWindow(String(seconds)) === seconds, `…and the same value as a string, as a <select> hands it back`);
+    }
+    const shown = (v: unknown) => (typeof v === "object" || typeof v === "number" || v === null ? String(v) : JSON.stringify(v));
+    for (const junk of [1, 7, -3, 2.5, NaN, Infinity, "", "seven", null, undefined, true, {}, [3]]) {
+      check(
+        clampUndoWindow(junk) === 0,
+        `an unusable window (${shown(junk)}) means off, not “weird”`,
+        "prefs are JSON from the server and storage: a value nobody chose must not change how sends behave"
+      );
+    }
+    check(undoWindowMs(5) === 5000 && undoWindowMs(7) === 0, "the window becomes milliseconds the same way for valid and invalid input");
+    check(
+      DEFAULT_CHAT_PREFS.undoSendWindow === 0,
+      "undo send is off until the user turns it on",
+      "existing users must not find their messages arriving five seconds late because a build changed"
+    );
+
+    // The countdown is display, but a countdown that lies about the deadline is
+    // what makes people tap "send now" — so the boundaries are pinned.
+    check(secondsLeft(10_000, 10_000) === 0, "a send whose time is up shows no countdown left");
+    check(secondsLeft(13_000, 10_000) === 3, "three seconds to go reads as 3");
+    check(secondsLeft(12_999, 10_000) === 3, "…and 2.999 has not become 2 yet");
+    check(secondsLeft(13_001, 10_000) === 4, "2.001 seconds left never rounds down to 2 and then sits there");
+    check(secondsLeft(9_000, 10_000) === 0, "a clock that jumped forward cannot produce a negative countdown");
+
+    // What the strip says about the send it is holding.
+    check(undoLabelFor({ content: "  hi there  \nsecond line" }) === "hi there", "a held send is described by its first line");
+    check(undoLabelFor({ content: "line one\nline two" }) === "line one", "…and the rest stays out of the strip");
+    const long = undoLabelFor({ content: "x".repeat(400) });
+    check(
+      long.length === UNDO_LABEL_MAX && long.endsWith("…"),
+      "a wall of text is cut to the bar's budget with an ellipsis",
+      `${long.length} chars`
+    );
+    check(undoLabelFor({ content: "   " }) === "Message", "an empty held send still has a name, so the bar cannot read “Sending “””");
+    for (const [type, label] of [
+      ["photo", "Photo"],
+      ["voice", "Voice message"],
+      ["sticker", "Sticker"],
+      ["gif", "GIF"],
+      ["document", "File"],
+    ] as const) {
+      check(undoLabelFor({ type, attachments: [{ type }] }) === label, `a held ${type} is called “${label}”, not a filename`);
+    }
+    check(undoLabelFor({ type: "poll" }) === "Poll", "a poll is named, even though nothing arms one through the window");
+
+    // One builder for the wire body: the mutation and the unload-flush cannot
+    // disagree about what a send is.
+    const built = sendPayload("chat-1", { content: "hey", noUndo: true, replyToId: "m-9", clientKey: "k-1" });
+    check(
+      JSON.stringify(built) === JSON.stringify({ chatId: "chat-1", content: "hey", replyToId: "m-9", clientKey: "k-1" }),
+      "the undo flag steers the client only and never reaches the payload",
+      JSON.stringify(built)
+    );
+    check(
+      JSON.stringify(sendPayload("chat-1", "plain string send")) === JSON.stringify({ chatId: "chat-1", content: "plain string send" }),
+      "…and a bare-string send keeps working through the same builder"
+    );
+    const media = sendPayload("c", { content: "", attachments: [{ type: "photo", url: "u", key: "kk" } as never] });
+    check(media.attachments?.length === 1 && (media.attachments as { key: string }[])[0].key === "kk", "attachment metadata rides through untouched");
+
+    // The server has no idea any of this happens: no field, no status, no delay.
+    const validation = readAt("lib/validation.ts");
+    const fromSchema = validation.indexOf("export const sendMessageSchema");
+    const nextExport = validation.indexOf("\nexport const", fromSchema + 10);
+    const schemaBody = validation.slice(fromSchema, nextExport > 0 ? nextExport : fromSchema + 2400);
+    check(
+      fromSchema > 0 && !/undo|holdUntil|delay/i.test(schemaBody),
+      "the send schema has no undo, hold or delay field",
+      "a server that waits five seconds for a client has to explain why it waited"
+    );
+    const sendRoute = readAt("app/api/messages/route.ts");
+    check(!/undo/i.test(sendRoute), "the send route does not know the word “undo”");
+    check(
+      !existsSync(join(process.cwd(), "app/api/messages/[id]/undo")),
+      "…and there is no undo endpoint for a client to call",
+      "a DELETE that means “take it back” would have to lie the moment anyone had read the message"
+    );
+
+    // The paths that must exist because the countdown is not the point.
+    const gate = readAt("lib/undo-send.ts");
+    check(gate.includes('window.addEventListener("pagehide", onHide)'), "closing the tab flushes a held send instead of dropping it");
+    check(gate.includes("if (previous) dispatchRef.current(previous.body)"), "a second send discharges the one already held, it does not replace it");
+    check(
+      /useEffect\(\s*\(\) => \(\) => \{\s*stop\(\);/.test(gate),
+      "unmounting (a chat switch, a route change) sends what is held — the bar is gone, so nothing is left to undo"
+    );
+    check(!/visibilitychange/.test(gate), "the flush hangs on pagehide, not visibilitychange");
+    const queries = readAt("lib/chat-queries.ts");
+    check(queries.includes("keepalive: true"), "…and it goes out over a request the browser is allowed to finish");
+    check(
+      queries.includes("JSON.stringify(sendPayload(chatId, input))") && queries.includes("postJson<MessageRow>(\"/api/messages\", sendPayload(chatId, input))"),
+      "the flush and the mutation build their body with the same function",
+      "two builders is how “sent by closing a tab” ends up stored differently from “sent”"
+    );
+    const chatWindow = readAt("components/chat/ChatWindow.tsx");
+    check(
+      /sendMessage\.mutate\(\{[^}]*noUndo: true/.test(chatWindow),
+      "retrying a failed bubble opts out of the window",
+      "a resend is the same thought fighting the network, not a new one to reconsider"
+    );
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

@@ -1,8 +1,9 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, TEMP_ID_PREFIX, isTempId, mergeMessages } from "@/lib/chat-format";
 import type {
+  ThreadPage,
   ActiveSession,
   ChannelDirectoryEntry,
   ChatLastMessage,
@@ -26,6 +27,8 @@ import {
   SEARCH_DEBOUNCE_MS,
 } from "@/lib/constants";
 import { useRealtimeStatus } from "@/lib/realtime-client";
+import { loadLocalPrefs } from "@/lib/app-prefs";
+import { undoLabelFor, undoWindowMs, useUndoGate } from "@/lib/undo-send";
 
 /**
  * Client data layer — this is what makes conversations live.
@@ -55,6 +58,14 @@ export const chatKeys = {
   userSearch: (term: string) => ["user-search", term] as const,
   messageSearch: (term: string) => ["message-search", term] as const,
   pinned: (chatId: string) => ["pinned", chatId] as const,
+  /**
+   * One thread page. Keyed by the CHAT as well as the root, so a realtime frame for
+   * the chat can invalidate every open thread of that chat with one prefix match —
+   * a root-keyed key alone would have to know which chat a root belongs to, which is
+   * the fact the client is trying to find out by fetching.
+   */
+  thread: (chatId: string, rootId: string, cursor: string) =>
+    ["thread", chatId, rootId, cursor] as const,
   me: ["me"] as const,
   userProfile: (userId: string) => ["user-profile", userId] as const,
   sessions: ["security", "sessions"] as const,
@@ -65,6 +76,18 @@ export const chatKeys = {
   contacts: ["contacts"] as const,
   discoverChannels: ["channels", "discover"] as const,
   loginHistory: ["security", "login-history"] as const,
+  /**
+   * Keyed by the exact set of URLs asked for, not per URL: the preview endpoint
+   * is a batch, and one chat page usually contains the same handful of links in
+   * several messages. A per-URL key would fire one request per message.
+   */
+  linkPreviews: (urls: readonly string[]) => ["link-previews", urls.join("\n")] as const,
+  /**
+   * A poll's tally lives here, not in the message row, and the key is prefixed
+   * `["poll"]` so a realtime frame can invalidate every open one with a single
+   * call — react-query refetches only the bubbles actually on screen.
+   */
+  poll: (pollId: string) => ["poll", pollId] as const,
 };
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
@@ -118,6 +141,50 @@ export function useImportContacts() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: chatKeys.contacts });
     },
+  });
+}
+
+/** One cached link preview, as the server's outcome code describes it. */
+export interface LinkPreviewResult {
+  requested: string;
+  url: string;
+  outcome: "ok" | "dead" | "blocked";
+  title?: string;
+  description?: string;
+  siteName?: string;
+  /** A path on our own origin (see app/api/links/image). */
+  imageUrl?: string;
+}
+
+/**
+ * Previews for the links in a set of messages.
+ *
+ * `retry: false` and a day of freshness are both load-bearing: a refused or
+ * dead host is a *result*, and re-asking on every re-render would turn a closed
+ * third-party site into an endless outbound dialler. The server caches per URL
+ * for a week; this cache is what stops a virtualized list re-requesting the same
+ * four links each time a message scrolls back into view.
+ */
+export function useLinkPreviews(urls: readonly string[]) {
+  const key = [...new Set(urls)].slice(0, 4);
+  return useQuery({
+    queryKey: chatKeys.linkPreviews(key),
+    queryFn: async () => {
+      const res = await fetch("/api/links/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ urls: key }),
+      });
+      if (!res.ok) throw new ApiError(res.status, `Preview request failed (${res.status})`);
+      const body = (await res.json()) as { previews?: LinkPreviewResult[] };
+      const byUrl = new Map<string, LinkPreviewResult>();
+      for (const item of body.previews ?? []) byUrl.set(item.requested, item);
+      return byUrl;
+    },
+    enabled: key.length > 0,
+    staleTime: 24 * 60 * 60 * 1000,
+    gcTime: 24 * 60 * 60 * 1000,
+    retry: false,
   });
 }
 
@@ -290,7 +357,10 @@ export function useMessages(chatId: string | null) {
         }
       }
 
-      const baseUrl = `/api/messages?chatId=${encodeURIComponent(chatId)}`;
+      // rootOnly: the chat line is the line of top-level messages. Replies live in
+      // their thread's panel, and merging them into this page would show them twice
+      // for anybody who has the panel open.
+      const baseUrl = `/api/messages?chatId=${encodeURIComponent(chatId)}&rootOnly=1`;
       const now = Date.now();
       const wanted = fullRefreshRequested.get(chatId) ?? false;
       if (wanted) fullRefreshRequested.delete(chatId);
@@ -385,7 +455,7 @@ export function useMessages(chatId: string | null) {
     loadingOlder.current = chatId;
     try {
       const url =
-        `/api/messages?chatId=${encodeURIComponent(chatId)}` +
+        `/api/messages?chatId=${encodeURIComponent(chatId)}&rootOnly=1` +
         `&before=${encodeURIComponent(oldest.createdAt)}` +
         `&beforeId=${encodeURIComponent(oldest.id)}`;
       const older = await getJson<MessageRow[]>(url);
@@ -409,6 +479,93 @@ export function useMessages(chatId: string | null) {
   return { ...query, loadOlder, hasMoreOlder };
 }
 
+/**
+ * One thread, and the paging that goes with it.
+ *
+ * The page a panel shows is the NEWEST replies — the conversation is ongoing, and
+ * opening a thread to read "what did I miss" means the end of it, not the start — so
+ * earlier pages are pulled by moving the cursor back, the same keyset shape the chat
+ * line uses. `loadOlderReplies` does that through `fetchQuery` rather than a second
+ * hook: the pages accumulate in the panel, and a cache entry per cursor means a
+ * scroll back and forth costs nothing the second time.
+ */
+export function useThread(chatId: string | null, rootId: string | null) {
+  const queryClient = useQueryClient();
+  const cursor = "";
+
+  const query = useQuery({
+    queryKey: chatKeys.thread(chatId ?? "", rootId ?? "", cursor),
+    enabled: !!chatId && !!rootId,
+    queryFn: () =>
+      getJson<ThreadPage>(
+        `/api/messages/thread?rootId=${encodeURIComponent(rootId!)}` +
+          `&limit=${DEFAULT_MESSAGES_PER_PAGE}`
+      ),
+  });
+
+  const loadOlderReplies = useCallback(async (): Promise<number> => {
+    if (!chatId || !rootId) return 0;
+    const page = queryClient.getQueryData<ThreadPage>(chatKeys.thread(chatId, rootId, ""));
+    const oldest = page?.replies[0];
+    if (!page || !oldest) return 0;
+
+    const older = await queryClient.fetchQuery({
+      queryKey: chatKeys.thread(chatId, rootId, oldest.createdAt + oldest.id),
+      queryFn: () =>
+        getJson<ThreadPage>(
+          `/api/messages/thread?rootId=${encodeURIComponent(rootId)}` +
+            `&limit=${DEFAULT_MESSAGES_PER_PAGE}` +
+            `&before=${encodeURIComponent(oldest.createdAt)}` +
+            `&beforeId=${encodeURIComponent(oldest.id)}`
+        ),
+      staleTime: 60_000,
+    });
+    if (older.replies.length === 0) return 0;
+
+    // Merge into the page the panel is rendering, rather than keeping a second list
+    // in component state: the panel reads one cache entry, an invalidation resets it
+    // to the newest page, and nothing can desynchronise between the two.
+    queryClient.setQueryData<ThreadPage>(chatKeys.thread(chatId, rootId, ""), (prev) =>
+      prev ? { ...prev, replies: [...older.replies, ...prev.replies] } : prev
+    );
+    return older.replies.length;
+  }, [chatId, queryClient, rootId]);
+
+  return { ...query, loadOlderReplies };
+}
+
+/**
+ * Apply a send-state change to the page the message actually lives on.
+ *
+ * A thread reply is not in the chat line — the line shows roots only, which is what
+ * `rootOnly` asks the server for — so an optimistic reply spliced into the line cache
+ * would be a bubble the sender can see and nobody else can, vanishing on the next
+ * refetch. Same rule as the server's: the row goes where its `parentMessageId` says.
+ *
+ * Callers pass the ROOT id as `parentMessageId`, which is what the panel and the
+ * message menu both know how to do; the server flattens anything else.
+ */
+function mutateSendPage(
+  queryClient: ReturnType<typeof useQueryClient>,
+  chatId: string,
+  parentMessageId: string | null | undefined,
+  transform: (rows: MessageRow[]) => MessageRow[]
+) {
+  if (!parentMessageId) {
+    queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+      transform(prev ?? [])
+    );
+    return;
+  }
+  const key = chatKeys.thread(chatId, parentMessageId, "");
+  const page = queryClient.getQueryData<ThreadPage>(key);
+  // No cached page means the panel is closed: there is nothing to reconcile, and the
+  // row will be there when it opens. Creating a partial page here would be a cache
+  // entry that looks complete and is not.
+  if (!page) return;
+  queryClient.setQueryData<ThreadPage>(key, { ...page, replies: transform(page.replies) });
+}
+
 /** Send a message and splice it into the thread without waiting for a poll. */
 export type AttachmentPayload = {
   type: string;
@@ -425,10 +582,27 @@ export type AttachmentPayload = {
 export type SendMessageInput = string | {
   content?: string;
   replyToId?: string | null;
+  /** Post into this thread (any message in it; the server flattens to the root). */
+  parentMessageId?: string | null;
   type?: string;
   attachments?: AttachmentPayload[];
   /** Timed/self-destructing media: seconds the content stays visible after open. */
   timedSeconds?: number | null;
+  /**
+   * Idempotency key for this attempt. The caller owns it, because a retry has to
+   * reuse the SAME key while a genuinely new message must not — and only the
+   * composer knows which of the two it is (see ChatWindow's `sendAttempt`).
+   */
+  clientKey?: string;
+  /**
+   * Client-only flag: send this one immediately, without the undo window.
+   *
+   * A retry of a failed bubble is the same thought that already failed once — the
+   * sender is not reconsidering it, they are fighting the network — so holding it
+   * for five seconds would only make a resend feel broken. Stripped before the
+   * request is built, so it never reaches the server.
+   */
+  noUndo?: boolean;
 };
 
 /** Who the optimistic copy of an outgoing message is from. */
@@ -587,14 +761,58 @@ function bumpChat(
  * place. If the request fails the row stays put, flagged `failed`, so it can be
  * retried or discarded instead of silently vanishing.
  */
-export function useSendMessage(chatId: string | null, sender?: SenderInfo | null) {
+/**
+ * The body of a send, built in exactly one place.
+ *
+ * The mutation and the unload-flush must not maintain two ideas of what a send
+ * looks like on the wire: the second one drifts, and the drift shows up as a
+ * message that was sent by closing a tab and stored differently.
+ */
+export function sendPayload(chatId: string | null, input: SendMessageInput) {
+  if (typeof input === "string") return { chatId, content: input };
+  const body = { ...input };
+  // `noUndo` steers the client's undo window and is not a field of the API.
+  delete body.noUndo;
+  return { chatId, ...body };
+}
+
+/**
+ * Send a held message from a page that is on its way out.
+ *
+ * `keepalive` is the only fetch allowed to finish after `pagehide`, and its body
+ * has to be small — which it is, because attachments are storage references and
+ * never bytes. Failures are swallowed on purpose: there is no UI left to tell,
+ * and the retry key means the next load either finds the row or shows a failed
+ * bubble the sender can act on.
+ */
+export function flushMessageSend(chatId: string | null, input: SendMessageInput): Promise<void> {
+  if (typeof fetch !== "function") return Promise.resolve();
+  return fetch("/api/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(sendPayload(chatId, input)),
+    keepalive: true,
+  }).then(
+    () => undefined,
+    () => undefined
+  );
+}
+
+export function useSendMessage(
+  chatId: string | null,
+  sender?: SenderInfo | null,
+  /**
+   * Where an undone send hands its text back to. A setter rather than a callback
+   * because that is what the composer has, and because the two rules below —
+   * only text is restorable, only into an empty box — belong with the send, not
+   * at every call site that could ever make one.
+   */
+  hooks?: { restoreTo?: Dispatch<SetStateAction<string>> }
+) {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: (input: SendMessageInput) => {
-      const payload = typeof input === "string" ? { chatId, content: input } : { chatId, ...input };
-      return postJson<MessageRow>("/api/messages", payload);
-    },
+  const mutation = useMutation({
+    mutationFn: (input: SendMessageInput) => postJson<MessageRow>("/api/messages", sendPayload(chatId, input)),
     onMutate: async (input) => {
       if (!chatId) return { tempId: undefined as string | undefined, previous: undefined };
       const key = chatKeys.messages(chatId);
@@ -602,6 +820,11 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
       const previous = queryClient.getQueryData<MessageRow[]>(key);
 
       const draft = typeof input === "string" ? { content: input } : input;
+      if (draft.parentMessageId) {
+        await queryClient.cancelQueries({
+          queryKey: chatKeys.thread(chatId, draft.parentMessageId, ""),
+        });
+      }
       const tempId = TEMP_ID_PREFIX + crypto.randomUUID();
       const now = new Date().toISOString();
       const attachments = draft.attachments ?? [];
@@ -612,6 +835,10 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
         content: draft.content?.trim() ? draft.content.trim() : null,
         type: draft.type ?? (attachments.length ? attachments[0].type : "text"),
         replyToId: draft.replyToId ?? null,
+        // A pending row is not in a thread view's cache, and the count is the
+        // server's business; both are placeholders the real row overwrites.
+        parentMessageId: draft.parentMessageId ?? null,
+        threadReplyCount: 0,
         replyTo: null,
         reactions: [],
         attachments: attachments.map((a, i) => ({
@@ -639,9 +866,17 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
         senderName: sender?.name ?? null,
         senderImage: sender?.image ?? null,
         pending: true,
+        // The key rides on the optimistic row so a retry of THIS bubble repeats the
+        // same attempt instead of creating a second message, and so that when the
+        // server row eventually arrives mergeMessages() can recognise it as the
+        // delivery of this row and evict the local one.
+        clientKey: draft.clientKey,
       };
 
-      queryClient.setQueryData<MessageRow[]>(key, (prev) => [...(prev ?? []), optimistic]);
+      mutateSendPage(queryClient, chatId, draft.parentMessageId, (rows) => [...rows, optimistic]);
+      // The chat list previews the newest message in a chat, thread replies
+      // included — activity is activity, and a chat whose only movement is in a
+      // thread still belongs at the top of the list.
       bumpChat(queryClient, chatId, now, {
         id: tempId,
         senderId: sender?.id ?? "",
@@ -654,24 +889,87 @@ export function useSendMessage(chatId: string | null, sender?: SenderInfo | null
       });
       return { tempId, previous };
     },
-    onError: (_err, _input, context) => {
+    onError: (_err, input, context) => {
       if (!chatId || !context?.tempId) return;
-      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
-        updateMessageLocally(prev, context.tempId!, (message) => ({
+      const parentOnError = typeof input === "string" ? null : (input.parentMessageId ?? null);
+      mutateSendPage(queryClient, chatId, parentOnError, (rows) =>
+        updateMessageLocally(rows, context.tempId!, (message) => ({
           ...message,
           pending: false,
           failed: true,
-        }))
+        })) ?? rows
       );
     },
-    onSuccess: (message, _input, context) => {
+    onSuccess: (message, input, context) => {
       if (!chatId) return;
-      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
-        mergeMessages((prev ?? []).filter((m) => m.id !== context?.tempId), [message])
+      // Where the row lands is decided by the SERVER's answer: if the sender quoted a
+      // reply inside a thread, the server flattened that to the root, and the message
+      // belongs on the root's page rather than on a page for the id the client guessed.
+      const parent =
+        message.parentMessageId ?? (typeof input === "string" ? null : (input.parentMessageId ?? null));
+      mutateSendPage(queryClient, chatId, parent, (rows) =>
+        mergeMessages(rows.filter((m) => m.id !== context?.tempId), [message])
       );
+      if (!parent) {
+        queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+          mergeMessages((prev ?? []).filter((m) => m.id !== context?.tempId), [message])
+        );
+      }
       bumpChat(queryClient, chatId, message.createdAt);
     },
   });
+
+  /** One held send: the body plus the caller's callbacks, so a deferred send
+   * still runs the bookkeeping that was attached to it (clearing the draft,
+   * closing the popovers, sticking the view to the bottom). */
+  type HeldSend = { input: SendMessageInput; options?: Parameters<typeof mutation.mutate>[1] };
+
+  const mutateRef = useRef(mutation.mutate);
+  useEffect(() => {
+    mutateRef.current = mutation.mutate;
+  });
+
+  /**
+   * The undo window, wrapped around the mutation rather than around a composer.
+   *
+   * Both surfaces that can send — the chat input and the thread panel's — go
+   * through this hook, so a window installed here covers both without either one
+   * knowing it exists, and `mutate` keeps its old shape: no call site had to
+   * change to become undoable. The value is read at the moment of the send rather
+   * than subscribed to, because a settings change should apply to the next
+   * message and to nothing else, and because this module has no business reading
+   * React context.
+   */
+  const windowMs = useCallback(() => undoWindowMs(loadLocalPrefs().undoSendWindow), []);
+  const { arm, held, secondsLeft, undo, sendNow } = useUndoGate<HeldSend>({
+    windowMs,
+    dispatch: (entry) => mutateRef.current(entry.input, entry.options),
+    flush: (entry) => {
+      void flushMessageSend(chatId, entry.input);
+    },
+    onUndo: ({ input }) => {
+      const text = typeof input === "string" ? input : (input.content ?? "");
+      // A cancelled media send does not re-open the picker, and a composer someone
+      // has started typing into again is theirs, not a place to dump old text.
+      if (text) hooks?.restoreTo?.((current) => (current.trim() ? current : text));
+    },
+    label: ({ input }) => undoLabelFor(typeof input === "string" ? { content: input } : input),
+    skip: ({ input }) => typeof input === "object" && !!input.noUndo,
+  });
+
+  const mutate = useCallback(
+    (input: SendMessageInput, options?: HeldSend["options"]) => arm({ input, options }),
+    [arm]
+  );
+
+  return {
+    ...mutation,
+    mutate,
+    /** The send sitting in the window, as the bar needs it: what and how long. */
+    undoPending: held ? { label: held.label, secondsLeft } : null,
+    undoSend: undo,
+    sendUndoNow: sendNow,
+  };
 }
 
 /**
@@ -686,6 +984,15 @@ export function useDiscardMessage(chatId: string | null) {
       if (!chatId) return;
       queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
         (prev ?? []).filter((m) => m.id !== messageId)
+      );
+      // A failed reply lives on a thread page, and the caller only knows the id —
+      // so every cached page of THIS chat is filtered. Ids are unique, which makes
+      // "remove it wherever it is" exact rather than a sweep that might hit a
+      // neighbour's row.
+      queryClient.setQueriesData<ThreadPage>(
+        { queryKey: ["thread", chatId] },
+        (page) =>
+          page ? { ...page, replies: page.replies.filter((m) => m.id !== messageId) } : page
       );
     },
     [queryClient, chatId]
@@ -867,6 +1174,12 @@ export type SettingsPayload = {
     >
   >;
   prefs?: Record<string, unknown>;
+  /**
+   * Server-enforced quiet hours (see lib/quiet-hours.ts). `null` removes the
+   * window; `{ enabled: false, … }` keeps the times but stops the suppression —
+   * which is why the toggle in settings does not have to remember what you had.
+   */
+  quietHours?: { enabled: boolean; start: string; end: string; timeZone: string } | null;
 };
 
 /**
@@ -902,6 +1215,285 @@ export function useUpdateSettings() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: chatKeys.me });
+    },
+  });
+}
+
+/* ── polls and pins ───────────────────────────────────────────────────────────
+ *
+ * The message row carries what a bubble needs to DRAW (question, option labels,
+ * the poll id); the tally — the only part that changes after the send — is its own
+ * query. Splitting it that way means a vote never invalidates a thread page, and a
+ * thread page never has to re-count ballots for the ten messages around it.
+ */
+
+export type PollView = {
+  id: string;
+  chatId: string;
+  messageId: string;
+  question: string;
+  options: { index: number; label: string; votes: number }[];
+  allowMultiple: boolean;
+  closedAt: string | null;
+  totalVoters: number;
+  myVotes: number[];
+  creatorId: string;
+};
+
+export function usePoll(pollId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.poll(pollId ?? ""),
+    queryFn: () => getJson<{ poll: PollView }>(`/api/polls/${encodeURIComponent(pollId!)}`).then((r) => r.poll),
+    enabled: !!pollId,
+    // A vote changes a number, and the realtime frame tells us when. Polling a
+    // tally every few seconds would be a request per visible poll per chat.
+    staleTime: 30_000,
+  });
+}
+
+export function useCreatePoll() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: {
+      chatId: string;
+      question: string;
+      options: string[];
+      allowMultiple?: boolean;
+      replyToId?: string | null;
+      clientKey?: string;
+    }) => postJson<{ ok: boolean; pollId: string; messageId: string }>(`/api/chats/${encodeURIComponent(fields.chatId)}/polls`, fields),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: chatKeys.messages(variables.chatId) });
+      void queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/** Replace this user's ballot. An empty array retracts it. */
+export function usePollVote() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { pollId: string; options: number[] }) =>
+      postJson<{ ok: boolean; poll: PollView }>(`/api/polls/${encodeURIComponent(fields.pollId)}/vote`, {
+        options: fields.options,
+      }),
+    // Write the returned tally straight into the cache: the server counted the
+    // ballots already, and refetching would ask the same question again.
+    onSuccess: (result, variables) => {
+      queryClient.setQueryData(chatKeys.poll(variables.pollId), { poll: result.poll });
+    },
+  });
+}
+
+export function usePollClose() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (pollId: string) =>
+      postJson<{ ok: boolean; poll: PollView }>(`/api/polls/${encodeURIComponent(pollId)}/close`, {}),
+    onSuccess: (result, pollId) => {
+      queryClient.setQueryData(chatKeys.poll(pollId), { poll: result.poll });
+    },
+  });
+}
+
+export function useSendLocation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: {
+      chatId: string;
+      latitude: number;
+      longitude: number;
+      label?: string;
+      replyToId?: string | null;
+      clientKey?: string;
+    }) => postJson<MessageRow>("/api/messages/location", fields),
+    onSuccess: (message) => {
+      // Splice rather than refetch: the sender's own thread gets the pin now, and
+      // a full refetch of a long chat for one new row is the slowest possible way
+      // to show something we already have.
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(message.chatId), (prev) =>
+        prev ? mergeMessages(prev, [message]) : prev
+      );
+      void queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
+/* ── reports and moderation ─────────────────────────────────────────────────
+ *
+ * Filing a report is a fire-and-forget write: the response is deliberately
+ * identical whether the row was created or an open one was refreshed, so nothing
+ * here can show the reporter "how many reports already exist about this person",
+ * which is information the reporter has no business having.
+ */
+
+export const REPORT_REASONS = [
+  ["spam", "Spam or scams"],
+  ["harassment", "Harassment or bullying"],
+  ["hate", "Hate speech"],
+  ["violence", "Violence or threats"],
+  ["sexual_content", "Sexual content"],
+  ["other", "Something else"],
+] as const;
+
+export type ReportTargetKind = "user" | "message" | "chat";
+
+export function useFileReport() {
+  return useMutation({
+    mutationFn: (fields: {
+      targetType: ReportTargetKind;
+      targetId: string;
+      reason: string;
+      details?: string;
+    }) => postJson<{ ok: boolean }>("/api/reports", fields),
+  });
+}
+
+export type AdminReport = {
+  id: string;
+  targetType: ReportTargetKind;
+  targetId: string;
+  reason: string;
+  details: string | null;
+  status: string;
+  createdAt: string;
+  reporter: { id: string; label: string } | null;
+};
+
+export type AdminReportDetail = {
+  report: AdminReport & { reporterLabel: string | null };
+  target: Record<string, unknown> & { kind: string; exists: boolean };
+};
+
+export function useAdminReports(enabled: boolean) {
+  return useQuery({
+    queryKey: ["admin-reports"],
+    queryFn: () => getJson<{ reports: AdminReport[]; openCount: number }>("/api/admin/reports?status=open&limit=50"),
+    enabled,
+  });
+}
+
+export function useAdminReportDetail(id: string | null) {
+  return useQuery({
+    queryKey: ["admin-report", id ?? ""],
+    queryFn: () => getJson<AdminReportDetail>(`/api/admin/reports/${encodeURIComponent(id!)}`),
+    enabled: !!id,
+  });
+}
+
+export function useResolveReport() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { id: string; status: "dismissed" | "actioned" }) =>
+      postJson<{ ok: boolean; resolved: boolean }>(`/api/admin/reports/${encodeURIComponent(fields.id)}`, {
+        status: fields.status,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-reports"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-report"] });
+    },
+  });
+}
+
+/* ── two-step recovery codes ──────────────────────────────────────────────────
+ *
+ * The list of codes is returned exactly once, by the regenerate call, and is never
+ * fetched: the server stores only hashes, so `useRecoveryCodes` can honestly
+ * report counts and nothing more. A UI that could re-display live codes would be
+ * a UI that asked the server to keep them.
+ */
+
+export type RecoveryCodeStatus = {
+  twoStepEnabled: boolean;
+  total: number;
+  unused: number;
+  used: number;
+};
+
+export function useRecoveryCodes(enabled: boolean) {
+  return useQuery({
+    queryKey: ["recovery-codes"],
+    queryFn: () => getJson<RecoveryCodeStatus>("/api/security/two-step/recovery"),
+    enabled,
+  });
+}
+
+/** Mint a fresh set; the previous one stops working at the same instant. */
+export function useRegenerateRecoveryCodes() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => postJson<{ ok: boolean; codes: string[]; count: number }>("/api/security/two-step/recovery", {}),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["recovery-codes"] }),
+  });
+}
+
+/** Spend one code to set a new passcode while locked out. */
+export function useRecoverTwoStep() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { code: string; password: string }) =>
+      postJson<{ ok: boolean; remaining: number }>("/api/security/two-step/recover", fields),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["recovery-codes"] });
+      queryClient.invalidateQueries({ queryKey: chatKeys.me });
+    },
+  });
+}
+
+/* ── scheduled sends ──────────────────────────────────────────────────────────
+ *
+ * The queue is a list of rows the sender owns, and the only mutation offered on it
+ * is a cancel. Deliberately absent: editing a queued message. "Send this at nine"
+ * that can be rewritten in place is a feature that needs its own history, and the
+ * person who changes their mind cancels and types again — which is also what makes
+ * the cancel provably a cancel, with nothing left behind.
+ */
+
+export type ScheduledEntry = {
+  id: string;
+  chatId: string;
+  content: string;
+  scheduledAt: string;
+  status: string;
+  attempts: number;
+  lastError: string | null;
+};
+
+export function useScheduledMessages(chatId: string | null) {
+  return useQuery({
+    queryKey: ["scheduled", chatId ?? ""],
+    queryFn: () =>
+      getJson<{ scheduled: ScheduledEntry[] }>(
+        `/api/messages/scheduled${chatId ? `?chatId=${encodeURIComponent(chatId)}` : ""}`
+      ),
+    enabled: !!chatId,
+    // The queue changes when a person queues or cancels, both of which happen in
+    // this component; a poll would be a request per open chat per tick for a list
+    // that is usually empty.
+    staleTime: 30_000,
+  });
+}
+
+export function useScheduleMessage(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { content: string; scheduledAt: string; replyToId?: string | null }) =>
+      postJson<{ ok: true; scheduled: ScheduledEntry }>("/api/messages/scheduled", {
+        chatId,
+        ...fields,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["scheduled", chatId ?? ""] });
+    },
+  });
+}
+
+export function useCancelScheduled(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => deleteJson<{ ok: boolean }>(`/api/messages/scheduled/${encodeURIComponent(id)}`),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["scheduled", chatId ?? ""] });
     },
   });
 }
@@ -1734,23 +2326,31 @@ export function useLoadMessageContext(chatId: string | null) {
   const queryClient = useQueryClient();
 
   return useCallback(
-    async (messageId: string): Promise<boolean> => {
-      if (!chatId) return false;
+    async (messageId: string): Promise<MessageRow | null> => {
+      if (!chatId) return null;
       const key = chatKeys.messages(chatId);
 
       const existing = queryClient.getQueryData<MessageRow[]>(key) ?? [];
-      if (existing.some((m) => m.id === messageId)) return true;
+      const already = existing.find((m) => m.id === messageId);
+      if (already) return already;
 
       try {
         const rows = await getJson<MessageRow[]>(
           `/api/messages/context?chatId=${encodeURIComponent(chatId)}` +
             `&messageId=${encodeURIComponent(messageId)}`
         );
-        if (rows.length === 0) return false;
-        queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(rows, prev ?? []));
-        return rows.some((m) => m.id === messageId);
+        if (rows.length === 0) return null;
+        // The row is returned whatever it is, but only top-level messages are spliced
+        // into the line: this cache holds the root-only page the server just filtered,
+        // and re-adding a reply here would put a bubble on screen that every other
+        // reader of this chat will not see — until the next poll quietly removed it.
+        const line = rows.filter((r) => !r.parentMessageId);
+        if (line.length > 0) {
+          queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(line, prev ?? []));
+        }
+        return rows.find((m) => m.id === messageId) ?? null;
       } catch {
-        return false;
+        return null;
       }
     },
     [chatId, queryClient]

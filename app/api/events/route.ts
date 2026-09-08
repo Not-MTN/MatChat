@@ -1,25 +1,46 @@
 import { db } from "@/lib/db";
+import { increment } from "@/lib/log";
 import { activityFingerprint } from "@/lib/queries";
 import { requireUnlockedUser } from "@/lib/api";
 import { formatSseFrame, subscribe, type RealtimeEvent } from "@/lib/realtime";
+import { latestEventId, listEventsAfter, type ChatEventRow } from "@/lib/events";
 import {
   SSE_DB_TICK_MS,
   SSE_HEARTBEAT_MS,
   SSE_MAX_STREAM_MS,
+  SSE_REPLAY_PAGE,
 } from "@/lib/constants";
 
 /**
- * GET /api/events — one authenticated Server-Sent Events stream per client.
+ * GET /api/events — one authenticated Server-Sent Events stream per client,
+ * resumable from a cursor.
  *
- * The stream is a *notification* channel, never a data channel: frames say only
- * "chat X changed", and the browser then refetches through the same authorized
- * REST endpoints it already used while polling. That keeps every existing
- * authorization check on the read path and means a stream can never leak content.
+ * ── THE CONTRACT ────────────────────────────────────────────────────────────
+ * The stream is a *notification* channel, never a data channel: a frame names a
+ * chat (and may carry the row that changed as a latency shortcut), and the browser
+ * then reads through the same authorized REST endpoints it already used. So a
+ * stream can never disclose content its reader may not fetch, and nothing here
+ * needs a second authorization model — except the replay below, which is
+ * authorized by joining chat_participants inside the query (see lib/events.ts).
  *
- * Two sources feed it (see lib/realtime.ts for the full rationale):
- *   • the in-process bus — instant, covers same-instance sender/recipient pairs;
- *   • a periodic activity fingerprint query — covers different instances, which
- *     share no memory, and self-heals anything the bus missed.
+ * ── THREE SOURCES, ONE CURSOR ────────────────────────────────────────────────
+ *   1. Replay on connect. `Last-Event-ID` (sent by EventSource itself after we
+ *      emit `id:` lines) or `?after=` asks the database for everything this user
+ *      may see since that id, oldest first. This is what makes a disconnect
+ *       *recoverable* rather than merely retried: events produced while the
+ *      client was gone arrive in order instead of being silently skipped.
+ *   2. The in-process bus — instant for same-instance publishes, which is the
+ *      common case. Deduplicated against the cursor, because the same event can
+ *      legitimately arrive from both sources.
+ *   3. A poll of the event table (cross-instance publishes) plus the old
+ *      activity fingerprint (changes that never produced an event at all). Both
+ *      are safety nets, so they may be slow.
+ *
+ * ── WHY A FRESH CONNECTION DOES NOT REPLAY ──────────────────────────────────
+ * No cursor means "start from the newest id", not "from the beginning": the
+ * client has just fetched its chats over HTTP, so replaying history would be a
+ * second copy of data it already has. A reconnect *does* carry a cursor, which is
+ * exactly when replay is the difference between catching up and refetching.
  *
  * Node runtime, not Edge: the bus is a per-process singleton and the DB handle
  * (including the demo PGlite one) is Node-only.
@@ -34,11 +55,26 @@ export const dynamic = "force-dynamic";
  */
 export const maxDuration = 300;
 
+/** A cursor is a non-negative integer or nothing; garbage must not throw. */
+function parseCursor(raw: string | null): number | null {
+  if (!raw) return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || !Number.isInteger(value)) return null;
+  return value;
+}
+
 export async function GET(req: Request) {
   // Same gate as every other chat surface: authenticated AND past two-step.
   const gate = await requireUnlockedUser(req);
   if (!gate.ok) return gate.response;
   const userId = gate.user.id;
+
+  const url = new URL(req.url);
+  // `Last-Event-ID` wins: it is the browser's own resume token, present on every
+  // reconnect after the first. `?after=` is the explicit form, used by clients
+  // that rebuilt the stream (a new tab, a manual reload) and kept the id in
+  // memory instead.
+  const requested = parseCursor(req.headers.get("last-event-id")) ?? parseCursor(url.searchParams.get("after"));
 
   const encoder = new TextEncoder();
 
@@ -72,6 +108,57 @@ export async function GET(req: Request) {
         }
       }
 
+      /*
+       * The cursor is per-connection state, so a slow client and a fast one never
+       * share a position. `advance` is the only writer: it rejects anything at or
+       * below the current position, which is both the dedupe for the bus/poll
+       * overlap and the guard against a replay racing a live publish.
+       */
+      let cursor = 0;
+      let cursorReady: Promise<void> | null = null;
+      const seenRecently = new Set<number>();
+
+      function advance(id: number | undefined): boolean {
+        if (typeof id !== "number" || !Number.isFinite(id)) return true; // un-cursored event: always deliver
+        if (id <= cursor) return false;
+        cursor = id;
+        // A bounded set, not a growing one: this only needs to cover the window
+        // in which the same event can arrive twice, which is one poll interval.
+        seenRecently.add(id);
+        if (seenRecently.size > 2000) seenRecently.clear();
+        return true;
+      }
+
+      function emitEvent(event: RealtimeEvent): void {
+        if (!advance(event.id)) return;
+        send(formatSseFrame(event));
+      }
+
+      function emitRow(row: ChatEventRow, opts: { skipTyping?: boolean } = {}): void {
+        // A typing indicator is a claim about the last couple of seconds. On
+        // replay it is almost always a lie — so a reconnect (and only a reconnect)
+        // drops those rows and waits for the live ones.
+        if (opts.skipTyping && row.type === "typing") return;
+        const event: RealtimeEvent = {
+          type: row.type,
+          chatId: row.chatId,
+          audience: [userId],
+          at: Date.now(),
+          id: row.id,
+          ...(row.type === "typing"
+            ? {
+                actorId: String(row.payload.actorId ?? ""),
+                actorName: (row.payload.actorName as string | null | undefined) ?? null,
+                active: row.payload.active !== false,
+                kind: (row.payload.kind as "typing" | "recording") ?? "typing",
+              }
+            : {}),
+          ...(row.payload.message !== undefined ? { message: row.payload.message } : {}),
+        };
+        increment("events.replayed");
+        emitEvent(event);
+      }
+
       // Tell EventSource how long to wait before reconnecting, then confirm the
       // stream is live so the client can stand its polling down immediately.
       //
@@ -82,35 +169,57 @@ export async function GET(req: Request) {
       // by EventSource.
       send(`: ${" ".repeat(2048)}\n\n`);
       send(`retry: 1500\n\n`);
-      send(`event: ready\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
 
-      // 1. Fast path: same-instance publishes.
+      // Establish the starting position *before* subscribing, so a publish that
+      // lands during the replay is not delivered twice out of order.
+      try {
+        cursorReady = (async () => {
+          const start = requested ?? (await latestEventId(db));
+          cursor = start;
+          send(`event: ready\ndata: ${JSON.stringify({ at: Date.now(), cursor: start })}\n\n`);
+          if (requested !== null && requested < start) {
+            // Replay page by page: a client that was away for a day gets its
+            // events, in order, without one unbounded query.
+            let from = requested;
+            for (let page = 0; page < 10; page++) {
+              const rows = await listEventsAfter(db, userId, from, SSE_REPLAY_PAGE);
+              for (const row of rows) {
+                emitRow(row, { skipTyping: true });
+                from = row.id;
+              }
+              if (rows.length < SSE_REPLAY_PAGE) break;
+            }
+          }
+        })();
+      } catch {
+        send(`event: ready\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
+      }
+
+      // 1. Fast path: same-instance publishes. Gated on the replay finishing so
+      //    ordering holds even when the first query is slow.
       unsubscribe = subscribe(userId, (event: RealtimeEvent) => {
-        send(formatSseFrame(event));
+        void cursorReady?.then(() => emitEvent(event), () => emitEvent(event));
       });
 
-      // 2. Safety net: detect changes produced by other instances. Only a change
-      //    in the fingerprint emits a frame, so an idle client costs one cheap
-      //    indexed query per tick and no traffic.
-      let fingerprint = await activityFingerprint(db, userId).catch(() => null);
+      /*
+       * 2. Cross-instance path: read our own events since the cursor.
+       *
+       * This is the whole reason the event table exists. A publish that happened
+       * on another function instance never touched this process's bus, and a
+       * poll of *this table* — not of "did anything change" — means the client
+       * receives the actual event with its id, so it can order, dedupe and
+       * continue from there instead of refetching.
+       *
+       * Note it is scoped by userId inside the query, so a leaked or guessed
+       * cursor cannot be used to read another conversation: rows the requester is
+       * not a participant of are never returned.
+       */
       timers.push(
         setInterval(async () => {
           if (closed) return;
           try {
-            const next = await activityFingerprint(db, userId);
-            if (
-              fingerprint &&
-              (next.latest !== fingerprint.latest || next.chats !== fingerprint.chats)
-            ) {
-              send(
-                `event: chat\ndata: ${JSON.stringify({
-                  type: "chat",
-                  chatId: null,
-                  at: Date.now(),
-                })}\n\n`
-              );
-            }
-            fingerprint = next;
+            const rows = await listEventsAfter(db, userId, cursor, SSE_REPLAY_PAGE);
+            for (const row of rows) emitRow(row);
           } catch {
             // A transient DB error must not tear the stream down; the bus still
             // works and the next tick retries.
@@ -118,7 +227,29 @@ export async function GET(req: Request) {
         }, SSE_DB_TICK_MS)
       );
 
-      // 3. Keep-alive comment. Proxies (and the preview proxy in particular)
+      // 3. Last resort: the activity fingerprint. It catches writes that never
+      //    produced an event row at all (a backfill, a script, a code path added
+      //    later without notifyChat). It can only say "something changed", which
+      //    is exactly what a safety net should be able to say.
+      let fingerprint = await activityFingerprint(db, userId).catch(() => null);
+      timers.push(
+        setInterval(async () => {
+          if (closed) return;
+          try {
+            const next = await activityFingerprint(db, userId);
+            if (fingerprint && (next.latest !== fingerprint.latest || next.chats !== fingerprint.chats)) {
+              send(
+                `event: chat\ndata: ${JSON.stringify({ type: "chat", chatId: null, at: Date.now() })}\n\n`
+              );
+            }
+            fingerprint = next;
+          } catch {
+            /* as above */
+          }
+        }, SSE_DB_TICK_MS * 4)
+      );
+
+      // 4. Keep-alive comment. Proxies (and the preview proxy in particular)
       //    drop idle connections; a comment line is ignored by EventSource.
       timers.push(
         setInterval(() => {
@@ -126,7 +257,7 @@ export async function GET(req: Request) {
         }, SSE_HEARTBEAT_MS)
       );
 
-      // 4. Close before the platform's function timeout can kill us mid-frame.
+      // 5. Close before the platform's function timeout can kill us mid-frame.
       const lifetime = setTimeout(shutdown, SSE_MAX_STREAM_MS);
       // setTimeout is not in `timers` (that array is cleared as intervals), so
       // clear it explicitly when the client leaves.
@@ -147,6 +278,9 @@ export async function GET(req: Request) {
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
       "Content-Encoding": "identity",
+      // Tells the client which header to send back on reconnect. EventSource does
+      // this automatically; the note is for hand-rolled clients.
+      "Accept-Ranges": "none",
     },
   });
 }

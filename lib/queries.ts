@@ -1,3 +1,4 @@
+import { logger } from "@/lib/log";
 import { and, asc, desc, eq, gt, ilike, inArray, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { randomBytes } from "crypto";
@@ -78,7 +79,7 @@ import {
   PRESENCE_ONLINE_THRESHOLD_MS,
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
-import { deleteObject, objectKeyUploader } from "@/lib/storage";
+import { deleteObject, errorChainText, objectKeyUploader } from "@/lib/storage";
 
 // ── Privacy ──────────────────────────────────────────────────────────────────
 // Privacy preferences live in the users.privacy_settings JSON column. The value
@@ -608,7 +609,14 @@ async function unreadCountsFor(
         // Service notices ("Ben left") are context, not correspondence: they
         // must not raise an unread badge that the user cannot meaningfully
         // "reply" to.
+        //
+        // Thread replies are excluded for the same shape of reason, and this is a
+        // decision rather than an oversight: the chat line shows roots only, so a
+        // badge counting replies would promise unread content the reader cannot
+        // scroll to. The activity is not hidden — the chat surfaces at the top of
+        // the list, and the root's chip says how many replies are waiting.
         ne(messages.type, "system"),
+        isNull(messages.parentMessageId),
         sql`${messages.createdAt} > coalesce(${chatParticipants.lastReadAt}, to_timestamp(0))`
       )
     )
@@ -870,6 +878,13 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
       image: users.image,
       bio: users.bio,
       ...profileIdentitySelect,
+      // Self only, and only so the settings menu can offer "Moderation" at all.
+      // It is a display affordance: every admin route re-reads the column (see
+      // requireAdmin in lib/reports.ts), because hiding a menu item is not
+      // authorization and a hand-typed URL is one request away. It is absent from
+      // `getUserProfileForViewer` on purpose — publishing who the operators are
+      // turns an admin list into a target list.
+      platformRole: users.platformRole,
       isOnline: users.isOnline,
       lastSeen: users.lastSeen,
       privacySettings: users.privacySettings,
@@ -887,6 +902,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
       prefs: userSettings.prefs,
       theme: userSettings.theme,
       twoStepHash: userSettings.twoStepHash,
+      quietHours: userSettings.quietHours,
     })
     .from(userSettings)
     .where(eq(userSettings.userId, userId))
@@ -923,10 +939,15 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     lastSeen: row.lastSeen?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     isSelf: true,
+    role: row.platformRole ?? "member",
     privacy: parsePrivacySettings(row.privacySettings),
     notificationsEnabled: settings?.notificationsEnabled ?? true,
     prefs,
     twoStepEnabled: !!settings?.twoStepHash,
+    // Passed through raw: the read path that acts on it (lib/push.ts) validates
+    // with the same helper, so a row written before a schema change is ignored
+    // rather than thrown on.
+    quietHours: settings?.quietHours ?? null,
   };
 }
 
@@ -945,6 +966,12 @@ export async function updateUserSettings(
     notificationsEnabled?: boolean;
     privacyExtra?: Record<string, string>;
     prefs?: Record<string, unknown>;
+    quietHours?: {
+      enabled: boolean;
+      start: string;
+      end: string;
+      timeZone: string;
+    } | null;
   }
 ): Promise<ProfileSummary | null> {
   const [existing] = await db
@@ -966,8 +993,22 @@ export async function updateUserSettings(
     .set({ privacySettings: JSON.stringify(next) })
     .where(eq(users.id, userId));
 
-  if (fields.notificationsEnabled !== undefined || fields.prefs !== undefined) {
-    const patch: { notificationsEnabled?: boolean; prefs?: string; theme?: string } = {};
+  if (
+    fields.notificationsEnabled !== undefined ||
+    fields.prefs !== undefined ||
+    fields.quietHours !== undefined
+  ) {
+    const patch: {
+      notificationsEnabled?: boolean;
+      prefs?: string;
+      theme?: string;
+      quietHours?: unknown;
+    } = {};
+    if (fields.quietHours !== undefined) {
+      // null is a real answer here ("turn it off and forget the window"), so the
+      // check is `undefined`, not truthiness.
+      patch.quietHours = fields.quietHours;
+    }
     if (fields.notificationsEnabled !== undefined) patch.notificationsEnabled = fields.notificationsEnabled;
     if (fields.prefs !== undefined) {
       patch.prefs = JSON.stringify(fields.prefs);
@@ -980,6 +1021,10 @@ export async function updateUserSettings(
         notificationsEnabled: fields.notificationsEnabled ?? true,
         prefs: patch.prefs,
         theme: patch.theme ?? "dark",
+        // Set on insert as well as on update: a user's very first settings write
+        // can be "turn quiet hours on", and dropping it here would store the
+        // intent as silence.
+        quietHours: patch.quietHours ?? null,
       })
       .onConflictDoUpdate({
         target: userSettings.userId,
@@ -1305,6 +1350,31 @@ export async function getChatBrief(
  * The encryption keys are refreshed at the same time because a browser may
  * rotate them when it renews a subscription.
  */
+/**
+ * Register (or refresh) a subscription.
+ *
+ * THE ONE THING THAT LOOKS WRONG HERE, ON PURPOSE: an endpoint that already
+ * belongs to another account is *reassigned* rather than refused, because the
+ * push endpoint identifies a BROWSER registration, not a user — logging out of
+ * Alice and into Bob on the same laptop must move the subscription, or Bob gets
+ * no notifications and Alice keeps sending to a device nobody is using.
+ *
+ * What that does and does not allow, in the direction that matters:
+ *
+ *  • It is not a way to read anybody. The payload is encrypted to the p256dh key
+ *    stored on the row, and the row's keys come from whoever posts them — so a
+ *    claimer can only ever *push* to the endpoint, never decrypt it on the
+ *    victim's device (whose real keypair they do not have).
+ *  • It is a way to silence somebody, if they can learn the endpoint URL — hence
+ *    the endpoint is never echoed by any API (GET /api/push/subscribe answers
+ *    only `enabled` + `publicKey`), and the DELETE path is owner-scoped so a
+ *    stranger cannot remove a subscription they have not claimed.
+ *  • Guessing an endpoint is not realistic: it is a long opaque service URL that
+ *    exists only in this table and in the browser.
+ *
+ * A future "your devices" list is the answer to the residual problem (letting a
+ * user see and revoke what is registered), which is why `userAgent` is kept.
+ */
 export async function savePushSubscription(
   db: Db,
   userId: string,
@@ -1388,13 +1458,17 @@ export async function pushTargetsForChat(
    * message text override them would make "notifications off" a lie.
    */
   mentionedUserIds: string[] = []
-): Promise<{ userId: string; targets: PushTarget[] }[]> {
+): Promise<{ userId: string; targets: PushTarget[]; quietHours: unknown }[]> {
   const rows = await db
     .select({
       userId: pushSubscriptions.userId,
       endpoint: pushSubscriptions.endpoint,
       p256dh: pushSubscriptions.p256dh,
       auth: pushSubscriptions.auth,
+      // Read alongside the rest so the push path can apply quiet hours without
+      // a second query per recipient — this join already exists for the
+      // notifications-off check, so the column is free.
+      quietHours: userSettings.quietHours,
     })
     .from(chatParticipants)
     .innerJoin(pushSubscriptions, eq(pushSubscriptions.userId, chatParticipants.userId))
@@ -1433,13 +1507,19 @@ export async function pushTargetsForChat(
   for (const b of blocks) blocked.add(b.owner === senderId ? b.blocked : b.owner);
 
   const byUser = new Map<string, PushTarget[]>();
+  const quietByUser = new Map<string, unknown>();
   for (const r of rows) {
     if (blocked.has(r.userId)) continue;
     const list = byUser.get(r.userId) ?? [];
     list.push({ endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth });
     byUser.set(r.userId, list);
+    if (r.quietHours !== undefined && !quietByUser.has(r.userId)) quietByUser.set(r.userId, r.quietHours);
   }
-  return [...byUser.entries()].map(([userId, targets]) => ({ userId, targets }));
+  return [...byUser.entries()].map(([userId, targets]) => ({
+    userId,
+    targets,
+    quietHours: quietByUser.get(userId) ?? null,
+  }));
 }
 
 // ── Messages ─────────────────────────────────────────────────────────────────
@@ -1486,6 +1566,8 @@ const messageSelect = {
   content: messages.content,
   type: messages.type,
   replyToId: messages.replyToId,
+  /** Set when this row is a reply inside a thread; see db/schema.ts. */
+  parentMessageId: messages.parentMessageId,
   editedAt: messages.editedAt,
   deletedAt: messages.deletedAt,
   pinnedAt: messages.pinnedAt,
@@ -1494,6 +1576,10 @@ const messageSelect = {
   isForwarded: messages.isForwarded,
   timedSeconds: messages.timedSeconds,
   timedOpenedAt: messages.timedOpenedAt,
+  // Structured extras (poll summary, location pin, edit history marker). Read as
+  // a whole value and never queried by field, so it stays one jsonb column rather
+  // than a migration per feature.
+  metadata: messages.metadata,
   createdAt: messages.createdAt,
   senderUsername: users.username,
   senderName: users.name,
@@ -1501,16 +1587,26 @@ const messageSelect = {
   // Lets hydrateMessages tell a broadcast from a conversation without paying
   // for another round trip; stripped before the row reaches the client.
   chatType: chats.type,
+  // Read on every row, sent back only to the sender (see toMessageRow).
+  clientKey: messages.clientKey,
 } as const;
 
 type RawMessageRow = {
   id: string;
   chatId: string;
   chatType?: string | null;
+  clientKey?: string | null;
   senderId: string;
   content: string | null;
   type: string;
   replyToId: string | null;
+  parentMessageId: string | null;
+  /**
+   * Only present on the chat line's pages, where `pageSelect` folds it into the page
+   * query itself: the count of replies under this message, computed in the same
+   * statement rather than in a second round trip.
+   */
+  threadReplyCount?: number;
   editedAt: Date | null;
   deletedAt: Date | null;
   pinnedAt: Date | null;
@@ -1519,6 +1615,7 @@ type RawMessageRow = {
   isForwarded: boolean;
   timedSeconds: number | null;
   timedOpenedAt: Date | null;
+  metadata?: Record<string, unknown> | null;
   createdAt: Date;
   senderUsername: string | null;
   senderName: string | null;
@@ -1558,20 +1655,32 @@ function toMessageRow(
     replyTo?: RawReplyPreview | null;
     attachments?: MessageRow["attachments"];
     viewCount?: number | null;
+    /** How many replies this message has, when it is the root of a thread. */
+    threadReplyCount?: number;
+    /** Who is reading this row — the only viewer allowed to see `clientKey`. */
+    viewerId?: string;
   } = {}
 ): MessageRow {
   // chatType is an internal hint for hydrateMessages; it must not reach the
   // client, so it is dropped rather than spread onto the wire row.
   const rest = { ...m };
   delete rest.chatType;
+  // The idempotency key is a claim about the SENDER's own attempt. Nobody else
+  // can do anything with it, so it is withheld rather than broadcast: `undefined`
+  // drops out of the JSON entirely, so other participants do not even see a null.
+  const { clientKey } = rest;
+  delete rest.clientKey;
+  const forSender = opts.viewerId !== undefined && opts.viewerId === m.senderId;
   return {
     ...rest,
+    ...(forSender ? { clientKey: clientKey ?? null } : {}),
     replyTo: opts.replyTo
       ? {
           ...opts.replyTo,
           deletedAt: opts.replyTo.deletedAt?.toISOString() ?? null,
         }
       : null,
+    threadReplyCount: opts.threadReplyCount ?? m.threadReplyCount ?? 0,
     reactions: opts.reactions ?? [],
     attachments: opts.attachments ?? [],
     viewCount: opts.viewCount ?? null,
@@ -1676,6 +1785,8 @@ async function hydrateMessages(
       replyTo: row.replyToId ? replyMap.get(row.replyToId) ?? null : null,
       attachments: attachmentMap.get(row.id) ?? [],
       viewCount: viewMap.get(row.id) ?? null,
+      threadReplyCount: row.threadReplyCount,
+      viewerId: currentUserId,
     });
     // Timed media that nobody has opened yet: withhold the attachment bytes
     // AND the caption from every RECIPIENT until a recipient's open stamps
@@ -1708,22 +1819,60 @@ async function hydrateMessages(
 }
 
 /** Newest `limit` messages of a chat, returned oldest-first for rendering. */
+/**
+ * What a paged read of a chat should contain.
+ *
+ * `rootOnly` is opt-in, and deliberately so. The chat window wants the line of
+ * top-level messages; *every other reader in the app* — export, search, the chat
+ * list preview, an admin snapshot — must keep seeing thread replies, because a
+ * reply that only exists inside a thread is still a message in that chat. Flipping
+ * the default would have quietly deleted those rows from history for features that
+ * were not part of this change, which is the exact failure mode a flag avoids.
+ */
+export type ThreadReadOptions = { rootOnly?: boolean };
+
+function threadScope(opts: ThreadReadOptions) {
+  return opts.rootOnly ? [isNull(messages.parentMessageId)] : [];
+}
+
+/**
+ * The page's select list.
+ *
+ * The chat line is the only reader that needs reply counts (a chip is meaningless on a
+ * page that already shows the replies), and it gets them as a correlated subquery
+ * inside the page statement rather than a second query: the line is the hottest read
+ * in the app, `verify.ts` pins its statement count, and `messages_thread_idx` makes
+ * each probe an index seek. A batched `GROUP BY` after the page would have been the
+ * same work with an extra round trip in front of it.
+ */
+function pageSelect(opts: ThreadReadOptions) {
+  if (!opts.rootOnly) return messageSelect;
+  return {
+    ...messageSelect,
+    threadReplyCount: sql<number>`(
+      select count(*)::int from messages reply
+      where reply.parent_message_id = ${messages.id} and reply.deleted_at is null
+    )`,
+  };
+}
+
 export async function listMessages(
   db: Db,
   chatId: string,
   currentUserIdOrLimit: string | number = "",
-  limit: number = DEFAULT_MESSAGES_PER_PAGE
+  limit: number = DEFAULT_MESSAGES_PER_PAGE,
+  opts: ThreadReadOptions = {}
 ): Promise<MessageRow[]> {
   const currentUserId = typeof currentUserIdOrLimit === "string" ? currentUserIdOrLimit : "";
   const effectiveLimit = typeof currentUserIdOrLimit === "number" ? currentUserIdOrLimit : limit;
   const capped = normalizeLimit(effectiveLimit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
 
   const rows = await db
-    .select(messageSelect)
+    .select(pageSelect(opts))
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
     .innerJoin(chats, eq(chats.id, messages.chatId))
-    .where(eq(messages.chatId, chatId))
+    .where(and(eq(messages.chatId, chatId), ...threadScope(opts)))
     .orderBy(desc(messages.createdAt))
     .limit(capped);
 
@@ -1900,20 +2049,22 @@ export async function listMessagesBefore(
   chatId: string,
   currentUserId: string,
   before: { createdAt: string; id: string },
-  limit: number = DEFAULT_MESSAGES_PER_PAGE
+  limit: number = DEFAULT_MESSAGES_PER_PAGE,
+  opts: ThreadReadOptions = {}
 ): Promise<MessageRow[]> {
   const capped = normalizeLimit(limit, DEFAULT_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE);
   const cursorTime = new Date(before.createdAt);
 
   const rows = await db
-    .select(messageSelect)
+    .select(pageSelect(opts))
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
     .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(
       and(
         eq(messages.chatId, chatId),
-        sql`(${messages.createdAt}, ${messages.id}) < (${cursorTime}, ${before.id})`
+        sql`(${messages.createdAt}, ${messages.id}) < (${cursorTime}, ${before.id})`,
+        ...threadScope(opts)
       )
     )
     .orderBy(desc(messages.createdAt), desc(messages.id))
@@ -1927,7 +2078,8 @@ export async function listMessagesSince(
   chatId: string,
   currentUserIdOrAfter: string | { createdAt: string; id: string },
   afterOrLimit?: { createdAt: string; id: string } | number,
-  limit: number = DEFAULT_MESSAGES_PER_PAGE
+  limit: number = DEFAULT_MESSAGES_PER_PAGE,
+  opts: ThreadReadOptions = {}
 ): Promise<MessageRow[]> {
   const currentUserId = typeof currentUserIdOrAfter === "string" ? currentUserIdOrAfter : "";
   const after = typeof currentUserIdOrAfter === "string"
@@ -1938,14 +2090,15 @@ export async function listMessagesSince(
   const cursorTime = new Date(after.createdAt);
 
   const rows = await db
-    .select(messageSelect)
+    .select(pageSelect(opts))
     .from(messages)
     .innerJoin(users, eq(users.id, messages.senderId))
     .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(
       and(
         eq(messages.chatId, chatId),
-        sql`(${messages.createdAt}, ${messages.id}) > (${cursorTime}, ${after.id})`
+        sql`(${messages.createdAt}, ${messages.id}) > (${cursorTime}, ${after.id})`,
+        ...threadScope(opts)
       )
     )
     .orderBy(messages.createdAt, messages.id)
@@ -1974,6 +2127,12 @@ export type CreateMessageOptions = {
   /** Message.type — defaults to "text". */
   type?: string;
   replyToId?: string | null;
+  /**
+   * The thread this row belongs to, by ROOT id. The caller is responsible for
+   * flattening it: pass the root, not the message being quoted, and not a reply
+   * inside the thread (see the column's note in db/schema.ts).
+   */
+  parentMessageId?: string | null;
   attachments?: NewAttachment[];
   /** Original author, when this row is a forwarded copy. */
   forwardedFrom?: string | null;
@@ -1987,7 +2146,59 @@ export type CreateMessageOptions = {
    * schema; this layer just stores it.
    */
   timedSeconds?: number | null;
+  /**
+   * Client idempotency key for one send attempt. Only the sender's own POST sets
+   * it; server-written rows (service messages, forwards) leave it null.
+   */
+  clientKey?: string | null;
+  /**
+   * Structured extras stored on the row (poll summary, location pin). Written only
+   * by routes that own the shape; never trusted as authorization, and never used
+   * for a WHERE clause.
+   */
+  metadata?: Record<string, unknown> | null;
 };
+
+/**
+ * A Postgres unique-violation, however the driver chose to report it.
+ *
+ * The SQLSTATE is matched through the cause chain because drizzle wraps the
+ * driver error in a `DrizzleQueryError` whose own message is only the query text
+ * (the same trap that made a missing-table check useless — see errorChainText).
+ */
+export function isUniqueViolation(err: unknown): boolean {
+  const text = errorChainText(err);
+  return /code=23505/.test(text) || /duplicate key value violates unique constraint/i.test(text);
+}
+
+/**
+ * The message this send attempt already created, if it did.
+ *
+ * Scoped to (chat, sender, key) on purpose: the key is only ever a claim about
+ * the caller's own attempt, so this cannot be used to look at anyone else's
+ * messages — and the unique index covers exactly this triple.
+ */
+export async function findMessageByClientKey(
+  db: Db,
+  chatId: string,
+  senderId: string,
+  clientKey: string
+): Promise<MessageRow | null> {
+  const [row] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.chatId, chatId),
+        eq(messages.senderId, senderId),
+        eq(messages.clientKey, clientKey)
+      )
+    )
+    .limit(1);
+  // Re-read through the normal path so a replay returns a row identical in shape
+  // to the one the first request returned (hydration, permissions, all of it).
+  return row ? getMessageForUser(db, row.id, senderId) : null;
+}
 
 export async function createMessage(
   db: Db,
@@ -2014,12 +2225,15 @@ export async function createMessage(
       senderId,
       content,
       replyToId,
+      parentMessageId: options.parentMessageId ?? null,
       type,
       createdAt,
       forwardedFrom: options.forwardedFrom ?? null,
       forwardedFromName: options.forwardedFromName ?? null,
       isForwarded: options.isForwarded ?? !!options.forwardedFrom,
       timedSeconds: options.timedSeconds ?? null,
+      clientKey: options.clientKey ?? null,
+      metadata: options.metadata ?? null,
     })
     .returning();
 
@@ -2138,6 +2352,121 @@ export async function restoreMessage(
  * does not. Never throws: storage cleanup is best-effort like ordinary message
  * deletion.
  */
+/**
+ * The message a thread reply should actually be attached to: the root.
+ *
+ * One lookup, one hop, and the rule lives here rather than in the composer: a client
+ * that posts `parentMessageId` = the reply it was quoting would create a thread
+ * inside a thread, which the schema says cannot exist and the UI has no way to render.
+ * Returning the root for a nested target is the difference between "we forbid that"
+ * (a 400 the user cannot act on) and "we read your intent" (a reply in the right
+ * place). `null` means the target does not exist or the sender cannot see it, which
+ * the route turns into the same 404 as any other invisible message.
+ */
+export async function resolveThreadRoot(
+  db: Db,
+  targetId: string,
+  currentUserId: string
+): Promise<{ rootId: string; chatId: string } | null> {
+  const [row] = await db
+    .select({ id: messages.id, chatId: messages.chatId, parentMessageId: messages.parentMessageId })
+    .from(messages)
+    .innerJoin(
+      chatParticipants,
+      and(eq(chatParticipants.chatId, messages.chatId), eq(chatParticipants.userId, currentUserId))
+    )
+    .where(eq(messages.id, targetId))
+    .limit(1);
+  if (!row) return null;
+  if (!row.parentMessageId) return { rootId: row.id, chatId: row.chatId };
+
+  const [root] = await db
+    .select({ id: messages.id, chatId: messages.chatId })
+    .from(messages)
+    .innerJoin(
+      chatParticipants,
+      and(eq(chatParticipants.chatId, messages.chatId), eq(chatParticipants.userId, currentUserId))
+    )
+    .where(eq(messages.id, row.parentMessageId))
+    .limit(1);
+  // The FK makes a dangling parent impossible in stored data, so this branch only
+  // fires in the instant a root is being deleted underneath this request: the reply
+  // then starts its own thread rather than failing the send with a 500.
+  return root ? { rootId: root.id, chatId: root.chatId } : { rootId: row.id, chatId: row.chatId };
+}
+
+export type ThreadRead = { root: MessageRow; replies: MessageRow[]; total: number };
+
+/**
+ * One thread: its root, a page of replies (oldest-first) and the reply total.
+ *
+ * `null` means "you may not see this", which the route turns into a 404 rather than a
+ * 403: whether a given message id exists at all is the thing a stranger is not
+ * entitled to learn.
+ *
+ * The root and the page are hydrated together so a thread read costs the same
+ * handful of queries a chat page does — reactions, attachments, quoted previews and
+ * reply counts are all batched across both.
+ */
+export async function listThread(
+  db: Db,
+  rootId: string,
+  currentUserId: string,
+  opts: { before?: { createdAt: string; id: string } | null; limit?: number } = {}
+): Promise<ThreadRead | null> {
+  const capped = normalizeLimit(
+    opts.limit ?? DEFAULT_MESSAGES_PER_PAGE,
+    DEFAULT_MESSAGES_PER_PAGE,
+    MAX_MESSAGES_PER_PAGE
+  );
+
+  // The participant join is the authorization: a thread is a slice of a chat, so
+  // membership of the chat is exactly the right scope, and even the root's content
+  // is withheld from anyone who is not in it.
+  const [rawRoot] = await db
+    .select(messageSelect)
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.senderId))
+    .innerJoin(chats, eq(chats.id, messages.chatId))
+    .innerJoin(
+      chatParticipants,
+      and(eq(chatParticipants.chatId, messages.chatId), eq(chatParticipants.userId, currentUserId))
+    )
+    .where(eq(messages.id, rootId))
+    .limit(1);
+  if (!rawRoot) return null;
+
+  const scoped = and(eq(messages.parentMessageId, rootId), isNull(messages.deletedAt));
+  const [replyRows, tallyRows] = await Promise.all([
+    db
+      .select(messageSelect)
+      .from(messages)
+      .innerJoin(users, eq(users.id, messages.senderId))
+      .innerJoin(chats, eq(chats.id, messages.chatId))
+      .where(
+        opts.before
+          ? and(
+              scoped,
+              sql`(${messages.createdAt}, ${messages.id}) < (${new Date(opts.before.createdAt)}, ${opts.before.id})`
+            )
+          : scoped
+      )
+      .orderBy(desc(messages.createdAt), desc(messages.id))
+      .limit(capped),
+    db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(messages)
+      .where(scoped),
+  ]);
+
+  const hydrated = await hydrateMessages(db, [rawRoot, ...replyRows.reverse()], currentUserId);
+  return {
+    root: hydrated[0],
+    replies: hydrated.slice(1),
+    total: Number((tallyRows as unknown as Array<{ n: number }>)[0]?.n ?? 0),
+  };
+}
+
 export async function expireTimedMedia(
   db: Db,
   chatId?: string
@@ -2163,8 +2492,11 @@ export async function expireTimedMedia(
       for (const key of keys) await deleteObject(key);
     } catch (err) {
       // A storage outage must not stop the clock — the rows still go.
-      console.error("timed-media cleanup failed:", err);
+      logger.warn("timed-media expiry sweep failed during a read", { code: "timed_expiry_failed", error: err });
     }
+    // The replies of a deleted root are kept and un-threaded by the FK on
+    // messages.parent_message_id (ON DELETE SET NULL), which is what puts them back
+    // in the line — nobody's message disappears because someone else's photo expired.
     await db.delete(messages).where(eq(messages.id, id));
   }
   return { removed: due.length, chatIds };
@@ -3892,7 +4224,7 @@ export async function deleteUserAccount(db: Db, userId: string): Promise<void> {
         // Never let a storage hiccup abort the deletion: the account rows are
         // already gone, and a leftover object is a smaller problem than a
         // half-deleted account.
-        console.error("[deleteUserAccount] could not delete object", key, err);
+        logger.error("account deletion could not remove a stored object", err, { code: "orphan_object_left", key });
       }
     }
   }
@@ -4007,6 +4339,10 @@ export async function pruneSystemMessages(db: Db, chatId: string): Promise<numbe
       )
     )
     .returning({ id: messages.id });
+  // A service notice can be the root of a thread — "who added whom" attracts a
+  // conversation of its own — and this is a sweep that deletes rows by itself, so the
+  // ON DELETE SET NULL on messages.parent_message_id is what keeps the replies
+  // reachable instead of parented to an id that no longer exists.
   return gone.length;
 }
 
@@ -4387,3 +4723,18 @@ export async function messageViewCounts(
   for (const r of rows) out.set(r.messageId, Number(r.n));
   return out;
 }
+
+/**
+ * Is this account an operator? One indexed read, at the moment a route needs it.
+ *
+ * Deliberately NOT folded into the session payload: a role change should take
+ * effect on the next request, not on the next sign-in, and a cookie that says
+ * "admin" for thirty days after the person was demoted is a bug with a long tail.
+ */
+export async function isAdmin(db: Db, userId: string): Promise<boolean> {
+  const [row] = await db.select({ platformRole: users.platformRole }).from(users).where(eq(users.id, userId)).limit(1);
+  return row?.platformRole === "admin";
+}
+
+
+/** Suspend or restore an account. Returns whether a row actually changed. */

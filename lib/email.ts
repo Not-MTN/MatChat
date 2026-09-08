@@ -1,0 +1,314 @@
+/**
+ * Outbound email — one interface, swappable providers.
+ *
+ * ── WHY AN ABSTRACTION INSTEAD OF A CLIENT ───────────────────────────────────
+ * Authentication email is the one thing in this app that *cannot* fail
+ * silently: a signup that never delivers its verification link and a password
+ * reset that never arrives are both indistinguishable, for the user, from "the
+ * site is broken". So the sending path needs three properties:
+ *
+ *   1. It must work in development with zero configuration and zero accounts —
+ *      the `outbox` provider writes the message to `.data/mail` (gitignored)
+ *      and logs the subject, which is what makes the whole reset flow testable
+ *      on a laptop.
+ *   2. It must never invent credentials. If no provider is configured in
+ *      production, sending reports `not-configured`; the UI then says so.
+ *      Nothing here generates a key, and nothing falls back to a transport
+ *      that will quietly drop the message.
+ *   3. The provider must be replaceable without touching a caller. Every
+ *      provider is the same three-line `send()` over fetch, so switching from
+ *      Resend to Postmark is an environment variable, not a refactor.
+ *
+ * The providers below are all plain HTTPS APIs, so this module adds no
+ * dependency and no SMTP socket (serverless platforms commonly block port 25,
+ * and an SMTP client would need a pool this deployment model cannot keep).
+ *
+ * ── SECRETS AND LOGS ────────────────────────────────────────────────────────
+ * Provider keys are read from the environment per call and never logged.
+ * Message bodies (which contain verification and reset links) are never
+ * logged either — only the recipient count, the subject and the outcome.
+ */
+
+import { logger } from "@/lib/log";
+const FETCH_TIMEOUT_MS = 10_000;
+
+export type EmailMessage = {
+  to: string;
+  subject: string;
+  /** Plain-text part. Required — every provider gets both parts. */
+  text: string;
+  html: string;
+  /** Display name used in `From:` when the provider supports it. */
+  replyTo?: string;
+};
+
+export type EmailSendResult =
+  | { ok: true; provider: EmailProviderName }
+  /**
+   * `retryable` separates "the provider hiccuped, the user should try again"
+   * from "this deployment has no mail configured, retrying is pointless".
+   * Callers surface both to the user; only the first one says "try again".
+   */
+  | { ok: false; provider: EmailProviderName | null; reason: string; retryable: boolean };
+
+export type EmailProviderName = "resend" | "postmark" | "sendgrid" | "outbox";
+
+export type EmailProvider = {
+  name: EmailProviderName;
+  configured(): boolean;
+  send(message: EmailMessage): Promise<void>;
+};
+
+/** The `From:` address. Required for any real provider. */
+export function emailFrom(): string | null {
+  const from = (process.env.EMAIL_FROM || "").trim();
+  return from || null;
+}
+
+/** The support address offered in the footer of every transactional email. */
+export function emailReplyTo(): string | null {
+  const v = (process.env.EMAIL_REPLY_TO || "").trim();
+  return v || null;
+}
+
+/** `https://host` used to build links inside emails. */
+export function publicBaseUrl(): string {
+  const explicit = (process.env.NEXT_PUBLIC_SITE_URL || process.env.BETTER_AUTH_URL || "").trim();
+  if (explicit) return explicit.replace(/\/+$/, "");
+  const prod = (process.env.VERCEL_PROJECT_PRODUCTION_URL || "").trim();
+  if (prod) return `https://${prod.replace(/^https?:\/\//, "")}`;
+  const url = (process.env.VERCEL_URL || "").trim();
+  if (url) return `https://${url.replace(/^https?:\/\//, "")}`;
+  return "http://localhost:3000";
+}
+
+async function postJson(
+  url: string,
+  headers: Record<string, string>,
+  body: unknown
+): Promise<{ status: number; text: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    return { status: res.status, text: await res.text().catch(() => "") };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Cut a provider's error body down to something safe to show an operator. */
+function providerError(text: string): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.slice(0, 200) || "the provider gave no detail";
+}
+
+const resend: EmailProvider = {
+  name: "resend",
+  configured: () => !!process.env.RESEND_API_KEY?.trim(),
+  async send(message) {
+    const res = await postJson(
+      "https://api.resend.com/emails",
+      { authorization: `Bearer ${process.env.RESEND_API_KEY!.trim()}` },
+      {
+        from: emailFrom(),
+        to: [message.to],
+        subject: message.subject,
+        text: message.text,
+        html: message.html,
+        ...(message.replyTo ? { reply_to: message.replyTo } : {}),
+      }
+    );
+    if (res.status >= 200 && res.status < 300) return;
+    throw new Error(`resend responded ${res.status}: ${providerError(res.text)}`);
+  },
+};
+
+const postmark: EmailProvider = {
+  name: "postmark",
+  configured: () => !!process.env.POSTMARK_SERVER_TOKEN?.trim(),
+  async send(message) {
+    const res = await postJson(
+      "https://api.postmarkapp.com/email",
+      { "x-postmark-server-token": process.env.POSTMARK_SERVER_TOKEN!.trim(), accept: "application/json" },
+      {
+        From: emailFrom(),
+        To: message.to,
+        Subject: message.subject,
+        TextBody: message.text,
+        HtmlBody: message.html,
+        ...(message.replyTo ? { ReplyTo: message.replyTo } : {}),
+        MessageStream: "outbound",
+      }
+    );
+    if (res.status >= 200 && res.status < 300) return;
+    throw new Error(`postmark responded ${res.status}: ${providerError(res.text)}`);
+  },
+};
+
+const sendgrid: EmailProvider = {
+  name: "sendgrid",
+  configured: () => !!process.env.SENDGRID_API_KEY?.trim(),
+  async send(message) {
+    const res = await postJson(
+      "https://api.sendgrid.com/v3/mail/send",
+      { authorization: `Bearer ${process.env.SENDGRID_API_KEY!.trim()}` },
+      {
+        personalizations: [{ to: [{ email: message.to }] }],
+        from: { email: emailFrom() ?? "", name: "MatChat" },
+        ...(message.replyTo ? { reply_to: { email: message.replyTo } } : {}),
+        subject: message.subject,
+        content: [
+          { type: "text/plain", value: message.text },
+          { type: "text/html", value: message.html },
+        ],
+      }
+    );
+    if (res.status >= 200 && res.status < 300) return;
+    throw new Error(`sendgrid responded ${res.status}: ${providerError(res.text)}`);
+  },
+};
+
+/**
+ * Development provider: the message is written to disk instead of the internet.
+ *
+ * The file contains the real verification/reset link, which is the entire point
+ * — a flow you can only exercise against an inbox is a flow nobody tests. It
+ * lands under `.data/mail`, which is gitignored, and only this provider (or an
+ * explicitly opted-in one) ever writes there.
+ */
+const outbox: EmailProvider = {
+  name: "outbox",
+  configured: () => process.env.NODE_ENV !== "production" || process.env.EMAIL_DEV_OUTBOX === "1",
+  async send(message) {
+    const fs = await import("node:fs/promises");
+    const dir = process.env.EMAIL_OUTBOX_DIR || `${process.cwd()}/.data/mail`;
+    await fs.mkdir(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const safeTo = message.to.replace(/[^a-z0-9@._-]/gi, "_");
+    const file = `${dir}/${stamp}-${safeTo}.eml`;
+    const raw = [
+      `To: ${message.to}`,
+      `From: ${emailFrom() ?? "MatChat <dev@localhost>"}`,
+      message.replyTo ? `Reply-To: ${message.replyTo}` : "",
+      `Subject: ${message.subject}`,
+      `Content-Type: text/html; charset=utf-8`,
+      "",
+      message.html,
+      "",
+      "-- plain text part --",
+      message.text,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    await fs.writeFile(file, raw, "utf8");
+  },
+};
+
+const PROVIDERS: EmailProvider[] = [resend, postmark, sendgrid];
+
+/**
+ * The provider this process will use.
+ *
+ * `EMAIL_PROVIDER` pins it (and is validated, because a typo in a production
+ * env var silently switching transports is exactly the kind of bug this module
+ * exists to prevent); otherwise the first configured provider wins and the
+ * dev outbox is the last resort.
+ */
+export function resolveProvider(): EmailProvider | null {
+  const forced = (process.env.EMAIL_PROVIDER || "").trim().toLowerCase();
+  if (forced) {
+    const match =
+      forced === "outbox" || forced === "dev"
+        ? outbox
+        : PROVIDERS.find((p) => p.name === forced) ?? null;
+    if (!match) {
+      logger.error("EMAIL_PROVIDER names an unknown provider — refusing to send", undefined, {
+              code: "mail_provider_unknown",
+              configured: [...PROVIDERS.map((p) => p.name), "outbox"].join(","),
+            });
+      return null;
+    }
+    if (!match.configured()) {
+      logger.error("the selected email provider has no credentials — refusing to send", {
+              code: "mail_provider_unconfigured",
+            });
+      return null;
+    }
+    return match;
+  }
+  const live = PROVIDERS.find((p) => p.configured());
+  if (live) return live;
+  return outbox.configured() ? outbox : null;
+}
+
+/** Whether mail can leave this process at all. Drives the UI's copy. */
+export function emailConfigured(): boolean {
+  const provider = resolveProvider();
+  if (!provider) return false;
+  // Real providers additionally need a From: address; the outbox does not.
+  return provider.name === "outbox" || !!emailFrom();
+}
+
+/**
+ * Send one email. Never throws — the caller gets a result it can show.
+ *
+ * This is deliberate: the callers are Better Auth's `sendResetPassword` /
+ * `sendVerificationEmail` callbacks and a settings screen, and an exception
+ * from inside Better Auth's signup handler would turn a successful account
+ * creation into a failed one over a mail outage.
+ */
+export async function sendEmail(message: EmailMessage): Promise<EmailSendResult> {
+  const provider = resolveProvider();
+  if (!provider) {
+    return {
+      ok: false,
+      provider: null,
+      reason: "No email provider is configured on this deployment.",
+      retryable: false,
+    };
+  }
+  if (provider.name !== "outbox" && !emailFrom()) {
+    return {
+      ok: false,
+      provider: provider.name,
+      reason: "EMAIL_FROM is not set, so the provider has no sender address.",
+      retryable: false,
+    };
+  }
+
+  try {
+    await provider.send(message);
+    // Subject and recipient are useful in production logs; the body is not,
+    // because it carries the token that resets someone's password.
+    logger.info("email sent", { code: "mail_sent", provider: provider.name, subject: message.subject });
+    return { ok: true, provider: provider.name };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    logger.error("email delivery failed", undefined, { code: "mail_send_failed", provider: provider.name, subject: message.subject, reason });
+    return { ok: false, provider: provider.name, reason, retryable: true };
+  }
+}
+
+/** Test/diagnostic hook: which provider would be used, and why. */
+export function emailStatus(): {
+  configured: boolean;
+  provider: EmailProviderName | null;
+  from: string | null;
+  reason?: string;
+} {
+  const provider = resolveProvider();
+  if (!provider) {
+    return { configured: false, provider: null, from: emailFrom(), reason: "no provider configured" };
+  }
+  if (provider.name !== "outbox" && !emailFrom()) {
+    return { configured: false, provider: provider.name, from: null, reason: "EMAIL_FROM is not set" };
+  }
+  return { configured: true, provider: provider.name, from: emailFrom() };
+}

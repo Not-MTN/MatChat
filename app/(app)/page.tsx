@@ -1,5 +1,5 @@
 "use client";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ChatListSidebar } from "@/components/chat/ChatListSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { NewChatModal } from "@/components/chat/NewChatModal";
@@ -14,7 +14,8 @@ import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
 import { ContactsModal } from "@/components/contacts/ContactsModal";
 import { DiscoverChannelsModal } from "@/components/channels/DiscoverChannelsModal";
-import { useChats, useMe, usePresenceHeartbeat } from "@/lib/chat-queries";
+import { useChats, useMe, usePresenceHeartbeat, useRecoverTwoStep } from "@/lib/chat-queries";
+import { syncPushRegistration } from "@/lib/notifications";
 import { useCurrentUserId } from "@/lib/current-user";
 import { usePrefs } from "@/components/providers";
 import { DEFAULT_CHAT_PREFS, type ChatPrefs } from "@/lib/app-prefs";
@@ -30,6 +31,13 @@ export default function ChatApp() {
 
   // Mark this user online + keep last-seen fresh (privacy settings gate who sees it).
   usePresenceHeartbeat();
+  // Repair the Web Push registration if the server has forgotten it (see
+  // syncPushRegistration). Fire-and-forget: this is a background tidy-up, and the
+  // result only matters to a user who is about to open the settings toggle, which
+  // re-reads the state itself.
+  useEffect(() => {
+    void syncPushRegistration();
+  }, []);
   const { data: me } = useMe();
   const { replacePrefs } = usePrefs();
   React.useEffect(() => {
@@ -356,8 +364,91 @@ function TwoStepGate({ enabled }: { enabled: boolean }) {
             {busy ? "Checking…" : "Unlock"}
           </button>
         </form>
+        <RecoveryForm onRecovered={() => setNeeded(false)} />
       </div>
     </div>
+  );
+}
+
+/**
+ * The way back in when the two-step password is gone, without turning that way
+ * back into a support ticket or a server-side override: spend one of the ten
+ * codes that were shown when two-step was switched on.
+ *
+ * It sits next to the unlock form rather than on a settings page because a
+ * locked-out person cannot reach settings — every security route answers 423
+ * while the session is locked. This route is the deliberate exception, and it is
+ * the one that is metered hardest (five tries a window) because it is the door.
+ */
+function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const recover = useRecoverTwoStep();
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="mt-3 w-full text-center text-[13px] text-mist underline-offset-2 hover:text-ink hover:underline"
+      >
+        Lost your two-step password? Use a recovery code
+      </button>
+    );
+  }
+
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setError("");
+        try {
+          await recover.mutateAsync({ code, password });
+          setCode("");
+          setPassword("");
+          onRecovered();
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "";
+          setError(
+            message.toLowerCase().includes("too many")
+              ? "Too many attempts. Wait a few minutes and try a different code."
+              : "That code was not accepted. Each code works once."
+          );
+        }
+      }}
+      className="mt-4 space-y-2 border-t border-line pt-3"
+    >
+      <p className="text-[12.5px] leading-snug text-mist">
+        Spend one recovery code to choose a new two-step password. Your other devices are signed
+        out, and the reset appears in your security history.
+      </p>
+      <input
+        value={code}
+        onChange={(e) => setCode(e.target.value)}
+        className="mc-input"
+        placeholder="Recovery code (e.g. XK4P2-9MNBR-7HTDC)"
+        autoComplete="one-time-code"
+        spellCheck={false}
+      />
+      <input
+        type="password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        className="mc-input"
+        placeholder="New two-step password"
+        autoComplete="new-password"
+      />
+      {error && <p className="text-[12.5px] text-danger">{error}</p>}
+      <button
+        type="submit"
+        disabled={recover.isPending || code.trim().length < 10 || password.length < 8}
+        className="w-full rounded-xl border border-line py-2 text-sm font-semibold text-ink disabled:opacity-50"
+      >
+        {recover.isPending ? "Checking code…" : "Reset my two-step password"}
+      </button>
+    </form>
   );
 }
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { leaveChat, setChatArchived, setChatFolder, setChatMuted, setChatPinned } from "@/lib/queries";
 import { badRequest, requireUnlockedUser, notFound, readBody } from "@/lib/api";
 import { MAX_PINNED_CHATS } from "@/lib/constants";
@@ -30,6 +31,11 @@ export async function PATCH(
   const gate = await requireUnlockedUser(req);
   if (!gate.ok) return gate.response;
   const user = gate.user;
+
+  // One bucket per user: chatEdit. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "chatEdit", `user:${user.id}`);
+  if (limited) return limited;
   const chatId = await readChatId(ctx);
   if (!chatId) return badRequest("Invalid chat id");
   const parsed = await readBody(req, patchSchema);
@@ -69,6 +75,11 @@ export async function DELETE(
   const gate = await requireUnlockedUser(req);
   if (!gate.ok) return gate.response;
   const user = gate.user;
+
+  // One bucket per user: chatEdit. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "chatEdit", `user:${user.id}`);
+  if (limited) return limited;
   const chatId = await readChatId(ctx);
   if (!chatId) return badRequest("Invalid chat id");
   const ok = await leaveChat(db, chatId, user.id);

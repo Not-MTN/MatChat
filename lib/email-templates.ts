@@ -1,0 +1,168 @@
+/**
+ * Transactional email bodies.
+ *
+ * Templates live apart from the transport (lib/email.ts) for two reasons: the
+ * transport must stay provider-neutral, and these strings are the only place a
+ * token ever leaves the process. So the two rules that matter — never put a
+ * secret in a log, never put more than one secret in an email — are enforced
+ * here, once.
+ *
+ * Every link is built from `publicBaseUrl()` rather than a value the client
+ * sent: a reset link whose target came from the request body would be an open
+ * redirect handing a valid token to an attacker's domain.
+ */
+
+import { emailReplyTo, publicBaseUrl } from "@/lib/email";
+
+const APP_NAME = "MatChat";
+/** Shown to the user as the validity window. Must match the configured expiry. */
+export const RESET_LINK_VALIDITY_MINUTES = 15;
+export const VERIFICATION_LINK_VALIDITY_HOURS = 24;
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
+ * Only allow an absolute http(s) URL from OUR OWN origin into a link.
+ *
+ * The token comes from Better Auth and the path from this file, so in the happy
+ * path there is nothing to guard against — but if the base URL is ever fed from
+ * the environment of a fork or a preview, a `javascript:` or attacker-hosted
+ * base would end up in a message that users are primed to click.
+ */
+function safeActionUrl(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    const base = new URL(publicBaseUrl());
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (url.origin !== base.origin) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function layout(params: {
+  heading: string;
+  intro: string;
+  actionLabel?: string;
+  actionUrl?: string | null;
+  note?: string;
+}): string {
+  const { heading, intro, actionLabel, actionUrl, note } = params;
+  const button =
+    actionLabel && actionUrl
+      ? `<a href="${escapeHtml(actionUrl)}" style="display:inline-block;background:#4f8cff;color:#fff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:600">${escapeHtml(actionLabel)}</a>`
+      : "";
+  const fallback =
+    actionLabel && actionUrl
+      ? `<p style="margin:16px 0 0;font-size:13px;color:#8b93a7">Button not working? Copy this link into your browser:<br><span style="word-break:break-all">${escapeHtml(actionUrl)}</span></p>`
+      : "";
+  return [
+    `<!doctype html><html><body style="margin:0;background:#0b1220;color:#e6e9f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">`,
+    `<div style="max-width:520px;margin:0 auto;padding:32px 20px">`,
+    `<div style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#8b93a7">${APP_NAME}</div>`,
+    `<h1 style="font-size:22px;margin:12px 0 8px">${escapeHtml(heading)}</h1>`,
+    `<p style="font-size:15px;line-height:1.6;color:#c2c8d6;margin:0">${intro}</p>`,
+    button ? `<p style="margin:24px 0 0">${button}${fallback}</p>` : "",
+    note ? `<p style="margin:24px 0 0;font-size:13px;line-height:1.6;color:#8b93a7">${note}</p>` : "",
+    `<p style="margin:28px 0 0;font-size:12px;color:#6f7788">You are receiving this because this address was used on ${APP_NAME}. If you did not ask for it, you can ignore this message.</p>`,
+    `</div></body></html>`,
+  ].join("");
+}
+
+function replyFooter(): string {
+  const reply = emailReplyTo();
+  return reply ? `Questions? Reply to this message and we will help: ${reply}` : "";
+}
+
+/** The only two messages this app sends unprompted, plus one security notice. */
+
+export function verificationEmail(params: { url: string; name?: string | null }) {
+  const url = safeActionUrl(params.url);
+  const hello = params.name?.trim() ? `Hi ${params.name.trim()},` : "Hi,";
+  return {
+    subject: `Confirm your email address on ${APP_NAME}`,
+    text: [
+      `${hello}`,
+      "",
+      "One more step: confirm this address so you can recover your account if you",
+      `ever forget your password. The link expires in ${VERIFICATION_LINK_VALIDITY_HOURS} hours.`,
+      "",
+      url ?? "(open the MatChat app to request a new link)",
+      "",
+      replyFooter(),
+    ].join("\n"),
+    html: layout({
+      heading: "Confirm your email",
+      intro: `${escapeHtml(hello)} One more step — confirm this address so you can recover your account if you ever forget your password. The link expires in ${VERIFICATION_LINK_VALIDITY_HOURS} hours.`,
+      actionLabel: "Confirm email address",
+      actionUrl: url,
+      note: replyFooter(),
+    }),
+  };
+}
+
+export function passwordResetEmail(params: { url: string; name?: string | null }) {
+  const url = safeActionUrl(params.url);
+  const hello = params.name?.trim() ? `Hi ${params.name.trim()},` : "Hi,";
+  return {
+    subject: `Reset your ${APP_NAME} password`,
+    text: [
+      `${hello}`,
+      "",
+      "Someone asked to reset the password on this account.",
+      `The link below works once and expires in ${RESET_LINK_VALIDITY_MINUTES} minutes.`,
+      "Resetting also signs every other device out.",
+      "",
+      url ?? "(open the MatChat app to request a new link)",
+      "",
+      "If this wasn't you, nothing has changed yet — just ignore this message and",
+      "consider changing your password from Settings → Security.",
+      "",
+      replyFooter(),
+    ].join("\n"),
+    html: layout({
+      heading: "Reset your password",
+      intro: `${escapeHtml(hello)} Someone asked to reset the password on this account. The link works once and expires in ${RESET_LINK_VALIDITY_MINUTES} minutes. Resetting also signs every other device out.`,
+      actionLabel: "Choose a new password",
+      actionUrl: url,
+      note: "If this wasn't you, nothing has changed yet — ignore this message and consider changing your password from Settings → Security.",
+    }),
+  };
+}
+
+/**
+ * Sent AFTER a password was changed (by the owner or through a reset link).
+ *
+ * This is the one email worth sending unprompted: it is how a person finds out
+ * about an account takeover while it is still reversible.
+ */
+export function passwordChangedEmail(params: { name?: string | null; when?: Date }) {
+  const when = (params.when ?? new Date()).toISOString().replace("T", " ").slice(0, 16);
+  return {
+    subject: `Your ${APP_NAME} password was changed`,
+    text: [
+      "Your password was just changed.",
+      "",
+      `Time (UTC): ${when}`,
+      "All other sessions were signed out.",
+      "",
+      "If you did not do this, reset your password immediately and remove any",
+      "devices you do not recognise from Settings → Security.",
+      "",
+      replyFooter(),
+    ].join("\n"),
+    html: layout({
+      heading: "Password changed",
+      intro: `Your ${APP_NAME} password was just changed at ${escapeHtml(when)} UTC, and every other session was signed out.`,
+      note: "If you did not do this, reset your password immediately and review Settings → Security.",
+    }),
+  };
+}

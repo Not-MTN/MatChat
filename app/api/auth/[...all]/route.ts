@@ -1,3 +1,4 @@
+import { enterRequestScope, logger } from "@/lib/log";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { enforceAuthRateLimit, recordCredentialLogin } from "@/lib/auth-rate-limit";
@@ -9,11 +10,45 @@ import { toNextJsHandler } from "better-auth/next-js";
 // is now fixed and covered by `npm run verify:auth`.
 const { GET: authGet, POST: authPost } = toNextJsHandler(auth);
 
+const NO_STORE = {
+  "cache-control": "private, no-cache, no-store, max-age=0, must-revalidate",
+  pragma: "no-cache",
+};
+
+/**
+ * Stamp every authentication response as uncacheable.
+ *
+ * These responses set session cookies and — for sign-in/sign-up — echo the raw
+ * session token in the JSON body so non-browser clients can use bearer auth.
+ * Next.js does not cache App Router route handlers itself, but the response
+ * travels through CDNs, reverse proxies, and (for the GETs, e.g. `get-session`
+ * or the `verify-email` redirect) through anything that obeys HTTP caching
+ * semantics. A response with no `Cache-Control` is a response someone else
+ * decides about.
+ *
+ * `no-store` is the only correct answer: a cached copy of this body would be a
+ * usable session for whoever read it out of the cache.
+ */
+function uncacheable(res: Response): Response {
+  if (res.headers.get("cache-control")?.includes("no-store")) return res;
+  const headers = new Headers(res.headers);
+  headers.set("cache-control", "private, no-cache, no-store, max-age=0, must-revalidate");
+  // HTTP/1.0 caches (old corporate proxies) ignore Cache-Control entirely.
+  headers.set("pragma", "no-cache");
+  // Constructing a Response from a body of null is only valid for statuses that
+  // forbid a body; 204/205/304 already have none.
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 export async function GET(req: NextRequest): Promise<NextResponse | Response> {
+  // Better Auth handles its own routes, so nothing here passes through the gate in
+  // lib/api.ts that mints the correlation id — and an auth failure is precisely the
+  // log line you want to be able to follow.
+  enterRequestScope(req);
   try {
-    return await authGet(req);
+    return uncacheable(await authGet(req));
   } catch (err) {
-    console.error("[auth][GET] unhandled error (returning 500):", err);
+    logger.error("auth GET failed, answering 500", err, { code: "auth_get_failed" });
     // If the DB is misconfigured this is the signal that would otherwise become
     // an opaque page-level crash on Vercel. Return JSON so the client can show
     // the message instead of "This page couldn't load".
@@ -27,7 +62,7 @@ export async function GET(req: NextRequest): Promise<NextResponse | Response> {
         code: isMissingDb ? "MISSING_DATABASE_URL" : "AUTH_ERROR",
         details: process.env.NODE_ENV !== "production" ? message.slice(0, 500) : undefined,
       },
-      { status: 500 }
+      { status: 500, headers: NO_STORE }
     );
   }
 }
@@ -42,17 +77,21 @@ export async function GET(req: NextRequest): Promise<NextResponse | Response> {
  * lib/auth-rate-limit.ts for the reasoning (shared proxy IP vs. account keying).
  */
 export async function POST(req: NextRequest): Promise<NextResponse | Response> {
+  enterRequestScope(req);
   try {
     const limited = await enforceAuthRateLimit(req);
-    if (limited) return limited;
+    // Wrapped too: a 429 or a fail-closed 503 with no cache directive is a body a
+    // shared proxy is free to store and then serve to everyone else on that route
+    // for the rest of its life — a cached refusal is a self-inflicted outage.
+    if (limited) return uncacheable(limited);
     const res = await authPost(req);
     // Server-side login history: see recordCredentialLogin for why this is not
     // left to the client. Awaited so it cannot be cut short when a serverless
     // invocation is frozen right after the response is returned.
     await recordCredentialLogin(req, res);
-    return res;
+    return uncacheable(res);
   } catch (err) {
-    console.error("[auth][POST] unhandled error (returning 500):", err);
+    logger.error("auth POST failed, answering 500", err, { code: "auth_post_failed" });
     const message = err instanceof Error ? err.message : "Authentication failed";
     const lower = message.toLowerCase();
     const isMissingDb =
@@ -62,7 +101,9 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
     // Missing-table is a common first-deploy failure (Neon DB empty).
     const isMissingTables = lower.includes("relation") && lower.includes("does not exist");
     if (isMissingDb || isMissingTables) {
-      console.error("[auth][POST] Hint: did you run `npm run db:push` against the Neon DATABASE_URL? Tables may be missing.");
+      logger.error("auth POST looks like an unprovisioned database — run `npm run db:push` (or the deploy migrator) against DATABASE_URL", {
+              code: "auth_db_unprovisioned",
+            });
     }
     return NextResponse.json(
       {
@@ -74,7 +115,7 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
         code: isMissingTables ? "MISSING_TABLES" : isMissingDb ? "MISSING_DATABASE_URL" : "AUTH_ERROR",
         details: process.env.NODE_ENV !== "production" ? message.slice(0, 500) : undefined,
       },
-      { status: 500 }
+      { status: 500, headers: NO_STORE }
     );
   }
 }

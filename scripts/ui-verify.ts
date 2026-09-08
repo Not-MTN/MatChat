@@ -12,6 +12,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import type { MessageRow } from "../lib/chat-format";
 
 // ── DOM first: React and the components read these at import time ────────────
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -53,6 +54,17 @@ async function main() {
   const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { Popover } = await import("../components/chat/Popover");
+  const { Providers } = await import("../components/providers");
+  /**
+   * Wrap a node in the app's real providers.
+   *
+   * A message bubble is no longer a leaf: it renders link previews, which is a
+   * react-query read, and it takes appearance from context. Rendering MessageGroup
+   * bare therefore throws in the provider lookup rather than testing anything, and
+   * re-implementing a fake QueryClientProvider per section is how a harness ends
+   * up testing a wrapper the app does not have.
+   */
+  const withProviders = (node: React.ReactElement) => React.createElement(Providers, null, node);
   const { EmojiPickerPanel } = await import("../components/chat/EmojiPicker");
   const { EMOJI_CATEGORIES } = await import("../lib/emoji-data");
 
@@ -1709,7 +1721,7 @@ async function main() {
     // rendering was buried inside ChatWindow, which cannot be constructed in a
     // test (it opens SSE, fetches, and needs a query client), so these checks
     // could only ever inspect source text.
-    const { host, root } = await render(React.createElement(MessageGroup, baseProps));
+    const { host, root } = await render(withProviders(React.createElement(MessageGroup, baseProps)));
     check(
       host.querySelectorAll("[data-message-id]").length === 120,
       "the extracted message list renders a full page of messages on its own"
@@ -1721,7 +1733,7 @@ async function main() {
     const sameStart = Date.now();
     for (let i = 0; i < 20; i++) {
       await act(async () => {
-        root.render(React.createElement(MessageGroup, baseProps));
+        root.render(withProviders(React.createElement(MessageGroup, baseProps)));
       });
     }
     const sameMs = Date.now() - sameStart;
@@ -1730,7 +1742,7 @@ async function main() {
     for (let i = 0; i < 20; i++) {
       await act(async () => {
         root.render(
-          React.createElement(MessageGroup, { ...baseProps, selectedIds: new Set<string>() })
+          withProviders(React.createElement(MessageGroup, { ...baseProps, selectedIds: new Set<string>() }))
         );
       });
     }
@@ -2315,10 +2327,19 @@ async function main() {
       "…and the menu is announced with the chat it belongs to"
     );
     const items = Array.from(menu?.querySelectorAll('[role="menuitem"]') ?? []);
-    check(items.length === 4, `…exposing all four actions as menu items — ${items.length}`);
+    // Six items, in two groups: the four flags on the row (which change their own
+    // label to match state) and the export pair (which never does — a download is
+    // available whether or not the chat is pinned). The assertion is on both
+    // groups in order, because "the first four are the state actions" is the
+    // property the keyboard user depends on, and `autoFocus` lands on item 0.
+    check(items.length === 6, `…exposing the four actions plus the export pair — ${items.length}`);
     check(
-      items.map((i) => i.textContent).join(",") === "Archive,Mute,Pin,Delete",
+      items.slice(0, 4).map((i) => i.textContent).join(",") === "Archive,Mute,Pin,Delete",
       "…labelled for the chat's current state"
+    );
+    check(
+      items.slice(4).map((i) => i.textContent).join(",") === "Export chat (JSON),Export chat (text)",
+      "…with the export formats as a separate group below them"
     );
     check(
       dom.window.document.activeElement === items[0],
@@ -2360,8 +2381,9 @@ async function main() {
       dom.window.document.querySelectorAll('[role="menuitem"]')
     ).map((i) => i.textContent);
     check(
-      flippedItems.join(",") === "Unarchive,Unmute,Unpin,Delete",
-      `the menu reflects current state (unarchive/unmute/unpin) — ${flippedItems.join(",")}`
+      flippedItems.slice(0, 4).join(",") === "Unarchive,Unmute,Unpin,Delete" &&
+        flippedItems.slice(4).join(",") === "Export chat (JSON),Export chat (text)",
+      `the menu reflects current state (unarchive/unmute/unpin), and export is state-independent — ${flippedItems.join(",")}`
     );
     await act(async () => {
       dom.window.document.dispatchEvent(
@@ -3384,7 +3406,7 @@ async function main() {
     const opened: string[] = [];
     const sealed = timedRow({ senderId: "peer", content: null, attachments: [] });
     const recipientView = await render(
-      React.createElement(MessageGroup, props([sealed], "me", (id) => void opened.push(id)))
+      withProviders(React.createElement(MessageGroup, props([sealed], "me", (id) => void opened.push(id))))
     );
     check(
       fm_query(recipientView.host, "img") === null,
@@ -3442,7 +3464,7 @@ async function main() {
     // locked tile left to tap. Timed media renders only from a fully local
     // copy (download-before-open), so the img is the cached Blob.
     const senderView = await render(
-      React.createElement(MessageGroup, props([timedRow()], "me", (id) => void opened.push(id)))
+      withProviders(React.createElement(MessageGroup, props([timedRow()], "me", (id) => void opened.push(id))))
     );
     await act(async () => {
       await flush();
@@ -3471,7 +3493,7 @@ async function main() {
     // (c) Once a recipient has opened it, both sides watch the same countdown.
     const revealed = timedRow({ timedOpenedAt: new Date(Date.now() - 5_000).toISOString() });
     const countdownView = await render(
-      React.createElement(MessageGroup, props([revealed], "me", noop))
+      withProviders(React.createElement(MessageGroup, props([revealed], "me", noop)))
     );
     // Scoped to the countdown element itself: the whole bubble's textContent
     // runs the day pill into the clock ("January 1" + "25s"), which no
@@ -3970,6 +3992,1504 @@ async function main() {
     await act(async () => {
       modalView.root.unmount();
     });
+  }
+
+  // ══ 25. MESSAGE LINKS: SAFE ANCHORS AND PREVIEW CARDS ═══════════════════════
+  section("25. Message links: anchors, rel attributes, preview cards");
+
+  {
+    const { MessageText, MessageGroup } = await import("../components/chat/MessageList");
+    const members = new Set<string>(["mira"]);
+    const noop = () => {};
+    const renderText = async (text: string) =>
+      render(
+        React.createElement(MessageText, {
+          text,
+          memberUsernames: members,
+          onMention: noop,
+          onHashtag: noop,
+        })
+      );
+
+    const linkView = await renderText("read https://example.com/a now");
+    const anchor = linkView.host.querySelector("a");
+    check(
+      !!anchor && anchor.getAttribute("href") === "https://example.com/a",
+      "a URL in a message becomes a real link",
+      anchor?.getAttribute("href") ?? "no anchor"
+    );
+    check(anchor?.getAttribute("target") === "_blank", "…that opens in a new tab");
+    const rel = anchor?.getAttribute("rel") ?? "";
+    check(
+      ["noopener", "noreferrer", "nofollow", "ugc"].every((t) => rel.includes(t)),
+      "…with the full rel set (no opener handle, no referrer, no SEO weight, user-generated)",
+      rel
+    );
+    check(
+      anchor?.getAttribute("referrerpolicy") === "no-referrer",
+      "…and the chat URL stays out of the destination's logs"
+    );
+    check(anchor?.textContent === "https://example.com/a", "the label is what the sender typed");
+    await act(async () => linkView.root.unmount());
+
+    const schemeView = await renderText("click javascript:alert(document.cookie) now");
+    check(
+      schemeView.host.querySelector("a") === null,
+      "a javascript: target is rendered as the text it is, with no anchor to click"
+    );
+    check(
+      ![...schemeView.host.querySelectorAll("[href]")].some((n) =>
+        (n.getAttribute("href") ?? "").includes("javascript:")
+      ),
+      "…and the dangerous scheme never lands in an href attribute",
+      [...schemeView.host.querySelectorAll("[href]")].map((n) => n.getAttribute("href")).join(",")
+    );
+    await act(async () => schemeView.root.unmount());
+
+    const bareView = await renderText("see example.com/pricing for details");
+    check(
+      bareView.host.querySelector("a")?.getAttribute("href") === "https://example.com/pricing",
+      "a bare host is linked over https while still showing what was typed",
+      bareView.host.querySelector("a")?.getAttribute("href") ?? "no anchor"
+    );
+    await act(async () => bareView.root.unmount());
+
+    // ── the preview card, against a stubbed endpoint ───────────────────────────
+    const { Providers } = await import("../components/providers");
+    type Row = Parameters<typeof MessageGroup>[0]["messages"][number];
+    const rowWith = (content: string): Row =>
+      ({
+        id: "l1",
+        chatId: "c1",
+        senderId: "u2",
+        senderUsername: "mira",
+        senderName: "Mira",
+        senderDisplayName: null,
+        senderImage: null,
+        content,
+        createdAt: "2026-01-01T10:00:00.000Z",
+        editedAt: null,
+        deletedAt: null,
+        replyToId: null,
+        replyTo: null,
+        status: "sent",
+        isOwn: false,
+        attachments: [],
+        reactions: [],
+        viewCount: null,
+        timedExpiresAt: null,
+        timedOpenedAt: null,
+        pinnedByMe: false,
+      }) as unknown as Row;
+
+    const baseMessageProps = (content: string) =>
+      ({
+        messages: [rowWith(content)],
+        currentUserId: "u1",
+        memberUsernames: new Set<string>(["mira"]),
+        onMention: noop,
+        onHashtag: noop,
+        selectable: false,
+        selectedIds: new Set<string>(),
+        onToggleSelect: noop,
+        onToggleReactionPicker: noop,
+        onToggleMoreMenu: noop,
+        onReact: noop,
+        onJumpToMessage: noop,
+        onRetryMessage: noop,
+        othersReadAt: null,
+        receiptsVisible: false,
+        reactionPickerFor: null,
+        moreMenuFor: null,
+        highlightedMessageId: null,
+      }) as unknown as Parameters<typeof MessageGroup>[0];
+
+    const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+    const realFetch = g.fetch;
+    let previewRequests: string[] = [];
+
+    // (a) a preview that came back ok: title, host label, and a thumbnail that is
+    // OUR proxy path rather than the third-party URL.
+    g.fetch = (async (url: string, init?: { body?: string }) => {
+      previewRequests.push(String(url));
+      const urls = JSON.parse(String(init?.body ?? "{}")).urls as string[];
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          previews: urls.map((requested: string) => ({
+            requested,
+            url: requested,
+            outcome: "ok",
+            title: "Pricing — <img src=x onerror=alert(1)>",
+            description: "What it costs",
+            siteName: "Example",
+            imageUrl: "/api/links/image?url=https%3A%2F%2Fexample.com%2Fog.png",
+          })),
+        }),
+      };
+    }) as unknown as typeof g.fetch;
+
+    const previewView = await render(
+      React.createElement(
+        Providers,
+        null,
+        React.createElement(MessageGroup, baseMessageProps("https://example.com/pricing"))
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    check(
+      previewRequests.some((u) => u === "/api/links/preview"),
+      "the bubble asks the server for a preview of the link it contains",
+      previewRequests.join(",")
+    );
+    const card = previewView.host.querySelector("[data-link-preview]");
+    check(!!card, "the preview is a link to the page, not a separate clickable region");
+    check(
+      !!card && card.textContent?.includes("Example"),
+      "…labelled by the site name",
+      card?.textContent ?? "no card"
+    );
+    check(
+      !!card && !card.innerHTML.includes("<img src=x") && !!card.textContent?.includes("onerror"),
+      "a hostile preview title is shown as literal text, never as markup",
+      card?.innerHTML.slice(0, 160) ?? ""
+    );
+    check(
+      fm_query(previewView.host, "img[src^='/api/links/image']") !== null,
+      "the thumbnail is loaded from our proxy, so the linked site learns nothing about the reader"
+    );
+    check(
+      ![...previewView.host.querySelectorAll("img")].some((n) =>
+        /^https?:/i.test(n.getAttribute("src") ?? "")
+      ),
+      "…and no image on the page points at a third-party origin",
+      [...previewView.host.querySelectorAll("img")].map((n) => n.getAttribute("src")).join(",")
+    );
+    check(
+      previewView.host
+        .querySelector("img")
+        ?.getAttribute("src")
+        ?.startsWith("/api/links/image?url=") === true,
+      "…every image is requested through the proxy path",
+      previewView.host.querySelector("img")?.getAttribute("src") ?? "none"
+    );
+    await act(async () => previewView.root.unmount());
+
+    // (b) a refused or dead preview renders nothing at all — the link itself is
+    // already there, and a card saying "could not load" for every dead domain is
+    // noise the user cannot dismiss.
+    g.fetch = (async (url: string, init?: { body?: string }) => {
+      const urls = JSON.parse(String(init?.body ?? "{}")).urls as string[];
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          previews: urls.map((requested: string) => ({ requested, url: requested, outcome: "blocked" })),
+        }),
+      };
+    }) as unknown as typeof g.fetch;
+    const blockedView = await render(
+      React.createElement(
+        Providers,
+        null,
+        React.createElement(MessageGroup, baseMessageProps("http://127.0.0.1:9/admin"))
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    check(
+      blockedView.host.querySelectorAll("img").length === 0 &&
+        !blockedView.host.textContent?.includes("could not load"),
+      "a blocked link gets no card and no error message",
+      blockedView.host.textContent?.slice(0, 80) ?? ""
+    );
+    check(
+      blockedView.host.querySelector("a[href='http://127.0.0.1:9/admin']") !== null,
+      "…while the link text itself is still selectable and clickable by its author"
+    );
+    await act(async () => blockedView.root.unmount());
+    g.fetch = realFetch;
+
+    // (c) no links, no request: the hook is `enabled:false`, so a chat full of
+    // ordinary messages must not touch the preview endpoint at all.
+    previewRequests = [];
+    g.fetch = (async (url: string) => {
+      previewRequests.push(String(url));
+      return { ok: true, status: 200, json: async () => ({}) };
+    }) as unknown as typeof g.fetch;
+    const plainView = await render(
+      React.createElement(
+        Providers,
+        null,
+        React.createElement(MessageGroup, baseMessageProps("see you at seven, bring the report.pdf"))
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    check(
+      !previewRequests.includes("/api/links/preview"),
+      "a message with no link asks the preview endpoint for nothing",
+      previewRequests.join(",")
+    );
+    await act(async () => plainView.root.unmount());
+    g.fetch = realFetch;
+  }
+
+
+  // ══ 29. DELIVERY STATE ON THE BUBBLE (pending / failed / sent / read) ═══════
+  section("29. Message delivery state and the retry affordance");
+
+  {
+    const { MessageGroup } = await import("../components/chat/MessageList");
+    const { Providers } = await import("../components/providers");
+    type Row = Parameters<typeof MessageGroup>[0]["messages"][number];
+    const noop = () => {};
+    const base = {
+      chatId: "c1",
+      editedAt: null,
+      deletedAt: null,
+      pinnedAt: null,
+      replyToId: null,
+      replyTo: null,
+      attachments: [],
+      reactions: [],
+      viewCount: null,
+      timedSeconds: null,
+      timedOpenedAt: null,
+      forwardedFrom: null,
+      forwardedFromName: null,
+      isForwarded: false,
+      senderName: "Demo",
+      senderUsername: "demo",
+      senderImage: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+    };
+    const row = (over: Record<string, unknown>): Row =>
+      ({ id: "r", senderId: "u1", content: "x", type: "text", ...base, ...over }) as unknown as Row;
+
+    const retried: string[] = [];
+    const props = (messages: Row[]) =>
+      ({
+        messages,
+        currentUserId: "u1",
+        showAvatars: true,
+        memberUsernames: new Set<string>(["demo"]),
+        onMention: noop,
+        onHashtag: noop,
+        selectable: false,
+        selectedIds: new Set<string>(),
+        onToggleSelect: noop,
+        onToggleReactionPicker: noop,
+        onToggleMoreMenu: noop,
+        onReact: noop,
+        onJumpToMessage: noop,
+        onRetryMessage: (id: string) => retried.push(id),
+        reactionPickerFor: null,
+        moreMenuFor: null,
+        highlightedMessageId: null,
+      }) as unknown as Parameters<typeof MessageGroup>[0];
+
+    const view = await render(
+      React.createElement(
+        Providers,
+        null,
+        React.createElement(
+          MessageGroup,
+          props([
+            row({ id: "temp-1", content: "still flying", pending: true, clientKey: "k1" }),
+            row({ id: "temp-2", content: "did not arrive", pending: false, failed: true, clientKey: "k2" }),
+            row({ id: "m3", content: "plain sent" }),
+            row({ id: "m4", content: "seen by them" }),
+            row({ id: "m5", content: "someone else wrote this", senderId: "u2" }),
+          ])
+        )
+      )
+    );
+    const host: HTMLElement = view.host;
+    const text = host.textContent ?? "";
+    check(
+      text.includes("still flying") && text.includes("did not arrive"),
+      "an in-flight and a failed message both stay on screen with their text — neither is silently swallowed"
+    );
+
+    const marks = Array.from(host.querySelectorAll("[role=img][aria-label]")).map((n) =>
+      (n.getAttribute("aria-label") ?? "").trim()
+    );
+    check(marks.filter((m) => m === "Sent").length >= 1, "a delivered message is labelled Sent, not just drawn with a tick", marks.join("|"));
+    // A real assertion, not a tautology: with no othersReadAt and receipts off,
+    // nothing in this render may claim the messages were Seen.
+    check(!marks.includes("Seen"), "read receipts stay off unless the privacy settings allow them (this render has none)", marks.join("|"));
+
+    const retryButtons = Array.from(host.querySelectorAll("button")).filter(
+      (b) => (b.getAttribute("aria-label") ?? "").includes("failed to send")
+    );
+    check(retryButtons.length === 1, "exactly one retry affordance — only the FAILED row offers it", `${retryButtons.length}`);
+    check(
+      !host.textContent?.includes("Sent · still flying"),
+      "the pending row claims nothing about delivery"
+    );
+
+    await act(async () => {
+      retryButtons[0]?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(
+      retried.length === 1 && retried[0] === "temp-2",
+      "tapping the failed mark asks to retry THAT message, by its row id",
+      retried.join(",")
+    );
+
+    // The read state is the same affordance, driven by receipts rather than by the
+    // send response: a second render with othersReadAt past the row's timestamp.
+    const readView = await render(
+      React.createElement(
+        Providers,
+        null,
+        React.createElement(
+          MessageGroup,
+          {
+            ...props([row({ id: "m4", content: "seen by them" })]),
+            othersReadAt: "2026-01-01T11:00:00.000Z",
+            receiptsVisible: true,
+          } as never
+        )
+      )
+    );
+    const readMarks = Array.from(readView.host.querySelectorAll("[role=img][aria-label]")).map((n) =>
+      (n.getAttribute("aria-label") ?? "").trim()
+    );
+    check(readMarks.includes("Seen"), "…and once they have read it, the mark says Seen", readMarks.join("|"));
+    await act(async () => readView.root.unmount());
+
+    // Wiring that the render cannot reach: the key that makes the retry safe.
+    const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+    const hook = src("../lib/chat-queries.ts");
+    check(
+      /clientKey: draft\.clientKey/.test(hook),
+      "the optimistic row carries the attempt key, so it survives into the failed bubble"
+    );
+    check(
+      /pending: false,\s*\n\s*failed: true/.test(hook),
+      "…and a failure flips the row to failed rather than deleting it"
+    );
+    const win = src("../components/chat/ChatWindow.tsx");
+    check(
+      /clientKey \? \{ clientKey: message\.clientKey \}/.test(win) &&
+        /navigator\.onLine === false/.test(win),
+      "the retry reuses that key and refuses to fire while offline"
+    );
+    const fmt = src("../lib/chat-format.ts");
+    check(
+      /isTempId\(m\.id\) && m\.clientKey && landed\.has/.test(fmt),
+      "a poll that delivers the message evicts the optimistic row by (sender, key)"
+    );
+    await act(async () => view.root.unmount());
+  }
+
+
+  // ══ 30. WEB PUSH REGISTRATION REPAIR (syncPushRegistration) ════════════════
+  section("30. Web Push registration repair after pruning and key rotation");
+
+  {
+    const notifications = await import("../lib/notifications");
+    const { pushKeysMatch, syncPushRegistration } = notifications;
+
+    const bytes = (s: string) => new Uint8Array(Buffer.from(s, "utf8"));
+    const b64url = (s: string) => Buffer.from(s, "utf8").toString("base64url");
+    const KEY_A = b64url("vapid-public-key-A");
+    const KEY_B = b64url("vapid-public-key-B");
+
+    check(pushKeysMatch(bytes("vapid-public-key-A"), KEY_A), "a subscription minted with the current key matches, ArrayBuffer form");
+    check(pushKeysMatch(KEY_A, KEY_A), "…and so does the base64 form some engines return");
+    check(!pushKeysMatch(bytes("vapid-public-key-B"), KEY_A), "a different key does not match (that subscription is undeliverable)");
+    check(!pushKeysMatch(undefined, KEY_A), "a browser that reports no key is treated as a mismatch, so it gets repaired");
+    check(!pushKeysMatch(bytes("vapid-public-key-A"), null), "and with no key configured nothing matches — there is nothing to deliver with");
+
+    /* ── drive the real function against a fake browser and a fake API ──────── */
+    type Sub = {
+      endpoint: string;
+      options: { applicationServerKey?: unknown };
+      toJSON: () => { endpoint: string; keys: { p256dh: string; auth: string } };
+      unsubscribe: () => Promise<void>;
+    };
+    const makeSub = (endpoint: string, appServerKey: unknown): Sub => ({
+      endpoint,
+      options: { applicationServerKey: appServerKey },
+      toJSON: () => ({ endpoint, keys: { p256dh: "pub-" + endpoint.slice(-1), auth: "auth-" + endpoint.slice(-1) } }),
+      unsubscribe: async () => {
+        unsubscribed.push(endpoint);
+      },
+    });
+
+    let unsubscribed: string[] = [];
+    let subscribedWith: unknown[] = [];
+    let posts: { body: string; cache?: string }[] = [];
+    let gets = 0;
+
+    let currentSub: Sub | null = null;
+    let permission: string = "granted";
+    let serverConfig: unknown = { enabled: true, publicKey: KEY_A };
+    let pushEnabledOnBrowser = true;
+
+    const fakeNavigator = {
+      serviceWorker: {
+        getRegistration: async () =>
+          pushEnabledOnBrowser
+            ? {
+                pushManager: {
+                  getSubscription: async () => currentSub,
+                  subscribe: async (opts: { applicationServerKey?: unknown }) => {
+                    subscribedWith.push(opts.applicationServerKey);
+                    currentSub = makeSub("https://push.example/new", opts.applicationServerKey);
+                    return currentSub;
+                  },
+                },
+              }
+            : undefined,
+      },
+    };
+    const realNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { value: fakeNavigator, configurable: true, writable: true });
+    const realNotification = g.Notification;
+    const realPushManager = (dom.window as Record<string, unknown>).PushManager;
+    (dom.window as Record<string, unknown>).PushManager = realPushManager ?? function PushManager() {};
+    const permissionStub = { get permission() { return permission; } };
+    g.Notification = permissionStub;
+    (dom.window as Record<string, unknown>).Notification = permissionStub;
+    const realFetch = g.fetch;
+    g.fetch = (async (input: RequestInfo | URL, init?: { method?: string; body?: string; cache?: string }) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/push/subscribe") && method === "GET") {
+        gets++;
+        return { ok: true, status: 200, json: async () => serverConfig } as never;
+      }
+      if (url.endsWith("/api/push/subscribe") && method === "POST") {
+        posts.push({ body: String(init?.body ?? ""), cache: init?.cache });
+        return { ok: true, status: 200, json: async () => ({ ok: true }) } as never;
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    }) as unknown as typeof fetch;
+
+    try {
+      // 1. Server forgot a live subscription: re-register it, touch nothing else.
+      unsubscribed = [];
+      subscribedWith = [];
+      posts = [];
+      gets = 0;
+      currentSub = makeSub("https://push.example/keep", bytes("vapid-public-key-A"));
+      check((await syncPushRegistration()) === "synced", "a subscription the server has forgotten is re-registered");
+      check(posts.length === 1 && posts[0].body.includes("https://push.example/keep"), "…with one POST carrying the existing endpoint", posts.map((p) => p.body).join("|"));
+      check(unsubscribed.length === 0 && subscribedWith.length === 0, "…and without disturbing the browser's subscription");
+      check(posts[0]?.cache === "no-store", "…and not from a cache: a stale 200 would look like a successful re-registration");
+
+      // 2. The rotation case.
+      unsubscribed = [];
+      subscribedWith = [];
+      posts = [];
+      currentSub = makeSub("https://push.example/stale", bytes("vapid-public-key-B"));
+      check((await syncPushRegistration()) === "synced", "a subscription from before a VAPID rotation is repaired");
+      check(unsubscribed.length === 1 && unsubscribed[0] === "https://push.example/stale", "…the undeliverable one is dropped first", unsubscribed.join(","));
+      check(
+        subscribedWith.length === 1 && pushKeysMatch(subscribedWith[0], KEY_A) && !pushKeysMatch(subscribedWith[0], KEY_B),
+        "…and re-created against the CURRENT key, never the stale one it was repaired away from"
+      );
+      check(posts.length === 1 && posts[0].body.includes("https://push.example/new"), "…then the fresh subscription is what gets registered");
+
+      // 3. The user never granted: no network at all, so no surprise prompts.
+      unsubscribed = [];
+      posts = [];
+      gets = 0;
+      permission = "denied";
+      currentSub = makeSub("https://push.example/keep", bytes("vapid-public-key-A"));
+      check((await syncPushRegistration()) === "none", "a user who declined notifications is left completely alone");
+      check(gets === 0 && posts.length === 0, "…no request is even made for them", `gets=${gets} posts=${posts.length}`);
+      permission = "granted";
+
+      // 4. Deployment without VAPID keys: the toggle stays hidden, nothing churns.
+      posts = [];
+      subscribedWith = [];
+      serverConfig = { enabled: false, publicKey: null };
+      check((await syncPushRegistration()) === "disabled", "with push unconfigured the sync gives up instead of failing loudly");
+      check(posts.length === 0 && subscribedWith.length === 0, "…and creates no subscription against a key that cannot sign anything");
+      serverConfig = { enabled: true, publicKey: KEY_A };
+
+      // 5. No local subscription: there is nothing to repair.
+      posts = [];
+      currentSub = null;
+      check((await syncPushRegistration()) === "none", "a browser with no subscription is not subscribed by a background path");
+      check(posts.length === 0, "…and nothing is registered on the server");
+
+      // 6. A dead API must not surface as an app error.
+      posts = [];
+      currentSub = makeSub("https://push.example/keep", bytes("vapid-public-key-A"));
+      const realFetch2 = g.fetch;
+      g.fetch = (async () => {
+        throw new TypeError("fetch failed");
+      }) as unknown as typeof fetch;
+      // The config read is what fails, and an unreachable server is answered the
+      // same way as an unconfigured one — quietly, because the next load tries
+      // again. Inventing a fifth outcome here would only give the caller a new way
+      // to get it wrong.
+      check((await syncPushRegistration()) === "disabled", "an unreachable server is as quiet as an unconfigured one, never a throw at app start");
+      g.fetch = realFetch2;
+      pushEnabledOnBrowser = false;
+      check((await syncPushRegistration()) === "none", "and a browser without a registered worker is not touched");
+      pushEnabledOnBrowser = true;
+    } finally {
+      g.fetch = realFetch;
+      g.Notification = realNotification;
+      (dom.window as Record<string, unknown>).Notification = realNotification;
+      if (realPushManager === undefined) delete (dom.window as Record<string, unknown>).PushManager;
+      else (dom.window as Record<string, unknown>).PushManager = realPushManager;
+      if (realNavigator) Object.defineProperty(globalThis, "navigator", realNavigator);
+    }
+
+    const src = readFileSync(new URL("../app/(app)/page.tsx", import.meta.url), "utf8");
+    check(
+      /useEffect\(\(\) => \{\s*void syncPushRegistration\(\);/.test(src),
+      "the repair actually runs: the authenticated shell calls it once per load"
+    );
+  }
+
+  // ══ 31. POLLS AND PINS IN THE THREAD (Phase 18) ════════════════════════════
+  section("31. Poll and location bubbles render with no server at all");
+  {
+    const { MessageGroup } = await import("../components/chat/MessageList");
+
+    const pollRow = {
+      id: "poll-1",
+      chatId: "c1",
+      senderId: "me",
+      content: "Where should we eat?",
+      type: "poll",
+      createdAt: new Date(Date.UTC(2026, 0, 1, 12, 0, 0)).toISOString(),
+      editedAt: null,
+      deletedAt: null,
+      pinnedAt: null,
+      replyToId: null,
+      replyTo: null,
+      reactions: [],
+      attachments: [],
+      senderName: "Me",
+      senderUsername: "me",
+      senderImage: null,
+      forwardedFrom: null,
+      forwardedFromName: null,
+      isForwarded: false,
+      viewCount: null,
+      metadata: {
+        poll: {
+          id: "poll-1",
+          options: [
+            { index: 0, label: "Ramen" },
+            { index: 1, label: "Curry" },
+          ],
+          allowMultiple: false,
+        },
+      },
+    };
+    const pinRow = {
+      ...pollRow,
+      id: "pin-1",
+      type: "location",
+      content: null,
+      metadata: { location: { latitude: 60.1699, longitude: 24.9384, label: "Café" } },
+    };
+
+    const noop = () => {};
+    const props = (messages: unknown[]) =>
+      ({
+        messages,
+        currentUserId: "me",
+        group: true,
+        showAvatars: true,
+        avatarLabel: "Me",
+        avatarSrc: null,
+        reactionPickerFor: null,
+        moreMenuFor: null,
+        highlightedMessageId: null,
+        memberUsernames: new Set<string>(),
+        onMention: noop,
+        onHashtag: noop,
+        selectable: false,
+        selectedIds: new Set<string>(),
+        onToggleSelect: noop,
+        onToggleReactionPicker: noop,
+        onToggleMoreMenu: noop,
+        onReact: noop,
+        onJumpToMessage: noop,
+        onRetryMessage: noop,
+        othersReadAt: null,
+        receiptsVisible: false,
+      }) as unknown as Parameters<typeof MessageGroup>[0];
+
+    // There is no API in this harness: react-query's fetch fails, so what renders
+    // here is exactly and only what the message row carried. That is the property
+    // the design promised — a thread paints its polls from the snapshot in
+    // `metadata`, and the tally arrives afterwards as an enhancement.
+    const poll = await render(withProviders(React.createElement(MessageGroup, props([pollRow]))));
+    const pollText = poll.host.textContent ?? "";
+    check(pollText.includes("Where should we eat?"), "the question is on screen with no network response");
+    check(pollText.includes("Ramen") && pollText.includes("Curry"), "…and both options, in order");
+    check(pollText.includes("Poll"), "…labelled so it is not mistaken for a plain message");
+    check(
+      poll.host.querySelectorAll('button[aria-pressed]').length === 2,
+      "…as two real vote controls, not text",
+      String(poll.host.querySelectorAll('button[aria-pressed]').length)
+    );
+
+    const pin = await render(withProviders(React.createElement(MessageGroup, props([pinRow]))));
+    const link = pin.host.querySelector("a") as HTMLAnchorElement | null;
+    check(!!link, "the pin renders as a link");
+    check(
+      (link?.getAttribute("href") ?? "").startsWith("https://www.openstreetmap.org/?mlat=60.169900"),
+      "…to the map site, at the stored coordinate",
+      link?.getAttribute("href") ?? ""
+    );
+    check(
+      /noopener/.test(link?.getAttribute("rel") ?? "") && /noreferrer/.test(link?.getAttribute("rel") ?? ""),
+      "…with the popup and referrer guards on, because the URL carries the coordinates out of the app",
+      link?.getAttribute("rel") ?? "(no rel)"
+    );
+    check((pin.host.textContent ?? "").includes("Café"), "…and the place label the sender typed is what it says");
+
+    // A row whose metadata is garbage must degrade to ordinary text, not throw and
+    // take the whole thread with it.
+    const junk = await render(
+      withProviders(
+        React.createElement(
+          MessageGroup,
+          props([{ ...pollRow, content: "half a poll", metadata: { poll: { options: "nope" } } }])
+        )
+      )
+    );
+    check(
+      (junk.host.textContent ?? "").includes("half a poll"),
+      "a malformed poll falls back to a text bubble rather than emptying the thread"
+    );
+  }
+
+  // ══ 32. REPORTING AND THE MODERATION QUEUE (Phase 18) ════════════════════════
+  section("32. Filing a report and reading it (Phase 18)");
+
+  {
+    const { ReportModal } = await import("../components/chat/ReportModal");
+    const { ModerationSection } = await import("../components/settings/ModerationSection");
+    const { REPORT_REASONS } = await import("../lib/chat-queries");
+
+    /*
+     * One stub for both sides of the feature. The reporter's POST is asserted on its
+     * body — the label it files under is the whole point of the form — and the
+     * operator's reads are answered with fixed rows so the panel's decisions
+     * (what it refuses to show, what it refuses to offer) are visible in a render.
+     */
+    const prevFetch = g.fetch as unknown;
+    const sent: Array<{ url: string; method: string; body: Record<string, unknown> | null }> = [];
+    let meRole: string = "member";
+    let queueEmpty = false;
+    g.fetch = (async (input: RequestInfo | URL, init?: { method?: string; body?: BodyInit | null }) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      const body =
+        typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+      sent.push({ url, method, body });
+      const json = (data: unknown, status = 200) =>
+        new Response(JSON.stringify(data), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        });
+      if (url.startsWith("/api/me")) return json({ id: "u1", username: "reporter", role: meRole });
+      if (url.startsWith("/api/reports") && method === "POST") return json({ ok: true }, 201);
+      if (url.startsWith("/api/admin/reports?")) {
+        return json(
+          queueEmpty
+            ? { reports: [], openCount: 0 }
+            : {
+                reports: [
+                  {
+                    id: "r1",
+                    targetType: "message",
+                    targetId: "m9",
+                    reason: "harassment",
+                    details: "he will not stop",
+                    status: "open",
+                    createdAt: "2026-09-08T10:00:00.000Z",
+                    reporter: { label: "Ada", username: "ada" },
+                  },
+                ],
+                openCount: 1,
+              }
+        );
+      }
+      if (url.startsWith("/api/admin/reports/") && method === "POST") return json({ ok: true, resolved: true });
+      if (url.startsWith("/api/admin/reports/")) {
+        return json({
+          report: { id: "r1", reason: "harassment", details: "he will not stop", status: "open" },
+          target: { kind: "message", exists: true, content: "you are worthless", deletedAt: null },
+        });
+      }
+      return json({});
+    }) as unknown as typeof fetch;
+
+    // ── the reporter's side ───────────────────────────────────────────────────
+    let closed = 0;
+    const modal = await render(
+      withProviders(
+        React.createElement(ReportModal, {
+          open: true,
+          onClose: () => {
+            closed++;
+          },
+          target: { kind: "message", id: "m9", label: "a message from Bob" },
+        })
+      )
+    );
+    const text = () => modal.host.textContent ?? "";
+    const q = (sel: string) => modal.host.querySelector(sel) as HTMLElement | null;
+    const all = (sel: string) => Array.from(modal.host.querySelectorAll(sel)) as HTMLElement[];
+
+    check(
+      text().includes("About this message") && text().includes("a message from Bob"),
+      "the sheet says what is being reported, so the id cannot silently belong to something else"
+    );
+    const radios = all('input[type="radio"]');
+    check(
+      radios.length === REPORT_REASONS.length,
+      `the fixed reason list is the product's list, not a second copy in the UI`,
+      `${radios.length} vs ${REPORT_REASONS.length}`
+    );
+    check(
+      REPORT_REASONS.every(([, label]) => text().includes(label)),
+      "…every reason the API will accept is offered, so nothing can be filed as a value the UI never showed"
+    );
+    /** Radios are matched by the words on screen, the way a person finds them. */
+    const radioFor = (value: string) => {
+      const [, label] = REPORT_REASONS.find(([v]) => v === value)!;
+      const el = (Array.from(modal.host.querySelectorAll("label")) as HTMLLabelElement[]).find((l) =>
+        (l.textContent ?? "").includes(label)
+      );
+      return el?.querySelector("input") as HTMLInputElement | undefined;
+    };
+    check(
+      radios.every((r) => !(r as HTMLInputElement).checked),
+      "no reason arrives pre-selected: a report under a category nobody read is how a queue loses its meaning"
+    );
+    const send = () => all("button").find((b) => (b.textContent ?? "").includes("Send report")) as HTMLButtonElement;
+    check(send().disabled, "and Send is inert until one is picked");
+    check(text().includes("Pick a reason"), "…with a line saying what is missing rather than a dead button");
+
+    await act(async () => {
+      radioFor("harassment")!.click();
+    });
+    const ta = q('textarea[aria-label="Details for the operator"]') as HTMLTextAreaElement;
+    await act(async () => {
+      // React tracks the value through the prototype's own setter: assigning to
+      // `.value` directly is invisible to it, and the field would post as empty —
+      // which would have looked like a bug in the modal rather than in the harness.
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!;
+      setter.call(ta, "  he will not stop  ");
+      ta.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    check(!send().disabled, "picking a reason arms the button");
+    await act(async () => {
+      send().click();
+    });
+    const filing = sent.find((r) => r.url === "/api/reports" && r.method === "POST");
+    check(
+      !!filing &&
+        filing.body?.reason === "harassment" &&
+        filing.body?.targetType === "message" &&
+        filing.body?.targetId === "m9",
+      "the report is filed with the chosen reason and the exact target id",
+      JSON.stringify(filing?.body ?? null)
+    );
+    check(
+      !!filing && filing.body?.details === "he will not stop",
+      "…and the note is trimmed but not otherwise rewritten — the operator reads what was typed"
+    );
+    check(closed === 1, "the sheet closes itself on success; it does not linger on a receipt", `closed=${closed}`);
+    check(
+      !/open count|queue depth|resolved|dismissed|actioned/i.test(text()),
+      "nothing on the reporter's screen tells them where the report got to — that is information about somebody else's account"
+    );
+
+    // A report about a person reads differently, and the wording is the only thing
+    // telling the reporter who will (and will not) see it.
+    const person = await render(
+      withProviders(
+        React.createElement(ReportModal, {
+          open: true,
+          onClose: () => {},
+          target: { kind: "user", id: "u2", label: "bob" },
+        })
+      )
+    );
+    check(
+      (person.host.textContent ?? "").includes("this person") &&
+        (person.host.textContent ?? "").includes("not by the account you are"),
+      "reporting a person says it is about that person and that they will not be told"
+    );
+    person.root.unmount();
+
+    // ── the operator's side ───────────────────────────────────────────────────
+    meRole = "member";
+    /** `me` gates the queue, so two chained reads have to land before asserting. */
+    const settle = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await new Promise<void>((r) => setTimeout(r, 0));
+        });
+      }
+    };
+    const notAdmin = await render(withProviders(React.createElement(ModerationSection, null)));
+    await settle();
+    check(
+      (notAdmin.host.textContent ?? "").length === 0,
+      "for a member the panel renders nothing at all — not an empty queue, not a disabled button",
+      JSON.stringify(notAdmin.host.textContent ?? "")
+    );
+    check(
+      !sent.some((r) => r.url.startsWith("/api/admin/reports")),
+      "…and being a member never even asks the admin endpoint; the queue is hidden by not fetching, which is what keeps the route's own 403 honest"
+    );
+    notAdmin.root.unmount();
+
+    meRole = "admin";
+    const admin = await render(withProviders(React.createElement(ModerationSection, null)));
+    await settle();
+    const aText = () => admin.host.textContent ?? "";
+    check(aText().includes("Moderation") && aText().includes("1 open"), "an operator sees the queue and its depth");
+    check(aText().includes("harassment"), "…by reason, in the shape the triage list is sorted by");
+    check(aText().includes("from Ada"), "…with who filed it, because a report with no reporter cannot be followed up");
+    check(
+      !aText().includes("he will not stop"),
+      "…but the reporter's prose is not sprayed across the list: 500 characters per row is how a queue stops being scannable"
+    );
+    check(
+      !aText().includes("you are worthless"),
+      "the reported text is not in the list — it is behind opening the row, which is the logged step"
+    );
+
+    const row = admin.host.querySelector("li button") as HTMLElement;
+    await act(async () => {
+      row.click();
+    });
+    await settle();
+    check(
+      aText().includes("Reported message") &&
+        aText().includes("you are worthless") &&
+        aText().includes("he will not stop"),
+      "opening the row is what pulls the bounded snapshot and the note that goes with it",
+      aText().slice(0, 80)
+    );
+    const buttons = () =>
+      Array.from(admin.host.querySelectorAll("button")) as HTMLButtonElement[];
+    check(
+      buttons().some((b) => b.textContent === "Dismiss") &&
+        buttons().some((b) => b.textContent === "Mark actioned"),
+      "the only two dispositions are the two the product can actually perform"
+    );
+    check(
+      !buttons().some((b) => /suspend|delete|mute|block|remove account/i.test(b.textContent ?? "")),
+      "…and there is no suspend button: a control that lies about an outcome is worse than no control"
+    );
+    const dismiss = buttons().find((b) => b.textContent === "Dismiss")!;
+    await act(async () => {
+      dismiss.click();
+    });
+    const acted = sent.find((r) => r.method === "POST" && r.url === "/api/admin/reports/r1");
+    check(!!acted && acted.body?.status === "dismissed", "Dismiss sends the disposition, nothing else", JSON.stringify(acted?.body ?? null));
+    check(
+      !(acted?.body && "targetId" in (acted.body as Record<string, unknown>)),
+      "…the route derives whose report it is from the row, so the body cannot point it at another id"
+    );
+
+    queueEmpty = true;
+    meRole = "admin";
+    const empty = await render(withProviders(React.createElement(ModerationSection, null)));
+    await settle();
+    check(
+      (empty.host.textContent ?? "").includes("Nothing open"),
+      "an empty queue says so instead of rendering a header with no rows"
+    );
+    await act(async () => {
+      empty.root.unmount();
+    });
+
+    /*
+     * Where these two are mounted is a decision, so it is asserted rather than
+     * trusted: a report affordance that is reachable from nowhere is the same as one
+     * that was never built, and the moderation panel living outside the signed-in
+     * security screen would put the queue on a page anyone can bookmark.
+     */
+    const chatWindow = readFileSync("components/chat/ChatWindow.tsx", "utf8");
+    check(
+      /report\.reportMessage\(moreMessage\)/.test(chatWindow) &&
+        /<ReportModal open={report\.open}/.test(chatWindow),
+      "a message's menu opens the sheet, and the one hook owns the target on both sides"
+    );
+    const profileSheet = readFileSync("components/profile/ContactProfileModal.tsx", "utf8");
+    check(
+      /reportPerson|ReportModal/.test(profileSheet),
+      "a person can be reported from their profile, which is where a complaint actually starts"
+    );
+    const security = readFileSync("components/settings/SecurityModal.tsx", "utf8");
+    check(
+      /<ModerationSection \/>/.test(security),
+      "the queue is mounted inside the security panel exactly once"
+    );
+
+    admin.root.unmount();
+    modal.root.unmount();
+    g.fetch = prevFetch as typeof fetch;
+  }
+
+  // ══ 33. THREADS IN THE BUBBLE AND THE PANEL (Phase 18) ══════════════════════
+  section("33. The thread chip and the thread panel (Phase 18)");
+
+  {
+    const { Bubble } = await import("../components/chat/MessageList");
+    const { ThreadPanel } = await import("../components/chat/ThreadPanel");
+
+    const mk = (over: Record<string, unknown> = {}) => ({
+      id: "m1",
+      chatId: "c1",
+      senderId: "u1",
+      content: "which date works for everyone?",
+      type: "text",
+      replyToId: null,
+      replyTo: null,
+      parentMessageId: null,
+      threadReplyCount: 0,
+      reactions: [],
+      attachments: [],
+      editedAt: null,
+      deletedAt: null,
+      pinnedAt: null,
+      forwardedFrom: null,
+      forwardedFromName: null,
+      isForwarded: false,
+      createdAt: "2026-09-08T10:00:00.000Z",
+      senderUsername: "ann",
+      senderName: "Ann",
+      senderImage: null,
+      timedSeconds: null,
+      timedOpenedAt: null,
+      pending: undefined,
+      ...over,
+    });
+    const bubble = (over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+      React.createElement(Bubble, {
+        message: mk(over),
+        mine: false,
+        group: true,
+        createdAt: "2026-09-08T10:00:00.000Z",
+        editedAt: null,
+        top: true,
+        continuesBelow: false,
+        reactActive: false,
+        moreActive: false,
+        onToggleReactionPicker: () => {},
+        onToggleMoreMenu: () => {},
+        onReact: () => {},
+        onJumpToMessage: () => {},
+        onRetry: () => {},
+        memberUsernames: new Set(["ann", "bo"]),
+        onMention: () => {},
+        onHashtag: () => {},
+        selectable: false,
+        selected: false,
+        onToggleSelect: () => {},
+        ...extra,
+      });
+
+    const opened: string[] = [];
+    const withChip = await render(
+      withProviders(bubble({ threadReplyCount: 3 }, { onOpenThread: (id: string) => opened.push(id) }))
+    );
+    const chipText = withChip.host.textContent ?? "";
+    check(
+      chipText.includes("3 replies") && chipText.includes("View thread"),
+      "a root with replies says how many there are, in the page where they are not shown"
+    );
+    const chip = Array.from(withChip.host.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("View thread")
+    ) as HTMLButtonElement | undefined;
+    check(!!chip, "…as a real control, not a decoration");
+    await act(async () => {
+      chip!.click();
+    });
+    check(opened.join(",") === "m1", "…and it asks for THIS message's thread", opened.join(","));
+    withChip.root.unmount();
+
+    const singular = await render(
+      withProviders(bubble({ threadReplyCount: 1 }, { onOpenThread: () => {} }))
+    );
+    check(
+      (singular.host.textContent ?? "").includes("1 reply") &&
+        !(singular.host.textContent ?? "").includes("1 replies"),
+      "one reply is '1 reply', because a chat app that can't count in English cannot be trusted to count anything"
+    );
+    singular.root.unmount();
+
+    const none = await render(withProviders(bubble({})));
+    check(
+      !(none.host.textContent ?? "").includes("View thread"),
+      "no replies means no chip — an empty thread you can open is an invitation to a dead end"
+    );
+    none.root.unmount();
+
+    const replyRow = await render(
+      withProviders(bubble({ parentMessageId: "m1", threadReplyCount: 0, content: "friday" }))
+    );
+    check(
+      (replyRow.host.textContent ?? "").includes("friday") &&
+        !(replyRow.host.textContent ?? "").includes("View thread"),
+      "a reply inside a thread offers no thread of its own — threads are one level deep, and the bubble says so by being quiet"
+    );
+    replyRow.root.unmount();
+
+    const noActions = await render(withProviders(bubble({}, { showActions: false })));
+    check(
+      !noActions.host.querySelector("[data-more-trigger], [data-react-trigger]"),
+      "showActions=false removes the id-anchored trigger buttons entirely (the panel needs this: two copies of one id cannot share a popover anchor)"
+    );
+    noActions.root.unmount();
+
+    // ── the panel ──────────────────────────────────────────────────────────────
+    const prevFetch = g.fetch as unknown;
+    const urls: string[] = [];
+    const rootRow = mk({ id: "root1" });
+    const r1 = mk({
+      id: "rep1",
+      senderId: "u2",
+      senderName: "Bo",
+      senderUsername: "bo",
+      parentMessageId: "root1",
+      content: "friday",
+      createdAt: "2026-09-08T10:01:00.000Z",
+    });
+    const r2 = mk({
+      id: "rep2",
+      content: "friday works, saturday not",
+      parentMessageId: "root1",
+      createdAt: "2026-09-08T10:02:00.000Z",
+      replyToId: "rep1",
+      replyTo: { id: "rep1", senderName: "Bo", senderUsername: "bo", content: "friday", deletedAt: null },
+    });
+    const older = mk({
+      id: "rep0",
+      senderId: "u2",
+      senderName: "Bo",
+      senderUsername: "bo",
+      parentMessageId: "root1",
+      content: "thursday?",
+      createdAt: "2026-09-08T09:59:00.000Z",
+    });
+    g.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      urls.push(url);
+      const json = (data: unknown) =>
+        new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      if (url.startsWith("/api/messages/thread")) {
+        if (url.includes("before=")) {
+          return json({ root: rootRow, replies: [older], total: 5 });
+        }
+        return json({ root: rootRow, replies: [r1, r2], total: 5 });
+      }
+      return json([]);
+    }) as unknown as typeof fetch;
+
+    const sent: Array<{ content: string; replyToId: string | null }> = [];
+    const reacted: string[] = [];
+    const openedInChat: string[] = [];
+    const deleted: string[] = [];
+    const panel = await render(
+      withProviders(
+        React.createElement(ThreadPanel, {
+          chatId: "c1",
+          rootId: "root1",
+          focusMessageId: null,
+          currentUserId: "u1",
+          memberUsernames: new Set(["ann", "bo"]),
+          group: true,
+          onClose: () => {},
+          onSend: (content: string, replyToId: string | null) => sent.push({ content, replyToId }),
+          onReact: (id: string, emoji: string) => reacted.push(`${id}:${emoji}`),
+          onOpenInChat: (id: string) => openedInChat.push(id),
+          onRequestDelete: (message: MessageRow) => {
+            deleted.push(message.id);
+          },
+        })
+      )
+    );
+    const settle = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await new Promise<void>((r) => setTimeout(r, 0));
+        });
+      }
+    };
+    await settle();
+    const ptext = () => panel.host.textContent ?? "";
+    const pbuttons = () => Array.from(panel.host.querySelectorAll("button")) as HTMLButtonElement[];
+
+    check(
+      urls.some((u) => u.startsWith("/api/messages/thread?rootId=root1")),
+      "opening a thread asks the thread endpoint for the root, not the whole chat",
+      urls[0]
+    );
+    check(ptext().includes("5 replies"), "the header states the size of the thread");
+    check(ptext().includes("which date works"), "…and the root is on screen, above everything");
+    check(
+      ptext().includes("Thread started by Ann"),
+      "…labelled as the thing it is, so a reader never mistakes it for another reply"
+    );
+    check(
+      ptext().includes("friday") && ptext().includes("friday works, saturday not"),
+      "…and the replies, with their own text"
+    );
+    check(ptext().includes("3 earlier"), "and the count of what is NOT loaded, since 5 ≠ 2")
+    ;
+    const earlier = pbuttons().find((b) => (b.textContent ?? "").includes("earlier"))!;
+    await act(async () => {
+      earlier.click();
+    });
+    await settle();
+    check(
+      urls.some((u) => u.includes("before=") && u.includes("beforeId=rep1")),
+      "loading earlier replies pages by cursor inside the thread",
+      urls[urls.length - 1]
+    );
+    check(ptext().includes("thursday?"), "…and the older reply appears above the newer ones");
+
+    // Quoting a reply. The rows are the panel's own wrappers, and the quote is taken
+    // from a specific one: the root is quotable too, and clicking "the first button
+    // that matches" would have asserted the root's row while reading it as a reply's.
+    const rowsAt = () =>
+      Array.from(panel.host.querySelectorAll("[data-thread-row]")) as HTMLElement[];
+    const rowButtons = (row: HTMLElement) =>
+      Array.from(row.querySelectorAll("button")) as HTMLButtonElement[];
+    check(rowsAt().length === 4, "the root, the earlier page and the two newest replies are four distinct rows", `rows=${rowsAt().length}`);
+    const lastRow = () => rowsAt()[rowsAt().length - 1]!;
+    const quote = rowButtons(lastRow()).find((b) =>
+      (b.getAttribute("aria-label") ?? "").includes("Reply to this")
+    )!;
+    await act(async () => {
+      quote.click();
+    });
+    check(ptext().includes("Replying to"), "quoting a reply says who is being quoted, inside the panel");
+
+    const ta = panel.host.querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!;
+      setter.call(ta, "friday then");
+      ta.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    const sendBtn = pbuttons().find((b) => b.textContent === "Send")!;
+    await act(async () => {
+      sendBtn.click();
+    });
+    check(
+      sent.length === 1 && sent[0].content === "friday then" && sent[0].replyToId === "rep2",
+      "the panel sends with the quote it is holding, and nothing else",
+      JSON.stringify(sent[0] ?? null)
+    );
+    check(
+      (panel.host.querySelector("textarea") as HTMLTextAreaElement).value === "",
+      "…and the composer is empty afterwards, because a leftover draft sends twice"
+    );
+
+    const reactBtn = rowButtons(lastRow()).find((b) => (b.getAttribute("aria-label") ?? "") === "React 👍")!;
+    await act(async () => {
+      reactBtn.click();
+    });
+    check(
+      reacted.join(",") === "rep2:👍",
+      "a quick reaction on a reply is one mutation from the panel — no popover to anchor, no chat to leave, and it names the row that was clicked",
+      reacted.join(",")
+    );
+
+    const openInChat = pbuttons().find((b) => b.textContent?.trim() === "Open in chat")!;
+    await act(async () => {
+      openInChat.click();
+    });
+    check(
+      openedInChat.includes("root1"),
+      "and the way out to the full message menu is explicit, not hidden behind a long press"
+    );
+
+    // The delete affordance only exists where it is allowed.
+    const mine = pbuttons().filter((b) => (b.getAttribute("aria-label") ?? "") === "Delete this message");
+    check(mine.length === 2, "your own replies offer delete; Bo's do not", `count=${mine.length}`);
+    await act(async () => {
+      mine[0].click();
+    });
+    check(deleted.length === 1, "…and it goes through the chat's own delete path (with its undo toast)", deleted.join(","));
+
+    panel.root.unmount();
+    g.fetch = prevFetch as typeof fetch;
+
+    /*
+     * Wiring that cannot be observed in a single component's render: where the line
+     * asks for root-only pages, and that a reply's optimistic row, its failure state
+     * and its retry all follow the thread link. Those are cache-routing rules, and the
+     * bug they prevent — a reply visible only to its author — is invisible in any one
+     * component's DOM.
+     */
+    const queries = readFileSync(new URL("../lib/chat-queries.ts", import.meta.url), "utf8");
+    const lineCalls = queries.match(/\/api\/messages\?chatId=\$\{encodeURIComponent\(chatId\)\}(&amp;)?/g) ?? [];
+    check(
+      lineCalls.length >= 1 && (queries.match(/&rootOnly=1/g) ?? []).length >= 2,
+      "both chat-line reads — the page and the older-page walk — ask for root-only",
+      `urls=${lineCalls.length} rootOnly=${(queries.match(/&rootOnly=1/g) ?? []).length}`
+    );
+    check(
+      /mutateSendPage\(queryClient, chatId, draft\.parentMessageId/.test(queries) &&
+        /const parent =\s*\n?\s*message\.parentMessageId/.test(queries),
+      "the optimistic row and the delivered row are both routed by the thread link, not by guesswork"
+    );
+    check(
+      /if \(!page\) return;/.test(queries),
+      "…and a closed panel is left alone rather than given a cache entry that looks complete"
+    );
+
+    const realtime = readFileSync(new URL("../lib/realtime-client.ts", import.meta.url), "utf8");
+    check(
+      /if \(incoming\.parentMessageId\) \{[\s\S]*?\} else \{\s*queryClient\.setQueryData<MessageRow\[\]>\(\["messages", frame\.chatId\]/.test(
+        realtime
+      ),
+      "a threaded reply is merged into its thread page and NOT into the line — otherwise the sender sees a bubble nobody else will"
+    );
+
+    const windowSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      /parentMessageId: message\.parentMessageId/.test(windowSrc),
+      "retrying a failed thread reply keeps it in the thread instead of re-sending it to the line"
+    );
+    check(
+      /useThreadNav\(\{/.test(windowSrc) && /onOpenThread=\{openThread\}/.test(windowSrc),
+      "the line, the chip and the jump share one thread-state owner"
+    );
+  }
+
+  section("34. The undo window: a strip, a timer, and a send that cannot be lost (Phase 18)");
+
+  {
+    const { UndoSendBar } = await import("../components/chat/UndoSendBar");
+    const { useUndoGate } = await import("../lib/undo-send");
+    const { loadLocalPrefs, PREFS_STORAGE_KEY } = await import("../lib/app-prefs");
+
+    // ── the strip itself ──
+    let undone = 0;
+    let sentNow = 0;
+    const bar = await render(
+      withProviders(
+        React.createElement(UndoSendBar, {
+          pending: { label: "are we still on?", secondsLeft: 4 },
+          onUndo: () => {
+            undone++;
+          },
+          onSendNow: () => {
+            sentNow++;
+          },
+        })
+      )
+    );
+    const barText = bar.host.textContent ?? "";
+    check(
+      barText.includes("are we still on?") && barText.includes("4s"),
+      "the strip says what is waiting and for how long",
+      barText
+    );
+    check(
+      /Sending/.test(barText) && !/Sent\b/.test(barText),
+      "…and says “Sending”, because “Sent” would be a lie with a countdown next to it"
+    );
+    check(barText.includes("Nothing has left this device yet"), "…and it says so plainly, in the sender's terms");
+    const buttons = Array.from(bar.host.querySelectorAll("button"));
+    const undoBtn = buttons.find((b) => (b.textContent ?? "").trim() === "Undo");
+    const nowBtn = buttons.find((b) => (b.textContent ?? "").trim() === "Send now");
+    check(!!undoBtn && !!nowBtn, "Undo and Send now are both real controls");
+    await act(async () => {
+      undoBtn!.click();
+    });
+    check(undone === 1 && sentNow === 0, "tapping Undo cancels the held send, once");
+    await act(async () => {
+      nowBtn!.click();
+    });
+    check(sentNow === 1, "…and “Send now” cuts the window short instead of waiting it out");
+    const empty = await render(withProviders(React.createElement(UndoSendBar, { pending: null, onUndo: () => {} })));
+    check(empty.host.textContent === "", "no held send, no strip — the composer is not permanently one row taller");
+    await act(async () => {
+      bar.root.unmount();
+    });
+    await act(async () => {
+      empty.root.unmount();
+    });
+
+    const barSrc = readFileSync("components/chat/UndoSendBar.tsx", "utf8");
+    check(
+      !/aria-live|role="status"/.test(barSrc),
+      "the countdown is not a live region",
+      "a node that announces itself five times a second is a fire alarm, not a courtesy"
+    );
+
+    // ── the gate, on real timers: 40 ms is long enough to observe and short
+    //    enough that the suite does not wait on a human-scale window ──
+    const log: string[] = [];
+    function Probe({ ms }: { ms: number }) {
+      const gate = useUndoGate<{ t: string }>({
+        windowMs: () => ms,
+        dispatch: (b) => log.push(`dispatch:${b.t}`),
+        flush: (b) => log.push(`flush:${b.t}`),
+        onUndo: (b) => log.push(`undo:${b.t}`),
+        label: (b) => b.t,
+      });
+      return React.createElement(
+        "div",
+        { "data-probe": "1" },
+        ["a", "b", "c", "d", "e", "f"].map((t) =>
+          React.createElement("button", { key: t, "data-arm": t, onClick: () => gate.arm({ t }) }, t)
+        ),
+        React.createElement("button", { "data-act": "undo", onClick: () => gate.undo() }, "undo"),
+        React.createElement("button", { "data-act": "now", onClick: () => gate.sendNow() }, "now"),
+        React.createElement("span", { "data-held": "1" }, gate.held ? `${gate.held.label}|${gate.secondsLeft}` : "none")
+      );
+    }
+    const probe = await render(React.createElement(Probe, { ms: 40 }));
+    const tap = async (sel: string) => {
+      await act(async () => {
+        (probe.host.querySelector(sel) as HTMLButtonElement).click();
+      });
+    };
+    const held = () => probe.host.querySelector("[data-held]")?.textContent ?? "";
+    const settle = (ms = 140) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+
+    await tap('[data-arm="a"]');
+    check(held() === "a|1", "an armed send is held, and the strip has a second left on it", held());
+    check(log.length === 0, "…and nothing has been dispatched while it waits");
+    await tap('[data-arm="b"]');
+    check(
+      log.join(",") === "dispatch:a",
+      "a second send discharges the one already held rather than replacing it",
+      log.join(",")
+    );
+    await settle();
+    check(log.join(",") === "dispatch:a,dispatch:b", "…and the second one goes out when ITS window ends", log.join(","));
+    check(held() === "none", "the strip clears itself, because there is nothing in it any more");
+
+    await tap('[data-arm="c"]');
+    await tap('[data-act="undo"]');
+    check(
+      log.join(",") === "dispatch:a,dispatch:b,undo:c",
+      "Undo hands the send back to whoever was typing, and does not send it",
+      log.join(",")
+    );
+    check(held() === "none", "…and the strip is gone the moment it is cancelled");
+    await settle();
+    check(
+      !log.includes("dispatch:c"),
+      "a cancelled send stays cancelled — no request leaves when the timer would have fired",
+      "the whole feature rests on this; a late dispatch is a message they thought they had removed"
+    );
+
+    await tap('[data-arm="d"]');
+    await tap('[data-act="now"]');
+    check(log[log.length - 1] === "dispatch:d", "“Send now” dispatches immediately", log.join(","));
+
+    await tap('[data-arm="e"]');
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    check(
+      log[log.length - 1] === "flush:e",
+      "closing the tab flushes the held send over the unload-safe path instead of dropping it",
+      log.join(",")
+    );
+    await settle();
+    check(
+      !log.includes("dispatch:e"),
+      "…and the pagehide flush wins the race with the timer — one send, not two"
+    );
+
+    await tap('[data-arm="f"]');
+    await act(async () => {
+      probe.root.unmount();
+    });
+    check(
+      log[log.length - 1] === "dispatch:f",
+      "leaving the chat sends what was held, because the strip is gone and nothing is left to undo",
+      log.join(",")
+    );
+
+    // ── what the stored preference is allowed to say ──
+    const written = (value: unknown) => {
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ undoSendWindow: value }));
+      return loadLocalPrefs().undoSendWindow;
+    };
+    check(written(5) === 5, "a stored 5s window comes back as 5 seconds");
+    check(written(7) === 0, "a stored 7 is not a window anyone was offered, so it is off", String(written(7)));
+    check(written("nonsense") === 0, "…and so is anything that is not a number");
+    window.localStorage.removeItem(PREFS_STORAGE_KEY);
+
+    // ── the wiring the strip depends on ──
+    const queries = readFileSync("lib/chat-queries.ts", "utf8");
+    check(
+      /const mutate = useCallback\(\s*\(input: SendMessageInput, options\?: HeldSend\["options"\]\) => arm\(\{ input, options \}\)/.test(
+        queries
+      ),
+      "the mutation's own `mutate` is the gate: every caller became undoable without changing",
+      "a window implemented in one composer is a window that forgets the other one"
+    );
+    check(
+      /onUndo: \(\{ input \}\) =>\s*{/.test(queries) && queries.includes("current.trim() ? current : text"),
+      "an undone send puts its text back only into an empty composer",
+      "what someone has typed since is theirs, not a place to dump an old draft"
+    );
+    const panel = readFileSync("components/chat/ThreadPanel.tsx", "utf8");
+    check(
+      panel.includes("<UndoSendBar pending={undo ?? null}") && panel.includes("border-t border-line px-3 py-2.5"),
+      "the thread panel shows the strip too, in its own footer",
+      "the chat's copy is behind the modal, and a reply waiting in silence cannot be undone"
+    );
+    const chatWindow = readFileSync("components/chat/ChatWindow.tsx", "utf8");
+    check(
+      chatWindow.includes("pending={sendMessage.undoPending}") && chatWindow.includes("onUndo={sendMessage.undoSend}"),
+      "…and the chat composer's strip is driven by the same held send"
+    );
+    const settings = readFileSync("components/settings/SettingsModal.tsx", "utf8");
+    check(
+      settings.includes("UNDO_WINDOW_SECONDS.map") && settings.includes("setPrefs({ undoSendWindow: clampUndoWindow(v) })"),
+      "the setting offers exactly the values the clamping code accepts",
+      "a select whose options the validator does not know about is a control that turns itself off"
+    );
+    const mediaStart = chatWindow.indexOf("const sendMedia = useCallback");
+    const mediaBody = chatWindow.slice(mediaStart, chatWindow.indexOf("\n  );", mediaStart));
+    check(
+      mediaStart > 0 && /sendMessage\.mutate\(/.test(mediaBody),
+      "a media send goes through the same `mutate`, so the same window holds it",
+      "the delay sits after the upload, because uploading is work and sending is a decision"
+    );
+    check(
+      mediaBody.length > 0 && !/useUndoGate|undoPending/.test(mediaBody),
+      "…and the media path does not grow its own copy of the gate",
+      "two undo windows means two countdowns on one send"
+    );
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

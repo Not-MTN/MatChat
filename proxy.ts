@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { hasSessionCookie } from "@/lib/auth-proxy";
+import { safeRedirectTarget } from "@/lib/safe-redirect";
 
 /**
  * Next.js 16 Proxy — the replacement for the deprecated `middleware.ts`
@@ -41,14 +42,27 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  const publicRoutes = ["/", "/login", "/register", "/forgot-password", "/reset-password"];
+  const publicRoutes = [
+    "/",
+    "/login",
+    "/register",
+    "/forgot-password",
+    "/reset-password",
+    // The verification link is often opened in a fresh browser or on a phone
+    // where nobody is signed in yet. Redirecting that click to /login would eat
+    // the token, and the page exists to say so.
+    "/verify-email",
+  ];
   const isPublic = publicRoutes.some((r) => pathname === r || pathname.startsWith(r + "/"));
 
   const hasSession = hasSessionCookie(request);
 
-  // Signed-in users should not see the auth screens.
+  // Signed-in users should not see the auth screens. Honour the page they were
+  // aiming at (see lib/safe-redirect) instead of dropping them on the home
+  // route, so a deep link that bounced through /login still lands in one hop.
   if (hasSession && (pathname === "/login" || pathname === "/register")) {
-    return NextResponse.redirect(new URL("/", request.url));
+    const target = safeRedirectTarget(request.nextUrl.searchParams.get("redirect"));
+    return NextResponse.redirect(new URL(target ?? "/", request.url));
   }
 
   // Everything else requires a session cookie; remember where they were heading.

@@ -127,6 +127,62 @@
       "when": 1788787999958,
       "tag": "0017_timed_media_pin_order",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1788805847907,
+      "tag": "0018_auth_verification_updated_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1788807442428,
+      "tag": "0019_realtime_events_and_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1788817854334,
+      "tag": "0020_phase7_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1788821854090,
+      "tag": "0021_client_key_idempotency",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1788874428134,
+      "tag": "0022_phase18_recovery_polls_reports_scheduling",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1788878109739,
+      "tag": "0023_phase18_platform_role",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1788881214376,
+      "tag": "0024_phase18_report_dedupe",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1788883959568,
+      "tag": "0025_phase18_threads",
+      "breakpoints": true
     }
   ]
 }

@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { deletePushSubscription, savePushSubscription } from "@/lib/queries";
 import { badRequest, readBody, requireUnlockedUser } from "@/lib/api";
-import { pushEnabled, pushPublicKey } from "@/lib/push";
+import { assertPushEndpointDeliverable, pushEnabled, pushPublicKey } from "@/lib/push";
+import { increment, logger } from "@/lib/log";
 import { pushSubscriptionSchema, pushUnsubscribeSchema } from "@/lib/validation";
 
 /**
@@ -35,6 +37,11 @@ export async function POST(req: NextRequest) {
   if (!gate.ok) return gate.response;
   const user = gate.user;
 
+  // One bucket per user: pushSubscribe. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "pushSubscribe", `user:${user.id}`);
+  if (limited) return limited;
+
   if (!pushEnabled()) {
     // Nothing to store: without VAPID keys the row could never be delivered to.
     return NextResponse.json({ error: "Push notifications are not configured" }, { status: 503 });
@@ -44,6 +51,21 @@ export async function POST(req: NextRequest) {
   if (!parsed.ok) return parsed.response;
 
   const { endpoint, keys } = parsed.data;
+
+  // The endpoint is a URL THIS server will POST to later, so it is validated before
+  // it is stored, not merely shape-checked: a browser-supplied subscription is
+  // otherwise a standing offer to send authenticated traffic anywhere the caller
+  // likes, including the deployment's own network. Reason goes to the log, never to
+  // the client, which learns only that it was refused.
+  const deliverable = await assertPushEndpointDeliverable(endpoint);
+  if (!deliverable.ok) {
+    increment("push.endpoint_refused");
+    logger.warn("push subscription refused: the endpoint is not a deliverable public https service", {
+      code: "push_endpoint_refused",
+      reason: deliverable.reason,
+    });
+    return badRequest("That push service cannot be reached from this deployment");
+  }
 
   await savePushSubscription(db, user.id, {
     endpoint,
@@ -67,6 +89,11 @@ export async function DELETE(req: NextRequest) {
   const gate = await requireUnlockedUser(req);
   if (!gate.ok) return gate.response;
   const user = gate.user;
+
+  // One bucket per user: pushSubscribe. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "pushSubscribe", `user:${user.id}`);
+  if (limited) return limited;
 
   const parsed = await readBody(req, pushUnsubscribeSchema);
   if (!parsed.ok) return badRequest("An endpoint is required");

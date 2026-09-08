@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import {
   canInteractWithUser,
   createDirectChat,
@@ -37,6 +38,11 @@ export async function POST(req: NextRequest) {
   const gate = await requireUnlockedUser(req);
   if (!gate.ok) return gate.response;
   const user = gate.user;
+
+  // One bucket per user: chatCreate. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "chatCreate", `user:${user.id}`);
+  if (limited) return limited;
 
   const parsed = await readBody(req, createChatSchema);
   if (!parsed.ok) return parsed.response;

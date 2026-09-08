@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn } from "@/lib/auth-client";
+import { safeRedirectTarget } from "@/lib/safe-redirect";
 import { AuthShell } from "@/components/auth/AuthShell";
 
 // Build-time opt-in (npm run dev:demo), OR the server's own answer: with no
@@ -12,7 +13,16 @@ import { AuthShell } from "@/components/auth/AuthShell";
 // not set at build time.
 const DEMO_ENV = process.env.NEXT_PUBLIC_MATCHAT_DEMO === "1";
 
-export default function LoginPage() {
+export default function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ redirect?: string | string[]; reset?: string | string[] }>;
+}) {
+  const params = use(searchParams);
+  // Where proxy.ts sent us from, and the one flag that page can set legitimately.
+  const target = safeRedirectTarget(params.redirect);
+  const justReset = params.reset === "1";
+
   const [demo] = useDemoMode();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -31,7 +41,7 @@ export default function LoginPage() {
       } else {
         // Login history is recorded server-side at the auth route, so a
         // sign-in is logged even when it does not come from this page.
-        router.push("/");
+        router.push(target ?? "/");
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "An error occurred");
@@ -49,6 +59,11 @@ export default function LoginPage() {
         {error && (
           <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
             {error}
+          </div>
+        )}
+        {justReset && !error && (
+          <div role="status" className="rounded-xl border border-accent/25 bg-accent/10 px-3 py-2.5 text-sm text-ink">
+            Password changed. Sign in with the new one — every other device was signed out.
           </div>
         )}
 
@@ -97,6 +112,12 @@ export default function LoginPage() {
           {loading ? "Signing in…" : "Sign in"}
         </button>
       </form>
+
+      <div className="mt-5 text-center">
+        <Link href="/forgot-password" className="text-sm font-semibold text-accent hover:underline">
+          Forgot your password?
+        </Link>
+      </div>
 
       <p className="mt-6 text-center text-sm text-mist">
         Don&apos;t have an account?{" "}

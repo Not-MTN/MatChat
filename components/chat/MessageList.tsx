@@ -13,10 +13,13 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MessageRow } from "@/lib/chat-format";
-import { attachmentLabel } from "@/lib/chat-format";
+import { attachmentLabel, locationFromMessage, pollRefFromMessage } from "@/lib/chat-format";
 import { tokenizeMessage } from "@/lib/message-entities";
+import { LinkPreviewCards } from "./LinkPreview";
 import { Avatar } from "@/components/ui/Avatar";
 import { MessageAttachments } from "./MessageMedia";
+import { LocationBubble } from "./LocationBubble";
+import { PollBubble } from "./PollBubble";
 import {
   Check,
   CheckMini,
@@ -55,6 +58,8 @@ export const MessageGroup = React.memo(function MessageGroup({
   onReact,
   onJumpToMessage,
   onRetryMessage,
+  onOpenThread,
+  showActions,
   onOpenTimed,
   onTimedExpired,
   timedOpening,
@@ -85,6 +90,19 @@ export const MessageGroup = React.memo(function MessageGroup({
   onReact: (messageId: string, emoji: string) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetryMessage: (messageId: string) => void;
+  /**
+   * Opens the thread under a message. Optional because the same bubble renders inside
+   * the thread panel, where "open the thread" is a nonsense instruction — and
+   * absence, not a boolean flag, is what suppresses the chip there.
+   */
+  onOpenThread?: (messageId: string) => void;
+  /**
+   * Whether the bubbles here get the hover action cluster (react, more). The thread
+   * panel turns it off: those buttons anchor their popovers by message id, and in the
+   * panel the same message is on screen twice, so a shared menu would open on the copy
+   * hidden behind it. The panel carries its own row actions instead.
+   */
+  showActions?: boolean;
   /** Tap a locked timed tile to start its (server-owned) countdown. */
   onOpenTimed?: (messageId: string) => void;
   /** A revealed timed message's countdown reached zero — remove it (server sweep). */
@@ -184,6 +202,8 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onReact={onReact}
                 onJumpToMessage={onJumpToMessage}
                 onRetry={onRetryMessage}
+                onOpenThread={onOpenThread}
+                showActions={showActions}
                 seen={
                   !!receiptsVisible &&
                   !!othersReadAt &&
@@ -315,6 +335,8 @@ export const Bubble = React.memo(function Bubble({
   onReact,
   onJumpToMessage,
   onRetry,
+  onOpenThread,
+  showActions = true,
   seen,
   memberUsernames,
   onMention,
@@ -343,6 +365,10 @@ export const Bubble = React.memo(function Bubble({
   onReact: (messageId: string, emoji: string) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetry: (messageId: string) => void;
+  /** Opens this message's thread, when it is the root of one. */
+  onOpenThread?: (messageId: string) => void;
+  /** False hides the hover action cluster; see MessageGroup's prop of the same name. */
+  showActions?: boolean;
   /** This message has been read by everyone else in the chat. */
   seen?: boolean;
   /** Usernames actually in this chat — only these render as live mentions. */
@@ -393,7 +419,7 @@ export const Bubble = React.memo(function Bubble({
   // The action cluster sits on the inward-facing edge of the bubble so it never
   // runs off the side of the screen. (incoming bubble on the left → icons to the
   // right; outgoing bubble on the right → icons to the left)
-  const actions = !deleted && (
+  const actions = showActions && !deleted && (
     <div className="bubble-actions flex shrink-0 flex-col gap-0.5 self-end pb-0.5">
       <BubbleAction
         label="React"
@@ -449,6 +475,13 @@ export const Bubble = React.memo(function Bubble({
         : message.type === "gif"
           ? "animation"
           : "photo";
+
+  // A poll or a pin is a message whose whole body lives in metadata: parse it here
+  // (so the branch order stays in one place) and render it above the ordinary
+  // text/media paths, which would otherwise show a bubble containing only the
+  // question or the place name.
+  const pollRef = deleted ? null : pollRefFromMessage(message);
+  const pin = deleted ? null : locationFromMessage(message);
 
   const bubble = (
     <div
@@ -557,6 +590,34 @@ export const Bubble = React.memo(function Bubble({
             )}
           </button>
         </div>
+      ) : pollRef ? (
+        <>
+          <PollBubble pollRef={pollRef} mine={mine} />
+          <div className="mt-1 flex justify-end">
+            <TimeRow
+              mine={mine}
+              createdAt={createdAt}
+              editedAt={editedAt}
+              status={status}
+              onRetry={handleRetry}
+              viewCount={message.viewCount ?? null}
+            />
+          </div>
+        </>
+      ) : pin ? (
+        <>
+          <LocationBubble pin={pin} mine={mine} />
+          <div className="mt-1 flex justify-end">
+            <TimeRow
+              mine={mine}
+              createdAt={createdAt}
+              editedAt={editedAt}
+              status={status}
+              onRetry={handleRetry}
+              viewCount={message.viewCount ?? null}
+            />
+          </div>
+        </>
       ) : message.attachments.length > 0 ? (
         <div className="flex flex-col">
           {isTimedMedia && message.timedOpenedAt ? (
@@ -581,14 +642,17 @@ export const Bubble = React.memo(function Bubble({
             timed={isTimedMedia}
           />
           {message.content ? (
-            <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
-              <MessageText
-                text={message.content}
-                memberUsernames={memberUsernames}
-                onMention={onMention}
-                onHashtag={onHashtag}
-              />
-            </p>
+            <>
+              <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
+                <MessageText
+                  text={message.content}
+                  memberUsernames={memberUsernames}
+                  onMention={onMention}
+                  onHashtag={onHashtag}
+                />
+              </p>
+              {!deleted ? <LinkPreviewCards text={message.content} /> : null}
+            </>
           ) : null}
           <div className="mt-1 flex justify-end">
             <TimeRow
@@ -613,6 +677,7 @@ export const Bubble = React.memo(function Bubble({
               />
             ) : null}
           </p>
+          {!deleted && message.content ? <LinkPreviewCards text={message.content} /> : null}
           <span
             className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
               mine ? "text-out-meta" : "text-mist/75"
@@ -646,6 +711,26 @@ export const Bubble = React.memo(function Bubble({
   // In selection mode the whole row becomes one big toggle and the hover
   // actions are suppressed — otherwise tapping a message to select it would
   // race with the reaction/more buttons sitting on top of it.
+  /*
+   * A footer on the root's own column rather than a hover action: "12 people answered
+   * below here" has to be readable while you read, and a control that only exists on
+   * hover is a control a touch user never finds. It is also the only signal that a
+   * thread exists at all — the replies themselves are not in this page.
+   */
+  const threadChip =
+    onOpenThread && !message.parentMessageId && message.threadReplyCount > 0 ? (
+      <button
+        type="button"
+        onClick={() => onOpenThread(message.id)}
+        className={`mt-0.5 flex items-center gap-1 px-1.5 text-[11.5px] font-semibold transition-colors hover:underline ${
+          mine ? "text-out-meta" : "text-accent"
+        }`}
+      >
+        {message.threadReplyCount} {message.threadReplyCount === 1 ? "reply" : "replies"}
+        <span className="opacity-70">· View thread</span>
+      </button>
+    ) : null;
+
   if (selectable) {
     return (
       <div
@@ -681,11 +766,17 @@ export const Bubble = React.memo(function Bubble({
       {mine ? (
         <>
           {actions}
-          <div className="min-w-0">{bubble}</div>
+          <div className="min-w-0">
+            {bubble}
+            {threadChip}
+          </div>
         </>
       ) : (
         <>
-          <div className="min-w-0">{bubble}</div>
+          <div className="min-w-0">
+            {bubble}
+            {threadChip}
+          </div>
           {actions}
         </>
       )}
@@ -739,6 +830,25 @@ export function MessageText({
             >
               {token.value}
             </button>
+          );
+        }
+        if (token.kind === "link") {
+          // Only http(s) targets reach here as a `link` token — lib/message-entities
+          // is what decides that, and a dangerous scheme arrives as plain text with
+          // no href to hang markup off. `ugc` tells crawlers this was written by a
+          // user, and `noreferrer` keeps the chat URL out of the destination's logs.
+          return (
+            <a
+              key={i}
+              href={token.url}
+              target="_blank"
+              rel="noopener noreferrer nofollow ugc"
+              referrerPolicy="no-referrer"
+              title={token.url}
+              className="font-medium text-accent underline underline-offset-2 break-all hover:opacity-80"
+            >
+              {token.value}
+            </a>
           );
         }
         return <React.Fragment key={i}>{token.value}</React.Fragment>;

@@ -1,3 +1,4 @@
+import { logger } from "@/lib/log";
 import { NextRequest, NextResponse } from "next/server";
 import { MAX_ANY_UPLOAD_BYTES, maxBytesFor } from "@/lib/constants";
 import {
@@ -9,6 +10,7 @@ import {
   type StorageBackend,
 } from "@/lib/storage";
 import { gateTwoStep, requireUser, unauthorized } from "@/lib/api";
+import { recordProxiedUpload } from "@/lib/uploads";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 
@@ -164,7 +166,7 @@ export async function POST(req: NextRequest) {
     if (err instanceof ObjectTooLargeError) {
       return NextResponse.json({ error: `File is too large (max ${formatLimit(err.limit)})` }, { status: 413 });
     }
-    console.error("upload failed:", err);
+    logger.error("proxied upload failed", err, { code: "upload_failed" });
     // The whole cause chain — Drizzle wraps the driver error, so the top-level
     // message is only "Failed query: ..." and says nothing about the reason.
     const { errorChainText } = await import("@/lib/storage");
@@ -194,6 +196,29 @@ export async function POST(req: NextRequest) {
       { status: 502 }
     );
   }
+
+  // Record the outcome on the intent row (or create a completed one) BEFORE this
+  // response returns: POST /api/messages checks that every attachment key was
+  // uploaded by the sender, and a row written after the reply would race that
+  // check and reject a message whose file had in fact arrived.
+  const intentIdRaw = typeof form.get("intentId") === "string" ? (form.get("intentId") as string) : null;
+  const intentId = intentIdRaw && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(intentIdRaw)
+    ? intentIdRaw
+    : null;
+  await recordProxiedUpload({
+    db,
+    intentId,
+    userId: user.id,
+    objectKey: key,
+    maxSize: limit,
+    contentType,
+    size: bytes.byteLength,
+  }).catch((err) => {
+    // A bookkeeping failure must not lose an upload that already succeeded; the
+    // object is then only reachable through the pre-existing legacy path and is
+    // swept by the global orphan pass.
+    logger.error("upload intent bookkeeping failed", err, { code: "upload_intent_bookkeeping_failed" });
+  });
 
   const num = (f: string | null): number | null => {
     if (f === null) return null;

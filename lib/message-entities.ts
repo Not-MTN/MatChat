@@ -1,6 +1,6 @@
 /**
  * Parsing of the inline entities MatChat recognises inside message text:
- * @mentions and #hashtags.
+ * @mentions, #hashtags and links.
  *
  * This module is deliberately dependency-free and shared by both sides:
  *   • the server parses mentions when a message is sent, to decide who gets
@@ -10,6 +10,12 @@
  * If the two used different rules a message could highlight a mention that
  * never notified anyone (or worse, notify someone with nothing highlighted), so
  * there is exactly one implementation and both import it.
+ *
+ * Links are tokenized HERE, in the same pass as mentions, for a reason: a URL
+ * like `https://example.com/@bob` contains an `@` that the mention rule would
+ * happily turn into a ping. Parsing URLs first and only then looking for
+ * entities inside the remaining text means a link is never also a mention, on
+ * the server and in the client at once.
  */
 
 /** Usernames are the same shape the registration validator allows. */
@@ -25,38 +31,274 @@ const ENTITY_RE = new RegExp(
   "g"
 );
 
+/**
+ * Schemes MatChat will ever turn into a clickable element.
+ *
+ * Everything else — `javascript:`, `data:`, `vbscript:`, `file:`, custom app
+ * schemes — stays as plain text, which is the only safe handling for text that
+ * was typed by another user. A message renderer that "just" sets href from
+ * whatever follows a colon is an XSS sink with a nicer name.
+ */
+const CLICKABLE_PROTOCOLS = new Set(["http:", "https:"]);
+
+/**
+ * URL-ish runs: an explicit http(s) scheme, a `www.` host, or a bare hostname
+ * with a dot in it. Trailing punctuation is trimmed afterwards, not here, so
+ * "check https://x.io/a." does not swallow the full stop into the link.
+ *
+ * The lead class is the set of characters a URL may legally *start* after:
+ * whitespace, the usual bracket shapes, the colon of "here: https://…", and an
+ * opening quote. Nothing that can appear inside the target is allowed to begin a
+ * match, which is what stops `bob@x.io` (a lead of `@`) from being read as a
+ * link to `x.io`.
+ */
+const URL_RE =
+  /(^|[\s(<[:>"'])(https?:\/\/[^\s<>"'`]+|www\.[^\s<>"'`]+|[a-z0-9\u00a1-\uffff][a-z0-9\u00a1-\uffff.-]*\.[a-z\u00a1-\uffff]{2,}(?::\d{2,5})?(?:\/[^\s<>"'`]*)?)/gi;
+
+/**
+ * Dots that are far more likely to end a filename than a domain.
+ *
+ * Without this list, `report.pdf`, `notes.md` and `archive.tar` become links to
+ * hosts that do not exist — and a link the user cannot unsee is worse than no
+ * link. Deliberately short: it only needs to cover the extensions people
+ * actually type in a chat.
+ */
+const LOOKS_LIKE_A_FILENAME = new Set([
+  "md", "txt", "pdf", "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico",
+  "mp3", "mp4", "m4a", "mov", "webm", "wav", "ogg", "opus",
+  "zip", "tar", "gz", "bz2", "7z", "rar",
+  "js", "jsx", "ts", "tsx", "py", "rb", "go", "rs", "java", "php", "swift", "kt",
+  "json", "yaml", "yml", "toml", "xml", "html", "htm", "css", "scss", "csv", "tsv",
+  "sql", "sh", "zsh", "bash", "ps1", "bat", "lock", "log", "ini", "conf", "env",
+  "ttf", "otf", "woff", "woff2", "eot", "dmg", "exe", "msi", "apk", "iso", "img",
+]);
+
 export type EntityToken =
   | { kind: "text"; value: string }
   | { kind: "mention"; value: string; username: string }
-  | { kind: "hashtag"; value: string; tag: string };
+  | { kind: "hashtag"; value: string; tag: string }
+  /**
+   * A detected URL. `href` is present only when the target is safe to click —
+   * a link with `safe: false` must be rendered as text, and there is
+   * deliberately no href to hang markup off.
+   */
+  | {
+      kind: "link";
+      value: string;
+      url: string;
+      /** Host as the browser will resolve it (punycode for IDN, lower-cased). */
+      host: string;
+    };
+
+/**
+ * Characters that end a sentence more often than they appear inside a URL.
+ *
+ * `)` is NOT in here on purpose: a balanced pair is part of the target
+ * (Wikipedia's `Rocket_(crab)` is the classic case), so a trailing close paren
+ * is removed only by the balance rule below, which can see both halves.
+ */
+const TRAILING_JUNK = /[,;:!?.'"`\]]+$/;
+
+/**
+ * Trim sentence punctuation off the end of a candidate, and balance parentheses
+ * (so "(see https://x.io/a_(b))" keeps its closing paren in the URL only if the
+ * URL itself opened one).
+ */
+function trimTail(candidate: string): string {
+  let out = candidate;
+  for (;;) {
+    const next = out.replace(TRAILING_JUNK, "");
+    // A URL may legitimately end in "." for a FQDN, but never in ",!" — those
+    // are sentence marks. Only strip when something was actually removed.
+    if (next === out) break;
+    out = next;
+  }
+  // An unbalanced trailing ")" is prose, not part of the link. Markdown image
+  // and link syntax both wrap targets in parentheses, which is how this shape
+  // shows up in chat: ![x](https://a.io/b) → the last ")" belongs to us.
+  while (out.endsWith(")") && countChar(out, "(") < countChar(out, ")")) {
+    out = out.slice(0, -1);
+  }
+  // A bare domain at the end of a sentence keeps a FQDN-style dot only if the
+  // text really wrote two of them; one dot is the full stop.
+  if (!/:\/\//.test(out) && out.endsWith(".") && !out.endsWith("..")) out = out.slice(0, -1);
+  return out;
+}
+
+function countChar(s: string, ch: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) if (s[i] === ch) n++;
+  return n;
+}
+
+/**
+ * Whether a match's left context actually permits a link there.
+ *
+ * Two shapes need this, and both are false positives that a lead-character class
+ * alone cannot express:
+ *
+ *   • `blob:https://x.io/abc`, `filesystem:https://…`, `view-source:https://…` —
+ *     the *outer* scheme is the one the browser would use, and it is not one we
+ *     allow. A regex sees the inner `https://` and happily links it. Rejected by
+ *     looking at what precedes the colon: a word character there means the colon
+ *     is terminating a scheme, not a sentence.
+ *   • `alert(document.cookie)` inside prose — a bracket is a legal lead for a
+ *     *scheme-ful* URL ("(see https://x.io/a)") but a bare host after an opening
+ *     bracket is far more likely to be `f(x.y)` or `list[a.b]` than a domain, so
+ *     bare hosts require a word-ish boundary instead.
+ */
+/** What may sit immediately before a schemeless host for it to count as a link. */
+const BARE_HOST_LEADS = new Set(["", " ", "\t", "\n", "\r", ":", ")", "]", ">", '"', "'", "\u201d", "\u00bb"]);
+
+function leadAllows(candidate: string, lead: string, text: string, at: number): boolean {
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(candidate);
+  if (lead === ":") {
+    const before = at > 0 ? text[at - 1]! : "";
+    if (/[a-z0-9+.-]/i.test(before)) return false; // `blob:https://…`
+    return true;
+  }
+  // A bare host (no scheme) is only believed after prose has ended. A space, a
+  // sentence colon or a CLOSING bracket are all such boundaries; an opening one
+  // means the text is `f(x.y)` or `list[a.b]`, not a link.
+  if (!hasScheme && !BARE_HOST_LEADS.has(lead)) return false;
+  return true;
+}
+
+/**
+ * Turn a trimmed candidate into an absolute URL, or null when it is not
+ * clickable.
+ *
+ * `new URL` is the parser — not a regex — because the security-relevant parts
+ * (protocol, host, embedded credentials) are exactly the parts hand-rolled URL
+ * matching gets wrong.
+ */
+export function safeLinkUrl(
+  candidate: string
+): { url: string; host: string; mailto?: boolean } | null {
+  const value = candidate.trim();
+  if (!value) return null;
+
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(value);
+  if (hasScheme) {
+    let parsed: URL;
+    try {
+      parsed = new URL(value);
+    } catch {
+      return null; // A made-up scheme with an unparseable remainder: plain text.
+    }
+    if (!CLICKABLE_PROTOCOLS.has(parsed.protocol)) return null;
+    // `http://apple.com@evil.io/` renders as "apple.com" in a status bar and
+    // navigates to evil.io. The credentials syntax is legal, so this is not a
+    // parse failure to ignore — it is a spoof.
+    if (parsed.username || parsed.password) return null;
+    if (!parsed.hostname || parsed.hostname === "") return null;
+    return { url: parsed.href, host: parsed.hostname };
+  }
+
+  // No scheme: only a host-shaped string, and only one that does not look like
+  // a filename. `www.` and dotted hosts get https:// prepended, which is what
+  // the user means and what a browser would do.
+  const hostEnd = value.search(/[\/]/);
+  const hostPart = hostEnd === -1 ? value : value.slice(0, hostEnd);
+  const portless = hostPart.replace(/:\d{2,5}$/, "");
+  const tld = portless.includes(".") ? portless.slice(portless.lastIndexOf(".") + 1) : "";
+  if (!tld || tld.length < 2 || tld.length > 24 || /[^a-z\u00a1-\uffff]/i.test(tld)) return null;
+  if (LOOKS_LIKE_A_FILENAME.has(tld.toLowerCase())) return null;
+  if (portless.startsWith(".") || portless.endsWith(".")) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(`https://${value}`);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.username || parsed.password) return null;
+  return { url: parsed.href, host: parsed.hostname };
+}
 
 /**
  * Split message text into plain runs and entity tokens, in order.
  *
  * Returns tokens rather than markup so the renderer stays in the component
  * layer and this module can be used on the server too.
+ *
+ * Order of work: links first, entities in the leftovers. A candidate that turns
+ * out not to be clickable is emitted as text and its contents are still scanned
+ * for mentions — so `https://x.io/@bob` never pings bob, but a bare "@bob" in
+ * the same message still does.
  */
 export function tokenizeMessage(text: string): EntityToken[] {
   const tokens: EntityToken[] = [];
   let cursor = 0;
 
-  for (const match of text.matchAll(ENTITY_RE)) {
-    const [, lead, sigil, word] = match;
+  // Mentions/hashtags are only ever looked for in runs that are not links, so
+  // the link pass has to come first (see the header comment).
+  const pushEntities = (segment: string) => {
+    let pos = 0;
+    for (const match of segment.matchAll(ENTITY_RE)) {
+      const [, lead, sigil, word] = match;
+      const start = (match.index ?? 0) + lead.length;
+      if (start > pos) tokens.push({ kind: "text", value: segment.slice(pos, start) });
+      const value = `${sigil}${word}`;
+      tokens.push(
+        sigil === "@"
+          ? { kind: "mention", value, username: word.toLowerCase() }
+          : { kind: "hashtag", value, tag: word.toLowerCase() }
+      );
+      pos = start + value.length;
+    }
+    if (pos < segment.length) tokens.push({ kind: "text", value: segment.slice(pos) });
+  };
+
+  for (const match of text.matchAll(URL_RE)) {
+    const lead = match[1] ?? "";
+    const candidate = match[2] ?? "";
+    const at = match.index ?? 0;
+    if (!leadAllows(candidate, lead, text, at)) continue;
+    const trimmed = trimTail(candidate);
+    if (!trimmed) continue;
+    const parsed = safeLinkUrl(trimmed);
+    if (!parsed) continue; // not clickable: the entity pass will render it as text
+
     const start = (match.index ?? 0) + lead.length;
-
-    if (start > cursor) tokens.push({ kind: "text", value: text.slice(cursor, start) });
-
-    const value = `${sigil}${word}`;
-    tokens.push(
-      sigil === "@"
-        ? { kind: "mention", value, username: word.toLowerCase() }
-        : { kind: "hashtag", value, tag: word.toLowerCase() }
-    );
-    cursor = start + value.length;
+    if (start > cursor) pushEntities(text.slice(cursor, start));
+    tokens.push({ kind: "link", value: trimmed, url: parsed.url, host: parsed.host });
+    cursor = start + trimmed.length;
   }
 
-  if (cursor < text.length) tokens.push({ kind: "text", value: text.slice(cursor) });
-  return tokens;
+  if (cursor < text.length) pushEntities(text.slice(cursor));
+  return mergeAdjacentText(tokens);
+}
+
+/**
+ * Two neighbouring text runs are one run.
+ *
+ * A rejected candidate can leave `text` on both sides of where a link token was
+ * going to be; merging them keeps the renderer's keys stable and stops an empty
+ * span from appearing in the DOM between two halves of a word.
+ */
+function mergeAdjacentText(tokens: EntityToken[]): EntityToken[] {
+  const out: EntityToken[] = [];
+  for (const token of tokens) {
+    const prev = out[out.length - 1];
+    if (prev && prev.kind === "text" && token.kind === "text") {
+      out[out.length - 1] = { kind: "text", value: prev.value + token.value };
+    } else {
+      out.push(token);
+    }
+  }
+  return out;
+}
+
+/** The distinct clickable URLs in `text`, in first-seen order. */
+export function linksIn(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const found = new Set<string>();
+  for (const token of tokenizeMessage(text)) {
+    if (token.kind === "link") found.add(token.url);
+  }
+  return [...found];
 }
 
 /**

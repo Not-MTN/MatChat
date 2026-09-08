@@ -237,6 +237,39 @@ export function ChatList({
               </button>
             </li>
           ))}
+          {/*
+            Export is not a swipe action — it is a download, and the only reason it
+            lives in this menu rather than in settings is that the thing a person
+            wants to save is the chat they are looking at. The link is a same-origin
+            GET with Content-Disposition, so the browser's own download manager does
+            the work: no blob buffering in the tab, and a 20,000-message chat does
+            not have to fit in memory to be saved.
+          */}
+          <li role="none" className="mt-1 border-t border-line pt-1">
+            {([
+              ["json", "Export chat (JSON)"],
+              ["txt", "Export chat (text)"],
+            ] as const).map(([format, label]) => (
+              <button
+                key={format}
+                role="menuitem"
+                onClick={() => {
+                  const chatId = menu.chat.id;
+                  closeMenu();
+                  const a = document.createElement("a");
+                  a.href = `/api/export/${chatId}?format=${format}`;
+                  a.download = "";
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  toast("Export started — check your downloads");
+                }}
+                className="w-full px-4 py-2 text-left text-[14px] text-ink transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none"
+              >
+                {label}
+              </button>
+            ))}
+          </li>
         </ul>
       ) : null}
     </Popover>

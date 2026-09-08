@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "reports_open_dedupe_idx" ON "reports" USING btree ("target_type","target_id","reporter_id") WHERE "reports"."status" = 'open';

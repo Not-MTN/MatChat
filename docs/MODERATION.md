@@ -1,0 +1,144 @@
+# Reporting and moderation
+
+Who can be told about a message, what an operator can then do, and — the part that
+matters most for trust — what neither of them can see.
+
+## For a user: reporting
+
+Every report is filed from the thing it is about: a message's ⋯ menu ("Report
+message") or a person's profile sheet ("Report person"). There is no report form to
+wander to, because a report is a statement about a specific row; making people
+describe it without the row produces complaints an operator cannot verify.
+
+You pick one of six fixed reasons (`spam`, `harassment`, `hate`, `violence`,
+`sexual_content`, `other`) and may add up to 500 characters of detail. Nothing is
+pre-selected: a queue full of "spam" that only ever meant "the user tapped send" is
+a queue an operator stops trusting.
+
+What you are not told, in either direction:
+
+- whether anyone else reported the same thing, or how many reports are open
+- what the outcome was
+- what the operator saw when they read it
+
+Each of those is a fact about somebody else's account. A moderation pipeline that
+leaks them becomes a way to map who is under investigation, and a reporter who can
+see the queue depth can shop for the report that "worked".
+
+The one acknowledgement is that the report was received. Re-sending the same reason
+for the same target while your report is still open refreshes your note instead of
+creating a second ticket, so hammering the button does not inflate your complaint —
+the partial unique index on `(target_type, target_id, reporter_id) WHERE status =
+'open'` is what makes that a database fact rather than a courtesy.
+
+## For an operator: the queue
+
+`Settings → Privacy & security → Moderation`. It is a panel inside the security
+screen rather than a route, because that is where an account has just proved who it
+is; there is no `/admin` URL to bookmark.
+
+The list shows the reason, the target type, when it was filed and who filed it. The
+reported text is not in the list — a queue of 500-character prose blocks is not
+scannable. Opening a row fetches the snapshot and expands it:
+
+| Reported | What an operator is given |
+| --- | --- |
+| a message | that one message's content, or `"(deleted by its author)"` / `"(no text — media or sticker)"` |
+| a person | that person's public profile fields: username, bio, account status |
+| a chat | the chat's name and type |
+
+Bounded on purpose. Never the messages around a reported message: "read the last 50
+rows of this private thread to judge one message" is how moderation tools become
+surveillance tools, and the extra rows would be an unbounded read of other people's
+conversations that no report authorises. If a thread genuinely needs reviewing, that
+is a warrant-shaped request to the deployment owner, not a side effect of clicking a
+row.
+
+Every open is logged (`report_target_viewed`, with the operator's id and the report
+id) because reading somebody's message is the part of this feature that needs an
+audit trail, not the part that needs a click counter.
+
+Two dispositions exist: `dismissed` and `actioned`. They are labels on a queue, and
+both are single-flip: an operator that resolves a report somebody else already
+resolved changes nothing and is told so ("Another operator got there first").
+Re-reporting becomes possible again the moment a report is closed.
+
+## Becoming an admin
+
+There is no in-app promotion, and no request path that can write the column:
+`users.platform_role` is read by exactly one query (`isAdmin`) and is absent from
+every insert, update and validation schema in the server tree — `verify.ts` §37
+scans for writers so that stays true. Promotion is a statement you run against your
+own database:
+
+```sql
+UPDATE users SET platform_role = 'admin' WHERE email = 'you@example.com';
+```
+
+That is a deliberate cost. An "admin" role that any account can acquire — or that a
+validation oversight quietly makes self-serviceable through the profile PATCH — is a
+role that reads other people's reported messages within minutes of shipping.
+
+The role is also never *displayed* to other users: `getSelfProfile` returns it so the
+security panel knows whether to render the queue, and the profile read that
+strangers use deliberately does not select it. Otherwise the operator list becomes
+public data and the first thing a harasser does is report the people who can see
+them.
+
+## What MatChat cannot do here, and why there is no button for it
+
+The panel cannot suspend, mute, delete or ban an account. It records a decision about
+a report; nothing more.
+
+`users.account_status` exists, and it is worth knowing what that means before
+trusting it: it is consulted in exactly one place (the user-search listing, where a
+suspended account is filtered out) and nowhere on the request path.
+`resolveSession` does not look at it. A suspended account keeps its sessions, keeps
+reading, keeps sending, keeps appearing in existing chats. The generic
+"cut this account off" helper is also a trap: `revokeOtherSessions(db, userId, null)`
+returns 0 and deletes nothing by design, because it cannot identify a current
+session to spare.
+
+So a "Suspend" button in this UI would set a column that changes nothing and show a
+confirmation saying it worked. That is worse than no control: the operator believes
+somebody was stopped, the abusive account is unmoved, and the report gets dismissed
+as handled. The decision row is the honest version of what moderation can do
+unaudited-by-design in a self-hosted app.
+
+### Making enforcement real
+
+If you want suspensions to bite, three things are needed and none of them belong in
+a reporting feature as a side effect:
+
+1. `resolveSession` (or `getCurrentUser`) checks `account_status` and treats
+   anything but `active` as no session — including the cookie-based fallback read, or
+   the hole is bypassable by whoever the cookie was issued to.
+2. A real "revoke everything for this user" helper: delete all of the user's
+   sessions (not `revokeOtherSessions` with a null current session), plus
+   `failedAttempts`-adjacent state that would otherwise let a locked account keep
+   trying.
+3. A write path for it that is not the profile PATCH — the admin route, with the
+   target id derived from the report row, its own rate bucket, and a log line naming
+   the operator — and then the search-listing filter becomes one enforcement point
+   among several rather than the only one.
+
+Until that exists, the queue's answer to "what do I do with this person" is: dismiss
+or action the report, and act on the account out-of-band (delete it through the
+normal account-deletion path, which does work and does cascade).
+
+## Where this is verified
+
+- `verify.ts` §37 — against real Postgres: dedupe refreshes the open row instead of
+  stacking tickets; queue `openCount` and reporter label; snapshot bounds, including
+  a scan that the keys it returns contain no storage key, no signed URL and no file
+  path; a missing target degrades to `{ exists: false }`; single-flight
+  disposition; re-report after close; the `platform_role` writer scan over every
+  server file; the profile schema dropping role keys.
+- `verify:ui` §32 — in a DOM, driving the real components: the fixed reason list,
+  nothing pre-selected and Send inert until something is; the note trimmed and the
+  exact target id filed; the sheet closing on success and showing no outcome; for a
+  member the moderation panel renders *nothing* and does not even issue the request;
+  for an admin the row expands into the snapshot; the only two disposition buttons
+  exist and no button matching /suspend|delete|mute|block/ does.
+- `audit:routes` counts `requireAdmin` as a session gate and flags an admin route
+  that forgot it.

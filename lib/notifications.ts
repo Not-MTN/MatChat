@@ -99,15 +99,21 @@ export async function enablePush(): Promise<boolean> {
     // Reuse an existing subscription when present: re-subscribing with the same
     // key returns the same endpoint anyway, and this avoids a needless
     // round trip to the push service.
-    const existing = await reg.pushManager.getSubscription();
+    // Reuse an existing subscription when it belongs to THIS server's VAPID key:
+    // re-subscribing with the same key returns the same endpoint anyway. A
+    // mismatch is a rotation (or another environment's key on the same origin),
+    // and reusing it would hand the server a subscription that can never be
+    // delivered to — the toggle would read "on" while every send failed.
+    const reusable = (await reg.pushManager.getSubscription()) ?? null;
     const sub =
-      existing ??
-      (await reg.pushManager.subscribe({
+      reusable && pushKeysMatch(reusable.options?.applicationServerKey, config.publicKey)
+        ? reusable
+        : await reg.pushManager.subscribe({
         // Required by every current browser: we may only push messages the user
         // will actually see.
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(config.publicKey) as BufferSource,
-      }));
+      });
 
     const json = sub.toJSON() as { endpoint?: string; keys?: { p256dh?: string; auth?: string } };
     if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return false;
@@ -120,6 +126,102 @@ export async function enablePush(): Promise<boolean> {
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Raw bytes of a VAPID application server key, however a browser chose to hand it
+ * back.
+ *
+ * `subscription.options.applicationServerKey` is an ArrayBuffer per spec, but
+ * some engines expose the base64 form they were given, and a comparison that only
+ * understood one of the two would report "different key" for every subscription
+ * in that browser — and then re-subscribe on every load, forever.
+ */
+function keyBytes(key: unknown): Uint8Array | null {
+  if (key == null) return null;
+  if (key instanceof Uint8Array) return key;
+  if (key instanceof ArrayBuffer) return new Uint8Array(key);
+  if (typeof key === "string") {
+    try {
+      return urlBase64ToUint8Array(key);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Whether a stored subscription was minted for the key this server signs with. */
+export function pushKeysMatch(stored: unknown, configuredPublicKey: string | null | undefined): boolean {
+  if (!configuredPublicKey) return false;
+  const a = keyBytes(stored);
+  const b = keyBytes(configuredPublicKey);
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * Re-register an existing browser subscription with the server, once per load.
+ *
+ * WHY THIS EXISTS — the server prunes an endpoint as soon as a push service
+ * reports it gone (404/410), which is exactly what a browser data clear or a
+ * push-service reset looks like from out here. The local subscription can
+ * survive that, and then the settings toggle still reads "on" while the server
+ * has nothing to send to: notifications stay broken until the user flips the
+ * switch off and on again. One idempotent POST per session closes the gap.
+ *
+ * It also repairs the other half of that story: a subscription minted under a
+ * DIFFERENT VAPID public key — which is what a key rotation leaves behind, and
+ * which every push service will reject forever. Re-subscribing with the current
+ * key is the only fix; no retry can help a browser that never had the new one.
+ *
+ * Nothing here prompts for permission, registers a worker, or creates a
+ * subscription. It only maintains one the user already granted, so it is safe to
+ * run on every load of the app shell.
+ */
+export async function syncPushRegistration(): Promise<"synced" | "none" | "disabled" | "error"> {
+  if (!pushSupported()) return "none";
+  try {
+    if (Notification.permission !== "granted") return "none";
+
+    const config = await fetch("/api/push/subscribe")
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    if (!config?.enabled || !config.publicKey) return "disabled";
+
+    const reg = await navigator.serviceWorker.getRegistration();
+    const existing = await reg?.pushManager.getSubscription();
+    if (!existing) return "none";
+
+    let sub = existing;
+    if (!pushKeysMatch(sub.options?.applicationServerKey, config.publicKey)) {
+      await sub.unsubscribe().catch(() => {});
+      const fresh = await reg!.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(config.publicKey) as BufferSource,
+      });
+      if (!fresh) return "error";
+      sub = fresh;
+    }
+
+    const json = sub.toJSON() as { endpoint?: string; keys?: { p256dh?: string; auth?: string } };
+    if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return "error";
+
+    const res = await fetch("/api/push/subscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: json.endpoint, keys: json.keys }),
+      // A registration is state, not a page view: never let a cache answer it,
+      // and never let a failure look like success.
+      cache: "no-store",
+    });
+    return res.ok ? "synced" : "error";
+  } catch {
+    // Best effort: an unreachable server must not turn app start into an error,
+    // and the next load tries again.
+    return "error";
   }
 }
 

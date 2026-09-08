@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { isParticipant } from "@/lib/queries";
 import { badRequest, forbidden, readBody, requireUnlockedUser } from "@/lib/api";
 import { notifyTyping } from "@/lib/realtime";
@@ -28,6 +29,11 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ chatId: st
   const gate = await requireUnlockedUser(req);
   if (!gate.ok) return gate.response;
   const user = gate.user;
+
+  // One bucket per user: typing. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "typing", `user:${user.id}`);
+  if (limited) return limited;
 
   const resolved = await ctx.params;
   const raw = Array.isArray(resolved.chatId) ? resolved.chatId[0] : resolved.chatId;

@@ -1,3 +1,13 @@
 {
-  "framework": "nextjs"
+  "framework": "nextjs",
+  "crons": [
+    {
+      "path": "/api/cron/cleanup",
+      "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/cron/scheduled",
+      "schedule": "* * * * *"
+    }
+  ]
 }

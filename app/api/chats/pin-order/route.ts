@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { reorderPinnedChats } from "@/lib/queries";
 import { readBody, requireUnlockedUser } from "@/lib/api";
 
@@ -24,6 +25,11 @@ export async function PUT(req: NextRequest) {
   const gate = await requireUnlockedUser(req);
   if (!gate.ok) return gate.response;
   const user = gate.user;
+
+  // One bucket per user: chatEdit. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "chatEdit", `user:${user.id}`);
+  if (limited) return limited;
 
   const parsed = await readBody(req, reorderSchema);
   if (!parsed.ok) return parsed.response;

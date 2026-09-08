@@ -49,6 +49,7 @@
  */
 
 // Type-only: erased at runtime, so the SDK stays a lazy server-side import.
+import { increment, logger } from "@/lib/log";
 import type {
   DeleteCommandOptions,
   GetBlobResult,
@@ -263,10 +264,10 @@ function probeLocalUsable(): Promise<boolean> {
           await fs.rm(marker, { force: true });
           return true;
         } catch (err) {
-          console.warn(
-            "[storage] local upload directory is not writable — falling back:",
-            (err as Error)?.message
-          );
+          logger.warn("local upload directory is not writable — falling back to the next backend", {
+                      code: "storage_fs_unwritable",
+                      error: err,
+                    });
           return false;
         }
       })();
@@ -375,7 +376,8 @@ export async function putObject(opts: ObjectWrite): Promise<PutResult> {
       // otherwise report a useless "Failed query: insert into ..." and hide
       // the reason the backend actually rejected the write.
       failures.push(`${backend}: ${errorChainText(err)}`);
-      console.warn(`[storage] ${backend} write failed — trying the next backend:`, err);
+      increment(`storage.write_fallback:${backend}`);
+      logger.warn(`${backend} write failed — trying the next backend`, { code: "storage_write_fallback", error: err });
     }
   }
 
@@ -395,10 +397,10 @@ export async function getObject(key: string): Promise<StoredObject | null> {
       if (found) return found;
     } catch (err) {
       if (forced) {
-        console.error(`[storage] failed to read ${key}:`, err);
+        logger.error("storage read failed", err, { code: "storage_read_failed", key });
         return null;
       }
-      console.warn(`[storage] ${backend} read failed — trying the next backend:`, err);
+      logger.warn(`${backend} read failed — trying the next backend`, { code: "storage_read_fallback", error: err });
     }
   }
   return null;
@@ -427,7 +429,7 @@ export async function deleteObject(key: string): Promise<void> {
       await deleteObjectFromBackend(backend, key);
     } catch (err) {
       if (forced) break;
-      console.warn(`[storage] ${backend} delete failed — trying the next backend:`, err);
+      logger.warn(`${backend} delete failed — trying the next backend`, { code: "storage_delete_fallback", error: err });
     }
   }
 }
@@ -776,7 +778,7 @@ async function deleteBlob(key: string): Promise<void> {
       lastErr = err;
     }
   }
-  if (lastErr) console.warn("[storage] Vercel Blob delete failed:", lastErr);
+  if (lastErr) logger.warn("Vercel Blob delete failed", { code: "storage_blob_delete_failed", error: lastErr });
 }
 
 /* ── Local backend ─────────────────────────────────────────────────────────── */

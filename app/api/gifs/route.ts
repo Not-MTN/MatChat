@@ -1,3 +1,4 @@
+import { logger } from "@/lib/log";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser, unauthorized, readQuery } from "@/lib/api";
@@ -173,7 +174,10 @@ export async function GET(req: NextRequest) {
       provider = "tenor";
     }
   } catch (err) {
-    console.warn("gif provider failed, using curated list:", err instanceof Error ? err.message : err);
+    logger.warn("gif provider unavailable — serving the curated list", {
+          code: "gif_provider_failed",
+          reason: err instanceof Error ? err.message : String(err),
+        });
     items = [];
     provider = "curated";
   }

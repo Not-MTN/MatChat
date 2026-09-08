@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { z } from "zod";
 import { auth } from "@/lib/auth";
+import { enterRequestScope, logger } from "@/lib/log";
 
 /**
  * Shared helpers for API route handlers.
@@ -45,6 +46,10 @@ export type SessionIdentity = {
 };
 
 async function resolveSession(req: Request): Promise<SessionIdentity> {
+  // Every API route's first act is a session lookup, so binding the correlation id
+  // here gives every log line the request produces — queries, upload verification,
+  // push fan-out — without touching 63 handler files. See enterRequestScope.
+  enterRequestScope(req);
   try {
     const session = await auth.api.getSession({ headers: req.headers });
     return {
@@ -56,13 +61,20 @@ async function resolveSession(req: Request): Promise<SessionIdentity> {
     // previously bubbled as unhandled rejections and turned every /api/* into
     // a 500 with no body. Treat them as unauthenticated, but log so Vercel
     // runtime logs show the root cause.
-    console.error("[api] auth.api.getSession failed (returning 401):", err);
+    logger.error("session lookup failed, answering 401", err, { code: "session_lookup_failed" });
     if (!process.env.DATABASE_URL) {
-      console.error("[api] DATABASE_URL is not set — every authenticated request will be 401 until it is configured.");
+      logger.error("DATABASE_URL is not set — every authenticated request will be 401 until it is configured", {
+        code: "db_unconfigured",
+      });
     }
     const msg = err instanceof Error ? err.message : String(err);
     if (/relation .* does not exist/i.test(msg)) {
-      console.error("[api] Hint: database tables missing — run `npm run db:push` against the Neon DATABASE_URL.");
+      logger.error("database tables missing — run `npm run db:push` against the Neon DATABASE_URL", {
+        code: "db_tables_missing",
+        error: err,
+      });
+    } else {
+      logger.error("session resolution failed", { code: "session_lookup_failed", error: err });
     }
     return { user: null, token: null };
   }
@@ -97,14 +109,76 @@ type ParseResult<T> =
   | { ok: true; data: T }
   | { ok: false; response: NextResponse };
 
-/** Parse and validate a JSON request body. Malformed JSON becomes a 400. */
+/**
+ * The largest JSON body any route will read.
+ *
+ * Zod bounds the *shape* of a payload — 500 contacts, 4000 characters of message — but
+ * `req.json()` has already parsed and materialised every byte by then, so an uncapped
+ * body is a memory and CPU bill paid before validation gets a vote. On a memory-limited
+ * serverless function, a few concurrent 50 MB posts is an outage, and one session (free
+ * to obtain) is enough to try. The largest legitimate request in this app is the contact
+ * import at roughly 160 KB, so 1 MB is ~6x headroom rather than a guess.
+ *
+ * The declared `Content-Length` is checked first because it is free, and the stream is
+ * counted as it arrives because a chunked request has no declared length and a lying one
+ * is trivial to send. The body is never read past the cap: the reader is cancelled, so a
+ * refusal costs the same whether the attacker sent 2 MB or 2 GB.
+ */
+export const MAX_JSON_BODY_BYTES = 1024 * 1024;
+
+/** 413 with the limit named, so a client bug is diagnosable instead of mysterious. */
+export const payloadTooLarge = (maxBytes: number = MAX_JSON_BODY_BYTES) =>
+  NextResponse.json(
+    { error: `Request body is limited to ${Math.floor(maxBytes / 1024)} KB` },
+    { status: 413 }
+  );
+
+/**
+ * Read a request body up to `limit` bytes, or return null when it is bigger.
+ * Null rather than a throw: "too big" is an answered request, not a failure here.
+ */
+async function readCappedText(req: Request, limit: number): Promise<string | null> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/** Parse and validate a JSON request body. Malformed JSON becomes a 400, oversized 413. */
 export async function readBody<S extends z.ZodType>(
   req: Request,
-  schema: S
+  schema: S,
+  options?: { maxBytes?: number }
 ): Promise<ParseResult<z.infer<S>>> {
+  const limit = options?.maxBytes ?? MAX_JSON_BODY_BYTES;
+  const declared = Number(req.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    return { ok: false, response: payloadTooLarge(limit) };
+  }
+  const text = await readCappedText(req, limit);
+  if (text === null) return { ok: false, response: payloadTooLarge(limit) };
+
   let raw: unknown;
   try {
-    raw = await req.json();
+    raw = JSON.parse(text);
   } catch {
     return { ok: false, response: badRequest("Request body must be valid JSON") };
   }

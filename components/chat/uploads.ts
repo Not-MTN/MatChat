@@ -1,10 +1,22 @@
 /**
  * Client-side helpers for uploading attachments and profile photos.
  *
- * The bytes go to /api/uploads → whichever object store the server picked (S3,
- * Vercel Blob, local disk in dev, or the Postgres fallback). The database only
- * ever receives the small metadata object returned here, as part of the message
- * or profile it belongs to.
+ * Two routes, chosen by the server and not by us:
+ *
+ *  • **Direct** (S3 / Vercel Blob configured): ask `/api/uploads/init` for
+ *    permission, PUT the bytes straight to the store using the short-lived
+ *    presigned URL it returns, then tell `/api/uploads/complete` to verify them.
+ *    The app server never sees the file, which is the only way a 200 MB video
+ *    works on a platform that caps a request body at a few megabytes — and the
+ *    size/type checks still happen server-side, because `complete` measures the
+ *    object instead of believing this code.
+ *  • **Proxied** (local disk / Postgres store, or a deployment whose provider
+ *    refused to sign): the file is posted to `/api/uploads` as before, with the
+ *    `intentId` appended so the server-side row still records the upload.
+ *
+ * Either way the database only ever receives the small metadata object, and this
+ * module never decides a limit: `maxBytes` and `mode` come from the server, so a
+ * tampered bundle cannot widen what the backend will accept.
  */
 
 export type UploadKind =
@@ -33,7 +45,26 @@ export interface UploadOptions {
   duration?: number | null;
   /** Called with the bytes sent so far (0..1) while the request is in flight. */
   onProgress?: (fraction: number) => void;
+  /**
+   * The chat the file is destined for. Optional, and only advisory in the
+   * security sense: the server checks membership and refuses an upload aimed at a
+   * chat the caller is not in. Omitting it (avatars) is fine — the gate then
+   * applies at POST /api/messages, as it always did.
+   */
+  chatId?: string | null;
 }
+
+/** What /api/uploads/init answers. */
+type InitResponse = {
+  intentId: string;
+  objectKey: string;
+  mode: "presigned" | "proxy";
+  maxBytes: number;
+  maxBytesLabel?: string;
+  url?: string;
+  method?: "PUT";
+  headers?: Record<string, string>;
+};
 
 /**
  * Upload a single file and resolve to its stored metadata.
@@ -41,12 +72,116 @@ export interface UploadOptions {
  * Uses XMLHttpRequest rather than fetch purely so upload progress can be
  * reported — a photo on a phone connection takes long enough that a spinner
  * with no feedback reads as "broken".
+ *
+ * A failed `init` (offline, or a deployment without the new route) falls through
+ * to the proxied upload instead of failing the user's file: the direct path is an
+ * optimisation, and the proxied one is still checked on the server.
  */
-export function uploadFile(file: File, opts: UploadOptions = {}): Promise<UploadMeta> {
+export async function uploadFile(file: File, opts: UploadOptions = {}): Promise<UploadMeta> {
+  const init = await startUpload(file, opts).catch(() => null);
+  if (init && init.mode === "presigned" && init.url) {
+    await putToPresignedUrl(init.url, init.headers, file, opts.onProgress);
+    return completeUpload(init, file, opts);
+  }
+  return uploadViaProxy(file, { ...opts, intentId: init?.intentId ?? null });
+}
+
+async function startUpload(file: File, opts: UploadOptions): Promise<InitResponse> {
+  const res = await fetch("/api/uploads/init", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      kind: opts.kind ?? "document",
+      size: file.size,
+      type: file.type || null,
+      filename: file.name.slice(0, 255),
+      chatId: opts.chatId ?? null,
+    }),
+  });
+  const json = (await res.json().catch(() => null)) as (InitResponse & { error?: string }) | null;
+  if (!res.ok || !json || !("intentId" in json)) {
+    throw new Error(json?.error || `Upload could not be started (${res.status})`);
+  }
+  return json as InitResponse;
+}
+
+/**
+ * PUT the bytes at the address the server signed.
+ *
+ * The headers are the ones the server handed back, verbatim, and nothing else:
+ * an extra `x-` header would invalidate an S3 signature, and adding the session
+ * cookie to a cross-origin request would leak it to the storage provider (which
+ * needs no cookie — the URL itself is the authorization).
+ */
+function putToPresignedUrl(
+  url: string,
+  headers: Record<string, string> | undefined,
+  file: File,
+  onProgress?: (fraction: number) => void
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    xhr.responseType = "text";
+    for (const [name, value] of Object.entries(headers ?? {})) xhr.setRequestHeader(name, value);
+    xhr.upload.onprogress = (event) => {
+      if (onProgress && event.lengthComputable && event.total > 0) {
+        onProgress(Math.min(1, event.loaded / event.total));
+      }
+    };
+    xhr.onerror = () =>
+      reject(
+        new Error(
+          "The storage service refused the upload. Check your connection — if this persists, the bucket may be missing a CORS rule allowing PUT."
+        )
+      );
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) return resolve();
+      reject(new Error(`Storage refused the upload (${xhr.status})`));
+    };
+    xhr.send(file);
+  });
+}
+
+/** Ask the server to verify what landed, and build the attachment metadata. */
+async function completeUpload(init: InitResponse, file: File, opts: UploadOptions): Promise<UploadMeta> {
+  const res = await fetch("/api/uploads/complete", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ intentId: init.intentId }),
+  });
+  const json = (await res.json().catch(() => null)) as
+    | (Partial<UploadMeta> & { error?: string; code?: string })
+    | null;
+  if (!res.ok || !json || !json.key || !json.url) {
+    throw new Error(json?.error || `Upload could not be verified (${res.status})`);
+  }
+  // Intrinsic metadata (dimensions, duration) can only come from the file the
+  // browser actually has; the verified fields — key, url, size, mimeType — are the
+  // server's answer and are never overwritten by these.
+  return {
+    key: json.key,
+    url: json.url,
+    type: (json.type as UploadKind) ?? opts.kind ?? "document",
+    filename: file.name,
+    size: json.size ?? file.size,
+    mimeType: json.mimeType ?? file.type,
+    backend: json.backend,
+    width: opts.width ?? null,
+    height: opts.height ?? null,
+    duration: opts.duration ?? null,
+  };
+}
+
+/** The original path: the bytes go through the app server, which caps them. */
+function uploadViaProxy(file: File, opts: UploadOptions & { intentId?: string | null }): Promise<UploadMeta> {
   return new Promise((resolve, reject) => {
     const body = new FormData();
     body.append("file", file);
     if (opts.kind) body.append("kind", opts.kind);
+    if (opts.intentId) body.append("intentId", opts.intentId);
     if (opts.width != null) body.append("width", String(opts.width));
     if (opts.height != null) body.append("height", String(opts.height));
     if (opts.duration != null) body.append("duration", String(Math.round(opts.duration)));
@@ -57,15 +192,13 @@ export function uploadFile(file: File, opts: UploadOptions = {}): Promise<Upload
 
     xhr.upload.onprogress = (event) => {
       if (opts.onProgress && event.lengthComputable && event.total > 0) {
-        opts.onProgress(Math.min(1, event.loaded / event.total));
+        onProgressFraction(opts.onProgress, event);
       }
     };
     xhr.onerror = () => reject(new Error("Network error — check your connection"));
     xhr.ontimeout = () => reject(new Error("Upload timed out"));
     xhr.onload = () => {
-      const json = (xhr.response ?? null) as
-        | (UploadMeta & { error?: string; detail?: string })
-        | null;
+      const json = (xhr.response ?? null) as (UploadMeta & { error?: string; detail?: string }) | null;
       if (xhr.status >= 200 && xhr.status < 300 && json) {
         resolve(json);
         return;
@@ -79,6 +212,10 @@ export function uploadFile(file: File, opts: UploadOptions = {}): Promise<Upload
     };
     xhr.send(body);
   });
+}
+
+function onProgressFraction(cb: (fraction: number) => void, event: { loaded: number; total: number }) {
+  cb(Math.min(1, event.loaded / event.total));
 }
 
 /** Per-kind byte ceilings for the server's active storage backend. */

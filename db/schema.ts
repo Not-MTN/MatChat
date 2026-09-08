@@ -1,4 +1,6 @@
-import { bigint, customType, pgTable, text, timestamp, boolean, integer, uuid, index, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core/columns/common";
+import { bigint, boolean, customType, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 /**
  * A Postgres `bytea` column. Drizzle has no built-in binary column type, so the
@@ -49,6 +51,21 @@ export const users = pgTable("users", {
   displayName: text("display_name"),
   image: text("image"),
   bio: text("bio"),
+  /**
+   * Platform role — "member" | "admin" — and NOT the same thing as
+   * chat_participants.role, which is a group's owner/admin for one chat. Two
+   * kinds of authority in one column is how "chat admin" turns into "site admin"
+   * the first time someone reuses a helper.
+   *
+   * WHY A COLUMN RATHER THAN AN ALLOWLIST IN AN ENV VAR: the reports queue needs
+   * an actor, the disposition has to be attributable to an account (the row stores
+   * `resolved_by`), and an env-var list of emails cannot be audited after the
+   * person leaves. Nothing in the app can WRITE this column — no profile PATCH
+   * accepts it, no route sets it — so becoming an admin is a database statement by
+   * whoever owns the deployment. That is the whole security model of this column,
+   * and verify.ts asserts the write paths stay shut.
+   */
+  platformRole: text("platform_role").default("member").notNull(),
   /** A short current-status line shown under a person's name on their profile. */
   status: text("status"),
   /** Free-text pronouns (e.g. "she/her"), shown as a badge by the name. */
@@ -88,6 +105,13 @@ export const sessions = pgTable("sessions", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
 }, (table) => ({
   userIdIdx: index("sessions_user_id_idx").on(table.userId),
+  /**
+   * The one index that makes "drop expired sessions" a seek instead of a scan of
+   * every session this deployment has ever issued. Better Auth still decides
+   * whether a session is valid by reading `expires_at`; this exists so the hourly
+   * prune of a table that grows with every login does not get slower forever.
+   */
+  expiryIdx: index("sessions_expires_at_idx").on(table.expiresAt),
 }));
 
 export const accounts = pgTable("accounts", {
@@ -113,6 +137,20 @@ export const accounts = pgTable("accounts", {
   userIdIdx: index("accounts_user_id_idx").on(table.userId),
 }));
 
+/**
+ * Single-use, expiring tokens: password resets and email-verification links.
+ *
+ * `updatedAt` is not decoration — Better Auth's drizzle adapter refuses to
+ * write a verification without it ("The field \"updatedAt\" does not exist in
+ * the \"verification\" Drizzle schema"), which is what a password reset does the
+ * moment the link is clicked. That error was silent until `npm run verify:auth`
+ * started exercising the real flow, so the column belongs here even though
+ * nothing in MatChat reads it.
+ *
+ * The index on `identifier` exists because Better Auth looks tokens up by
+ * `(identifier, value)` and because expiry sweeps would otherwise sequential
+ * scan the table on a schedule.
+ */
 export const verifications = pgTable("verifications", {
   // Same supportsUUIDs/"default" issue as sessions.id — see note there.
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
@@ -120,7 +158,11 @@ export const verifications = pgTable("verifications", {
   value: text("value").notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  identifierIdx: index("verifications_identifier_idx").on(table.identifier),
+  expiryIdx: index("verifications_expires_at_idx").on(table.expiresAt),
+}));
 
 export const chats = pgTable("chats", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -212,6 +254,32 @@ export const messages = pgTable("messages", {
   content: text("content"),
   type: text("type").default("text").notNull(),
   replyToId: uuid("reply_to_id"),
+  /**
+   * Set when this row is a reply INSIDE a thread; the value is the thread's root.
+   *
+   * Threads are flat here on purpose. Nested replies would need a reader to follow
+   * a chain of parents to reconstruct one conversation, and the "how deep did this
+   * argument go" query would stop being an index seek. So a reply written inside a
+   * thread is attached to the root, and quoting a specific reply within the thread
+   * stays what `replyToId` is for — the two are different facts and are stored
+   * separately rather than overloaded onto one column.
+   *
+   * `SET NULL` on delete, not a cascade: hard-deleting the root — an expired
+   * self-destructing photo, a pruned service notice, a deleted account's message
+   * going out through a cascade — must not take other people's replies with it, and
+   * it must not strand them either. With the link cleared they become ordinary
+   * messages in the chat, where they can still be read. The database enforces that
+   * for every path, including the ones nobody writes an UPDATE into, which is the
+   * reason this is a constraint rather than a rule the data layer agrees to follow.
+   *
+   * The `AnyPgColumn` annotation is what lets a table reference itself here: with a
+   * bare `() => messages.id` the inferred type of `messages` cycles through its own
+   * column list, and the file stops typechecking.
+   */
+  parentMessageId: uuid("parent_message_id").references(
+    (): AnyPgColumn => messages.id,
+    { onDelete: "set null" }
+  ),
   editedAt: timestamp("edited_at", { withTimezone: true }),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
   /** Set when the message is pinned to the top of its chat. */
@@ -249,8 +317,42 @@ export const messages = pgTable("messages", {
    * someone else's words as if the sender had written them.
    */
   isForwarded: boolean("is_forwarded").default(false).notNull(),
+  /**
+   * Client-generated idempotency key for ONE send attempt (a uuid the composer
+   * invents and keeps on the optimistic row).
+   *
+   * WHY THIS EXISTS — a failed POST is not a message that was not sent. On a
+   * flaky connection the request usually reaches the server and the *response*
+   * is what dies, so "tap to retry" would create a second copy, and the next
+   * poll would show the user their message twice: once as their failed bubble,
+   * once as the delivered row. The key makes both impossible — a repeat of the
+   * same key returns the row that already exists.
+   *
+   * It is a claim about the sender's own attempt, so it is scoped to
+   * (chat, sender, key) rather than being globally unique, and it carries no
+   * meaning to anyone else: reads strip it for everyone but the sender.
+   */
+  clientKey: text("client_key"),
+  /**
+   * Structured payload for message kinds that are not files: a location pin
+   * (`{ lat, lon, label }`). Validated per message type at the route — never
+   * read as a bag of arbitrary JSON — and deliberately NOT used for polls,
+   * which have their own tables because votes are written by many users and
+   * would be a read-modify-write race inside one row.
+   *
+   * WHY A COLUMN RATHER THAN A TABLE: the value travels with the message on
+   * every read path, is never queried by itself, and has exactly one row per
+   * message. A side table would add a join to the hottest query in the app
+   * (the thread page) to store a dozen bytes.
+   */
+  metadata: jsonb("metadata").$type<Record<string, unknown> | null>(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
+  // Idempotent send lookup, and the thing that makes a racing retry a conflict
+  // instead of a duplicate. NULLs are exempt in Postgres, so the many messages
+  // with no key (service messages, forwards, anything written server-side)
+  // never collide here.
+  clientKeyIdx: uniqueIndex("messages_client_key_idx").on(table.chatId, table.senderId, table.clientKey),
   chatIdx: index("messages_chat_idx").on(table.chatId),
   createdAtIdx: index("messages_created_at_idx").on(table.createdAt),
   pinnedChatIdx: index("messages_pinned_chat_idx").on(table.chatId, table.pinnedAt),
@@ -259,6 +361,16 @@ export const messages = pgTable("messages", {
   // partial WHERE lives in migration 0010 — drizzle's index builder does not
   // express partial indexes, so this declaration is the non-partial shadow of
   // it and drizzle-kit is not used to generate that migration.
+  /**
+   * The thread reader: "the replies to this root, in order". Leading on the parent
+   * is also what makes the FK check and the `parent_message_id is null` filter on
+   * the main line cheap.
+   */
+  threadIdx: index("messages_thread_idx").on(
+    table.parentMessageId,
+    table.createdAt.desc(),
+    table.id.desc()
+  ),
   unreadIdx: index("messages_unread_idx").on(table.chatId, table.senderId, table.createdAt),
   // Matches the pagination keyset exactly: newest-first within a chat.
   chatCreatedIdIdx: index("messages_chat_created_id_idx").on(
@@ -289,6 +401,18 @@ export const attachments = pgTable("attachments", {
 }, (table) => ({
   // Attachments are always fetched by their parent message(s).
   messageIdx: index("attachments_message_id_idx").on(table.messageId),
+  /**
+   * …and by their object key, which is a different access path entirely and the
+   * hot one: /api/files resolves key → message → chat → participant on EVERY
+   * authorized media request, and the cleanup job asks the same question for
+   * whole batches of keys. Without this index each of those is a full scan of a
+   * table that only ever grows — one attachment row per photo, per voice note, per
+   * clip, forever. `key` is nullable (legacy rows had URLs only), and a btree
+   * handles that fine; a partial index on `key is not null` would be smaller, and
+   * is the thing to try first if this one ever shows up in pg_stat_user_indexes
+   * as unused.
+   */
+  keyIdx: index("attachments_key_idx").on(table.key),
 }));
 
 /**
@@ -340,6 +464,17 @@ export const userSettings = pgTable("user_settings", {
   prefs: text("prefs"),
   /** scrypt hash of the two-step password (`saltHex:hashHex`). Null = off. */
   twoStepHash: text("two_step_hash"),
+  /**
+   * Quiet hours: `{ start: "23:30", end: "07:00", timeZone: "Europe/Helsinki" }`.
+   *
+   * This is a SERVER-side policy, not a client preference, which is why it is a
+   * column and not part of the `prefs` blob: what it suppresses is a push
+   * notification, and a preference the client could rewrite to stay awake would
+   * be enforced by the party it is meant to silence. Minutes are local to
+   * `timeZone` so a trip does not move the window, and `end` < `start` means the
+   * window crosses midnight (the ordinary case for sleeping).
+   */
+  quietHours: jsonb("quiet_hours"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -418,6 +553,8 @@ export const loginEvents = pgTable("login_events", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   userIdx: index("login_events_user_idx").on(table.userId),
+  /** Retention pruning walks this table by time, not by user (see lib/jobs.ts). */
+  createdAtIdx: index("login_events_created_at_idx").on(table.createdAt),
 }));
 
 /**
@@ -466,3 +603,349 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   endpointUnique: uniqueIndex("push_subscriptions_endpoint_idx").on(table.endpoint),
   userIdx: index("push_subscriptions_user_idx").on(table.userId),
 }));
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Hardening-era tables (multi-instance realtime, direct uploads, scheduled
+ * cleanup). Each exists because a specific failure mode could not be fixed with
+ * the tables above; the comment says which.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/**
+ * Durable, ordered per-chat events — the transport the realtime layer replays
+ * from after a reconnect.
+ *
+ * WHY THIS EXISTS
+ * The in-process bus (lib/realtime.ts) delivers a frame to whoever happens to
+ * be connected at that moment. On a serverless/multi-instance deployment that
+ * means: an event published on instance A never reaches a client streamed by
+ * instance B, and an event published while a client was disconnected is gone
+ * forever. The client's only recourse was the polling fallback, which recovers
+ * *content* but not ordering and burns a query per chat.
+ *
+ * So an event is written to Postgres first and the bus becomes what it should
+ * be: a low-latency hint. The `id` is a monotonic bigserial — the sequence number
+ * a client stores as `lastKnownEventId` and resumes from. Gaps are then
+ * detectable and repairable with one query instead of a full refetch.
+ *
+ * Retention is bounded by the cleanup job (delete after CHAT_EVENT_RETENTION);
+ * the table is append-only and never updated, so it stays cheap to index and to
+ * prune.
+ */
+export const chatEvents = pgTable("chat_events", {
+  /** Global monotonic sequence. Not per-chat: one number orders everything. */
+  id: bigint("id", { mode: "number" }).primaryKey().generatedByDefaultAsIdentity(),
+  chatId: uuid("chat_id")
+    .notNull()
+    .references(() => chats.id, { onDelete: "cascade" }),
+  /** message | message-update | message-delete | chat | typing | presence. */
+  type: text("type").notNull(),
+  /** Frame payload as the client receives it. Never contains credentials. */
+  payload: jsonb("payload").notNull(),
+  /** Wall clock, for retention and for "am I looking at a stale replay" hints. */
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  /** The resume query: events for my chats after a cursor, in id order. */
+  chatIdIdx: index("chat_events_chat_id_id_idx").on(table.chatId, table.id),
+  createdAtIdx: index("chat_events_created_at_idx").on(table.createdAt),
+}));
+
+/**
+ * A claim on storage, opened before the bytes move.
+ *
+ * WHY THIS EXISTS
+ * A direct-to-storage upload means the server authorises a write it cannot see.
+ * Without a record of what was authorised, "the object exists" tells you nothing
+ * about whether it is allowed, who owns it, or whether anything refers to it —
+ * which is how an upload endpoint becomes a free hard drive and how orphaned
+ * objects accumulate forever.
+ *
+ * The row therefore carries the *contract*: owner, destination chat, expected
+ * size ceiling, and the resulting status. A client may only finish an upload it
+ * started (userId) into a chat it belongs to (chatId is authorised at intent
+ * time, not at completion time), and only objects with a `completed` intent can
+ * be attached to a message. `pending` rows that never completed are exactly the
+ * orphans the cleanup job deletes.
+ */
+export const uploadIntents = pgTable("upload_intents", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  /**
+   * The chat the file is destined for. Nullable because an avatar upload has no
+   * chat; a null here is what `attachments` must never reference (enforced in
+   * lib/uploads.ts, since a chat-less object key cannot be access-checked).
+   */
+  chatId: uuid("chat_id").references(() => chats.id, { onDelete: "cascade" }),
+  /** attachments/... or avatars/... — the storage key the bytes land under. */
+  objectKey: text("object_key").notNull().unique(),
+  /** Server-declared ceiling for this intent, bytes. */
+  maxSize: bigint("max_size", { mode: "number" }).notNull(),
+  /** Content type the server will accept; sniffing still has to agree with it. */
+  expectedType: text("expected_type"),
+  /**
+   * pending → completed (bytes verified) → attached (an attachment row points at
+   * it). `failed`/`expired` are terminal and eligible for object deletion.
+   */
+  status: text("status").default("pending").notNull(),
+  /** Real byte length after the transfer — the only size the app trusts. */
+  actualSize: bigint("actual_size", { mode: "number" }),
+  /** Real content type after sniffing the stored bytes. */
+  detectedType: text("detected_type"),
+  /** Which store the bytes went to, so completion reads from the same place. */
+  storage: text("storage").default("blob").notNull(),
+  /** Set when an attachment row consumes it; orphans keep `attachedAt` null. */
+  attachedAt: timestamp("attached_at", { withTimezone: true }),
+  /** Past this, the cleanup job may delete the object and the row. */
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  /** Completion path: look up one intent of one user. */
+  userIdx: index("upload_intents_user_idx").on(table.userId, table.createdAt),
+  /** Cleanup path: find expired unfinished rows without a full scan. */
+  expiryIdx: index("upload_intents_expires_at_idx").on(table.status, table.expiresAt),
+}));
+
+/**
+ * One row per scheduled job, used as both a lock and the audit trail.
+ *
+ * WHY THIS EXISTS
+ * On a platform with no cron guarantees (and where a Vercel cron can overlap a
+ * still-running invocation), two sweeps running at once can double-delete or
+ * fight over the same rows. `lockedUntil` is claimed with a single conditional
+ * UPDATE — the Neon HTTP driver has no transactions, so the compare-and-set has
+ * to be one statement. `lastError` is kept so an operator can see *why* the
+ * nightly prune stopped working without reproducing it locally.
+ */
+export const jobRuns = pgTable("job_runs", {
+  name: text("name").primaryKey(),
+  /** Held exclusively until this moment by whichever instance claimed it. */
+  lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  /** Which instance holds it — for diagnosing a job that never releases. */
+  lockedBy: text("locked_by"),
+  lastStartedAt: timestamp("last_started_at", { withTimezone: true }),
+  lastFinishedAt: timestamp("last_finished_at", { withTimezone: true }),
+  /** Rows affected by the last successful run, as JSON (small, no payloads). */
+  lastResult: text("last_result"),
+  lastError: text("last_error"),
+  /** Consecutive failures; a monitor alert should read this, not the log. */
+  consecutiveFailures: integer("consecutive_failures").default(0).notNull(),
+  totalRuns: integer("total_runs").default(0).notNull(),
+});
+
+/**
+ * Cache for link unfurling.
+ *
+ * WHY THIS EXISTS
+ * Fetching a preview means asking the server to retrieve a URL a user typed.
+ * Doing that on every render is slow, and — far more importantly — it turns
+ * every message with a link into a repeated outbound request: the cache is what
+ * bounds that to once per URL per TTL, next to the SSRF guard in lib/link-preview.ts.
+ */
+export const linkPreviews = pgTable("link_previews", {
+  /** sha256(normalizedUrl) — keys are not user-visible and cannot collide with a path. */
+  urlHash: text("url_hash").primaryKey(),
+  /** The URL the preview describes, kept for display and for cache-busting audits. */
+  url: text("url").notNull(),
+  title: text("title"),
+  description: text("description"),
+  /** Absolute URL of the site's own image, already validated on read. */
+  imageUrl: text("image_url"),
+  siteName: text("site_name"),
+  /** favicon/og:image etc. — the label shown under the preview. */
+  label: text("label"),
+  /** Fetch outcome so a dead host is not retried at line rate. */
+  status: text("status").default("ok").notNull(),
+  hitCount: integer("hit_count").default(1).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  /** The prune query deletes by recency, and the client lists by URL. */
+  updatedIdx: index("link_previews_updated_at_idx").on(table.updatedAt),
+}));
+
+/**
+ * One-time recovery codes for two-step verification.
+ *
+ * WHY THESE EXIST — without them, the second factor has a cliff: lose the
+ * passcode and the only way out is support. That is both a support burden and a
+ * quiet security downgrade, because the tempting fix is a backdoor. Ten codes,
+ * shown once at setup, each usable exactly once, is the standard answer.
+ *
+ * A code is hashed like the passcode itself (scrypt, `saltHex:hashHex`) so a
+ * database leak cannot be replayed against the app, and the unique index on the
+ * hash is what makes redemption a single lookup that cannot be ambiguous.
+ * `usedAt` is set rather than the row deleted: "the code you tried was already
+ * used" is a different, and more useful, answer than "that code is invalid" —
+ * and it is the audit trail for a passcode reset.
+ */
+export const twoStepRecoveryCodes = pgTable(
+  "two_step_recovery_codes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+  },
+  (table) => ({
+    /** Redemption looks a code up by hash, with no user id supplied. */
+    hashIdx: uniqueIndex("two_step_recovery_codes_hash_idx").on(table.codeHash),
+    /** "How many codes do I have left", and the setup flow's replace-all. */
+    ownerIdx: index("two_step_recovery_codes_owner_idx").on(table.userId, table.usedAt),
+  })
+);
+
+/**
+ * A poll attached to one message.
+ *
+ * The question and its options live here rather than in `messages.metadata`
+ * because voting is a write from every participant, and a JSON column would
+ * make two simultaneous votes a lost update. The message row is what makes the
+ * poll visible in the thread, gets deleted with it (cascade), and carries the
+ * notification; this row is what makes the votes real.
+ */
+export const polls = pgTable(
+  "polls",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    messageId: uuid("message_id")
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    question: text("question").notNull(),
+    /** [{ id: 0..n, label: string }] — order is the id, so a ballot is one integer. */
+    options: jsonb("options").notNull(),
+    allowMultiple: boolean("allow_multiple").default(false).notNull(),
+    /** The creator may close it early; a closed poll is read-only for everyone. */
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** One poll per message, and the thread page resolves polls by message id. */
+    messageIdx: uniqueIndex("polls_message_idx").on(table.messageId),
+  })
+);
+
+/**
+ * One ballot line. Unique on (poll, user, option) so multi-select polls can
+ * allow two choices while a double tap on the same box is impossible — and so
+ * retracting is a delete of exactly the row that matches, never a count guess.
+ */
+export const pollVotes = pgTable(
+  "poll_votes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    pollId: uuid("poll_id")
+      .notNull()
+      .references(() => polls.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    optionIndex: integer("option_index").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    ballotIdx: uniqueIndex("poll_votes_ballot_idx").on(table.pollId, table.userId, table.optionIndex),
+    /** "Did I already vote", and the cascade when a user is deleted. */
+    voterIdx: index("poll_votes_voter_idx").on(table.userId),
+  })
+);
+
+/**
+ * Abuse reports, and the queue an operator works through.
+ *
+ * WHY THIS EXISTS — a chat service with no way to report a stranger is a
+ * service that asks victims to leave instead. The row deliberately stores the
+ * reason and a snapshot of nothing else: the reported content is read through
+ * the target ids at review time, by a route that re-checks what the admin is
+ * allowed to see, so a report can never become a side channel for reading
+ * private messages that were deleted after the report.
+ *
+ * One open report per (reporter, target) is enough; a repeat updates the
+ * existing row rather than filling the queue with duplicates.
+ */
+export const reports = pgTable(
+  "reports",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    reporterId: uuid("reporter_id").references(() => users.id, { onDelete: "set null" }),
+    targetType: text("target_type").notNull(),
+    targetId: uuid("target_id").notNull(),
+    /** A short reason from a fixed list, never free text: it keeps the queue sortable. */
+    reason: text("reason").notNull(),
+    details: text("details"),
+    status: text("status").default("open").notNull(),
+    resolvedBy: uuid("resolved_by").references(() => users.id, { onDelete: "set null" }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** The operator's queue: open reports, newest first. */
+    queueIdx: index("reports_queue_idx").on(table.status, table.createdAt),
+    /** "Has anyone already reported this?", and the dedupe upsert. */
+    targetIdx: index("reports_target_idx").on(table.targetType, table.targetId),
+    /*
+     * One OPEN report per (reporter, target), as a constraint rather than as a
+     * read-then-insert in `fileReport`. That helper does check first, and a check
+     * and a write in two statements is a race: two taps of the same button, or a
+     * client retrying the request it lost the response to, and the queue gets two
+     * tickets from one complaint — which is precisely the inflation a dedupe exists
+     * to prevent. Partial because it must stop applying the moment a report is
+     * closed: a re-report after a dismissal is a new complaint, not a duplicate.
+     */
+    openDedupe: uniqueIndex("reports_open_dedupe_idx")
+      .on(table.targetType, table.targetId, table.reporterId)
+      .where(sql`${table.status} = 'open'`),
+    reporterIdx: index("reports_reporter_idx").on(table.reporterId),
+  })
+);
+
+/**
+ * Scheduled sends.
+ *
+ * WHY A TABLE AND NOT `messages.scheduled_at` — a future-dated row in
+ * `messages` would have to be excluded from every read path in the app (thread
+ * pages, unread counts, last-message previews, search, realtime replay) and one
+ * forgotten WHERE clause is a message that appears before it was meant to. A
+ * separate queue needs no such discipline to be correct: the thread cannot show
+ * what the thread does not contain.
+ *
+ * The delivery is the same `deliverMessage` the POST route uses, so a scheduled
+ * message is not a second-rate copy: same participant check, same push fan-out,
+ * same events. The attempt key makes the cron re-runnable — the guarantee the
+ * cleanup job has, extended to this one because the same scheduler can fire
+ * twice.
+ */
+export const scheduledMessages = pgTable(
+  "scheduled_messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    replyToId: uuid("reply_to_id"),
+    content: text("content").notNull(),
+    scheduledAt: timestamp("scheduled_at", { withTimezone: true }).notNull(),
+    /** pending | sent | failed | cancelled */
+    status: text("status").default("pending").notNull(),
+    /** Bounded retries: a chat the sender was removed from must not be retried forever. */
+    attempts: integer("attempts").default(0).notNull(),
+    lastError: text("last_error"),
+    sentMessageId: uuid("sent_message_id"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** The job's claim query: due rows, oldest first. */
+    dueIdx: index("scheduled_messages_due_idx").on(table.status, table.scheduledAt),
+    /** "What have I queued in this chat", and cancelling one from the composer. */
+    ownerIdx: index("scheduled_messages_owner_idx").on(table.userId, table.status),
+    chatIdx: index("scheduled_messages_chat_idx").on(table.chatId),
+  })
+);

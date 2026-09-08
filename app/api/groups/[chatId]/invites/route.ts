@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { enforceLimit } from "@/lib/rate-limit";
 import { createChatInvite, getGroupDetail, listChatInvites } from "@/lib/queries";
 import { createInviteSchema } from "@/lib/validation";
 import { badRequest, forbidden, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
@@ -47,6 +48,11 @@ export async function POST(
   if (!user) return unauthorized();
   const locked = await gateTwoStep(req, user.id);
   if (locked) return locked;
+
+  // One bucket per user: inviteCreate. See LIMITS in lib/rate-limit.ts for why
+  // this operation is metered at all.
+  const limited = await enforceLimit(db, "inviteCreate", `user:${user.id}`);
+  if (limited) return limited;
 
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid chat id");

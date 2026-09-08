@@ -150,6 +150,16 @@ export const CHATS_IDLE_POLL_MS = 20_000;
  */
 export const SSE_DB_TICK_MS = 1_500;
 
+/**
+ * Rows a stream will deliver in one catch-up burst after a reconnect.
+ *
+ * Bounded deliberately: a client that was offline for a day should get its
+ * recent events and then move on, not have a megabyte of JSON pushed at it while
+ * react-query is refetching the same chats anyway. The caller loops, so nothing
+ * is lost — only the pacing changes.
+ */
+export const SSE_REPLAY_PAGE = 200;
+
 /** Keep-alive comment interval; must stay below typical 60s proxy idle timeouts. */
 export const SSE_HEARTBEAT_MS = 12_000;
 
@@ -238,3 +248,52 @@ export const MAX_GROUP_DESCRIPTION = 500;
  * audience at 50 would defeat the point of having channels at all.
  */
 export const MAX_CHANNEL_MEMBERS = 5000;
+
+/*
+ * Realtime event stream retention (lib/events.ts).
+ *
+ * Two windows because the rows age differently: a typing indicator describes a
+ * moment and is worthless after a few seconds, while a message event has to stay
+ * readable long enough that a client which was offline overnight can still catch
+ * up on reconnect instead of refetching every chat. The typing window is the one
+ * that keeps the table small on a busy instance; the message window is the one
+ * that decides how long a disconnect may last before it costs a refetch.
+ */
+export const TYPING_EVENT_RETENTION_MS = 60 * 1000;
+export const CHAT_EVENT_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How long an unfinished direct upload may sit before the cleanup job removes
+ * the object. Must comfortably exceed the time a 200 MB file takes to upload on
+ * a bad mobile connection — too short and the job starts deleting files that are
+ * still in flight.
+ */
+export const UPLOAD_INTENT_TTL_MS = 60 * 60 * 1000;
+
+/** Poll interval for a client that has lost its realtime stream and is catching up. */
+export const EVENT_CATCHUP_MS = 2500;
+
+/**
+ * Retention windows for the maintenance job (lib/jobs.ts).
+ *
+ * Each is a judgement about *when a row stops being evidence and starts being
+ * weight*, so they live next to the job that applies them rather than scattered
+ * across the sweeps.
+ */
+/** Sign-in history: long enough to notice a slow credential-stuffing campaign. */
+export const LOGIN_EVENT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+/** Wider than the widest LIMITS window (1 h), so no decision can miss a bucket. */
+export const RATE_LIMIT_RETENTION_MS = 6 * 60 * 60 * 1000;
+/** Cached link previews: pages change, so this is a freshness choice, not a size one. */
+export const LINK_PREVIEW_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * How long a row is kept before the maintenance job removes it.
+ *
+ * Equal to the freshness window by design: the read path will not serve a preview
+ * older than the TTL, so a row past that point is unreachable, and keeping it
+ * would only grow the table. If a future change ever separates "serve" from
+ * "keep" (say, showing a stale preview with a "cached" note), this is the constant
+ * to change, not the read path.
+ */
+export const LINK_PREVIEW_RETENTION_MS = LINK_PREVIEW_TTL_MS;

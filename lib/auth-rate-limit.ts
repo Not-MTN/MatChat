@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import type { Db } from "@/lib/db";
 import {
@@ -7,6 +8,7 @@ import {
   limiterUnavailable,
   tooManyRequests,
 } from "@/lib/rate-limit";
+import { logger } from "@/lib/log";
 
 /**
  * Brute-force / abuse protection for the credential endpoints that Better Auth
@@ -28,30 +30,76 @@ import {
  */
 
 /** Normalize an account key (case-insensitive email, trimmed). */
-function accountKey(email: string): string {
+export function accountKey(email: string): string {
   return `account:${email.trim().toLowerCase()}`;
+}
+
+/** Better Auth paths this module meters, and how. */
+type AuthAction =
+  | { kind: "sign-in" }
+  | { kind: "sign-up" }
+  | { kind: "password-reset-request" }
+  | { kind: "password-reset-confirm" }
+  | { kind: "send-verification" }
+  | null;
+
+/**
+ * Which recovery/credential action a request is, from its path only.
+ *
+ * Matching on the trailing path segment (rather than a regex over the whole
+ * URL) keeps this honest if Better Auth ever changes its base path, which is
+ * the deployment-dependent part we do not control.
+ */
+export function classifyAuthAction(req: Request): AuthAction {
+  const path = new URL(req.url).pathname;
+  if (path.endsWith("/sign-in/email")) return { kind: "sign-in" };
+  if (path.endsWith("/sign-up/email")) return { kind: "sign-up" };
+  if (path.endsWith("/request-password-reset")) return { kind: "password-reset-request" };
+  // `/reset-password/:token` is Better Auth's GET redirect handler; the POST is
+  // the one that consumes a token, and that is what needs metering.
+  if (path.endsWith("/reset-password") && req.method === "POST") {
+    return { kind: "password-reset-confirm" };
+  }
+  if (path.endsWith("/send-verification-email")) return { kind: "send-verification" };
+  return null;
 }
 
 /** True when this request is Better Auth's password sign-in/up endpoint. */
 export function isCredentialEndpoint(req: Request): boolean {
-  const path = new URL(req.url).pathname;
-  return path.endsWith("/sign-in/email") || path.endsWith("/sign-up/email");
+  const action = classifyAuthAction(req);
+  return action?.kind === "sign-in" || action?.kind === "sign-up";
 }
 
 function isSignUp(req: Request): boolean {
-  return new URL(req.url).pathname.endsWith("/sign-up/email");
+  return classifyAuthAction(req)?.kind === "sign-up";
 }
 
-async function readEmail(req: Request): Promise<string | null> {
+/** Read a field off a CLONE of the request, leaving the real body intact. */
+async function readField(req: Request, field: string): Promise<string | null> {
   try {
-    // Inspect a clone so the original body stays intact for Better Auth.
     const clone = req.clone();
-    const body = (await clone.json()) as { email?: unknown };
-    if (typeof body?.email === "string") return body.email.trim();
-    return null;
+    const body = (await clone.json()) as Record<string, unknown>;
+    const value = body?.[field];
+    return typeof value === "string" && value.trim() ? value.trim() : null;
   } catch {
     return null; // Not JSON / unreadable — let Better Auth handle it.
   }
+}
+
+async function readEmail(req: Request): Promise<string | null> {
+  return readField(req, "email");
+}
+
+/**
+ * Identity for a token redemption: the token itself.
+ *
+ * There is no account to key on (that is the point of a reset link), so the
+ * bucket is the credential being spent. It cannot be used to learn anything
+ * about who owns the token, and it means one leaked token cannot be brute
+ * forced against the endpoint at line rate.
+ */
+function resetTokenOf(req: Request): Promise<string | null> {
+  return readField(req, "token");
 }
 
 /**
@@ -66,20 +114,71 @@ export async function enforceAuthRateLimit(
   req: Request,
   db?: Db
 ): Promise<NextResponse | null> {
-  if (!isCredentialEndpoint(req)) return null;
+  const action = classifyAuthAction(req);
+  if (!action) return null;
 
   const handle = db ?? (await import("@/lib/db")).db;
+  const ip = clientIp(req) ?? "unknown";
 
-  if (isSignUp(req)) {
-    const ip = clientIp(req) ?? "unknown";
+  if (action.kind === "sign-up") {
     const result = await consume(handle, "signUp", `ip:${ip}`);
     return decide(result);
   }
 
+  if (action.kind === "sign-in") {
+    // The IP bucket is consumed FIRST and independently of the account bucket,
+    // because the attack it exists for is precisely the one where the account
+    // buckets never fill (one password, many addresses). It is deliberately
+    // loose — see LIMITS.signInIp for the derivation — and it counts attempts
+    // whether or not the address exists, so it cannot be used to probe which
+    // accounts are real either.
+    const perIp = await consume(handle, "signInIp", `ip:${ip}`);
+    if (!perIp.allowed) return decide(perIp);
+
+    const email = await readEmail(req);
+    if (!email) return null; // Can't identify the account — don't block the request.
+    const perAccount = await consume(handle, "signIn", accountKey(email));
+    return decide(perAccount);
+  }
+
+  if (action.kind === "password-reset-request") {
+    const email = await readEmail(req);
+    // Both buckets are consumed even when the address is unknown: the whole
+    // point of this endpoint is that we do not tell the caller which is which,
+    // and that has to stay true of the LIMITS too — an attacker must not be
+    // able to learn "this address exists" from one bucket filling faster than
+    // the other.
+    const perIp = await consume(handle, "passwordResetIp", `ip:${ip}`);
+    if (!perIp.allowed) return decide(perIp);
+    if (!email) return null;
+    const perAccount = await consume(handle, "passwordResetRequest", accountKey(email));
+    return decide(perAccount);
+  }
+
+  if (action.kind === "password-reset-confirm") {
+    const token = await resetTokenOf(req);
+    if (!token) return null;
+    const result = await consume(handle, "passwordResetConfirm", `token:${hashToken(token)}`);
+    return decide(result);
+  }
+
+  // send-verification-email: keyed by the address, because that is the inbox
+  // being hammered. Same limit for signed-in and anonymous callers.
   const email = await readEmail(req);
-  if (!email) return null; // Can't identify the account — don't block the request.
-  const result = await consume(handle, "signIn", accountKey(email));
+  if (!email) return null;
+  const result = await consume(handle, "verificationEmail", accountKey(email));
   return decide(result);
+}
+
+/**
+ * Bucket key for a token: a digest, never the token itself.
+ *
+ * Rate-limit rows are readable by anything with database access and are written
+ * into logs by the health/diagnostic paths, so a raw reset token sitting in
+ * `rate_limits.key` would be a second copy of a live credential.
+ */
+function hashToken(token: string): string {
+  return createHash("sha256").update(`matchat/reset-bucket:${token}`).digest("hex").slice(0, 32);
 }
 
 /**
@@ -139,7 +238,7 @@ export async function recordCredentialLogin(
       req.headers.get("user-agent")
     );
   } catch (err) {
-    console.error("[auth] could not record login event:", err);
+    logger.error("could not record the login event", err, { code: "login_event_unrecorded" });
   }
 }
 

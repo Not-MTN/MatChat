@@ -16,6 +16,17 @@ const nextConfig: NextConfig = {
     ...(process.env.MATCHAT_DEV_ORIGINS ? process.env.MATCHAT_DEV_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean) : []),
   ],
 
+  /**
+   * PGlite has to stay outside the server bundle.
+   *
+   * It is an embedded Postgres that loads a WASM binary, and when the bundler
+   * inlines it the module's `instantiateWasm` export is lost — the demo database
+   * then fails to boot under `next start` with "h.instantiateWasm is not a
+   * function" while working fine under `next dev` (which does not bundle). Keeping
+   * it as a plain `require` from node_modules is the only way the WASM resolves.
+   */
+  serverExternalPackages: ["@electric-sql/pglite"],
+
   experimental: {
     /**
      * Because this app routes requests through proxy.ts, Next buffers request

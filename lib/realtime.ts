@@ -1,4 +1,5 @@
 import type { Db } from "./db";
+import { recordChatEvent } from "./events";
 import { chatParticipantIds } from "./queries";
 import { TYPING_TTL_MS } from "./constants";
 
@@ -68,6 +69,15 @@ export type RealtimeEvent = {
   kind?: ActivityKind;
   /** Chat the change belongs to. Clients scope their refetch with it. */
   chatId: string;
+  /**
+   * Position in the durable event stream (lib/events.ts), when the event has one.
+   *
+   * This is what makes a reconnect resumable instead of guessable: the client
+   * remembers the last id it saw, the server replays from there, and a frame that
+   * arrives both from the local bus and from the replay is dropped by comparing
+   * ids. Absent only for events the database deliberately does not store.
+   */
+  id?: number;
   /**
    * Users allowed to hear about it — always the chat's participants, resolved
    * by the publisher. A subscriber only ever receives events whose audience
@@ -157,7 +167,7 @@ export function subscriberCount(): number {
  * sending it would disclose chat membership over the wire.
  */
 export function formatSseFrame(event: RealtimeEvent): string {
-  const { type, chatId, at, actorId, actorName, active, kind, message } = event;
+  const { type, chatId, at, actorId, actorName, active, kind, message, id } = event;
   const data: Record<string, unknown> = { type, chatId, at };
   if (type === "typing") {
     data.actorId = actorId;
@@ -168,7 +178,11 @@ export function formatSseFrame(event: RealtimeEvent): string {
   if (message && (type === "message" || type === "message-update")) {
     data.message = message;
   }
-  return `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  // `id:` first, so EventSource records it and replays `Last-Event-ID` on its
+  // own if this connection dies — the resume works in a plain browser with no
+  // client-side cursor code at all.
+  const idLine = typeof id === "number" && id > 0 ? `id: ${id}\n` : "";
+  return `${idLine}event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
 /**
@@ -184,12 +198,22 @@ export async function notifyChat(
   type: RealtimeEventType,
   extra?: { message?: unknown }
 ): Promise<void> {
+  // Order matters. Record first, then publish: an event that reached the bus but
+  // was never written would be a delivery no replay can reproduce, so a client
+  // that missed it by 20ms could never learn it existed. The opposite order (a
+  // row nobody was told about) is harmless — the next poll or reconnect finds it.
+  const id = await recordChatEvent(db, {
+    chatId,
+    type,
+    payload: extra?.message === undefined ? {} : { message: extra.message },
+  });
   try {
     const audience = await chatParticipantIds(db, chatId);
     if (audience.length === 0) return;
-    publish({ type, chatId, audience, at: Date.now(), message: extra?.message });
+    publish({ type, chatId, audience, at: Date.now(), message: extra?.message, id: id ?? undefined });
   } catch {
-    // Swallowed on purpose — see above.
+    // Swallowed on purpose — a fan-out failure must not fail the write that
+    // triggered it, and the durable row is already in place for the poll path.
   }
 }
 
@@ -218,6 +242,18 @@ export async function notifyTyping(
   try {
     const audience = (await chatParticipantIds(db, chatId)).filter((id) => id !== actor.id);
     if (audience.length === 0) return;
+    // Cross-instance delivery. `typing` is the one event type that is a rate
+    // problem rather than a correctness problem — a keystroke-rate write per user
+    // per chat is the busiest query in the app for no benefit — so a durable
+    // typing row is written at most once per DURABLE_TYPING_WRITE_MS per person,
+    // which is still far finer than the TYPING_TTL_MS the client expires on.
+    if (mayWriteTypingRow(chatId, actor.id, active)) {
+      await recordChatEvent(db, {
+        chatId,
+        type: "typing",
+        payload: { actorId: actor.id, actorName: actor.name, active, kind },
+      });
+    }
     rememberTyping({
       chatId,
       actorId: actor.id,
@@ -296,6 +332,47 @@ function rememberTyping(entry: {
     audience: entry.audience,
     expiresAt: Date.now() + TYPING_TTL_MS,
   });
+}
+
+/**
+ * Server-side throttle for durable typing rows.
+ *
+ * Starts a burst immediately (the first keystroke is the one that matters), keeps
+ * writing while a burst continues, and always writes the trailing `active:false`
+ * so a stopped indicator clears on every instance instead of timing out.
+ */
+const DURABLE_TYPING_WRITE_MS = 1200;
+const TYPING_WRITE_LEDGER_KEY = "__MATCHAT_TYPING_WRITE_LEDGER__";
+
+function typingWriteLedger(): Map<string, number> {
+  const g = globalThis as Record<string, unknown>;
+  let map = g[TYPING_WRITE_LEDGER_KEY] as Map<string, number> | undefined;
+  if (!map) {
+    map = new Map();
+    g[TYPING_WRITE_LEDGER_KEY] = map;
+  }
+  return map;
+}
+
+function mayWriteTypingRow(chatId: string, actorId: string, active: boolean): boolean {
+  const key = `${chatId}:${actorId}`;
+  const ledger = typingWriteLedger();
+  const last = ledger.get(key) ?? 0;
+  const now = Date.now();
+  if (!active) {
+    // The stop signal is worth an immediate write, and clears the ledger so the
+    // next burst starts fresh.
+    ledger.delete(key);
+    return true;
+  }
+  if (now - last < DURABLE_TYPING_WRITE_MS) return false;
+  ledger.set(key, now);
+  // Bound the map: an entry per (chat, person) seen since the process started is
+  // a slow leak on a busy instance.
+  if (ledger.size > 5000) {
+    for (const [k, at] of ledger) if (now - at > 60_000) ledger.delete(k);
+  }
+  return true;
 }
 
 export type TypingAudiencePerson = {

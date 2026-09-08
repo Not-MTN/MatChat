@@ -1,3 +1,4 @@
+import { logger } from "@/lib/log";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { badRequest, gateTwoStep, readBody, requireSession, unauthorized } from "@/lib/api";
@@ -51,7 +52,7 @@ export async function POST(req: NextRequest) {
   try {
     revokedSessions = await revokeOtherSessions(db, user.id, token);
   } catch (err) {
-    console.error("[security/password] could not revoke other sessions:", err);
+    logger.error("password change could not revoke other sessions", err, { code: "session_revocation_failed" });
   }
 
   return NextResponse.json({ ok: true, revokedSessions });

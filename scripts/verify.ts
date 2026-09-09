@@ -5548,6 +5548,8 @@ async function main() {
       RESEND_API_KEY: process.env.RESEND_API_KEY,
       POSTMARK_SERVER_TOKEN: process.env.POSTMARK_SERVER_TOKEN,
       SENDGRID_API_KEY: process.env.SENDGRID_API_KEY,
+      GMAIL_USER: process.env.GMAIL_USER,
+      GMAIL_APP_PASSWORD: process.env.GMAIL_APP_PASSWORD,
     };
     const env = process.env as Record<string, string | undefined>;
     const clearMail = () => {
@@ -5557,6 +5559,8 @@ async function main() {
       delete env.RESEND_API_KEY;
       delete env.POSTMARK_SERVER_TOKEN;
       delete env.SENDGRID_API_KEY;
+      delete env.GMAIL_USER;
+      delete env.GMAIL_APP_PASSWORD;
     };
     try {
       // 1. Nothing configured in production: no provider, and no fake success.
@@ -5587,6 +5591,15 @@ async function main() {
       check(resolveProvider() === null, "a selected provider without its key does not send");
       env.RESEND_API_KEY = "re_test_only_key_not_a_real_one_0123456789";
       check(resolveProvider()?.name === "resend", "and the key is all it needed");
+
+      // 6. Gmail is deliberately opt-in through both its dedicated mailbox and
+      //    Google App Password; a normal Google password is never a setting.
+      clearMail();
+      env.EMAIL_PROVIDER = "gmail";
+      env.GMAIL_USER = "matchat-test@example.test";
+      check(resolveProvider() === null, "Gmail without an App Password does not send");
+      env.GMAIL_APP_PASSWORD = "abcd efgh ijkl mnop";
+      check(resolveProvider()?.name === "gmail", "a Gmail mailbox plus App Password selects Gmail SMTP");
     } finally {
       for (const [k, v] of Object.entries(savedEnv)) {
         if (v === undefined) delete env[k];

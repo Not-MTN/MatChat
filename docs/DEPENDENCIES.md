@@ -9,7 +9,7 @@ Why the rule exists: before it, 17 of 35 packages in `dependencies` were importe
 by nothing. That is not untidiness, it is attack surface that ships on every
 deploy, plus the install time of a chat app pretending to be a component library.
 
-## Production dependencies (16)
+## Production dependencies (17)
 
 | Package | Why it is here | Imported by |
 | --- | --- | --- |
@@ -19,6 +19,7 @@ deploy, plus the install time of a chat app pretending to be a component library
 | `drizzle-orm` | Query builder + migrations runtime. | `lib/db.ts`, `lib/*` queries |
 | `@neondatabase/serverless` | The Postgres driver that works in a serverless function (no pooled TCP). | `lib/db.ts` |
 | `pg` | **Not redundant.** Used by the deploy-time migrator, which must run before the app's own driver is available: dynamic `await import("pg")` in `app/api/migrate/route.ts` and in `scripts/vercel-migrate.mjs`. | those two files |
+| `nodemailer` | Optional, low-volume Gmail SMTP transport for a deployment that has a dedicated Gmail inbox but no custom domain. It is externalized from the Next server bundle because it opens a Node TLS socket. | `lib/email.ts` |
 | `zod` | Every request body and query string, plus config parsing. Version 4 — `refine`/`superRefine` semantics differ from 3, so this is not a drop-in. | `lib/api.ts`, all routes |
 | `@tanstack/react-query` | Client cache, and the `pending/sent/failed` message state machine. | `components/providers.tsx`, `lib/*` hooks |
 | `@vercel/blob` | The `blob` storage backend, including `issueSignedToken` for direct uploads. | `lib/storage.ts`, `lib/upload-direct.ts` |

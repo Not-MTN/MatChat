@@ -15,7 +15,7 @@ feature ends up not existing in production.
 ## Provider setup
 
 Pick one. The app resolves it as: `EMAIL_PROVIDER` pins it, otherwise the first
-provider whose key is present wins, otherwise the local outbox.
+provider whose credentials are present wins, otherwise the local outbox.
 
 ### Resend (recommended)
 
@@ -54,6 +54,39 @@ EMAIL_FROM="MatChat <noreply@matchat.app>"
 
 SendGrid requires *sender identity* verification for the address in `EMAIL_FROM`
 (a single verified "from" is not enough the way it is on the other two).
+
+### Gmail
+
+For a small personal or beta deployment with no custom domain, Gmail SMTP is a
+free bridge. It is intended for low-volume verification and password-reset mail,
+not newsletters or high-volume production traffic.
+
+1. Create a dedicated Gmail account, for example `your-matchat-email@gmail.com`.
+2. Turn on **2-Step Verification** for that account.
+3. In Google Account → Security → **App passwords**, create a password named
+   `MatChat`. Copy the generated 16-character value. Do **not** use the normal
+   Google account password.
+4. Add these values as deployment secrets (Vercel → Project → Settings →
+   Environment Variables); never commit them or paste the app password into
+   chat:
+
+```bash
+EMAIL_PROVIDER=gmail
+GMAIL_USER=your-matchat-email@gmail.com
+GMAIL_APP_PASSWORD=abcd efgh ijkl mnop
+EMAIL_FROM="MatChat <your-matchat-email@gmail.com>"
+EMAIL_REPLY_TO=your-matchat-email@gmail.com
+```
+
+Spaces in Google's displayed app password are accepted. `EMAIL_FROM` must be the
+same Gmail account or a "Send mail as" alias that was configured in that Gmail
+account. Gmail connections use `smtp.gmail.com` over TLS and are awaited before
+the request ends, so the reset handler never tries to send a message in the
+background after returning its response.
+
+This provider is intentionally optional. A custom domain plus an HTTP provider
+such as Resend is the better long-term path for delivery reputation and higher
+volume; Gmail may throttle automated senders or place messages in spam.
 
 ### Local development, previews and tests: the outbox
 

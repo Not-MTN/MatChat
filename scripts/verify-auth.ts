@@ -14,9 +14,12 @@
  * Every assertion therefore checks behaviour the deployed code can actually
  * exhibit: that sign-up really mails a link, that the link really flips
  * `email_verified`, that a reset token is single-use and time-limited, that
- * resetting revokes sessions, that an unknown address is indistinguishable from a
- * known one, that the origin check rejects cross-site form posts, and that no
- * token or password ever reaches a log line.
+ * resetting revokes sessions, that the forgot-password request reports a real
+ * failure when nothing was sent (without saying which failure it was), that an
+ * unknown address stays indistinguishable on the endpoints that still answer
+ * uniformly (sign-in, send-verification), that the origin check rejects
+ * cross-site form posts, and that no token or password ever reaches a log
+ * line.
  *
  * A unit test with a faked adapter would have passed for every one of the bugs
  * this file exists to catch.
@@ -154,6 +157,10 @@ async function main() {
   // module load, which is the same path production takes).
   await import("../lib/auth");
   const { GET: authGet, POST: authPost } = await import("../app/api/auth/[...all]/route");
+  // Shadows the catch-all for POST /api/auth/request-password-reset in the
+  // deployed app (see call() below) — this is where the reset-request checks
+  // must land.
+  const { POST: resetRequestPost } = await import("../app/api/auth/request-password-reset/route");
 
   const cookieJar = new Map<string, string>();
 
@@ -208,7 +215,14 @@ async function main() {
       headers,
       body,
     });
-    const handler = (init.method ?? (body ? "POST" : "GET")) === "GET" ? authGet : authPost;
+    // Next resolves a concrete segment before the catch-all, so in the real
+    // server POST /api/auth/request-password-reset is answered by its own
+    // route, not by [...all]. Mirror that precedence here or these checks
+    // would test a code path the deployed app never uses.
+    const method = init.method ?? (body ? "POST" : "GET");
+    const isGet = method === "GET";
+    const isResetRequest = !isGet && path === "/request-password-reset";
+    const handler = isGet ? authGet : isResetRequest ? resetRequestPost : authPost;
     const res = (await handler(request as never)) as Response;
 
     for (const c of res.headers.getSetCookie()) {
@@ -350,18 +364,71 @@ async function main() {
     expect(notices.some((m) => /password (was )?changed|passphrase/i.test(m.subject)), `subjects: ${mails().map((m) => m.subject).join(" | ")}`);
   });
 
-  /* ───────────────────────── no enumeration ────────────────────────── */
-  section("no account enumeration");
-  await check("an unknown address gets the same 200 and no mail", async () => {
+  /* ───────────────────── reset request: honest delivery ────────────── */
+  // Deliberate product decision (see app/api/auth/request-password-reset/
+  // route.ts): the forgot-password submit used to answer 200 "check your
+  // email" for EVERY request — an unregistered address, a dead mail provider
+  // and a real delivery were indistinguishable, so "nothing was sent" was
+  // invisible and a fake receipt was shown instead. The request now reports a
+  // real failure whenever no mail left the building. What is still protected:
+  // the failure body is ONE byte-identical response for both causes (no
+  // account / mail down), so the endpoint never says WHICH failure it was —
+  // and sign-in and send-verification below still answer uniformly.
+  section("reset request: honest delivery, neutral failure");
+  await check("an unregistered address gets an error and no mail — no fake receipt", async () => {
     const before = mails().length;
     const r = await call("/request-password-reset", {
       body: { email: "nobody-here@matchat.local", redirectTo: "/reset-password" },
       ip: "198.51.100.7",
     });
-    expectEqual(r.status, 200, `status ${r.status}`);
-    expectEqual(typeof r.json?.message, "string", `no generic message: ${JSON.stringify(r.json)}`);
+    expectEqual(r.status, 503, `status ${r.status}`);
+    expectEqual(r.json?.code, "RESET_EMAIL_NOT_SENT", `body: ${JSON.stringify(r.json)}`);
+    expect(r.json?.error && !/status.?[:=]?true|check your email/i.test(String(r.json.error)), `sounds like a receipt: ${JSON.stringify(r.json)}`);
     expectEqual(mails().length, before, "mail was sent for an unknown address");
   });
+  await check("a mail outage on a real account gets the byte-identical response", async () => {
+    // A second, registered account (EMAIL's own reset bucket is already at the
+    // ceiling from the sections above). Signing up adds one mail; the reset
+    // requests below must add none.
+    const other = `maildown-${Date.now()}@matchat.local`;
+    const signup = await call("/sign-up/email", {
+      body: { email: other, password: "second passphrase 2", name: "Mail Down", username: `maildown${Date.now()}` },
+      ip: "198.51.100.11",
+    });
+    expectEqual(signup.status, 200, `second sign-up failed: ${JSON.stringify(signup.json)}`);
+
+    // Break the transport: the outbox provider cannot write under /dev/null.
+    const savedOutbox = process.env.EMAIL_OUTBOX_DIR;
+    process.env.EMAIL_OUTBOX_DIR = "/dev/null/impossible/outbox";
+    let broken: Call = { status: 0, json: null };
+    try {
+      broken = await call("/request-password-reset", {
+        body: { email: other, redirectTo: "/reset-password" },
+        ip: "198.51.100.11",
+      });
+    } finally {
+      process.env.EMAIL_OUTBOX_DIR = savedOutbox;
+    }
+    expectEqual(broken.status, 503, `mail-down status ${broken.status}: ${JSON.stringify(broken.json)}`);
+    const unknown = await call("/request-password-reset", {
+      body: { email: "nobody-here@matchat.local", redirectTo: "/reset-password" },
+      ip: "198.51.100.12",
+    });
+    // Same status, same text, same code — the endpoint does not reveal which
+    // of the two it was.
+    expectEqual(broken.status, unknown.status, "statuses differ between mail-down and unknown-address");
+    expectEqual(
+      JSON.stringify(broken.json),
+      JSON.stringify(unknown.json),
+      `bodies differ between mail-down and unknown-address: ${JSON.stringify(broken.json)} vs ${JSON.stringify(unknown.json)}`
+    );
+    // The second sign-up above left its session cookie in the jar; the
+    // following checks must run anonymously, so drop it.
+    cookieJar.clear();
+  });
+
+  /* ────────────────── no enumeration on the uniform endpoints ──────── */
+  section("uniform answers are preserved where they matter");
   await check("a sign-in for an unknown address says the same thing as a wrong password", async () => {
     const unknown = await call("/sign-in/email", { body: { email: "nobody-here@matchat.local", password: "x" }, ip: "198.51.100.8" });
     const wrong = await call("/sign-in/email", { body: { email: EMAIL, password: "definitely-wrong" }, ip: "198.51.100.8" });

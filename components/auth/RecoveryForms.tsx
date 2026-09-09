@@ -18,10 +18,15 @@ import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/validation";
  * busy → done/failed) around three different calls, and because the rules that
  * matter most here are rules all three must agree on:
  *
- *   • **Never confirm whether an address exists.** The forgot-password answer is
- *     the same sentence whether or not the account is real, and a failure from
- *     the mail provider is reported as "we could not send it right now", not
- *     "nobody owns that address".
+ *   • **Never claim a mail was sent when it was not.** The forgot-password
+ *     submit (POST /api/auth/request-password-reset) reports a real failure
+ *     whenever no email left the building — address unknown or mail service
+ *     down alike — and that failure uses ONE neutral wording for both causes,
+ *     so the endpoint still never confirms whether an address is registered.
+ *     The old uniform "check your email" 200 made "nothing was sent" invisible
+ *     (an account whose email was changed without the database following is
+ *     exactly how that shows up: the address is not registered, the form says
+ *     it sent, and no mail ever arrives).
  *   • **Every state is visible.** No spinner that can spin forever, no error
  *     that only lands in a console. `state` is one of a small union, and the
  *     UI renders each member of it.
@@ -111,7 +116,7 @@ export function ForgotPasswordForm() {
       setPhase("sent");
       setMessage(
         result.message ??
-          "If that address has an account, a reset link is on its way. It expires in 15 minutes and works once."
+          "A reset link is on its way to the address on your account. It expires in 15 minutes and works once."
       );
     }
   };

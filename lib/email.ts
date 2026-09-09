@@ -16,12 +16,13 @@
  *      Nothing here generates a key, and nothing falls back to a transport
  *      that will quietly drop the message.
  *   3. The provider must be replaceable without touching a caller. Every
- *      provider is the same three-line `send()` over fetch, so switching from
- *      Resend to Postmark is an environment variable, not a refactor.
+ *      provider implements the same `send()` interface, so switching from
+ *      Resend to Postmark or Gmail is an environment variable, not a refactor.
  *
- * The providers below are all plain HTTPS APIs, so this module adds no
- * dependency and no SMTP socket (serverless platforms commonly block port 25,
- * and an SMTP client would need a pool this deployment model cannot keep).
+ * HTTP APIs remain the primary production transports. The optional Gmail
+ * provider uses SMTP solely as a no-domain, low-volume bridge; it opens, awaits
+ * and closes one TLS connection per message rather than relying on a
+ * process-local mail pool.
  *
  * ── SECRETS AND LOGS ────────────────────────────────────────────────────────
  * Provider keys are read from the environment per call and never logged.
@@ -29,6 +30,7 @@
  * logged either — only the recipient count, the subject and the outcome.
  */
 
+import nodemailer from "nodemailer";
 import { logger } from "@/lib/log";
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -51,7 +53,7 @@ export type EmailSendResult =
    */
   | { ok: false; provider: EmailProviderName | null; reason: string; retryable: boolean };
 
-export type EmailProviderName = "resend" | "postmark" | "sendgrid" | "outbox";
+export type EmailProviderName = "resend" | "postmark" | "sendgrid" | "gmail" | "outbox";
 
 export type EmailProvider = {
   name: EmailProviderName;
@@ -59,7 +61,11 @@ export type EmailProvider = {
   send(message: EmailMessage): Promise<void>;
 };
 
-/** The `From:` address. Required for any real provider. */
+/**
+ * The `From:` address. Required for every real provider, including Gmail; for
+ * Gmail it should be the dedicated Gmail account or one of its configured
+ * "Send mail as" aliases.
+ */
 export function emailFrom(): string | null {
   const from = (process.env.EMAIL_FROM || "").trim();
   return from || null;
@@ -176,6 +182,67 @@ const sendgrid: EmailProvider = {
 };
 
 /**
+ * Credentials for the deliberately small Gmail SMTP option.
+ *
+ * This is useful for a personal/beta deployment that has a dedicated Gmail
+ * inbox but no custom domain yet. Gmail accepts an *app password* here, never
+ * the Google Account password. Whitespace is stripped because Google displays
+ * its 16-character app passwords in groups of four.
+ */
+function gmailCredentials(): { user: string; appPassword: string } | null {
+  const user = (process.env.GMAIL_USER ?? "").trim();
+  const appPassword = (process.env.GMAIL_APP_PASSWORD ?? "").replace(/\s/g, "");
+  return user && appPassword ? { user, appPassword } : null;
+}
+
+/**
+ * Gmail SMTP transport.
+ *
+ * Kept as a separate provider rather than treating a Gmail account as a
+ * generic `from` address for another service: a provider cannot authenticate
+ * gmail.com on our behalf, and passing a normal Google password to an app is
+ * both unsafe and no longer supported. This connection is created and awaited
+ * per message (no serverless-hostile SMTP pool), then closed before the request
+ * returns. It is intentionally a low-volume bridge, not a bulk-mail service.
+ */
+const gmail: EmailProvider = {
+  name: "gmail",
+  configured: () => gmailCredentials() !== null,
+  async send(message) {
+    const credentials = gmailCredentials();
+    const from = emailFrom();
+    if (!credentials || !from) {
+      throw new Error("Gmail SMTP requires GMAIL_USER, GMAIL_APP_PASSWORD and EMAIL_FROM.");
+    }
+
+    const transport = nodemailer.createTransport({
+      host: "smtp.gmail.com",
+      port: 465,
+      secure: true,
+      auth: { user: credentials.user, pass: credentials.appPassword },
+      // Bound the socket lifecycle just like the HTTP providers above. A hung
+      // SMTP handshake must not hold an auth request open indefinitely.
+      connectionTimeout: FETCH_TIMEOUT_MS,
+      greetingTimeout: FETCH_TIMEOUT_MS,
+      socketTimeout: FETCH_TIMEOUT_MS,
+    });
+
+    try {
+      await transport.sendMail({
+        from,
+        to: message.to,
+        subject: message.subject,
+        text: message.text,
+        html: message.html,
+        ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+      });
+    } finally {
+      transport.close();
+    }
+  },
+};
+
+/**
  * Development provider: the message is written to disk instead of the internet.
  *
  * The file contains the real verification/reset link, which is the entire point
@@ -211,7 +278,7 @@ const outbox: EmailProvider = {
   },
 };
 
-const PROVIDERS: EmailProvider[] = [resend, postmark, sendgrid];
+const PROVIDERS: EmailProvider[] = [resend, postmark, sendgrid, gmail];
 
 /**
  * The provider this process will use.

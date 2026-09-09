@@ -25,7 +25,12 @@ const nextConfig: NextConfig = {
    * function" while working fine under `next dev` (which does not bundle). Keeping
    * it as a plain `require` from node_modules is the only way the WASM resolves.
    */
-  serverExternalPackages: ["@electric-sql/pglite"],
+  serverExternalPackages: [
+    "@electric-sql/pglite",
+    // Nodemailer opens a Node TCP/TLS socket for the optional Gmail transport;
+    // leave it as a native require rather than attempting to bundle it.
+    "nodemailer",
+  ],
 
   experimental: {
     /**

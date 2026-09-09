@@ -29,6 +29,10 @@ const API_DIR = join(ROOT, "app", "api");
 /** Files that legitimately have no session gate, with the reason stated in place. */
 const PUBLIC_ALLOWLIST = new Map<string, string>([
   ["auth/[...all]/route.ts", "Better Auth's own dispatcher; it authenticates the actions that need it."],
+  [
+    "auth/request-password-reset/route.ts",
+    "Forgot-password submit: pre-session by definition (no one is signed in to reset). Rate limited per address+IP in the handler itself.",
+  ],
   ["health/route.ts", "Liveness probe; returns no user data."],
   ["migrate/route.ts", "Guarded by MIGRATION_SECRET (fail-closed in production)."],
   // A cron endpoint has no session to gate on: it is called by a scheduler, not a

@@ -84,17 +84,47 @@ function toResult(err: unknown, data?: unknown): AuthFlowResult {
   return { ok: false, error: raw.slice(0, 240) };
 }
 
-/** Ask for a reset link. Always reports success — see the enumeration note. */
+/** Ask for a reset link. Reports success only when mail was actually handed over. */
 export async function requestPasswordReset(email: string, redirectTo: string): Promise<AuthFlowResult> {
   try {
     const { error, data } = await authClient.requestPasswordReset({ email, redirectTo });
-    return toResult(
-      error,
-      data && typeof data === "object" ? { message: (data as { message?: string }).message } : undefined
-    );
+    if (!error) {
+      const message =
+        data && typeof data === "object" && "message" in data
+          ? String((data as { message?: unknown }).message ?? "")
+          : undefined;
+      return { ok: true, message: message || undefined };
+    }
+    return mapResetError(error);
   } catch (err) {
-    return toResult(err);
+    return mapResetError(err);
   }
+}
+
+/**
+ * Map one forgot-password failure onto a visible error.
+ *
+ * The server answers every "nothing was sent" case (unknown address, mail
+ * service down) with ONE byte-identical 503 body — see
+ * app/api/auth/request-password-reset/route.ts — so no message that passes
+ * through here can confirm whether an address is registered. Anything that
+ * does not have that shape (rate limits, network failures) gets its own copy.
+ */
+function mapResetError(err: unknown): AuthFlowResult {
+  const e = err as {
+    status?: number;
+    message?: string;
+    error?: string;
+    code?: string;
+    body?: { message?: string; error?: string; code?: string };
+  };
+  if (e?.status === 429 || /too many|rate limit/i.test([e.message, e.error, e.body?.message].filter(Boolean).join(" "))) {
+    return { ok: false, error: "Too many attempts. Wait a minute and try again.", code: "RATE_LIMITED" };
+  }
+  const raw =
+    e?.body?.error || e?.error || e?.body?.message || e?.message ||
+    "No reset email was sent. Check the address and try again.";
+  return { ok: false, error: raw.slice(0, 240) };
 }
 
 /** Exchange a reset token for a new password. */

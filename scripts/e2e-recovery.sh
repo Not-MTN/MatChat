@@ -136,16 +136,24 @@ RCODE=$(curl -s -o "$BODY" -w '%{http_code}' -H "Origin: $BASE" -H 'Content-Type
   -d "{\"email\":\"$EMAIL\",\"redirectTo\":\"/reset-password\"}" \
   "$BASE/api/auth/request-password-reset")
 RBODY=$(cat "$BODY")
-ck "request-password-reset returns 200 (got $RCODE)" "$([ "$RCODE" = "200" ] && echo 0 || echo 1)"
+ck "request-password-reset returns 200 for a registered address (got $RCODE)" "$([ "$RCODE" = "200" ] && echo 0 || echo 1)"
+ck "…and the success body says a link is on its way, not 'if an account exists'" \
+  "$(printf '%s' "$RBODY" | grep -qi 'on its way' && echo 0 || echo 1)"
 
+# Forgot-password reports a REAL failure when nothing was sent (the old uniform
+# 200 "check your email" was a fake receipt: an unregistered address and a dead
+# mail transport were invisible). The failure is one neutral body for every
+# cause, so the response still never says WHICH of the two it was.
 UCODE=$(curl -s -o "$BODY" -w '%{http_code}' -H "Origin: $BASE" -H 'Content-Type: application/json' \
   -d "{\"email\":\"$UNKNOWN\",\"redirectTo\":\"/reset-password\"}" \
   "$BASE/api/auth/request-password-reset")
 UBODY=$(cat "$BODY")
-ck "an unknown address gets the SAME status ($UCODE vs $RCODE) — no enumeration" \
-  "$([ "$UCODE" = "$RCODE" ] && echo 0 || echo 1)"
-ck "…and the SAME body, so the response is not an oracle" \
-  "$([ "$UBODY" = "$RBODY" ] && echo 0 || echo 1)"
+ck "an unregistered address gets an error status (got $UCODE) — no fake receipt" \
+  "$([ "$UCODE" != "200" ] && echo 0 || echo 1)"
+ck "…whose body names the RESET_EMAIL_NOT_SENT code" \
+  "$(printf '%s' "$UBODY" | grep -q 'RESET_EMAIL_NOT_SENT' && echo 0 || echo 1)"
+ck "…and does not claim a link was sent" \
+  "$(printf '%s' "$UBODY" | grep -qiv 'status.*true' && printf '%s' "$UBODY" | grep -qi 'nothing was sent' && echo 0 || echo 1)"
 ck "…and no reset mail is written for it" "$([ -z "$(latest_mail "$UNKNOWN")" ] && echo 0 || echo 1)"
 
 sleep 1

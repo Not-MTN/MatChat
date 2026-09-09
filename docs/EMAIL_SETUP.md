@@ -139,8 +139,9 @@ single-use would need state for something that has none today.
 
 Both are compared by hash, never stored in a log, and never included in an error
 message. `npm run verify:auth` asserts the properties that matter — single-use,
-expiry, no enumeration, no password or token in the mail beyond the link, and no
-token in the app's own output — against the real handlers with no mocked mailer.
+expiry, an honest reset request (see below), no password or token in the mail
+beyond the link, and no token in the app's own output — against the real
+handlers with no mocked mailer.
 
 ## Verification is issued, not required
 
@@ -165,6 +166,34 @@ account, so it cannot be pointed at somebody else's e-mail address, and it is
 rate limited (`verificationEmail`: 4 per 10 minutes per address) because every
 unlimited "resend" is a free mail-bombing service.
 
+## The forgot-password submit tells the truth about delivery
+
+`POST /api/auth/request-password-reset` is answered by its own route
+(`app/api/auth/request-password-reset/route.ts`), not by Better Auth's uniform
+handler. Better Auth answers every request — no account, mail down, mail sent —
+with the same 200 "if this email exists, check your email", which made
+"nothing was sent" invisible: a typo, a stale address (the classic case: a login
+email that was changed without the account following), or a dead mail provider
+all showed a fake receipt. The route now answers:
+
+- **Account found, mail handed to the provider** → 200 "a reset link is on its
+  way…". The token is still minted, stored and redeemed by Better Auth; the
+  route only delegates and checks the delivery stamp `sendResetPassword` leaves
+  in `lib/auth.ts` (Better Auth's own handler would answer 200 even when no
+  mail left the building, so the stamp — not the status — is the truth).
+- **No account with that address, or the mail could not be sent** → 503
+  "We could not send a reset email to that address, so nothing was sent…",
+  code `RESET_EMAIL_NOT_SENT`.
+
+The two failure bodies are **byte-identical** (same status, same text, same
+code). The route refuses to say *which* failure it was — the remaining
+enumeration protection on this endpoint is that an attacker cannot tell "this
+address has no account" from "the mail service is down". A 200 necessarily
+reveals that an address is registered: that is the price of a real error for a
+real user instead of a fake receipt, and the rate limits below are consumed
+identically for every request so the limiter never becomes a sharper oracle
+than the response.
+
 ## Rate limits that protect these flows
 
 | Bucket | Limit | Keyed by |
@@ -176,10 +205,11 @@ unlimited "resend" is a free mail-bombing service.
 | `signIn` | 8 per 10 min | account |
 | `signInIp` | 1200 per hour | client IP |
 
-Both the per-account and the per-IP reset buckets are consumed even when the
-address is unknown — otherwise "this bucket filled faster" is an oracle for
-which e-mails have accounts, which is the enumeration the endpoint exists to
-avoid.
+Both the per-account and the per-IP reset buckets are consumed for *every*
+request, before the route even looks the address up — unregistered addresses
+cost the same as registered ones. That keeps an attacker from spending or
+probing the limit asymmetrically, and it means the rate limiter never behaves
+differently for the two cases the response already refuses to distinguish.
 
 Every one of these fails **closed**: if the counter table cannot be read, the
 request is refused with 503. A user retries a minute later; an attacker does not
@@ -198,7 +228,7 @@ BASE=https://your-app EMAIL_OUTBOX_DIR=/tmp/matchat-mail scripts/e2e-recovery.sh
 The second is the one that catches deployment-shaped breakage: a `BETTER_AUTH_URL`
 that points at the wrong host, a proxy stripping the `Origin` header, a cookie
 policy that drops the session, a rate limiter firing on a shared NAT. It ends
-with `PASS=44 FAIL=0` when the whole path works, and it refuses to run at all if
+with `PASS=46 FAIL=0` when the whole path works, and it refuses to run at all if
 the outbox directory is missing (a recovery test without a mail transport
 measures nothing).
 

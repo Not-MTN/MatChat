@@ -135,6 +135,30 @@ function getBaseURL(): string {
 
 const baseURL = getBaseURL();
 
+/**
+ * Delivery outcome of the LAST reset-email attempt per user, stamped by
+ * `sendResetPassword` below and read once by the route that delegated to
+ * Better Auth (app/api/auth/request-password-reset/route.ts).
+ *
+ * ── WHY THIS EXISTS ─────────────────────────────────────────────────────────
+ * Better Auth runs the callback through a "background task" wrapper that
+ * swallows exceptions and still answers 200 `{status:true}` — that is exactly
+ * how a dead mail provider used to look like a successful reset. The wrapper
+ * does await the callback before the endpoint resolves (the repo's e2e tests
+ * read the outbox file immediately after the request returns), so the
+ * callback can stamp its own outcome here and the route can tell a real
+ * delivery from a logged one. Entries are read-once, so the map holds nothing
+ * beyond the requests currently in flight.
+ */
+const resetSendResults = new Map<string, { ok: boolean; provider: string | null }>();
+
+/** Read-and-remove the outcome stamped for this user, if any. */
+export function takeResetSendResult(userId: string): { ok: boolean; provider: string | null } | undefined {
+  const entry = resetSendResults.get(userId);
+  resetSendResults.delete(userId);
+  return entry;
+}
+
 export const auth = betterAuth({
   baseURL,
   secret: BETTER_AUTH_SECRET,
@@ -185,15 +209,20 @@ export const auth = betterAuth({
       const body = passwordResetEmail({ url: link, name });
       const result = await sendEmail({ to: user.email, ...body });
       if (!result.ok) {
-        // Loud, but never at the user's expense: Better Auth already answered
-        // the requester with the enumeration-safe generic message, and throwing
-        // here would turn "mail is down" into a failed sign-up.
+        // Log the operator-facing detail (provider, why) — loud, but never at
+        // the user's expense: Better Auth already wrapped this callback in its
+        // background-task runner, which swallows exceptions and answers 200
+        // anyway, so a throw would only add a stack trace to the log. The
+        // truth reaches the user through `resetSendResults` above instead:
+        // the request-password-reset route answers "nothing was sent" unless
+        // it sees a stamped `ok: true`.
         logger.error(
                   "password-reset email could not be delivered; fix the EMAIL_* configuration",
                   undefined,
-                  { code: "mail_reset_undeliverable", provider: result.provider ?? "none" }
+                  { code: "mail_reset_undeliverable", provider: result.provider ?? "none", reason: result.reason.slice(0, 200) }
                 );
       }
+      resetSendResults.set(user.id, { ok: result.ok, provider: result.provider });
     },
 
     /** Security notice after a reset — see passwordChangedEmail. */

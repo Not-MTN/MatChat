@@ -103,6 +103,12 @@ export interface ChatPrefs {
    * kept in the type so previously-saved prefs still parse; nothing reads it.
    */
   passcodeLock: boolean;
+  /**
+   * @deprecated Never written after Settings stopped offering an editable
+   * "Login email" box (it only ever stored a device-local value; the account's
+   * email is read from the server now). Kept in the type so previously-saved
+   * prefs still parse; nothing reads it.
+   */
   loginEmail: string;
   autoDeleteAway: AutoDeleteAway;
   syncContacts: boolean;

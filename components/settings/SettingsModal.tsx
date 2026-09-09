@@ -900,12 +900,29 @@ function PrivacyPage({
           */}
           <div className="border-t border-line/60 px-4 py-3">
             <Field label="Login email">
+              {/*
+                Read-only ON PURPOSE. This used to be an editable text box, but
+                its value went only into device-local preferences — nothing
+                ever updated the account. That is how an account ends up with
+                an email the owner no longer recognises: the field looked like
+                it changed your login, the database kept the old address, and
+                password resets (which can only go to the address on file)
+                silently went nowhere. The account email is an identity
+                credential; showing it read-only from the server is the honest
+                version of this control.
+              */}
               <input
-                value={prefs.loginEmail || me?.email || ""}
-                onChange={(e) => setPrefs({ loginEmail: e.target.value })}
-                className="mc-input"
+                value={me?.email ?? ""}
+                readOnly
+                disabled
+                className="mc-input opacity-70"
+                aria-describedby="login-email-hint"
               />
             </Field>
+            <p id="login-email-hint" className="mt-1 px-1 text-xs leading-snug text-fog">
+              This is the address you sign in with, and the only address password-reset links can be
+              sent to. It is stored on your account and cannot be changed in the app.
+            </p>
           </div>
           <button onClick={onBlocked} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-ink hover:bg-hover">
             Blocked users <ChevronGlyph />

@@ -78,11 +78,18 @@ EMAIL_FROM="MatChat <your-matchat-email@gmail.com>"
 EMAIL_REPLY_TO=your-matchat-email@gmail.com
 ```
 
-Spaces in Google's displayed app password are accepted. `EMAIL_FROM` must be the
-same Gmail account or a "Send mail as" alias that was configured in that Gmail
-account. Gmail connections use `smtp.gmail.com` over TLS and are awaited before
-the request ends, so the reset handler never tries to send a message in the
-background after returning its response.
+Spaces in Google's displayed app password are accepted. So is pasting a value
+that arrives wrapped in quotes (e.g. copied from `EMAIL_FROM="MatChat
+<noreply@matchat.app>"`) — one layer of surrounding quotes is stripped from
+`GMAIL_USER`, `GMAIL_APP_PASSWORD` and `EMAIL_FROM` when the app reads them.
+Still, type the 16 characters straight into Vercel without quotes: a value
+that is *not* wrapped but contains a stray quote at either end is silently
+corrupted into a wrong password, and Google answers 535.
+
+`EMAIL_FROM` must be the same Gmail account or a "Send mail as" alias that was
+configured in that Gmail account. Gmail connections use `smtp.gmail.com` over
+TLS and are awaited before the request ends, so the reset handler never tries
+to send a message in the background after returning its response.
 
 This provider is intentionally optional. A custom domain plus an HTTP provider
 such as Resend is the better long-term path for delivery reputation and higher
@@ -273,10 +280,17 @@ likelihood:
    named `MatChat`.
 2. **`GMAIL_USER` is not the account the app password was created on** — a typo,
    or the password was generated on a different Google account than the one in
-   the env var. The SMTP login user and the app password owner must be the same
-   account; `EMAIL_FROM` must be that account or one of its "Send mail as"
-   aliases.
-3. **Google is blocking the sign-in as suspicious.** Brand-new accounts and
+   the env var (very easy when several Google accounts are signed in: the app
+   password page shows the account it was created *for*). The SMTP login user
+   and the app password owner must be the same account; `EMAIL_FROM` must be
+   that account or one of its "Send mail as" aliases.
+3. **The value in Vercel is not byte-identical to the generated password.** The
+   dashboard accepts any string, so "Vercel accepted it" is not a test. Stray
+   characters (surrounding quotes, a space slipped into `GMAIL_USER`, a trailing
+   newline, a truncated paste from an earlier attempt) all produce this exact
+   error. `GMAIL_APP_PASSWORD` is only ever visible as `••••` after saving —
+   if the earlier value was wrong, that is what the app is still sending.
+4. **Google is blocking the sign-in as suspicious.** Brand-new accounts and
    first-time logins from a datacenter IP are often refused until the account is
    unlocked. Sign in to the account in a browser, open
    <https://accounts.google.com/DisplayUnlockCaptcha> and retry — it can take up

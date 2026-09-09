@@ -66,10 +66,11 @@ export type EmailProvider = {
 /**
  * The `From:` address. Required for every real provider, including Gmail; for
  * Gmail it should be the dedicated Gmail account or one of its configured
- * "Send mail as" aliases.
+ * "Send mail as" aliases. Surrounding quotes (a copy artifact from snippets
+ * like `EMAIL_FROM="MatChat <noreply@matchat.app>"`) are stripped.
  */
 export function emailFrom(): string | null {
-  const from = (process.env.EMAIL_FROM || "").trim();
+  const from = cleanEnvValue(process.env.EMAIL_FROM || "");
   return from || null;
 }
 
@@ -226,9 +227,33 @@ const sendgrid: EmailProvider = {
  * its 16-character app passwords in groups of four.
  */
 function gmailCredentials(): { user: string; appPassword: string } | null {
-  const user = (process.env.GMAIL_USER ?? "").trim();
-  const appPassword = (process.env.GMAIL_APP_PASSWORD ?? "").replace(/\s/g, "");
+  const user = cleanEnvValue(process.env.GMAIL_USER ?? "");
+  // Internal spaces are Google's display grouping (abcd efgh ijkl mnop);
+  // the 16 characters are what reach the server.
+  const appPassword = cleanEnvValue(process.env.GMAIL_APP_PASSWORD ?? "").replace(/\s/g, "");
   return user && appPassword ? { user, appPassword } : null;
+}
+
+/**
+ * Trim whitespace and one layer of surrounding quotes off an environment
+ * value copied from a dashboard or a docs snippet (which often shows values
+ * quoted, e.g. `GMAIL_APP_PASSWORD="abcd efgh ijkl mnop"`). A stray quote
+ * around the app password silently corrupts it — Google answers 535 "Username
+ * and Password not accepted" — and the same hygiene is already applied to
+ * DATABASE_URL and the trusted-origin list elsewhere in this repo. Real Gmail
+ * app passwords are letters/digits only, so this can never alter a genuine
+ * one; an address cannot start or end with a quote either.
+ */
+function cleanEnvValue(value: string): string {
+  let s = value.trim();
+  if (s.length >= 2) {
+    const first = s[0];
+    const last = s[s.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      s = s.slice(1, -1).trim();
+    }
+  }
+  return s;
 }
 
 /**

@@ -143,6 +143,26 @@ expiry, an honest reset request (see below), no password or token in the mail
 beyond the link, and no token in the app's own output — against the real
 handlers with no mocked mailer.
 
+## Changing the login email
+
+The login email moves by the same JWT machinery, in two steps the user can see:
+the owner asks from Settings → Privacy & security → Login email (current
+password required), the NEW inbox receives a confirmation link, and opening it
+is what performs the move. Until then the old address keeps signing in and
+keeps receiving resets — and it gets a tripwire notice the moment a change
+starts, naming the destination, so a move nobody asked for is visible while it
+can still be stopped by changing the password.
+
+Three properties are load-bearing here. The raw Better Auth endpoint
+(`POST /api/auth/change-email`) asks for nothing but a session, so it is
+refused over HTTP and the password-verified wrapper at `POST /api/me/email` is
+the only path. An unverified account proves its new address exactly like a
+verified one — there is no unverified shortcut that would let anyone claim any
+address. And the wrapper reports \"check your new inbox\" only when the mail
+callback stamped a real delivery, the same honest-delivery rule the reset flow
+follows. `npm run verify:email-change` asserts all of it, end to end, against
+the real handlers and the outbox.
+
 ## Verification is issued, not required
 
 `requireEmailVerification` is **false** in `lib/auth.ts`, so signing in never

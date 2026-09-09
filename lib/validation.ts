@@ -303,6 +303,28 @@ export const revokeSessionSchema = z.object({
   sessionId: z.string().min(1, "sessionId is required").max(200),
 });
 
+/**
+ * Requesting an email change.
+ *
+ * The login email is a credential, not a profile field, so the request carries
+ * the current password — re-verified server-side against the stored hash — and
+ * nothing moves until the NEW address proves itself by opening the mailed link.
+ * Normalised here (trim + lowercase) so `Me@Example.com` and `me@example.com`
+ * are the same request everywhere downstream, including the uniqueness check.
+ */
+export const changeEmailSchema = z.object({
+  newEmail: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email("Enter a valid email address")
+    .max(254, "That email address is too long"),
+  currentPassword: z
+    .string()
+    .min(1, "Enter your current password")
+    .max(PASSWORD_MAX_LENGTH, "Password cannot exceed " + PASSWORD_MAX_LENGTH + " characters"),
+});
+
 export const twoStepEnableSchema = z.object({
   password: z
     .string()

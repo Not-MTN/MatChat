@@ -252,13 +252,44 @@ export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
 }
 
 /**
+ * The destination address of a change-email token, or null for an ordinary
+ * verification token.
+ *
+ * Read, not trusted: it only selects the copy on this page. Whether the link
+ * works is decided server-side by verifying the signature, and a forged token
+ * fails there no matter what this page guessed about it.
+ */
+function changeEmailTargetOf(token: string): string | null {
+  try {
+    const segment = token.split(".")[1];
+    if (!segment) return null;
+    const payload = JSON.parse(
+      // atob needs its input padded and de-url-safe'd; Buffer is not in browsers.
+      atob(segment.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(segment.length / 4) * 4, "="))
+    ) as { updateTo?: unknown };
+    return typeof payload.updateTo === "string" && payload.updateTo.includes("@")
+      ? payload.updateTo
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The email-verification landing page body.
  *
  * It verifies on mount (the token is only ever in the URL, and a page the user
  * has to click "verify" on is a page where half the links go unused), then offers
  * a resend when that fails.
+ *
+ * The same page also lands email-CHANGE links: opening one moves the login to
+ * the new address, so the copy names the consequence instead of the generic
+ * "confirmed". A resend is not offered for those — the resend endpoint mails
+ * the CURRENT address on file, which is exactly the address a change is moving
+ * away from, so it would send the wrong link to the wrong inbox.
  */
 export function VerifyEmailPanel({ token }: { token: string }) {
+  const changeTarget = token ? changeEmailTargetOf(token) : null;
   const [phase, setPhase] = useState<Phase>(token ? "busy" : "failed");
   const [message, setMessage] = useState(
     token ? "" : "This link is missing its token. Open it from the email we sent, or request a new one."
@@ -272,7 +303,11 @@ export function VerifyEmailPanel({ token }: { token: string }) {
       if (cancelled) return;
       if (result.ok) {
         setPhase("done");
-        setMessage("Email confirmed. You can close this tab.");
+        setMessage(
+          changeTarget
+            ? `Your login email is now ${changeTarget}. Sign in with it from now on — password resets go there too.`
+            : "Email confirmed. You can close this tab."
+        );
       } else {
         setPhase("failed");
         setMessage(result.error);
@@ -281,12 +316,18 @@ export function VerifyEmailPanel({ token }: { token: string }) {
     return () => {
       cancelled = true;
     };
+    // `changeTarget` is derived from `token`; listing it would re-run the spend.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   return (
     <div className="mt-6 space-y-4" data-flow="verify-email" data-phase={phase}>
       <FormMessage phase={phase === "busy" ? "idle" : phase} message={phase === "busy" ? "" : message} />
-      {phase === "busy" && <p className="text-sm text-mist">Confirming your address…</p>}
+      {phase === "busy" && (
+        <p className="text-sm text-mist">
+          {changeTarget ? "Moving your login to the new address…" : "Confirming your address…"}
+        </p>
+      )}
       {phase === "done" ? (
         <Link
           href="/"
@@ -295,7 +336,13 @@ export function VerifyEmailPanel({ token }: { token: string }) {
           Open MatChat
         </Link>
       ) : (
-        <ResendVerificationButton />
+        !changeTarget && <ResendVerificationButton />
+      )}
+      {phase !== "done" && phase !== "busy" && changeTarget && (
+        <p className="text-[13px] leading-snug text-mist">
+          This link is spent or expired. Request a fresh one from Settings → Privacy &amp; security →
+          Login email.
+        </p>
       )}
     </div>
   );

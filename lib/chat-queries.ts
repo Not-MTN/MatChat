@@ -1516,6 +1516,25 @@ export function useChangePassword() {
   });
 }
 
+export type ChangeEmailPayload = { newEmail: string; currentPassword: string };
+
+/**
+ * Start an email change. Mails a verification link to the NEW address; the
+ * login only moves when that link is opened, so there is nothing to refresh
+ * optimistically here — the profile is refetched so a completed change (made
+ * on another tab, or just now verified) shows up without a reload.
+ */
+export function useChangeEmail() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: ChangeEmailPayload) =>
+      postJson<{ ok: boolean; message?: string }>("/api/me/email", fields),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.me });
+    },
+  });
+}
+
 /** Sign one device/session out. Refreshes the session list on success. */
 export function useRevokeSession() {
   const queryClient = useQueryClient();

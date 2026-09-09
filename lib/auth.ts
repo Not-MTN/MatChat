@@ -8,6 +8,7 @@ import { sendEmail } from "@/lib/email";
 import {
   RESET_LINK_VALIDITY_MINUTES,
   VERIFICATION_LINK_VALIDITY_HOURS,
+  emailChangeVerificationEmail,
   passwordChangedEmail,
   passwordResetEmail,
   verificationEmail,
@@ -159,6 +160,56 @@ export function takeResetSendResult(userId: string): { ok: boolean; provider: st
   return entry;
 }
 
+/**
+ * Delivery outcome of the LAST email-change verification attempt per user,
+ * stamped by `sendVerificationEmail` below when the token it carries is a
+ * change-email token, and read once by the wrapper route that delegated to
+ * Better Auth (app/api/me/email/route.ts).
+ *
+ * Same reason as `resetSendResults` above: Better Auth runs the callback through
+ * a background-task wrapper that swallows delivery failures and still answers
+ * `{status:true}`, so without a stamp the route cannot tell \"the new inbox
+ * got its link\" from \"the mail provider is down\". Keyed by user id because
+ * one account can only have one change request in flight that matters — a
+ * second request supersedes the first, and so does its stamp.
+ */
+const changeEmailSendResults = new Map<string, { ok: boolean; provider: string | null; newEmail: string }>();
+
+/** Read-and-remove the change-email outcome stamped for this user, if any. */
+export function takeChangeEmailSendResult(
+  userId: string
+): { ok: boolean; provider: string | null; newEmail: string } | undefined {
+  const entry = changeEmailSendResults.get(userId);
+  changeEmailSendResults.delete(userId);
+  return entry;
+}
+
+/**
+ * The destination address of a change-email verification token, or null for an
+ * ordinary verification token.
+ *
+ * Better Auth funnels BOTH flows through the one `sendVerificationEmail`
+ * callback, so this is how the callback tells \"confirm this new account\" from
+ * \"move this account to a new address\" and picks the template that describes
+ * what the link actually does. The payload is read, not trusted: it only
+ * selects copy. Whether the link works is still decided by Better Auth when
+ * the token comes back, by verifying the signature this function never sees.
+ */
+function changeEmailTarget(token: string): string | null {
+  try {
+    const segment = token.split(".")[1];
+    if (!segment) return null;
+    const payload = JSON.parse(Buffer.from(segment, "base64url").toString("utf8")) as {
+      updateTo?: unknown;
+    };
+    return typeof payload.updateTo === "string" && payload.updateTo.includes("@")
+      ? payload.updateTo.toLowerCase()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export const auth = betterAuth({
   baseURL,
   secret: BETTER_AUTH_SECRET,
@@ -241,6 +292,12 @@ export const auth = betterAuth({
    * early, which is the accepted trade for not holding reusable secrets at
    * rest. Expiry is set generously because inboxes are slow, and it is bounded
    * because a JWT has no other invalidation path.
+   *
+   * This one callback also carries the email-CHANGE flow: when the token names
+   * a destination address (`updateTo`), the mail going out is the link that
+   * moves the account, so it gets the template that says exactly that — and
+   * its delivery outcome is stamped for the wrapper route, which must not
+   * report \"check your new inbox\" when nothing was sent.
    */
   emailVerification: {
     expiresIn: VERIFICATION_LINK_VALIDITY_HOURS * 60 * 60,
@@ -251,7 +308,10 @@ export const auth = betterAuth({
     autoSignInAfterVerification: true,
     async sendVerificationEmail({ user, token }) {
       const link = appUrl("/verify-email", { token });
-      const body = verificationEmail({ url: link, name: user.name ?? null });
+      const newEmail = changeEmailTarget(token);
+      const body = newEmail
+        ? emailChangeVerificationEmail({ url: link, newEmail, name: user.name ?? null })
+        : verificationEmail({ url: link, name: user.name ?? null });
       const result = await sendEmail({ to: user.email, ...body });
       if (!result.ok) {
         logger.error(
@@ -259,6 +319,9 @@ export const auth = betterAuth({
                   undefined,
                   { code: "mail_verification_undeliverable", provider: result.provider ?? "none" }
                 );
+      }
+      if (newEmail) {
+        changeEmailSendResults.set(user.id, { ok: result.ok, provider: result.provider, newEmail });
       }
     },
   },
@@ -309,6 +372,33 @@ export const auth = betterAuth({
   },
   plugins: [nextCookies()],
   user: {
+    /**
+     * Email change, via Better Auth's verified flow — and ONLY via our wrapper.
+     *
+     * `enabled` turns on the token machinery (a signed link to the NEW address
+     * that performs the move when opened, expiring with the verification
+     * window above). The raw HTTP endpoint it also opens
+     * (`POST /api/auth/change-email`) is refused in
+     * app/api/auth/[...all]/route.ts: it asks for nothing but a session, and a
+     * stolen cookie must not be enough to move the login — and with it every
+     * future password reset — to an attacker's inbox. The only caller is
+     * POST /api/me/email, which re-verifies the current password, rate limits
+     * per account, and notifies the old address.
+     *
+     * Two options are deliberately NOT set:
+     *   • `sendChangeEmailConfirmation` would require clicking a link in the
+     *     OLD inbox before the new address is even mailed. That proves control
+     *     of both addresses — and it strands everyone whose reason for changing
+     *     is losing the old one. The old address gets a tripwire notice instead
+     *     (see emailChangeRequestedEmail), while the change still completes
+     *     only after the new address proves itself.
+     *   • `updateEmailWithoutVerification` would let an unverified account move
+     *     to any address with no proof at all. Unverified accounts go through
+     *     the same new-address verification as everyone else.
+     */
+    changeEmail: {
+      enabled: true,
+    },
     // These are the public profile/identity columns on the `users` table. They
     // are declared here so Better Auth's model of the user (returned from
     // getSession / the session `user` object) includes them and won't treat

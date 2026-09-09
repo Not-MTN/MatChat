@@ -94,6 +94,14 @@ export const LIMITS = {
   signInIp: { windowSeconds: 60 * 60, max: 1200 },
   /** Password changes for one account. */
   passwordChange: { windowSeconds: 60 * 60, max: 10 },
+  /**
+   * Email-change requests for one account. Each attempt re-verifies the current
+   * password (a password oracle for a stolen session) and mails two inboxes, so
+   * the ceiling is tight: five tries an hour is plenty for someone who mistyped
+   * their new address twice, and useless for guessing or for spamming arbitrary
+   * inboxes with verification links.
+   */
+  emailChange: { windowSeconds: 60 * 60, max: 5 },
   /** Security operations: session revocation, two-step enable/disable/verify. */
   securityOp: { windowSeconds: 10 * 60, max: 30 },
   /** Account deletion attempts (each one re-checks a password). */
@@ -253,6 +261,7 @@ export const CREDENTIAL_LIMITS = new Set<LimitName>([
   "signInIp",
   "signUp",
   "passwordChange",
+  "emailChange",
   "securityOp",
   "accountDelete",
   // Recovery is the highest-value target in the app — a reset token is a

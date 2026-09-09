@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { parseQuietHours } from "@/lib/quiet-hours";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
-import { useMe, useUpdateMe, useUpdateSettings, useSessions, useRevokeSession, useChats } from "@/lib/chat-queries";
+import { useMe, useUpdateMe, useUpdateSettings, useSessions, useRevokeSession, useChats, useChangeEmail } from "@/lib/chat-queries";
 import { userLabel, type PrivacyScope, PRIVACY_LABELS, DEFAULT_PRIVACY } from "@/lib/chat-format";
 import { signOut } from "@/lib/auth-client";
 import { Avatar } from "@/components/ui/Avatar";
@@ -791,6 +791,192 @@ function ThemesPage() {
   );
 }
 
+/**
+ * The login email, and the flow that moves it.
+ *
+ * This used to be a read-only box — and before that, an editable box whose
+ * value went only into device-local preferences while the database kept the old
+ * address, which is how an account ends up with a login its owner no longer
+ * recognises. The change below is real: the new address is checked for
+ * availability, the current password is re-verified, and the move completes
+ * only after the new inbox proves itself via the mailed link. Until then the
+ * old address keeps signing in, which the copy states plainly so nobody waits
+ * on a change that has not happened yet.
+ */
+function LoginEmailSection({ email }: { email: string }) {
+  const changeEmail = useChangeEmail();
+  const [open, setOpen] = useState(false);
+  const [newEmail, setNewEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [avail, setAvail] = useState<boolean | null>(null);
+  const [verified, setVerified] = useState<boolean | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/me/email-verification", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => {
+        if (alive && body && typeof body.verified === "boolean") setVerified(body.verified);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const checkAvail = async (value: string) => {
+    const v = value.trim().toLowerCase();
+    if (!v || !v.includes("@") || v === email.trim().toLowerCase()) {
+      setAvail(null);
+      return;
+    }
+    const res = await fetch(`/api/users/availability?email=${encodeURIComponent(v)}`);
+    const body = await res.json().catch(() => null);
+    setAvail(body?.email?.available ?? null);
+  };
+
+  const submit = () => {
+    const v = newEmail.trim().toLowerCase();
+    if (!v || !password) return;
+    changeEmail.mutate(
+      { newEmail: v, currentPassword: password },
+      {
+        onSuccess: (res) => {
+          setDone(
+            res.message ??
+              `A verification link is on its way to ${v}. Your login stays ${email} until you open it.`
+          );
+          setPassword("");
+          setAvail(null);
+        },
+        onError: (err) => {
+          toast.error((err as Error)?.message || "Couldn't start the email change");
+        },
+      }
+    );
+  };
+
+  const sameAsCurrent =
+    newEmail.trim().toLowerCase() !== "" &&
+    newEmail.trim().toLowerCase() === email.trim().toLowerCase();
+  const canSubmit =
+    !changeEmail.isPending &&
+    newEmail.trim().length > 3 &&
+    newEmail.includes("@") &&
+    !sameAsCurrent &&
+    avail !== false &&
+    password.length > 0;
+
+  return (
+    <div>
+      <Field label="Login email">
+        <div className="flex items-center gap-2">
+          <input value={email} readOnly disabled className="mc-input opacity-70" aria-describedby="login-email-hint" />
+          {verified === true && (
+            <span className="shrink-0 rounded-md bg-online/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-online">
+              Verified
+            </span>
+          )}
+          {verified === false && (
+            <span className="shrink-0 rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-accent">
+              Unverified
+            </span>
+          )}
+        </div>
+      </Field>
+      <p id="login-email-hint" className="mt-1 px-1 text-xs leading-snug text-fog">
+        This is the address you sign in with, and the only address password-reset links can be
+        sent to.
+      </p>
+
+      {done ? (
+        <div role="status" className="mt-2 rounded-xl border border-accent/25 bg-accent/10 px-3 py-2.5 text-[13px] leading-snug text-ink">
+          {done}
+          <button
+            onClick={() => {
+              setDone(null);
+              setOpen(false);
+              setNewEmail("");
+            }}
+            className="mt-1 block text-xs font-semibold text-accent"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : !open ? (
+        <button
+          onClick={() => setOpen(true)}
+          className="mt-2 w-full rounded-xl border border-line py-2 text-sm font-semibold text-ink hover:bg-hover"
+        >
+          Change login email
+        </button>
+      ) : (
+        <div className="mt-2 space-y-2 rounded-xl border border-line bg-canvas p-3">
+          <Field label="New email">
+            <input
+              type="email"
+              value={newEmail}
+              onChange={(e) => {
+                setNewEmail(e.target.value);
+                void checkAvail(e.target.value);
+              }}
+              autoComplete="email"
+              className="mc-input"
+              placeholder="you@new-address.com"
+            />
+            {sameAsCurrent && (
+              <p className="mt-1 text-xs text-fog">This is already your login email.</p>
+            )}
+            {!sameAsCurrent && avail === false && (
+              <p className="mt-1 text-xs text-danger">That email is already in use.</p>
+            )}
+            {!sameAsCurrent && avail === true && (
+              <p className="mt-1 text-xs text-online">Available — we will mail it a confirmation link.</p>
+            )}
+          </Field>
+          <Field label="Current password">
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+              className="mc-input"
+              placeholder="Confirm it is you"
+            />
+          </Field>
+          <p className="px-1 text-xs leading-snug text-fog">
+            Your login stays {email} until the new address is verified. A notice goes to this
+            address as well, so a change you did not ask for is visible while it can still be
+            stopped.
+          </p>
+          <div className="flex gap-2">
+            <button
+              onClick={() => {
+                setOpen(false);
+                setNewEmail("");
+                setPassword("");
+                setAvail(null);
+              }}
+              disabled={changeEmail.isPending}
+              className="flex-1 rounded-xl py-2 text-sm text-mist hover:bg-hover-2 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={submit}
+              disabled={!canSubmit}
+              className="flex-1 rounded-xl bg-accent py-2 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              {changeEmail.isPending ? "Sending…" : "Send confirmation link"}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PrivacyPage({
   onOpenSecurity,
   onBlocked,
@@ -899,30 +1085,7 @@ function PrivacyPage({
             a checkbox, and out of scope here.
           */}
           <div className="border-t border-line/60 px-4 py-3">
-            <Field label="Login email">
-              {/*
-                Read-only ON PURPOSE. This used to be an editable text box, but
-                its value went only into device-local preferences — nothing
-                ever updated the account. That is how an account ends up with
-                an email the owner no longer recognises: the field looked like
-                it changed your login, the database kept the old address, and
-                password resets (which can only go to the address on file)
-                silently went nowhere. The account email is an identity
-                credential; showing it read-only from the server is the honest
-                version of this control.
-              */}
-              <input
-                value={me?.email ?? ""}
-                readOnly
-                disabled
-                className="mc-input opacity-70"
-                aria-describedby="login-email-hint"
-              />
-            </Field>
-            <p id="login-email-hint" className="mt-1 px-1 text-xs leading-snug text-fog">
-              This is the address you sign in with, and the only address password-reset links can be
-              sent to. It is stored on your account and cannot be changed in the app.
-            </p>
+            <LoginEmailSection email={me?.email ?? ""} />
           </div>
           <button onClick={onBlocked} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-ink hover:bg-hover">
             Blocked users <ChevronGlyph />

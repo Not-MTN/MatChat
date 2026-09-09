@@ -5686,6 +5686,7 @@ async function main() {
       "npm run verify\n",
       "npm run verify:ui",
       "npm run verify:auth",
+      "npm run verify:email-change",
       "npm run audit:routes",
       "npm run audit:security",
       "npm run build",

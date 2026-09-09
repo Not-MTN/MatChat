@@ -166,3 +166,88 @@ export function passwordChangedEmail(params: { name?: string | null; when?: Date
     }),
   };
 }
+
+/**
+ * Sent to the NEW address when the owner asks to change their login email.
+ *
+ * Clicking the link is what performs the change (Better Auth's
+ * `change-email-verification` token), so the copy states the consequence
+ * plainly: until this link is opened, the old address stays the login and
+ * keeps receiving password resets. A recipient who never asked for this learns
+ * from the first sentence that someone typed their address into someone else's
+ * account settings — and that ignoring the message leaves nothing changed.
+ */
+export function emailChangeVerificationEmail(params: {
+  url: string;
+  newEmail: string;
+  name?: string | null;
+}) {
+  const url = safeActionUrl(params.url);
+  const hello = params.name?.trim() ? `Hi ${params.name.trim()},` : "Hi,";
+  return {
+    subject: `Confirm your new ${APP_NAME} login email`,
+    text: [
+      `${hello}`,
+      "",
+      `Someone — hopefully you — asked to make ${params.newEmail} the login email`,
+      `for a ${APP_NAME} account. Opening the link below moves the account to this`,
+      `address; until then nothing has changed. The link expires in ${VERIFICATION_LINK_VALIDITY_HOURS} hours.`,
+      "",
+      url ?? "(open the MatChat app to request a new link)",
+      "",
+      "If this wasn't you, just ignore this message — no account of yours is",
+      "affected, and the address stays with its current owner.",
+      "",
+      replyFooter(),
+    ].join("\n"),
+    html: layout({
+      heading: "Confirm your new login email",
+      intro: `${escapeHtml(hello)} Someone — hopefully you — asked to make <strong>${escapeHtml(params.newEmail)}</strong> the login email for a ${APP_NAME} account. Opening the link below moves the account to this address; until then nothing has changed. The link expires in ${VERIFICATION_LINK_VALIDITY_HOURS} hours.`,
+      actionLabel: "Make this my login email",
+      actionUrl: url,
+      note: "If this wasn't you, just ignore this message — no account of yours is affected, and the address stays with its current owner.",
+    }),
+  };
+}
+
+/**
+ * Sent to the OLD address the moment an email change is requested.
+ *
+ * This is the takeover tripwire for the change flow: whoever holds the current
+ * login email must learn that a move away from it was started, while the move
+ * is still only a link sitting in someone else's inbox. It names the
+ * destination so the owner can tell \"my new address\" from \"an attacker's
+ * address\" at a glance, and it says what still has to happen (the new address
+ * must be verified) so a worried reader knows the account is not gone yet.
+ */
+export function emailChangeRequestedEmail(params: {
+  newEmail: string;
+  name?: string | null;
+  when?: Date;
+}) {
+  const when = (params.when ?? new Date()).toISOString().replace("T", " ").slice(0, 16);
+  return {
+    subject: `Your ${APP_NAME} login email change was requested`,
+    text: [
+      "Someone asked to change the login email on your account.",
+      "",
+      `Time (UTC): ${when}`,
+      `Requested new address: ${params.newEmail}`,
+      "",
+      "Nothing has changed yet — the move completes only after the new address",
+      "is verified by opening the link sent to it. Your current address still",
+      "signs you in and still receives password resets.",
+      "",
+      "If this was you, open the link in your new inbox to finish.",
+      "If it wasn't, change your password immediately from Settings → Security",
+      "and remove any devices you do not recognise.",
+      "",
+      replyFooter(),
+    ].join("\n"),
+    html: layout({
+      heading: "Login email change requested",
+      intro: `Someone asked to change the login email on your account to <strong>${escapeHtml(params.newEmail)}</strong> at ${escapeHtml(when)} UTC. Nothing has changed yet — the move completes only after the new address is verified, and this address still signs you in.`,
+      note: "If this was you, open the link in your new inbox to finish. If it wasn't, change your password immediately from Settings → Security.",
+    }),
+  };
+}

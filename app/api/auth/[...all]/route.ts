@@ -79,6 +79,20 @@ export async function GET(req: NextRequest): Promise<NextResponse | Response> {
 export async function POST(req: NextRequest): Promise<NextResponse | Response> {
   enterRequestScope(req);
   try {
+    // Better Auth's own change-email endpoint is enabled for its token machinery
+    // (see `user.changeEmail` in lib/auth.ts) but must never be reachable over
+    // HTTP: it asks for nothing but a session, and a stolen cookie must not be
+    // enough to move the login — and with it every future password reset — to an
+    // attacker's inbox. The only path is POST /api/me/email, which re-verifies
+    // the current password, rate limits per account, and notifies the old
+    // address. Server-side callers (that route) use `auth.api.changeEmail`
+    // directly and never pass through here.
+    if (new URL(req.url).pathname.endsWith("/change-email")) {
+      return NextResponse.json(
+        { error: "Changing your login email requires password confirmation. Use /api/me/email." },
+        { status: 403, headers: NO_STORE }
+      );
+    }
     const limited = await enforceAuthRateLimit(req);
     // Wrapped too: a 429 or a fail-closed 503 with no cache directive is a body a
     // shared proxy is free to store and then serve to everyone else on that route

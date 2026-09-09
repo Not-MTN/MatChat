@@ -173,12 +173,15 @@ export function takeResetSendResult(userId: string): { ok: boolean; provider: st
  * one account can only have one change request in flight that matters — a
  * second request supersedes the first, and so does its stamp.
  */
-const changeEmailSendResults = new Map<string, { ok: boolean; provider: string | null; newEmail: string }>();
+const changeEmailSendResults = new Map<
+  string,
+  { ok: boolean; provider: string | null; newEmail: string; retryable: boolean }
+>();
 
 /** Read-and-remove the change-email outcome stamped for this user, if any. */
 export function takeChangeEmailSendResult(
   userId: string
-): { ok: boolean; provider: string | null; newEmail: string } | undefined {
+): { ok: boolean; provider: string | null; newEmail: string; retryable: boolean } | undefined {
   const entry = changeEmailSendResults.get(userId);
   changeEmailSendResults.delete(userId);
   return entry;
@@ -321,7 +324,15 @@ export const auth = betterAuth({
                 );
       }
       if (newEmail) {
-        changeEmailSendResults.set(user.id, { ok: result.ok, provider: result.provider, newEmail });
+        changeEmailSendResults.set(user.id, {
+          ok: result.ok,
+          provider: result.provider,
+          newEmail,
+          // Only meaningful when `ok` is false: false = the provider rejected
+          // the deployment's credentials/sender, so the wrapper route tells
+          // the user "this needs an administrator" instead of "try again".
+          retryable: result.ok ? true : result.retryable,
+        });
       }
     },
   },

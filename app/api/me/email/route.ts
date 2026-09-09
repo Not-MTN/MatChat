@@ -113,7 +113,16 @@ export async function POST(req: NextRequest) {
   }
   if (!stamp.ok) {
     return NextResponse.json(
-      { error: "The verification email could not be sent. Please try again." },
+      {
+        error: stamp.retryable
+          ? "The verification email could not be sent. Please try again."
+          : // Not a transient failure: the provider looked at this deployment's
+            // credentials and refused them (e.g. Gmail SMTP 535 "Invalid
+            // login"). Retrying will keep failing until an operator fixes the
+            // EMAIL_* configuration, so say that instead of sending the user
+            // into a retry loop.
+            "The mail service is rejecting this server's sending credentials, so the verification email was not sent. This is a server configuration problem — retrying will not help.",
+      },
       { status: 502 }
     );
   }

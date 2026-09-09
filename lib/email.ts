@@ -48,8 +48,10 @@ export type EmailSendResult =
   | { ok: true; provider: EmailProviderName }
   /**
    * `retryable` separates "the provider hiccuped, the user should try again"
-   * from "this deployment has no mail configured, retrying is pointless".
-   * Callers surface both to the user; only the first one says "try again".
+   * from "the message will keep failing until an operator changes something" —
+   * no provider configured, or a provider that rejected the credentials/sender
+   * outright. Callers surface both to the user; only the first one says "try
+   * again".
    */
   | { ok: false; provider: EmailProviderName | null; reason: string; retryable: boolean };
 
@@ -113,6 +115,40 @@ async function postJson(
 function providerError(text: string): string {
   const oneLine = text.replace(/\s+/g, " ").trim();
   return oneLine.slice(0, 200) || "the provider gave no detail";
+}
+
+/**
+ * Is this failure worth retrying, or is it a rejection that will repeat until
+ * an operator fixes the configuration? Defaults to retryable (a network blip,
+ * a provider outage, a 429 quota) — the false cases are the ones where a
+ * provider has looked at our credentials and said no:
+ *
+ *   • Gmail SMTP answering 535/5.7.x to AUTH ("Invalid login", "Username and
+ *     Password not accepted", "Please log in via your web browser"). That is
+ *     Google rejecting the GMAIL_USER / GMAIL_APP_PASSWORD pair — retrying
+ *     cannot succeed until the env vars (or the Google account) change.
+ *   • HTTP providers answering 4xx other than 429 — a revoked API key, an
+ *     unverified `EMAIL_FROM` domain, a blocked sender. Same conclusion.
+ */
+function failureRetryable(reason: string): boolean {
+  const low = reason.toLowerCase();
+  if (
+    /invalid login/.test(low) ||
+    /username and password not accepted/.test(low) ||
+    /application-specific password required/.test(low) ||
+    /please log in via your web browser/.test(low) ||
+    /5\.7\.8/.test(low) ||
+    /5\.7\.14/.test(low)
+  ) {
+    return false;
+  }
+  // HTTP providers throw "… responded <status>: …" (see each provider above).
+  const status = low.match(/responded (\d{3})/)?.[1];
+  if (status) {
+    const code = Number(status);
+    if (code >= 400 && code < 500 && code !== 429) return false;
+  }
+  return true;
 }
 
 const resend: EmailProvider = {
@@ -358,8 +394,18 @@ export async function sendEmail(message: EmailMessage): Promise<EmailSendResult>
     return { ok: true, provider: provider.name };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    logger.error("email delivery failed", undefined, { code: "mail_send_failed", provider: provider.name, subject: message.subject, reason });
-    return { ok: false, provider: provider.name, reason, retryable: true };
+    const retryable = failureRetryable(reason);
+    logger.error("email delivery failed", undefined, {
+      code: "mail_send_failed",
+      provider: provider.name,
+      subject: message.subject,
+      reason,
+      // False = a credentials/sender rejection: retrying is pointless until
+      // the operator changes the configuration. Lets the operator tell "mail
+      // is down, retry" apart from "mail is misconfigured, fix it" at a glance.
+      retryable,
+    });
+    return { ok: false, provider: provider.name, reason, retryable };
   }
 }
 

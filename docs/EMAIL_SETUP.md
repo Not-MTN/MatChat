@@ -235,6 +235,98 @@ Every one of these fails **closed**: if the counter table cannot be read, the
 request is refused with 503. A user retries a minute later; an attacker does not
 get an unmetered window.
 
+## Troubleshooting: the provider rejects the send
+
+Every send outcome lands in the Vercel runtime logs as one of three lines:
+
+| Log line | Meaning |
+| --- | --- |
+| `info … mail_sent` | The provider accepted the message. Nothing else to check. |
+| `error … mail_send_failed` + `provider` + `reason` | The provider refused or the transport failed. The `reason` is the provider's own words, cut to 200 chars. The log entry also carries `retryable: false` when the provider rejected the credentials/sender outright (see below) — that is the "stop retrying, fix the configuration" signal. |
+| `error … mail_reset_undeliverable` / `mail_verification_undeliverable` | The same failure, logged from the Better Auth callback that handles reset / verification mail. |
+
+The request itself then answers truthfully where the code stamps the delivery
+outcome: the change-email screen (`POST /api/me/email`) returns 502 and the
+forgot-password form returns 503 with `RESET_EMAIL_NOT_SENT`. A **successful**
+send that never arrives (spam folder, provider throttling, a typo in the
+recipient's address) shows none of these — check the inbox first, then the
+provider's own dashboard.
+
+### Gmail says `Invalid login: 535-5.7.8 Username and Password not accepted`
+
+The full log reason reads:
+
+```
+Invalid login: 535-5.7.8 Username and Password not accepted. … https://support.google.com/mail/?p=BadCredentials
+```
+
+That is Google rejecting the SMTP login itself — the TLS connection succeeded, and
+the server refused the `GMAIL_USER` / `GMAIL_APP_PASSWORD` pair. Retrying the flow
+cannot succeed until the credentials change. The usual causes, in order of
+likelihood:
+
+1. **`GMAIL_APP_PASSWORD` is the account's normal password, or an app password
+   that was revoked.** App passwords stop working the moment 2-Step Verification
+   is switched off (or back on), the account password changes, or Google
+   invalidates them after a security event. Rotate it: Google Account →
+   Security → 2-Step Verification (must be **on**) → App passwords → create one
+   named `MatChat`.
+2. **`GMAIL_USER` is not the account the app password was created on** — a typo,
+   or the password was generated on a different Google account than the one in
+   the env var. The SMTP login user and the app password owner must be the same
+   account; `EMAIL_FROM` must be that account or one of its "Send mail as"
+   aliases.
+3. **Google is blocking the sign-in as suspicious.** Brand-new accounts and
+   first-time logins from a datacenter IP are often refused until the account is
+   unlocked. Sign in to the account in a browser, open
+   <https://accounts.google.com/DisplayUnlockCaptcha> and retry — it can take up
+   to an hour to take effect. Check the account's security alerts
+   (<https://myaccount.google.com/security-notifications>) and the inbox for a
+   "sign-in attempt blocked" notice.
+
+To fix it: create a fresh app password (step 1), update `GMAIL_APP_PASSWORD`
+(and verify `GMAIL_USER` / `EMAIL_FROM`) in Vercel → Project → Settings →
+Environment Variables, save (Vercel redeploys), then confirm with a real send
+rather than clicking through the UI again:
+
+```bash
+cd <this repo>   # uses the repo's nodemailer
+GMAIL_USER=your-matchat-email@gmail.com \
+GMAIL_APP_PASSWORD="abcd efgh ijkl mnop" \
+node -e '
+  const nodemailer = require("nodemailer");
+  const t = nodemailer.createTransport({ host: "smtp.gmail.com", port: 465,
+    secure: true,
+    auth: { user: process.env.GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD } });
+  t.sendMail({ from: `MatChat <${process.env.GMAIL_USER}>`,
+    to: "you@your-own-inbox.com", subject: "MatChat SMTP test",
+    text: "If you can read this, the app password works." })
+   .then(() => { console.log("SMTP OK"); process.exit(0); })
+   .catch((e) => { console.error("SMTP FAILED:", e.response || e.message); process.exit(1); });
+'
+```
+
+The app logs `mail_sent` only when the provider accepted the message, so after
+redeploying, one more attempt from the app plus a `mail_sent` line in the logs is
+the end-to-end proof.
+
+### HTTP providers: 401/403 is a key problem, 422/403-on-send is a sender problem
+
+Resend / Postmark / SendGrid answer 4xx (never 5xx) when the request is *understood
+but refused*: a revoked or mistyped API key (401/403), or an unverified
+`EMAIL_FROM` domain/sender signature (403/422). Those are configuration
+failures — the app logs them with `retryable: false` and the change-email screen
+says "this is a server configuration problem" instead of "try again". Re-check
+the key and that `EMAIL_FROM` matches what is verified at the provider.
+
+### Diagnostics endpoint
+
+`GET /api/health` with `x-health-token: $HEALTH_REPORT_TOKEN` (or outside
+production) reports `diagnostics.email`: which provider would be used, whether
+`EMAIL_FROM` is set, and why mail is disabled when it is. It reports *presence*,
+not validity — a wrong app password still shows `configured: true`, so a live
+`535` needs the log line or the SMTP test above, not the health endpoint.
+
 ## Checking a deployment in five minutes
 
 ```bash

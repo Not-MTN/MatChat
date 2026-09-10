@@ -3,8 +3,10 @@
  *
  * This module must stay free of database and server-only imports: both the API
  * layer (lib/queries.ts) and client components import it, so anything here ends
- * up in the browser bundle.
+ * up in the browser bundle. `@/lib/message-entities` qualifies — it is pure
+ * tokenization with no server imports.
  */
+import { plainTextOf } from "@/lib/message-entities";
 
 export interface ChatPeer {
   id: string;
@@ -248,8 +250,10 @@ export function lastMessagePreview(
     return last.isMine ? `You: ${timed}` : timed;
   }
 
+  // Markers are stripped and spoiler content is replaced, so a preview never
+  // prints `**bold**` or leaks `||hidden||` onto a lock screen or chat-list row.
   const body = last.content?.trim()
-    ? last.content.replace(/\s+/g, " ").trim()
+    ? plainTextOf(last.content).replace(/\s+/g, " ").trim()
     : mediaLabel(last.type);
   if (!body) return null;
 

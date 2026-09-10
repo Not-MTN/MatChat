@@ -33,6 +33,12 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   Channel info (add/remove subscribers, rename) and unsubscribe at any time.
   Subscriber posting is blocked server-side.
 - Replies, edits, soft-delete, emoji **reactions**, categorized/searchable emoji picker
+- **Rich text** inline in any message: `**bold**`, `__italic__`, `~~strikethrough~~`,
+  `` `code` `` and `||spoiler||` (tap to reveal). Spoiler text is sealed out of the
+  chat-list preview, push previews and search results — the surfaces without the
+  reveal interaction — while mentions and links inside a formatted span still resolve
+- **Drafts**: your un-sent text follows you across chats, tabs and devices — it loads
+  back into the composer and autosaves as you type
 - **Threads**: "Reply in thread" from a message's ⋯ menu (or the chip under a message
   that already has one) opens a panel with the root at the top and its replies below,
   and you answer there. Threads are one level deep — a reply to a reply joins the

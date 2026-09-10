@@ -32,6 +32,25 @@ const ENTITY_RE = new RegExp(
 );
 
 /**
+ * Inline formatting spans: an opener, some non-empty single-line content, and
+ * the SAME delimiter closing it (the backreference is what stops `**a__` from
+ * being read as bold). Lazy so the closest closer wins, and newline-free so a
+ * stray `**` on one line cannot swallow the rest of the message.
+ *
+ * `**`, `__`, `~~` and `||` are unambiguous delimiters; `` ` `` is a single
+ * backtick, which is the Telegram-style inline-code marker.
+ */
+const FORMAT_RE = /(\*\*|__|~~|\|\||`)([^\n]+?)\1/g;
+
+const FORMAT_KIND: Record<string, "bold" | "italic" | "strike" | "code" | "spoiler"> = {
+  "**": "bold",
+  __: "italic",
+  "~~": "strike",
+  "`": "code",
+  "||": "spoiler",
+};
+
+/**
  * Schemes MatChat will ever turn into a clickable element.
  *
  * Everything else — `javascript:`, `data:`, `vbscript:`, `file:`, custom app
@@ -88,7 +107,29 @@ export type EntityToken =
       url: string;
       /** Host as the browser will resolve it (punycode for IDN, lower-cased). */
       host: string;
-    };
+    }
+  /**
+   * Inline formatting, written in the Telegram-style markers the app's users
+   * expect: `**bold**`, `__italic__`, `~~strike~~`, `` `code` `` and
+   * `||spoiler||`.
+   *
+   * `value` is the whole span INCLUDING its markers, so joining every token's
+   * `value` still reproduces the input exactly (the lossless invariant the rest
+   * of this module — and scripts/verify.ts — depends on). `inner` is the span's
+   * content tokenized again, so a mention or a link INSIDE a bold span still
+   * resolves: `**ping @bob**` is bold AND notifies bob.
+   */
+  | { kind: "bold"; value: string; inner: EntityToken[] }
+  | { kind: "italic"; value: string; inner: EntityToken[] }
+  | { kind: "strike"; value: string; inner: EntityToken[] }
+  | { kind: "code"; value: string; inner: EntityToken[] }
+  /**
+   * A tap-to-reveal span. The inner text is withheld from the chat-list preview,
+   * push previews, search-result text and (when it exists) chat export — every
+   * surface that shows the message without the reveal interaction — via
+   * `plainTextOf`.
+   */
+  | { kind: "spoiler"; value: string; inner: EntityToken[] };
 
 /**
  * Characters that end a sentence more often than they appear inside a URL.
@@ -228,27 +269,67 @@ export function safeLinkUrl(
  * for mentions — so `https://x.io/@bob` never pings bob, but a bare "@bob" in
  * the same message still does.
  */
-export function tokenizeMessage(text: string): EntityToken[] {
+/**
+ * Mentions and hashtags inside a run of plain text, appended to `tokens`.
+ *
+ * Hoisted out of `tokenizeMessage` because formatting spans recurse into their
+ * inner text, and a mention inside `**@bob**` must resolve exactly like a bare
+ * `@bob` — one implementation, called from every depth.
+ */
+function pushEntities(segment: string, tokens: EntityToken[]): void {
+  let pos = 0;
+  for (const match of segment.matchAll(ENTITY_RE)) {
+    const [, lead, sigil, word] = match;
+    const start = (match.index ?? 0) + lead.length;
+    if (start > pos) tokens.push({ kind: "text", value: segment.slice(pos, start) });
+    const value = `${sigil}${word}`;
+    tokens.push(
+      sigil === "@"
+        ? { kind: "mention", value, username: word.toLowerCase() }
+        : { kind: "hashtag", value, tag: word.toLowerCase() }
+    );
+    pos = start + value.length;
+  }
+  if (pos < segment.length) tokens.push({ kind: "text", value: segment.slice(pos) });
+}
+
+/**
+ * Split message text into plain runs and entity tokens, in order.
+ *
+ * Returns tokens rather than markup so the renderer stays in the component
+ * layer and this module can be used on the server too.
+ *
+ * Order of work: links first, then formatting and entities in the leftovers. A
+ * candidate that turns out not to be clickable is emitted as text and its
+ * contents are still scanned for mentions — so `https://x.io/@bob` never pings
+ * bob, but a bare "@bob" in the same message still does. Formatting spans wrap
+ * their inner text and re-tokenize it (bounded: `depth` stops nesting after one
+ * level), so `**@bob**` is both bold and a mention.
+ */
+export function tokenizeMessage(text: string, depth = 0): EntityToken[] {
   const tokens: EntityToken[] = [];
   let cursor = 0;
 
-  // Mentions/hashtags are only ever looked for in runs that are not links, so
-  // the link pass has to come first (see the header comment).
-  const pushEntities = (segment: string) => {
-    let pos = 0;
-    for (const match of segment.matchAll(ENTITY_RE)) {
-      const [, lead, sigil, word] = match;
-      const start = (match.index ?? 0) + lead.length;
-      if (start > pos) tokens.push({ kind: "text", value: segment.slice(pos, start) });
-      const value = `${sigil}${word}`;
-      tokens.push(
-        sigil === "@"
-          ? { kind: "mention", value, username: word.toLowerCase() }
-          : { kind: "hashtag", value, tag: word.toLowerCase() }
-      );
-      pos = start + value.length;
+  // Mentions/hashtags/formatting are only ever looked for in runs that are not
+  // links, so the link pass has to come first (see the header comment).
+  const pushSegment = (segment: string) => {
+    if (depth >= 2) {
+      // One level of nesting is enough; deeper stacks of markers are rendered
+      // as their inner tokens without honouring another layer of delimiters.
+      pushEntities(segment, tokens);
+      return;
     }
-    if (pos < segment.length) tokens.push({ kind: "text", value: segment.slice(pos) });
+    let pos = 0;
+    for (const match of segment.matchAll(FORMAT_RE)) {
+      const before = segment.slice(pos, match.index ?? 0);
+      if (before) pushEntities(before, tokens);
+      const full = match[0];
+      const inner = match[2] ?? "";
+      const kind = FORMAT_KIND[match[1]!];
+      tokens.push({ kind, value: full, inner: tokenizeMessage(inner, depth + 1) });
+      pos = (match.index ?? 0) + full.length;
+    }
+    if (pos < segment.length) pushEntities(segment.slice(pos), tokens);
   };
 
   for (const match of text.matchAll(URL_RE)) {
@@ -262,13 +343,54 @@ export function tokenizeMessage(text: string): EntityToken[] {
     if (!parsed) continue; // not clickable: the entity pass will render it as text
 
     const start = (match.index ?? 0) + lead.length;
-    if (start > cursor) pushEntities(text.slice(cursor, start));
+    if (start > cursor) pushSegment(text.slice(cursor, start));
     tokens.push({ kind: "link", value: trimmed, url: parsed.url, host: parsed.host });
     cursor = start + trimmed.length;
   }
 
-  if (cursor < text.length) pushEntities(text.slice(cursor));
+  if (cursor < text.length) pushSegment(text.slice(cursor));
   return mergeAdjacentText(tokens);
+}
+
+/** Every token in `tokens`, recursing into formatting spans' inner text. */
+function* walkTokens(tokens: EntityToken[]): Iterable<EntityToken> {
+  for (const token of tokens) {
+    yield token;
+    if ("inner" in token) yield* walkTokens(token.inner);
+  }
+}
+
+/**
+ * The text with formatting markers removed and spoiler content replaced by the
+ * literal word "Spoiler".
+ *
+ * This is the one function every surface that shows a message WITHOUT the
+ * reveal interaction must go through — chat-list previews, push previews,
+ * search-result text and chat export — so `||guess what I know||` can never
+ * appear on a lock screen or in a file someone forwards.
+ */
+export function plainTextOf(text: string | null | undefined): string {
+  if (!text) return "";
+  let out = "";
+  // Deliberately NOT the walkTokens helper: a spoiler's inner text must not be
+  // reached here (that is the whole point), while mentions/hashtags/links inside
+  // a spoiler DO have to resolve for notifications and rendering. Two different
+  // walks, one rule each.
+  const walk = (tokens: EntityToken[]): void => {
+    for (const token of tokens) {
+      if (token.kind === "spoiler") {
+        out += "Spoiler";
+        continue;
+      }
+      if ("inner" in token) {
+        walk(token.inner);
+        continue;
+      }
+      out += token.value;
+    }
+  };
+  walk(tokenizeMessage(text));
+  return out;
 }
 
 /**
@@ -295,7 +417,7 @@ function mergeAdjacentText(tokens: EntityToken[]): EntityToken[] {
 export function linksIn(text: string | null | undefined): string[] {
   if (!text) return [];
   const found = new Set<string>();
-  for (const token of tokenizeMessage(text)) {
+  for (const token of walkTokens(tokenizeMessage(text))) {
     if (token.kind === "link") found.add(token.url);
   }
   return [...found];
@@ -306,12 +428,14 @@ export function linksIn(text: string | null | undefined): string[] {
  *
  * Callers must still resolve these against the chat's actual membership — a
  * mention of someone who is not in the room is just text, and treating it as a
- * notification target would let anyone ping any user by name.
+ * notification target would let anyone ping any user by name. A mention inside
+ * a formatting span (`**@bob**`) counts too, so bold text cannot be used to
+ * dodge a notification.
  */
 export function mentionedUsernames(text: string | null | undefined): string[] {
   if (!text) return [];
   const found = new Set<string>();
-  for (const token of tokenizeMessage(text)) {
+  for (const token of walkTokens(tokenizeMessage(text))) {
     if (token.kind === "mention") found.add(token.username);
   }
   return [...found];
@@ -321,7 +445,7 @@ export function mentionedUsernames(text: string | null | undefined): string[] {
 export function hashtagsIn(text: string | null | undefined): string[] {
   if (!text) return [];
   const found = new Set<string>();
-  for (const token of tokenizeMessage(text)) {
+  for (const token of walkTokens(tokenizeMessage(text))) {
     if (token.kind === "hashtag") found.add(token.tag);
   }
   return [...found];

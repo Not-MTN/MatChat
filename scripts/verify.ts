@@ -131,7 +131,7 @@ import {
   draftSchema,
 } from "../lib/validation";
 import { readBody, readQuery } from "../lib/api";
-import { hashtagsIn, mentionedUsernames, tokenizeMessage } from "../lib/message-entities";
+import { hashtagsIn, mentionedUsernames, plainTextOf, tokenizeMessage } from "../lib/message-entities";
 import {
   enforceAuthRateLimit,
   isCredentialEndpoint,
@@ -2398,6 +2398,61 @@ async function main() {
       .from(schema.drafts)
       .where(eq(schema.drafts.chatId, draftChat.id));
     check(remaining.length === 0, "deleting the chat removes its drafts (FK cascade)");
+  }
+
+  // ══ 5o. RICH TEXT ══════════════════════════════════════════════════════════
+  // Inline formatting is rendered from the same tokenizer that extracts
+  // mentions, so the two can never disagree — and spoiler text must stay sealed
+  // on every surface that lacks the tap-to-reveal interaction.
+  section("5o. Rich text: formatting tokens, spoilers sealed in previews");
+  {
+    const kindsOf = (t: string) => tokenizeMessage(t).map((x) => x.kind);
+    const hasKind = (tokens: ReturnType<typeof tokenizeMessage>, kind: string, depth = 0): boolean => {
+      for (const t of tokens) {
+        if (t.kind === kind) return true;
+        if ("inner" in t && depth < 4 && hasKind(t.inner, kind, depth + 1)) return true;
+      }
+      return false;
+    };
+
+    check(kindsOf("**bold**").join(",") === "bold", "`**bold**` is a single bold token");
+    check(kindsOf("__ital__").join(",") === "italic", "`__ital__` is a single italic token");
+    check(kindsOf("~~strike~~").join(",") === "strike", "`~~strike~~` is a single strike token");
+    check(kindsOf("`code`").join(",") === "code", "a backtick span is a single code token");
+    check(kindsOf("||hidden||").join(",") === "spoiler", "`||hidden||` is a single spoiler token");
+    check(kindsOf("a **b** c").join(",") === "text,bold,text", "formatting sits between plain runs");
+
+    const rich = "see **this** and __that__ and ||hidden|| and `code` and ~~old~~";
+    check(
+      tokenizeMessage(rich).map((t) => t.value).join("") === rich,
+      "formatting tokens keep the lossless join invariant"
+    );
+    check(kindsOf("*not bold*").join(",") === "text", "single asterisks are not a delimiter — they stay text");
+    check(kindsOf("**unclosed").join(",") === "text", "an unclosed opener stays text");
+
+    // Entities inside formatting still resolve: bold text cannot dodge a ping.
+    check(mentionedUsernames("**hey @bob**")[0] === "bob", "a mention inside a bold span still resolves");
+    check(hashtagsIn("__#phase__")[0] === "phase", "a hashtag inside an italic span still resolves");
+    check(hasKind(tokenizeMessage("**see https://x.io/a**"), "link"), "a link inside a bold span still resolves");
+    check(mentionedUsernames("||@bob||")[0] === "bob", "a mention inside a spoiler still notifies (members can read it)");
+
+    // plainTextOf is what every no-reveal surface must render through.
+    check(plainTextOf("plain") === "plain", "plain text passes through unchanged");
+    check(plainTextOf("**bold**") === "bold", "markers are stripped from preview text");
+    check(plainTextOf("a **b** __c__ ~~d~~ `e`") === "a b c d e", "every marker set strips in one pass");
+    check(plainTextOf("guess: ||the answer||") === "guess: Spoiler", "spoiler content becomes the word Spoiler");
+    check(plainTextOf("||a|| **b**") === "Spoiler b", "spoiler and formatting coexist");
+    check(plainTextOf("") === "" && plainTextOf(null) === "", "empty and null both yield empty text");
+
+    // The chat list and the push preview both go through lastMessagePreview, so
+    // sealing it seals both of them at once.
+    const prev = (content: string) =>
+      lastMessagePreview(
+        { id: "m", senderId: "s", content, type: "text", createdAt: new Date().toISOString(), senderName: "Sam", isMine: false, deletedAt: null },
+        "direct"
+      );
+    check(prev("movie spoiler: ||he dies||") === "movie spoiler: Spoiler", "the chat-list preview seals spoiler content", prev("movie spoiler: ||he dies||") ?? "");
+    check(prev("**urgent**") === "urgent", "the chat-list preview strips markers", prev("**urgent**") ?? "");
   }
 
   section("6. Request validation (400 instead of a Postgres uuid 500)");

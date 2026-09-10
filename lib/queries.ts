@@ -71,6 +71,7 @@ import type {
   UserPrivacy,
 } from "@/lib/chat-format";
 import { DEFAULT_PRIVACY } from "@/lib/chat-format";
+import { plainTextOf } from "@/lib/message-entities";
 import {
   INVITE_CODE_BYTES,
   LAST_MESSAGE_PREVIEW_CHARS,
@@ -2021,7 +2022,10 @@ export async function searchMessages(
       peerUsername: peer?.username ?? null,
       peerDisplayName: peer?.displayName ?? peer?.name ?? null,
       peerImage: peer?.image ?? null,
-      content: r.content ?? "",
+      // Markers stripped and spoiler content replaced: the result row renders
+      // the match without the reveal interaction, so `||hidden||` must not show
+      // through it the way the message bubble does.
+      content: plainTextOf(r.content ?? ""),
       createdAt: r.createdAt.toISOString(),
       senderId: r.senderId,
       senderName: r.senderName,

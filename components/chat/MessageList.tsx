@@ -716,7 +716,9 @@ export const Bubble = React.memo(function Bubble({
 });
 
 /**
- * Message body with @mentions and #hashtags highlighted.
+ * Message body with @mentions, #hashtags, links and inline formatting
+ * (bold / italic / strikethrough / code / spoilers) rendered from one shared
+ * tokenizer.
  *
  * Uses the same tokenizer the server uses to decide who gets a mention
  * notification, so what is highlighted and what actually pings can never
@@ -735,56 +737,108 @@ export function MessageText({
   onHashtag: (tag: string) => void;
 }) {
   const tokens = useMemo(() => tokenizeMessage(text), [text]);
+  return <>{renderEntities(tokens, { memberUsernames, onMention, onHashtag })}</>;
+}
 
+/** Context handed to the recursive renderer so formatting can re-render inner text. */
+type RenderCtx = {
+  memberUsernames: Set<string>;
+  onMention: (username: string) => void;
+  onHashtag: (tag: string) => void;
+};
+
+/** Render entity tokens, recursing into formatting spans' inner text. */
+function renderEntities(tokens: ReturnType<typeof tokenizeMessage>, ctx: RenderCtx): React.ReactNode {
+  return tokens.map((token, i) => {
+    if (token.kind === "mention" && ctx.memberUsernames.has(token.username)) {
+      return (
+        <button
+          key={i}
+          type="button"
+          onClick={() => ctx.onMention(token.username)}
+          className="font-semibold text-accent underline-offset-2 hover:underline"
+        >
+          {token.value}
+        </button>
+      );
+    }
+    if (token.kind === "hashtag") {
+      return (
+        <button
+          key={i}
+          type="button"
+          onClick={() => ctx.onHashtag(token.tag)}
+          className="font-semibold text-accent underline-offset-2 hover:underline"
+        >
+          {token.value}
+        </button>
+      );
+    }
+    if (token.kind === "link") {
+      // Only http(s) targets reach here as a `link` token — lib/message-entities
+      // is what decides that, and a dangerous scheme arrives as plain text with
+      // no href to hang markup off. `ugc` tells crawlers this was written by a
+      // user, and `noreferrer` keeps the chat URL out of the destination's logs.
+      return (
+        <a
+          key={i}
+          href={token.url}
+          target="_blank"
+          rel="noopener noreferrer nofollow ugc"
+          referrerPolicy="no-referrer"
+          title={token.url}
+          className="font-medium text-accent underline underline-offset-2 break-all hover:opacity-80"
+        >
+          {token.value}
+        </a>
+      );
+    }
+    if (token.kind === "bold") {
+      return <strong key={i}>{renderEntities(token.inner, ctx)}</strong>;
+    }
+    if (token.kind === "italic") {
+      return <em key={i}>{renderEntities(token.inner, ctx)}</em>;
+    }
+    if (token.kind === "strike") {
+      return <s key={i}>{renderEntities(token.inner, ctx)}</s>;
+    }
+    if (token.kind === "code") {
+      return (
+        <code
+          key={i}
+          className="rounded bg-hover-2 px-1 py-0.5 font-mono text-[0.92em] text-ink"
+        >
+          {renderEntities(token.inner, ctx)}
+        </code>
+      );
+    }
+    if (token.kind === "spoiler") {
+      return <Spoiler key={i} inner={token.inner} ctx={ctx} />;
+    }
+    return <React.Fragment key={i}>{token.value}</React.Fragment>;
+  });
+}
+
+/**
+ * A tap-to-reveal span. Hidden text is blurred and selectable-looking until the
+ * reader taps it; the hidden content never reaches the chat-list preview, push
+ * previews or search-result text (see `plainTextOf`), so a spoiler cannot leak
+ * through a surface without the reveal interaction.
+ */
+function Spoiler({ inner, ctx }: { inner: ReturnType<typeof tokenizeMessage>; ctx: RenderCtx }) {
+  const [revealed, setRevealed] = useState(false);
   return (
-    <>
-      {tokens.map((token, i) => {
-        if (token.kind === "mention" && memberUsernames.has(token.username)) {
-          return (
-            <button
-              key={i}
-              type="button"
-              onClick={() => onMention(token.username)}
-              className="font-semibold text-accent underline-offset-2 hover:underline"
-            >
-              {token.value}
-            </button>
-          );
-        }
-        if (token.kind === "hashtag") {
-          return (
-            <button
-              key={i}
-              type="button"
-              onClick={() => onHashtag(token.tag)}
-              className="font-semibold text-accent underline-offset-2 hover:underline"
-            >
-              {token.value}
-            </button>
-          );
-        }
-        if (token.kind === "link") {
-          // Only http(s) targets reach here as a `link` token — lib/message-entities
-          // is what decides that, and a dangerous scheme arrives as plain text with
-          // no href to hang markup off. `ugc` tells crawlers this was written by a
-          // user, and `noreferrer` keeps the chat URL out of the destination's logs.
-          return (
-            <a
-              key={i}
-              href={token.url}
-              target="_blank"
-              rel="noopener noreferrer nofollow ugc"
-              referrerPolicy="no-referrer"
-              title={token.url}
-              className="font-medium text-accent underline underline-offset-2 break-all hover:opacity-80"
-            >
-              {token.value}
-            </a>
-          );
-        }
-        return <React.Fragment key={i}>{token.value}</React.Fragment>;
-      })}
-    </>
+    <button
+      type="button"
+      onClick={() => setRevealed((v) => !v)}
+      className={`rounded px-1 transition-colors ${
+        revealed ? "bg-hover text-ink" : "bg-mist/40 text-transparent select-none blur-[3px]"
+      }`}
+      aria-pressed={revealed}
+      title={revealed ? "Tap to hide" : "Spoiler — tap to reveal"}
+    >
+      {renderEntities(inner, ctx)}
+    </button>
   );
 }
 

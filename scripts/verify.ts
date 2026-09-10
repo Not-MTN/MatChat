@@ -5613,8 +5613,15 @@ async function main() {
     check(providerNames.length >= 4, "the provider list is read from lib/email.ts, not hardcoded into the test", providerNames.join("/"));
     const undocumentedProviders = providerNames.filter((n) => !emailDoc.toLowerCase().includes(n));
     check(undocumentedProviders.length === 0, "every provider in lib/email.ts has a section in EMAIL_SETUP.md", undocumentedProviders.join(", "));
-    const headings = [...emailDoc.matchAll(/^### ([A-Z][A-Za-z0-9 ]+)$/gm)].map((m) => m[1].toLowerCase());
-    const invented = headings.filter((h) => !providerNames.some((n) => h.includes(n)) && !h.includes("local development"));
+    // The provider headings live under "## Provider setup". Later sections
+    // ("Troubleshooting…", "Checking a deployment…") also use `###` headings
+    // — "Diagnostics endpoint", "Gmail says Invalid login…" — and those are not
+    // claims about providers, so scanning only the setup section is what keeps
+    // this check about the thing it asserts: the doc names only providers the
+    // code implements.
+    const setupSection = emailDoc.split(/^## Provider setup$/m)[1]?.split(/^## /m)[0] ?? "";
+    const headings = [...setupSection.matchAll(/^### ([A-Z].*)$/gm)].map((m) => m[1].toLowerCase());
+    const invented = headings.filter((h) => !providerNames.some((n) => h.includes(n)));
     check(invented.length === 0, "EMAIL_SETUP.md does not document a provider the code does not implement", invented.join(", "));
 
     // ── the deployment facts that used to be missing from the docs ──

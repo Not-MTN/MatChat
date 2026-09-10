@@ -714,8 +714,17 @@ export const scheduleMessageSchema = z.object({
  * they come back to it would be its own kind of data loss. The emptiness check —
  * and therefore the row clear — happens in the query layer.
  */
+/**
+ * A draft is a message the user has not committed to, so its parts are the same
+ * parts a message has — text, a reply quote, attachments — minus anything that
+ * only exists once the message does (an idempotency key, a timer). Content is
+ * deliberately not trimmed here: a draft's leading whitespace and newlines are
+ * the user's, and `saveDraft` alone decides what counts as "empty".
+ */
 export const draftSchema = z.object({
   content: z.string().max(MAX_MESSAGE_LENGTH, `A draft is at most ${MAX_MESSAGE_LENGTH} characters`),
+  replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
+  attachments: z.array(attachmentMetaSchema).max(30).optional(),
 });
 
 /**

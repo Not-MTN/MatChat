@@ -2424,12 +2424,40 @@ export function useDeleteAccount() {
 
 const DRAFT_SAVE_DEBOUNCE_MS = 800;
 
+/**
+ * The server-side shape of an attachment held by a draft. Mirrors what the
+ * composer sends when it posts a media message, minus anything that only exists
+ * on the wire after upload (the `backend` hint).
+ */
+export type DraftAttachmentMeta = {
+  type: string;
+  key?: string | null;
+  url: string;
+  filename?: string | null;
+  mimeType?: string | null;
+  size?: number | null;
+  width?: number | null;
+  height?: number | null;
+  duration?: number | null;
+};
+
+/** The composer state a draft saves and restores: text, quote, uploads. */
+export interface DraftSnapshot {
+  content: string;
+  replyToId: string | null;
+  attachments: DraftAttachmentMeta[];
+}
+
 /** Write one draft to the server. `keepalive` for the page-teardown flush. */
-function flushDraft(chatId: string, content: string, keepalive = false): void {
+function flushDraft(chatId: string, snapshot: DraftSnapshot, keepalive = false): void {
   void fetch(`/api/drafts/${encodeURIComponent(chatId)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({
+      content: snapshot.content,
+      replyToId: snapshot.replyToId,
+      attachments: snapshot.attachments,
+    }),
     keepalive,
   }).catch(() => {
     // A draft save that fails is corrected by the next autosave or reload.
@@ -2437,28 +2465,30 @@ function flushDraft(chatId: string, content: string, keepalive = false): void {
 }
 
 /**
- * Attach load/autosave/flush behaviour to the composer's own `draft` state, so a
- * draft outlives the tab and the device.
+ * Attach load/autosave/flush behaviour to the composer's own state, so a draft —
+ * text, reply quote and staged attachments — outlives the tab and the device.
  *
- * The composer keeps its plain `useState` value (that is what a dozen callbacks
- * already read and write), and this hook adds the three behaviours it lacks:
+ * The composer keeps its plain `useState` values (that is what a dozen callbacks
+ * already read and write), and this hook adds the three behaviours they lack:
  *
- *   • load — on chat change the saved text replaces whatever is in the box;
+ *   • load — on chat change the saved state replaces whatever is in the box,
+ *     via `applyLoaded` (which the composer uses to also re-fetch a reply quote
+ *     and re-stage attachments);
  *   • autosave — debounced so a keystroke burst is one request;
- *   • flush — the pending value is written immediately when the chat changes or
+ *   • flush — the pending state is written immediately when the chat changes or
  *     the page tears down, so a draft typed moments before leaving is not lost
  *     to the debounce window.
  *
- * The send path already empties the composer on success, so that same
- * `setDraft("")` is what clears the server row — no extra coupling.
+ * The send path already empties the composer on success, so that same clearing
+ * is what empties the server row — no extra coupling.
  */
 export function useDraftPersistence(
   chatId: string | null,
-  draft: string,
-  setDraft: Dispatch<SetStateAction<string>>
+  snapshot: DraftSnapshot,
+  applyLoaded: (saved: DraftSnapshot) => void
 ): void {
-  // Suppress the autosave for the value we are about to load, so a freshly read
-  // draft is not written straight back (and the previous chat's text is never
+  // Suppress the autosave for the state we are about to load, so a freshly read
+  // draft is not written straight back (and the previous chat's state is never
   // written into the new one while the request is in flight).
   const suppressSave = useRef(true);
 
@@ -2466,11 +2496,17 @@ export function useDraftPersistence(
     suppressSave.current = true;
     if (!chatId) return;
     let cancelled = false;
-    getJson<{ content: string | null }>(`/api/drafts/${encodeURIComponent(chatId)}`)
+    getJson<{ content: string | null; replyToId: string | null; attachments: DraftAttachmentMeta[] | null }>(
+      `/api/drafts/${encodeURIComponent(chatId)}`
+    )
       .then((d) => {
         if (cancelled) return;
         suppressSave.current = true;
-        setDraft(d.content ?? "");
+        applyLoaded({
+          content: d.content ?? "",
+          replyToId: d.replyToId ?? null,
+          attachments: d.attachments ?? [],
+        });
       })
       .catch(() => {
         // A failed load is not worth interrupting the composer: keep the box as
@@ -2480,31 +2516,35 @@ export function useDraftPersistence(
     return () => {
       cancelled = true;
     };
-  }, [chatId, setDraft]);
+  }, [chatId, applyLoaded]);
 
-  const pending = useRef<{ chatId: string; content: string } | null>(null);
+  const pending = useRef<{ chatId: string; snapshot: DraftSnapshot } | null>(null);
 
+  // Deps are the fields, not the `snapshot` object (which is rebuilt every
+  // render), so a keystroke-adjacent re-render does not re-queue a save. The
+  // closure's fields are the values of the change that triggered this run.
+  const { content, replyToId, attachments } = snapshot;
   useEffect(() => {
     if (suppressSave.current) {
       suppressSave.current = false;
       return;
     }
     if (!chatId) return;
-    pending.current = { chatId, content: draft };
+    pending.current = { chatId, snapshot: { content, replyToId, attachments } };
     const id = window.setTimeout(() => {
       const p = pending.current;
       pending.current = null;
-      if (p) flushDraft(p.chatId, p.content);
+      if (p) flushDraft(p.chatId, p.snapshot);
     }, DRAFT_SAVE_DEBOUNCE_MS);
     return () => window.clearTimeout(id);
-  }, [draft, chatId]);
+  }, [content, replyToId, attachments, chatId]);
 
   // Flush whatever is still waiting when this chat goes away (switch or unmount).
   useEffect(() => {
     return () => {
       const p = pending.current;
       pending.current = null;
-      if (p) flushDraft(p.chatId, p.content, true);
+      if (p) flushDraft(p.chatId, p.snapshot, true);
     };
   }, [chatId]);
 
@@ -2513,7 +2553,7 @@ export function useDraftPersistence(
     const onHide = () => {
       const p = pending.current;
       pending.current = null;
-      if (p) flushDraft(p.chatId, p.content, true);
+      if (p) flushDraft(p.chatId, p.snapshot, true);
     };
     window.addEventListener("pagehide", onHide);
     return () => window.removeEventListener("pagehide", onHide);

@@ -18,6 +18,7 @@ import {
   sessions,
   userSettings,
   users,
+  type DraftAttachment,
 } from "@/db/schema";
 
 /**
@@ -4105,6 +4106,13 @@ export async function setChatFolder(db: Db, chatId: string, userId: string, fold
   return true;
 }
 
+/** What a draft is when it is read back: text, an optional reply quote, and uploads. */
+export type DraftState = {
+  content: string;
+  replyToId: string | null;
+  attachments: DraftAttachment[];
+};
+
 /**
  * The caller's un-sent composer text for one chat, or null when there is none.
  *
@@ -4113,40 +4121,59 @@ export async function setChatFolder(db: Db, chatId: string, userId: string, fold
  * satisfy: a draft for a chat you have left is still your own scratch, and it
  * dies with the chat via the FK cascade.
  */
-export async function getDraft(db: Db, userId: string, chatId: string): Promise<string | null> {
+export async function getDraft(db: Db, userId: string, chatId: string): Promise<DraftState | null> {
   const [row] = await db
-    .select({ content: drafts.content })
+    .select({ content: drafts.content, replyToId: drafts.replyToId, attachments: drafts.attachments })
     .from(drafts)
     .where(and(eq(drafts.userId, userId), eq(drafts.chatId, chatId)))
     .limit(1);
-  return row?.content ?? null;
+  if (!row) return null;
+  return {
+    content: row.content ?? "",
+    replyToId: row.replyToId ?? null,
+    // A malformed JSON array can never come from the API (it is validated on
+    // write), but a defensive filter keeps a hand-edited row from crashing the
+    // composer that reads it.
+    attachments: Array.isArray(row.attachments)
+      ? row.attachments.filter((a): a is DraftAttachment => !!a && typeof a.url === "string" && !!a.type)
+      : [],
+  };
 }
 
 /**
- * Upsert the caller's draft for a chat, or clear it when the text is empty.
+ * Upsert the caller's draft for a chat, or clear it when it is empty.
  *
- * Whitespace-only text is treated as \"no draft\" and deletes the row, so a draft
- * the user erased never lingers as an invisible row to resurrect on the next
- * device. The upsert is the autosave's whole concurrency story: two devices
+ * "Empty" means no text, no reply quote and no attachment — a draft that holds
+ * only a quote or only a photo is still a draft, so clearing cannot key off the
+ * text alone. The upsert is the autosave's whole concurrency story: two devices
  * typing in the same chat race harmlessly, last write wins, and there is never
  * more than one row per (user, chat) thanks to `drafts_owner_chat_idx`.
+ *
+ * Attachment lifetimes are the caller's job: this writes the metadata verbatim,
+ * and the route renews the matching upload intents (`retainDraftObjects`) after
+ * a successful save. Keeping that renewal out of the query layer avoids a
+ * queries → uploads → queries import cycle.
  */
 export async function saveDraft(
   db: Db,
   userId: string,
   chatId: string,
-  content: string
+  draft: { content: string; replyToId?: string | null; attachments?: DraftAttachment[] }
 ): Promise<"saved" | "cleared"> {
-  if (!content.trim()) {
+  const content = draft.content ?? "";
+  const replyToId = draft.replyToId ?? null;
+  const attachments = draft.attachments ?? [];
+
+  if (!content.trim() && !replyToId && attachments.length === 0) {
     await db.delete(drafts).where(and(eq(drafts.userId, userId), eq(drafts.chatId, chatId)));
     return "cleared";
   }
   await db
     .insert(drafts)
-    .values({ userId, chatId, content, updatedAt: new Date() })
+    .values({ userId, chatId, content, replyToId, attachments, updatedAt: new Date() })
     .onConflictDoUpdate({
       target: [drafts.userId, drafts.chatId],
-      set: { content, updatedAt: new Date() },
+      set: { content, replyToId, attachments, updatedAt: new Date() },
     });
   return "saved";
 }

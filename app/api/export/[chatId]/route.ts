@@ -3,7 +3,7 @@ import { z } from "zod";
 import { db, type Db } from "@/lib/db";
 import { users } from "@/db/schema";
 import { enforceLimit } from "@/lib/rate-limit";
-import { directChatPeer, getChatBrief, isParticipant } from "@/lib/queries";
+import { directChatPeer, expireTimedMedia, getChatBrief, isParticipant } from "@/lib/queries";
 import { chatTitle } from "@/lib/chat-format";
 import { badRequest, forbidden, requireUnlockedUser } from "@/lib/api";
 import {
@@ -85,6 +85,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ chatId: string 
   if (format !== "json" && format !== "txt") {
     return badRequest("Unknown export format (use \"json\" or \"txt\")");
   }
+
+  // Same sweep the thread reader runs: an expired timed message must not ride
+  // an export out of the chat after its viewing window has closed.
+  await expireTimedMedia(db, chatId);
 
   const title = await exportTitle(db, chatId, user.id);
   const filename = safeDownloadFilename(title, format);

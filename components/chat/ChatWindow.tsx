@@ -21,6 +21,7 @@ import {
   useDraftPersistence,
   useSendMessage,
   useToggleReaction,
+  type DraftSnapshot,
   type SenderInfo,
 } from "@/lib/chat-queries";
 import {
@@ -181,9 +182,48 @@ export function ChatWindow({
   );
 
   const [draft, setDraft] = useState("");
+  /** Uploaded-but-unsent attachments: staged in the composer and in the draft. */
+  const [draftAttachments, setDraftAttachments] = useState<UploadMeta[]>([]);
+  const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
   // Persist the draft across tabs/devices (load on chat change, debounced
   // autosave, flush on leave) without changing the composer's own state shape.
-  useDraftPersistence(chatId, draft, setDraft);
+  // The snapshot is the whole composer state — text, quote, staged uploads — so a
+  // draft restored on another device comes back as the message it was becoming.
+  const loadContext = useLoadMessageContext(chatId);
+  const applyLoadedDraft = useCallback(
+    (saved: DraftSnapshot) => {
+      setDraft(saved.content);
+      setDraftAttachments(
+        saved.attachments.map<UploadMeta>((a) => ({
+          key: a.key ?? "",
+          url: a.url,
+          type: (a.type || "document") as UploadMeta["type"],
+          filename: a.filename ?? "",
+          size: a.size ?? 0,
+          mimeType: a.mimeType ?? "",
+          ...(a.width != null ? { width: a.width } : {}),
+          ...(a.height != null ? { height: a.height } : {}),
+          ...(a.duration != null ? { duration: a.duration } : {}),
+        }))
+      );
+      if (saved.replyToId) {
+        // Restoring a quote re-reads it, so a quoted message that was deleted
+        // after the draft was saved simply does not come back as a quote.
+        void loadContext(saved.replyToId).then((m) => {
+          if (m) setReplyTo(m);
+          else setReplyTo(null);
+        });
+      } else {
+        setReplyTo(null);
+      }
+    },
+    [loadContext]
+  );
+  useDraftPersistence(
+    chatId,
+    { content: draft, replyToId: replyTo?.id ?? null, attachments: draftAttachments },
+    applyLoadedDraft
+  );
   // The undo window lives on the send mutation (lib/undo-send), so the chat
   // composer and the thread panel's both get it without either one knowing.
   const sendMessage = useSendMessage(chatId, sender, { restoreTo: setDraft });
@@ -201,7 +241,6 @@ export function ChatWindow({
   const musicInputRef = useRef<HTMLInputElement>(null);
   const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
   const sendingMedia = mediaProgress !== null;
-  const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
   const [editing, setEditing] = useState<MessageRow | null>(null);
 
   const [atBottom, setAtBottom] = useState(true);
@@ -556,7 +595,10 @@ export function ChatWindow({
 
   const submit = () => {
     const content = draft.trim();
-    if (!content || sendMessage.isPending || editMessage.isPending) return;
+    const attachments = draftAttachments;
+    // A send needs text or a staged attachment; the two travel together as one
+    // message, so a photo album with a caption is a single undo window.
+    if ((!content && attachments.length === 0) || sendMessage.isPending || editMessage.isPending) return;
 
     // The message itself is the news now; clear the indicator immediately rather
     // than letting it linger for the rest of its TTL.
@@ -593,15 +635,24 @@ export function ChatWindow({
     // puts the text back, so nothing is lost by clearing now.
     setDraft("");
     setReplyTo(null);
+    setDraftAttachments([]);
     closeAllPopovers();
 
     sendMessage.mutate(
-      { content, replyToId: replyTo?.id ?? null, clientKey },
+      {
+        content,
+        replyToId: replyTo?.id ?? null,
+        // Staged uploads ride the same send as the text: one message, one idempotency
+        // key, one undo window. The first attachment names the message's type.
+        ...(attachments.length ? { type: attachments[0].type, attachments } : {}),
+        clientKey,
+      },
       {
         onSuccess: () => {
           sendAttempt.current = null;
           setDraft("");
           setReplyTo(null);
+          setDraftAttachments([]);
           closeAllPopovers();
           requestAnimationFrame(stickToBottom);
         },
@@ -795,7 +846,18 @@ export function ChatWindow({
     setPendingTimed(null);
   }, []);
 
-  /** Upload the chosen files to storage, then attach them to a new message. */
+  /**
+   * Upload the chosen files to storage, then either send them (timed media, or
+   * the hosted sticker/GIF path which never reaches this function) or stage them
+   * in the composer.
+   *
+   * Staging is what makes a media draft persist: the uploaded bytes are parked
+   * as `draftAttachments`, the caption joins the composer text, and the user's
+   * send button ships them together — so closing the tab or switching chats no
+   * longer throws an upload away. Timed media stays on the direct path, because
+   * a self-destruct timer is a property of the send, not of a draft that might
+   * sit for a week.
+   */
   const sendFiles = async (files: File[], kind?: UploadKind, caption = "", timedSeconds: number | null = null) => {
     const list = (await checkSizes(Array.from(files), kind)).filter((f) => f.size > 0);
     if (!list.length) return;
@@ -826,7 +888,15 @@ export function ChatWindow({
         );
       }
       setMediaProgress(null);
-      sendMedia(metas, caption, timedSeconds);
+      if (timedSeconds != null) {
+        sendMedia(metas, caption, timedSeconds);
+      } else {
+        setDraftAttachments((prev) => [...prev, ...metas]);
+        if (caption.trim()) {
+          setDraft((prev) => (prev.trim() ? `${prev}\n${caption.trim()}` : caption.trim()));
+        }
+        inputRef.current?.focus();
+      }
     } catch (err) {
       console.error(err);
       toast("Upload failed", { description: (err as Error)?.message });
@@ -1581,6 +1651,37 @@ export function ChatWindow({
             onCancel={clearComposerMode}
           />
         ) : null}
+
+        {/* Uploaded-but-unsent attachments, staged and saved with the draft. */}
+        {draftAttachments.length > 0 && (
+          <div className="mb-1.5 flex flex-wrap gap-1.5" aria-label="Attachments waiting to send">
+            {draftAttachments.map((a, i) => (
+              <div
+                key={`${a.key || a.url}-${i}`}
+                className="modal-in flex items-center gap-1.5 rounded-full border border-line bg-pop/95 py-1 pl-1 pr-1 shadow-sm backdrop-blur-xl"
+              >
+                {a.type === "photo" || a.type === "video" || a.type === "gif" ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={a.url} alt="" className="h-6 w-6 rounded-full object-cover" />
+                ) : (
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-hover-2 text-mist">
+                    <FileBoxIcon />
+                  </span>
+                )}
+                <span className="max-w-[180px] truncate text-xs font-medium text-ink">
+                  {a.filename || a.type}
+                </span>
+                <button
+                  aria-label="Remove attachment"
+                  onClick={() => setDraftAttachments((prev) => prev.filter((_, idx) => idx !== i))}
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
+                >
+                  <XMini />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* Emoji picker (composer insert) */}
         <Popover

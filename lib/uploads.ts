@@ -484,6 +484,37 @@ export async function consumableIntents(
   return { ok, rejected };
 }
 
+/**
+ * Keep a draft's uploaded-but-unsent objects alive.
+ *
+ * A draft that references an object must stop the cleanup job from collecting
+ * that object before the draft is sent or dropped. Rather than a new terminal
+ * status (which would need its own GC rule and a "released" transition back),
+ * the draft borrows the existing `completed` window: every autosave rewrites
+ * `expiresAt` to now + `COMPLETED_UPLOAD_TTL_MS`, so while the composer is
+ * being used the object stays put, and the moment the draft stops being saved
+ * — it was sent (the normal `markIntentsAttached` path takes over), cleared, or
+ * simply abandoned — the object ages out on the ordinary 24-hour window.
+ *
+ * Only `completed` rows are renewed: an `attached` object is already bound to a
+ * message and must not have its clock touched here, and a `pending`/`expired`
+ * row is not a valid reference to renew.
+ */
+export async function retainDraftObjects(db: Db, userId: string, keys: string[]): Promise<void> {
+  const unique = Array.from(new Set(keys.filter((k): k is string => !!k)));
+  if (unique.length === 0) return;
+  await db
+    .update(uploadIntents)
+    .set({ expiresAt: new Date(Date.now() + COMPLETED_UPLOAD_TTL_MS), updatedAt: new Date() })
+    .where(
+      and(
+        inArray(uploadIntents.objectKey, unique),
+        eq(uploadIntents.userId, userId),
+        eq(uploadIntents.status, "completed")
+      )
+    );
+}
+
 /** Point the rows at the message that consumed them, so they outlive the TTL. */
 export async function markIntentsAttached(db: Db, userId: string, keys: string[]): Promise<void> {
   if (keys.length === 0) return;

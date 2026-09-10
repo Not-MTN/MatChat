@@ -2343,8 +2343,10 @@ async function main() {
   // A composer draft survives the things that used to destroy it (closing the
   // tab, switching chats, a second device). The data layer is what matters here:
   // one row per (user, chat), upserted, cleared on empty, and never shared with
-  // the other participant.
-  section("5n. Drafts: owner-scoped, upserted, cleared on empty");
+  // the other participant. A draft is text plus two borrowed lifetimes: the
+  // reply quote (dropped if its message dies) and the staged attachments (whose
+  // upload intents the save renews).
+  section("5n. Drafts: text, reply quote, staged attachments");
   {
     const [draftChat] = await db
       .insert(schema.chats)
@@ -2357,16 +2359,16 @@ async function main() {
     check((await getDraft(db, aliceId, draftChat.id)) === null, "a fresh chat has no draft");
 
     check(
-      (await saveDraft(db, aliceId, draftChat.id, "  half a sentence  ")) === "saved",
+      (await saveDraft(db, aliceId, draftChat.id, { content: "  half a sentence  " })) === "saved",
       "saving a draft reports saved"
     );
     check(
-      (await getDraft(db, aliceId, draftChat.id)) === "  half a sentence  ",
+      (await getDraft(db, aliceId, draftChat.id))?.content === "  half a sentence  ",
       "the draft round-trips verbatim — indentation and spacing are not rewritten"
     );
 
     check(
-      (await saveDraft(db, aliceId, draftChat.id, "a better draft")) === "saved",
+      (await saveDraft(db, aliceId, draftChat.id, { content: "a better draft" })) === "saved",
       "saving again overwrites, not duplicates"
     );
     const draftRows = await db
@@ -2381,10 +2383,91 @@ async function main() {
     );
 
     check(
-      (await saveDraft(db, aliceId, draftChat.id, "   \n\t ")) === "cleared",
+      (await saveDraft(db, aliceId, draftChat.id, { content: "   \n\t " })) === "cleared",
       "a whitespace-only draft clears instead of being stored"
     );
     check((await getDraft(db, aliceId, draftChat.id)) === null, "…and the cleared draft is really gone");
+
+    // A draft holding only a quote or only an attachment is NOT empty.
+    const quoted = await createMessage(db, draftChat.id, bob.id, "the message being quoted");
+    check(
+      (await saveDraft(db, aliceId, draftChat.id, { content: "", replyToId: quoted.id })) === "saved",
+      "a reply quote alone keeps the draft (clearing must not key off text only)"
+    );
+    const quotedDraft = await getDraft(db, aliceId, draftChat.id);
+    check(
+      quotedDraft?.replyToId === quoted.id && quotedDraft?.content === "",
+      "the reply quote round-trips with the draft"
+    );
+
+    // Deleting the quoted message un-quotes the draft rather than deleting it.
+    await db.delete(schema.messages).where(eq(schema.messages.id, quoted.id));
+    check(
+      (await getDraft(db, aliceId, draftChat.id))?.replyToId === null,
+      "a deleted quoted message is dropped from the draft (FK set null), the draft survives"
+    );
+
+    // Attachments round-trip as metadata (key/url — bytes are never DB-resident).
+    const heldKey = "attachments/photo/draft-held.png";
+    await saveDraft(db, aliceId, draftChat.id, {
+      content: "caption",
+      attachments: [{ type: "photo", key: heldKey, url: `/api/files/${heldKey}`, filename: "x.png", size: 3 }],
+    });
+    const held = await getDraft(db, aliceId, draftChat.id);
+    check(
+      held?.attachments.length === 1 && held.attachments[0].key === heldKey && held.attachments[0].filename === "x.png",
+      "staged attachments round-trip with the draft"
+    );
+
+    // Saving a draft renews the upload-intent TTL of the objects it holds, so the
+    // cleanup job cannot collect bytes a draft still points at.
+    const uploads = await import("../lib/uploads");
+    const [intent] = await db
+      .insert(schema.uploadIntents)
+      .values({
+        userId: aliceId,
+        chatId: draftChat.id,
+        objectKey: heldKey,
+        maxSize: 5_000_000,
+        status: "completed",
+        actualSize: 3,
+        detectedType: "image/png",
+        storage: "blob",
+        expiresAt: new Date(Date.now() + 60_000),
+      } as any)
+      .returning();
+    const before = intent.expiresAt.getTime();
+    await uploads.retainDraftObjects(db, aliceId, [heldKey]);
+    const [renewed] = await db
+      .select()
+      .from(schema.uploadIntents)
+      .where(eq(schema.uploadIntents.id, intent.id));
+    check(
+      (renewed?.expiresAt.getTime() ?? 0) > before,
+      "retainDraftObjects pushes the held object's TTL out (the draft keeps it alive)"
+    );
+    // An object already bound to a message is not the draft's to renew.
+    const [attachedIntent] = await db
+      .insert(schema.uploadIntents)
+      .values({
+        userId: aliceId,
+        chatId: draftChat.id,
+        objectKey: "attachments/photo/already-attached.png",
+        maxSize: 5_000_000,
+        status: "attached",
+        storage: "blob",
+        expiresAt: new Date(Date.now() + 60_000),
+      } as any)
+      .returning();
+    await uploads.retainDraftObjects(db, aliceId, ["attachments/photo/already-attached.png"]);
+    const [attachedAfter] = await db
+      .select()
+      .from(schema.uploadIntents)
+      .where(eq(schema.uploadIntents.id, attachedIntent.id));
+    check(
+      (attachedAfter?.expiresAt.getTime() ?? 0) === attachedIntent.expiresAt.getTime(),
+      "an attached object's TTL is not renewed by a draft save — its life belongs to the message"
+    );
 
     // The schema cap is what keeps a hostile client from growing the row without bound.
     check(
@@ -2395,9 +2478,17 @@ async function main() {
       !draftSchema.safeParse({ content: "x".repeat(MAX_MESSAGE_LENGTH + 1) }).success,
       "a draft over the cap is rejected"
     );
+    check(
+      !draftSchema.safeParse({ content: "", replyToId: "not-a-uuid" }).success,
+      "a malformed reply quote is rejected at the boundary, not as a 500"
+    );
+    check(
+      !draftSchema.safeParse({ content: "", attachments: [{ type: "photo", url: "javascript:alert(1)" }] }).success,
+      "an attachment with an unsafe URL is rejected at the boundary"
+    );
 
     // Cascade: the draft dies with its chat, and with its owner.
-    await saveDraft(db, bob.id, draftChat.id, "bob's draft");
+    await saveDraft(db, bob.id, draftChat.id, { content: "bob's draft" });
     await db.delete(schema.chats).where(eq(schema.chats.id, draftChat.id));
     const remaining = await db
       .select({ id: schema.drafts.id })

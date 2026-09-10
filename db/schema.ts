@@ -951,21 +951,47 @@ export const scheduledMessages = pgTable(
 );
 
 /**
+ * One object a draft is holding onto — the same metadata a message attachment
+ * row carries, without the `id` (there is no attachment row yet). Kept as JSON
+ * because it is written and read as a unit with the draft, never queried by
+ * itself.
+ */
+export type DraftAttachment = {
+  type: "photo" | "video" | "audio" | "voice" | "video_message" | "document" | "sticker" | "gif";
+  /** Object-storage key; the upload-intent row this draft is keeping alive. */
+  key?: string | null;
+  url: string;
+  filename?: string | null;
+  mimeType?: string | null;
+  size?: number | null;
+  width?: number | null;
+  height?: number | null;
+  duration?: number | null;
+};
+
+/**
  * Per-user, per-chat composer drafts.
  *
  * A half-typed message is worth keeping exactly as long as the user might come
  * back to it, and it must survive the things that currently destroy it: closing
  * the tab, switching to another chat, or opening the app on a different device.
- * The composer's `useState` draft is none of those things, so the text lives
+ * The composer's `useState` draft is none of those things, so the draft lives
  * here — one row per (user, chat), upserted on a debounced autosave and cleared
  * when the composer empties or the send succeeds.
  *
- * Text only, deliberately. A draft that referenced an uploaded-but-unsent
- * attachment would have to keep that object alive (the upload-intent TTL does
- * not know about drafts), and a draft that referenced a reply quote would have
- * to handle the quoted message being deleted. Both are real, and both are
- * follow-up work — the common case (a wall of text not yet sent) is the one
- * this table solves without borrowing any of those lifetimes.
+ * A draft is text plus two borrowed lifetimes, both resolved at save time:
+ *
+ *   • `replyToId` is the message being quoted. It is a nullable FK with
+ *     `SET NULL`, so deleting the quoted message un-quotes the draft instead of
+ *     taking the draft down with it — the composer re-fetches the quote on
+ *     load, and a quote that no longer exists simply does not come back.
+ *   • `attachments` are uploaded-but-unsent objects. Saving a draft renews
+ *     their upload-intent TTL (`retainDraftObjects`) so the cleanup job does
+ *     not collect the bytes while the draft still points at them; sending
+ *     takes the ordinary `markIntentsAttached` path, after which the object's
+ *     life is bound to the message, not to the draft. A draft cleared by the
+ *     user stops renewing, and the objects age out on the normal 24h
+ *     completed-upload window.
  *
  * Scoped by (user, chat): a draft is the owner's private scratch, never shared
  * with the other participant the way messages are. A deleted chat (or account)
@@ -983,6 +1009,10 @@ export const drafts = pgTable(
       .references(() => chats.id, { onDelete: "cascade" }),
     /** The un-sent text, stored verbatim so indentation and newlines survive. */
     content: text("content").notNull().default(""),
+    /** The message being quoted, if the draft is a reply. NULLed by the FK if it dies. */
+    replyToId: uuid("reply_to_id").references(() => messages.id, { onDelete: "set null" }),
+    /** Uploaded-but-unsent attachments this draft is keeping alive. */
+    attachments: jsonb("attachments").$type<DraftAttachment[]>().notNull().default(sql`'[]'::jsonb`),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => ({

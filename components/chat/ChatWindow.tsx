@@ -1895,7 +1895,7 @@ export function ChatWindow({
             className="mc-chat-text max-h-[132px] min-w-0 flex-1 resize-none self-center overflow-y-auto bg-transparent px-1 py-[9px] leading-snug text-ink placeholder:text-fog"
           />
 
-          {draft.trim() ? (
+          {draft.trim() || draftAttachments.length > 0 ? (
             <>
               <button
                 onClick={submit}

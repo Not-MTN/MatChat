@@ -249,7 +249,7 @@ Every send outcome lands in the Vercel runtime logs as one of three lines:
 | Log line | Meaning |
 | --- | --- |
 | `info … mail_sent` | The provider accepted the message. Nothing else to check. |
-| `error … mail_send_failed` + `provider` + `reason` | The provider refused or the transport failed. The `reason` is the provider's own words, cut to 200 chars. The log entry also carries `retryable: false` when the provider rejected the credentials/sender outright (see below) — that is the "stop retrying, fix the configuration" signal. |
+| `error … mail_send_failed` + `provider` + `reason` | The provider refused or the transport failed. The `reason` contains the provider/transport error (HTTP provider response bodies are cut to 200 characters). The log entry also carries `retryable: false` when the provider rejected the credentials/sender outright (see below) — that is the "stop retrying, fix the configuration" signal. |
 | `error … mail_reset_undeliverable` / `mail_verification_undeliverable` | The same failure, logged from the Better Auth callback that handles reset / verification mail. |
 
 The request itself then answers truthfully where the code stamps the delivery
@@ -259,70 +259,79 @@ send that never arrives (spam folder, provider throttling, a typo in the
 recipient's address) shows none of these — check the inbox first, then the
 provider's own dashboard.
 
-### Gmail says `Invalid login: 535-5.7.8 Username and Password not accepted`
+### Gmail: diagnose the existing App Password setup
 
-The full log reason reads:
+Gmail SMTP works without a custom domain. A failed login is not a reason to
+change providers before checking the actual failure. The app strips grouping
+spaces from App Passwords and trims surrounding quotes/whitespace already.
+Changing ports or disabling TLS cannot resolve an explicit Gmail AUTH rejection.
 
+Distinguish Google's responses:
+
+- `535 ... 5.7.8 Username and Password not accepted`: Google rejected
+  authentication. Check that the App Password belongs to the exact `GMAIL_USER`
+  account, and whether it has been revoked or account policy restricts access.
+- `534 ... Please log in with your web browser ... WebLoginRequired`: Google
+  requires an account/security check. This **does not prove the password is
+  wrong or correct**. Sign in to the sending account in a browser and review
+  its security activity. Only approve activity you recognize. If that has
+  already been completed, do not keep repeating it; compare SMTP authentication
+  from another machine using the same credentials.
+- A timeout/DNS/TLS error is a connection failure, not evidence about a password.
+
+**Environment changes in Vercel apply to new deployments.** Saving a variable
+alone does not update an existing deployment. Redeploy Production after changing
+variables, then check the deployment ID associated with the failed request.
+
+#### A safe login-only check (no email is sent)
+
+Run this from your own computer in the repository, with Node 20.12+ and
+`npm ci` completed. Store the four mail variables privately in the gitignored
+file `.env.gmail-check.local` using your editor:
+
+```dotenv
+EMAIL_PROVIDER=gmail
+GMAIL_USER=your-sending-account@gmail.com
+GMAIL_APP_PASSWORD=your-google-app-password
+EMAIL_FROM=MatChat <your-sending-account@gmail.com>
 ```
-Invalid login: 535-5.7.8 Username and Password not accepted. … https://support.google.com/mail/?p=BadCredentials
-```
 
-That is Google rejecting the SMTP login itself — the TLS connection succeeded, and
-the server refused the `GMAIL_USER` / `GMAIL_APP_PASSWORD` pair. Retrying the flow
-cannot succeed until the credentials change. The usual causes, in order of
-likelihood:
-
-1. **`GMAIL_APP_PASSWORD` is the account's normal password, or an app password
-   that was revoked.** App passwords stop working the moment 2-Step Verification
-   is switched off (or back on), the account password changes, or Google
-   invalidates them after a security event. Rotate it: Google Account →
-   Security → 2-Step Verification (must be **on**) → App passwords → create one
-   named `MatChat`.
-2. **`GMAIL_USER` is not the account the app password was created on** — a typo,
-   or the password was generated on a different Google account than the one in
-   the env var (very easy when several Google accounts are signed in: the app
-   password page shows the account it was created *for*). The SMTP login user
-   and the app password owner must be the same account; `EMAIL_FROM` must be
-   that account or one of its "Send mail as" aliases.
-3. **The value in Vercel is not byte-identical to the generated password.** The
-   dashboard accepts any string, so "Vercel accepted it" is not a test. Stray
-   characters (surrounding quotes, a space slipped into `GMAIL_USER`, a trailing
-   newline, a truncated paste from an earlier attempt) all produce this exact
-   error. `GMAIL_APP_PASSWORD` is only ever visible as `••••` after saving —
-   if the earlier value was wrong, that is what the app is still sending.
-4. **Google is blocking the sign-in as suspicious.** Brand-new accounts and
-   first-time logins from a datacenter IP are often refused until the account is
-   unlocked. Sign in to the account in a browser, open
-   <https://accounts.google.com/DisplayUnlockCaptcha> and retry — it can take up
-   to an hour to take effect. Check the account's security alerts
-   (<https://myaccount.google.com/security-notifications>) and the inbox for a
-   "sign-in attempt blocked" notice.
-
-To fix it: create a fresh app password (step 1), update `GMAIL_APP_PASSWORD`
-(and verify `GMAIL_USER` / `EMAIL_FROM`) in Vercel → Project → Settings →
-Environment Variables, save (Vercel redeploys), then confirm with a real send
-rather than clicking through the UI again:
+Use the actual values intended for Production, not the masked bullets displayed
+by the dashboard. Do not put secrets in command history, commit this file,
+upload it, or paste it in chat. If a sensitive Vercel value cannot be revealed or
+exported and you no longer have it, you cannot compare the same credentials:
+you will need to create one fresh App Password, set it in both places, and
+redeploy once before comparison.
 
 ```bash
-cd <this repo>   # uses the repo's nodemailer
-GMAIL_USER=your-matchat-email@gmail.com \
-GMAIL_APP_PASSWORD="abcd efgh ijkl mnop" \
-node -e '
-  const nodemailer = require("nodemailer");
-  const t = nodemailer.createTransport({ host: "smtp.gmail.com", port: 465,
-    secure: true,
-    auth: { user: process.env.GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD } });
-  t.sendMail({ from: `MatChat <${process.env.GMAIL_USER}>`,
-    to: "you@your-own-inbox.com", subject: "MatChat SMTP test",
-    text: "If you can read this, the app password works." })
-   .then(() => { console.log("SMTP OK"); process.exit(0); })
-   .catch((e) => { console.error("SMTP FAILED:", e.response || e.message); process.exit(1); });
-'
+npm run email:diagnose -- --config=.env.gmail-check.local
 ```
 
-The app logs `mail_sent` only when the provider accepted the message, so after
-redeploying, one more attempt from the app plus a `mail_sent` line in the logs is
-the end-to-end proof.
+Without `--config`, the command uses its process environment; it does **not**
+automatically load Next.js `.env*` files. With a file, that file's mail settings
+replace the shell's mail settings so stale shell values cannot override the
+check. The command makes one bounded connection to `smtp.gmail.com:465`, with
+exactly the same normalization, authentication and TLS settings as sending.
+It calls SMTP `verify()`, not `sendMail()`. No email or verification token is
+created. It prints only safe configuration metadata and a fixed diagnostic
+code/message, never addresses, passwords or raw SMTP responses.
+
+Interpret the result:
+
+| Code | Next step |
+| --- | --- |
+| `missing-credentials`, `provider-not-gmail`, `invalid-user-format`, `invalid-app-password-format` | Fix the named setting. No SMTP login was attempted. `GMAIL_USER` must be a bare address; an App Password is 16 characters after normalization. |
+| `smtp-authenticated` locally, but `web-login-required` on Vercel | Verify the deployment uses the same values. If it does, a source-network/account security restriction is a possibility; local success is not proof that Vercel is permitted to log in. |
+| `web-login-required` on both | The refusal also occurs outside Vercel. Investigate the sending account with Google rather than changing MatChat's email template or sender address. |
+| `credentials-rejected` | Check the exact mailbox/App Password pair and account policy. |
+| `connection-failed` | Check DNS, TLS and outbound connectivity from the machine running the check. |
+| `smtp-check-failed` | Another SMTP failure occurred; consult the provider's account diagnostics. |
+
+Successful authentication does **not** prove sender approval or inbox delivery.
+After a successful check and deployment, make one real send from MatChat and
+look for `mail_sent`. Honor any 429 cooldown before that attempt. Delete the
+local diagnostic env file when finished. This command diagnoses the existing
+transport; it cannot override Google's decision to refuse a login.
 
 ### HTTP providers: 401/403 is a key problem, 422/403-on-send is a sender problem
 
@@ -330,10 +339,11 @@ Resend / Postmark / SendGrid answer 4xx (never 5xx) when the request is *underst
 but refused*: a revoked or mistyped API key (401/403), or an unverified
 `EMAIL_FROM` domain/sender signature (403/422). Those are configuration
 failures — the app logs them with `retryable: false` and the change-email screen
-says "this is a server configuration problem" instead of "try again". Re-check
+identifies a sending-account/credentials/sender configuration failure instead of
+saying "try again". Re-check
 the key and that `EMAIL_FROM` matches what is verified at the provider.
 
-### Diagnostics endpoint
+### Diagnostics endpoint (`GET /api/health`)
 
 `GET /api/health` with `x-health-token: $HEALTH_REPORT_TOKEN` (or outside
 production) reports `diagnostics.email`: which provider would be used, whether

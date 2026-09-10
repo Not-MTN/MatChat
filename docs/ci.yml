@@ -72,6 +72,8 @@ jobs:
         run: npm run verify:auth
       - name: Login-email change assertions
         run: npm run verify:email-change
+      - name: SMTP diagnostics and email failure classification
+        run: npm run verify:email
       - name: Route audit — every mutating endpoint is gated and limited
         run: npm run audit:routes
       - name: Security scan

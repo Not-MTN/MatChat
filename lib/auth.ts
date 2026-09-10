@@ -4,7 +4,7 @@ import { nextCookies } from "better-auth/next-js";
 import { db } from "@/lib/db";
 import { users, sessions, accounts, verifications } from "@/db/schema";
 import { authSecret, isBuildPhase } from "@/lib/secrets";
-import { sendEmail } from "@/lib/email";
+import { sendEmail, verificationEmailFailureMessage } from "@/lib/email";
 import {
   RESET_LINK_VALIDITY_MINUTES,
   VERIFICATION_LINK_VALIDITY_HOURS,
@@ -175,13 +175,13 @@ export function takeResetSendResult(userId: string): { ok: boolean; provider: st
  */
 const changeEmailSendResults = new Map<
   string,
-  { ok: boolean; provider: string | null; newEmail: string; retryable: boolean }
+  { ok: boolean; provider: string | null; newEmail: string; retryable: boolean; errorMessage: string | null }
 >();
 
 /** Read-and-remove the change-email outcome stamped for this user, if any. */
 export function takeChangeEmailSendResult(
   userId: string
-): { ok: boolean; provider: string | null; newEmail: string; retryable: boolean } | undefined {
+): { ok: boolean; provider: string | null; newEmail: string; retryable: boolean; errorMessage: string | null } | undefined {
   const entry = changeEmailSendResults.get(userId);
   changeEmailSendResults.delete(userId);
   return entry;
@@ -332,6 +332,8 @@ export const auth = betterAuth({
           // the deployment's credentials/sender, so the wrapper route tells
           // the user "this needs an administrator" instead of "try again".
           retryable: result.ok ? true : result.retryable,
+          // Fixed user-facing copy, never the raw SMTP response.
+          errorMessage: result.ok ? null : verificationEmailFailureMessage(result),
         });
       }
     },

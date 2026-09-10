@@ -118,6 +118,27 @@ function providerError(text: string): string {
   return oneLine.slice(0, 200) || "the provider gave no detail";
 }
 
+/** Google's browser challenge is not proof that the password is incorrect. */
+export function gmailLoginFailure(reason: string): "web-login-required" | "credentials-rejected" | null {
+  if (/WebLoginRequired|please log in (?:with|via) your web browser|5\.7\.14/i.test(reason)) {
+    return "web-login-required";
+  }
+  if (/invalid login|username and password not accepted|application-specific password required|5\.7\.8/i.test(reason)) {
+    return "credentials-rejected";
+  }
+  return null;
+}
+
+/** Safe user-facing copy; never return the provider's raw response or credentials. */
+export function verificationEmailFailureMessage(result: Extract<EmailSendResult, { ok: false }>): string {
+  if (result.provider === "gmail" && gmailLoginFailure(result.reason) === "web-login-required") {
+    return "Google is refusing this server's Gmail sign-in and requires an account security review. The verification email was not sent. The server administrator must resolve the Gmail login before trying again.";
+  }
+  return result.retryable
+    ? "The verification email could not be sent. Please try again."
+    : "The mail provider refused the send because of a sending-account, credentials, or sender configuration problem. The verification email was not sent. The server administrator must check the mail delivery logs before trying again.";
+}
+
 /**
  * Is this failure worth retrying, or is it a rejection that will repeat until
  * an operator fixes the configuration? Defaults to retryable (a network blip,
@@ -133,16 +154,7 @@ function providerError(text: string): string {
  */
 function failureRetryable(reason: string): boolean {
   const low = reason.toLowerCase();
-  if (
-    /invalid login/.test(low) ||
-    /username and password not accepted/.test(low) ||
-    /application-specific password required/.test(low) ||
-    /please log in via your web browser/.test(low) ||
-    /5\.7\.8/.test(low) ||
-    /5\.7\.14/.test(low)
-  ) {
-    return false;
-  }
+  if (gmailLoginFailure(reason)) return false;
   // HTTP providers throw "… responded <status>: …" (see each provider above).
   const status = low.match(/responded (\d{3})/)?.[1];
   if (status) {
@@ -256,6 +268,73 @@ function cleanEnvValue(value: string): string {
   return s;
 }
 
+/** Sending and the operator's login check must use identical SMTP settings. */
+function createGmailTransport(credentials: { user: string; appPassword: string }) {
+  return nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    auth: { user: credentials.user, pass: credentials.appPassword },
+    connectionTimeout: FETCH_TIMEOUT_MS,
+    greetingTimeout: FETCH_TIMEOUT_MS,
+    socketTimeout: FETCH_TIMEOUT_MS,
+    // Never enable protocol logging: SMTP AUTH contains credentials.
+    logger: false,
+    debug: false,
+  });
+}
+
+/**
+ * Operator-only CLI diagnostic, not a public health check. Performs SMTP AUTH
+ * but sends no message and issues no verification token. All returned details
+ * are fixed strings/metadata; raw provider errors and secrets never leave here.
+ */
+export async function diagnoseGmail() {
+  const credentials = gmailCredentials();
+  const provider = resolveProvider()?.name ?? null;
+  const configuration = {
+    provider,
+    userPresent: !!cleanEnvValue(process.env.GMAIL_USER ?? ""),
+    appPasswordPresent: !!cleanEnvValue(process.env.GMAIL_APP_PASSWORD ?? ""),
+    appPasswordCharacters: credentials?.appPassword.length ?? 0,
+    fromPresent: !!emailFrom(),
+  };
+  const finish = (ok: boolean, code: string, message: string) => ({ ok, code, message, configuration });
+  if (!credentials) {
+    return finish(false, "missing-credentials", "GMAIL_USER and GMAIL_APP_PASSWORD must both be set.");
+  }
+  if (provider !== "gmail") {
+    return finish(false, "provider-not-gmail", "This environment does not select Gmail. Check EMAIL_PROVIDER and whether the Gmail credentials are present.");
+  }
+  if (!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(credentials.user)) {
+    return finish(false, "invalid-user-format", "GMAIL_USER must be a bare email address, not a display name or a value containing spaces.");
+  }
+  if (!/^[a-zA-Z0-9]{16}$/.test(credentials.appPassword)) {
+    return finish(false, "invalid-app-password-format", "Expected a 16-character Google App Password after removing grouping spaces and surrounding quotes. No login was attempted.");
+  }
+  const transport = createGmailTransport(credentials);
+  try {
+    await transport.verify();
+    return finish(true, "smtp-authenticated", "Gmail accepted SMTP authentication from this machine. This does not verify EMAIL_FROM, delivery, or the credentials used by an existing Vercel deployment.");
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    const failure = gmailLoginFailure(reason);
+    if (failure === "web-login-required") {
+      return finish(false, failure, "Gmail was reached but refused SMTP login with a browser/security challenge. This does not establish whether the password is correct. Compare this result with the deployed server using the same credentials.");
+    }
+    if (failure === "credentials-rejected") {
+      return finish(false, failure, "Gmail rejected SMTP authentication. Check the mailbox/App Password pairing and account restrictions; this is not a sender-address or delivery failure.");
+    }
+    const code = (err as { code?: string } | null)?.code;
+    if (["ETIMEDOUT", "EDNS", "ECONNECTION", "ESOCKET", "ECONNREFUSED", "ENOTFOUND"].includes(code ?? "")) {
+      return finish(false, "connection-failed", "SMTP connection, DNS, or TLS failed. Authentication has not been confirmed. Check network access to smtp.gmail.com:465.");
+    }
+    return finish(false, "smtp-check-failed", "SMTP verification failed for another reason. No message was sent. Consult the provider's account diagnostics.");
+  } finally {
+    transport.close();
+  }
+}
+
 /**
  * Gmail SMTP transport.
  *
@@ -276,17 +355,7 @@ const gmail: EmailProvider = {
       throw new Error("Gmail SMTP requires GMAIL_USER, GMAIL_APP_PASSWORD and EMAIL_FROM.");
     }
 
-    const transport = nodemailer.createTransport({
-      host: "smtp.gmail.com",
-      port: 465,
-      secure: true,
-      auth: { user: credentials.user, pass: credentials.appPassword },
-      // Bound the socket lifecycle just like the HTTP providers above. A hung
-      // SMTP handshake must not hold an auth request open indefinitely.
-      connectionTimeout: FETCH_TIMEOUT_MS,
-      greetingTimeout: FETCH_TIMEOUT_MS,
-      socketTimeout: FETCH_TIMEOUT_MS,
-    });
+    const transport = createGmailTransport(credentials);
 
     try {
       await transport.sendMail({

@@ -33,6 +33,9 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   Channel info (add/remove subscribers, rename) and unsubscribe at any time.
   Subscriber posting is blocked server-side.
 - Replies, edits, soft-delete, emoji **reactions**, categorized/searchable emoji picker
+- **Edit history**: every edit remembers the version it replaced, and the sender
+  can restore any older version from the message's ⋯ menu — a restore is recorded
+  as another edit, so nothing is ever overwritten without being remembered
 - **Rich text** inline in any message: `**bold**`, `__italic__`, `~~strikethrough~~`,
   `` `code` `` and `||spoiler||` (tap to reveal). Spoiler text is sealed out of the
   chat-list preview, push previews and search results — the surfaces without the

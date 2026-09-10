@@ -33,6 +33,8 @@ import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
+import { EditHistoryModal } from "@/components/chat/EditHistoryModal";
+import { DraftAttachmentChips } from "@/components/chat/DraftAttachmentChips";
 import { ComposerQuote } from "./ComposerQuote";
 import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
@@ -246,6 +248,8 @@ export function ChatWindow({
   const [atBottom, setAtBottom] = useState(true);
   /** Messages queued for the "forward to…" picker. */
   const [forwarding, setForwarding] = useState<MessageRow[] | null>(null);
+  /** Message whose edit history is open in the modal. */
+  const [editHistoryFor, setEditHistoryFor] = useState<MessageRow | null>(null);
   /** Index of the highlighted row in the @mention autocomplete. */
   const [mentionIndex, setMentionIndex] = useState(0);
   /** Files picked but not yet sent, awaiting an optional caption. */
@@ -1461,6 +1465,17 @@ export function ChatWindow({
                   Copy text
                 </MenuItem>
               )}
+              {!moreMsgDeleted && moreMessage.content && !!moreMessage.editedAt && !moreMessage.timedSeconds && (
+                <MenuItem
+                  icon={<EditIcon />}
+                  onClick={() => {
+                    closeAllPopovers();
+                    if (moreMessage) setEditHistoryFor(moreMessage);
+                  }}
+                >
+                  Edit history
+                </MenuItem>
+              )}
               {!moreMsgDeleted && (
                 <MenuItem
                   icon={<CheckIcon />}
@@ -1547,6 +1562,13 @@ export function ChatWindow({
         messages={forwarding ?? []}
         currentUserId={currentUserId}
         onForwarded={() => clearSelection()}
+      />
+
+      <EditHistoryModal
+        open={!!editHistoryFor}
+        onClose={() => setEditHistoryFor(null)}
+        message={editHistoryFor}
+        canRestore={!!editHistoryFor && editHistoryFor.senderId === currentUserId}
       />
 
       {!atBottom && hasVisibleMessages && (
@@ -1653,35 +1675,10 @@ export function ChatWindow({
         ) : null}
 
         {/* Uploaded-but-unsent attachments, staged and saved with the draft. */}
-        {draftAttachments.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap gap-1.5" aria-label="Attachments waiting to send">
-            {draftAttachments.map((a, i) => (
-              <div
-                key={`${a.key || a.url}-${i}`}
-                className="modal-in flex items-center gap-1.5 rounded-full border border-line bg-pop/95 py-1 pl-1 pr-1 shadow-sm backdrop-blur-xl"
-              >
-                {a.type === "photo" || a.type === "video" || a.type === "gif" ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={a.url} alt="" className="h-6 w-6 rounded-full object-cover" />
-                ) : (
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-hover-2 text-mist">
-                    <FileBoxIcon />
-                  </span>
-                )}
-                <span className="max-w-[180px] truncate text-xs font-medium text-ink">
-                  {a.filename || a.type}
-                </span>
-                <button
-                  aria-label="Remove attachment"
-                  onClick={() => setDraftAttachments((prev) => prev.filter((_, idx) => idx !== i))}
-                  className="flex h-6 w-6 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
-                >
-                  <XMini />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
+        <DraftAttachmentChips
+          attachments={draftAttachments}
+          onRemove={(index) => setDraftAttachments((prev) => prev.filter((_, idx) => idx !== index))}
+        />
 
         {/* Emoji picker (composer insert) */}
         <Popover

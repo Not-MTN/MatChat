@@ -444,6 +444,40 @@ export const reactions = pgTable("reactions", {
   unique: uniqueIndex("reactions_unique").on(table.messageId, table.userId, table.emoji),
 }));
 
+/**
+ * Edit history for text messages.
+ *
+ * Each edit records the version it *replaced*: the first edit snapshots the
+ * original text, the second snapshots the first edit, and so on, while
+ * `messages.content` always holds the current version. That keeps the hottest
+ * read (the thread page) free of a join, and it makes "restore an old version"
+ * the same operation as editing — restoring also records the version it
+ * displaced, so no text is ever overwritten without being remembered first.
+ *
+ * Only the sender edits (the edit path enforces that), so in practice every
+ * row's `editorId` equals the message's sender; it is still stored, so the
+ * history stays honest if editing ever broadens, and the join can name the
+ * editor without trusting the message row.
+ *
+ * Deleted with the message (cascade): the history of a deleted message dies
+ * with it, because deleted is deleted.
+ */
+export const messageEdits = pgTable("message_edits", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  messageId: uuid("message_id")
+    .notNull()
+    .references(() => messages.id, { onDelete: "cascade" }),
+  editorId: uuid("editor_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  /** The text this edit replaced — the version that came immediately before it. */
+  content: text("content").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  /** History is read newest-first for one message. */
+  messageIdx: index("message_edits_message_idx").on(table.messageId, table.createdAt),
+}));
+
 export const readReceipts = pgTable("read_receipts", {
   id: uuid("id").primaryKey().defaultRandom(),
   messageId: uuid("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),

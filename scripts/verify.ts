@@ -64,6 +64,9 @@ import {
   previewInvite,
   redeemInvite,
   restoreMessage,
+  listMessageEdits,
+  restoreMessageEdit,
+  updateMessageContent,
   searchUsers,
   getUserProfileForViewer,
   listContacts,
@@ -2619,6 +2622,61 @@ async function main() {
     check(safeDownloadFilename("Séance / Plan", "json") === "Seance-Plan.json", "diacritics decompose, slashes fold");
     check(safeDownloadFilename(null, "txt") === "chat.txt", "a missing title still yields a usable filename");
     check(safeDownloadFilename("", "json") === "chat.json", "an empty title falls back to chat");
+  }
+
+  // ══ 5q. EDIT HISTORY ═══════════════════════════════════════════════════════
+  // Each edit snapshots the version it replaced, so history is a list of prior
+  // texts with `messages.content` always holding the current one — and a restore
+  // is just another edit that displaces the current version.
+  section("5q. Edit history: snapshots on edit, restore as another edit");
+  {
+    const [histChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "History test" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [aliceId, bob.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: histChat.id, userId: uid } as any);
+    }
+
+    const msg = await createMessage(db, histChat.id, aliceId, "version one");
+    check((await listMessageEdits(db, msg.id, aliceId))?.length === 0, "an unedited message has no history");
+
+    // A no-op edit (same text) records nothing.
+    await updateMessageContent(db, msg.id, aliceId, "version one");
+    check((await listMessageEdits(db, msg.id, aliceId))?.length === 0, "editing to the same text records no snapshot");
+
+    await updateMessageContent(db, msg.id, aliceId, "version two");
+    const afterFirst = await listMessageEdits(db, msg.id, aliceId);
+    check(afterFirst?.length === 1 && afterFirst[0].content === "version one", "the first edit snapshots the original text");
+
+    await updateMessageContent(db, msg.id, aliceId, "version three");
+    const afterSecond = await listMessageEdits(db, msg.id, aliceId);
+    check(
+      afterSecond?.length === 2 && afterSecond[0].content === "version one" && afterSecond[1].content === "version two",
+      "history is oldest-first and every prior version is remembered"
+    );
+
+    // Restoring an old version displaces the current one, which is recorded too.
+    const oldestEdit = afterSecond![0];
+    const restored = await restoreMessageEdit(db, oldestEdit.id, aliceId);
+    check(restored?.content === "version one", "restoring an old version puts its text back on the message");
+    const afterRestore = await listMessageEdits(db, msg.id, aliceId);
+    check(
+      afterRestore?.length === 3 &&
+        afterRestore.map((e) => e.content).join(",") === "version one,version two,version three",
+      "the restore records the version it displaced — nothing is overwritten without being remembered"
+    );
+
+    // Only the sender may restore, and the displaced version is never written on refusal.
+    check((await restoreMessageEdit(db, oldestEdit.id, bob.id)) === null, "a non-sender cannot restore an edit");
+
+    // History is readable by any participant, but never by a stranger.
+    check((await listMessageEdits(db, msg.id, bob.id))?.length === 3, "any participant can read the history");
+    check((await listMessageEdits(db, msg.id, carol.id)) === null, "a non-participant gets nothing (collapsed with missing)");
+
+    // Deleted messages take their history with them.
+    await softDeleteMessage(db, msg.id, aliceId);
+    check((await listMessageEdits(db, msg.id, aliceId)) === null, "the history of a deleted message is gone");
   }
 
   section("6. Request validation (400 instead of a Postgres uuid 500)");

@@ -10,6 +10,7 @@ import {
   chatParticipants,
   drafts,
   messageViews,
+  messageEdits,
   contacts,
   loginEvents,
   messages,
@@ -2296,12 +2297,94 @@ export async function updateMessageContent(
   const existing = await getMessageForUser(db, messageId, userId);
   if (!existing || existing.senderId !== userId || existing.deletedAt) return null;
 
+  // Remember the version this edit replaces, so nothing is overwritten without
+  // being recalled first. A no-op edit records nothing.
+  if (existing.content != null && existing.content !== content) {
+    await db.insert(messageEdits).values({ messageId, editorId: userId, content: existing.content });
+  }
+
   await db
     .update(messages)
     .set({ content, editedAt: new Date() })
     .where(and(eq(messages.id, messageId), eq(messages.senderId, userId)));
 
   return getMessageForUser(db, messageId, userId);
+}
+
+/** One historical version of a message, oldest first in the returned list. */
+export type MessageEditRow = {
+  id: string;
+  /** The text this edit replaced — the version immediately before it. */
+  content: string;
+  createdAt: string;
+  editorName: string | null;
+  editorUsername: string | null;
+};
+
+/**
+ * The edit history of a text message, oldest first, for any participant of its
+ * chat. Returns null when the message is deleted (history dies with it) or when
+ * the viewer is not a participant — collapsed, so a stranger cannot use the
+ * difference to probe message ids.
+ */
+export async function listMessageEdits(
+  db: Db,
+  messageId: string,
+  userId: string
+): Promise<MessageEditRow[] | null> {
+  const existing = await getMessageForUser(db, messageId, userId);
+  if (!existing || existing.deletedAt) return null;
+
+  const rows = await db
+    .select({
+      id: messageEdits.id,
+      content: messageEdits.content,
+      createdAt: messageEdits.createdAt,
+      editorName: users.name,
+      editorUsername: users.username,
+    })
+    .from(messageEdits)
+    .innerJoin(users, eq(users.id, messageEdits.editorId))
+    .where(eq(messageEdits.messageId, messageId))
+    .orderBy(asc(messageEdits.createdAt), asc(messageEdits.id));
+
+  return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
+}
+
+/**
+ * Restore an older version of your own message.
+ *
+ * Restoring is the same operation as editing: the version being displaced is
+ * snapshotted first, then `content` is set to the chosen old text. So a restore
+ * is itself recorded in the history, and no text is ever overwritten without
+ * being remembered. Returns the refreshed message row, or null when the edit is
+ * not found, the message is deleted, or the caller is not its sender.
+ */
+export async function restoreMessageEdit(
+  db: Db,
+  editId: string,
+  userId: string
+): Promise<MessageRow | null> {
+  const [edit] = await db
+    .select({ id: messageEdits.id, messageId: messageEdits.messageId, content: messageEdits.content })
+    .from(messageEdits)
+    .where(eq(messageEdits.id, editId))
+    .limit(1);
+  if (!edit) return null;
+
+  const existing = await getMessageForUser(db, edit.messageId, userId);
+  if (!existing || existing.senderId !== userId || existing.deletedAt) return null;
+
+  if (existing.content != null) {
+    await db.insert(messageEdits).values({ messageId: edit.messageId, editorId: userId, content: existing.content });
+  }
+
+  await db
+    .update(messages)
+    .set({ content: edit.content, editedAt: new Date() })
+    .where(and(eq(messages.id, edit.messageId), eq(messages.senderId, userId)));
+
+  return getMessageForUser(db, edit.messageId, userId);
 }
 
 export async function softDeleteMessage(

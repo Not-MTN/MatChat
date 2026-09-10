@@ -89,6 +89,7 @@ export const chatKeys = {
    */
   poll: (pollId: string) => ["poll", pollId] as const,
   draft: (chatId: string) => ["draft", chatId] as const,
+  messageEdits: (messageId: string) => ["message-edits", messageId] as const,
 };
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
@@ -1090,6 +1091,41 @@ export function useRestoreMessage(chatId: string | null) {
     onSuccess: (message) => {
       if (!chatId) return;
       queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) => replaceMessage(prev, message));
+    },
+  });
+}
+
+/** One historical version of a message, as the edits endpoint returns it. */
+export interface MessageEditEntry {
+  id: string;
+  content: string;
+  createdAt: string;
+  editorName: string | null;
+  editorUsername: string | null;
+}
+
+/** The edit history of one message, oldest first. Refetched after a restore. */
+export function useMessageEdits(messageId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.messageEdits(messageId ?? ""),
+    queryFn: () => getJson<{ edits: MessageEditEntry[] }>(`/api/messages/${encodeURIComponent(messageId!)}/edits`),
+    enabled: !!messageId,
+    staleTime: 60_000,
+  });
+}
+
+/** Restore an older version of the sender's own message (recorded as a new edit). */
+export function useRestoreEdit(chatId: string | null) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (editId: string) =>
+      postJson<MessageRow>(`/api/messages/edits/${encodeURIComponent(editId)}/restore`, {}),
+    onSuccess: (message) => {
+      if (!chatId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) => replaceMessage(prev, message));
+      // The restore recorded itself in the history — refetch so the list shows it.
+      queryClient.invalidateQueries({ queryKey: chatKeys.messageEdits(message.id) });
     },
   });
 }

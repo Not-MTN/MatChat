@@ -94,6 +94,8 @@ import {
   openTimedMedia,
   expireTimedMedia,
   updateUserSettings,
+  getDraft,
+  saveDraft,
 } from "../lib/queries";
 import { pushEnabled, pushNewMessage } from "../lib/push";
 import {
@@ -126,6 +128,7 @@ import {
   sendMessageSchema,
   updateProfileSchema,
   updateSettingsSchema,
+  draftSchema,
 } from "../lib/validation";
 import { readBody, readQuery } from "../lib/api";
 import { hashtagsIn, mentionedUsernames, tokenizeMessage } from "../lib/message-entities";
@@ -2328,6 +2331,73 @@ async function main() {
       await canReadObjectKey(db, tara, liveKey),
       "a participant of the chat the object was sent in can read it"
     );
+  }
+
+  // ══ 5n. DRAFTS ═════════════════════════════════════════════════════════════
+  // A composer draft survives the things that used to destroy it (closing the
+  // tab, switching chats, a second device). The data layer is what matters here:
+  // one row per (user, chat), upserted, cleared on empty, and never shared with
+  // the other participant.
+  section("5n. Drafts: owner-scoped, upserted, cleared on empty");
+  {
+    const [draftChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Draft test" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [aliceId, bob.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: draftChat.id, userId: uid } as any);
+    }
+
+    check((await getDraft(db, aliceId, draftChat.id)) === null, "a fresh chat has no draft");
+
+    check(
+      (await saveDraft(db, aliceId, draftChat.id, "  half a sentence  ")) === "saved",
+      "saving a draft reports saved"
+    );
+    check(
+      (await getDraft(db, aliceId, draftChat.id)) === "  half a sentence  ",
+      "the draft round-trips verbatim — indentation and spacing are not rewritten"
+    );
+
+    check(
+      (await saveDraft(db, aliceId, draftChat.id, "a better draft")) === "saved",
+      "saving again overwrites, not duplicates"
+    );
+    const draftRows = await db
+      .select({ id: schema.drafts.id })
+      .from(schema.drafts)
+      .where(eq(schema.drafts.userId, aliceId));
+    check(draftRows.length === 1, "exactly one row per user — the upsert cannot stack");
+
+    check(
+      (await getDraft(db, bob.id, draftChat.id)) === null,
+      "a draft is the owner's alone: the other participant reads their own (empty) draft"
+    );
+
+    check(
+      (await saveDraft(db, aliceId, draftChat.id, "   \n\t ")) === "cleared",
+      "a whitespace-only draft clears instead of being stored"
+    );
+    check((await getDraft(db, aliceId, draftChat.id)) === null, "…and the cleared draft is really gone");
+
+    // The schema cap is what keeps a hostile client from growing the row without bound.
+    check(
+      draftSchema.safeParse({ content: "x".repeat(MAX_MESSAGE_LENGTH) }).success,
+      "a draft at the message length cap is accepted"
+    );
+    check(
+      !draftSchema.safeParse({ content: "x".repeat(MAX_MESSAGE_LENGTH + 1) }).success,
+      "a draft over the cap is rejected"
+    );
+
+    // Cascade: the draft dies with its chat, and with its owner.
+    await saveDraft(db, bob.id, draftChat.id, "bob's draft");
+    await db.delete(schema.chats).where(eq(schema.chats.id, draftChat.id));
+    const remaining = await db
+      .select({ id: schema.drafts.id })
+      .from(schema.drafts)
+      .where(eq(schema.drafts.chatId, draftChat.id));
+    check(remaining.length === 0, "deleting the chat removes its drafts (FK cascade)");
   }
 
   section("6. Request validation (400 instead of a Postgres uuid 500)");

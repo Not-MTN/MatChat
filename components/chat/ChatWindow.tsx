@@ -18,6 +18,7 @@ import {
   useMessages,
   usePinMessage,
   useRestoreMessage,
+  useDraftPersistence,
   useSendMessage,
   useToggleReaction,
   type SenderInfo,
@@ -180,6 +181,9 @@ export function ChatWindow({
   );
 
   const [draft, setDraft] = useState("");
+  // Persist the draft across tabs/devices (load on chat change, debounced
+  // autosave, flush on leave) without changing the composer's own state shape.
+  useDraftPersistence(chatId, draft, setDraft);
   // The undo window lives on the send mutation (lib/undo-send), so the chat
   // composer and the thread panel's both get it without either one knowing.
   const sendMessage = useSendMessage(chatId, sender, { restoreTo: setDraft });

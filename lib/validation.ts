@@ -709,6 +709,16 @@ export const scheduleMessageSchema = z.object({
   });
 
 /**
+ * Save a composer draft. The content is deliberately NOT trimmed: a draft is the
+ * user's un-sent text, and dropping their indentation or trailing newlines before
+ * they come back to it would be its own kind of data loss. The emptiness check —
+ * and therefore the row clear — happens in the query layer.
+ */
+export const draftSchema = z.object({
+  content: z.string().max(MAX_MESSAGE_LENGTH, `A draft is at most ${MAX_MESSAGE_LENGTH} characters`),
+});
+
+/**
  * Admin resolution of a report — and the only thing an operator may do through the
  * API: record the decision and who made it.
  *

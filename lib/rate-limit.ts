@@ -230,6 +230,12 @@ export const LIMITS = {
    *  mutates the row, so it is metered like a write. */
   openTimed: { windowSeconds: 60, max: 30 },
   /**
+   * Composer draft autosave. Debounced client-side (~once per pause in typing),
+   * but a busy typist across several tabs still has to be bounded so a stuck
+   * client cannot turn keystrokes into an unbounded write stream.
+   */
+  draftSave: { windowSeconds: 60, max: 240 },
+  /**
    * Link-preview fetches requested by one account.
    *
    * Each miss costs an outbound request to a third-party host, so this is the

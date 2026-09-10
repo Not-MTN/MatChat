@@ -88,6 +88,7 @@ export const chatKeys = {
    * call — react-query refetches only the bubbles actually on screen.
    */
   poll: (pollId: string) => ["poll", pollId] as const,
+  draft: (chatId: string) => ["draft", chatId] as const,
 };
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
@@ -2417,4 +2418,104 @@ export function useDeleteAccount() {
     mutationFn: (payload: { confirmation: string; password: string }) =>
       postJson<{ ok: boolean }>("/api/security/account", payload),
   });
+}
+
+// ── Composer drafts ──────────────────────────────────────────────────────────
+
+const DRAFT_SAVE_DEBOUNCE_MS = 800;
+
+/** Write one draft to the server. `keepalive` for the page-teardown flush. */
+function flushDraft(chatId: string, content: string, keepalive = false): void {
+  void fetch(`/api/drafts/${encodeURIComponent(chatId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+    keepalive,
+  }).catch(() => {
+    // A draft save that fails is corrected by the next autosave or reload.
+  });
+}
+
+/**
+ * Attach load/autosave/flush behaviour to the composer's own `draft` state, so a
+ * draft outlives the tab and the device.
+ *
+ * The composer keeps its plain `useState` value (that is what a dozen callbacks
+ * already read and write), and this hook adds the three behaviours it lacks:
+ *
+ *   • load — on chat change the saved text replaces whatever is in the box;
+ *   • autosave — debounced so a keystroke burst is one request;
+ *   • flush — the pending value is written immediately when the chat changes or
+ *     the page tears down, so a draft typed moments before leaving is not lost
+ *     to the debounce window.
+ *
+ * The send path already empties the composer on success, so that same
+ * `setDraft("")` is what clears the server row — no extra coupling.
+ */
+export function useDraftPersistence(
+  chatId: string | null,
+  draft: string,
+  setDraft: Dispatch<SetStateAction<string>>
+): void {
+  // Suppress the autosave for the value we are about to load, so a freshly read
+  // draft is not written straight back (and the previous chat's text is never
+  // written into the new one while the request is in flight).
+  const suppressSave = useRef(true);
+
+  useEffect(() => {
+    suppressSave.current = true;
+    if (!chatId) return;
+    let cancelled = false;
+    getJson<{ content: string | null }>(`/api/drafts/${encodeURIComponent(chatId)}`)
+      .then((d) => {
+        if (cancelled) return;
+        suppressSave.current = true;
+        setDraft(d.content ?? "");
+      })
+      .catch(() => {
+        // A failed load is not worth interrupting the composer: keep the box as
+        // it is, and let the next autosave re-establish the draft server-side.
+        if (!cancelled) suppressSave.current = false;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chatId, setDraft]);
+
+  const pending = useRef<{ chatId: string; content: string } | null>(null);
+
+  useEffect(() => {
+    if (suppressSave.current) {
+      suppressSave.current = false;
+      return;
+    }
+    if (!chatId) return;
+    pending.current = { chatId, content: draft };
+    const id = window.setTimeout(() => {
+      const p = pending.current;
+      pending.current = null;
+      if (p) flushDraft(p.chatId, p.content);
+    }, DRAFT_SAVE_DEBOUNCE_MS);
+    return () => window.clearTimeout(id);
+  }, [draft, chatId]);
+
+  // Flush whatever is still waiting when this chat goes away (switch or unmount).
+  useEffect(() => {
+    return () => {
+      const p = pending.current;
+      pending.current = null;
+      if (p) flushDraft(p.chatId, p.content, true);
+    };
+  }, [chatId]);
+
+  // …and when the page itself goes away.
+  useEffect(() => {
+    const onHide = () => {
+      const p = pending.current;
+      pending.current = null;
+      if (p) flushDraft(p.chatId, p.content, true);
+    };
+    window.addEventListener("pagehide", onHide);
+    return () => window.removeEventListener("pagehide", onHide);
+  }, []);
 }

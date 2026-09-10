@@ -8,6 +8,7 @@ import {
   chats,
   chatInvites,
   chatParticipants,
+  drafts,
   messageViews,
   contacts,
   loginEvents,
@@ -4098,6 +4099,52 @@ export async function setChatFolder(db: Db, chatId: string, userId: string, fold
   if (!row) return false;
   await db.update(chatParticipants).set({ folder }).where(eq(chatParticipants.id, row.id));
   return true;
+}
+
+/**
+ * The caller's un-sent composer text for one chat, or null when there is none.
+ *
+ * A draft is scoped to the owner alone — it is never shown to the other
+ * participant — so the lookup is `(user, chat)` with no membership condition to
+ * satisfy: a draft for a chat you have left is still your own scratch, and it
+ * dies with the chat via the FK cascade.
+ */
+export async function getDraft(db: Db, userId: string, chatId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ content: drafts.content })
+    .from(drafts)
+    .where(and(eq(drafts.userId, userId), eq(drafts.chatId, chatId)))
+    .limit(1);
+  return row?.content ?? null;
+}
+
+/**
+ * Upsert the caller's draft for a chat, or clear it when the text is empty.
+ *
+ * Whitespace-only text is treated as \"no draft\" and deletes the row, so a draft
+ * the user erased never lingers as an invisible row to resurrect on the next
+ * device. The upsert is the autosave's whole concurrency story: two devices
+ * typing in the same chat race harmlessly, last write wins, and there is never
+ * more than one row per (user, chat) thanks to `drafts_owner_chat_idx`.
+ */
+export async function saveDraft(
+  db: Db,
+  userId: string,
+  chatId: string,
+  content: string
+): Promise<"saved" | "cleared"> {
+  if (!content.trim()) {
+    await db.delete(drafts).where(and(eq(drafts.userId, userId), eq(drafts.chatId, chatId)));
+    return "cleared";
+  }
+  await db
+    .insert(drafts)
+    .values({ userId, chatId, content, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: [drafts.userId, drafts.chatId],
+      set: { content, updatedAt: new Date() },
+    });
+  return "saved";
 }
 
 export async function getTwoStepHash(db: Db, userId: string): Promise<string | null> {

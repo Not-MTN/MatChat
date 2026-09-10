@@ -949,3 +949,46 @@ export const scheduledMessages = pgTable(
     chatIdx: index("scheduled_messages_chat_idx").on(table.chatId),
   })
 );
+
+/**
+ * Per-user, per-chat composer drafts.
+ *
+ * A half-typed message is worth keeping exactly as long as the user might come
+ * back to it, and it must survive the things that currently destroy it: closing
+ * the tab, switching to another chat, or opening the app on a different device.
+ * The composer's `useState` draft is none of those things, so the text lives
+ * here — one row per (user, chat), upserted on a debounced autosave and cleared
+ * when the composer empties or the send succeeds.
+ *
+ * Text only, deliberately. A draft that referenced an uploaded-but-unsent
+ * attachment would have to keep that object alive (the upload-intent TTL does
+ * not know about drafts), and a draft that referenced a reply quote would have
+ * to handle the quoted message being deleted. Both are real, and both are
+ * follow-up work — the common case (a wall of text not yet sent) is the one
+ * this table solves without borrowing any of those lifetimes.
+ *
+ * Scoped by (user, chat): a draft is the owner's private scratch, never shared
+ * with the other participant the way messages are. A deleted chat (or account)
+ * takes its drafts with it via the cascades.
+ */
+export const drafts = pgTable(
+  "drafts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    /** The un-sent text, stored verbatim so indentation and newlines survive. */
+    content: text("content").notNull().default(""),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** One draft per chat per user: the autosave is an upsert on this. */
+    ownerChat: uniqueIndex("drafts_owner_chat_idx").on(table.userId, table.chatId),
+    /** Cascade delete and any per-chat listing find drafts by chat. */
+    chatIdx: index("drafts_chat_idx").on(table.chatId),
+  })
+);

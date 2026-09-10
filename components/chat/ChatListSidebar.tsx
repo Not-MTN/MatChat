@@ -3,11 +3,18 @@ import React, { useCallback, useMemo, useRef, useState } from "react";
 import type { ChatSummary, ContactSummary } from "@/lib/chat-format";
 import { chatTitle, formatWhen, presenceLabel, userLabel } from "@/lib/chat-format";
 import type { MessageSearchFilters, MessageSearchHit } from "@/lib/chat-queries";
-import { useContacts, useCreateChat, useMe, useSearchMessages } from "@/lib/chat-queries";
-import { MIN_SEARCH_QUERY } from "@/lib/constants";
+import {
+  useContacts,
+  useCreateChat,
+  useEnsureSavedChat,
+  useMe,
+  useSearchMessages,
+} from "@/lib/chat-queries";
+import { MIN_SEARCH_QUERY, SAVED_CHAT_TYPE } from "@/lib/constants";
 import { Avatar } from "@/components/ui/Avatar";
 import { ChatList } from "@/components/chat/ChatList";
 import { IconButton } from "@/components/ui/IconButton";
+import { BookmarkIcon } from "@/components/chat/icons";
 import { ARCHIVE_ROW_HEIGHT, useArchiveReveal } from "@/components/chat/use-archive-reveal";
 
 /**
@@ -49,6 +56,7 @@ export function ChatListSidebar({
   const { data: me } = useMe();
   const { data: contacts } = useContacts();
   const createChat = useCreateChat();
+  const ensureSaved = useEnsureSavedChat();
   const [tab, setTab] = useState<"chats" | "contacts">("chats");
   const [ownQuery, setOwnQuery] = useState("");
   const query = searchTerm ?? ownQuery;
@@ -80,6 +88,22 @@ export function ChatListSidebar({
   );
 
   const q = query.trim().toLowerCase();
+
+  // Saved Messages: a dedicated, always-available row above the list, so the
+  // chat itself is excluded from the regular list (it never has to compete for
+  // ordering with pinned chats). Until the user has opened it once it does not
+  // exist yet; `openSaved` creates it lazily on first tap.
+  const savedChat = chats.find((c) => c.type === SAVED_CHAT_TYPE) ?? null;
+  const openSaved = () => {
+    if (savedChat) {
+      openChat(savedChat.id);
+      return;
+    }
+    if (ensureSaved.isPending) return;
+    ensureSaved.mutate(undefined, {
+      onSuccess: (res) => openChat(res.id),
+    });
+  };
 
   const folders = useMemo(() => {
     const names = new Set<string>();
@@ -118,7 +142,8 @@ export function ChatListSidebar({
   );
 
   const filtered = useMemo(() => {
-    let list = chats;
+    // Saved Messages is rendered as its own row above the list, never inside it.
+    let list = chats.filter((c) => c.type !== SAVED_CHAT_TYPE);
     if (folder === "archive") list = list.filter((c) => c.isArchived);
     else if (folder === "inbox") list = list.filter((c) => !c.isArchived);
     else list = list.filter((c) => c.folder === folder);
@@ -305,6 +330,31 @@ export function ChatListSidebar({
         {...(tab === "chats" && folder !== "archive" ? archiveHandlers : {})}
         className="min-h-0 flex-1 overflow-y-auto px-1 pb-2"
       >
+        {/* Saved Messages: your personal space, pinned above everything. */}
+        {tab === "chats" && folder === "inbox" && !q && (
+          <button
+            onClick={openSaved}
+            aria-pressed={savedChat ? activeId === savedChat.id : false}
+            className={`mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors ${
+              savedChat && activeId === savedChat.id
+                ? "chat-row-active"
+                : "hover:bg-hover active:bg-hover-2"
+            }`}
+          >
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
+              <BookmarkIcon />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[15px] font-semibold text-ink">
+                Saved Messages
+              </span>
+              <span className="block truncate text-[12px] text-fog">
+                your notes, links and media
+              </span>
+            </span>
+          </button>
+        )}
+
         {/*
           Archived chats: hidden above the list, dragged into view by pulling
           the list down. It occupies zero space when closed, so the normal chat

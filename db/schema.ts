@@ -193,6 +193,15 @@ export const chats = pgTable("chats", {
   lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
 }, (table) => ({
   lastMessageIdx: index("chats_last_message_idx").on(table.lastMessageAt),
+  /**
+   * One Saved Messages chat per user, enforced at the database level. The
+   * partial WHERE lives in migration 0029 — drizzle's index builder does not
+   * express partial indexes, so this declaration is the non-partial shadow of
+   * it (same name, same column) and drizzle-kit is not used to generate that
+   * migration. `ensureSavedChat` relies on it to make two racing creations of
+   * the same user's saved chat collapse into one.
+   */
+  savedOwnerIdx: index("saved_chats_owner_idx").on(table.createdBy),
 }));
 
 /**

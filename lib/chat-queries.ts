@@ -2064,6 +2064,23 @@ export function useCreateChat() {
   });
 }
 
+/**
+ * Find or create the caller's Saved Messages chat (lazy, idempotent). Used by
+ * the dedicated sidebar row so a brand-new account can open Saved Messages
+ * before it has ever been created; the returned id is the chat to select, and
+ * the chat list is invalidated so the next poll carries the new entry.
+ */
+export function useEnsureSavedChat() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => postJson<{ id: string; existed: boolean }>("/api/saved", {}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
 /** Debounced user search; keeps the previous results on screen while typing. */
 export function useSearchUsers(rawQuery: string) {
   const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);

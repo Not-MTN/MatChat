@@ -1198,6 +1198,159 @@ async function main() {
     g.fetch = realFetch;
   }
 
+  // ══ 8c. SAVED MESSAGES ROW ══════════════════════════════════════════════════
+  section("8c. Saved Messages row");
+
+  {
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { Providers } = await import("../components/providers");
+
+    // A brand-new account has no saved chat yet: tapping the row must create it
+    // and select the returned id.
+    const savedCalls: string[] = [];
+    let selected: string | null = null;
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.startsWith("/api/saved")) {
+        savedCalls.push(init?.method ?? "GET");
+        return { ok: true, status: 200, json: async () => ({ id: "saved-1", existed: false }) };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    }) as unknown as typeof fetch;
+
+    const sidebar = await render(
+      el(
+        Providers,
+        null,
+        el(ChatListSidebar, {
+          chats: [],
+          onSelect: (id: string) => {
+            selected = id;
+          },
+          onOpen: () => {},
+          onNewChat: () => {},
+          onMenu: () => {},
+          onMyProfile: () => {},
+        })
+      )
+    );
+
+    const savedRow = Array.from(sidebar.host.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("Saved Messages")
+    );
+    check(!!savedRow, "a Saved Messages row is always present");
+    await act(async () => {
+      savedRow!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    check(
+      savedCalls.some((m) => m === "POST") && selected === "saved-1",
+      "tapping Saved Messages creates it and opens it",
+      JSON.stringify({ calls: savedCalls, selected })
+    );
+
+    await act(async () => {
+      sidebar.root.unmount();
+    });
+    g.fetch = realFetch;
+
+    // Once it exists, the saved chat is selected directly — no creation call —
+    // and it never appears inside the regular chat list.
+    const savedChat = {
+      id: "saved-9",
+      type: "saved",
+      name: "Saved Messages",
+      image: null,
+      lastMessageAt: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      isPinned: null,
+      pinnedOrder: null,
+      isMuted: null,
+      isArchived: null,
+      folder: null,
+      memberCount: null,
+      createdBy: "me",
+      peer: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      othersReadAt: null,
+      receiptsVisible: false,
+    };
+    const dm = {
+      ...savedChat,
+      id: "dm-1",
+      type: "direct",
+      name: null,
+      peer: {
+        id: "peer-1",
+        username: "ana",
+        name: "Ana",
+        displayName: null,
+        image: null,
+        bio: null,
+        isOnline: false,
+        lastSeen: null,
+      },
+    };
+
+    const savedCreateCalls: string[] = [];
+    let selected2: string | null = null;
+    g.fetch = (async (url: string) => {
+      if (String(url).startsWith("/api/saved")) savedCreateCalls.push(String(url));
+      return { ok: true, status: 200, json: async () => [] };
+    }) as unknown as typeof fetch;
+
+    const sidebar2 = await render(
+      el(
+        Providers,
+        null,
+        el(ChatListSidebar, {
+          chats: [savedChat, dm],
+          onSelect: (id: string) => {
+            selected2 = id;
+          },
+          onOpen: () => {},
+          onNewChat: () => {},
+          onMenu: () => {},
+          onMyProfile: () => {},
+        })
+      )
+    );
+
+    const row2 = Array.from(sidebar2.host.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("Saved Messages")
+    );
+    await act(async () => {
+      row2!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    check(selected2 === "saved-9", "an existing saved chat opens directly");
+    check(
+      savedCreateCalls.length === 0,
+      "an existing saved chat does not re-create itself"
+    );
+
+    // The saved chat must not duplicate inside the regular chat list: the only
+    // "Saved Messages" row is the dedicated one, and the DM still renders.
+    const text = sidebar2.host.textContent ?? "";
+    const savedRows = Array.from(sidebar2.host.querySelectorAll("button")).filter((b) =>
+      (b.textContent ?? "").includes("Saved Messages")
+    );
+    check(savedRows.length === 1, "Saved Messages appears exactly once (the dedicated row)");
+    check(text.includes("Ana"), "the ordinary chats still render below it");
+
+    await act(async () => {
+      sidebar2.root.unmount();
+    });
+    g.fetch = realFetch;
+  }
+
   // ══ 9. MESSAGE ENTITIES ═════════════════════════════════════════════════════
   section("9. Mention and hashtag rendering");
 

@@ -35,6 +35,7 @@ import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
 import { EditHistoryModal } from "@/components/chat/EditHistoryModal";
 import { DraftAttachmentChips } from "@/components/chat/DraftAttachmentChips";
+import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
 import { ComposerQuote } from "./ComposerQuote";
 import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
@@ -53,6 +54,7 @@ import {
 } from "./MessageList";
 import {
   ArrowBack,
+  BookmarkIcon,
   CheckIcon,
   CopyIcon,
   Dots,
@@ -105,6 +107,9 @@ interface MediaProgress {
 
 /** Best subtitle for the chat header: presence, a last-seen line, or member/subscriber counts. */
 function headerSubtitle(chat: ChatSummary | null): { text: string; online: boolean } | null {
+  if (chat?.type === "saved") {
+    return { text: "your personal space", online: false };
+  }
   if (chat?.type === "channel") {
     const n = chat.memberCount ?? 0;
     return { text: `${n} ${n === 1 ? "subscriber" : "subscribers"}`, online: false };
@@ -1208,7 +1213,13 @@ export function ChatWindow({
           onClick={onOpenProfile}
           className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-hover"
         >
-          <Avatar label={title} src={chat?.peer?.image} size={42} online={chat?.peer?.isOnline} />
+          {chat?.type === "saved" ? (
+            <span className="flex h-[42px] w-[42px] items-center justify-center rounded-full bg-accent/15 text-accent">
+              <BookmarkIcon />
+            </span>
+          ) : (
+            <Avatar label={title} src={chat?.peer?.image} size={42} online={chat?.peer?.isOnline} />
+          )}
           <span className="min-w-0">
             <span className="block truncate text-[16px] font-semibold leading-tight text-ink">
               {title}
@@ -1326,39 +1337,7 @@ export function ChatWindow({
           </div>
         )}
 
-        {!isLoading && !hasVisibleMessages && (
-          <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-            <div className="rounded-full bg-accent/10 p-2">
-              <Avatar label={title} src={chat?.peer?.image} size={104} online={chat?.peer?.isOnline} />
-            </div>
-            <div>
-              <div className="text-[22px] font-bold text-ink">{title}</div>
-              {chat?.type === "channel" ? (
-                <p className="mt-0.5 text-sm text-mist">
-                  {chat?.memberCount ?? 0} {chat?.memberCount === 1 ? "subscriber" : "subscribers"}
-                </p>
-              ) : chat?.type === "group" ? (
-                <p className="mt-0.5 text-sm text-mist">
-                  {chat?.memberCount ?? 0} {chat?.memberCount === 1 ? "member" : "members"}
-                </p>
-              ) : (
-                <>
-                  {chat?.peer?.username && (
-                    <p className="text-sm text-accent">@{chat.peer.username}</p>
-                  )}
-                  {chat?.peer?.bio && (
-                    <p className="mx-auto mt-2 max-w-sm whitespace-pre-wrap text-sm leading-relaxed text-mist">
-                      {chat.peer.bio}
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-            <span className="mt-1 rounded-full border border-line bg-panel px-4 py-1.5 text-sm text-fog">
-              No messages here yet — say hello 👋
-            </span>
-          </div>
-        )}
+        {!isLoading && !hasVisibleMessages && <ChatEmptyState chat={chat} />}
 
         <MessageGroup
           messages={messages}

@@ -40,6 +40,11 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   (photos, videos, voice, files, links) and a date window — every filter is applied
   server-side through the same membership join, so it can only ever narrow what you
   can already see, and a filter alone (with no text) is a valid search
+- **Saved Messages**: a personal self-chat, always pinned above your chat list,
+  for notes, links and forwarded media. It is an ordinary chat under the hood
+  (forwards, search and export all work) with no counterpart, so it never shows
+  presence or receipts — and it is created lazily on first tap, exactly once per
+  user (a partial unique index makes racing creations collapse into one)
 - **Rich text** inline in any message: `**bold**`, `__italic__`, `~~strikethrough~~`,
   `` `code` `` and `||spoiler||` (tap to reveal). Spoiler text is sealed out of the
   chat-list preview, push previews and search results — the surfaces without the

@@ -98,6 +98,8 @@ import {
   MAX_INVITES_PER_CHAT,
   MAX_PINNED_CHATS,
   PRESENCE_ONLINE_THRESHOLD_MS,
+  SAVED_CHAT_NAME,
+  SAVED_CHAT_TYPE,
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
 import { deleteObject, errorChainText, objectKeyUploader } from "@/lib/storage";
@@ -491,7 +493,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     isMuted: r.isMuted,
     isArchived: r.isArchived,
     folder: r.folder,
-    memberCount: r.type === "direct" ? null : groupCounts.get(r.id) ?? 0,
+    memberCount: r.type === "direct" || r.type === "saved" ? null : groupCounts.get(r.id) ?? 0,
     peer: peers.get(r.id) ?? null,
     unreadCount: unread.get(r.id) ?? 0,
     lastReadAt: r.lastReadAt?.toISOString() ?? null,
@@ -1255,6 +1257,17 @@ export async function leaveChat(db: Db, chatId: string, userId: string): Promise
     .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
     .limit(1);
   if (!row) return false;
+
+  // Saved Messages cannot be left: it is a per-user chat, not a room, and the
+  // only member IS the user. Refusing here (the one chokepoint) is what keeps
+  // the dedicated sidebar row from ever pointing at a chat that was "removed".
+  const [chat] = await db
+    .select({ type: chats.type })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  if (chat?.type === SAVED_CHAT_TYPE) return false;
+
   await db.delete(chatParticipants).where(eq(chatParticipants.id, row.id));
   return true;
 }
@@ -1278,6 +1291,57 @@ export async function createDirectChat(db: Db, userA: string, userB: string): Pr
   ]);
 
   return chat.id;
+}
+
+/**
+ * The caller's Saved Messages chat, created on first use.
+ *
+ * A one-participant chat (the owner is the only member) where a user keeps
+ * notes, links and forwarded media for themselves. It is an ordinary chat in
+ * every respect — messages, forwards, search and export all work — except that
+ * it has no counterpart, so it never shows presence, typing or read receipts.
+ *
+ * Idempotent by construction. The partial unique index `saved_chats_owner_idx`
+ * (migration 0029) makes the insert the single chokepoint: two racing calls
+ * both attempt the insert, exactly one wins, and both re-select the winner —
+ * the same shape as a message-send replay. `existed` tells the caller whether
+ * this invocation created the chat or found an existing one.
+ */
+export async function ensureSavedChat(
+  db: Db,
+  userId: string
+): Promise<{ id: string; existed: boolean }> {
+  const existing = await db
+    .select({ id: chats.id })
+    .from(chats)
+    .where(and(eq(chats.type, SAVED_CHAT_TYPE), eq(chats.createdBy, userId)))
+    .limit(1);
+
+  if (existing[0]) {
+    // Heal the participant row if it was ever lost (e.g. a stray "leave"),
+    // because the saved chat is unreachable without it.
+    await db
+      .insert(chatParticipants)
+      .values({ chatId: existing[0].id, userId, role: "owner" })
+      .onConflictDoNothing();
+    return { id: existing[0].id, existed: true };
+  }
+
+  const inserted = await db
+    .insert(chats)
+    .values({ type: SAVED_CHAT_TYPE, name: SAVED_CHAT_NAME, createdBy: userId })
+    .onConflictDoNothing()
+    .returning({ id: chats.id });
+
+  // Lost the race to a concurrent creation: fall through to the winner.
+  if (inserted.length === 0) return ensureSavedChat(db, userId);
+
+  await db.insert(chatParticipants).values({
+    chatId: inserted[0].id,
+    userId,
+    role: "owner",
+  });
+  return { id: inserted[0].id, existed: false };
 }
 
 /** Membership check used to authorize message reads and writes. */
@@ -3581,6 +3645,11 @@ export async function mayPostInChat(
       if (relation === "blocked-by") return "blocked-by";
     }
   }
+
+  // Saved Messages needs no further rule: the only participant is the owner,
+  // and the membership check above has already excluded everyone else. Made
+  // explicit so the intent is documented rather than arriving by fallthrough.
+  if (type === "saved") return "ok";
 
   return "ok";
 }

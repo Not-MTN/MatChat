@@ -67,6 +67,8 @@ import {
   listMessageEdits,
   restoreMessageEdit,
   updateMessageContent,
+  ensureSavedChat,
+  leaveChat,
   searchUsers,
   getUserProfileForViewer,
   listContacts,
@@ -2760,6 +2762,49 @@ async function main() {
     // Deleted messages take their history with them.
     await softDeleteMessage(db, msg.id, aliceId);
     check((await listMessageEdits(db, msg.id, aliceId)) === null, "the history of a deleted message is gone");
+  }
+
+  section("5r. Saved Messages: a private self-chat that works like any other");
+  {
+    // First touch creates it; the second returns the same chat without duplicating.
+    const first = await ensureSavedChat(db, aliceId);
+    check(first.existed === false && !!first.id, "the first touch creates the saved chat");
+    const second = await ensureSavedChat(db, aliceId);
+    check(second.existed === true && second.id === first.id, "a second touch returns the same saved chat");
+
+    // It appears in the chat list as a "saved" chat with no counterpart and no member count.
+    const inList = (await listChatsForUser(db, aliceId)).find((c) => c.id === first.id);
+    check(
+      inList?.type === "saved" && inList.name === "Saved Messages" && inList.peer === null && inList.memberCount === null,
+      "the saved chat lists as type saved, named, with no peer and no member count",
+      JSON.stringify({ type: inList?.type, name: inList?.name, peer: inList?.peer, memberCount: inList?.memberCount })
+    );
+
+    // The owner is the only participant — and the only person who may post.
+    check((await isParticipant(db, first.id, aliceId)) === true, "the owner is a participant of their saved chat");
+    check((await isParticipant(db, first.id, bob.id)) === false, "nobody else is a participant of someone's saved chat");
+    check((await mayPostInChat(db, first.id, aliceId)) === "ok", "the owner may post to their saved chat");
+    check((await mayPostInChat(db, first.id, bob.id)) === "no-member", "a stranger may not post to someone else's saved chat");
+
+    // Messages behave exactly like any other chat — the whole thread stack works.
+    const note = await createMessage(db, first.id, aliceId, "note to self: buy milk");
+    const readBack = await getMessageForUser(db, note.id, aliceId);
+    check(readBack?.content === "note to self: buy milk", "a saved message reads back like any other");
+    check((await getMessageForUser(db, note.id, bob.id)) === null, "a saved message is invisible to anyone else");
+
+    // Forwarding into Saved Messages works (this is the feature's headline use).
+    const srcChat = await createDirectChat(db, aliceId, bob.id);
+    const srcMsg = await createMessage(db, srcChat, bob.id, "keep this recipe");
+    const fwd = await forwardMessage(db, srcMsg.id, aliceId, [first.id]);
+    const fwdDelivered = fwd.ok ? fwd.delivered : [];
+    check(
+      fwd.ok && fwdDelivered.length === 1 && fwdDelivered[0].message.content === "keep this recipe",
+      "forwarding a message into Saved Messages delivers a copy",
+      JSON.stringify({ ok: fwd.ok, delivered: fwdDelivered.length })
+    );
+
+    // Saved Messages cannot be left — it is not a room, and the owner is its only member.
+    check((await leaveChat(db, first.id, aliceId)) === false, "the owner cannot leave their saved chat");
   }
 
   section("6. Request validation (400 instead of a Postgres uuid 500)");

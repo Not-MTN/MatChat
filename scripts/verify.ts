@@ -133,6 +133,12 @@ import {
 import { readBody, readQuery } from "../lib/api";
 import { hashtagsIn, mentionedUsernames, plainTextOf, tokenizeMessage } from "../lib/message-entities";
 import {
+  exportChatPages,
+  exportMessageJson,
+  messageTextLine,
+  safeDownloadFilename,
+} from "../lib/export";
+import {
   enforceAuthRateLimit,
   isCredentialEndpoint,
   resetRateLimits,
@@ -2453,6 +2459,75 @@ async function main() {
       );
     check(prev("movie spoiler: ||he dies||") === "movie spoiler: Spoiler", "the chat-list preview seals spoiler content", prev("movie spoiler: ||he dies||") ?? "");
     check(prev("**urgent**") === "urgent", "the chat-list preview strips markers", prev("**urgent**") ?? "");
+  }
+
+  // ══ 5p. CHAT EXPORT ════════════════════════════════════════════════════════
+  // The export walks listMessagesSince — the exact reader the thread polls
+  // with — so it can never contain a row a participant could not read, and the
+  // serializers are a second boundary: no storage keys, no signed URLs, and
+  // spoiler content stays sealed in something that gets forwarded.
+  section("5p. Chat export: keyset walk, sealed serializers, safe filenames");
+  {
+    const exportChat = await createDirectChat(db, aliceId, bob.id);
+    const hello = await createMessage(db, exportChat, bob.id, "hello **world**");
+    const spoiler = await createMessage(db, exportChat, aliceId, "psst ||secret||");
+    const withPhoto = await createMessage(db, exportChat, bob.id, "beach trip", {
+      attachments: [
+        {
+          type: "photo",
+          key: "private/objects/beach.jpg",
+          url: "https://cdn.example/objects/beach.jpg?sig=topsecret",
+          filename: "beach.jpg",
+          size: 2_400_000,
+          mimeType: "image/jpeg",
+        },
+      ],
+    });
+    const doomed = await createMessage(db, exportChat, aliceId, "regret");
+    await softDeleteMessage(db, doomed.id, aliceId);
+
+    // The walk is oldest-first and spans pages without dropping or doubling a row.
+    const pages: Awaited<ReturnType<typeof listMessagesSince>>[] = [];
+    for await (const page of exportChatPages(db, exportChat, aliceId, 2)) pages.push(page);
+    const flat = pages.flat();
+    check(pages.length > 1, "a small page size forces more than one page");
+    check(flat.length === 4, "every message is exported exactly once", `rows=${flat.length}`);
+    check(flat.map((m) => m.id).join(",") === [hello.id, spoiler.id, withPhoto.id, doomed.id].join(","), "export is oldest-first across page boundaries");
+
+    // JSON: markers stripped, spoilers sealed, attachments metadata-only.
+    const spoilerJson = exportMessageJson(flat.find((m) => m.id === spoiler.id)!);
+    check(spoilerJson.content === "psst Spoiler", "JSON export seals spoiler content to the word Spoiler");
+    check(exportMessageJson(flat.find((m) => m.id === hello.id)!).content === "hello world", "JSON export strips formatting markers");
+    check(spoilerJson.deleted === false, "JSON export marks an intact message as not deleted");
+
+    const photoJson = exportMessageJson(flat.find((m) => m.id === withPhoto.id)!) as {
+      attachments: Array<Record<string, unknown>>;
+    };
+    check(photoJson.attachments.length === 1, "JSON export carries the attachment record");
+    check(photoJson.attachments[0].filename === "beach.jpg" && photoJson.attachments[0].mimeType === "image/jpeg", "attachment metadata is present");
+    check(!("key" in photoJson.attachments[0]) && !("url" in photoJson.attachments[0]), "no storage key or signed URL leaves the exporter");
+
+    const deadJson = exportMessageJson(flat.find((m) => m.id === doomed.id)!);
+    check(deadJson.deleted === true, "JSON export marks a deleted message");
+    check(deadJson.content === null, "a deleted message's body is already nulled by the reader");
+
+    // Text: one line per message, sender resolved, attachments labelled with size.
+    const txt = flat.map((m) => messageTextLine(m, aliceId));
+    check(txt.every((l) => /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]/.test(l)), "every text line carries an ISO timestamp");
+    check(txt.some((l) => l.includes("hello world")), "text export strips markers too");
+    check(txt.some((l) => l.includes("psst Spoiler")), "text export seals spoilers");
+    check(txt.some((l) => l.includes("Photo — beach.jpg (2.3 MB)")), "attachment label carries filename and a human size", txt.find((l) => l.includes("Photo")) ?? "");
+    check(txt.some((l) => l.includes("This message was deleted")), "deleted messages read as a tombstone, not a gap");
+
+    // The person exporting sees their own lines as "You".
+    check(txt.some((l) => l.startsWith(`[`) && l.includes("You:")), "the exporter's own messages read as You");
+
+    // Filenames: header-injection characters are folded away, never passed through.
+    check(safeDownloadFilename("Team; rm -rf", "json") === "Team-rm-rf.json", "semicolons and spaces fold to dashes");
+    check(safeDownloadFilename('Chat" quotes\r\nnext', "txt") === "Chat-quotes-next.txt", "quotes and CR/LF fold away instead of injecting a header");
+    check(safeDownloadFilename("Séance / Plan", "json") === "Seance-Plan.json", "diacritics decompose, slashes fold");
+    check(safeDownloadFilename(null, "txt") === "chat.txt", "a missing title still yields a usable filename");
+    check(safeDownloadFilename("", "json") === "chat.json", "an empty title falls back to chat");
   }
 
   section("6. Request validation (400 instead of a Postgres uuid 500)");

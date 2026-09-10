@@ -56,7 +56,8 @@ export const chatKeys = {
   chats: ["chats"] as const,
   messages: (chatId: string) => ["messages", chatId] as const,
   userSearch: (term: string) => ["user-search", term] as const,
-  messageSearch: (term: string) => ["message-search", term] as const,
+  messageSearch: (term: string, filters: MessageSearchFilters = {}) =>
+    ["message-search", term, filters.from ?? "", filters.has ?? "", filters.after ?? "", filters.before ?? ""] as const,
   pinned: (chatId: string) => ["pinned", chatId] as const,
   /**
    * One thread page. Keyed by the CHAT as well as the root, so a realtime frame for
@@ -2077,6 +2078,18 @@ export function useSearchUsers(rawQuery: string) {
 }
 
 /**
+ * Client-side shape of the filters the search endpoint accepts. Mirrors
+ * MessageSearchFilters in lib/queries.ts so browser code never imports the
+ * Drizzle-bearing module.
+ */
+export type MessageSearchFilters = {
+  from?: string;
+  has?: "photo" | "video" | "voice" | "file" | "link";
+  after?: string;
+  before?: string;
+};
+
+/**
  * One hit from message search. Mirrors MessageSearchHit in lib/queries.ts;
  * declared here so browser code never imports the Drizzle-bearing module.
  */
@@ -2097,22 +2110,47 @@ export type MessageSearchHit = {
 };
 
 /**
- * Debounced search across the text of every message in the caller's chats.
+ * Debounced search across the text of every message in the caller's chats,
+ * narrowed by the optional filters (sender, media kind, date range).
  *
- * Same debounce and placeholder behaviour as user search, so typing does not
- * flash an empty state between keystrokes.
+ * The search is enabled when there is either a text term or at least one
+ * filter, so a filter-only query (e.g. "every photo") works while a single
+ * keystroke still does not hit the endpoint.
  */
-export function useSearchMessages(rawQuery: string) {
+export function useSearchMessages(rawQuery: string, filters: MessageSearchFilters = {}) {
   const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);
+  // The sender box is typed like the search box, so it gets the same debounce;
+  // the chips and date pickers are discrete choices that settle in one change.
+  const from = useDebouncedValue(filters.from?.trim() ?? "", SEARCH_DEBOUNCE_MS);
+  const effective: MessageSearchFilters = { ...filters, from };
 
   return useQuery({
-    queryKey: chatKeys.messageSearch(term),
-    queryFn: () =>
-      getJson<MessageSearchHit[]>(`/api/search/messages?q=${encodeURIComponent(term)}`),
-    enabled: term.length >= MIN_SEARCH_QUERY,
+    queryKey: chatKeys.messageSearch(term, effective),
+    queryFn: () => getJson<MessageSearchHit[]>(messageSearchUrl(term, effective)),
+    enabled: term.length >= MIN_SEARCH_QUERY || hasActiveFilter(effective),
     staleTime: 30_000,
     placeholderData: (previous) => previous,
   });
+}
+
+/** Any non-text filter counts as something to search for. */
+function hasActiveFilter(filters: MessageSearchFilters): boolean {
+  return Boolean(
+    filters.from?.trim() || filters.has || filters.after || filters.before
+  );
+}
+
+/** Build the search URL, encoding only the parameters that are actually set. */
+function messageSearchUrl(term: string, filters: MessageSearchFilters): string {
+  // URLSearchParams percent-encodes every value, so this is parameterisation,
+  // not string building — the search box can contain anything.
+  const qs = new URLSearchParams();
+  if (term) qs.set("q", term);
+  if (filters.from?.trim()) qs.set("from", filters.from.trim());
+  if (filters.has) qs.set("has", filters.has);
+  if (filters.after) qs.set("after", filters.after);
+  if (filters.before) qs.set("before", filters.before);
+  return `/api/search/messages?${qs.toString()}`;
 }
 
 /** Settles to `value` after it has stopped changing for `delayMs`. */

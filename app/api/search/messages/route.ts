@@ -29,8 +29,8 @@ export async function GET(req: NextRequest) {
   const parsed = readQuery(req, searchMessagesQuerySchema);
   if (!parsed.ok) return parsed.response;
 
-  const { q, limit } = parsed.data;
-  const hits = await searchMessages(db, user.id, q, limit);
+  const { q, limit, from, has, after, before } = parsed.data;
+  const hits = await searchMessages(db, user.id, q, limit, { from, has, after, before });
 
   return NextResponse.json(hits);
 }

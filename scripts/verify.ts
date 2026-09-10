@@ -2043,6 +2043,89 @@ async function main() {
     );
   }
 
+  section("5j2. Message search filters (from, has, date window)");
+  {
+    const [frida] = await db
+      .insert(schema.users)
+      .values({ email: "frida@example.com", username: "frida", name: "Frida" } as any)
+      .returning({ id: schema.users.id });
+    const [george] = await db
+      .insert(schema.users)
+      .values({ email: "george@example.com", username: "george", name: "George" } as any)
+      .returning({ id: schema.users.id });
+    const [rival] = await db
+      .insert(schema.users)
+      .values({ email: "rival@example.com", username: "rival", name: "Rival" } as any)
+      .returning({ id: schema.users.id });
+
+    const chatFG = await createDirectChat(db, frida.id, george.id);
+    const photoMsg = await createMessage(db, chatFG, frida.id, "trip photo", {
+      type: "photo",
+      attachments: [
+        { type: "photo", url: "https://cdn.example/beach.jpg", filename: "beach.jpg", mimeType: "image/jpeg" },
+      ],
+    });
+    const videoMsg = await createMessage(db, chatFG, george.id, "a video", {
+      type: "video",
+      attachments: [
+        { type: "video_message", url: "https://cdn.example/clip.mp4", mimeType: "video/mp4" },
+      ],
+    });
+    await createMessage(db, chatFG, george.id, "check https://example.com/post for details");
+    await createMessage(db, chatFG, frida.id, "plain text from frida");
+
+    // from: username and name, case-insensitive, without any text term.
+    const fromGeorge = await searchMessages(db, frida.id, "", 10, { from: "george" });
+    check(
+      fromGeorge.length === 2 && fromGeorge.every((h) => h.senderUsername === "george"),
+      "from: narrows to one sender without a text term",
+      `hits=${fromGeorge.length}`
+    );
+    check(
+      (await searchMessages(db, frida.id, "", 10, { from: "Geo" })).length === 2,
+      "from: matches the sender's name case-insensitively"
+    );
+
+    // has: each attachment kind, plus the content-URL special case.
+    check(
+      (await searchMessages(db, frida.id, "", 10, { has: "photo" })).some((h) => h.id === photoMsg.id),
+      "has:photo finds the photo message"
+    );
+    check(
+      (await searchMessages(db, frida.id, "", 10, { has: "video" })).some((h) => h.id === videoMsg.id),
+      "has:video matches video_message rows too"
+    );
+    check(
+      (await searchMessages(db, frida.id, "", 10, { has: "link" })).length === 1,
+      "has:link finds the message whose text carries a URL"
+    );
+    check(
+      (await searchMessages(db, frida.id, "", 10, { has: "file" })).length === 0,
+      "has:file finds nothing when no document is attached"
+    );
+
+    // Date window: inclusive on both ends, and combinable with the other terms.
+    const past = new Date(Date.now() - 60_000).toISOString();
+    check(
+      (await searchMessages(db, frida.id, "", 10, { after: past })).length === 4,
+      "after: includes every message sent since the bound"
+    );
+    check(
+      (await searchMessages(db, frida.id, "", 10, { before: past })).length === 0,
+      "before: excludes everything newer than the bound"
+    );
+    check(
+      (await searchMessages(db, frida.id, "text", 10, { from: "frida" })).length === 1,
+      "a text term and a sender filter combine with AND"
+    );
+
+    // The filters only ever narrow the membership join — a stranger still sees nothing.
+    check(
+      (await searchMessages(db, rival.id, "", 10, { has: "photo" })).length === 0,
+      "filters cannot widen the membership scope"
+    );
+  }
+
   section("5k. Message entities (@mentions and #hashtags)");
 
   {
@@ -2720,6 +2803,23 @@ async function main() {
   check(
     !searchMessagesQuerySchema.safeParse({ q: "x".repeat(201) }).success,
     "an absurdly long search term is rejected"
+  );
+  check(
+    searchMessagesQuerySchema.safeParse({ has: "photo" }).success &&
+      searchMessagesQuerySchema.safeParse({
+        from: "ana",
+        after: "2026-01-01",
+        before: "2026-02-01",
+      }).success,
+    "search filters parse (media kind, sender, date window)"
+  );
+  check(
+    !searchMessagesQuerySchema.safeParse({ has: "selfie" }).success,
+    "an unknown media kind is rejected"
+  );
+  check(
+    !searchMessagesQuerySchema.safeParse({ after: "not-a-date" }).success,
+    "a malformed date bound is rejected"
   );
 
   check(

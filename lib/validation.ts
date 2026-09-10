@@ -195,6 +195,22 @@ export const listMessagesQuerySchema = z
 export const searchMessagesQuerySchema = z.object({
   q: z.string().max(200).optional().default(""),
   limit: z.coerce.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
+  /** Sender filter: username, name or display name substring. */
+  from: z.string().max(100).optional(),
+  /** Attachment-kind filter. */
+  has: z.enum(["photo", "video", "voice", "file", "link"]).optional(),
+  /** Inclusive lower bound on sent-at (ISO date or datetime). */
+  after: z
+    .string()
+    .max(64)
+    .refine((s) => !Number.isNaN(new Date(s).getTime()), "expected a valid date")
+    .optional(),
+  /** Inclusive upper bound on sent-at (ISO date or datetime). */
+  before: z
+    .string()
+    .max(64)
+    .refine((s) => !Number.isNaN(new Date(s).getTime()), "expected a valid date")
+    .optional(),
 });
 
 /**

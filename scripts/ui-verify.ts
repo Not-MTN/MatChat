@@ -1068,6 +1068,136 @@ async function main() {
     g.fetch = realFetch;
   }
 
+  // ══ 8b. MESSAGE SEARCH FILTERS ══════════════════════════════════════════════
+  section("8b. Message search filters (media kind, sender)");
+
+  {
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { Providers } = await import("../components/providers");
+    const { SEARCH_DEBOUNCE_MS } = await import("../lib/constants");
+
+    const searchUrls: string[] = [];
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string) => {
+      const u = String(url);
+      if (u.startsWith("/api/search/messages")) {
+        searchUrls.push(u);
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    }) as unknown as typeof fetch;
+
+    const sidebar = await render(
+      el(
+        Providers,
+        null,
+        el(ChatListSidebar, {
+          chats: [],
+          onSelect: () => {},
+          onOpen: () => {},
+          onNewChat: () => {},
+          onMenu: () => {},
+          onMyProfile: () => {},
+        })
+      )
+    );
+
+    const setInput = (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        "value"
+      )!.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    };
+    const settle = async () => {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, SEARCH_DEBOUNCE_MS + 50));
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    };
+
+    const searchBox = sidebar.host.querySelector("input") as HTMLInputElement;
+    await act(async () => {
+      setInput(searchBox, "harbour");
+    });
+    await settle();
+
+    check(
+      (sidebar.host.textContent ?? "").includes("Photos"),
+      "the media-kind filter chips appear while message search is active"
+    );
+
+    const chip = (label: string) =>
+      Array.from(sidebar.host.querySelectorAll("button")).find(
+        (b) => (b.textContent ?? "").trim() === label
+      );
+    const photoChip = chip("Photos");
+    check(!!photoChip, "Photos is offered as a filter chip");
+    await act(async () => {
+      photoChip!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    await settle();
+    check(
+      searchUrls.some((u) => u.includes("has=photo")),
+      "tapping the Photos chip adds has=photo to the search request",
+      searchUrls[searchUrls.length - 1] ?? ""
+    );
+
+    const fromInput = sidebar.host.querySelector(
+      'input[aria-label="Filter by sender"]'
+    ) as HTMLInputElement | null;
+    check(!!fromInput, "the sender filter box is present");
+    await act(async () => {
+      setInput(fromInput!, "ana");
+    });
+    await settle();
+    check(
+      searchUrls.some((u) => u.includes("from=ana")),
+      "typing in the sender box adds from=ana to the request",
+      searchUrls[searchUrls.length - 1] ?? ""
+    );
+
+    const clear = Array.from(sidebar.host.querySelectorAll("button")).find(
+      (b) => b.getAttribute("aria-label") === "Clear filters"
+    );
+    check(!!clear, "an active filter shows a Clear control");
+    await act(async () => {
+      clear!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    // Clearing is observable on the controls themselves — the same key the query
+    // returns to is already cached from before the filters were set, so the
+    // assertion is on state, not on a fresh network request.
+    const senderBox = sidebar.host.querySelector(
+      'input[aria-label="Filter by sender"]'
+    ) as HTMLInputElement;
+    check(senderBox.value === "", "Clear empties the sender box");
+    const photosAfter = Array.from(sidebar.host.querySelectorAll("button")).find(
+      (b) => (b.textContent ?? "").trim() === "Photos"
+    );
+    check(
+      photosAfter?.getAttribute("aria-pressed") === "false",
+      "Clear unpresses the media-kind chip"
+    );
+    check(
+      !Array.from(sidebar.host.querySelectorAll("button")).some(
+        (b) => b.getAttribute("aria-label") === "Clear filters"
+      ),
+      "Clear removes itself once no filter is active"
+    );
+
+    await act(async () => {
+      sidebar.root.unmount();
+    });
+    g.fetch = realFetch;
+  }
+
   // ══ 9. MESSAGE ENTITIES ═════════════════════════════════════════════════════
   section("9. Mention and hashtag rendering");
 

@@ -36,6 +36,10 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
 - **Edit history**: every edit remembers the version it replaced, and the sender
   can restore any older version from the message's ⋯ menu — a restore is recorded
   as another edit, so nothing is ever overwritten without being remembered
+- **Advanced search**: message search narrows by sender (`from:`), attachment kind
+  (photos, videos, voice, files, links) and a date window — every filter is applied
+  server-side through the same membership join, so it can only ever narrow what you
+  can already see, and a filter alone (with no text) is a valid search
 - **Rich text** inline in any message: `**bold**`, `__italic__`, `~~strikethrough~~`,
   `` `code` `` and `||spoiler||` (tap to reveal). Spoiler text is sealed out of the
   chat-list preview, push previews and search results — the surfaces without the

@@ -1,5 +1,22 @@
 import { logger } from "@/lib/log";
-import { and, asc, desc, eq, gt, ilike, inArray, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gt,
+  gte,
+  ilike,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { randomBytes } from "crypto";
 import {
@@ -1915,12 +1932,49 @@ export type MessageSearchHit = {
 };
 
 /**
+ * Extra constraints a message search can carry. Every one of them is applied in
+ * SQL through the same membership join as the text term, so no filter widens the
+ * scope past the viewer's own chats.
+ */
+export type MessageSearchFilters = {
+  /** Sender: matches username, name or display name (case-insensitive substring). */
+  from?: string;
+  /** Attachment kind every hit must carry. */
+  has?: "photo" | "video" | "voice" | "file" | "link";
+  /** Only messages sent at or after this ISO timestamp (inclusive). */
+  after?: string;
+  /** Only messages sent at or before this ISO timestamp (inclusive). */
+  before?: string;
+};
+
+/**
+ * The SQL for one `has:` attachment filter. `link` is special: previews are
+ * rendered client-side from the message text, so the text is the only place to
+ * look; every other kind is a row in `attachments`.
+ */
+function hasAttachment(db: Db, kind: NonNullable<MessageSearchFilters["has"]>) {
+  if (kind === "link") {
+    // `~*` is case-insensitive regex; `https?` so bare `http` links still count.
+    return sql`${messages.content} ~* 'https?://'`;
+  }
+  // A video bubble is stored as either "video" or "video_message".
+  const types = kind === "video" ? ["video", "video_message"] : [kind];
+  return exists(
+    db
+      .select({ one: sql`1` })
+      .from(attachments)
+      .where(and(eq(attachments.messageId, messages.id), inArray(attachments.type, types)))
+  );
+}
+
+/**
  * Full-text-ish search across the messages of every chat the viewer is in.
  *
  * AUTHORIZATION IS THE WHOLE POINT: the query joins through chat_participants
  * for THIS viewer, so a chat they do not belong to can never contribute a row.
  * There is no chatId parameter to forge and no post-filtering in JS that could
- * be skipped — the membership join is the filter.
+ * be skipped — the membership join is the filter, and the filters below only
+ * ever narrow it.
  *
  * Deleted messages are excluded (a tombstone has no content to match, and
  * surfacing one would leak text the sender retracted).
@@ -1936,13 +1990,46 @@ export async function searchMessages(
   db: Db,
   viewerId: string,
   query: string,
-  limit: number = DEFAULT_SEARCH_RESULTS
+  limit: number = DEFAULT_SEARCH_RESULTS,
+  filters: MessageSearchFilters = {}
 ): Promise<MessageSearchHit[]> {
   const term = escapeLike(query.trim());
-  if (term.length < MIN_SEARCH_QUERY) return [];
+  const from = escapeLike((filters.from ?? "").trim());
+
+  // A search needs at least one thing to look for — a text term, a sender, an
+  // attachment kind or a date. With none of those it is the "typed nothing"
+  // case and answers nothing, the same convention as the too-short term below.
+  const hasTerm = term.length >= MIN_SEARCH_QUERY;
+  const hasFrom = from.length >= MIN_SEARCH_QUERY;
+  if (!hasTerm && !hasFrom && !filters.has && !filters.after && !filters.before) return [];
 
   const capped = normalizeLimit(limit, DEFAULT_SEARCH_RESULTS, MAX_SEARCH_RESULTS);
   const pattern = `%${term}%`;
+  const fromPattern = `%${from}%`;
+
+  const conditions = [
+    isNull(messages.deletedAt),
+    hasTerm ? ilike(messages.content, pattern) : undefined,
+    hasFrom
+      ? or(
+          ilike(users.username, fromPattern),
+          ilike(users.name, fromPattern),
+          ilike(users.displayName, fromPattern)
+        )
+      : undefined,
+    filters.has ? hasAttachment(db, filters.has) : undefined,
+    filters.after ? gte(messages.createdAt, new Date(filters.after)) : undefined,
+    filters.before ? lte(messages.createdAt, new Date(filters.before)) : undefined,
+    // A timed message whose caption is still sealed stays out of the
+    // results for everybody but its sender. Matching it here would leak
+    // precisely the text the locked bubble is withholding — and the sender
+    // is exempt for the same reason they can see their own media.
+    or(
+      isNull(messages.timedSeconds),
+      isNotNull(messages.timedOpenedAt),
+      eq(messages.senderId, viewerId)
+    ),
+  ];
 
   const rows = await db
     .select({
@@ -1966,21 +2053,7 @@ export async function searchMessages(
     )
     .innerJoin(chats, eq(chats.id, messages.chatId))
     .innerJoin(users, eq(users.id, messages.senderId))
-    .where(
-      and(
-        isNull(messages.deletedAt),
-        ilike(messages.content, pattern),
-        // A timed message whose caption is still sealed stays out of the
-        // results for everybody but its sender. Matching it here would leak
-        // precisely the text the locked bubble is withholding — and the sender
-        // is exempt for the same reason they can see their own media.
-        or(
-          isNull(messages.timedSeconds),
-          isNotNull(messages.timedOpenedAt),
-          eq(messages.senderId, viewerId)
-        )
-      )
-    )
+    .where(and(...conditions))
     .orderBy(desc(messages.createdAt), desc(messages.id))
     .limit(capped);
 

@@ -2,7 +2,7 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import type { ChatSummary, ContactSummary } from "@/lib/chat-format";
 import { chatTitle, formatWhen, presenceLabel, userLabel } from "@/lib/chat-format";
-import type { MessageSearchHit } from "@/lib/chat-queries";
+import type { MessageSearchFilters, MessageSearchHit } from "@/lib/chat-queries";
 import { useContacts, useCreateChat, useMe, useSearchMessages } from "@/lib/chat-queries";
 import { MIN_SEARCH_QUERY } from "@/lib/constants";
 import { Avatar } from "@/components/ui/Avatar";
@@ -60,6 +60,24 @@ export function ChatListSidebar({
     [onSearchTermChange]
   );
   const [folder, setFolder] = useState<"inbox" | "archive" | string>("inbox");
+
+  // Message-search filters: an attachment kind, a sender, and a date window.
+  // Kept out of the main search box so the box still filters chats by name.
+  const [searchHas, setSearchHas] = useState<MessageSearchFilters["has"] | undefined>(undefined);
+  const [searchFrom, setSearchFrom] = useState("");
+  const [searchAfter, setSearchAfter] = useState("");
+  const [searchBefore, setSearchBefore] = useState("");
+  const messageFilters: MessageSearchFilters = {
+    from: searchFrom,
+    has: searchHas,
+    // A date-only picker is widened to its whole UTC day so "since 2026-01-05"
+    // means every message from that day on, and "until" includes the whole day.
+    after: searchAfter ? `${searchAfter}T00:00:00.000Z` : undefined,
+    before: searchBefore ? `${searchBefore}T23:59:59.999Z` : undefined,
+  };
+  const hasMessageFilters = Boolean(
+    searchFrom.trim() || searchHas || searchAfter || searchBefore
+  );
 
   const q = query.trim().toLowerCase();
 
@@ -136,9 +154,13 @@ export function ChatListSidebar({
 
   // Message-content search runs on the server (the client only ever holds a
   // page of each thread), so it is a query rather than another local filter.
-  const searchingMessages = tab === "chats" && q.length >= MIN_SEARCH_QUERY;
+  // It is active for a real text term OR any of the filters, so a filter-only
+  // search ("every photo", "anything from Ana last week") still works.
+  const searchingMessages =
+    tab === "chats" && (q.length >= MIN_SEARCH_QUERY || hasMessageFilters);
   const { data: messageHits, isFetching: hitsLoading } = useSearchMessages(
     searchingMessages ? query : "",
+    searchingMessages ? messageFilters : {},
   );
   const hits = searchingMessages && Array.isArray(messageHits) ? messageHits : [];
 
@@ -255,6 +277,27 @@ export function ChatListSidebar({
           )}
         </label>
       </div>
+
+      {/* Message-search filters: only while the server-side message search is
+          running, and always below the box so the box stays the first input. */}
+      {searchingMessages && (
+        <MessageSearchFiltersBar
+          has={searchHas}
+          onHas={setSearchHas}
+          from={searchFrom}
+          onFrom={setSearchFrom}
+          after={searchAfter}
+          onAfter={setSearchAfter}
+          before={searchBefore}
+          onBefore={setSearchBefore}
+          onClear={() => {
+            setSearchHas(undefined);
+            setSearchFrom("");
+            setSearchAfter("");
+            setSearchBefore("");
+          }}
+        />
+      )}
 
       {/* List */}
       <div
@@ -488,6 +531,101 @@ function Highlight({ text, term }: { text: string; term: string }) {
   }
   parts.push(text.slice(cursor));
   return <>{parts}</>;
+}
+
+const MESSAGE_FILTER_KINDS: Array<{ value: NonNullable<MessageSearchFilters["has"]>; label: string }> = [
+  { value: "photo", label: "Photos" },
+  { value: "video", label: "Videos" },
+  { value: "voice", label: "Voice" },
+  { value: "file", label: "Files" },
+  { value: "link", label: "Links" },
+];
+
+/**
+ * The message-search filter row: a media-kind picker, a sender box and a date
+ * window. Rendered only while the server-side message search is active, so it
+ * never changes the plain chat filter.
+ */
+function MessageSearchFiltersBar({
+  has,
+  onHas,
+  from,
+  onFrom,
+  after,
+  onAfter,
+  before,
+  onBefore,
+  onClear,
+}: {
+  has?: MessageSearchFilters["has"];
+  onHas: (kind: MessageSearchFilters["has"] | undefined) => void;
+  from: string;
+  onFrom: (value: string) => void;
+  after: string;
+  onAfter: (value: string) => void;
+  before: string;
+  onBefore: (value: string) => void;
+  onClear: () => void;
+}) {
+  const anyActive = Boolean(has || from.trim() || after || before);
+  const chipClass = (active: boolean) =>
+    `rounded-full border px-2.5 py-1 text-[12px] font-semibold transition-colors ${
+      active
+        ? "border-accent/60 bg-accent/10 text-accent"
+        : "border-line bg-panel-2 text-mist hover:text-ink"
+    }`;
+
+  return (
+    <div className="px-3 pb-2">
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Search by attachment type">
+        {MESSAGE_FILTER_KINDS.map((kind) => {
+          const active = has === kind.value;
+          return (
+            <button
+              key={kind.value}
+              onClick={() => onHas(active ? undefined : kind.value)}
+              aria-pressed={active}
+              className={chipClass(active)}
+            >
+              {kind.label}
+            </button>
+          );
+        })}
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        <input
+          value={from}
+          onChange={(e) => onFrom(e.target.value)}
+          placeholder="From user…"
+          aria-label="Filter by sender"
+          className="min-w-0 flex-1 rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-[13px] text-ink placeholder:text-fog focus:border-accent/60 focus:outline-none"
+        />
+        <input
+          type="date"
+          value={after}
+          onChange={(e) => onAfter(e.target.value)}
+          aria-label="Sent after"
+          className="rounded-lg border border-line bg-panel-2 px-2 py-1 text-[12px] text-ink focus:border-accent/60 focus:outline-none"
+        />
+        <input
+          type="date"
+          value={before}
+          onChange={(e) => onBefore(e.target.value)}
+          aria-label="Sent before"
+          className="rounded-lg border border-line bg-panel-2 px-2 py-1 text-[12px] text-ink focus:border-accent/60 focus:outline-none"
+        />
+        {anyActive && (
+          <button
+            onClick={onClear}
+            aria-label="Clear filters"
+            className="rounded-lg px-2 py-1 text-[12px] font-semibold text-mist transition-colors hover:text-ink"
+          >
+            Clear
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function TabButton({

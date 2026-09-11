@@ -5500,7 +5500,7 @@ async function main() {
       width: 8,
       height: 8,
       duration: null,
-      enc: buildSecretAttachmentEnvelope(sealed.iv, cipherBytes.byteLength),
+      enc: buildSecretAttachmentEnvelope(sealed.iv, cipherBytes.byteLength, { e: sealed.e, n: sealed.n }),
     });
 
     const renderPhoto = async (id: string, url: string) => {

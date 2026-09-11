@@ -419,6 +419,19 @@ export const attachments = pgTable("attachments", {
   encIv: text("enc_iv"),
   /** Stored ciphertext length in bytes, GCM tag included. Paired with encIv. */
   encLen: integer("enc_len"),
+  /**
+   * Where this file's key came from: the sender's ratchet epoch and its position
+   * in that chain. Files are sealed with a one-per-item key like messages are,
+   * so one leaked key opens one file rather than every file in the chat — but the
+   * chain only walks forward, so the position has to be stored or the recipient
+   * has no way to find the key again.
+   *
+   * Null on a version-1 marker: a file sealed before the chain existed, under the
+   * chat's long-lived session key. Those still open; nothing new writes one.
+   */
+  encEpoch: text("enc_epoch"),
+  /** Position in `encEpoch`'s chain. Paired with it; null for a legacy marker. */
+  encN: integer("enc_n"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   // Attachments are always fetched by their parent message(s).

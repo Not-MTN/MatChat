@@ -305,27 +305,37 @@ async function sessionKey(chatId: string): Promise<CryptoKey | null> {
 }
 
 /**
- * Encrypt a plaintext message body for a chat. Throws while the peer's key is
- * still missing, so the composer can refuse to send instead of sending garbage.
+ * Take the next key off this device's send chain.
+ *
+ * The index is claimed BEFORE anything is encrypted and the claim is written to
+ * storage immediately, so two operations racing in the same tick — a caption and
+ * the file it belongs to, say — cannot both take the same key. The key itself is
+ * never stored: once the item is sealed, its chain position is gone for good.
  */
-export async function encryptSecretText(chatId: string, plaintext: string): Promise<string> {
+async function claimSendKey(
+  chatId: string
+): Promise<{ key: CryptoKey; epoch: string; n: number } | null> {
   const ctx = await sessionContext(chatId);
-  if (!ctx) throw new Error("The other person has not shared a key yet");
-
-  // The index is claimed before anything is encrypted, and the claim is written
-  // to storage immediately, so two sends racing in the same tick cannot both
-  // take the same key. The key itself is never stored: once this message is
-  // sealed, its chain position is gone for good.
+  if (!ctx) return null;
   const rec = ratchetRecord(chatId, ctx.myPub, ctx.peerPub);
   const chains = chainIdFor(ctx.myPub, ctx.peerPub);
   const n = rec.counter;
   const walked = await chainKeyAt(ctx.bits, chains.send, rec.epoch, rec.send ? [rec.send] : [], n);
-  if (!walked) throw new Error("This chat's message keys could not be advanced");
+  if (!walked) return null;
   rec.counter = n + 1;
   rec.send = { i: n, ck: bufToB64(walked.ck) };
   persistRatchet(chatId, rec);
+  return { key: await messageKeyFrom(walked.ck), epoch: rec.epoch, n };
+}
 
-  const key = await messageKeyFrom(walked.ck);
+/**
+ * Encrypt a plaintext message body for a chat. Throws while the peer's key is
+ * still missing, so the composer can refuse to send instead of sending garbage.
+ */
+export async function encryptSecretText(chatId: string, plaintext: string): Promise<string> {
+  const claimed = await claimSendKey(chatId);
+  if (!claimed) throw new Error("The other person has not shared a key yet");
+  const { key, epoch: claimEpoch, n } = claimed;
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const ct = await globalThis.crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: enc.encode(chatId) },
@@ -334,7 +344,7 @@ export async function encryptSecretText(chatId: string, plaintext: string): Prom
   );
   return JSON.stringify({
     v: SECRET_ENVELOPE_VERSION,
-    e: rec.epoch,
+    e: claimEpoch,
     n,
     iv: bufToB64(iv),
     ct: bufToB64(ct),
@@ -361,10 +371,24 @@ async function messageKeyFor(chatId: string, envelope: SecretEnvelope): Promise<
     return mine ? deriveAesKey(chatId, mine, ctx.peerPub) : null;
   }
 
+  return chainKeyForReceive(chatId, ctx, envelope.e ?? "", envelope.n ?? 0);
+}
+
+/**
+ * The key for one position on the chain this device RECEIVES on.
+ *
+ * Shared by messages and files: a file's marker names a position the same way an
+ * envelope does, and both are answered from the same checkpoints, the same cache
+ * and the same walk.
+ */
+async function chainKeyForReceive(
+  chatId: string,
+  ctx: { bits: Uint8Array; myPub: string; peerPub: string },
+  epoch: string,
+  n: number
+): Promise<CryptoKey | null> {
   const rec = ratchetRecord(chatId, ctx.myPub, ctx.peerPub);
   const chains = chainIdFor(ctx.myPub, ctx.peerPub);
-  const epoch = envelope.e ?? "";
-  const n = envelope.n ?? 0;
   const cacheKey = `${chatId}:${chains.recv}:${epoch}:${n}`;
   const cached = messageKeyCache.get(cacheKey);
   if (cached) return cached;
@@ -601,11 +625,14 @@ export function untrustSecretIdentity(chatId: string): void {
  * key behind a sent message is dropped on the spot. Reading the chain today then
  * exposes only what is still ahead of it.
  *
- * The scheme is the simple symmetric ratchet — one HKDF chain per direction:
+ * The scheme is a symmetric ratchet — one HKDF chain per direction, split into
+ * windows so a position far ahead is still cheap to reach (see chainKeyAt):
  *
- *   CK_0   = HKDF(sessionSecret, "…:chain:<direction>:<epoch>")
- *   CK_n+1 = HKDF(CK_n, "…:step")          — the chain advances, never back
- *   MK_n   = HKDF(CK_n, "…:message-key")   — the key message n is sealed with
+ *   WK_0    = HKDF(sessionSecret, "…:chain:<direction>:<epoch>")  coarse chain
+ *   WK_j+1  = HKDF(WK_j, "…:step-window")                        one per window
+ *   CK_j,0  = HKDF(WK_j, "…:window-seed")                        fine chain
+ *   CK_j,k+1 = HKDF(CK_j,k, "…:step")                            one per message
+ *   MK_n    = HKDF(CK_j,k, "…:message-key")                      the key itself
  *
  * Direction matters because both parties share one session secret: each side
  * sends on the chain named after whether its own public key sorts before or
@@ -621,28 +648,52 @@ export function untrustSecretIdentity(chatId: string): void {
  *     random nonce each, but one key for the life of the chat. Putting files on
  *     the chain means carrying the ratchet position in the stored marker too —
  *     see lib/secret-attachment.ts.
- *   • The receive side only walks forward. Checkpoints are recorded as messages
- *     are opened and kept in local storage, so a reload or an out-of-order
- *     delivery costs a few steps, but a message more than MAX_CHAIN_WALK steps
- *     past this device's newest checkpoint will not open.
+ *   • The receive side only walks forward. Window starts are recorded in local
+ *     storage as they are passed, so a reload, an out-of-order delivery or a
+ *     long absence costs a few dozen derivations rather than one per message.
+ *     The one hard refusal left is a position beyond MAX_WINDOW_WALK windows
+ *     (~2M messages), which exists so a peer cannot make this device grind.
  *   • Losing local storage costs the ratchet its place. A new key pair is
  *     generated then — a new epoch — which is why the peer is told "identity
  *     changed, verify again" instead of seeing a silent key reuse.
  */
 const RATCHET_DOMAIN = "matchat/secret-chat/ratchet/v1";
 const RATCHET_STORAGE_KEY = "matchat.secretRatchet.v1";
-/** How often a chain position is recorded, so a walk never starts from zero. */
-const CHECKPOINT_EVERY = 64;
-/** Refuse to walk further than this at once: a huge `n` is not a message. */
-const MAX_CHAIN_WALK = 512;
-/** Checkpoints kept per chain — 64 messages apart, so this covers ~32k of them. */
+/**
+ * Messages per window.
+ *
+ * A flat chain can only be walked forwards one step at a time, so reaching
+ * position n costs n derivations. That is fine until a device has been away: at
+ * ~0.1 ms a step, coming back to a chat that moved 600 messages without you
+ * would either fail outright or stall the tab for a second — measured, not
+ * guessed. Splitting the chain into windows makes the cost n/W + W instead of n,
+ * which is tens of steps for any realistic gap. 256 keeps a same-window walk
+ * under ~30 ms and a year of a busy chat under a hundred coarse steps.
+ */
+const WINDOW_MESSAGES = 256;
+/**
+ * Refuse to walk more windows than this at once (~2M messages). A peer controls
+ * the position in the envelope, so the bound is what stops one message from
+ * making this device burn seconds of CPU; the coarse walk is also checkpointed,
+ * so it is paid once rather than per message.
+ */
+const MAX_WINDOW_WALK = 8192;
+/** Checkpoints kept per chain. They are one per window now, so this is ~131k messages. */
 const MAX_CHECKPOINTS = 512;
 /** Message keys held in memory so re-rendering a page does not re-derive them. */
 const MESSAGE_KEY_CACHE_LIMIT = 400;
 
 interface ChainCheckpoint {
+  /** Message index this key belongs to. */
   i: number;
+  /** The key message `i` is one derivation away from. */
   ck: string;
+  /**
+   * Present only at a window start: the coarse key that seeds this window.
+   * Without it the coarse chain cannot be continued from here, and every jump
+   * would restart from the beginning.
+   */
+  wk?: string;
 }
 
 interface RatchetRecord {
@@ -739,12 +790,26 @@ function b64Bytes(value: string): Uint8Array {
 }
 
 /**
- * Walk a chain to position `target` and return the chain key there.
+ * The chain key for position `target`.
  *
- * Starts from the newest checkpoint at or before the target — or from the chain
- * seed when there is none — and refuses rather than looping when the gap is
- * absurd. Returns the checkpoint list with the walk folded in, so the caller can
- * persist it and never pay for those steps twice.
+ * Two levels, so reaching a position is cheap no matter how far away it is:
+ *
+ *   WK_0    = HKDF(sessionSecret, "…:chain:<direction>:<epoch>")   coarse chain
+ *   WK_j+1  = HKDF(WK_j, "…:step-window")                          one per window
+ *   CK_j,0  = HKDF(WK_j, "…:window-seed")                          fine chain
+ *   CK_j,k+1 = HKDF(CK_j,k, "…:step")                              one per message
+ *
+ * Inside a window the walk is at most WINDOW_MESSAGES steps. Crossing into a
+ * window this device has never reached means walking the COARSE chain to it —
+ * one derivation per window rather than per message — and every window start
+ * passed on the way is recorded, so the jump is paid once.
+ *
+ * Both levels are one-way, so the forward secrecy is unchanged: a key that has
+ * been passed cannot be recovered from anything this device keeps.
+ *
+ * (The v2 envelope's derivation was refined this way before it shipped anywhere:
+ * a flat chain was already written here, and a device that had been away for
+ * more than a few hundred messages could not open the newest message at all.)
  */
 async function chainKeyAt(
   bits: Uint8Array,
@@ -756,23 +821,43 @@ async function chainKeyAt(
   const usable = checkpoints
     .filter((c) => Number.isInteger(c.i) && c.i <= target && typeof c.ck === "string")
     .sort((a, b) => a.i - b.i);
+  const walked = [...usable];
+  const window = Math.floor(target / WINDOW_MESSAGES);
+
   let index: number;
   let ck: Uint8Array;
-  if (usable.length > 0) {
-    const last = usable[usable.length - 1];
-    index = last.i;
-    ck = b64Bytes(last.ck);
-  } else {
-    index = 0;
-    ck = await hkdfBytes(bits, `${RATCHET_DOMAIN}:chain:${chainId}:${epoch}`, HKDF_SALT);
-  }
-  if (target - index > MAX_CHAIN_WALK) return null;
 
-  const walked = [...usable];
+  const newest = usable[usable.length - 1];
+  if (newest && Math.floor(newest.i / WINDOW_MESSAGES) === window) {
+    // Already inside the target's window: a short walk from where we are.
+    index = newest.i;
+    ck = b64Bytes(newest.ck);
+  } else {
+    // A window this device has not reached. Take the coarse chain there, from
+    // the furthest window start it recorded if it has one.
+    if (window > MAX_WINDOW_WALK) return null;
+    const seedCp = [...usable].reverse().find((c) => typeof c.wk === "string" && c.i % WINDOW_MESSAGES === 0);
+    let j = seedCp ? Math.floor(seedCp.i / WINDOW_MESSAGES) : 0;
+    let wk = seedCp?.wk
+      ? b64Bytes(seedCp.wk)
+      : await hkdfBytes(bits, `${RATCHET_DOMAIN}:chain:${chainId}:${epoch}`, HKDF_SALT);
+    while (j < window) {
+      wk = await hkdfBytes(wk, `${RATCHET_DOMAIN}:step-window`, HKDF_SALT);
+      j += 1;
+    }
+    index = window * WINDOW_MESSAGES;
+    ck = await hkdfBytes(wk, `${RATCHET_DOMAIN}:window-seed`, HKDF_SALT);
+    // Remember this window's start — both keys, so the next jump is one step and
+    // a message early in this window needs no walk at all.
+    const withoutStart = walked.filter((c) => c.i !== index);
+    withoutStart.push({ i: index, ck: bufToB64(ck), wk: bufToB64(wk) });
+    walked.length = 0;
+    walked.push(...withoutStart);
+  }
+
   while (index < target) {
     ck = await hkdfBytes(ck, `${RATCHET_DOMAIN}:step`, HKDF_SALT);
     index += 1;
-    if (index % CHECKPOINT_EVERY === 0) walked.push({ i: index, ck: bufToB64(ck) });
   }
   const withTarget = walked.filter((c) => c.i !== target);
   withTarget.push({ i: target, ck: bufToB64(ck) });
@@ -857,6 +942,9 @@ function asBytes(input: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> {
 export interface SecretFileSeal {
   iv: string;
   ciphertext: Uint8Array;
+  /** Ratchet epoch and position this file's key came from — both go in the marker. */
+  e: string;
+  n: number;
 }
 
 /**
@@ -869,15 +957,24 @@ export async function encryptSecretFile(
   chatId: string,
   bytes: ArrayBuffer | Uint8Array
 ): Promise<SecretFileSeal> {
-  const aes = await sessionKey(chatId);
-  if (!aes) throw new Error("The other person has not shared a key yet");
+  // A file takes its own place on the same chain as the words, so one leaked key
+  // opens one file rather than every file this chat ever sent. The position goes
+  // in the marker: the chain only walks forward, so the recipient cannot find the
+  // key again without it.
+  const claimed = await claimSendKey(chatId);
+  if (!claimed) throw new Error("The other person has not shared a key yet");
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const ct = await globalThis.crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: enc.encode(chatId) },
-    aes,
+    claimed.key,
     asBytes(bytes)
   );
-  return { iv: bufToB64(iv), ciphertext: new Uint8Array(ct) };
+  return {
+    iv: bufToB64(iv),
+    ciphertext: new Uint8Array(ct),
+    e: claimed.epoch,
+    n: claimed.n,
+  };
 }
 
 /**
@@ -900,13 +997,21 @@ export async function decryptSecretFile(
 ): Promise<Uint8Array | null> {
   const bytes = asBytes(ciphertext);
   if (bytes.byteLength !== envelope.len) return null;
-  const aes = await sessionKey(chatId);
-  if (!aes) return null;
+  // A marker with a chain position names the key; one without is a file sealed
+  // before the chain existed, under the chat's long-lived session key.
+  let key: CryptoKey | null;
+  if (envelope.e != null && envelope.n != null) {
+    const ctx = await sessionContext(chatId);
+    key = ctx ? await chainKeyForReceive(chatId, ctx, envelope.e, envelope.n) : null;
+  } else {
+    key = await sessionKey(chatId);
+  }
+  if (!key) return null;
   try {
     return new Uint8Array(
       await globalThis.crypto.subtle.decrypt(
         { name: "AES-GCM", iv: b64ToBuf(envelope.iv), additionalData: enc.encode(chatId) },
-        aes,
+        key,
         bytes
       )
     );
@@ -945,7 +1050,10 @@ export async function sealSecretFileForUpload(
   const mimeType = file.type || "application/octet-stream";
   return {
     file: new File([sealed.ciphertext as unknown as BlobPart], file.name || "file", { type: mimeType }),
-    enc: buildSecretAttachmentEnvelope(sealed.iv, sealed.ciphertext.byteLength),
+    enc: buildSecretAttachmentEnvelope(sealed.iv, sealed.ciphertext.byteLength, {
+      e: sealed.e,
+      n: sealed.n,
+    }),
     mimeType,
     size: sealed.ciphertext.byteLength,
   };

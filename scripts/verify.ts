@@ -3280,6 +3280,34 @@ async function main() {
       "…because the nonce is never reused — GCM under a repeated nonce is broken, not merely weak"
     );
 
+    // ── Each file takes its own key off the chain, like a message does ────────
+    const firstN = sealedUpload.enc.n ?? -1;
+    const secondN = sealedAgain.enc.n ?? -1;
+    check(
+      sealedUpload.enc.v === 2 && typeof sealedUpload.enc.e === "string" && firstN === 0,
+      "a sealed file's marker names the chain position its key came from",
+      JSON.stringify({ v: sealedUpload.enc.v, n: sealedUpload.enc.n })
+    );
+    check(
+      sealedAgain.enc.e === sealedUpload.enc.e && secondN === firstN + 1,
+      "…and the same file sealed twice takes the NEXT key, not the same one"
+    );
+    const wrongPosition = await decryptSecretFile(
+      mediaChat,
+      { ...sealedUpload.enc, n: firstN + 50 },
+      uploaded
+    );
+    check(
+      wrongPosition === null,
+      "the key for a different position does not open it — the marker is load-bearing, not decorative"
+    );
+    const legacy = { v: 1, iv: sealedUpload.enc.iv, len: sealedUpload.enc.len };
+    check(
+      parseSecretAttachmentEnvelope(legacy)?.v === 1 &&
+        secretAttachmentViolation([{ enc: legacy, size: legacy.len }]) === null,
+      "a version-1 marker is still read, so a file sealed before the chain keeps opening"
+    );
+
     // Device B opens it.
     device = "bob";
     memoryStore.set(RING, ringB);
@@ -3523,6 +3551,42 @@ async function main() {
     check(
       (await decryptSecretContent(chatId, JSON.stringify(afterReload))) === "note 4",
       "and the message sent after that reload still opens on the other side"
+    );
+
+    // ── The regression this shape exists for: a device that was away ─────────
+    // A flat chain can only be walked one step at a time, so the newest message
+    // was unreachable once the gap got big — measured at 600 messages before the
+    // window split. These checks send far more than that with the recipient
+    // absent, then have it open the NEWEST page, which is the first thing any
+    // client does when you come back to a chat.
+    await as("alice");
+    const away: string[] = [];
+    for (let i = 0; i < 1200; i += 1) away.push(await encryptSecretText(chatId, `away ${i}`));
+    await as("bob");
+    const t0 = Date.now();
+    const newest = await decryptSecretContent(chatId, away[away.length - 1]);
+    const firstWalkMs = Date.now() - t0;
+    check(
+      newest === `away ${away.length - 1}`,
+      "a device that missed 1200 messages can still open the newest one",
+      `first open took ${firstWalkMs} ms`
+    );
+    check(
+      firstWalkMs < 1000,
+      "…without stalling: reaching a distant position costs windows, not messages",
+      `${firstWalkMs} ms`
+    );
+    check(
+      (await decryptSecretContent(chatId, away[away.length - 2])) === `away ${away.length - 2}` &&
+        (await decryptSecretContent(chatId, away[0])) === "away 0",
+      "…and the rest of the history is reachable too, including the oldest message"
+    );
+    // The bound that keeps a peer from making this device grind is still there:
+    // it just sits far enough out that no real absence reaches it.
+    const absurd = JSON.parse(away[away.length - 1]) as { v: number; e: string; n: number };
+    check(
+      (await decryptSecretContent(chatId, JSON.stringify({ ...absurd, n: 9_000_000 }))) === null,
+      "a position millions of messages down the chain is refused rather than walked"
     );
 
     // ── A new key pair starts a new chain rather than reusing the old one ─────

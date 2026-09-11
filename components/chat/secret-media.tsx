@@ -87,7 +87,11 @@ export function secretMediaTransform(
   // server sniffed from random-looking ciphertext is useless to a player.
   const mimeType = a.mimeType || "application/octet-stream";
   return {
-    tag: `secret:${chatId}:${enc.iv}:${enc.len}`,
+    // The cache key names the KEY, not just the bytes: two files could in
+    // principle share a nonce and length while being sealed with different
+    // chain positions, and a cache hit on the wrong one would show the wrong
+    // picture under a plausible-looking filename.
+    tag: `secret:${chatId}:${enc.e ?? "-"}:${enc.n ?? "-"}:${enc.iv}:${enc.len}`,
     run: async (blob: Blob): Promise<Blob> => {
       const plain = await decryptSecretFile(chatId, enc, new Uint8Array(await blob.arrayBuffer()));
       // Throwing is the honest failure: the loader rejects, the caller renders

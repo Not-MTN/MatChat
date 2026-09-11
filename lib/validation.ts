@@ -90,11 +90,26 @@ const attachmentMetaSchema = z.object({
    * is known.
    */
   enc: z
-    .object({
-      v: z.literal(1),
-      iv: z.string().regex(/^[A-Za-z0-9+/]{16}$/, "iv must be a base64-encoded 12-byte nonce"),
-      len: z.number().int().min(16),
-    })
+    .union([
+      // Version 2: sealed with a one-per-file key from the sender's ratchet, so
+      // the marker has to say where in the chain that key sits — a chain only
+      // walks forward, and the recipient cannot guess the position.
+      z.object({
+        v: z.literal(2),
+        e: z.string().regex(/^[A-Za-z0-9+/]{16}$/, "e must be a base64-encoded 12-byte epoch"),
+        n: z.number().int().min(0),
+        iv: z.string().regex(/^[A-Za-z0-9+/]{16}$/, "iv must be a base64-encoded 12-byte nonce"),
+        len: z.number().int().min(16),
+      }),
+      // Version 1: sealed with the chat's long-lived session key. Still accepted
+      // so a file uploaded before the chain existed keeps opening; nothing new
+      // writes one.
+      z.object({
+        v: z.literal(1),
+        iv: z.string().regex(/^[A-Za-z0-9+/]{16}$/, "iv must be a base64-encoded 12-byte nonce"),
+        len: z.number().int().min(16),
+      }),
+    ])
     .optional(),
 });
 

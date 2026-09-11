@@ -445,7 +445,7 @@ export interface MessageAttachment {
    * lib/secret-attachment.ts. It is public by design: the server cannot read the
    * file, and this is how it knows the file WAS encrypted.
    */
-  enc?: { v: number; iv: string; len: number } | null;
+  enc?: { v: number; iv: string; len: number; e?: string; n?: number } | null;
 }
 
 /** Short label used when an attachment is quoted or previewed without a caption. */

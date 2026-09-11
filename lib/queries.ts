@@ -106,7 +106,7 @@ import {
 } from "@/lib/constants";
 import { deleteObject, errorChainText, objectKeyUploader } from "@/lib/storage";
 import { computeSafetyNumber } from "@/lib/secret-fingerprint";
-import { buildSecretAttachmentEnvelope } from "@/lib/secret-attachment";
+import { buildSecretAttachmentEnvelope, type SecretAttachmentEnvelope } from "@/lib/secret-attachment";
 
 // ── Privacy ──────────────────────────────────────────────────────────────────
 // Privacy preferences live in the users.privacy_settings JSON column. The value
@@ -1883,24 +1883,33 @@ type RawAttachment = {
   width: number | null;
   height: number | null;
   duration: number | null;
-  /** Secret-chat encryption marker, as stored: the nonce and the ciphertext size. */
+  /**
+   * Secret-chat encryption marker, as stored: the nonce, the ciphertext size, and
+   * (on a version-2 marker) where in the sender's ratchet the file's key sits.
+   */
   encIv: string | null;
   encLen: number | null;
+  encEpoch: string | null;
+  encN: number | null;
 };
 
 /**
  * Reassemble the stored encryption marker into the wire shape a client expects.
  *
- * The format version is implied by the columns rather than stored: a future
- * version would need different columns anyway (a bigger nonce, a key id), so a
- * row that has an `enc_iv` is a version-1 envelope by construction.
+ * The format version is implied by the columns rather than stored: a row with an
+ * `enc_epoch` was sealed with a one-per-file key from the sender's ratchet
+ * (version 2), and one with only `enc_iv`/`enc_len` was sealed with the chat's
+ * long-lived session key (version 1). Both still open; only the second is written
+ * any more.
  */
 function toAttachmentRow(a: RawAttachment): MessageRow["attachments"][number] {
-  const { encIv, encLen, ...rest } = a;
-  return {
-    ...rest,
-    enc: encIv != null && encLen != null ? buildSecretAttachmentEnvelope(encIv, encLen) : null,
-  };
+  const { encIv, encLen, encEpoch, encN, ...rest } = a;
+  if (encIv == null || encLen == null) return { ...rest, enc: null };
+  const enc =
+    encEpoch != null && encN != null
+      ? buildSecretAttachmentEnvelope(encIv, encLen, { e: encEpoch, n: encN })
+      : ({ v: 1, iv: encIv, len: encLen } as SecretAttachmentEnvelope);
+  return { ...rest, enc };
 }
 
 function toMessageRow(
@@ -2011,6 +2020,8 @@ async function hydrateMessages(
         duration: attachments.duration,
         encIv: attachments.encIv,
         encLen: attachments.encLen,
+        encEpoch: attachments.encEpoch,
+        encN: attachments.encN,
       })
       .from(attachments)
       .where(inArray(attachments.messageId, messageIds))
@@ -2445,7 +2456,7 @@ export type NewAttachment = {
    * A secret chat's attachment arrives already encrypted; this is the marker the
    * server stores so it can tell that from a plaintext upload. Null elsewhere.
    */
-  enc?: { v: number; iv: string; len: number } | null;
+  enc?: { v: number; iv: string; len: number; e?: string; n?: number } | null;
 };
 
 export type CreateMessageOptions = {
@@ -2577,6 +2588,8 @@ export async function createMessage(
         duration: a.duration ?? null,
         encIv: a.enc?.iv ?? null,
         encLen: a.enc?.len ?? null,
+        encEpoch: a.enc?.e ?? null,
+        encN: a.enc?.n ?? null,
       });
     }
   }

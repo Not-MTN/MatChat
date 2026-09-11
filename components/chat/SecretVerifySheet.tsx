@@ -5,6 +5,7 @@ import { IconButton } from "@/components/ui/IconButton";
 import { useSecretIdentity, useTrustSecretIdentity } from "@/lib/chat-queries";
 import { SAFETY_NUMBER_DIGITS, formatSafetyNumber } from "@/lib/secret-fingerprint";
 import { Spinner, XMini } from "./icons";
+import { SecretVerifyQr } from "./SecretVerifyQr";
 
 /**
  * "Verify identity" — the screen that answers the one question encryption cannot:
@@ -84,6 +85,18 @@ export function SecretVerifySheet({
                 groups={relayed.groups}
               />
             </div>
+
+            <SecretVerifyQr
+              chatId={chatId}
+              digits={mine.digits}
+              peerName={peerName}
+              onMatch={() => {
+                // A matching scan is the comparison the button below asks for, so
+                // it pins the number the same way — but only on a match. A
+                // mismatch or a code from another chat pins nothing.
+                if (!trust.isPending) trust.mutate();
+              }}
+            />
 
             {data.changed && (
               <p

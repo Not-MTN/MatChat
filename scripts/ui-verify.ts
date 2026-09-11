@@ -5968,6 +5968,96 @@ async function main() {
     g.localStorage = prevStorage;
   }
 
+  // ══ 40. VERIFICATION QR CODE ════════════════════════════════════════════════
+  // The sheet has to actually produce a scannable code, and the code has to carry
+  // this chat's number — a QR of the wrong digits is worse than no QR, because it
+  // invites a scan that then reads as a mismatch.
+  section("40. The verify sheet renders a QR of this device's safety number");
+  {
+    const { SecretVerifySheet } = await import("../components/chat/SecretVerifySheet");
+    const { computeSafetyNumber } = await import("../lib/secret-fingerprint");
+    const { parseVerifyQrPayload } = await import("../lib/secret-verify-qr");
+
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "44444444-4444-4444-8444-444444444444";
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const newPair = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const mine = await newPair();
+    const theirs = await newPair();
+    const myPub = b64(await crypto.subtle.exportKey("raw", mine.publicKey));
+    const peerPub = b64(await crypto.subtle.exportKey("raw", theirs.publicKey));
+
+    dom.window.localStorage.setItem(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", mine.privateKey)),
+          pub: myPub,
+          published: true,
+        },
+      })
+    );
+
+    const expected = await computeSafetyNumber(chatId, [myPub, peerPub]);
+    const sectionFetch = g.fetch;
+    g.fetch = (async () =>
+      new Response(
+        JSON.stringify({ chatId, keysPublished: 2, peerPublicKey: peerPub, fingerprint: expected }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    const view = await render(
+      withProviders(el(SecretVerifySheet, { open: true, onClose: () => {}, chatId, peerName: "Bob" }))
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    await until(() => !!view.host.querySelector("[data-verify-qr]"));
+
+    const qr = view.host.querySelector("[data-verify-qr]") as HTMLImageElement | null;
+    const src = qr?.getAttribute("src") ?? "";
+    check(!!qr, "the sheet renders a verification code");
+    check(
+      src.startsWith("data:image/png;base64,"),
+      "…as a locally generated image, not a request to anybody's server",
+      src.slice(0, 24)
+    );
+
+    // Decode it back with the same library the screenshot path uses, and check
+    // the payload is THIS chat's number.
+    const jsQR = (await import("jsqr")).default;
+    const { PNG } = await import("pngjs");
+    const png = PNG.sync.read(Buffer.from(src.split(",")[1] ?? "", "base64"));
+    const found = jsQR(
+      new Uint8ClampedArray(png.data),
+      png.width,
+      png.height
+    );
+    check(!!found?.data, "the rendered code is scannable");
+    const parsed = parseVerifyQrPayload(found?.data ?? "");
+    check(
+      parsed?.chatId === chatId && parsed?.digits === expected?.digits,
+      "…and it carries this chat's safety number, digit for digit",
+      parsed ? `${parsed.chatId.slice(0, 8)}…/${parsed.digits.slice(0, 5)}…` : "unparseable"
+    );
+    check(
+      (view.host.textContent ?? "").includes("Scan their code") &&
+        (view.host.textContent ?? "").includes("Upload a screenshot"),
+      "both ways in are offered: a camera where the browser has a detector, a screenshot where it does not"
+    );
+
+    await act(async () => {
+      view.root.unmount();
+    });
+    g.fetch = sectionFetch;
+    g.localStorage = prevStorage;
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

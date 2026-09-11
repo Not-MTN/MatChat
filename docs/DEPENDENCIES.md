@@ -9,7 +9,7 @@ Why the rule exists: before it, 17 of 35 packages in `dependencies` were importe
 by nothing. That is not untidiness, it is attack surface that ships on every
 deploy, plus the install time of a chat app pretending to be a component library.
 
-## Production dependencies (17)
+## Production dependencies (19)
 
 | Package | Why it is here | Imported by |
 | --- | --- | --- |
@@ -27,13 +27,26 @@ deploy, plus the install time of a chat app pretending to be a component library
 | `web-push` | RFC 8030/8291 push payload encryption and sending. | `lib/push.ts` |
 | `framer-motion` | AnimatePresence in the chat list. Kept despite the size because removing it means rewriting list animation behaviour. | `components/chat/ChatList.tsx` |
 | `sonner` | Toasts, including the offline/reconnect notices. Used in 19 files. | `components/**` |
+| `qrcode` | Renders the identity-verification safety number as a QR code, so two people can check each other's keys by scanning instead of reading sixty digits aloud. Dynamically imported when the verify sheet opens, so it is not in the main bundle. | `components/chat/SecretVerifyQr.tsx` |
+| `jsqr` | Decodes a verification code from a screenshot, which is the only way to scan on a desktop browser — `BarcodeDetector` is not implemented there. Runs entirely on the device; the image is never uploaded. | `components/chat/SecretVerifyQr.tsx` |
 | `tsx` | **In `dependencies` on purpose.** The self-hosted cron path is `npm run jobs:cleanup`, which runs a `.ts` file; on an install without dev dependencies, `tsx` is what makes that possible. | `package.json` scripts |
 
-## Development-only (14)
+## Development-only (18)
 
 `typescript`, `eslint`, `eslint-config-next`, `tailwindcss`, `@tailwindcss/postcss`,
-`drizzle-kit`, `@electric-sql/pglite`, `jsdom`, `@types/node`, `@types/react`,
-`@types/react-dom`, `@types/pg`, `@types/jsdom`, `@types/web-push`.
+`drizzle-kit`, `@electric-sql/pglite`, `jsdom`, `@playwright/test`, `@types/node`,
+`@types/react`, `@types/react-dom`, `@types/pg`, `@types/jsdom`, `@types/web-push`,
+`@types/qrcode`, `pngjs`, `@types/pngjs`.
+
+`pngjs` is named explicitly even though `qrcode` already pulls it in: the UI suite
+decodes the verification code's PNG to prove the rendered image is actually
+scannable, and importing a transitive package on trust is how an install layout
+change becomes a broken test.
+
+`@playwright/test` drives the browser tests in `e2e/` (`npm run verify:e2e`). It is
+kept out of `npm run check` on purpose: it needs a real Chromium, which a
+browser-less CI container cannot provide, and a suite that fails for want of a
+download teaches people to ignore failures. Run it where a browser exists.
 
 Two of these are worth explaining, because both are the kind of decision that gets
 "fixed" wrongly later:

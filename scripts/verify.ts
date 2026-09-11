@@ -3964,6 +3964,76 @@ async function main() {
     );
   }
 
+  // ══ 5z4. VERIFICATION QR CODES ══════════════════════════════════════════════
+  // The code is a convenience for a human comparison, so the rules that matter
+  // are the ones that stop it becoming a shortcut: it must carry no key material,
+  // it must be tied to the chat it was generated in, and a number that does not
+  // match must read as a warning rather than a shrug.
+  section("5z4. Verification QR payloads: chat-bound, key-free, honest about a mismatch");
+  {
+    const { buildVerifyQrPayload, parseVerifyQrPayload, judgeVerifyQrPayload } = await import(
+      "../lib/secret-verify-qr"
+    );
+    const { computeSafetyNumber } = await import("../lib/secret-fingerprint");
+    const { upsertSecretKey, secretChatSafetyNumber } = await import("../lib/queries");
+
+    // A real secret chat, not a bare uuid: the server-side half of this section
+    // upserts keys, and those rows point at a chat that has to exist.
+    const chatId = await createSecretChat(db, aliceId, bob.id);
+    const otherChat = crypto.randomUUID();
+    const keyA = Buffer.from(await crypto.subtle.exportKey("raw", (await crypto.subtle.generateKey("X25519", true, ["deriveBits"]) as CryptoKeyPair).publicKey)).toString("base64");
+    const keyB = Buffer.from(await crypto.subtle.exportKey("raw", (await crypto.subtle.generateKey("X25519", true, ["deriveBits"]) as CryptoKeyPair).publicKey)).toString("base64");
+    const keyC = Buffer.from(await crypto.subtle.exportKey("raw", (await crypto.subtle.generateKey("X25519", true, ["deriveBits"]) as CryptoKeyPair).publicKey)).toString("base64");
+
+    const number = await computeSafetyNumber(chatId, [keyA, keyB]);
+    check(!!number, "the harness can derive the number a code would carry");
+    const digits = number?.digits ?? "";
+
+    const payload = buildVerifyQrPayload(chatId, digits);
+    check(
+      parseVerifyQrPayload(payload)?.digits === digits && parseVerifyQrPayload(payload)?.chatId === chatId,
+      "a code round-trips: the same chat and the same 60 digits come back out"
+    );
+    check(
+      !payload.includes(keyA) && !payload.includes(keyB) && !payload.includes(keyA.slice(0, 12)),
+      "the code carries no key material — not even a prefix of either public key"
+    );
+
+    check(
+      judgeVerifyQrPayload(payload, chatId, digits) === "match",
+      "scanning the other device's code for THIS chat reads as a match"
+    );
+    check(
+      judgeVerifyQrPayload(buildVerifyQrPayload(otherChat, digits), chatId, digits) === "wrong-chat",
+      "a code from another chat is refused even when its digits happen to be the same"
+    );
+    const rotated = await computeSafetyNumber(chatId, [keyA, keyC]);
+    check(
+      !!rotated && judgeVerifyQrPayload(buildVerifyQrPayload(chatId, rotated.digits), chatId, digits) === "mismatch",
+      "a different number for the same chat reads as a mismatch, not as a failure to scan"
+    );
+    check(
+      judgeVerifyQrPayload("https://example.com", chatId, digits) === "unreadable" &&
+        judgeVerifyQrPayload(`${payload.slice(0, -1)}`, chatId, digits) === "unreadable" &&
+        judgeVerifyQrPayload("", chatId, digits) === "unreadable",
+      "garbage, a truncated code and an empty scan are all 'unreadable' — never silently accepted"
+    );
+    check(
+      parseVerifyQrPayload(`MATCHAT-VERIFY-V1:${chatId}:${"1".repeat(59)}`) === null,
+      "a code with the wrong number of digits is not a code"
+    );
+
+    // The number a code carries is the number the server derives, so two devices
+    // scanning each other are comparing the same thing the sheet displays.
+    await upsertSecretKey(db, chatId, aliceId, keyA);
+    await upsertSecretKey(db, chatId, bob.id, keyB);
+    const serverView = await secretChatSafetyNumber(db, chatId, aliceId);
+    check(
+      serverView.state === "ready" && serverView.digits === digits,
+      "the digits in the code are the same ones the server derives for this chat"
+    );
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");

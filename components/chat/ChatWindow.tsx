@@ -96,6 +96,7 @@ export function ChatWindow({
   onOpenProfile,
   onOpenMemberProfile,
   onSearch,
+  focusComposerToken = 0,
 }: {
   chatId: string;
   chat: ChatSummary | null;
@@ -106,6 +107,12 @@ export function ChatWindow({
   onOpenMemberProfile?: (userId: string) => void;
   /** Put a term into the app's search box (tapping a #hashtag). */
   onSearch?: (term: string) => void;
+  /**
+   * Bumped to ask for the composer to take focus — the notification "Reply"
+   * action deep-links here with the keyboard already wanted. A counter so a
+   * second request for the same chat still fires.
+   */
+  focusComposerToken?: number;
 }) {
   const {
     data: messages = [],
@@ -206,6 +213,16 @@ export function ChatWindow({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
   const attachBtnRef = useRef<HTMLButtonElement>(null);
+  // Answering from a notification: the thread has just opened and the next thing
+  // that happens should be typing, so the caret goes in the composer. Deferred a
+  // frame because the textarea is not mounted yet on the render this fires in.
+  const lastFocusToken = useRef(focusComposerToken);
+  useEffect(() => {
+    if (focusComposerToken === lastFocusToken.current) return;
+    lastFocusToken.current = focusComposerToken;
+    const id = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => window.clearTimeout(id);
+  }, [focusComposerToken]);
   /**
    * Self-destruct timer for the next message in a SECRET chat, in seconds, or
    * null for a message that stays.

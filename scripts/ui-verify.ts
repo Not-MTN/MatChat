@@ -6058,6 +6058,87 @@ async function main() {
     g.localStorage = prevStorage;
   }
 
+  // ══ 41. REPLYING FROM A NOTIFICATION ════════════════════════════════════════
+  // The "Reply" action deep-links into the thread with `focus=1`, and the promise
+  // it makes is small and concrete: when the thread opens that way, the next
+  // thing you can do is type. Rendered against the real ChatWindow, because a
+  // stand-in would only prove the stand-in focuses itself.
+  section("41. A reply deep link puts the caret in the composer");
+  {
+    const { ChatWindow } = await import("../components/chat/ChatWindow");
+    const chatId = "55555555-5555-4555-8555-555555555555";
+
+    let token = 0;
+    const view = await render(
+      withProviders(
+        el(ChatWindow, {
+          chatId,
+          chat: null,
+          currentUserId: "u1",
+          focusComposerToken: token,
+        } as never)
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+
+    const textarea = () => view.host.querySelector("textarea") as HTMLTextAreaElement | null;
+    check(!!textarea(), "the composer renders a text input");
+
+    // Re-render with a bumped token, the way the deep-link effect does it.
+    token = 1;
+    await act(async () => {
+      view.root.render(
+        withProviders(
+          el(ChatWindow, {
+            chatId,
+            chat: null,
+            currentUserId: "u1",
+            focusComposerToken: token,
+          } as never)
+        )
+      );
+      await flush();
+      await flush();
+    });
+    // The focus is deferred a macrotask (the textarea is not mounted on the
+    // render that asks for it), so wait for it rather than asserting immediately.
+    await until(() => dom.window.document.activeElement === textarea());
+    check(
+      dom.window.document.activeElement === textarea(),
+      "asking for focus puts the caret in the composer, so replying is one keystroke away"
+    );
+
+    // And it is not a permanent state: re-rendering without a new request leaves
+    // the caret alone rather than stealing it back from wherever the user went.
+    dom.window.document.activeElement instanceof dom.window.HTMLElement &&
+      (dom.window.document.activeElement as HTMLElement).blur();
+    await act(async () => {
+      view.root.render(
+        withProviders(
+          el(ChatWindow, {
+            chatId,
+            chat: null,
+            currentUserId: "u1",
+            focusComposerToken: token,
+          } as never)
+        )
+      );
+      await flush();
+      await flush();
+    });
+    check(
+      dom.window.document.activeElement !== textarea(),
+      "…and an unchanged request does not keep grabbing focus"
+    );
+
+    await act(async () => {
+      view.root.unmount();
+    });
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

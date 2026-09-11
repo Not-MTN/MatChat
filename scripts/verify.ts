@@ -4034,6 +4034,62 @@ async function main() {
     );
   }
 
+  // ══ 5z5. NOTIFICATION ACTIONS ═══════════════════════════════════════════════
+  // Two shortcuts on the notification itself. The properties worth locking down
+  // are the ones that are easy to get subtly wrong: "mark read" must not open the
+  // app (that would defeat it), the worker must not be trusted with anything the
+  // endpoint does not check for itself, and the still-inert worker must stay
+  // key-free after the change.
+  section("5z5. Notification actions: mark read without opening, reply with the caret ready");
+  {
+    const sw = readFileSync(join(process.cwd(), "public/sw.js"), "utf8");
+
+    check(
+      /actions: chatId\s*\?/.test(sw) &&
+        sw.includes('{ action: "reply", title: "Reply" }') &&
+        sw.includes('{ action: "read", title: "Mark read" }'),
+      "a notification for a conversation offers Reply and Mark read — and only when there is one"
+    );
+    check(
+      sw.includes("actions: chatId") && /actions: chatId\s*\?\s*\[[\s\S]*?\]\s*:\s*\[\]/.test(sw),
+      "…and offers nothing at all when the payload names no chat, rather than acting on an unknown one"
+    );
+
+    const readBranch = sw.slice(sw.indexOf('event.action === "read"'), sw.indexOf("// A plain click"));
+    check(
+      readBranch.includes("/read") && readBranch.includes('credentials: "same-origin"'),
+      "Mark read posts to the chat's read endpoint with the browser's own session"
+    );
+    check(
+      readBranch.includes("return;") && !/openWindow|clients\.matchAll/.test(readBranch),
+      "…and returns without opening a window: clearing a conversation must not throw you into it"
+    );
+    check(
+      readBranch.includes("encodeURIComponent(chatId)"),
+      "the chat id goes into the URL encoded, not interpolated raw"
+    );
+
+    check(
+      /params\.set\("focus", "1"\)/.test(sw) && /event\.action === "reply"/.test(sw),
+      "Reply opens the thread asking for the composer to take focus"
+    );
+    check(
+      !/localStorage|indexedDB|crypto\.subtle|importScripts/.test(sw),
+      "the worker still holds no storage and runs no crypto after gaining the ability to post"
+    );
+
+    // The endpoint does its own authorization; the worker is a caller like any
+    // other, and says so where the request is made.
+    const readRoute = readFileSync(
+      join(process.cwd(), "app/api/chats/[chatId]/read/route.ts"),
+      "utf8"
+    );
+    check(
+      /requireUnlockedUser\(req\)/.test(readRoute),
+      "the read endpoint authenticates and authorizes the caller itself — the worker is not trusted"
+    );
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");

@@ -104,18 +104,28 @@ export default function ChatApp() {
   // the list has loaded, then the query param is dropped so a refresh does not
   // yank the user back.
   const deepLinked = React.useRef(false);
+  /**
+   * Bumped when a deep link asks for the composer to take focus — the
+   * notification "Reply" action. A counter rather than a boolean because the
+   * same chat can be asked twice, and an unchanged prop would not re-fire.
+   */
+  const [focusRequest, setFocusRequest] = React.useState(0);
   React.useEffect(() => {
     if (deepLinked.current || chats.length === 0) return;
     const params = new URLSearchParams(window.location.search);
     const wanted = params.get("chat");
     if (!wanted) return;
     deepLinked.current = true;
+    const wantsFocus = params.get("focus") === "1";
     window.history.replaceState({}, "", window.location.pathname);
     // Deferred out of the effect body: opening a thread is a reaction to the
     // URL, not state the render depends on, and setting it synchronously here
     // would cascade a second render pass.
     if (chats.some((c) => c.id === wanted)) {
-      queueMicrotask(() => setActiveChatId(wanted));
+      queueMicrotask(() => {
+        setActiveChatId(wanted);
+        if (wantsFocus) setFocusRequest((n) => n + 1);
+      });
     }
   }, [chats]);
 
@@ -161,6 +171,7 @@ export default function ChatApp() {
           <ChatWindow
             chatId={activeChat.id}
             chat={activeChat}
+            focusComposerToken={focusRequest}
             currentUserId={currentUserId ?? undefined}
             onBack={() => setActiveChatId(null)}
             onOpenProfile={() => {

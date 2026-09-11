@@ -167,7 +167,9 @@ async function completeUpload(init: InitResponse, file: File, opts: UploadOption
   }
   // Intrinsic metadata (dimensions, duration) can only come from the file the
   // browser actually has; the verified fields — key, url, size, mimeType — are the
-  // server's answer and are never overwritten by these.
+  // server's answer and are never overwritten by these. The duration is rounded
+  // here too, so the presigned path upholds the same integer-milliseconds shape
+  // the proxied path has always enforced server-side.
   return {
     key: json.key,
     url: json.url,
@@ -178,7 +180,7 @@ async function completeUpload(init: InitResponse, file: File, opts: UploadOption
     backend: json.backend,
     width: opts.width ?? null,
     height: opts.height ?? null,
-    duration: opts.duration ?? null,
+    duration: opts.duration != null ? Math.round(opts.duration) : null,
   };
 }
 
@@ -268,7 +270,18 @@ export function probeFile(file: File): Promise<{ width: number | null; height: n
       v.muted = true;
       v.onloadedmetadata = () => {
         clearTimeout(timer);
-        done(v.videoWidth || null, v.videoHeight || null, Number.isFinite(v.duration) ? v.duration * 1000 : null);
+        // Whole milliseconds, always. The browser reports the container's
+        // duration as a double in seconds — a 29.97 fps clip is 3.00300…s — so
+        // `* 1000` lands on a fraction for almost every real video. Shipped
+        // unrounded, that fraction failed the server's integer `attachments`
+        // validation and EVERY video send died with 400 "Invalid request
+        // body" (photos still worked, which is what made it look like the
+        // file, not the metadata). The DB column is an integer anyway.
+        done(
+          v.videoWidth || null,
+          v.videoHeight || null,
+          Number.isFinite(v.duration) ? Math.round(v.duration * 1000) : null
+        );
       };
       v.onerror = () => {
         clearTimeout(timer);

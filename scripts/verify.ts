@@ -6276,6 +6276,47 @@ async function main() {
   });
   check(!multiTimed.success, "a timer on multiple attachments is still rejected");
 
+  // THE REGRESSION THAT BROKE EVERY VIDEO SEND (again, differently): the
+  // browser reports a video's duration as a double in seconds and probeFile
+  // multiplied by 1000, which lands on a FRACTION for almost every real file
+  // (a 29.97 fps clip is 3.00300…s). The `.int()` on attachments duration then
+  // rejected the whole message with 400 "Invalid request body" — every video
+  // on the direct-to-storage path died, while photos (duration null) sailed
+  // through, so it read like a broken file rather than a broken schema. The
+  // proxied upload path had always rounded this same field server-side, so
+  // the JSON path now normalizes too instead of rejecting.
+  const floatDuration = sendMessageSchema.safeParse({
+    chatId: chatAB,
+    type: "video",
+    attachments: [
+      {
+        type: "video",
+        url: "https://cdn.example.com/v/clip.mp4",
+        width: 1920,
+        height: 1080,
+        duration: 3.003000300030003 * 1000,
+      },
+    ],
+  });
+  check(
+    floatDuration.success && floatDuration.data.attachments?.[0]?.duration === 3003,
+    "a video attachment with a fractional-milliseconds duration is accepted and rounded"
+  );
+  check(
+    !sendMessageSchema.safeParse({
+      chatId: chatAB,
+      attachments: [{ type: "video", url: "https://cdn.example.com/v/clip.mp4", duration: 86_400_001 }],
+    }).success,
+    "…while a duration past the 24h ceiling is still rejected"
+  );
+  check(
+    !sendMessageSchema.safeParse({
+      chatId: chatAB,
+      attachments: [{ type: "video", url: "https://cdn.example.com/v/clip.mp4", duration: -1 }],
+    }).success,
+    "…and a negative duration is still rejected"
+  );
+
   const coerced = listMessagesQuerySchema.safeParse({ chatId: chatAB, limit: "25" });
   check(
     coerced.success && coerced.data.limit === 25,

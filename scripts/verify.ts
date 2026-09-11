@@ -5318,6 +5318,97 @@ async function main() {
     }
   }
 
+  // ══ 5z14. NAMING A DEVICE ════════════════════════════════════════════════════
+  // The label is what the other person reads when deciding which of your devices to
+  // verify, and the auto-guess is identical on every machine running the same
+  // browser. It lives in a per-chat row, so a rename is one write per secret chat —
+  // which is the part that is easy to get half-right.
+  section("5z14. Naming a device reaches every secret chat, not just the one open");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const device = await import("../lib/secret-device");
+    device.setThisDeviceLabel("Kitchen laptop");
+    check(
+      device.thisDeviceLabel() === "Kitchen laptop",
+      "a device can be given a name, and the name sticks"
+    );
+
+    device.setThisDeviceLabel("   ");
+    check(
+      device.thisDeviceLabel() !== "Kitchen laptop",
+      "…and clearing it falls back to a guess rather than keeping a blank name"
+    );
+    device.setThisDeviceLabel("Kitchen laptop");
+
+    // Two secret chats this device holds a key for. The rename must reach both.
+    const chat = await import("../lib/secret-chat");
+    const ring: Record<string, unknown> = {};
+    for (const id of [crypto.randomUUID(), crypto.randomUUID()]) {
+      ring[id] = { priv: "cHJpdg==", pub: "cHVi", published: true };
+    }
+    store.set("matchat.secretChatKeys.v1", JSON.stringify(ring));
+    const chatIds = Object.keys(ring);
+
+    const posted: Array<{ chatId: string; label: string; deviceId: string }> = [];
+    const g2 = globalThis as { fetch?: unknown };
+    const realFetch = g2.fetch;
+    g2.fetch = (async (url: string, init: { body?: string }) => {
+      const body = JSON.parse(init.body ?? "{}") as { deviceLabel?: string; deviceId?: string };
+      posted.push({
+        chatId: String(url).replace(/^.*\/api\/secret\/([^/]+)\/key$/, "$1"),
+        label: body.deviceLabel ?? "",
+        deviceId: body.deviceId ?? "",
+      });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const result = await chat.republishSecretKeyLabel();
+    check(
+      result.ok === 2 && result.failed.length === 0,
+      "renaming writes to every secret chat this device holds a key for, not just the open one"
+    );
+    check(
+      posted.length === 2 &&
+        new Set(posted.map((p) => p.chatId)).size === 2 &&
+        chatIds.every((id) => posted.some((p) => p.chatId === id)),
+      "…and it is one write per chat, each to the right chat"
+    );
+    check(
+      posted.length === 2 && posted.every((p) => p.label === "Kitchen laptop"),
+      "each write carries the new name, so the peer sees the same machine named once"
+    );
+    check(
+      posted.length === 2 && posted.every((p) => p.deviceId === device.thisDeviceId()),
+      "and each write stays on this device's row rather than overwriting another device's"
+    );
+
+    // A chat that refuses is reported, not quietly skipped.
+    posted.length = 0;
+    g2.fetch = (async () => new Response("no", { status: 500 })) as unknown as typeof fetch;
+    const failed = await chat.republishSecretKeyLabel();
+    check(
+      failed.ok === 0 && failed.failed.length === 2,
+      "a chat that cannot be reached is reported, because a half-applied rename that claims success leaves two names for one machine"
+    );
+
+    g2.fetch = realFetch;
+    store.delete("matchat.secretChatKeys.v1");
+    device.setThisDeviceLabel("");
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");

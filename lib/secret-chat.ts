@@ -142,6 +142,41 @@ export async function publishSecretKey(chatId: string): Promise<void> {
   markPublished(chatId);
 }
 
+/**
+ * Push this device's current label to the server for every secret chat it holds a
+ * key for.
+ *
+ * The label lives in a per-chat row, because a key pair is per chat and per
+ * device — so "rename my laptop" is not one write, it is one per chat. Leaving the
+ * others stale would be worse than useless: the other person would see "Kitchen
+ * laptop" in one chat and "Chrome on Linux" in another, for the same machine, and
+ * have no way to know they are the same thing.
+ *
+ * Chats that fail are reported, not silently dropped — a rename that half-applied
+ * and claimed success is exactly the kind of thing that erodes trust in the
+ * verification screen.
+ */
+export async function republishSecretKeyLabel(): Promise<{ ok: number; failed: string[] }> {
+  const label = thisDeviceLabel();
+  const deviceId = thisDeviceId();
+  const failed: string[] = [];
+  let ok = 0;
+  for (const [chatId, pair] of Object.entries(loadKeyring())) {
+    try {
+      const res = await fetch(`/api/secret/${encodeURIComponent(chatId)}/key`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ publicKey: pair.pub, deviceId, deviceLabel: label }),
+      });
+      if (res.ok) ok += 1;
+      else failed.push(chatId);
+    } catch {
+      failed.push(chatId);
+    }
+  }
+  return { ok, failed };
+}
+
 /** The server's view of a chat's keys: the peer's public key and the number it derives. */
 export interface SecretKeyRelay {
   peerPublicKey: string | null;

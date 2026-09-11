@@ -1,8 +1,10 @@
 "use client";
-import React from "react";
+import React, { useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { IconButton } from "@/components/ui/IconButton";
 import { useSecretIdentity, useTrustSecretIdentity } from "@/lib/chat-queries";
+import { setThisDeviceLabel, thisDeviceLabel } from "@/lib/secret-device";
+import { republishSecretKeyLabel } from "@/lib/secret-chat";
 import { SAFETY_NUMBER_DIGITS, formatSafetyNumber } from "@/lib/secret-fingerprint";
 import { Spinner, XMini } from "./icons";
 import { SecretVerifyQr } from "./SecretVerifyQr";
@@ -40,6 +42,46 @@ export function SecretVerifySheet({
 }) {
   const { data, isLoading, refetch } = useSecretIdentity(open ? chatId : null);
   const trust = useTrustSecretIdentity(chatId);
+  /*
+   * Naming this device. The auto-guess ("Chrome on Linux") is the same string on
+   * every machine a person owns that runs that browser, so a verification list
+   * full of it is a list nobody can act on — and acting on it is the whole point of
+   * this screen. The name is what the other person reads when deciding which
+   * device to verify.
+   */
+  const [label, setLabel] = useState(() => thisDeviceLabel());
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveNote, setSaveNote] = useState<string | null>(null);
+
+  const saveLabel = async () => {
+    // An unchanged name is not a save. Writing it anyway would post to every secret
+    // chat this device is in and report "Saved." for a change that never happened,
+    // and the other person would see a device flicker for no reason.
+    if (draft.trim() === label) {
+      setEditing(false);
+      setSaveNote(null);
+      return;
+    }
+    setSaving(true);
+    setSaveNote(null);
+    setThisDeviceLabel(draft);
+    setLabel(thisDeviceLabel());
+    setEditing(false);
+    // The label lives in a per-chat row on the server, so this is one write per
+    // secret chat, not one. Chats that fail are reported rather than dropped: a
+    // rename that half-applied and claimed success would leave the other person
+    // looking at two names for the same machine with no way to reconcile them.
+    const { ok, failed } = await republishSecretKeyLabel();
+    setSaving(false);
+    setSaveNote(
+      failed.length === 0
+        ? "Saved."
+        : `Saved on ${ok}, but ${failed.length} chat${failed.length === 1 ? "" : "s"} could not be reached — reopen them to finish.`
+    );
+    void refetch();
+  };
 
   const mine = data?.mine ?? null;
   const relayed = data?.relayed ?? null;
@@ -61,6 +103,65 @@ export function SecretVerifySheet({
           already trust — a call, or in person. If they read the same, nobody is reading
           this chat between you.
         </p>
+
+            <div className="mb-3 rounded-xl border border-line bg-pop/60 p-3">
+              <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
+                  <span className="text-mist">This device is called </span>
+                  <span className="font-semibold" data-device-label="">
+                    {label}
+                  </span>
+                </span>
+                {editing ? null : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraft(label);
+                      setEditing(true);
+                      setSaveNote(null);
+                    }}
+                    className="shrink-0 rounded-full border border-line px-2 py-1 text-[11px] font-semibold text-mist transition hover:text-ink"
+                    data-device-rename=""
+                  >
+                    Rename
+                  </button>
+                )}
+              </div>
+              {editing ? (
+                <div className="mt-2 flex items-center gap-2">
+                  <input
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    maxLength={60}
+                    placeholder="Kitchen laptop"
+                    autoFocus
+                    className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-2 py-1.5 text-[12px] text-ink outline-none focus:border-accent"
+                    data-device-name-input=""
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void saveLabel()}
+                    disabled={saving || draft.trim().length === 0}
+                    className="shrink-0 rounded-full bg-accent px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                    data-device-name-save=""
+                  >
+                    {saving ? "Saving…" : "Save"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditing(false)}
+                    className="shrink-0 rounded-full border border-line px-2 py-1 text-[11px] text-mist hover:text-ink"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : null}
+              <p className="mt-1.5 text-[11px] leading-snug text-mist">
+                {peerName} sees this name when deciding which of your devices to
+                verify. Saving an empty name goes back to guessing one.
+                {saveNote ? <span className="ml-1 text-ink">{saveNote}</span> : null}
+              </p>
+            </div>
 
         {isLoading || !data ? (
           <div className="flex items-center justify-center py-8 text-mist">

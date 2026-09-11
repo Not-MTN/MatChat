@@ -6358,6 +6358,151 @@ async function main() {
     g2.fetch = realFetch;
   }
 
+  // ══ 45. NAMING THIS DEVICE ═══════════════════════════════════════════════════
+  // The verify screen is a list of somebody's devices with a button per row. If
+  // every row reads "Chrome on Linux" — which it does for anyone with two such
+  // machines — the person verifying has to guess, and guessing is how the wrong
+  // device gets trusted. So the name has to be editable from here, where the
+  // problem is visible.
+  section("45. The verify screen lets you name this device");
+  {
+    const g = globalThis as typeof globalThis & { fetch?: unknown; localStorage?: Storage };
+    const realFetch = g.fetch;
+    const realStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "45454545-4545-4345-8345-454545454545";
+    const deviceId = crypto.randomUUID();
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const mine = (await crypto.subtle.generateKey("X25519", true, [
+      "deriveBits",
+    ])) as CryptoKeyPair;
+    const peer = (await crypto.subtle.generateKey("X25519", true, [
+      "deriveBits",
+    ])) as CryptoKeyPair;
+    const peerPub = b64(await crypto.subtle.exportKey("raw", peer.publicKey));
+
+    dom.window.localStorage.setItem("matchat.deviceId.v1", deviceId);
+    dom.window.localStorage.setItem("matchat.deviceLabel.v1", "Old name");
+    dom.window.localStorage.setItem(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", mine.privateKey)),
+          pub: b64(await crypto.subtle.exportKey("raw", mine.publicKey)),
+          published: true,
+        },
+      })
+    );
+
+    const posted: string[] = [];
+    g.fetch = (async (url: string, init?: { body?: string }) => {
+      if (/\/key$/.test(String(url)) && init?.body) {
+        const body = JSON.parse(init.body) as { deviceLabel?: string };
+        if (body.deviceLabel !== undefined) posted.push(body.deviceLabel);
+      }
+      return new Response(
+        JSON.stringify({
+          chatId,
+          keysPublished: 2,
+          peerPublicKey: peerPub,
+          fingerprint: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const { SecretVerifySheet } = await import("../components/chat/SecretVerifySheet");
+    const view = await render(
+      withProviders(
+        el(SecretVerifySheet, { open: true, onClose: () => {}, chatId, peerName: "Bob" })
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+
+    const text = () => view.host.textContent ?? "";
+    check(
+      text().includes("Old name"),
+      "the screen shows what this device is currently called, not just the numbers"
+    );
+    check(
+      text().includes("when deciding which of your devices to verify"),
+      "…and says who the name is for, so the stakes of choosing one are clear"
+    );
+
+    const renameBtn = view.host.querySelector("[data-device-rename]") as HTMLButtonElement | null;
+    check(!!renameBtn, "there is a way to change it");
+    check(
+      view.host.querySelector("[data-device-name-input]") === null,
+      "the field waits until asked, rather than putting an input in the middle of a screen about reading numbers aloud"
+    );
+
+    await act(async () => {
+      renameBtn?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+    });
+    const input = view.host.querySelector("[data-device-name-input]") as HTMLInputElement | null;
+    check(!!input, "asking opens the field");
+    check(input?.value === "Old name", "…pre-filled with the current name, not empty");
+
+    const save = view.host.querySelector("[data-device-name-save]") as HTMLButtonElement | null;
+    check(!!save, "and something to save it with");
+
+    await act(async () => {
+      save?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+      await flush();
+    });
+    // Without a name entered the save must refuse: an empty label silently reverts
+    // to the browser guess, which is the thing the rename exists to get away from.
+    check(
+      lsLabel() === "Old name" && posted.length === 0,
+      "saving the untouched name changes nothing, rather than writing the same name again"
+    );
+
+    await act(async () => {
+      const rename2 = view.host.querySelector("[data-device-rename]") as HTMLButtonElement | null;
+      rename2?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+    });
+    const input2 = view.host.querySelector("[data-device-name-input]") as HTMLInputElement | null;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set?.call(
+        input2,
+        "Kitchen laptop"
+      );
+      input2?.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await flush();
+    });
+    await act(async () => {
+      (view.host.querySelector("[data-device-name-save]") as HTMLButtonElement | null)
+        ?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+      await flush();
+    });
+
+    check(lsLabel() === "Kitchen laptop", "the name is kept on this device");
+    check(
+      posted.includes("Kitchen laptop"),
+      "…and pushed to the server, because the other person reads the stored name, not this browser's copy"
+    );
+    check(text().includes("Kitchen laptop"), "the screen shows the new name straight away");
+
+    await act(async () => {
+      view.root.unmount();
+    });
+    g.fetch = realFetch;
+    g.localStorage = realStorage;
+
+    function lsLabel() {
+      return dom.window.localStorage.getItem("matchat.deviceLabel.v1");
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

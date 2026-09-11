@@ -5694,6 +5694,195 @@ async function main() {
     (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
   }
 
+  // ══ 5z17. THE WHOLE GROUP LIFECYCLE ══════════════════════════════════════════
+  // Create, join, add somebody later, remove somebody. Each of these was tested in
+  // isolation and none of them together, which is how a group whose key nobody
+  // absorbed and whose messages arrived as raw JSON survived a green suite.
+  section("5z17. Group lifecycle: create, join, add later, remove");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const chatId = crypto.randomUUID();
+    const gen = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const people: Record<string, CryptoKeyPair> = {
+      alice: await gen(),
+      bob: await gen(),
+      carol: await gen(),
+    };
+    const ids: Record<string, string> = {
+      alice: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa11",
+      bob: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb11",
+      carol: "cccccccc-cccc-4ccc-8ccc-cccccccccc11",
+    };
+    const pubs: Record<string, string> = {};
+    for (const [who, pair] of Object.entries(people)) {
+      pubs[who] = b64(await crypto.subtle.exportKey("raw", pair.publicKey));
+    }
+
+    // Who is in the group right now — the relay answers from this, per asker.
+    const members = new Set(["alice", "bob"]);
+    let asking = "alice";
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      const others = [...members].filter((m) => m !== asking);
+      return new Response(
+        JSON.stringify({
+          chatId,
+          peerPublicKey: pubs[others[0] ?? "bob"],
+          fingerprint: null,
+          keysPublished: others.length,
+          myDeviceId: ids[asking],
+          peerDeviceId: ids[others[0] ?? "bob"],
+          devices: others.map((m, i) => ({
+            deviceId: ids[m],
+            deviceLabel: m,
+            publicKey: pubs[m],
+            digits: String(i + 1).repeat(60),
+            groups: Array.from({ length: 12 }, () => String(i + 1).repeat(5)),
+          })),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const mod = await import("../lib/secret-chat");
+    const group = await import("../lib/secret-group");
+    type Row = { content: string | null; replyTo?: { content?: string | null } | null; secretKeyMessage?: boolean };
+
+    // Each person keeps their own keyring and their own group keys, as real devices
+    // would. One shared localStorage here is exactly the mistake that made an
+    // earlier revocation test pass for the wrong reason.
+    const keysByWho = new Map<string, string>();
+    const groupKeysByWho = new Map<string, string | null>();
+    const become = async (who: string) => {
+      asking = who;
+      const prevWho = store.get("__who");
+      if (prevWho) {
+        keysByWho.set(prevWho, store.get("matchat.secretChatKeys.v1") ?? "");
+        groupKeysByWho.set(prevWho, store.get("matchat.secretGroupKeys.v1") ?? null);
+      }
+      store.set("__who", who);
+      store.set("matchat.deviceId.v1", ids[who]);
+      const ring = JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", people[who].privateKey)),
+          pub: pubs[who],
+          published: true,
+        },
+      });
+      store.set("matchat.secretChatKeys.v1", ring);
+      const gk = groupKeysByWho.get(who);
+      if (gk) store.set("matchat.secretGroupKeys.v1", gk);
+      else store.delete("matchat.secretGroupKeys.v1");
+      mod.invalidateSecretSession(chatId);
+      await mod.fetchSecretKeyRelay(chatId);
+    };
+    const deliver = async (envelope: string) => {
+      const rows: Row[] = [{ content: envelope, replyTo: null }];
+      const [row] = await mod.decryptSecretRows(chatId, rows);
+      return row;
+    };
+
+    // ── Create: the creator funds the first key and announces it ──────────────
+    await become("alice");
+    const gen1 = await group.rotateGroupKey(chatId, 1);
+    check(
+      group.currentGroupKey(chatId)?.g === 1,
+      "the creator holds the first key the moment the group exists"
+    );
+
+    await become("bob");
+    check(group.currentGroupKey(chatId) === null, "a founding member starts with nothing");
+    const bobKeyRow = await deliver(gen1);
+    check(
+      group.currentGroupKey(chatId)?.g === 1 && bobKeyRow.secretKeyMessage === true,
+      "…and gets it by receiving the announcement, not by any server-side step"
+    );
+
+    // ── Both founding members can read ────────────────────────────────────────
+    await become("alice");
+    const first = await mod.encryptSecretText(chatId, "hello group");
+    await become("bob");
+    check(
+      (await mod.decryptSecretContent(chatId, first)) === "hello group",
+      "both founding members can read what the group sends"
+    );
+
+    // ── Carol joins later: rotation, and she gets the NEW key ─────────────────
+    members.add("carol");
+    await become("alice");
+    const gen2 = await group.rotateGroupKey(chatId, 2);
+    check(
+      group.currentGroupKey(chatId)?.g === 2,
+      "adding somebody rotates, so the newcomer cannot read what came before them"
+    );
+    await become("bob");
+    await deliver(gen2);
+    check(
+      group.currentGroupKey(chatId)?.g === 2,
+      "an existing member moves to the new key on receiving it"
+    );
+    await become("carol");
+    check(group.currentGroupKey(chatId) === null, "the newcomer holds nothing until it arrives");
+    await deliver(gen2);
+    check(
+      group.currentGroupKey(chatId)?.g === 2,
+      "…and can take part from the rotation onward"
+    );
+    check(
+      (await mod.decryptSecretContent(chatId, first)) === null,
+      "but cannot read the message sent before they joined — rotation revokes the future, not the past"
+    );
+
+    await become("alice");
+    const afterCarol = await mod.encryptSecretText(chatId, "welcome carol");
+    await become("carol");
+    check(
+      (await mod.decryptSecretContent(chatId, afterCarol)) === "welcome carol",
+      "the newcomer reads everything sent after they arrived"
+    );
+
+    // ── Carol is removed: she keeps the past and loses the future ─────────────
+    members.delete("carol");
+    await become("alice");
+    const gen3 = await group.rotateGroupKey(chatId, 3);
+    await become("bob");
+    await deliver(gen3);
+    await become("carol");
+    check(
+      group.currentGroupKey(chatId)?.g === 2,
+      "a removed member is left holding the key they had — nobody takes it off their device"
+    );
+    check(
+      (await mod.decryptSecretContent(chatId, afterCarol)) === "welcome carol",
+      "…so they can still read what they were entitled to while they were in the group"
+    );
+    await become("alice");
+    const afterRemoval = await mod.encryptSecretText(chatId, "she is gone now");
+    await become("carol");
+    check(
+      (await mod.decryptSecretContent(chatId, afterRemoval)) === null,
+      "and cannot read anything sent after they were removed, which is what the rotation is for"
+    );
+
+    globalThis.fetch = prevFetch;
+    group.clearGroupKeys(chatId);
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");

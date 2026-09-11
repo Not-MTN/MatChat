@@ -60,6 +60,8 @@ export const chatKeys = {
   messageSearch: (term: string, filters: MessageSearchFilters = {}) =>
     ["message-search", term, filters.from ?? "", filters.has ?? "", filters.after ?? "", filters.before ?? ""] as const,
   pinned: (chatId: string) => ["pinned", chatId] as const,
+  /** A secret chat's safety-number check (this device vs the published keys). */
+  secretIdentity: (chatId: string) => ["secret-identity", chatId] as const,
   /**
    * One thread page. Keyed by the CHAT as well as the root, so a realtime frame for
    * the chat can invalidate every open thread of that chat with one prefix match —
@@ -407,6 +409,42 @@ export function useSecretChatSession(chatId: string | null, isSecret: boolean): 
   }, [chatId, isSecret]);
 
   return state.status;
+}
+
+/**
+ * The verification state of the OPEN secret chat: this device's safety number
+ * against the one the server derived from the published keys, plus whatever this
+ * device has already trusted.
+ *
+ * Fetched, not polled: a safety number only changes when a key does, and the
+ * places that change one (a publish, a re-verify) invalidate this key. Cached for
+ * the life of the tab so the banner's indicator does not flicker on every render.
+ */
+export function useSecretIdentity(chatId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: chatKeys.secretIdentity(chatId ?? ""),
+    queryFn: () => import("@/lib/secret-chat").then(({ verifySecretIdentity }) => verifySecretIdentity(chatId!)),
+    enabled: !!chatId && enabled,
+    staleTime: Infinity,
+    gcTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+}
+
+/**
+ * Pin the number this device is showing, after the user has compared it out of
+ * band. On success the identity cache is dropped so the banner flips to
+ * "verified" immediately rather than on the next chat switch.
+ */
+export function useTrustSecretIdentity(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => import("@/lib/secret-chat").then(({ trustSecretIdentity }) => trustSecretIdentity(chatId!)),
+    onSuccess: () => {
+      if (chatId) void queryClient.invalidateQueries({ queryKey: chatKeys.secretIdentity(chatId) });
+    },
+  });
 }
 
 /**

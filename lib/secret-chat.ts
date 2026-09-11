@@ -17,6 +17,13 @@
  *     so a message decrypts once per key establishment and never touches disk.
  */
 import { isSecretEnvelope, parseSecretEnvelope } from "./secret-envelope";
+import {
+  SAFETY_NUMBER_VERSION,
+  computeSafetyNumber,
+  safetyNumberGroups,
+  safetyNumbersEqual,
+  type SafetyNumber,
+} from "./secret-fingerprint";
 
 const KEYRING_KEY = "matchat.secretChatKeys.v1";
 const HKDF_SALT = "matchat/secret-chat/v1";
@@ -117,12 +124,48 @@ export async function publishSecretKey(chatId: string): Promise<void> {
   markPublished(chatId);
 }
 
-/** The other participant's public key, or null when they have not joined yet. */
-export async function fetchPeerPublicKey(chatId: string): Promise<string | null> {
+/** The server's view of a chat's keys: the peer's public key and the number it derives. */
+export interface SecretKeyRelay {
+  peerPublicKey: string | null;
+  /** The safety number derived from the two PUBLISHED keys, null until both exist. */
+  fingerprint: SafetyNumber | null;
+  keysPublished: number;
+}
+
+/**
+ * Read the key relay.
+ *
+ * One request carries both the counterpart's public key and the server's
+ * derivation of the safety number, so verification costs no extra round trip —
+ * and so the number shown as "on record" is unambiguously the one the server
+ * derived from the keys it is relaying, not a second read that could race it.
+ */
+export async function fetchSecretKeyRelay(chatId: string): Promise<SecretKeyRelay | null> {
   const res = await fetch(`/api/secret/${encodeURIComponent(chatId)}/key`, { cache: "no-store" });
   if (!res.ok) return null;
-  const data = (await res.json()) as { peerPublicKey?: string | null };
-  return data.peerPublicKey ?? null;
+  const data = (await res.json()) as {
+    peerPublicKey?: string | null;
+    fingerprint?: { digits?: string; groups?: string[] } | null;
+    keysPublished?: number;
+  };
+  const digits = data.fingerprint?.digits;
+  return {
+    peerPublicKey: data.peerPublicKey ?? null,
+    fingerprint: digits
+      ? {
+          version: SAFETY_NUMBER_VERSION,
+          digits,
+          groups: data.fingerprint?.groups?.length ? data.fingerprint.groups : safetyNumberGroups(digits),
+        }
+      : null,
+    keysPublished: typeof data.keysPublished === "number" ? data.keysPublished : 0,
+  };
+}
+
+/** The other participant's public key, or null when they have not joined yet. */
+export async function fetchPeerPublicKey(chatId: string): Promise<string | null> {
+  const relay = await fetchSecretKeyRelay(chatId);
+  return relay?.peerPublicKey ?? null;
 }
 
 // Session state caches. The AES key is derived once per (chat, peer key); the
@@ -257,4 +300,155 @@ export async function decryptSecretRow<T extends SecretMessageRowLike>(chatId: s
 
 export async function decryptSecretRows<T extends SecretMessageRowLike>(chatId: string, rows: readonly T[]): Promise<T[]> {
   return Promise.all(rows.map((r) => decryptSecretRow(chatId, r)));
+}
+
+// ── Identity verification (safety numbers) ───────────────────────────────────
+// Encryption stops the network from reading a chat; it cannot tell you WHO is on
+// the other end, because the server relays the public keys and could relay its
+// own. That gap is closed by comparing a number both sides derive from the keys
+// they hold — see lib/secret-fingerprint.ts for the derivation and for exactly
+// what a match does and does not prove.
+//
+// What lives here is the device's side of that: derive the number from THIS
+// keyring, read the number the server derived from the keys it published, and
+// remember what the user has already trusted. The pinned record is the part that
+// survives a reload, and the part that turns "the key changed" from a silent
+// event into a visible one.
+
+const VERIFY_KEY = "matchat.secretVerify.v1";
+
+/** What the user trusted, and when. Kept per chat, on this device only. */
+export interface SecretVerificationRecord {
+  /** The 60-digit number this device was showing at the moment it was trusted. */
+  fingerprint: string;
+  /** The counterpart's public key in force at that moment. */
+  peerPublicKey: string;
+  /** ISO timestamp, for the "verified on …" line in the UI. */
+  trustedAt: string;
+}
+
+function loadVerifications(): Record<string, SecretVerificationRecord> {
+  const raw = storage()?.getItem(VERIFY_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, SecretVerificationRecord>;
+    const out: Record<string, SecretVerificationRecord> = {};
+    for (const [chatId, rec] of Object.entries(parsed)) {
+      if (rec && typeof rec.fingerprint === "string" && typeof rec.peerPublicKey === "string") {
+        out[chatId] = {
+          fingerprint: rec.fingerprint,
+          peerPublicKey: rec.peerPublicKey,
+          trustedAt: typeof rec.trustedAt === "string" ? rec.trustedAt : new Date().toISOString(),
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** What this device has already trusted for a chat, or null if it never did. */
+export function readSecretVerification(chatId: string): SecretVerificationRecord | null {
+  return loadVerifications()[chatId] ?? null;
+}
+
+/** This device's own public key for a chat (generating one if needed). */
+export async function localPublicKey(chatId: string): Promise<string> {
+  return (await ensureLocalKeyPair(chatId)).pub;
+}
+
+/**
+ * The whole verification picture for a chat, in one call.
+ *
+ * Two numbers are produced and then compared:
+ *
+ *   • `mine`    — derived HERE, from this device's own public key and the peer
+ *                 key it is actually using. Nothing but this keyring can produce
+ *                 it, which is why it is the half the user should read aloud.
+ *   • `relayed` — derived by the server from the two keys it has published for
+ *                 the chat. Under honest conditions the two are identical; a
+ *                 difference means the key material this device holds is not the
+ *                 pair the chat is recorded as using (a fresh device that has
+ *                 not published yet, a key swapped in transit, a re-publish that
+ *                 landed between reads). It does NOT by itself prove interception
+ *                 — only an out-of-band comparison does — but it is never a
+ *                 difference worth hiding.
+ *
+ * `changed` is the pinning check: true when a number the user already trusted is
+ * no longer the number this device derives. That is the case that matters most,
+ * because it is the one where the user has already made a decision and the ground
+ * has since moved.
+ */
+export interface SecretIdentityCheck {
+  /** "waiting" until both keys exist, then whether the two halves agree. */
+  state: "waiting" | "match" | "mismatch";
+  /**
+   * The number the user trusted here is still the number — and the chat's
+   * recorded keys still produce it. Both, because a pin that survives a
+   * disagreement is a green tick drawn over an interception warning.
+   */
+  verified: boolean;
+  /** A previously trusted number no longer matches — the chat needs re-verifying. */
+  changed: boolean;
+  mine: SafetyNumber | null;
+  relayed: SafetyNumber | null;
+  trusted: SecretVerificationRecord | null;
+  peerPublicKey: string | null;
+}
+
+export async function verifySecretIdentity(chatId: string): Promise<SecretIdentityCheck> {
+  const pair = await ensureLocalKeyPair(chatId);
+  if (!pair.published) await publishSecretKey(chatId).catch(() => {});
+
+  const relay = await fetchSecretKeyRelay(chatId).catch(() => null);
+  const peerPublicKey = relay?.peerPublicKey ?? null;
+  if (peerPublicKey) peerPubCache.set(chatId, peerPublicKey);
+
+  const mine = peerPublicKey ? await computeSafetyNumber(chatId, [pair.pub, peerPublicKey]) : null;
+  const relayed = relay?.fingerprint ?? null;
+  const trusted = readSecretVerification(chatId);
+
+  const state: SecretIdentityCheck["state"] =
+    mine && relayed ? (safetyNumbersEqual(mine.digits, relayed.digits) ? "match" : "mismatch") : "waiting";
+  // "Verified" is a claim about the whole picture, so it needs both agreements:
+  // the number still being the one the user compared, AND the chat's recorded
+  // keys still producing it. A pin that outlives a disagreement would let the
+  // banner read "Verified" over the top of an interception warning.
+  const verified =
+    state === "match" && !!mine && !!trusted && safetyNumbersEqual(mine.digits, trusted.fingerprint);
+  const changed = !!mine && !!trusted && !safetyNumbersEqual(mine.digits, trusted.fingerprint);
+
+  return { state, verified, changed, mine, relayed, trusted, peerPublicKey };
+}
+
+/**
+ * Pin the number this device is currently showing.
+ *
+ * The user presses this only after comparing the digits out of band, so the
+ * record is a promise: "these keys are the ones I checked". From then on any
+ * change is reported as `changed` rather than silently accepted, which is what
+ * makes a later key substitution visible on a chat that was already trusted.
+ * Returns null when there is no number to trust yet.
+ */
+export async function trustSecretIdentity(chatId: string): Promise<SecretVerificationRecord | null> {
+  const check = await verifySecretIdentity(chatId);
+  if (!check.mine || !check.peerPublicKey) return null;
+  const record: SecretVerificationRecord = {
+    fingerprint: check.mine.digits,
+    peerPublicKey: check.peerPublicKey,
+    trustedAt: new Date().toISOString(),
+  };
+  const all = loadVerifications();
+  all[chatId] = record;
+  storage()?.setItem(VERIFY_KEY, JSON.stringify(all));
+  return record;
+}
+
+/** Drop a pin — used when the counterpart's key legitimately changes. */
+export function untrustSecretIdentity(chatId: string): void {
+  const all = loadVerifications();
+  if (!(chatId in all)) return;
+  delete all[chatId];
+  storage()?.setItem(VERIFY_KEY, JSON.stringify(all));
 }

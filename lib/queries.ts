@@ -105,6 +105,7 @@ import {
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
 import { deleteObject, errorChainText, objectKeyUploader } from "@/lib/storage";
+import { computeSafetyNumber } from "@/lib/secret-fingerprint";
 
 // ── Privacy ──────────────────────────────────────────────────────────────────
 // Privacy preferences live in the users.privacy_settings JSON column. The value
@@ -1388,6 +1389,63 @@ export async function listSecretChatKeys(db: Db, chatId: string): Promise<Map<st
   const out = new Map<string, string>();
   for (const r of rows) out.set(r.userId, r.publicKey);
   return out;
+}
+
+/**
+ * What a caller is allowed to know about a secret chat's safety number.
+ *
+ * The four states are the whole authorization story, so they are spelled out
+ * rather than collapsed into `null`:
+ *   • "missing"   — no such secret chat (a caller must not learn which ids exist).
+ *   • "forbidden" — the chat exists but the caller is not in it.
+ *   • "pending"   — the caller is in it, but fewer than two public keys have
+ *                   been published, so there is no pair to fingerprint yet.
+ *   • "ready"     — the number, derived from the two published public keys.
+ */
+export type SecretSafetyNumberView =
+  | { state: "missing" }
+  | { state: "forbidden" }
+  | { state: "pending"; published: number; participants: number }
+  | { state: "ready"; digits: string; groups: string[]; keys: Record<string, string> };
+
+/**
+ * The safety number of a secret chat, participant-gated.
+ *
+ * The derivation (lib/secret-fingerprint.ts) touches public keys only, so the
+ * server can compute it — but computing it is not the same as being allowed to
+ * see it. A stranger who could read the number would learn which key pair a
+ * conversation is using, which is exactly the fact a MITM needs to check their
+ * substitution against. So the membership check happens HERE, in the query, and
+ * not only in the route: a future caller cannot forget it.
+ *
+ * Two published keys are required. Before that there is no pair to fingerprint,
+ * and inventing a number from one half would give the user something to compare
+ * that means nothing.
+ */
+export async function secretChatSafetyNumber(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<SecretSafetyNumberView> {
+  if (!(await isSecretChat(db, chatId))) return { state: "missing" };
+  if (!(await isParticipant(db, chatId, userId))) return { state: "forbidden" };
+
+  const keys = await listSecretChatKeys(db, chatId);
+  const [countRow] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.chatId, chatId));
+  const participants = countRow?.n ?? 0;
+  if (keys.size !== 2) return { state: "pending", published: keys.size, participants };
+
+  const number = await computeSafetyNumber(chatId, Array.from(keys.values()));
+  if (!number) return { state: "pending", published: keys.size, participants };
+  return {
+    state: "ready",
+    digits: number.digits,
+    groups: number.groups,
+    keys: Object.fromEntries(keys),
+  };
 }
 
 /**

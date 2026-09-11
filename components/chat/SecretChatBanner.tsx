@@ -1,0 +1,98 @@
+"use client";
+import { useState } from "react";
+import { useSecretIdentity } from "@/lib/chat-queries";
+import { LockIcon, ShieldAlertIcon, ShieldCheckIcon } from "./icons";
+import { SecretVerifySheet } from "./SecretVerifySheet";
+
+/**
+ * The strip above a secret chat: what encryption is doing here, and whether the
+ * person on the other end has been checked.
+ *
+ * Lifted out of ChatWindow for two reasons. The first is the usual one — that
+ * file is at its line budget and this is a self-contained view. The second is
+ * that verification is a state of its own: it needs the identity query, the pin,
+ * and the sheet it opens, and none of that belongs in the window that also owns
+ * the composer, the popovers and the scroll anchor.
+ *
+ * The indicator has four things to say, and only one of them is green:
+ *   • verified — the number this device shows is the one the user already
+ *     compared and trusted, and the chat's keys still produce it, so a changed
+ *     key would be reported rather than accepted;
+ *   • changed  — a number they trusted is no longer the number, which is either
+ *     a new device or an interception attempt;
+ *   • mismatched — this device and the chat's recorded keys disagree right now,
+ *     which is the same warning wearing different clothes;
+ *   • not yet verified — the honest default, with the door to the comparison.
+ *
+ * Both warnings are rendered in the danger colour and both open the comparison,
+ * because the answer to either is the same: go and check.
+ *
+ * Encryption is stated plainly either way: these messages are only readable on
+ * THIS device, because the keys never leave it.
+ */
+export function SecretChatBanner({
+  chatId,
+  peerName,
+  ready,
+}: {
+  chatId: string;
+  peerName: string;
+  /** Whether the counterpart's key has arrived (the chat can send/read). */
+  ready: boolean;
+}) {
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const { data } = useSecretIdentity(chatId);
+  const changed = !!data?.changed;
+  const mismatch = data?.state === "mismatch";
+  const verified = !!data?.verified;
+
+  const indicator = changed
+    ? { tone: "danger", label: "Identity changed — verify again", shield: true }
+    : mismatch
+      ? { tone: "danger", label: "Keys don't match — verify", shield: true }
+      : verified
+        ? { tone: "safe", label: "Verified", shield: true }
+        : { tone: "plain", label: "Verify", shield: false };
+
+  const tone =
+    indicator.tone === "danger"
+      ? "border-danger/40 bg-danger/10 text-danger hover:brightness-110"
+      : indicator.tone === "safe"
+        ? "border-online/40 bg-online/10 text-online hover:brightness-110"
+        : "border-line text-mist hover:text-ink";
+
+  return (
+    <>
+      <div className="flex items-center gap-2 border-b border-line bg-accent/10 px-3 py-1.5 backdrop-blur sm:px-6">
+        <span className="text-accent">
+          <LockIcon size={14} />
+        </span>
+        <span className="min-w-0 flex-1 text-[12px] text-ink">
+          <span className="font-semibold">End-to-end encrypted</span>
+          <span className="text-mist">
+            {ready
+              ? " — only you and this device can read these messages"
+              : " — waiting for the other person's key…"}
+          </span>
+        </span>
+
+        <button
+          type="button"
+          onClick={() => setVerifyOpen(true)}
+          className={`flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${tone}`}
+        >
+          {indicator.shield &&
+            (indicator.tone === "danger" ? <ShieldAlertIcon size={12} /> : <ShieldCheckIcon size={12} />)}
+          {indicator.label}
+        </button>
+      </div>
+
+      <SecretVerifySheet
+        open={verifyOpen}
+        onClose={() => setVerifyOpen(false)}
+        chatId={chatId}
+        peerName={peerName}
+      />
+    </>
+  );
+}

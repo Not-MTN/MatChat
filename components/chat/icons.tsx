@@ -364,3 +364,29 @@ export function ScissorsGlyph() {
     </svg>
   );
 }
+
+/**
+ * Shield with a tick: a secret chat whose safety number this device has already
+ * compared and trusted. Paired with ShieldAlertIcon below — the pair is the whole
+ * vocabulary of the verification indicator, so the two must read at a glance
+ * against each other at 14px in the chat header.
+ */
+export function ShieldCheckIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z" />
+      <path d="m9 12 2 2 4-4" />
+    </svg>
+  );
+}
+
+/** Shield with a bang: the number changed, or the two halves disagree. */
+export function ShieldAlertIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z" />
+      <path d="M12 8v4" />
+      <path d="M12 16h.01" />
+    </svg>
+  );
+}

@@ -40,6 +40,7 @@ import { ComposerQuote } from "./ComposerQuote";
 import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
 import { ChatHeader, headerSubtitle } from "./ChatHeader";
+import { SecretChatBanner } from "./SecretChatBanner";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
@@ -61,7 +62,6 @@ import {
   EditIcon,
   FileBoxIcon,
   ForwardIcon,
-  LockIcon,
   Mic,
   MusicIcon,
   Paperclip,
@@ -1253,22 +1253,9 @@ export function ChatWindow({
         onNotAvailable={notAvailable}
       />
 
-      {/* End-to-end-encryption banner, above the pinned strip. */}
-      {isSecret && (
-        <div className="flex items-center gap-2 border-b border-line bg-accent/10 px-3 py-1.5 backdrop-blur sm:px-6">
-          <span className="text-accent">
-            <LockIcon size={14} />
-          </span>
-          <span className="min-w-0 flex-1 text-[12px] text-ink">
-            <span className="font-semibold">End-to-end encrypted</span>
-            <span className="text-mist">
-              {secretReady === "ready"
-                ? " — only you and this device can read these messages"
-                : " — waiting for the other person's key…"}
-            </span>
-          </span>
-        </div>
-      )}
+      {/* End-to-end-encryption banner, above the pinned strip. Owns the
+          verification state and the sheet it opens. */}
+      {isSecret && <SecretChatBanner chatId={chatId} peerName={title} ready={secretReady === "ready"} />}
 
       {pinnedMessage && !selectable && (
         <PinnedBanner

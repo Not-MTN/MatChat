@@ -41,6 +41,7 @@ import {
   listMessagesBefore,
   listMessagesAround,
   listSecretChatKeys,
+  secretChatSafetyNumber,
   searchMessages,
   resolveMentions,
   forwardMessage,
@@ -129,6 +130,12 @@ import {
   SYSTEM_MESSAGE_TTL_MS,
 } from "../lib/constants";
 import { isSecretEnvelope, parseSecretEnvelope } from "../lib/secret-envelope";
+import {
+  SAFETY_NUMBER_DIGITS,
+  computeSafetyNumber,
+  formatSafetyNumber,
+  safetyNumbersEqual,
+} from "../lib/secret-fingerprint";
 import { chatTitle, lastMessagePreview, mediaLabel, mergeMessages, unreadBadge } from "../lib/chat-format";
 import {
   MAX_MESSAGE_LENGTH,
@@ -2955,6 +2962,161 @@ async function main() {
     check(/Secret messages can't be edited/.test(editSrc), "the edit route refuses secret messages");
     const restoreSrc = readAt("app/api/messages/[id]/restore/route.ts");
     check(/Deleted secret messages can't be restored/.test(restoreSrc), "the restore route refuses deleted secret messages");
+  }
+
+  // ══ 5v. SECRET-CHAT IDENTITY VERIFICATION (SAFETY NUMBERS) ═════════════════
+  // Encryption hides a conversation from the network; it says nothing about WHO
+  // holds the key at the far end, because the server relays the public keys and
+  // could relay its own. The safety number closes that gap: both sides derive
+  // the same 60 digits from the pair of public keys and compare them somewhere
+  // the server is not listening. These checks pin the three properties that make
+  // the comparison mean anything — deterministic, symmetric, and distinct for
+  // distinct keys — plus who is allowed to read the number at all.
+  section("5v. Secret-chat identity verification: safety numbers, gated to participants");
+  {
+    // ── The derivation is a pure function of its inputs ───────────────────────
+    const fpChat = crypto.randomUUID();
+    const keyA = "A".repeat(43) + "=";
+    const keyB = "B".repeat(43) + "=";
+    const keyC = "C".repeat(43) + "=";
+
+    const once = await computeSafetyNumber(fpChat, [keyA, keyB]);
+    const twice = await computeSafetyNumber(fpChat, [keyA, keyB]);
+    check(!!once, "a pair of valid public keys produces a safety number");
+    check(once !== null && twice !== null && once.digits === twice.digits, "the derivation is deterministic for the same inputs");
+    check(
+      once !== null && once.digits.length === SAFETY_NUMBER_DIGITS && /^\d{60}$/.test(once.digits),
+      "the number is exactly 60 decimal digits",
+      once ? `${once.digits.length} digits` : "no number"
+    );
+    check(
+      once !== null &&
+        once.groups.length === 12 &&
+        once.groups.every((g) => /^\d{5}$/.test(g)) &&
+        once.groups.join("") === once.digits,
+      "it renders as 12 five-digit groups that reassemble into the same number"
+    );
+
+    // Symmetry is the whole point: Alice and Bob must derive the same digits, so
+    // "who is asking" cannot be part of the input.
+    const swapped = await computeSafetyNumber(fpChat, [keyB, keyA]);
+    check(
+      once !== null && swapped !== null && once.digits === swapped.digits,
+      "the number is symmetric in the two keys (both parties derive the same digits)"
+    );
+
+    // Distinctness: a different peer key, and a different chat, both change it.
+    const otherPeer = await computeSafetyNumber(fpChat, [keyA, keyC]);
+    const otherChat = await computeSafetyNumber(crypto.randomUUID(), [keyA, keyB]);
+    check(
+      once !== null && otherPeer !== null && once.digits !== otherPeer.digits,
+      "substituting the counterpart's key changes the number (a MITM cannot reuse it)"
+    );
+    check(
+      once !== null && otherChat !== null && once.digits !== otherChat.digits,
+      "the same key pair in a different chat yields a different number (the chat id is bound in)"
+    );
+
+    // The inputs that cannot form a pair yield null rather than a plausible
+    // number: there is nothing to compare, and inventing digits would give a
+    // user something to agree about.
+    check((await computeSafetyNumber(fpChat, [keyA])) === null, "one key alone yields no number");
+    check((await computeSafetyNumber(fpChat, [keyA, keyB, keyC])) === null, "three keys yield no number (a pair is a pair)");
+    check((await computeSafetyNumber(fpChat, [keyA, keyA])) === null, "the same key on both sides yields no number");
+    check((await computeSafetyNumber(fpChat, [keyA, "not-a-key"])) === null, "a malformed key yields no number");
+    check((await computeSafetyNumber("", [keyA, keyB])) === null, "no chat id, no number");
+
+    check(safetyNumbersEqual(once?.digits, once?.digits) === true, "a number equals itself");
+    check(safetyNumbersEqual(once?.digits, otherPeer?.digits) === false, "and not a different number");
+    check(safetyNumbersEqual(once?.digits, null) === false, "and not nothing");
+    check(
+      formatSafetyNumber(once!.digits) === once!.groups.join(" "),
+      "the spoken form is the groups joined by spaces"
+    );
+
+    // ── The relay: gated on membership AND on both keys existing ──────────────
+    const verifyChat = await createSecretChat(db, aliceId, bob.id);
+    check(
+      (await secretChatSafetyNumber(db, verifyChat, aliceId)).state === "pending",
+      "before either key is published there is no number to read"
+    );
+    await upsertSecretKey(db, verifyChat, aliceId, keyA);
+    const half = await secretChatSafetyNumber(db, verifyChat, aliceId);
+    check(
+      half.state === "pending" && half.published === 1,
+      "one published key is still not a pair",
+      JSON.stringify(half)
+    );
+
+    await upsertSecretKey(db, verifyChat, bob.id, keyB);
+    const ready = await secretChatSafetyNumber(db, verifyChat, aliceId);
+    check(ready.state === "ready", "once both keys are published the number exists");
+    check(
+      ready.state === "ready" && ready.digits === (await computeSafetyNumber(verifyChat, [keyA, keyB]))?.digits,
+      "the relayed number is the canonical derivation of the two published keys"
+    );
+    const bobsView = await secretChatSafetyNumber(db, verifyChat, bob.id);
+    check(
+      bobsView.state === "ready" && ready.state === "ready" && bobsView.digits === ready.digits,
+      "both participants read the same number (the server derives one, not two)"
+    );
+
+    // A stranger must not be able to read which key pair a chat uses — that is
+    // the exact fact a MITM needs in order to check their substitution.
+    check(
+      (await secretChatSafetyNumber(db, verifyChat, carol.id)).state === "forbidden",
+      "a non-participant gets no number, and no keys"
+    );
+    check(
+      (await secretChatSafetyNumber(db, chatAB, aliceId)).state === "missing",
+      "an ordinary chat has no safety number at all"
+    );
+    check(
+      (await secretChatSafetyNumber(db, crypto.randomUUID(), aliceId)).state === "missing",
+      "an unknown chat id reads as missing, not as forbidden (no existence oracle)"
+    );
+
+    // A key rotation changes the number — which is what makes the client's
+    // pinned "you verified this" record worth keeping.
+    const before = ready.state === "ready" ? ready.digits : "";
+    await upsertSecretKey(db, verifyChat, bob.id, keyC);
+    const rotated = await secretChatSafetyNumber(db, verifyChat, aliceId);
+    check(
+      rotated.state === "ready" && rotated.digits !== before && !!before,
+      "a re-published key rotates the number, so a changed key is visible"
+    );
+
+    // ── The client and the server agree, because they share the module ────────
+    // This is the check that would catch a derivation drifting apart: the number
+    // a real client derives from real X25519 public keys is the number the
+    // server derives from the same two strings.
+    const livePair = (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const otherPair = (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const livePubA = Buffer.from(await crypto.subtle.exportKey("raw", livePair.publicKey)).toString("base64");
+    const livePubB = Buffer.from(await crypto.subtle.exportKey("raw", otherPair.publicKey)).toString("base64");
+    const liveChat = await createSecretChat(db, aliceId, bob.id);
+    await upsertSecretKey(db, liveChat, aliceId, livePubA);
+    await upsertSecretKey(db, liveChat, bob.id, livePubB);
+    const serverSide = await secretChatSafetyNumber(db, liveChat, bob.id);
+    const clientSide = await computeSafetyNumber(liveChat, [livePubB, livePubA]);
+    check(
+      serverSide.state === "ready" && clientSide !== null && serverSide.digits === clientSide.digits,
+      "a number derived from live X25519 keys matches between the relay and the client's derivation",
+      clientSide ? formatSafetyNumber(clientSide.digits).slice(0, 29) + "…" : "no number"
+    );
+
+    // The route is the only HTTP surface for this, so its gating is asserted in
+    // source the same way the export/edit refusals are above.
+    const relaySrc = readFileSync(join(process.cwd(), "app/api/secret/[chatId]/key/route.ts"), "utf8");
+    check(
+      /isParticipant\(db, chatId, user\.id\)\)+ return forbidden\(\)/.test(relaySrc) &&
+        /secretChatSafetyNumber\(db, chatId, user\.id\)/.test(relaySrc),
+      "the key relay gates on membership before it can return a fingerprint"
+    );
+    check(
+      /view\.state === "ready" \? \{ digits: view\.digits, groups: view\.groups \} : null/.test(relaySrc),
+      "the relay returns no fingerprint until both keys are published"
+    );
   }
 
   section("6. Request validation (400 instead of a Postgres uuid 500)");

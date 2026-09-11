@@ -158,18 +158,28 @@ export async function rotateGroupKey(chatId: string, nextGeneration: number): Pr
   return encryptPairwiseSecretText(chatId, `matchat/group-key/v1:${nextGeneration}:${key}`);
 }
 
+/** The marker a group-key message starts with. */
+export const GROUP_KEY_PREFIX = "matchat/group-key/v1:";
+
+/** Is this decrypted body a group-key message rather than something a person wrote? */
+export function isGroupKeyPayload(plain: string | null | undefined): boolean {
+  return !!plain && plain.startsWith(GROUP_KEY_PREFIX);
+}
+
 /**
- * Open a group-key message, if that is what it is.
+ * Store a group key from an already-decrypted payload.
  *
- * Returns null for anything that is not a key for this chat — including an
- * ordinary message, which is the common case and not an error.
+ * Split out from openGroupKeyMessage because the receive path has the plaintext in
+ * hand by the time it could use it: the message arrives as an envelope, the
+ * pairwise path decrypts it, and only then is it knowable that the message was a
+ * key. Decrypting twice to find that out would advance the ratchet twice for one
+ * message and desynchronise the chain.
+ *
+ * Returns null for anything that is not a usable key, which includes ordinary
+ * messages — the common case, and not an error.
  */
-export async function openGroupKeyMessage(
-  chatId: string,
-  body: string
-): Promise<GroupKeyGeneration | null> {
-  const plain = await decryptSecretContent(chatId, body);
-  if (!plain?.startsWith("matchat/group-key/v1:")) return null;
+export function absorbGroupKey(chatId: string, plain: string): GroupKeyGeneration | null {
+  if (!isGroupKeyPayload(plain)) return null;
   // "<prefix>:<generation>:<base64 key>" — three parts. The prefix itself
   // contains no colon, so a split is unambiguous; anything else is not a key.
   const parts = plain.split(":");
@@ -190,6 +200,20 @@ export async function openGroupKeyMessage(
   };
   storeGroupKey(chatId, generation);
   return generation;
+}
+
+/**
+ * Open a group-key message, if that is what it is.
+ *
+ * Returns null for anything that is not a key for this chat — including an
+ * ordinary message, which is the common case and not an error.
+ */
+export async function openGroupKeyMessage(
+  chatId: string,
+  body: string
+): Promise<GroupKeyGeneration | null> {
+  const plain = await decryptSecretContent(chatId, body);
+  return plain ? absorbGroupKey(chatId, plain) : null;
 }
 
 /**

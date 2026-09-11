@@ -5553,6 +5553,147 @@ async function main() {
     (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
   }
 
+  // ══ 5z16. A GROUP KEY THAT ARRIVES IS A GROUP KEY THAT IS KEPT ═══════════════
+  // Rotation distributed a key nobody ever picked up. The creator held one, so
+  // their own sends worked and nothing looked broken — but every other member had a
+  // locked chat with no explanation, and the rotated key sat in their message list
+  // as a message they could not read. This is the half of group E2EE that makes the
+  // other half mean anything.
+  section("5z16. An arriving group key is absorbed, and is not shown as a message");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const chatId = crypto.randomUUID();
+    const gen = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const alice = await gen();
+    const bob = await gen();
+    const aliceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9";
+    const bobId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9";
+    const alicePub = b64(await crypto.subtle.exportKey("raw", alice.publicKey));
+    const bobPub = b64(await crypto.subtle.exportKey("raw", bob.publicKey));
+
+    const keyringFor = async (pair: CryptoKeyPair) =>
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", pair.privateKey)),
+          pub: b64(await crypto.subtle.exportKey("raw", pair.publicKey)),
+          published: true,
+        },
+      });
+    const device = (deviceId: string, publicKey: string, digit: string) => ({
+      deviceId,
+      deviceLabel: "device",
+      publicKey,
+      digits: digit.repeat(60),
+      groups: Array.from({ length: 12 }, () => digit.repeat(5)),
+    });
+    // The relay answers with the OTHER side's devices, so it must know who asks.
+    let asking = aliceId;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          chatId,
+          peerPublicKey: asking === aliceId ? bobPub : alicePub,
+          fingerprint: null,
+          keysPublished: 2,
+          myDeviceId: asking,
+          peerDeviceId: asking === aliceId ? bobId : aliceId,
+          devices:
+            asking === aliceId
+              ? [device(bobId, bobPub, "1")]
+              : [device(aliceId, alicePub, "2")],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    const mod = await import("../lib/secret-chat");
+    const group = await import("../lib/secret-group");
+
+    // Alice mints the key and sends it, as a creator's device would.
+    asking = aliceId;
+    store.set("matchat.secretChatKeys.v1", await keyringFor(alice));
+    store.set("matchat.deviceId.v1", aliceId);
+    await mod.fetchSecretKeyRelay(chatId);
+    const keyMessage = await group.rotateGroupKey(chatId, 1);
+
+    // Bob receives it as an ordinary secret message row.
+    asking = bobId;
+    store.set("matchat.secretChatKeys.v1", await keyringFor(bob));
+    store.set("matchat.deviceId.v1", bobId);
+    group.clearGroupKeys(chatId);
+    await mod.fetchSecretKeyRelay(chatId);
+    check(
+      group.currentGroupKey(chatId) === null,
+      "before it arrives, the member holds no group key"
+    );
+
+    // Annotated rather than inferred: the generic takes its shape from the input
+    // literal, and the flag is only ever added on the way out.
+    const keyRows: { content: string | null; replyTo?: { content?: string | null } | null; secretKeyMessage?: boolean }[] = [
+      { content: keyMessage, replyTo: null },
+    ];
+    const [row] = await mod.decryptSecretRows(chatId, keyRows);
+    check(
+      row.secretKeyMessage === true,
+      "an arriving key is recognised as a key rather than left as an unreadable message"
+    );
+    check(
+      row.content === null,
+      "…and its payload is cleared, because it is key material and no renderer should be handed it"
+    );
+    check(
+      group.currentGroupKey(chatId)?.g === 1,
+      "the key is kept, which is the whole point — a rotation nobody absorbs revokes nothing"
+    );
+
+    // And the member can now actually read a group message.
+    const sealed = await (async () => {
+      asking = aliceId;
+      store.set("matchat.secretChatKeys.v1", await keyringFor(alice));
+      store.set("matchat.deviceId.v1", aliceId);
+      mod.invalidateSecretSession(chatId);
+      await mod.fetchSecretKeyRelay(chatId);
+      return mod.encryptSecretText(chatId, "hello group");
+    })();
+    asking = bobId;
+    store.set("matchat.secretChatKeys.v1", await keyringFor(bob));
+    store.set("matchat.deviceId.v1", bobId);
+    mod.invalidateSecretSession(chatId);
+    await mod.fetchSecretKeyRelay(chatId);
+    check(
+      (await mod.decryptSecretContent(chatId, sealed)) === "hello group",
+      "the member who received the key can read what the group sends after it"
+    );
+
+    // An ordinary message is not mistaken for a key.
+    const ordinaryRows: { content: string | null; replyTo?: { content?: string | null } | null; secretKeyMessage?: boolean }[] = [
+      { content: sealed, replyTo: null },
+    ];
+    const [ordinary] = await mod.decryptSecretRows(chatId, ordinaryRows);
+    check(
+      ordinary.secretKeyMessage !== true && ordinary.content === "hello group",
+      "an ordinary message is left alone — the common case must not be caught by the same test"
+    );
+
+    globalThis.fetch = prevFetch;
+    group.clearGroupKeys(chatId);
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");

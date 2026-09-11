@@ -477,6 +477,16 @@ export interface MessageRow {
   senderId: string;
   /** Caption text (text messages store the body here; media stores optional caption). */
   content: string | null;
+  /**
+   * Set client-side when a decrypted row turned out to be a secret group's key
+   * rather than something a person wrote. The key is absorbed on the way through
+   * and the row is dropped from the list: nobody sent a message, so nothing should
+   * appear, and the payload is key material that has no business sitting in a
+   * render cache beside real messages.
+   *
+   * Never set by the server — the server cannot tell, because it cannot read it.
+   */
+  secretKeyMessage?: boolean;
   /** text | photo | video | audio | voice | video_message | document */
   type: string;
   replyToId: string | null;

@@ -2422,7 +2422,15 @@ async function decryptAndIndexSecretRows(chatId: string, rows: MessageRow[]): Pr
     });
   }
   if (indexed.length > 0) indexSecretMessages(indexed);
-  return out;
+  /*
+   * Drop the rows that turned out to be group keys. Nobody wrote them, so nothing
+   * should appear in the list — and their content is key material, which is not
+   * something to leave sitting in a render cache next to real messages.
+   *
+   * The identity check above already skips them for search (their content is
+   * nulled), but they would still reach the list as empty bubbles.
+   */
+  return out.filter((row) => !row.secretKeyMessage);
 }
 
 /**
@@ -2770,7 +2778,7 @@ export function useLoadMessageContext(chatId: string | null) {
         // into the line: this cache holds the root-only page the server just filtered,
         // and re-adding a reply here would put a bubble on screen that every other
         // reader of this chat will not see — until the next poll quietly removed it.
-        const line = rows.filter((r) => !r.parentMessageId);
+        const line = rows.filter((r) => !r.parentMessageId && !r.secretKeyMessage);
         if (line.length > 0) {
           queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(line, prev ?? []));
         }

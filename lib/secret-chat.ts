@@ -667,6 +667,12 @@ export async function decryptSecretContent(chatId: string, content: string): Pro
 export interface SecretMessageRowLike {
   content: string | null;
   replyTo?: { content?: string | null } | null;
+  /**
+   * Set when the row turned out to be a group key rather than something a person
+   * wrote. The key is absorbed on the way through, and the row carries this so the
+   * list can drop it — nobody sent a message, so nothing should appear.
+   */
+  secretKeyMessage?: boolean;
 }
 
 /**
@@ -677,13 +683,51 @@ export interface SecretMessageRowLike {
  * knowing encryption exists. Rows that are not secret envelopes pass through
  * untouched, so this is safe to call unconditionally.
  */
+/**
+ * Is this stored content something this client has to decrypt?
+ *
+ * A group message is a different shape (`gv`, not `v`) and is NOT a secret
+ * envelope, so gating the row path on isSecretEnvelope alone left group messages
+ * arriving as raw JSON in the bubble — the one path every renderer actually reads
+ * from, which is why it mattered.
+ */
+function looksEncrypted(content: string): boolean {
+  if (content.length < 24 || content[0] !== "{") return false;
+  if (isSecretEnvelope(content)) return true;
+  return /"gv"\s*:/.test(content.slice(0, 40));
+}
+
 export async function decryptSecretRow<T extends SecretMessageRowLike>(chatId: string, row: T): Promise<T> {
   if (!row || row.content == null) return row;
-  if (!isSecretEnvelope(row.content)) return row;
+  if (!looksEncrypted(row.content)) return row;
   const plain = await decryptSecretContent(chatId, row.content);
   const next: T = { ...row };
   if (plain != null) next.content = plain;
-  if (row.replyTo && row.replyTo.content != null && isSecretEnvelope(row.replyTo.content)) {
+
+  /*
+   * A group key arrives as an ordinary secret message, so this is the only place
+   * it can be recognised: the envelope is pairwise, and only once it is open is it
+   * knowable that the payload was a key.
+   *
+   * Without this, nobody but the person who created the group ever holds a group
+   * key, and every other member sees a locked chat with no explanation — the
+   * rotation would be distributed and silently dropped on arrival.
+   *
+   * Absorbed here rather than by openGroupKeyMessage, which would decrypt a second
+   * time and advance the ratchet twice for one message.
+   */
+  if (plain != null) {
+    const { absorbGroupKey, isGroupKeyPayload } = await import("./secret-group");
+    if (isGroupKeyPayload(plain)) {
+      absorbGroupKey(chatId, plain);
+      next.secretKeyMessage = true;
+      // Blank the payload: it contains key material, and a renderer that shows
+      // unknown content should never have the chance to show this.
+      next.content = null;
+      return next;
+    }
+  }
+  if (row.replyTo && row.replyTo.content != null && looksEncrypted(row.replyTo.content)) {
     const replyPlain = await decryptSecretContent(chatId, row.replyTo.content);
     if (replyPlain != null) next.replyTo = { ...row.replyTo, content: replyPlain };
   }

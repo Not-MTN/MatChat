@@ -68,6 +68,19 @@ export default function ChatApp() {
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
   /** Lifted so a #hashtag tapped inside a message can drive the sidebar search. */
   const [searchTerm, setSearchTerm] = useState("");
+  /**
+   * A search result the thread should land on.
+   *
+   * Opening a hit used to stop at "open the chat", which drops you at the newest
+   * message and leaves you to find the one you searched for. The chat id rides
+   * along so a request meant for one conversation cannot fire in another after
+   * the user navigates on.
+   */
+  const [jumpRequest, setJumpRequest] = useState<{
+    chatId: string;
+    messageId: string;
+    token: number;
+  } | null>(null);
 
   const { data: chats = [], isLoading, isError, error, refetch } = useChats();
 
@@ -150,6 +163,12 @@ export default function ChatApp() {
           loading={isLoading}
           searchTerm={searchTerm}
           onSearchTermChange={setSearchTerm}
+          onOpenHit={(chatId, messageId) => {
+            setActiveChatId(chatId);
+            // A fresh token every time: tapping the same result twice has to
+            // scroll to it twice.
+            setJumpRequest({ chatId, messageId, token: Date.now() });
+          }}
         />
       </div>
 
@@ -172,6 +191,11 @@ export default function ChatApp() {
             chatId={activeChat.id}
             chat={activeChat}
             focusComposerToken={focusRequest}
+            jumpRequest={
+              jumpRequest?.chatId === activeChat.id
+                ? { messageId: jumpRequest.messageId, token: jumpRequest.token }
+                : null
+            }
             currentUserId={currentUserId ?? undefined}
             onBack={() => setActiveChatId(null)}
             onOpenProfile={() => {

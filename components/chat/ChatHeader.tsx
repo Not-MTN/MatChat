@@ -46,6 +46,8 @@ export function ChatHeader({
   onBack,
   onOpenProfile,
   onNotAvailable,
+  onSearchInChat,
+  searching,
 }: {
   chat: ChatSummary | null;
   title: string;
@@ -53,6 +55,10 @@ export function ChatHeader({
   onBack?: () => void;
   onOpenProfile?: () => void;
   onNotAvailable: (what: string) => void;
+  /** Open the in-chat search panel under this header. */
+  onSearchInChat?: () => void;
+  /** True while that panel is open, so the button reads as active. */
+  searching?: boolean;
 }) {
   return (
     <header className="z-10 flex h-16 shrink-0 items-center gap-1 border-b border-line bg-panel/80 px-2 backdrop-blur-xl">
@@ -102,9 +108,27 @@ export function ChatHeader({
           </IconButton>
         </>
       )}
+      {onSearchInChat && (
+        <IconButton
+          label="Search in this chat"
+          onClick={onSearchInChat}
+          className={searching ? "bg-accent/15 text-accent" : undefined}
+        >
+          <SearchGlyph />
+        </IconButton>
+      )}
       <IconButton label="Chat info" onClick={onOpenProfile}>
         <MoreVert />
       </IconButton>
     </header>
+  );
+}
+
+function SearchGlyph() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="11" cy="11" r="7" />
+      <path d="m21 21-4.3-4.3" />
+    </svg>
   );
 }

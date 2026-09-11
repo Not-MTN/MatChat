@@ -296,6 +296,103 @@ export async function countOrphanedScheduled(db: Db): Promise<number> {
 /** The lease name this job runs under in `job_runs`. */
 export const SCHEDULED_JOB_NAME = "scheduled-sends";
 
+/* ═══ DELIVERY WITHOUT A SCHEDULER ═══════════════════════════════════════════
+ *
+ * Everything above assumed something calls `runScheduledSends` on a schedule.
+ * In practice nothing did: `vercel.json` declares no crons (a sub-daily
+ * expression is rejected on the Hobby plan *at deploy time*), the in-process
+ * loop only ever ran the cleanup sweep, and the CLI has to be invoked by hand.
+ * The result was the worst kind of feature failure — queueing worked, the row
+ * sat there marked pending forever, and the message never arrived.
+ *
+ * So delivery no longer depends on an external caller. `flushDueScheduled` is
+ * cheap enough to call from an ordinary request, and it is called from the two
+ * places that are already awake:
+ *
+ *   • the realtime stream's database tick (app/api/events) — a deployment with
+ *     no scheduler at all still drains its queue while anybody is connected,
+ *     which is exactly when a delivered message matters;
+ *   • an in-process timer started at boot (instrumentation.ts) for the hosts
+ *     that keep a process alive but have no cron.
+ *
+ * Both go through the same lease as the HTTP endpoint and the CLI, so "several
+ * things might deliver it" never becomes "the message arrives twice".
+ */
+
+/** How soon one process will attempt another flush. */
+export const FLUSH_MIN_INTERVAL_MS = 10_000;
+
+let lastFlushAt = 0;
+let flushInFlight: Promise<{ attempted: boolean; sent: number }> | null = null;
+
+/** Is there anything waiting whose time has come? One indexed read, no writes. */
+export async function hasDueScheduled(db: Db): Promise<boolean> {
+  const rows = await db
+    .select({ id: scheduledMessages.id })
+    .from(scheduledMessages)
+    .where(and(eq(scheduledMessages.status, "pending"), lte(scheduledMessages.scheduledAt, new Date())))
+    .limit(1);
+  return rows.length > 0;
+}
+
+/**
+ * Deliver what is due, if anything is, and never more than once per
+ * `FLUSH_MIN_INTERVAL_MS` per process.
+ *
+ * The shape is what makes it safe to hang off a request path:
+ *
+ *   1. **A read before a write.** With an empty queue — the normal case — this
+ *      costs one `limit 1` select and touches no other table. Without that, a
+ *      per-second caller would be incrementing `job_runs.total_runs` forever and
+ *      the one column that answers "is the scheduler alive" would be noise.
+ *   2. **One attempt at a time.** Concurrent callers share the in-flight promise
+ *      instead of stacking up behind the lease.
+ *   3. **Never throws.** This runs inside somebody's SSE tick or boot sequence;
+ *      a queue that cannot be delivered right now must not take the thing that
+ *      asked with it. The reason goes to the log and the next attempt retries.
+ */
+export async function flushDueScheduled(
+  db: Db
+): Promise<{ attempted: boolean; sent: number }> {
+  const now = Date.now();
+  if (flushInFlight) return flushInFlight;
+  if (now - lastFlushAt < FLUSH_MIN_INTERVAL_MS) return { attempted: false, sent: 0 };
+
+  flushInFlight = (async () => {
+    lastFlushAt = Date.now();
+    try {
+      if (!(await hasDueScheduled(db))) return { attempted: false, sent: 0 };
+      const result = await runScheduledSends(db);
+      if (result.outcome === "failed") {
+        logger.warn("scheduled send flush failed", {
+          code: "scheduled_flush_failed",
+          error: result.error,
+        });
+        return { attempted: true, sent: 0 };
+      }
+      // A run that lost the lease is not a failure — another instance is
+      // delivering the same rows right now.
+      return { attempted: result.outcome === "ran", sent: Number(result.stats?.sent ?? 0) };
+    } catch (err) {
+      logger.warn("scheduled send flush threw", {
+        code: "scheduled_flush_threw",
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return { attempted: false, sent: 0 };
+    } finally {
+      flushInFlight = null;
+    }
+  })();
+
+  return flushInFlight;
+}
+
+/** Test-only: forget the throttle so a suite can drive two flushes in a row. */
+export function __resetScheduledFlush(): void {
+  lastFlushAt = 0;
+  flushInFlight = null;
+}
+
 /**
  * Deliver due messages, under the same lease every other job uses.
  *

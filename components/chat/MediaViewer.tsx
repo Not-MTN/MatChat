@@ -2,8 +2,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { MessageAttachment } from "@/lib/chat-format";
 import { formatBytes } from "./uploads";
-import { progressBytesLabel, progressFraction } from "./media-loader";
-import { useAttachmentMedia, useSecretChatId, warmAttachment } from "./secret-media";
+import { mayStreamFallback, progressBytesLabel, progressFraction } from "./media-loader";
+import {
+  isEncryptedAttachment,
+  useAttachmentMedia,
+  useSecretChatId,
+  warmAttachment,
+} from "./secret-media";
 import { useScreenshotGuard } from "./screenshot-guard";
 
 /**
@@ -17,6 +22,15 @@ import { useScreenshotGuard } from "./screenshot-guard";
  * Downloads before it opens: the item is fetched to a local Blob first (with a
  * real progress bar), so what appears is fully on disk — no buffering spinners,
  * and for timed media the countdown is never spent waiting on the network.
+ *
+ * And when that download cannot happen, it still opens. A store that serves no
+ * CORS headers refuses `fetch()` while happily serving the same URL to an
+ * `<img>`/`<video>` `src`, so before this the viewer showed "couldn't download"
+ * over a file that was one attribute away from displaying — with a "try again"
+ * line and no button to press. Ordinary media now falls back to streaming the
+ * original URL (the loader marks it when the download fails), and the error state
+ * carries a real Retry. Timed and encrypted media keep the strict rule: their
+ * bytes must be local and opened, so a failed download stays a failure.
  *
  * Keyboard: ← → to move between items, Escape to close. The dialog takes focus
  * on open so those keys work without clicking first, and returns it afterwards.
@@ -54,8 +68,27 @@ export function MediaViewer({
   // stage until the local blob URL is ready. In a secret chat the bytes that
   // arrive are ciphertext and this is where they are opened.
   const secretChatId = useSecretChatId();
-  const { blobUrl, progress, error } = useAttachmentMedia(current, { immediate: true });
+  const { blobUrl, progress, error, errorDetail, load } = useAttachmentMedia(current, {
+    immediate: true,
+  });
   const concealed = useScreenshotGuard(protectedView);
+
+  /*
+   * What may go on screen. The local copy always wins. When its download failed,
+   * the file may be streamed from its stored URL — but only if the loader marked
+   * it streamable, which it does for a cross-origin store that refused `fetch()`
+   * (the bytes are fine through an `<img>`; only the CORS answer is missing) and
+   * for timed media whose pre-download proved impossible.
+   *
+   * A same-origin refusal is deliberately not in that set: /api/files answering
+   * 403 would fail identically through an `<img>`, and swapping the status for a
+   * broken image throws away the one piece of information that says whether this
+   * is "you may not read this" or "the object is gone". Encrypted media never
+   * stream at all — their bytes have to be opened, not displayed.
+   */
+  const streaming =
+    !blobUrl && error && !isEncryptedAttachment(current) && mayStreamFallback(current?.url ?? "");
+  const src = blobUrl ?? (streaming && current ? current.url : null);
 
   const go = useCallback(
     (delta: number) => {
@@ -197,15 +230,20 @@ export function MediaViewer({
 
         {concealed && protectedView ? (
           <ConcealedNotice />
-        ) : !blobUrl ? (
+        ) : !src ? (
           <LoadStage
             label={error ? "Couldn't download this file" : "Downloading"}
-            detail={error ? "Check your connection and try again." : progressBytesLabel(progress)}
+            detail={
+              error
+                ? errorDetail ?? "Check your connection, then try again."
+                : progressBytesLabel(progress)
+            }
             fraction={error ? null : fraction}
+            onRetry={error ? () => void load() : undefined}
           />
         ) : isVideo ? (
           <video
-            src={blobUrl}
+            src={src}
             controls
             autoPlay
             playsInline
@@ -221,7 +259,7 @@ export function MediaViewer({
         ) : (
           /* eslint-disable-next-line @next/next/no-img-element */
           <img
-            src={blobUrl}
+            src={src}
             alt={current.filename ?? "Photo"}
             onClick={(e) => {
               // Click-to-zoom, but the backdrop still closes: only the image
@@ -267,15 +305,25 @@ export function MediaViewer({
   );
 }
 
-/** Progress / error stage shown while the file downloads (or fails to). */
+/**
+ * Progress / error stage shown while the file downloads (or fails to).
+ *
+ * `onRetry` is what turns the error state from a dead end into a control. The
+ * stage used to print "check your connection and try again" with nothing to
+ * press, so the only retry was closing the viewer and reopening it — which, for
+ * a file whose download genuinely failed, is indistinguishable from giving up.
+ */
 function LoadStage({
   label,
   detail,
   fraction,
+  onRetry,
 }: {
   label: string;
   detail: string;
   fraction: number | null;
+  /** Present in the error state; absent while a download is still running. */
+  onRetry?: () => void;
 }) {
   return (
     <div
@@ -294,11 +342,23 @@ function LoadStage({
             style={{ width: fraction === null ? "40%" : `${Math.max(4, fraction * 100)}%` }}
           />
         </div>
-        {fraction === null && (
+        {fraction === null && !onRetry && (
           <p className="mt-1 text-[10px] uppercase tracking-wider text-white/40">
             size unknown — downloading
           </p>
         )}
+        {onRetry ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRetry();
+            }}
+            className="mt-3 rounded-full bg-white/15 px-4 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-white/25"
+          >
+            Try again
+          </button>
+        ) : null}
       </div>
     </div>
   );

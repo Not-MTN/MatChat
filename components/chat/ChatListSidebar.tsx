@@ -1,8 +1,8 @@
 "use client";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import type { ChatSummary, ContactSummary } from "@/lib/chat-format";
-import { chatTitle, formatWhen, presenceLabel, userLabel } from "@/lib/chat-format";
-import type { MessageSearchFilters, MessageSearchHit } from "@/lib/chat-queries";
+import { chatTitle, presenceLabel, userLabel } from "@/lib/chat-format";
+import type { MessageSearchFilters } from "@/lib/chat-queries";
 import {
   useContacts,
   useCreateChat,
@@ -14,6 +14,7 @@ import {
 import { MIN_SEARCH_QUERY, SAVED_CHAT_TYPE } from "@/lib/constants";
 import { Avatar } from "@/components/ui/Avatar";
 import { ChatList } from "@/components/chat/ChatList";
+import { MessageHitRow } from "@/components/chat/MessageHitRow";
 import { IconButton } from "@/components/ui/IconButton";
 import { BookmarkIcon } from "@/components/chat/icons";
 import { ARCHIVE_ROW_HEIGHT, useArchiveReveal } from "@/components/chat/use-archive-reveal";
@@ -37,6 +38,7 @@ export function ChatListSidebar({
   loading,
   searchTerm,
   onSearchTermChange,
+  onOpenHit,
 }: {
   chats: ChatSummary[];
   activeId?: string;
@@ -46,6 +48,15 @@ export function ChatListSidebar({
   onMenu: () => void;
   onMyProfile: () => void;
   loading?: boolean;
+  /**
+   * Open a message-search result: switch to its chat AND land on the message.
+   *
+   * It used to just open the chat, which for a hit from six months ago meant
+   * arriving at the newest message and scrolling — the one thing a search result
+   * exists to save you. The shell owns the jump because the thread is rendered
+   * over there, not here.
+   */
+  onOpenHit?: (chatId: string, messageId: string) => void;
   /**
    * Optional controlled search term. The sidebar keeps its own state when this
    * is omitted; the app shell passes it so tapping a #hashtag in a message can
@@ -244,6 +255,14 @@ export function ChatListSidebar({
     setTab("chats");
     setQuery("");
     onSelect(id);
+  };
+
+  /** Open a search result on the message itself, not just on its chat. */
+  const openHit = (chatId: string, messageId: string) => {
+    setTab("chats");
+    setQuery("");
+    if (onOpenHit) onOpenHit(chatId, messageId);
+    else onSelect(chatId);
   };
 
   const startChat = (contact: ContactSummary) => {
@@ -527,7 +546,11 @@ export function ChatListSidebar({
                   <ul>
                     {hits.map((hit) => (
                       <li key={hit.id}>
-                        <MessageHitRow hit={hit} term={q} onOpen={() => openChat(hit.chatId)} />
+                        <MessageHitRow
+                          hit={hit}
+                          term={q}
+                          onOpen={() => openHit(hit.chatId, hit.id)}
+                        />
                       </li>
                     ))}
                   </ul>
@@ -556,65 +579,6 @@ export function ChatListSidebar({
       </button>
     </div>
   );
-}
-
-/**
- * A single message-search result: who said it, in which chat, and the matching
- * text with the search term highlighted so the reason for the match is obvious.
- */
-function MessageHitRow({
-  hit,
-  term,
-  onOpen,
-}: {
-  hit: MessageSearchHit;
-  term: string;
-  onOpen: () => void;
-}) {
-  const title =
-    hit.chatName ||
-    hit.peerDisplayName ||
-    (hit.peerUsername ? `@${hit.peerUsername}` : "Chat");
-  const who = hit.isMine ? "You" : hit.senderName || hit.senderUsername || "Someone";
-
-  return (
-    <button
-      onClick={onOpen}
-      className="flex w-full items-start gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-hover active:bg-hover-2"
-    >
-      <Avatar label={title} src={hit.peerImage} size={40} />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-baseline gap-2">
-          <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">{title}</span>
-          <span className="shrink-0 text-[11px] text-fog">{formatWhen(hit.createdAt)}</span>
-        </span>
-        <span className="block truncate text-[13px] text-mist">
-          <span className="text-fog">{who}: </span>
-          <Highlight text={hit.content} term={term} />
-        </span>
-      </span>
-    </button>
-  );
-}
-
-/** Bolds every case-insensitive occurrence of `term` inside `text`. */
-function Highlight({ text, term }: { text: string; term: string }) {
-  if (!term) return <>{text}</>;
-  const lower = text.toLowerCase();
-  const parts: React.ReactNode[] = [];
-  let cursor = 0;
-
-  for (let at = lower.indexOf(term); at !== -1; at = lower.indexOf(term, cursor)) {
-    if (at > cursor) parts.push(text.slice(cursor, at));
-    parts.push(
-      <mark key={at} className="bg-transparent font-semibold text-accent">
-        {text.slice(at, at + term.length)}
-      </mark>,
-    );
-    cursor = at + term.length;
-  }
-  parts.push(text.slice(cursor));
-  return <>{parts}</>;
 }
 
 const MESSAGE_FILTER_KINDS: Array<{ value: NonNullable<MessageSearchFilters["has"]>; label: string }> = [

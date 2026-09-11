@@ -286,6 +286,15 @@ export const listMessagesQuerySchema = z
 export const searchMessagesQuerySchema = z.object({
   q: z.string().max(200).optional().default(""),
   limit: z.coerce.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
+  /**
+   * Restrict the search to one chat — the in-chat search box.
+   *
+   * A uuid and nothing else, and it is applied as an extra condition *on top of*
+   * the membership join in searchMessages rather than replacing it, so naming
+   * somebody else's chat returns an empty list instead of their messages. The
+   * parameter narrows; it never widens.
+   */
+  chatId: z.uuid("chatId must be a valid chat id").optional(),
   /** Sender filter: username, name or display name substring. */
   from: z.string().max(100).optional(),
   /** Attachment-kind filter. */

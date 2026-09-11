@@ -509,17 +509,50 @@ function objectUrlForBackend(key: string, backend: StorageBackend): string {
       return `https://${s3.bucket}.s3.${s3.region}.amazonaws.com/${key}`;
     }
     case "blob":
-      // Private stores authenticate reads, so the only browser-loadable URL is
-      // our own authorized route, which proxies the bytes. Public stores keep
-      // the direct CDN URL (the short blob.vercel-storage.com form redirects
-      // and also keeps pre-existing stored URLs working).
-      return knownBlobAccess() === "private"
-        ? `/api/files/${encodeURIComponent(key)}`
-        : `${blobApiBase()}/${key}`;
+      /*
+       * A store KNOWN to be public keeps the direct CDN URL. Anything else —
+       * private, or not yet determined — gets our own authorized route.
+       *
+       * The "not yet determined" half is the fix. The mode is discovered by
+       * talking to the store, and the presigned-upload path never does: the
+       * browser PUTs the bytes, `/api/uploads/complete` measures them, and the
+       * URL is minted in a function that has made no read or write of its own.
+       * Guessing "public" there handed a PRIVATE store's objects out as
+       * `blob.vercel-storage.com/<key>` — a URL that answers 404 to everybody —
+       * so the message sent fine, the thumbnail was a broken image, and opening
+       * the file said "couldn't download". Proxying through /api/files works for
+       * both store modes and re-checks chat membership per request.
+       */
+      return knownBlobAccess() === "public"
+        ? `${blobApiBase()}/${key}`
+        : `/api/files/${encodeURIComponent(key)}`;
     case "local":
     case "db":
       return `/api/files/${encodeURIComponent(key)}`;
   }
+}
+
+/**
+ * The URL a client should be given for a stored attachment.
+ *
+ * The stored `url` column is a record of what was true when the file landed; it
+ * is not a promise that the URL still loads. A deployment that later connects a
+ * private store, drops `STORAGE_PUBLIC_URL`, or was written by a build that
+ * guessed a blob store's access mode has rows full of URLs that answer 404 —
+ * and the user's experience of that is "the photo was sent and now it won't
+ * open", with no way to repair it short of re-sending the file.
+ *
+ * So the URL is re-derived on the way out, but only when this deployment would
+ * mint a *different kind* of URL: one that points at our own authorized route.
+ * A store that is genuinely public keeps handing out its CDN URL, because that
+ * is the whole point of connecting one.
+ */
+export function servingUrlFor(key: string | null, storedUrl: string): string {
+  if (!key || !isValidObjectKey(key)) return storedUrl;
+  // Already our own route: nothing to heal.
+  if (!/^https?:\/\//i.test(storedUrl)) return storedUrl;
+  const minted = objectUrl(key);
+  return minted.startsWith("/") ? minted : storedUrl;
 }
 
 async function deleteObjectFromBackend(backend: StorageBackend, key: string): Promise<void> {

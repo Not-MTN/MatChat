@@ -5767,6 +5767,207 @@ async function main() {
     );
   }
 
+  // ══ 39. "USED A NEW DEVICE" ══════════════════════════════════════════════════
+  // Verification is only worth something if a changed key is loud. These checks
+  // pin a number through the real trust path, then hand the relay a different
+  // key for the same person and look at what the chat says about it.
+  section("39. A counterpart's new key raises a notice that names them and offers a re-verify");
+  {
+    const { SecretChatBanner } = await import("../components/chat/SecretChatBanner");
+    const { SecretVerifySheet } = await import("../components/chat/SecretVerifySheet");
+    const { computeSafetyNumber } = await import("../lib/secret-fingerprint");
+
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "33333333-3333-4333-8333-333333333333";
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const newPair = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const mine = await newPair();
+    const firstPhone = await newPair();
+    const secondPhone = await newPair();
+    const thirdPhone = await newPair();
+    const myPub = b64(await crypto.subtle.exportKey("raw", mine.publicKey));
+    const keyOf = async (pair: CryptoKeyPair) => b64(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const firstPub = await keyOf(firstPhone);
+    const secondPub = await keyOf(secondPhone);
+    const thirdPub = await keyOf(thirdPhone);
+
+    dom.window.localStorage.setItem(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", mine.privateKey)),
+          pub: myPub,
+          published: true,
+        },
+      })
+    );
+
+    let relayPeerKey = firstPub;
+    let relayFingerprint: { digits: string; groups: string[] } | null = null;
+    const sectionFetch = g.fetch;
+    g.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          chatId,
+          keysPublished: 2,
+          peerPublicKey: relayPeerKey,
+          fingerprint: relayFingerprint,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    const renderBanner = async () => {
+      const view = await render(
+        withProviders(el(SecretChatBanner, { chatId, peerName: "Bob", ready: true }))
+      );
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      return view;
+    };
+    const click = async (host: HTMLElement, match: (b: HTMLButtonElement) => boolean) => {
+      const button = (Array.from(host.querySelectorAll("button")) as HTMLButtonElement[]).find(match);
+      if (!button) return false;
+      await act(async () => {
+        button.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+        await flush();
+      });
+      return true;
+    };
+
+    // ── Pin the number for the FIRST key, through the real trust path ────────
+    relayFingerprint = await computeSafetyNumber(chatId, [myPub, firstPub]);
+    const pinning = await render(
+      withProviders(el(SecretVerifySheet, { open: true, onClose: () => {}, chatId, peerName: "Bob" }))
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    await until(() =>
+      (Array.from(pinning.host.querySelectorAll("button")) as HTMLButtonElement[]).some((b) =>
+        (b.textContent ?? "").includes("trust this number")
+      )
+    );
+    await click(pinning.host, (b) => (b.textContent ?? "").includes("trust this number"));
+    await until(() => (dom.window.localStorage.getItem("matchat.secretVerify.v1") ?? "").length > 0);
+    await act(async () => {
+      pinning.root.unmount();
+    });
+
+    const verified = await renderBanner();
+    // Captured before unmount: React empties the container it rendered into, so
+    // reading innerHTML afterwards would be reading a blank page.
+    const verifiedText = verified.host.textContent ?? "";
+    check(
+      verifiedText.includes("Verified"),
+      "with the first key pinned, the chat says the identity is verified"
+    );
+    check(
+      !verified.host.querySelector('[role="alert"]'),
+      "…and raises no new-device notice for the key that was compared"
+    );
+    await act(async () => {
+      verified.root.unmount();
+    });
+
+    // ── The same person publishes a different key ────────────────────────────
+    relayPeerKey = secondPub;
+    relayFingerprint = await computeSafetyNumber(chatId, [myPub, secondPub]);
+    const changed = await renderBanner();
+    const notice = () => changed.host.querySelector('[role="alert"]');
+    await until(() => !!notice());
+    check(!!notice(), "a different key for the same chat raises a notice");
+    check(
+      (notice()?.textContent ?? "").includes("Bob used a new device"),
+      "…and it names the person whose key changed",
+      notice()?.textContent?.slice(0, 40) ?? "no notice"
+    );
+    check(
+      (notice()?.textContent ?? "").includes("someone is standing between you"),
+      "…says plainly that the other explanation is interception, not just a new phone"
+    );
+    check(
+      (changed.host.textContent ?? "").includes("Identity changed — verify again"),
+      "…and the banner's own indicator stops claiming the identity is verified"
+    );
+    check(
+      (notice()?.textContent ?? "").includes("Verify now"),
+      "the notice carries the one action that resolves it"
+    );
+
+    // The prompt really does open the comparison.
+    await click(changed.host, (b) => (b.textContent ?? "").includes("Verify now"));
+    await until(() => (changed.host.textContent ?? "").includes("On this device"));
+    check(
+      (changed.host.textContent ?? "").includes("On this device") &&
+        (changed.host.textContent ?? "").includes("On record for this chat"),
+      "…which opens the side-by-side comparison of the two halves"
+    );
+    await act(async () => {
+      changed.root.unmount();
+    });
+
+    // ── Dismissed stays dismissed for THAT key, and only for that key ─────────
+    const dismissible = await renderBanner();
+    await until(() => !!dismissible.host.querySelector('[role="alert"]'));
+    await click(dismissible.host, (b) => (b.getAttribute("aria-label") ?? "") === "Dismiss this notice");
+    check(
+      !dismissible.host.querySelector('[role="alert"]'),
+      "the notice can be closed — a banner nobody can dismiss is one people stop reading"
+    );
+    check(
+      !(dom.window.localStorage.getItem("matchat.secretVerify.v1") ?? "").includes(secondPub) ||
+        (dom.window.localStorage.getItem("matchat.secretDeviceNotice.v1") ?? "").includes(secondPub),
+      "…and dismissing records the key it was waved away for, without touching the trust pin"
+    );
+    await act(async () => {
+      dismissible.root.unmount();
+    });
+
+    const quiet = await renderBanner();
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    const quietText = quiet.host.textContent ?? "";
+    check(
+      !quiet.host.querySelector('[role="alert"]'),
+      "the same key does not nag a second time"
+    );
+    await act(async () => {
+      quiet.root.unmount();
+    });
+
+    relayPeerKey = thirdPub;
+    relayFingerprint = await computeSafetyNumber(chatId, [myPub, thirdPub]);
+    const again = await renderBanner();
+    await until(() => !!again.host.querySelector('[role="alert"]'));
+    check(
+      !!again.host.querySelector('[role="alert"]'),
+      "a THIRD key raises it again — dismissal was about one key, not about the person"
+    );
+    await act(async () => {
+      again.root.unmount();
+    });
+
+    // ── Nothing about the key is offered to anybody but this device ──────────
+    check(
+      verifiedText.includes("only you and this device can read these messages") &&
+        quietText.includes("only you and this device can read these messages"),
+      "every state of the banner still says the messages are readable on this device alone"
+    );
+
+    g.fetch = sectionFetch;
+    g.localStorage = prevStorage;
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

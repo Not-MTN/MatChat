@@ -1,8 +1,45 @@
 "use client";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useSecretIdentity } from "@/lib/chat-queries";
-import { LockIcon, ShieldAlertIcon, ShieldCheckIcon } from "./icons";
+import { LockIcon, ShieldAlertIcon, ShieldCheckIcon, XMini } from "./icons";
 import { SecretVerifySheet } from "./SecretVerifySheet";
+
+/**
+ * Which key a "used a new device" notice was dismissed for, per chat.
+ *
+ * The notice has to be dismissible — a banner nobody can close is a banner
+ * people stop reading — but dismissing it must not be the same as accepting it.
+ * So what is remembered is the exact key that was waved away: the same key stays
+ * quiet, and a THIRD key arriving later raises the notice again. Nothing here
+ * touches the trust pin; only comparing the numbers does that.
+ */
+const DISMISSED_KEY = "matchat.secretDeviceNotice.v1";
+
+function readDismissed(chatId: string): string | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const all = JSON.parse(window.localStorage.getItem(DISMISSED_KEY) ?? "{}") as Record<
+      string,
+      string
+    >;
+    return all[chatId] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDismissed(chatId: string, peerPublicKey: string): void {
+  try {
+    const all = JSON.parse(window.localStorage.getItem(DISMISSED_KEY) ?? "{}") as Record<
+      string,
+      string
+    >;
+    all[chatId] = peerPublicKey;
+    window.localStorage.setItem(DISMISSED_KEY, JSON.stringify(all));
+  } catch {
+    // Nowhere to remember it: the notice simply stays, which is the safe failure.
+  }
+}
 
 /**
  * The strip above a secret chat: what encryption is doing here, and whether the
@@ -45,6 +82,18 @@ export function SecretChatBanner({
   const changed = !!data?.changed;
   const mismatch = data?.state === "mismatch";
   const verified = !!data?.verified;
+  const peerKey = data?.peerPublicKey ?? null;
+  const [dismissed, setDismissed] = useState<string | null>(() => readDismissed(chatId));
+
+  // A key the user already waved away is quiet. A different one is not: this is
+  // the notice that says "the person you verified is not the person holding this
+  // key any more", and it names them, because that is the claim being made.
+  const newDevice = changed && !!peerKey && dismissed !== peerKey;
+  const dismissNotice = useCallback(() => {
+    if (!peerKey) return;
+    writeDismissed(chatId, peerKey);
+    setDismissed(peerKey);
+  }, [chatId, peerKey]);
 
   const indicator = changed
     ? { tone: "danger", label: "Identity changed — verify again", shield: true }
@@ -86,6 +135,46 @@ export function SecretChatBanner({
           {indicator.label}
         </button>
       </div>
+
+      {newDevice ? (
+        /*
+          Not a modal, and not the same line as the pill: a modal is dismissed
+          without being read and a pill is small enough to ignore. This sits
+          under the encryption line, names the person, says plainly what the two
+          possible causes are, and offers the one action that resolves it.
+        */
+        <div
+          role="alert"
+          className="flex items-start gap-2 border-b border-danger/30 bg-danger/10 px-3 py-2 sm:px-6"
+        >
+          <span className="mt-0.5 shrink-0 text-danger">
+            <ShieldAlertIcon size={14} />
+          </span>
+          <p className="min-w-0 flex-1 text-[12px] leading-snug text-ink">
+            <span className="font-semibold text-danger">{peerName} used a new device</span>{" "}
+            <span className="text-mist">
+              — or someone is standing between you. Messages you read now may not be
+              from the person you verified. Compare the new safety number before you
+              trust them.
+            </span>
+          </p>
+          <button
+            type="button"
+            onClick={() => setVerifyOpen(true)}
+            className="shrink-0 rounded-full border border-danger/50 bg-danger/15 px-2.5 py-1 text-[11px] font-semibold text-danger transition hover:brightness-110"
+          >
+            Verify now
+          </button>
+          <button
+            type="button"
+            onClick={dismissNotice}
+            aria-label="Dismiss this notice"
+            className="mt-0.5 shrink-0 text-mist transition-colors hover:text-ink"
+          >
+            <XMini />
+          </button>
+        </div>
+      ) : null}
 
       <SecretVerifySheet
         open={verifyOpen}

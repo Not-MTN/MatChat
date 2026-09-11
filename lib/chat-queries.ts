@@ -420,14 +420,28 @@ export function useSecretChatSession(chatId: string | null, isSecret: boolean): 
  * places that change one (a publish, a re-verify) invalidate this key. Cached for
  * the life of the tab so the banner's indicator does not flicker on every render.
  */
+/**
+ * The chat's identity check: is the safety number this device computes still the
+ * one the user compared and trusted?
+ *
+ * It used to be fetched once and cached forever, which was right for the pin and
+ * wrong for everything else: the counterpart can publish a new key at any
+ * moment — a new phone, a reinstall, or somebody intercepting — and a banner
+ * that never re-reads the relay would keep saying "Verified" about a key that is
+ * no longer in the chat. So it re-checks on a slow interval while the chat is
+ * open and immediately when the tab comes back, which is what turns "the other
+ * person moved to a new device" into a notice within a few minutes instead of
+ * the next time the chat happens to be reopened.
+ */
 export function useSecretIdentity(chatId: string | null, enabled = true) {
   return useQuery({
     queryKey: chatKeys.secretIdentity(chatId ?? ""),
     queryFn: () => import("@/lib/secret-chat").then(({ verifySecretIdentity }) => verifySecretIdentity(chatId!)),
     enabled: !!chatId && enabled,
-    staleTime: Infinity,
+    staleTime: 60_000,
     gcTime: Infinity,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
+    refetchInterval: 5 * 60_000,
     retry: false,
   });
 }

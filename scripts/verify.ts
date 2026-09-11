@@ -108,7 +108,7 @@ import {
   getDraft,
   saveDraft,
 } from "../lib/queries";
-import { pushEnabled, pushNewMessage } from "../lib/push";
+import { fitPushPayload, pushEnabled, pushNewMessage } from "../lib/push";
 import {
   formatSseFrame,
   notifyChat,
@@ -3660,6 +3660,243 @@ async function main() {
     check(
       /\(d\.attachments\?\.length \?\? 0\) === 0/.test(validationSrc),
       "the wire schema lets a timer travel with a message that has no attachment"
+    );
+  }
+
+  // ══ 5z. PER-DEVICE TRUST: WHAT A PIN IS AND WHAT BREAKS IT ══════════════════
+  // Verification is per device on purpose: the private key never leaves the
+  // device that made it, so "I compared this number" is a statement about one
+  // device and cannot be inherited by another. These checks pin a number through
+  // the real trust path, then change the counterpart's key and confirm the pin
+  // stops vouching instead of quietly covering a key nobody compared.
+  section("5z. Per-device trust: a pin vouches for one key pair on one device");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const chatId = crypto.randomUUID();
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const newPair = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const mine = await newPair();
+    const oldPhone = await newPair();
+    const newPhone = await newPair();
+    const myPub = b64(await crypto.subtle.exportKey("raw", mine.publicKey));
+    const oldPub = b64(await crypto.subtle.exportKey("raw", oldPhone.publicKey));
+    const freshPub = b64(await crypto.subtle.exportKey("raw", newPhone.publicKey));
+
+    store.set(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", mine.privateKey)),
+          pub: myPub,
+          published: true,
+        },
+      })
+    );
+
+    let relayedKey = oldPub;
+    // The real relay answers with the number IT derives from the two published
+    // keys, so the stub has to as well: a null fingerprint reads as "not both
+    // keys published yet", which would test nothing here.
+    let relayedNumber = await computeSafetyNumber(chatId, [myPub, oldPub]);
+    const requests: string[] = [];
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requests.push(typeof input === "string" ? input : input.toString());
+      return new Response(
+        JSON.stringify({ chatId, keysPublished: 2, peerPublicKey: relayedKey, fingerprint: relayedNumber }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const { verifySecretIdentity, trustSecretIdentity, invalidateSecretSession } = await import(
+      "../lib/secret-chat"
+    );
+
+    const pinned = await trustSecretIdentity(chatId);
+    check(
+      !!pinned && pinned.peerPublicKey === oldPub && pinned.fingerprint.length === 60,
+      "trusting records the number and the exact key pair it was compared against"
+    );
+    check(
+      (store.get("matchat.secretVerify.v1") ?? "").includes(oldPub),
+      "…and the pin lives in this device's storage, not in a row the server could read"
+    );
+
+    const stillTrusted = await verifySecretIdentity(chatId);
+    check(
+      stillTrusted.verified === true && stillTrusted.changed === false,
+      "while that key is the one in the chat, the pin still vouches for it"
+    );
+
+    // The counterpart moves to a new device: same chat, different key.
+    relayedKey = freshPub;
+    relayedNumber = await computeSafetyNumber(chatId, [myPub, freshPub]);
+    invalidateSecretSession(chatId);
+    const afterChange = await verifySecretIdentity(chatId);
+    check(
+      afterChange.verified === false && afterChange.changed === true,
+      "a second key published for the same chat stops the pin vouching, and says why"
+    );
+    check(
+      afterChange.trusted?.peerPublicKey === oldPub && afterChange.peerPublicKey === freshPub,
+      "…with both halves in hand: the key that was trusted and the one that is there now"
+    );
+    // `mine` and `relayed` are the same derivation of the same key pair, so they
+    // still agree — the warning here is about a key that CHANGED, not about a
+    // relay that lies. What no longer agrees is the number that was trusted.
+    check(
+      !!afterChange.mine &&
+        !!afterChange.relayed &&
+        afterChange.mine.digits === afterChange.relayed.digits &&
+        !!afterChange.trusted &&
+        afterChange.mine.digits !== afterChange.trusted.fingerprint,
+      "this device and the server still derive the same number — it is the trusted one that no longer matches"
+    );
+
+    // The pin is a local fact: trusting it must not have told the server anything.
+    check(
+      requests.every((url) => !url.includes("trust") && !url.includes("verify")),
+      "nothing about the pin is ever sent to the server — it cannot vouch for another device"
+    );
+
+    globalThis.fetch = prevFetch;
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
+  // ══ 5z2. PUSH PREVIEWS FOR SECRET CHATS ═════════════════════════════════════
+  // The lock-screen preview for a secret message stays a fixed label rather than
+  // an encrypted snippet. That is a decision, so it is written down next to the
+  // constant (lib/constants.ts) and guarded here: what these checks actually
+  // protect is the invariant that makes the decision cheap — no key material can
+  // reach the push path, and the worker that shows the notification holds none.
+  section("5z2. Secret push previews stay a label, and no key can reach the push path");
+  {
+    const swSrc = readFileSync(join(process.cwd(), "public/sw.js"), "utf8");
+    check(
+      !/localStorage|indexedDB|caches\.|importScripts/.test(swSrc),
+      "the service worker reads no storage: it cannot hold a chat key"
+    );
+    check(
+      !/crypto\.subtle|deriveKey|deriveBits|AES-GCM/.test(swSrc),
+      "…and runs no crypto, so it could not open an encrypted preview even if one arrived"
+    );
+    check(
+      swSrc.includes("showNotification(title, options)"),
+      "all the worker does with a push is show it and focus the chat on click"
+    );
+
+    for (const file of ["lib/push.ts", "lib/send.ts"]) {
+      const src = readFileSync(join(process.cwd(), file), "utf8");
+      check(
+        !/secret-chat|secret-envelope|secret-attachment/.test(src),
+        `${file} imports nothing from the secret-chat modules — the push path never touches key material`
+      );
+    }
+
+    // What the label is, and that it survives the payload budget untouched: an
+    // encrypted body would be cut mid-string by the same loop that shortens a
+    // long caption, which is one of the reasons the label is a label.
+    check(
+      lastMessagePreview(
+        {
+          id: "m1",
+          content: "the launch is on friday",
+          type: "text",
+          createdAt: new Date(),
+          senderId: "u1",
+          senderName: "Alice",
+          isMine: false,
+          deletedAt: null,
+          isTimed: false,
+        } as never,
+        "secret"
+      ) === SECRET_MESSAGE_PREVIEW,
+      "a secret chat's preview is the same label whatever the message says"
+    );
+    const pushBody = fitPushPayload({
+      title: "Alice",
+      body: SECRET_MESSAGE_PREVIEW,
+      chatId: "c1",
+      tag: "matchat",
+    } as never);
+    check(
+      JSON.parse(pushBody).body === SECRET_MESSAGE_PREVIEW,
+      "…and the label is not something the payload fitter ever has to shorten"
+    );
+
+    const routeSrc = readFileSync(join(process.cwd(), "app/api/messages/route.ts"), "utf8");
+    check(
+      /previewOverride: secret \? SECRET_MESSAGE_PREVIEW : undefined/.test(routeSrc),
+      "the send route hands the fan-out that label instead of the content it was given"
+    );
+  }
+
+  // ══ 5z3. CALLS: STILL DEFERRED, AND PROVABLY SO ══════════════════════════════
+  // Voice/video calling is specified in docs/CALLS.md and deliberately not
+  // built: it needs a TURN server and cross-network testing, and neither exists
+  // here. These checks are not a test of a feature — they are a fence, so the
+  // deferral cannot rot into a half-built media path that fails only for the
+  // users behind a symmetric NAT.
+  section("5z3. Calls remain deferred: inert buttons, no TURN, no half-built media path");
+  {
+    const headerSrc = readFileSync(join(process.cwd(), "components/chat/ChatHeader.tsx"), "utf8");
+    check(
+      /label="Voice call \(unavailable\)"/.test(headerSrc) &&
+        /label="Video call \(unavailable\)"/.test(headerSrc),
+      "the call buttons say they are unavailable rather than pretending to dial"
+    );
+    check(
+      (headerSrc.match(/onNotAvailable\(/g) ?? []).length >= 2 && !/useCall|startCall|CallOverlay/.test(headerSrc),
+      "…and both of them lead to an explanation, not to a call hook"
+    );
+
+    check(
+      !existsSync(join(process.cwd(), "app/api/calls")),
+      "there is no call API: no signals table, no ring, nothing to authorize badly"
+    );
+    check(
+      !existsSync(join(process.cwd(), "components/chat/CallOverlay.tsx")),
+      "…and no call UI waiting for a backend that does not exist"
+    );
+
+    // The only media capture in the app is the recorder, which produces a FILE
+    // that goes through the ordinary (and, in a secret chat, sealed) upload path.
+    const recorder = readFileSync(join(process.cwd(), "components/chat/RecorderBar.tsx"), "utf8");
+    check(
+      recorder.includes("getUserMedia") && !recorder.includes("RTCPeerConnection"),
+      "the recorder captures to a file; nothing in the app opens a peer connection"
+    );
+    const mentionsPeerConnection = (dir: string): boolean =>
+      readdirSync(join(process.cwd(), dir), { withFileTypes: true }).some((entry) => {
+        const rel = join(dir, entry.name);
+        if (entry.isDirectory()) return mentionsPeerConnection(rel);
+        return /\.tsx?$/.test(entry.name) && readFileSync(join(process.cwd(), rel), "utf8").includes("RTCPeerConnection");
+      });
+    const anyPeerConnection = ["app", "components", "lib"].some(mentionsPeerConnection);
+    check(!anyPeerConnection, "no file in app/, components/ or lib/ mentions RTCPeerConnection");
+
+    const envExample = readFileSync(join(process.cwd(), ".env.example"), "utf8");
+    check(
+      !/TURN_URLS|TURN_SHARED_SECRET/.test(envExample),
+      "TURN is not provisioned, which is the stated precondition for building this at all"
+    );
+    const callsDoc = readFileSync(join(process.cwd(), "docs/CALLS.md"), "utf8");
+    check(
+      /\*\*Status: not implemented\.\*\*/.test(callsDoc) && callsDoc.includes("TURN_SHARED_SECRET"),
+      "…and the reason, the schema and the routes it would need are all written down in docs/CALLS.md"
     );
   }
 

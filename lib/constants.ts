@@ -68,7 +68,39 @@ export const MAX_MESSAGE_LENGTH = 4000;
  */
 export const MAX_SECRET_CONTENT_LENGTH = 22_000;
 
-/** The lock-screen / chat-list preview for a message whose plaintext the server never saw. */
+/**
+ * The lock-screen / chat-list preview for a message whose plaintext the server
+ * never saw.
+ *
+ * Why it is a fixed label and not an encrypted preview. The idea was tried on
+ * paper and rejected, for five reasons that all have to be solved at once:
+ *
+ *   1. Only a device can build the preview. The server holds the envelope, so
+ *      the sender's client would have to seal a SECOND ciphertext — one for the
+ *      message, one for its preview — and send both.
+ *   2. It could only ever work in a 1:1 chat. A push body is the same bytes for
+ *      every subscriber, so one ciphertext cannot be addressed to several
+ *      recipients with different keys.
+ *   3. The service worker would have to hold the private key. Decrypting in the
+ *      SW means giving a background process — with no UI, no verification prompt
+ *      and no way to notice a changed key — read access to
+ *      `matchat.secretChatKeys.v1` and the whole ratchet: the chain position, the
+ *      epoch, the checkpoint walk. public/sw.js is deliberately inert today
+ *      (no fetch interception, no storage, no crypto) and scripts/verify.ts
+ *      asserts it stays that way. That is the invariant this would break.
+ *   4. Push payloads are truncated to fit a byte budget (see `fitPushPayload`),
+ *      which cuts the body mid-string and appends an ellipsis — silently
+ *      destroying a ciphertext. The budget logic would have to learn that an
+ *      opaque field cannot be shortened, only dropped.
+ *   5. It puts secret text on a lock screen, which is where a message that
+ *      "the server cannot read" is least wanted.
+ *
+ * The cost of all five is a standing key-holder in the background; the benefit
+ * is a nicer lock screen. So the label stays a label. If this is ever revisited,
+ * the shape that survives 1–4 is a per-recipient preview blob sealed by the
+ * sender and decrypted by the PAGE on notification click, not by the SW — which
+ * is a different feature (a preview after unlock) and not this one.
+ */
 export const SECRET_MESSAGE_PREVIEW = "\u{1F512} Secret message";
 
 /* ── Groups ──────────────────────────────────────────────────────────────── */

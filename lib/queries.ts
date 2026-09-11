@@ -1,5 +1,22 @@
 import { logger } from "@/lib/log";
-import { and, asc, desc, eq, gt, ilike, inArray, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gt,
+  gte,
+  ilike,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { randomBytes } from "crypto";
 import {
@@ -8,15 +25,19 @@ import {
   chats,
   chatInvites,
   chatParticipants,
+  drafts,
   messageViews,
+  messageEdits,
   contacts,
   loginEvents,
   messages,
   pushSubscriptions,
   reactions,
+  secretChatKeys,
   sessions,
   userSettings,
   users,
+  type DraftAttachment,
 } from "@/db/schema";
 
 /**
@@ -70,6 +91,7 @@ import type {
   UserPrivacy,
 } from "@/lib/chat-format";
 import { DEFAULT_PRIVACY } from "@/lib/chat-format";
+import { plainTextOf } from "@/lib/message-entities";
 import {
   INVITE_CODE_BYTES,
   LAST_MESSAGE_PREVIEW_CHARS,
@@ -77,6 +99,9 @@ import {
   MAX_INVITES_PER_CHAT,
   MAX_PINNED_CHATS,
   PRESENCE_ONLINE_THRESHOLD_MS,
+  SAVED_CHAT_NAME,
+  SAVED_CHAT_TYPE,
+  SECRET_CHAT_TYPE,
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
 import { deleteObject, errorChainText, objectKeyUploader } from "@/lib/storage";
@@ -376,7 +401,11 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
 
   if (rows.length === 0) return [];
 
-  const directIds = rows.filter((r) => r.type === "direct").map((r) => r.id);
+  // Secret chats resolve their counterpart exactly like DMs do (the title is
+  // the other person), so they share the peer lookup.
+  const directIds = rows
+    .filter((r) => r.type === "direct" || r.type === SECRET_CHAT_TYPE)
+    .map((r) => r.id);
   const peers = new Map<string, ChatPeer>();
 
   // Member/subscriber counts for groups & channels (so the list can render
@@ -470,7 +499,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     isMuted: r.isMuted,
     isArchived: r.isArchived,
     folder: r.folder,
-    memberCount: r.type === "direct" ? null : groupCounts.get(r.id) ?? 0,
+    memberCount: r.type === "direct" || r.type === "saved" || r.type === SECRET_CHAT_TYPE ? null : groupCounts.get(r.id) ?? 0,
     peer: peers.get(r.id) ?? null,
     unreadCount: unread.get(r.id) ?? 0,
     lastReadAt: r.lastReadAt?.toISOString() ?? null,
@@ -1234,6 +1263,17 @@ export async function leaveChat(db: Db, chatId: string, userId: string): Promise
     .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
     .limit(1);
   if (!row) return false;
+
+  // Saved Messages cannot be left: it is a per-user chat, not a room, and the
+  // only member IS the user. Refusing here (the one chokepoint) is what keeps
+  // the dedicated sidebar row from ever pointing at a chat that was "removed".
+  const [chat] = await db
+    .select({ type: chats.type })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  if (chat?.type === SAVED_CHAT_TYPE) return false;
+
   await db.delete(chatParticipants).where(eq(chatParticipants.id, row.id));
   return true;
 }
@@ -1257,6 +1297,148 @@ export async function createDirectChat(db: Db, userA: string, userB: string): Pr
   ]);
 
   return chat.id;
+}
+
+/**
+ * The existing secret chat between two people, if one exists.
+ *
+ * A secret chat is a 1:1 room (type "secret") whose content is end-to-end
+ * encrypted. One per pair, like a DM: the lookup is the same pairwise
+ * membership scan `findDirectChat` uses, scoped to the secret type.
+ */
+export async function findSecretChat(db: Db, userA: string, userB: string): Promise<string | null> {
+  const participantChats = (userId: string) =>
+    db
+      .select({ chatId: chatParticipants.chatId })
+      .from(chatParticipants)
+      .where(eq(chatParticipants.userId, userId));
+
+  const [row] = await db
+    .select({ id: chats.id })
+    .from(chats)
+    .where(
+      and(
+        eq(chats.type, SECRET_CHAT_TYPE),
+        inArray(chats.id, participantChats(userA)),
+        inArray(chats.id, participantChats(userB))
+      )
+    )
+    .limit(1);
+
+  return row?.id ?? null;
+}
+
+/**
+ * Create a secret chat between two people.
+ *
+ * Structurally a DM with a different type: both participants are added
+ * immediately, so the chat appears in the counterpart's list and their client
+ * can publish a key and start reading. No name, no member count — the peer
+ * resolves the title exactly like a direct chat does.
+ */
+export async function createSecretChat(db: Db, userA: string, userB: string): Promise<string> {
+  const [chat] = await db
+    .insert(chats)
+    .values({ type: SECRET_CHAT_TYPE, createdBy: userA })
+    .returning({ id: chats.id });
+
+  await db.insert(chatParticipants).values([
+    { chatId: chat.id, userId: userA, role: "member" },
+    { chatId: chat.id, userId: userB, role: "member" },
+  ]);
+
+  return chat.id;
+}
+
+/** Whether a chat is a secret chat (no membership implied). */
+export async function isSecretChat(db: Db, chatId: string): Promise<boolean> {
+  const [row] = await db.select({ type: chats.type }).from(chats).where(eq(chats.id, chatId)).limit(1);
+  return row?.type === SECRET_CHAT_TYPE;
+}
+
+/**
+ * Record (or replace) this user's public key half for a secret chat.
+ *
+ * The public key is the only secret-chat material the server ever holds, and it
+ * is public by definition — this write is an upsert on the composite primary
+ * key, so a re-publish (new device, rotated key) overwrites rather than stacks.
+ */
+export async function upsertSecretKey(db: Db, chatId: string, userId: string, publicKey: string): Promise<void> {
+  await db
+    .insert(secretChatKeys)
+    .values({ chatId, userId, publicKey, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: [secretChatKeys.chatId, secretChatKeys.userId],
+      set: { publicKey, updatedAt: new Date() },
+    });
+}
+
+/**
+ * The public keys of every participant of a secret chat, keyed by user id.
+ *
+ * Callers must have checked membership first; the response only carries public
+ * keys, which is all a client needs to derive the shared AES key.
+ */
+export async function listSecretChatKeys(db: Db, chatId: string): Promise<Map<string, string>> {
+  const rows = await db
+    .select({ userId: secretChatKeys.userId, publicKey: secretChatKeys.publicKey })
+    .from(secretChatKeys)
+    .where(eq(secretChatKeys.chatId, chatId));
+
+  const out = new Map<string, string>();
+  for (const r of rows) out.set(r.userId, r.publicKey);
+  return out;
+}
+
+/**
+ * The caller's Saved Messages chat, created on first use.
+ *
+ * A one-participant chat (the owner is the only member) where a user keeps
+ * notes, links and forwarded media for themselves. It is an ordinary chat in
+ * every respect — messages, forwards, search and export all work — except that
+ * it has no counterpart, so it never shows presence, typing or read receipts.
+ *
+ * Idempotent by construction. The partial unique index `saved_chats_owner_idx`
+ * (migration 0029) makes the insert the single chokepoint: two racing calls
+ * both attempt the insert, exactly one wins, and both re-select the winner —
+ * the same shape as a message-send replay. `existed` tells the caller whether
+ * this invocation created the chat or found an existing one.
+ */
+export async function ensureSavedChat(
+  db: Db,
+  userId: string
+): Promise<{ id: string; existed: boolean }> {
+  const existing = await db
+    .select({ id: chats.id })
+    .from(chats)
+    .where(and(eq(chats.type, SAVED_CHAT_TYPE), eq(chats.createdBy, userId)))
+    .limit(1);
+
+  if (existing[0]) {
+    // Heal the participant row if it was ever lost (e.g. a stray "leave"),
+    // because the saved chat is unreachable without it.
+    await db
+      .insert(chatParticipants)
+      .values({ chatId: existing[0].id, userId, role: "owner" })
+      .onConflictDoNothing();
+    return { id: existing[0].id, existed: true };
+  }
+
+  const inserted = await db
+    .insert(chats)
+    .values({ type: SAVED_CHAT_TYPE, name: SAVED_CHAT_NAME, createdBy: userId })
+    .onConflictDoNothing()
+    .returning({ id: chats.id });
+
+  // Lost the race to a concurrent creation: fall through to the winner.
+  if (inserted.length === 0) return ensureSavedChat(db, userId);
+
+  await db.insert(chatParticipants).values({
+    chatId: inserted[0].id,
+    userId,
+    role: "owner",
+  });
+  return { id: inserted[0].id, existed: false };
 }
 
 /** Membership check used to authorize message reads and writes. */
@@ -1911,12 +2093,49 @@ export type MessageSearchHit = {
 };
 
 /**
+ * Extra constraints a message search can carry. Every one of them is applied in
+ * SQL through the same membership join as the text term, so no filter widens the
+ * scope past the viewer's own chats.
+ */
+export type MessageSearchFilters = {
+  /** Sender: matches username, name or display name (case-insensitive substring). */
+  from?: string;
+  /** Attachment kind every hit must carry. */
+  has?: "photo" | "video" | "voice" | "file" | "link";
+  /** Only messages sent at or after this ISO timestamp (inclusive). */
+  after?: string;
+  /** Only messages sent at or before this ISO timestamp (inclusive). */
+  before?: string;
+};
+
+/**
+ * The SQL for one `has:` attachment filter. `link` is special: previews are
+ * rendered client-side from the message text, so the text is the only place to
+ * look; every other kind is a row in `attachments`.
+ */
+function hasAttachment(db: Db, kind: NonNullable<MessageSearchFilters["has"]>) {
+  if (kind === "link") {
+    // `~*` is case-insensitive regex; `https?` so bare `http` links still count.
+    return sql`${messages.content} ~* 'https?://'`;
+  }
+  // A video bubble is stored as either "video" or "video_message".
+  const types = kind === "video" ? ["video", "video_message"] : [kind];
+  return exists(
+    db
+      .select({ one: sql`1` })
+      .from(attachments)
+      .where(and(eq(attachments.messageId, messages.id), inArray(attachments.type, types)))
+  );
+}
+
+/**
  * Full-text-ish search across the messages of every chat the viewer is in.
  *
  * AUTHORIZATION IS THE WHOLE POINT: the query joins through chat_participants
  * for THIS viewer, so a chat they do not belong to can never contribute a row.
  * There is no chatId parameter to forge and no post-filtering in JS that could
- * be skipped — the membership join is the filter.
+ * be skipped — the membership join is the filter, and the filters below only
+ * ever narrow it.
  *
  * Deleted messages are excluded (a tombstone has no content to match, and
  * surfacing one would leak text the sender retracted).
@@ -1932,13 +2151,50 @@ export async function searchMessages(
   db: Db,
   viewerId: string,
   query: string,
-  limit: number = DEFAULT_SEARCH_RESULTS
+  limit: number = DEFAULT_SEARCH_RESULTS,
+  filters: MessageSearchFilters = {}
 ): Promise<MessageSearchHit[]> {
   const term = escapeLike(query.trim());
-  if (term.length < MIN_SEARCH_QUERY) return [];
+  const from = escapeLike((filters.from ?? "").trim());
+
+  // A search needs at least one thing to look for — a text term, a sender, an
+  // attachment kind or a date. With none of those it is the "typed nothing"
+  // case and answers nothing, the same convention as the too-short term below.
+  const hasTerm = term.length >= MIN_SEARCH_QUERY;
+  const hasFrom = from.length >= MIN_SEARCH_QUERY;
+  if (!hasTerm && !hasFrom && !filters.has && !filters.after && !filters.before) return [];
 
   const capped = normalizeLimit(limit, DEFAULT_SEARCH_RESULTS, MAX_SEARCH_RESULTS);
   const pattern = `%${term}%`;
+  const fromPattern = `%${from}%`;
+
+  const conditions = [
+    isNull(messages.deletedAt),
+    // Secret chats hold ciphertext, not text: nothing in them can match a
+    // plaintext term, and surfacing a ciphertext blob as a "result" would be a
+    // lie with a lock on it. They are excluded wholesale rather than matched.
+    ne(chats.type, SECRET_CHAT_TYPE),
+    hasTerm ? ilike(messages.content, pattern) : undefined,
+    hasFrom
+      ? or(
+          ilike(users.username, fromPattern),
+          ilike(users.name, fromPattern),
+          ilike(users.displayName, fromPattern)
+        )
+      : undefined,
+    filters.has ? hasAttachment(db, filters.has) : undefined,
+    filters.after ? gte(messages.createdAt, new Date(filters.after)) : undefined,
+    filters.before ? lte(messages.createdAt, new Date(filters.before)) : undefined,
+    // A timed message whose caption is still sealed stays out of the
+    // results for everybody but its sender. Matching it here would leak
+    // precisely the text the locked bubble is withholding — and the sender
+    // is exempt for the same reason they can see their own media.
+    or(
+      isNull(messages.timedSeconds),
+      isNotNull(messages.timedOpenedAt),
+      eq(messages.senderId, viewerId)
+    ),
+  ];
 
   const rows = await db
     .select({
@@ -1962,21 +2218,7 @@ export async function searchMessages(
     )
     .innerJoin(chats, eq(chats.id, messages.chatId))
     .innerJoin(users, eq(users.id, messages.senderId))
-    .where(
-      and(
-        isNull(messages.deletedAt),
-        ilike(messages.content, pattern),
-        // A timed message whose caption is still sealed stays out of the
-        // results for everybody but its sender. Matching it here would leak
-        // precisely the text the locked bubble is withholding — and the sender
-        // is exempt for the same reason they can see their own media.
-        or(
-          isNull(messages.timedSeconds),
-          isNotNull(messages.timedOpenedAt),
-          eq(messages.senderId, viewerId)
-        )
-      )
-    )
+    .where(and(...conditions))
     .orderBy(desc(messages.createdAt), desc(messages.id))
     .limit(capped);
 
@@ -2020,7 +2262,10 @@ export async function searchMessages(
       peerUsername: peer?.username ?? null,
       peerDisplayName: peer?.displayName ?? peer?.name ?? null,
       peerImage: peer?.image ?? null,
-      content: r.content ?? "",
+      // Markers stripped and spoiler content replaced: the result row renders
+      // the match without the reveal interaction, so `||hidden||` must not show
+      // through it the way the message bubble does.
+      content: plainTextOf(r.content ?? ""),
       createdAt: r.createdAt.toISOString(),
       senderId: r.senderId,
       senderName: r.senderName,
@@ -2290,12 +2535,94 @@ export async function updateMessageContent(
   const existing = await getMessageForUser(db, messageId, userId);
   if (!existing || existing.senderId !== userId || existing.deletedAt) return null;
 
+  // Remember the version this edit replaces, so nothing is overwritten without
+  // being recalled first. A no-op edit records nothing.
+  if (existing.content != null && existing.content !== content) {
+    await db.insert(messageEdits).values({ messageId, editorId: userId, content: existing.content });
+  }
+
   await db
     .update(messages)
     .set({ content, editedAt: new Date() })
     .where(and(eq(messages.id, messageId), eq(messages.senderId, userId)));
 
   return getMessageForUser(db, messageId, userId);
+}
+
+/** One historical version of a message, oldest first in the returned list. */
+export type MessageEditRow = {
+  id: string;
+  /** The text this edit replaced — the version immediately before it. */
+  content: string;
+  createdAt: string;
+  editorName: string | null;
+  editorUsername: string | null;
+};
+
+/**
+ * The edit history of a text message, oldest first, for any participant of its
+ * chat. Returns null when the message is deleted (history dies with it) or when
+ * the viewer is not a participant — collapsed, so a stranger cannot use the
+ * difference to probe message ids.
+ */
+export async function listMessageEdits(
+  db: Db,
+  messageId: string,
+  userId: string
+): Promise<MessageEditRow[] | null> {
+  const existing = await getMessageForUser(db, messageId, userId);
+  if (!existing || existing.deletedAt) return null;
+
+  const rows = await db
+    .select({
+      id: messageEdits.id,
+      content: messageEdits.content,
+      createdAt: messageEdits.createdAt,
+      editorName: users.name,
+      editorUsername: users.username,
+    })
+    .from(messageEdits)
+    .innerJoin(users, eq(users.id, messageEdits.editorId))
+    .where(eq(messageEdits.messageId, messageId))
+    .orderBy(asc(messageEdits.createdAt), asc(messageEdits.id));
+
+  return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
+}
+
+/**
+ * Restore an older version of your own message.
+ *
+ * Restoring is the same operation as editing: the version being displaced is
+ * snapshotted first, then `content` is set to the chosen old text. So a restore
+ * is itself recorded in the history, and no text is ever overwritten without
+ * being remembered. Returns the refreshed message row, or null when the edit is
+ * not found, the message is deleted, or the caller is not its sender.
+ */
+export async function restoreMessageEdit(
+  db: Db,
+  editId: string,
+  userId: string
+): Promise<MessageRow | null> {
+  const [edit] = await db
+    .select({ id: messageEdits.id, messageId: messageEdits.messageId, content: messageEdits.content })
+    .from(messageEdits)
+    .where(eq(messageEdits.id, editId))
+    .limit(1);
+  if (!edit) return null;
+
+  const existing = await getMessageForUser(db, edit.messageId, userId);
+  if (!existing || existing.senderId !== userId || existing.deletedAt) return null;
+
+  if (existing.content != null) {
+    await db.insert(messageEdits).values({ messageId: edit.messageId, editorId: userId, content: existing.content });
+  }
+
+  await db
+    .update(messages)
+    .set({ content: edit.content, editedAt: new Date() })
+    .where(and(eq(messages.id, edit.messageId), eq(messages.senderId, userId)));
+
+  return getMessageForUser(db, edit.messageId, userId);
 }
 
 export async function softDeleteMessage(
@@ -3410,8 +3737,9 @@ export async function mayPostInChat(
   // not deletion, and unblocking restores the conversation), so the check has
   // to happen on write rather than by removing membership. Group chats are
   // deliberately unaffected: blocking is a personal boundary, not a veto over
-  // shared rooms — Telegram behaves the same way.
-  if (type === "direct") {
+  // shared rooms — Telegram behaves the same way. Secret chats are one-to-one
+  // too, so the same boundary applies to them.
+  if (type === "direct" || type === SECRET_CHAT_TYPE) {
     const peer = await directChatPeer(db, chatId, userId);
     if (peer) {
       const relation = await canInteractWithUser(db, userId, peer);
@@ -3419,6 +3747,11 @@ export async function mayPostInChat(
       if (relation === "blocked-by") return "blocked-by";
     }
   }
+
+  // Saved Messages needs no further rule: the only participant is the owner,
+  // and the membership check above has already excluded everyone else. Made
+  // explicit so the intent is documented rather than arriving by fallthrough.
+  if (type === "saved") return "ok";
 
   return "ok";
 }
@@ -3794,7 +4127,7 @@ export async function listMessagesAround(
 
 export type ForwardOutcome =
   | { ok: true; delivered: { chatId: string; message: MessageRow }[] }
-  | { ok: false; reason: "source-forbidden" | "source-not-found" | "source-timed" | "target-forbidden" };
+  | { ok: false; reason: "source-forbidden" | "source-not-found" | "source-timed" | "source-secret" | "target-forbidden" };
 
 /**
  * Copy a message into one or more other chats.
@@ -3826,6 +4159,13 @@ export async function forwardMessage(
   if (source.timedSeconds) return { ok: false, reason: "source-timed" };
   if (!(await isParticipant(db, source.chatId, senderId))) {
     return { ok: false, reason: "source-forbidden" };
+  }
+
+  // A secret message is ciphertext on the server: forwarding it into an
+  // ordinary chat would copy a blob nobody there can read (and would leak the
+  // envelope out of the room it is bound to). Refused, not silently degraded.
+  if (await isSecretChat(db, source.chatId)) {
+    return { ok: false, reason: "source-secret" };
   }
 
   const targets = [...new Set(targetChatIds)];
@@ -4098,6 +4438,78 @@ export async function setChatFolder(db: Db, chatId: string, userId: string, fold
   if (!row) return false;
   await db.update(chatParticipants).set({ folder }).where(eq(chatParticipants.id, row.id));
   return true;
+}
+
+/** What a draft is when it is read back: text, an optional reply quote, and uploads. */
+export type DraftState = {
+  content: string;
+  replyToId: string | null;
+  attachments: DraftAttachment[];
+};
+
+/**
+ * The caller's un-sent composer text for one chat, or null when there is none.
+ *
+ * A draft is scoped to the owner alone — it is never shown to the other
+ * participant — so the lookup is `(user, chat)` with no membership condition to
+ * satisfy: a draft for a chat you have left is still your own scratch, and it
+ * dies with the chat via the FK cascade.
+ */
+export async function getDraft(db: Db, userId: string, chatId: string): Promise<DraftState | null> {
+  const [row] = await db
+    .select({ content: drafts.content, replyToId: drafts.replyToId, attachments: drafts.attachments })
+    .from(drafts)
+    .where(and(eq(drafts.userId, userId), eq(drafts.chatId, chatId)))
+    .limit(1);
+  if (!row) return null;
+  return {
+    content: row.content ?? "",
+    replyToId: row.replyToId ?? null,
+    // A malformed JSON array can never come from the API (it is validated on
+    // write), but a defensive filter keeps a hand-edited row from crashing the
+    // composer that reads it.
+    attachments: Array.isArray(row.attachments)
+      ? row.attachments.filter((a): a is DraftAttachment => !!a && typeof a.url === "string" && !!a.type)
+      : [],
+  };
+}
+
+/**
+ * Upsert the caller's draft for a chat, or clear it when it is empty.
+ *
+ * "Empty" means no text, no reply quote and no attachment — a draft that holds
+ * only a quote or only a photo is still a draft, so clearing cannot key off the
+ * text alone. The upsert is the autosave's whole concurrency story: two devices
+ * typing in the same chat race harmlessly, last write wins, and there is never
+ * more than one row per (user, chat) thanks to `drafts_owner_chat_idx`.
+ *
+ * Attachment lifetimes are the caller's job: this writes the metadata verbatim,
+ * and the route renews the matching upload intents (`retainDraftObjects`) after
+ * a successful save. Keeping that renewal out of the query layer avoids a
+ * queries → uploads → queries import cycle.
+ */
+export async function saveDraft(
+  db: Db,
+  userId: string,
+  chatId: string,
+  draft: { content: string; replyToId?: string | null; attachments?: DraftAttachment[] }
+): Promise<"saved" | "cleared"> {
+  const content = draft.content ?? "";
+  const replyToId = draft.replyToId ?? null;
+  const attachments = draft.attachments ?? [];
+
+  if (!content.trim() && !replyToId && attachments.length === 0) {
+    await db.delete(drafts).where(and(eq(drafts.userId, userId), eq(drafts.chatId, chatId)));
+    return "cleared";
+  }
+  await db
+    .insert(drafts)
+    .values({ userId, chatId, content, replyToId, attachments, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: [drafts.userId, drafts.chatId],
+      set: { content, replyToId, attachments, updatedAt: new Date() },
+    });
+  return "saved";
 }
 
 export async function getTwoStepHash(db: Db, userId: string): Promise<string | null> {

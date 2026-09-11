@@ -1068,6 +1068,289 @@ async function main() {
     g.fetch = realFetch;
   }
 
+  // ══ 8b. MESSAGE SEARCH FILTERS ══════════════════════════════════════════════
+  section("8b. Message search filters (media kind, sender)");
+
+  {
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { Providers } = await import("../components/providers");
+    const { SEARCH_DEBOUNCE_MS } = await import("../lib/constants");
+
+    const searchUrls: string[] = [];
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string) => {
+      const u = String(url);
+      if (u.startsWith("/api/search/messages")) {
+        searchUrls.push(u);
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    }) as unknown as typeof fetch;
+
+    const sidebar = await render(
+      el(
+        Providers,
+        null,
+        el(ChatListSidebar, {
+          chats: [],
+          onSelect: () => {},
+          onOpen: () => {},
+          onNewChat: () => {},
+          onMenu: () => {},
+          onMyProfile: () => {},
+        })
+      )
+    );
+
+    const setInput = (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        "value"
+      )!.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    };
+    const settle = async () => {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, SEARCH_DEBOUNCE_MS + 50));
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    };
+
+    const searchBox = sidebar.host.querySelector("input") as HTMLInputElement;
+    await act(async () => {
+      setInput(searchBox, "harbour");
+    });
+    await settle();
+
+    check(
+      (sidebar.host.textContent ?? "").includes("Photos"),
+      "the media-kind filter chips appear while message search is active"
+    );
+
+    const chip = (label: string) =>
+      Array.from(sidebar.host.querySelectorAll("button")).find(
+        (b) => (b.textContent ?? "").trim() === label
+      );
+    const photoChip = chip("Photos");
+    check(!!photoChip, "Photos is offered as a filter chip");
+    await act(async () => {
+      photoChip!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    await settle();
+    check(
+      searchUrls.some((u) => u.includes("has=photo")),
+      "tapping the Photos chip adds has=photo to the search request",
+      searchUrls[searchUrls.length - 1] ?? ""
+    );
+
+    const fromInput = sidebar.host.querySelector(
+      'input[aria-label="Filter by sender"]'
+    ) as HTMLInputElement | null;
+    check(!!fromInput, "the sender filter box is present");
+    await act(async () => {
+      setInput(fromInput!, "ana");
+    });
+    await settle();
+    check(
+      searchUrls.some((u) => u.includes("from=ana")),
+      "typing in the sender box adds from=ana to the request",
+      searchUrls[searchUrls.length - 1] ?? ""
+    );
+
+    const clear = Array.from(sidebar.host.querySelectorAll("button")).find(
+      (b) => b.getAttribute("aria-label") === "Clear filters"
+    );
+    check(!!clear, "an active filter shows a Clear control");
+    await act(async () => {
+      clear!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    // Clearing is observable on the controls themselves — the same key the query
+    // returns to is already cached from before the filters were set, so the
+    // assertion is on state, not on a fresh network request.
+    const senderBox = sidebar.host.querySelector(
+      'input[aria-label="Filter by sender"]'
+    ) as HTMLInputElement;
+    check(senderBox.value === "", "Clear empties the sender box");
+    const photosAfter = Array.from(sidebar.host.querySelectorAll("button")).find(
+      (b) => (b.textContent ?? "").trim() === "Photos"
+    );
+    check(
+      photosAfter?.getAttribute("aria-pressed") === "false",
+      "Clear unpresses the media-kind chip"
+    );
+    check(
+      !Array.from(sidebar.host.querySelectorAll("button")).some(
+        (b) => b.getAttribute("aria-label") === "Clear filters"
+      ),
+      "Clear removes itself once no filter is active"
+    );
+
+    await act(async () => {
+      sidebar.root.unmount();
+    });
+    g.fetch = realFetch;
+  }
+
+  // ══ 8c. SAVED MESSAGES ROW ══════════════════════════════════════════════════
+  section("8c. Saved Messages row");
+
+  {
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { Providers } = await import("../components/providers");
+
+    // A brand-new account has no saved chat yet: tapping the row must create it
+    // and select the returned id.
+    const savedCalls: string[] = [];
+    let selected: string | null = null;
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.startsWith("/api/saved")) {
+        savedCalls.push(init?.method ?? "GET");
+        return { ok: true, status: 200, json: async () => ({ id: "saved-1", existed: false }) };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    }) as unknown as typeof fetch;
+
+    const sidebar = await render(
+      el(
+        Providers,
+        null,
+        el(ChatListSidebar, {
+          chats: [],
+          onSelect: (id: string) => {
+            selected = id;
+          },
+          onOpen: () => {},
+          onNewChat: () => {},
+          onMenu: () => {},
+          onMyProfile: () => {},
+        })
+      )
+    );
+
+    const savedRow = Array.from(sidebar.host.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("Saved Messages")
+    );
+    check(!!savedRow, "a Saved Messages row is always present");
+    await act(async () => {
+      savedRow!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    check(
+      savedCalls.some((m) => m === "POST") && selected === "saved-1",
+      "tapping Saved Messages creates it and opens it",
+      JSON.stringify({ calls: savedCalls, selected })
+    );
+
+    await act(async () => {
+      sidebar.root.unmount();
+    });
+    g.fetch = realFetch;
+
+    // Once it exists, the saved chat is selected directly — no creation call —
+    // and it never appears inside the regular chat list.
+    const savedChat = {
+      id: "saved-9",
+      type: "saved",
+      name: "Saved Messages",
+      image: null,
+      lastMessageAt: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      isPinned: null,
+      pinnedOrder: null,
+      isMuted: null,
+      isArchived: null,
+      folder: null,
+      memberCount: null,
+      createdBy: "me",
+      peer: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      othersReadAt: null,
+      receiptsVisible: false,
+    };
+    const dm = {
+      ...savedChat,
+      id: "dm-1",
+      type: "direct",
+      name: null,
+      peer: {
+        id: "peer-1",
+        username: "ana",
+        name: "Ana",
+        displayName: null,
+        image: null,
+        bio: null,
+        isOnline: false,
+        lastSeen: null,
+      },
+    };
+
+    const savedCreateCalls: string[] = [];
+    let selected2: string | null = null;
+    g.fetch = (async (url: string) => {
+      if (String(url).startsWith("/api/saved")) savedCreateCalls.push(String(url));
+      return { ok: true, status: 200, json: async () => [] };
+    }) as unknown as typeof fetch;
+
+    const sidebar2 = await render(
+      el(
+        Providers,
+        null,
+        el(ChatListSidebar, {
+          chats: [savedChat, dm],
+          onSelect: (id: string) => {
+            selected2 = id;
+          },
+          onOpen: () => {},
+          onNewChat: () => {},
+          onMenu: () => {},
+          onMyProfile: () => {},
+        })
+      )
+    );
+
+    const row2 = Array.from(sidebar2.host.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("Saved Messages")
+    );
+    await act(async () => {
+      row2!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    check(selected2 === "saved-9", "an existing saved chat opens directly");
+    check(
+      savedCreateCalls.length === 0,
+      "an existing saved chat does not re-create itself"
+    );
+
+    // The saved chat must not duplicate inside the regular chat list: the only
+    // "Saved Messages" row is the dedicated one, and the DM still renders.
+    const text = sidebar2.host.textContent ?? "";
+    const savedRows = Array.from(sidebar2.host.querySelectorAll("button")).filter((b) =>
+      (b.textContent ?? "").includes("Saved Messages")
+    );
+    check(savedRows.length === 1, "Saved Messages appears exactly once (the dedicated row)");
+    check(text.includes("Ana"), "the ordinary chats still render below it");
+
+    await act(async () => {
+      sidebar2.root.unmount();
+    });
+    g.fetch = realFetch;
+  }
+
   // ══ 9. MESSAGE ENTITIES ═════════════════════════════════════════════════════
   section("9. Mention and hashtag rendering");
 
@@ -1816,6 +2099,12 @@ async function main() {
       new URL("../components/chat/ChatWindow.tsx", import.meta.url),
       "utf8"
     );
+    // The header (and its call affordances) were extracted to ChatHeader.tsx;
+    // the honesty checks now read both the header and the toast text.
+    const headerSrc = readFileSync(
+      new URL("../components/chat/ChatHeader.tsx", import.meta.url),
+      "utf8"
+    );
 
     // Phase 13 concluded that 1:1 WebRTC cannot be delivered honestly on this
     // stack yet: signalling has no cross-instance payload path, and there is no
@@ -1831,12 +2120,12 @@ async function main() {
       "…they state plainly that calling is unavailable in this build"
     );
     check(
-      windowSrc.includes('label="Voice call (unavailable)"') &&
-        windowSrc.includes('label="Video call (unavailable)"'),
+      headerSrc.includes('label="Voice call (unavailable)"') &&
+        headerSrc.includes('label="Video call (unavailable)"'),
       "the unavailability is in the accessible name, not only the toast"
     );
     check(
-      windowSrc.includes('{chat?.type === "direct" && ('),
+      headerSrc.includes('{chat?.type === "direct" && ('),
       "call buttons appear only in direct chats, never in groups or channels"
     );
 
@@ -4755,6 +5044,84 @@ async function main() {
       mediaBody.length > 0 && !/useUndoGate|undoPending/.test(mediaBody),
       "…and the media path does not grow its own copy of the gate",
       "two undo windows means two countdowns on one send"
+    );
+  }
+
+  // ══ 35. SECRET CHATS IN THE UI ══════════════════════════════════════════════
+  // The client is where the plaintext lives, so the UI has to be the part that
+  // refuses to send a secret chat's content anywhere unencrypted. These checks
+  // read the actual source of the components, the same way the undo-window
+  // checks above do — what matters is what a user can *do*, and that only the
+  // source can prove.
+  section("35. Secret chats: encrypted send, sealed previews, no unencrypted leaks");
+  {
+    const chatWindow = readFileSync("components/chat/ChatWindow.tsx", "utf8");
+    const messageList = readFileSync("components/chat/MessageList.tsx", "utf8");
+    const profileModal = readFileSync("components/profile/ContactProfileModal.tsx", "utf8");
+    const chatList = readFileSync("components/chat/ChatList.tsx", "utf8");
+    const secretChat = readFileSync("lib/secret-chat.ts", "utf8");
+
+    // The send path encrypts on-device before the wire, and holds the words back
+    // for the optimistic bubble via `secretText`.
+    check(
+      chatWindow.includes("encryptSecretText(chatId, content)") &&
+        chatWindow.includes("secretText: content") &&
+        chatWindow.includes("content: envelope"),
+      "a secret send encrypts on the device and ships only the envelope"
+    );
+    check(
+      secretChat.includes("deriveBits({ name: \"X25519\"") &&
+        secretChat.includes("name: \"HKDF\"") &&
+        secretChat.includes("name: \"AES-GCM\"") &&
+        secretChat.includes("additionalData: enc.encode(chatId)"),
+      "the client crypto is X25519 → HKDF → AES-256-GCM with the chat id as AAD"
+    );
+    // The plaintext never reaches the server's draft store: drafts are disabled
+    // for secret chats.
+    check(
+      chatWindow.includes("chat?.type === \"secret\" ? null : chatId"),
+      "a secret chat does not autosave its draft to the server"
+    );
+    // The banner tells the user the chat is encrypted, and which way it is going.
+    check(
+      chatWindow.includes("End-to-end encrypted") && chatWindow.includes("waiting for the other person's key"),
+      "the chat shows the end-to-end-encrypted banner and the waiting state"
+    );
+    // Link previews would send URLs to the server: suppressed in secret chats.
+    check(
+      messageList.includes("!secret ? <LinkPreviewCards") || /!secret && message\.content \? <LinkPreviewCards/.test(messageList),
+      "link previews are suppressed in secret chats (no URL leaves the device)"
+    );
+    // The composer offers no attachment or recording path in a secret chat.
+    check(
+      /!isSecret && \(\s*<button\s+ref=\{attachBtnRef\}/.test(chatWindow) &&
+        /!isSecret && \(\s*<button\s+type=\"button\"/.test(chatWindow),
+      "a secret chat hides the attach button and the voice/video recorder"
+    );
+    check(
+      chatWindow.includes("if (isSecret) return;") || chatWindow.includes("Secret chats only support text messages"),
+      "a secret chat refuses pasted files and hosted stickers/GIFs"
+    );
+    // The message ⋯ menu and the bulk bar hide forward/edit for secret chats.
+    check(
+      chatWindow.includes("!isSecret && (") && chatWindow.includes("Secret messages can't be forwarded"),
+      "forward and edit are hidden for secret messages, with an explanatory note"
+    );
+    // The chat list shows a lock beside the title.
+    check(
+      chatList.includes("c.type === \"secret\" ? <LockGlyph /> : null"),
+      "the chat list marks secret chats with a lock glyph"
+    );
+    // The profile sheet is the entry point for starting one.
+    check(
+      profileModal.includes("Start Secret Chat") && profileModal.includes("onStartSecretChat"),
+      "a contact's profile offers “Start Secret Chat”"
+    );
+    // The undo bar restores the WORDS, never the ciphertext envelope.
+    const queries = readFileSync("lib/chat-queries.ts", "utf8");
+    check(
+      queries.includes("input.secretText ?? input.content") && queries.includes("delete body.secretText"),
+      "undo hands back the plaintext and the wire payload never carries secretText"
     );
   }
 

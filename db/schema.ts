@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core/columns/common";
-import { bigint, boolean, customType, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, customType, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 /**
  * A Postgres `bytea` column. Drizzle has no built-in binary column type, so the
@@ -193,6 +193,15 @@ export const chats = pgTable("chats", {
   lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
 }, (table) => ({
   lastMessageIdx: index("chats_last_message_idx").on(table.lastMessageAt),
+  /**
+   * One Saved Messages chat per user, enforced at the database level. The
+   * partial WHERE lives in migration 0029 — drizzle's index builder does not
+   * express partial indexes, so this declaration is the non-partial shadow of
+   * it (same name, same column) and drizzle-kit is not used to generate that
+   * migration. `ensureSavedChat` relies on it to make two racing creations of
+   * the same user's saved chat collapse into one.
+   */
+  savedOwnerIdx: index("saved_chats_owner_idx").on(table.createdBy),
 }));
 
 /**
@@ -442,6 +451,40 @@ export const reactions = pgTable("reactions", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   unique: uniqueIndex("reactions_unique").on(table.messageId, table.userId, table.emoji),
+}));
+
+/**
+ * Edit history for text messages.
+ *
+ * Each edit records the version it *replaced*: the first edit snapshots the
+ * original text, the second snapshots the first edit, and so on, while
+ * `messages.content` always holds the current version. That keeps the hottest
+ * read (the thread page) free of a join, and it makes "restore an old version"
+ * the same operation as editing — restoring also records the version it
+ * displaced, so no text is ever overwritten without being remembered first.
+ *
+ * Only the sender edits (the edit path enforces that), so in practice every
+ * row's `editorId` equals the message's sender; it is still stored, so the
+ * history stays honest if editing ever broadens, and the join can name the
+ * editor without trusting the message row.
+ *
+ * Deleted with the message (cascade): the history of a deleted message dies
+ * with it, because deleted is deleted.
+ */
+export const messageEdits = pgTable("message_edits", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  messageId: uuid("message_id")
+    .notNull()
+    .references(() => messages.id, { onDelete: "cascade" }),
+  editorId: uuid("editor_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  /** The text this edit replaced — the version that came immediately before it. */
+  content: text("content").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  /** History is read newest-first for one message. */
+  messageIdx: index("message_edits_message_idx").on(table.messageId, table.createdAt),
 }));
 
 export const readReceipts = pgTable("read_receipts", {
@@ -947,5 +990,116 @@ export const scheduledMessages = pgTable(
     /** "What have I queued in this chat", and cancelling one from the composer. */
     ownerIdx: index("scheduled_messages_owner_idx").on(table.userId, table.status),
     chatIdx: index("scheduled_messages_chat_idx").on(table.chatId),
+  })
+);
+
+/**
+ * One object a draft is holding onto — the same metadata a message attachment
+ * row carries, without the `id` (there is no attachment row yet). Kept as JSON
+ * because it is written and read as a unit with the draft, never queried by
+ * itself.
+ */
+export type DraftAttachment = {
+  type: "photo" | "video" | "audio" | "voice" | "video_message" | "document" | "sticker" | "gif";
+  /** Object-storage key; the upload-intent row this draft is keeping alive. */
+  key?: string | null;
+  url: string;
+  filename?: string | null;
+  mimeType?: string | null;
+  size?: number | null;
+  width?: number | null;
+  height?: number | null;
+  duration?: number | null;
+};
+
+/**
+ * Per-user, per-chat composer drafts.
+ *
+ * A half-typed message is worth keeping exactly as long as the user might come
+ * back to it, and it must survive the things that currently destroy it: closing
+ * the tab, switching to another chat, or opening the app on a different device.
+ * The composer's `useState` draft is none of those things, so the draft lives
+ * here — one row per (user, chat), upserted on a debounced autosave and cleared
+ * when the composer empties or the send succeeds.
+ *
+ * A draft is text plus two borrowed lifetimes, both resolved at save time:
+ *
+ *   • `replyToId` is the message being quoted. It is a nullable FK with
+ *     `SET NULL`, so deleting the quoted message un-quotes the draft instead of
+ *     taking the draft down with it — the composer re-fetches the quote on
+ *     load, and a quote that no longer exists simply does not come back.
+ *   • `attachments` are uploaded-but-unsent objects. Saving a draft renews
+ *     their upload-intent TTL (`retainDraftObjects`) so the cleanup job does
+ *     not collect the bytes while the draft still points at them; sending
+ *     takes the ordinary `markIntentsAttached` path, after which the object's
+ *     life is bound to the message, not to the draft. A draft cleared by the
+ *     user stops renewing, and the objects age out on the normal 24h
+ *     completed-upload window.
+ *
+ * Scoped by (user, chat): a draft is the owner's private scratch, never shared
+ * with the other participant the way messages are. A deleted chat (or account)
+ * takes its drafts with it via the cascades.
+ */
+export const drafts = pgTable(
+  "drafts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    /** The un-sent text, stored verbatim so indentation and newlines survive. */
+    content: text("content").notNull().default(""),
+    /** The message being quoted, if the draft is a reply. NULLed by the FK if it dies. */
+    replyToId: uuid("reply_to_id").references(() => messages.id, { onDelete: "set null" }),
+    /** Uploaded-but-unsent attachments this draft is keeping alive. */
+    attachments: jsonb("attachments").$type<DraftAttachment[]>().notNull().default(sql`'[]'::jsonb`),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** One draft per chat per user: the autosave is an upsert on this. */
+    ownerChat: uniqueIndex("drafts_owner_chat_idx").on(table.userId, table.chatId),
+    /** Cascade delete and any per-chat listing find drafts by chat. */
+    chatIdx: index("drafts_chat_idx").on(table.chatId),
+  })
+);
+
+/**
+ * Public key halves of a secret chat's key exchange.
+ *
+ * Secret chats are end-to-end encrypted: message content is encrypted on the
+ * sender's device and decrypted only on the recipient's, so the server must
+ * never store a private key or any plaintext. The only thing the server needs
+ * to hold is each participant's PUBLIC key, so the two sides can perform
+ * X25519 key agreement and derive the same AES key without the server ever
+ * seeing it. A public key is not a secret — publishing it here is the whole
+ * point of the handshake.
+ *
+ * One row per participant per chat: the composite primary key enforces it, and
+ * the `user_id` index serves the \"which chats has this device already joined\"
+ * bookkeeping that keeps a client from re-publishing on every load. Deleting a
+ * chat or an account removes the keys with it (cascade), which is correct —
+ * without the chat there is nothing left to decrypt, and a key without its
+ * owner would only sit there being stale.
+ */
+export const secretChatKeys = pgTable(
+  "secret_chat_keys",
+  {
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The X25519 public key, base64 of the 32 raw bytes. Public, not secret. */
+    publicKey: text("public_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.chatId, table.userId] }),
+    userIdx: index("secret_chat_keys_user_idx").on(table.userId),
   })
 );

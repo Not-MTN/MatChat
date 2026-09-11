@@ -30,13 +30,17 @@ import {
   createDirectChat,
   createGroupChat,
   createMessage,
+  createSecretChat,
   findDirectChat,
+  findSecretChat,
   isParticipant,
+  isSecretChat,
   listChatsForUser,
   listMessages,
   listMessagesSince,
   listMessagesBefore,
   listMessagesAround,
+  listSecretChatKeys,
   searchMessages,
   resolveMentions,
   forwardMessage,
@@ -64,12 +68,18 @@ import {
   previewInvite,
   redeemInvite,
   restoreMessage,
+  listMessageEdits,
+  restoreMessageEdit,
+  updateMessageContent,
+  ensureSavedChat,
+  leaveChat,
   searchUsers,
   getUserProfileForViewer,
   listContacts,
   addContact,
   softDeleteMessage,
   userExists,
+  upsertSecretKey,
   blockedUserIds,
   canInteractWithUser,
   canReadObjectKey,
@@ -94,6 +104,8 @@ import {
   openTimedMedia,
   expireTimedMedia,
   updateUserSettings,
+  getDraft,
+  saveDraft,
 } from "../lib/queries";
 import { pushEnabled, pushNewMessage } from "../lib/push";
 import {
@@ -109,10 +121,14 @@ import { newObjectKey, objectKeyUploader } from "../lib/storage";
 import {
   LAST_MESSAGE_PREVIEW_CHARS,
   MAX_PINNED_CHATS,
+  MAX_SECRET_CONTENT_LENGTH,
   MIN_SEARCH_QUERY,
   PRESENCE_ONLINE_THRESHOLD_MS,
+  SECRET_CHAT_TYPE,
+  SECRET_MESSAGE_PREVIEW,
   SYSTEM_MESSAGE_TTL_MS,
 } from "../lib/constants";
+import { isSecretEnvelope, parseSecretEnvelope } from "../lib/secret-envelope";
 import { chatTitle, lastMessagePreview, mediaLabel, mergeMessages, unreadBadge } from "../lib/chat-format";
 import {
   MAX_MESSAGE_LENGTH,
@@ -123,12 +139,20 @@ import {
   searchMessagesQuerySchema,
   forwardMessageSchema,
   messageContextQuerySchema,
+  secretKeySchema,
   sendMessageSchema,
   updateProfileSchema,
   updateSettingsSchema,
+  draftSchema,
 } from "../lib/validation";
 import { readBody, readQuery } from "../lib/api";
-import { hashtagsIn, mentionedUsernames, tokenizeMessage } from "../lib/message-entities";
+import { hashtagsIn, mentionedUsernames, plainTextOf, tokenizeMessage } from "../lib/message-entities";
+import {
+  exportChatPages,
+  exportMessageJson,
+  messageTextLine,
+  safeDownloadFilename,
+} from "../lib/export";
 import {
   enforceAuthRateLimit,
   isCredentialEndpoint,
@@ -2031,6 +2055,89 @@ async function main() {
     );
   }
 
+  section("5j2. Message search filters (from, has, date window)");
+  {
+    const [frida] = await db
+      .insert(schema.users)
+      .values({ email: "frida@example.com", username: "frida", name: "Frida" } as any)
+      .returning({ id: schema.users.id });
+    const [george] = await db
+      .insert(schema.users)
+      .values({ email: "george@example.com", username: "george", name: "George" } as any)
+      .returning({ id: schema.users.id });
+    const [rival] = await db
+      .insert(schema.users)
+      .values({ email: "rival@example.com", username: "rival", name: "Rival" } as any)
+      .returning({ id: schema.users.id });
+
+    const chatFG = await createDirectChat(db, frida.id, george.id);
+    const photoMsg = await createMessage(db, chatFG, frida.id, "trip photo", {
+      type: "photo",
+      attachments: [
+        { type: "photo", url: "https://cdn.example/beach.jpg", filename: "beach.jpg", mimeType: "image/jpeg" },
+      ],
+    });
+    const videoMsg = await createMessage(db, chatFG, george.id, "a video", {
+      type: "video",
+      attachments: [
+        { type: "video_message", url: "https://cdn.example/clip.mp4", mimeType: "video/mp4" },
+      ],
+    });
+    await createMessage(db, chatFG, george.id, "check https://example.com/post for details");
+    await createMessage(db, chatFG, frida.id, "plain text from frida");
+
+    // from: username and name, case-insensitive, without any text term.
+    const fromGeorge = await searchMessages(db, frida.id, "", 10, { from: "george" });
+    check(
+      fromGeorge.length === 2 && fromGeorge.every((h) => h.senderUsername === "george"),
+      "from: narrows to one sender without a text term",
+      `hits=${fromGeorge.length}`
+    );
+    check(
+      (await searchMessages(db, frida.id, "", 10, { from: "Geo" })).length === 2,
+      "from: matches the sender's name case-insensitively"
+    );
+
+    // has: each attachment kind, plus the content-URL special case.
+    check(
+      (await searchMessages(db, frida.id, "", 10, { has: "photo" })).some((h) => h.id === photoMsg.id),
+      "has:photo finds the photo message"
+    );
+    check(
+      (await searchMessages(db, frida.id, "", 10, { has: "video" })).some((h) => h.id === videoMsg.id),
+      "has:video matches video_message rows too"
+    );
+    check(
+      (await searchMessages(db, frida.id, "", 10, { has: "link" })).length === 1,
+      "has:link finds the message whose text carries a URL"
+    );
+    check(
+      (await searchMessages(db, frida.id, "", 10, { has: "file" })).length === 0,
+      "has:file finds nothing when no document is attached"
+    );
+
+    // Date window: inclusive on both ends, and combinable with the other terms.
+    const past = new Date(Date.now() - 60_000).toISOString();
+    check(
+      (await searchMessages(db, frida.id, "", 10, { after: past })).length === 4,
+      "after: includes every message sent since the bound"
+    );
+    check(
+      (await searchMessages(db, frida.id, "", 10, { before: past })).length === 0,
+      "before: excludes everything newer than the bound"
+    );
+    check(
+      (await searchMessages(db, frida.id, "text", 10, { from: "frida" })).length === 1,
+      "a text term and a sender filter combine with AND"
+    );
+
+    // The filters only ever narrow the membership join — a stranger still sees nothing.
+    check(
+      (await searchMessages(db, rival.id, "", 10, { has: "photo" })).length === 0,
+      "filters cannot widen the membership scope"
+    );
+  }
+
   section("5k. Message entities (@mentions and #hashtags)");
 
   {
@@ -2330,6 +2437,526 @@ async function main() {
     );
   }
 
+  // ══ 5n. DRAFTS ═════════════════════════════════════════════════════════════
+  // A composer draft survives the things that used to destroy it (closing the
+  // tab, switching chats, a second device). The data layer is what matters here:
+  // one row per (user, chat), upserted, cleared on empty, and never shared with
+  // the other participant. A draft is text plus two borrowed lifetimes: the
+  // reply quote (dropped if its message dies) and the staged attachments (whose
+  // upload intents the save renews).
+  section("5n. Drafts: text, reply quote, staged attachments");
+  {
+    const [draftChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "Draft test" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [aliceId, bob.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: draftChat.id, userId: uid } as any);
+    }
+
+    check((await getDraft(db, aliceId, draftChat.id)) === null, "a fresh chat has no draft");
+
+    check(
+      (await saveDraft(db, aliceId, draftChat.id, { content: "  half a sentence  " })) === "saved",
+      "saving a draft reports saved"
+    );
+    check(
+      (await getDraft(db, aliceId, draftChat.id))?.content === "  half a sentence  ",
+      "the draft round-trips verbatim — indentation and spacing are not rewritten"
+    );
+
+    check(
+      (await saveDraft(db, aliceId, draftChat.id, { content: "a better draft" })) === "saved",
+      "saving again overwrites, not duplicates"
+    );
+    const draftRows = await db
+      .select({ id: schema.drafts.id })
+      .from(schema.drafts)
+      .where(eq(schema.drafts.userId, aliceId));
+    check(draftRows.length === 1, "exactly one row per user — the upsert cannot stack");
+
+    check(
+      (await getDraft(db, bob.id, draftChat.id)) === null,
+      "a draft is the owner's alone: the other participant reads their own (empty) draft"
+    );
+
+    check(
+      (await saveDraft(db, aliceId, draftChat.id, { content: "   \n\t " })) === "cleared",
+      "a whitespace-only draft clears instead of being stored"
+    );
+    check((await getDraft(db, aliceId, draftChat.id)) === null, "…and the cleared draft is really gone");
+
+    // A draft holding only a quote or only an attachment is NOT empty.
+    const quoted = await createMessage(db, draftChat.id, bob.id, "the message being quoted");
+    check(
+      (await saveDraft(db, aliceId, draftChat.id, { content: "", replyToId: quoted.id })) === "saved",
+      "a reply quote alone keeps the draft (clearing must not key off text only)"
+    );
+    const quotedDraft = await getDraft(db, aliceId, draftChat.id);
+    check(
+      quotedDraft?.replyToId === quoted.id && quotedDraft?.content === "",
+      "the reply quote round-trips with the draft"
+    );
+
+    // Deleting the quoted message un-quotes the draft rather than deleting it.
+    await db.delete(schema.messages).where(eq(schema.messages.id, quoted.id));
+    check(
+      (await getDraft(db, aliceId, draftChat.id))?.replyToId === null,
+      "a deleted quoted message is dropped from the draft (FK set null), the draft survives"
+    );
+
+    // Attachments round-trip as metadata (key/url — bytes are never DB-resident).
+    const heldKey = "attachments/photo/draft-held.png";
+    await saveDraft(db, aliceId, draftChat.id, {
+      content: "caption",
+      attachments: [{ type: "photo", key: heldKey, url: `/api/files/${heldKey}`, filename: "x.png", size: 3 }],
+    });
+    const held = await getDraft(db, aliceId, draftChat.id);
+    check(
+      held?.attachments.length === 1 && held.attachments[0].key === heldKey && held.attachments[0].filename === "x.png",
+      "staged attachments round-trip with the draft"
+    );
+
+    // Saving a draft renews the upload-intent TTL of the objects it holds, so the
+    // cleanup job cannot collect bytes a draft still points at.
+    const uploads = await import("../lib/uploads");
+    const [intent] = await db
+      .insert(schema.uploadIntents)
+      .values({
+        userId: aliceId,
+        chatId: draftChat.id,
+        objectKey: heldKey,
+        maxSize: 5_000_000,
+        status: "completed",
+        actualSize: 3,
+        detectedType: "image/png",
+        storage: "blob",
+        expiresAt: new Date(Date.now() + 60_000),
+      } as any)
+      .returning();
+    const before = intent.expiresAt.getTime();
+    await uploads.retainDraftObjects(db, aliceId, [heldKey]);
+    const [renewed] = await db
+      .select()
+      .from(schema.uploadIntents)
+      .where(eq(schema.uploadIntents.id, intent.id));
+    check(
+      (renewed?.expiresAt.getTime() ?? 0) > before,
+      "retainDraftObjects pushes the held object's TTL out (the draft keeps it alive)"
+    );
+    // An object already bound to a message is not the draft's to renew.
+    const [attachedIntent] = await db
+      .insert(schema.uploadIntents)
+      .values({
+        userId: aliceId,
+        chatId: draftChat.id,
+        objectKey: "attachments/photo/already-attached.png",
+        maxSize: 5_000_000,
+        status: "attached",
+        storage: "blob",
+        expiresAt: new Date(Date.now() + 60_000),
+      } as any)
+      .returning();
+    await uploads.retainDraftObjects(db, aliceId, ["attachments/photo/already-attached.png"]);
+    const [attachedAfter] = await db
+      .select()
+      .from(schema.uploadIntents)
+      .where(eq(schema.uploadIntents.id, attachedIntent.id));
+    check(
+      (attachedAfter?.expiresAt.getTime() ?? 0) === attachedIntent.expiresAt.getTime(),
+      "an attached object's TTL is not renewed by a draft save — its life belongs to the message"
+    );
+
+    // The schema cap is what keeps a hostile client from growing the row without bound.
+    check(
+      draftSchema.safeParse({ content: "x".repeat(MAX_MESSAGE_LENGTH) }).success,
+      "a draft at the message length cap is accepted"
+    );
+    check(
+      !draftSchema.safeParse({ content: "x".repeat(MAX_MESSAGE_LENGTH + 1) }).success,
+      "a draft over the cap is rejected"
+    );
+    check(
+      !draftSchema.safeParse({ content: "", replyToId: "not-a-uuid" }).success,
+      "a malformed reply quote is rejected at the boundary, not as a 500"
+    );
+    check(
+      !draftSchema.safeParse({ content: "", attachments: [{ type: "photo", url: "javascript:alert(1)" }] }).success,
+      "an attachment with an unsafe URL is rejected at the boundary"
+    );
+
+    // Cascade: the draft dies with its chat, and with its owner.
+    await saveDraft(db, bob.id, draftChat.id, { content: "bob's draft" });
+    await db.delete(schema.chats).where(eq(schema.chats.id, draftChat.id));
+    const remaining = await db
+      .select({ id: schema.drafts.id })
+      .from(schema.drafts)
+      .where(eq(schema.drafts.chatId, draftChat.id));
+    check(remaining.length === 0, "deleting the chat removes its drafts (FK cascade)");
+  }
+
+  // ══ 5o. RICH TEXT ══════════════════════════════════════════════════════════
+  // Inline formatting is rendered from the same tokenizer that extracts
+  // mentions, so the two can never disagree — and spoiler text must stay sealed
+  // on every surface that lacks the tap-to-reveal interaction.
+  section("5o. Rich text: formatting tokens, spoilers sealed in previews");
+  {
+    const kindsOf = (t: string) => tokenizeMessage(t).map((x) => x.kind);
+    const hasKind = (tokens: ReturnType<typeof tokenizeMessage>, kind: string, depth = 0): boolean => {
+      for (const t of tokens) {
+        if (t.kind === kind) return true;
+        if ("inner" in t && depth < 4 && hasKind(t.inner, kind, depth + 1)) return true;
+      }
+      return false;
+    };
+
+    check(kindsOf("**bold**").join(",") === "bold", "`**bold**` is a single bold token");
+    check(kindsOf("__ital__").join(",") === "italic", "`__ital__` is a single italic token");
+    check(kindsOf("~~strike~~").join(",") === "strike", "`~~strike~~` is a single strike token");
+    check(kindsOf("`code`").join(",") === "code", "a backtick span is a single code token");
+    check(kindsOf("||hidden||").join(",") === "spoiler", "`||hidden||` is a single spoiler token");
+    check(kindsOf("a **b** c").join(",") === "text,bold,text", "formatting sits between plain runs");
+
+    const rich = "see **this** and __that__ and ||hidden|| and `code` and ~~old~~";
+    check(
+      tokenizeMessage(rich).map((t) => t.value).join("") === rich,
+      "formatting tokens keep the lossless join invariant"
+    );
+    check(kindsOf("*not bold*").join(",") === "text", "single asterisks are not a delimiter — they stay text");
+    check(kindsOf("**unclosed").join(",") === "text", "an unclosed opener stays text");
+
+    // Entities inside formatting still resolve: bold text cannot dodge a ping.
+    check(mentionedUsernames("**hey @bob**")[0] === "bob", "a mention inside a bold span still resolves");
+    check(hashtagsIn("__#phase__")[0] === "phase", "a hashtag inside an italic span still resolves");
+    check(hasKind(tokenizeMessage("**see https://x.io/a**"), "link"), "a link inside a bold span still resolves");
+    check(mentionedUsernames("||@bob||")[0] === "bob", "a mention inside a spoiler still notifies (members can read it)");
+
+    // plainTextOf is what every no-reveal surface must render through.
+    check(plainTextOf("plain") === "plain", "plain text passes through unchanged");
+    check(plainTextOf("**bold**") === "bold", "markers are stripped from preview text");
+    check(plainTextOf("a **b** __c__ ~~d~~ `e`") === "a b c d e", "every marker set strips in one pass");
+    check(plainTextOf("guess: ||the answer||") === "guess: Spoiler", "spoiler content becomes the word Spoiler");
+    check(plainTextOf("||a|| **b**") === "Spoiler b", "spoiler and formatting coexist");
+    check(plainTextOf("") === "" && plainTextOf(null) === "", "empty and null both yield empty text");
+
+    // The chat list and the push preview both go through lastMessagePreview, so
+    // sealing it seals both of them at once.
+    const prev = (content: string) =>
+      lastMessagePreview(
+        { id: "m", senderId: "s", content, type: "text", createdAt: new Date().toISOString(), senderName: "Sam", isMine: false, deletedAt: null },
+        "direct"
+      );
+    check(prev("movie spoiler: ||he dies||") === "movie spoiler: Spoiler", "the chat-list preview seals spoiler content", prev("movie spoiler: ||he dies||") ?? "");
+    check(prev("**urgent**") === "urgent", "the chat-list preview strips markers", prev("**urgent**") ?? "");
+  }
+
+  // ══ 5p. CHAT EXPORT ════════════════════════════════════════════════════════
+  // The export walks listMessagesSince — the exact reader the thread polls
+  // with — so it can never contain a row a participant could not read, and the
+  // serializers are a second boundary: no storage keys, no signed URLs, and
+  // spoiler content stays sealed in something that gets forwarded.
+  section("5p. Chat export: keyset walk, sealed serializers, safe filenames");
+  {
+    const exportChat = await createDirectChat(db, aliceId, bob.id);
+    const hello = await createMessage(db, exportChat, bob.id, "hello **world**");
+    const spoiler = await createMessage(db, exportChat, aliceId, "psst ||secret||");
+    const withPhoto = await createMessage(db, exportChat, bob.id, "beach trip", {
+      attachments: [
+        {
+          type: "photo",
+          key: "private/objects/beach.jpg",
+          url: "https://cdn.example/objects/beach.jpg?sig=topsecret",
+          filename: "beach.jpg",
+          size: 2_400_000,
+          mimeType: "image/jpeg",
+        },
+      ],
+    });
+    const doomed = await createMessage(db, exportChat, aliceId, "regret");
+    await softDeleteMessage(db, doomed.id, aliceId);
+
+    // The walk is oldest-first and spans pages without dropping or doubling a row.
+    const pages: Awaited<ReturnType<typeof listMessagesSince>>[] = [];
+    for await (const page of exportChatPages(db, exportChat, aliceId, 2)) pages.push(page);
+    const flat = pages.flat();
+    check(pages.length > 1, "a small page size forces more than one page");
+    check(flat.length === 4, "every message is exported exactly once", `rows=${flat.length}`);
+    check(flat.map((m) => m.id).join(",") === [hello.id, spoiler.id, withPhoto.id, doomed.id].join(","), "export is oldest-first across page boundaries");
+
+    // JSON: markers stripped, spoilers sealed, attachments metadata-only.
+    const spoilerJson = exportMessageJson(flat.find((m) => m.id === spoiler.id)!);
+    check(spoilerJson.content === "psst Spoiler", "JSON export seals spoiler content to the word Spoiler");
+    check(exportMessageJson(flat.find((m) => m.id === hello.id)!).content === "hello world", "JSON export strips formatting markers");
+    check(spoilerJson.deleted === false, "JSON export marks an intact message as not deleted");
+
+    const photoJson = exportMessageJson(flat.find((m) => m.id === withPhoto.id)!) as {
+      attachments: Array<Record<string, unknown>>;
+    };
+    check(photoJson.attachments.length === 1, "JSON export carries the attachment record");
+    check(photoJson.attachments[0].filename === "beach.jpg" && photoJson.attachments[0].mimeType === "image/jpeg", "attachment metadata is present");
+    check(!("key" in photoJson.attachments[0]) && !("url" in photoJson.attachments[0]), "no storage key or signed URL leaves the exporter");
+
+    const deadJson = exportMessageJson(flat.find((m) => m.id === doomed.id)!);
+    check(deadJson.deleted === true, "JSON export marks a deleted message");
+    check(deadJson.content === null, "a deleted message's body is already nulled by the reader");
+
+    // Text: one line per message, sender resolved, attachments labelled with size.
+    const txt = flat.map((m) => messageTextLine(m, aliceId));
+    check(txt.every((l) => /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]/.test(l)), "every text line carries an ISO timestamp");
+    check(txt.some((l) => l.includes("hello world")), "text export strips markers too");
+    check(txt.some((l) => l.includes("psst Spoiler")), "text export seals spoilers");
+    check(txt.some((l) => l.includes("Photo — beach.jpg (2.3 MB)")), "attachment label carries filename and a human size", txt.find((l) => l.includes("Photo")) ?? "");
+    check(txt.some((l) => l.includes("This message was deleted")), "deleted messages read as a tombstone, not a gap");
+
+    // The person exporting sees their own lines as "You".
+    check(txt.some((l) => l.startsWith(`[`) && l.includes("You:")), "the exporter's own messages read as You");
+
+    // Filenames: header-injection characters are folded away, never passed through.
+    check(safeDownloadFilename("Team; rm -rf", "json") === "Team-rm-rf.json", "semicolons and spaces fold to dashes");
+    check(safeDownloadFilename('Chat" quotes\r\nnext', "txt") === "Chat-quotes-next.txt", "quotes and CR/LF fold away instead of injecting a header");
+    check(safeDownloadFilename("Séance / Plan", "json") === "Seance-Plan.json", "diacritics decompose, slashes fold");
+    check(safeDownloadFilename(null, "txt") === "chat.txt", "a missing title still yields a usable filename");
+    check(safeDownloadFilename("", "json") === "chat.json", "an empty title falls back to chat");
+  }
+
+  // ══ 5q. EDIT HISTORY ═══════════════════════════════════════════════════════
+  // Each edit snapshots the version it replaced, so history is a list of prior
+  // texts with `messages.content` always holding the current one — and a restore
+  // is just another edit that displaces the current version.
+  section("5q. Edit history: snapshots on edit, restore as another edit");
+  {
+    const [histChat] = await db
+      .insert(schema.chats)
+      .values({ type: "group", name: "History test" } as any)
+      .returning({ id: schema.chats.id });
+    for (const uid of [aliceId, bob.id]) {
+      await db.insert(schema.chatParticipants).values({ chatId: histChat.id, userId: uid } as any);
+    }
+
+    const msg = await createMessage(db, histChat.id, aliceId, "version one");
+    check((await listMessageEdits(db, msg.id, aliceId))?.length === 0, "an unedited message has no history");
+
+    // A no-op edit (same text) records nothing.
+    await updateMessageContent(db, msg.id, aliceId, "version one");
+    check((await listMessageEdits(db, msg.id, aliceId))?.length === 0, "editing to the same text records no snapshot");
+
+    await updateMessageContent(db, msg.id, aliceId, "version two");
+    const afterFirst = await listMessageEdits(db, msg.id, aliceId);
+    check(afterFirst?.length === 1 && afterFirst[0].content === "version one", "the first edit snapshots the original text");
+
+    await updateMessageContent(db, msg.id, aliceId, "version three");
+    const afterSecond = await listMessageEdits(db, msg.id, aliceId);
+    check(
+      afterSecond?.length === 2 && afterSecond[0].content === "version one" && afterSecond[1].content === "version two",
+      "history is oldest-first and every prior version is remembered"
+    );
+
+    // Restoring an old version displaces the current one, which is recorded too.
+    const oldestEdit = afterSecond![0];
+    const restored = await restoreMessageEdit(db, oldestEdit.id, aliceId);
+    check(restored?.content === "version one", "restoring an old version puts its text back on the message");
+    const afterRestore = await listMessageEdits(db, msg.id, aliceId);
+    check(
+      afterRestore?.length === 3 &&
+        afterRestore.map((e) => e.content).join(",") === "version one,version two,version three",
+      "the restore records the version it displaced — nothing is overwritten without being remembered"
+    );
+
+    // Only the sender may restore, and the displaced version is never written on refusal.
+    check((await restoreMessageEdit(db, oldestEdit.id, bob.id)) === null, "a non-sender cannot restore an edit");
+
+    // History is readable by any participant, but never by a stranger.
+    check((await listMessageEdits(db, msg.id, bob.id))?.length === 3, "any participant can read the history");
+    check((await listMessageEdits(db, msg.id, carol.id)) === null, "a non-participant gets nothing (collapsed with missing)");
+
+    // Deleted messages take their history with them.
+    await softDeleteMessage(db, msg.id, aliceId);
+    check((await listMessageEdits(db, msg.id, aliceId)) === null, "the history of a deleted message is gone");
+  }
+
+  section("5r. Saved Messages: a private self-chat that works like any other");
+  {
+    // First touch creates it; the second returns the same chat without duplicating.
+    const first = await ensureSavedChat(db, aliceId);
+    check(first.existed === false && !!first.id, "the first touch creates the saved chat");
+    const second = await ensureSavedChat(db, aliceId);
+    check(second.existed === true && second.id === first.id, "a second touch returns the same saved chat");
+
+    // It appears in the chat list as a "saved" chat with no counterpart and no member count.
+    const inList = (await listChatsForUser(db, aliceId)).find((c) => c.id === first.id);
+    check(
+      inList?.type === "saved" && inList.name === "Saved Messages" && inList.peer === null && inList.memberCount === null,
+      "the saved chat lists as type saved, named, with no peer and no member count",
+      JSON.stringify({ type: inList?.type, name: inList?.name, peer: inList?.peer, memberCount: inList?.memberCount })
+    );
+
+    // The owner is the only participant — and the only person who may post.
+    check((await isParticipant(db, first.id, aliceId)) === true, "the owner is a participant of their saved chat");
+    check((await isParticipant(db, first.id, bob.id)) === false, "nobody else is a participant of someone's saved chat");
+    check((await mayPostInChat(db, first.id, aliceId)) === "ok", "the owner may post to their saved chat");
+    check((await mayPostInChat(db, first.id, bob.id)) === "no-member", "a stranger may not post to someone else's saved chat");
+
+    // Messages behave exactly like any other chat — the whole thread stack works.
+    const note = await createMessage(db, first.id, aliceId, "note to self: buy milk");
+    const readBack = await getMessageForUser(db, note.id, aliceId);
+    check(readBack?.content === "note to self: buy milk", "a saved message reads back like any other");
+    check((await getMessageForUser(db, note.id, bob.id)) === null, "a saved message is invisible to anyone else");
+
+    // Forwarding into Saved Messages works (this is the feature's headline use).
+    const srcChat = await createDirectChat(db, aliceId, bob.id);
+    const srcMsg = await createMessage(db, srcChat, bob.id, "keep this recipe");
+    const fwd = await forwardMessage(db, srcMsg.id, aliceId, [first.id]);
+    const fwdDelivered = fwd.ok ? fwd.delivered : [];
+    check(
+      fwd.ok && fwdDelivered.length === 1 && fwdDelivered[0].message.content === "keep this recipe",
+      "forwarding a message into Saved Messages delivers a copy",
+      JSON.stringify({ ok: fwd.ok, delivered: fwdDelivered.length })
+    );
+
+    // Saved Messages cannot be left — it is not a room, and the owner is its only member.
+    check((await leaveChat(db, first.id, aliceId)) === false, "the owner cannot leave their saved chat");
+  }
+
+  // ══ 5s. SECRET CHATS (E2EE) ═══════════════════════════════════════════════
+  // The server half of end-to-end encryption. Message content never reaches the
+  // server as plaintext: the server relays public keys, stores ciphertext
+  // envelopes, and every reader that would otherwise expose content (preview,
+  // search, export, forward) is told the chat is secret instead. The client
+  // holds the private keys and does the crypto; this section proves the server
+  // only ever sees what it is allowed to see.
+  section("5s. Secret chats: key relay, ciphertext-only storage, sealed readers");
+  {
+    // Creation is pairwise and idempotent-lookup, exactly like a DM.
+    const secretChat = await createSecretChat(db, aliceId, bob.id);
+    check((await isSecretChat(db, secretChat)) === true, "a created secret chat is type secret");
+    check((await findSecretChat(db, aliceId, bob.id)) === secretChat, "findSecretChat returns the pairwise chat");
+    check((await findSecretChat(db, bob.id, aliceId)) === secretChat, "findSecretChat is symmetric in the two participants");
+    check((await findSecretChat(db, aliceId, carol.id)) === null, "no secret chat exists for a pair that never made one");
+
+    // Membership: both participants may post; nobody else exists in the room.
+    check((await isParticipant(db, secretChat, aliceId)) === true, "the creator is a participant");
+    check((await isParticipant(db, secretChat, bob.id)) === true, "the counterpart is a participant");
+    check((await isParticipant(db, secretChat, carol.id)) === false, "a stranger is not a participant");
+    check((await mayPostInChat(db, secretChat, aliceId)) === "ok", "the creator may post");
+    check((await mayPostInChat(db, secretChat, bob.id)) === "ok", "the counterpart may post");
+    check((await mayPostInChat(db, secretChat, carol.id)) === "no-member", "a stranger may not post");
+
+    // The chat list resolves the peer and hides the member count, like a DM.
+    const secretInList = (await listChatsForUser(db, bob.id)).find((c) => c.id === secretChat);
+    check(
+      secretInList?.type === SECRET_CHAT_TYPE && secretInList.peer?.id === aliceId && secretInList.memberCount === null,
+      "the secret chat lists as type secret, with the peer resolved and no member count",
+      JSON.stringify({ type: secretInList?.type, peer: secretInList?.peer?.id, memberCount: secretInList?.memberCount })
+    );
+
+    // Key relay: the server stores PUBLIC keys and returns the counterpart's.
+    await upsertSecretKey(db, secretChat, aliceId, "A".repeat(43) + "=");
+    await upsertSecretKey(db, secretChat, bob.id, "B".repeat(43) + "=");
+    const relayed = await listSecretChatKeys(db, secretChat);
+    check(relayed.get(aliceId) === "A".repeat(43) + "=" && relayed.get(bob.id) === "B".repeat(43) + "=", "both public keys are stored and readable");
+    await upsertSecretKey(db, secretChat, aliceId, "C".repeat(43) + "=");
+    check((await listSecretChatKeys(db, secretChat)).get(aliceId) === "C".repeat(43) + "=", "re-publishing overwrites rather than stacking");
+
+    // A genuine envelope, built exactly as the client builds it (X25519 →
+    // HKDF → AES-256-GCM, chat id as AAD), passes the server's structural
+    // check — and decrypts back to the original on a second party's keys.
+    const e2e = new TextEncoder();
+    const e2eDec = new TextDecoder();
+    const pairA = (await crypto.subtle.generateKey("X25519", true, ["deriveKey", "deriveBits"])) as CryptoKeyPair;
+    const pairB = (await crypto.subtle.generateKey("X25519", true, ["deriveKey", "deriveBits"])) as CryptoKeyPair;
+    const pubARaw = await crypto.subtle.exportKey("raw", pairA.publicKey);
+    const pubBRaw = await crypto.subtle.exportKey("raw", pairB.publicKey);
+    const privAPkcs8 = await crypto.subtle.exportKey("pkcs8", pairA.privateKey);
+    const deriveFor = async (privPkcs8: ArrayBuffer, peerPub: ArrayBuffer) => {
+      const priv = await crypto.subtle.importKey("pkcs8", privPkcs8, "X25519", false, ["deriveBits"]);
+      const pub = await crypto.subtle.importKey("raw", peerPub, "X25519", false, []);
+      const shared = await crypto.subtle.deriveBits({ name: "X25519", public: pub }, priv, 256);
+      const hkdf = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+      return crypto.subtle.deriveKey(
+        { name: "HKDF", hash: "SHA-256", salt: e2e.encode("matchat/secret-chat/v1"), info: e2e.encode("aes-256-gcm") },
+        hkdf,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+    };
+    const aesA = await deriveFor(privAPkcs8, pubBRaw);
+    const aesB = await deriveFor(await crypto.subtle.exportKey("pkcs8", pairB.privateKey), pubARaw);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: e2e.encode(secretChat) }, aesA, e2e.encode("e2ee hello"));
+    const envelope = JSON.stringify({ v: 1, iv: Buffer.from(iv).toString("base64"), ct: Buffer.from(ct).toString("base64") });
+    check(isSecretEnvelope(envelope) && parseSecretEnvelope(envelope) !== null, "a genuine client envelope passes the server's structural check");
+    check(!isSecretEnvelope("e2ee hello") && parseSecretEnvelope("e2ee hello") === null, "plaintext is rejected as an envelope");
+    const parsedEnv = parseSecretEnvelope(envelope)!;
+    const roundTrip = e2eDec.decode(
+      await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: Buffer.from(parsedEnv.iv, "base64"), additionalData: e2e.encode(secretChat) },
+        aesB,
+        Buffer.from(parsedEnv.ct, "base64")
+      )
+    );
+    check(roundTrip === "e2ee hello", "the counterpart's keys decrypt the envelope back to the plaintext");
+
+    // The AAD binds a ciphertext to its chat: decrypting under another id fails.
+    let boundWrong = false;
+    try {
+      await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: Buffer.from(parsedEnv.iv, "base64"), additionalData: e2e.encode("some-other-chat") },
+        aesB,
+        Buffer.from(parsedEnv.ct, "base64")
+      );
+    } catch {
+      boundWrong = true;
+    }
+    check(boundWrong, "the chat id is the AAD — a ciphertext cannot be replayed into another chat");
+
+    // The preview is a lock label, never the envelope; on every side.
+    const secretMsg = await createMessage(db, secretChat, aliceId, envelope);
+    const preview = lastMessagePreview(
+      {
+        id: secretMsg.id,
+        content: envelope,
+        type: "text",
+        createdAt: secretMsg.createdAt,
+        senderId: aliceId,
+        senderName: "Alice",
+        isMine: true,
+        deletedAt: null,
+        isTimed: false,
+      },
+      SECRET_CHAT_TYPE
+    );
+    check(preview === SECRET_MESSAGE_PREVIEW, "the preview of a secret chat is the lock label, not the ciphertext", preview ?? "");
+
+    // Search excludes secret chats outright (their content is ciphertext).
+    const plainChat = await createDirectChat(db, aliceId, bob.id);
+    await createMessage(db, plainChat, aliceId, "searchable needle phrase");
+    await createMessage(db, secretChat, aliceId, envelope);
+    const hits = await searchMessages(db, bob.id, "needle");
+    check(!hits.some((h) => h.chatId === secretChat), "a secret chat's message never surfaces in search");
+
+    // Forwarding out of a secret chat is refused (the source is ciphertext).
+    const fwdSecret = await forwardMessage(db, secretMsg.id, aliceId, [plainChat]);
+    check(!fwdSecret.ok && fwdSecret.reason === "source-secret", "forwarding a secret message is refused with source-secret");
+
+    // The wire schema accepts an envelope-sized body; the route (not the
+    // schema) is where the plaintext cap applies.
+    check(sendMessageSchema.safeParse({ chatId: secretChat, content: envelope }).success, "the send schema accepts an envelope body");
+    check(secretKeySchema.safeParse({ publicKey: "A".repeat(43) + "=" }).success, "a 32-byte base64 public key validates");
+    check(!secretKeySchema.safeParse({ publicKey: "short" }).success, "a malformed public key is rejected");
+    check(!secretKeySchema.safeParse({ publicKey: "A".repeat(44) + "=" }).success, "a 33-byte public key is rejected");
+
+    // The export route refuses secret chats (checked in source, since the HTTP
+    // handler needs a session).
+    const readAt = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    const exportSrc = readAt("app/api/export/[chatId]/route.ts");
+    check(/Secret chats can't be exported/.test(exportSrc), "the export route refuses secret chats");
+    const editSrc = readAt("app/api/messages/[id]/route.ts");
+    check(/Secret messages can't be edited/.test(editSrc), "the edit route refuses secret messages");
+    const restoreSrc = readAt("app/api/messages/[id]/restore/route.ts");
+    check(/Deleted secret messages can't be restored/.test(restoreSrc), "the restore route refuses deleted secret messages");
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");
@@ -2372,6 +2999,23 @@ async function main() {
     !searchMessagesQuerySchema.safeParse({ q: "x".repeat(201) }).success,
     "an absurdly long search term is rejected"
   );
+  check(
+    searchMessagesQuerySchema.safeParse({ has: "photo" }).success &&
+      searchMessagesQuerySchema.safeParse({
+        from: "ana",
+        after: "2026-01-01",
+        before: "2026-02-01",
+      }).success,
+    "search filters parse (media kind, sender, date window)"
+  );
+  check(
+    !searchMessagesQuerySchema.safeParse({ has: "selfie" }).success,
+    "an unknown media kind is rejected"
+  );
+  check(
+    !searchMessagesQuerySchema.safeParse({ after: "not-a-date" }).success,
+    "a malformed date bound is rejected"
+  );
 
   check(
     forwardMessageSchema.safeParse({ chatIds: [chatAB] }).success,
@@ -2413,10 +3057,18 @@ async function main() {
     !sendMessageSchema.safeParse({ chatId: chatAB, content: "    " }).success,
     "sendMessageSchema rejects a whitespace-only message"
   );
+  // The wire cap is the secret-chat ENVELOPE cap (base64 ciphertext of the same
+  // plaintext is necessarily longer). The plaintext limit is enforced per chat
+  // type in the route, where the chat's type is known; the schema guards the
+  // stored column.
   check(
-    !sendMessageSchema.safeParse({ chatId: chatAB, content: "x".repeat(MAX_MESSAGE_LENGTH + 1) })
+    !sendMessageSchema.safeParse({ chatId: chatAB, content: "x".repeat(MAX_SECRET_CONTENT_LENGTH + 1) })
       .success,
-    `sendMessageSchema enforces MAX_MESSAGE_LENGTH (${MAX_MESSAGE_LENGTH})`
+    `sendMessageSchema enforces the wire cap (${MAX_SECRET_CONTENT_LENGTH})`
+  );
+  check(
+    sendMessageSchema.safeParse({ chatId: chatAB, content: "x".repeat(MAX_MESSAGE_LENGTH) }).success,
+    `sendMessageSchema accepts a full MAX_MESSAGE_LENGTH body (${MAX_MESSAGE_LENGTH})`
   );
   check(
     !sendMessageSchema.safeParse({ chatId: chatAB, content: 123 }).success,
@@ -5613,8 +6265,15 @@ async function main() {
     check(providerNames.length >= 4, "the provider list is read from lib/email.ts, not hardcoded into the test", providerNames.join("/"));
     const undocumentedProviders = providerNames.filter((n) => !emailDoc.toLowerCase().includes(n));
     check(undocumentedProviders.length === 0, "every provider in lib/email.ts has a section in EMAIL_SETUP.md", undocumentedProviders.join(", "));
-    const headings = [...emailDoc.matchAll(/^### ([A-Z][A-Za-z0-9 ]+)$/gm)].map((m) => m[1].toLowerCase());
-    const invented = headings.filter((h) => !providerNames.some((n) => h.includes(n)) && !h.includes("local development"));
+    // The provider headings live under "## Provider setup". Later sections
+    // ("Troubleshooting…", "Checking a deployment…") also use `###` headings
+    // — "Diagnostics endpoint", "Gmail says Invalid login…" — and those are not
+    // claims about providers, so scanning only the setup section is what keeps
+    // this check about the thing it asserts: the doc names only providers the
+    // code implements.
+    const setupSection = emailDoc.split(/^## Provider setup$/m)[1]?.split(/^## /m)[0] ?? "";
+    const headings = [...setupSection.matchAll(/^### ([A-Z].*)$/gm)].map((m) => m[1].toLowerCase());
+    const invented = headings.filter((h) => !providerNames.some((n) => h.includes(n)));
     check(invented.length === 0, "EMAIL_SETUP.md does not document a provider the code does not implement", invented.join(", "));
 
     // ── the deployment facts that used to be missing from the docs ──

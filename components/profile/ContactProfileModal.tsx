@@ -22,11 +22,14 @@ export function ContactProfileModal({
   onClose,
   userId,
   onOpenChannel,
+  onStartSecretChat,
 }: {
   open: boolean;
   onClose: () => void;
   userId: string | null;
   onOpenChannel?: (chatId: string) => void;
+  /** Start (or resume) an end-to-end encrypted chat with this person. */
+  onStartSecretChat?: (userId: string) => void;
 }) {
   const { data: profile, isLoading, isError } = useUserProfile(userId);
   const { data: contacts } = useContacts();
@@ -137,6 +140,20 @@ export function ContactProfileModal({
                 >
                   {isSaved ? "Remove from contacts" : "Add to contacts"}
                 </button>
+
+                {onStartSecretChat && (
+                  <button
+                    onClick={() => {
+                      if (!userId) return;
+                      onStartSecretChat(userId);
+                      onClose();
+                    }}
+                    disabled={!!profile.blocked}
+                    className="mt-2 w-full rounded-xl border border-accent/40 py-2 text-sm font-semibold text-accent transition-colors hover:bg-accent/10 disabled:opacity-50"
+                  >
+                    🔒 Start Secret Chat
+                  </button>
+                )}
 
                 {/*
                   Blocking is enforced server-side (DM creation, sending,

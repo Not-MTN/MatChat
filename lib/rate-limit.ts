@@ -178,6 +178,8 @@ export const LIMITS = {
   typing: { windowSeconds: 60, max: 180 },
   /** Mutating a message (edit / delete / restore / pin / react). */
   messageMutate: { windowSeconds: 60, max: 60 },
+  /** Publishing a secret-chat public key (once per device per chat, in practice). */
+  secretKey: { windowSeconds: 60 * 60, max: 30 },
   /*
    * The rest of the write surface. These exist because "mutations are cheap" is
    * only true until something writes a row, fans out a realtime frame and wakes
@@ -229,6 +231,12 @@ export const LIMITS = {
   /** Opening timed media: a read, but one that starts a shared countdown and
    *  mutates the row, so it is metered like a write. */
   openTimed: { windowSeconds: 60, max: 30 },
+  /**
+   * Composer draft autosave. Debounced client-side (~once per pause in typing),
+   * but a busy typist across several tabs still has to be bounded so a stuck
+   * client cannot turn keystrokes into an unbounded write stream.
+   */
+  draftSave: { windowSeconds: 60, max: 240 },
   /**
    * Link-preview fetches requested by one account.
    *

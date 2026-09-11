@@ -3,8 +3,11 @@
  *
  * This module must stay free of database and server-only imports: both the API
  * layer (lib/queries.ts) and client components import it, so anything here ends
- * up in the browser bundle.
+ * up in the browser bundle. `@/lib/message-entities` qualifies — it is pure
+ * tokenization with no server imports.
  */
+import { plainTextOf } from "@/lib/message-entities";
+import { SECRET_MESSAGE_PREVIEW } from "@/lib/constants";
 
 export interface ChatPeer {
   id: string;
@@ -233,6 +236,13 @@ export function lastMessagePreview(
   if (!last) return null;
   if (last.deletedAt) return "This message was deleted";
 
+  // A secret chat's preview must never render its `content`: on the wire that
+  // field is the ciphertext envelope, not the message. The list (and the push
+  // preview that shares this helper) shows a fixed lock label instead, on every
+  // device — the sender's own list included, because the plaintext lives only
+  // in the opened chat.
+  if (chatType === "secret") return SECRET_MESSAGE_PREVIEW;
+
   // A service notice already reads as a full sentence about the room ("Ana
   // added Ben"), so it is shown verbatim — never attributed to a sender, which
   // would produce nonsense like "You: You left the group".
@@ -248,8 +258,10 @@ export function lastMessagePreview(
     return last.isMine ? `You: ${timed}` : timed;
   }
 
+  // Markers are stripped and spoiler content is replaced, so a preview never
+  // prints `**bold**` or leaks `||hidden||` onto a lock screen or chat-list row.
   const body = last.content?.trim()
-    ? last.content.replace(/\s+/g, " ").trim()
+    ? plainTextOf(last.content).replace(/\s+/g, " ").trim()
     : mediaLabel(last.type);
   if (!body) return null;
 

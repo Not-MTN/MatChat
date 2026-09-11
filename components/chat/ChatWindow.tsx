@@ -2,7 +2,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
-import { chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
+import { chatTitle, isTempId } from "@/lib/chat-format";
 import { useTypingIndicator, useActivitySignal, activityLabel } from "@/lib/use-typing";
 import {
   useDeleteMessage,
@@ -18,8 +18,10 @@ import {
   useMessages,
   usePinMessage,
   useRestoreMessage,
+  useDraftPersistence,
   useSendMessage,
   useToggleReaction,
+  type DraftSnapshot,
   type SenderInfo,
 } from "@/lib/chat-queries";
 import {
@@ -31,9 +33,13 @@ import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
+import { EditHistoryModal } from "@/components/chat/EditHistoryModal";
+import { DraftAttachmentChips } from "@/components/chat/DraftAttachmentChips";
+import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
 import { ComposerQuote } from "./ComposerQuote";
 import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
+import { ChatHeader, headerSubtitle } from "./ChatHeader";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
@@ -48,7 +54,6 @@ import {
   senderLabel,
 } from "./MessageList";
 import {
-  ArrowBack,
   CheckIcon,
   CopyIcon,
   Dots,
@@ -56,11 +61,10 @@ import {
   EditIcon,
   FileBoxIcon,
   ForwardIcon,
+  LockIcon,
   Mic,
-  MoreVert,
   MusicIcon,
   Paperclip,
-  Phone,
   PhotoIcon,
   PinIcon,
   ReplyIcon,
@@ -89,6 +93,8 @@ import {
 } from "./uploads";
 import { useTimedOpen } from "./use-timed-open";
 import { useRecorderHold } from "./use-recorder-hold";
+import { establishSecretSession, encryptSecretText } from "@/lib/secret-chat";
+import { useSecretChatSession } from "@/lib/chat-queries";
 
 /** What is currently being uploaded, shown as a progress strip in the composer. */
 interface MediaProgress {
@@ -97,26 +103,6 @@ interface MediaProgress {
   total: number;
   /** 0..1 of the current file. */
   fraction: number;
-}
-
-/** Best subtitle for the chat header: presence, a last-seen line, or member/subscriber counts. */
-function headerSubtitle(chat: ChatSummary | null): { text: string; online: boolean } | null {
-  if (chat?.type === "channel") {
-    const n = chat.memberCount ?? 0;
-    return { text: `${n} ${n === 1 ? "subscriber" : "subscribers"}`, online: false };
-  }
-  if (chat?.type === "group") {
-    const n = chat.memberCount ?? 0;
-    return { text: `${n} ${n === 1 ? "member" : "members"}`, online: false };
-  }
-  if (!chat?.peer) return null;
-  const p = chat.peer;
-  if (p.isOnline) return { text: "online", online: true };
-  if (p.lastSeen) {
-    const ls = lastSeenText(p.lastSeen);
-    if (ls) return { text: ls, online: false };
-  }
-  return { text: `@${p.username}`, online: false };
 }
 
 export function ChatWindow({
@@ -180,6 +166,51 @@ export function ChatWindow({
   );
 
   const [draft, setDraft] = useState("");
+  /** Uploaded-but-unsent attachments: staged in the composer and in the draft. */
+  const [draftAttachments, setDraftAttachments] = useState<UploadMeta[]>([]);
+  const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
+  // Persist the draft across tabs/devices (load on chat change, debounced
+  // autosave, flush on leave) without changing the composer's own state shape.
+  // The snapshot is the whole composer state — text, quote, staged uploads — so a
+  // draft restored on another device comes back as the message it was becoming.
+  const loadContext = useLoadMessageContext(chatId);
+  const applyLoadedDraft = useCallback(
+    (saved: DraftSnapshot) => {
+      setDraft(saved.content);
+      setDraftAttachments(
+        saved.attachments.map<UploadMeta>((a) => ({
+          key: a.key ?? "",
+          url: a.url,
+          type: (a.type || "document") as UploadMeta["type"],
+          filename: a.filename ?? "",
+          size: a.size ?? 0,
+          mimeType: a.mimeType ?? "",
+          ...(a.width != null ? { width: a.width } : {}),
+          ...(a.height != null ? { height: a.height } : {}),
+          ...(a.duration != null ? { duration: a.duration } : {}),
+        }))
+      );
+      if (saved.replyToId) {
+        // Restoring a quote re-reads it, so a quoted message that was deleted
+        // after the draft was saved simply does not come back as a quote.
+        void loadContext(saved.replyToId).then((m) => {
+          if (m) setReplyTo(m);
+          else setReplyTo(null);
+        });
+      } else {
+        setReplyTo(null);
+      }
+    },
+    [loadContext]
+  );
+  // Secret chats never autosave drafts: a draft is stored as plaintext on the
+  // server, and a secret chat's plaintext must not leave this device. Passing
+  // null disables the whole persistence cycle (load and save) for them.
+  useDraftPersistence(
+    chat?.type === "secret" ? null : chatId,
+    { content: draft, replyToId: replyTo?.id ?? null, attachments: draftAttachments },
+    applyLoadedDraft
+  );
   // The undo window lives on the send mutation (lib/undo-send), so the chat
   // composer and the thread panel's both get it without either one knowing.
   const sendMessage = useSendMessage(chatId, sender, { restoreTo: setDraft });
@@ -197,12 +228,13 @@ export function ChatWindow({
   const musicInputRef = useRef<HTMLInputElement>(null);
   const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
   const sendingMedia = mediaProgress !== null;
-  const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
   const [editing, setEditing] = useState<MessageRow | null>(null);
 
   const [atBottom, setAtBottom] = useState(true);
   /** Messages queued for the "forward to…" picker. */
   const [forwarding, setForwarding] = useState<MessageRow[] | null>(null);
+  /** Message whose edit history is open in the modal. */
+  const [editHistoryFor, setEditHistoryFor] = useState<MessageRow | null>(null);
   /** Index of the highlighted row in the @mention autocomplete. */
   const [mentionIndex, setMentionIndex] = useState(0);
   /** Files picked but not yet sent, awaiting an optional caption. */
@@ -250,6 +282,8 @@ export function ChatWindow({
   // and asking the groups API about a DM would 404.
   const isGroupish = chat?.type === "group" || chat?.type === "channel";
   const isChannel = chat?.type === "channel";
+  const isSecret = chat?.type === "secret";
+  const secretReady = useSecretChatSession(chatId, isSecret);
   const { data: groupDetail } = useGroupDetail(isChannel ? null : isGroupish ? chatId : null);
   // Channels have their own detail endpoint; the groups one 404s for them.
   const { data: channelDetail } = useChannelDetail(isChannel ? chatId : null);
@@ -552,7 +586,15 @@ export function ChatWindow({
 
   const submit = () => {
     const content = draft.trim();
-    if (!content || sendMessage.isPending || editMessage.isPending) return;
+    const attachments = draftAttachments;
+    // A send needs text or a staged attachment; the two travel together as one
+    // message, so a photo album with a caption is a single undo window.
+    if ((!content && attachments.length === 0) || sendMessage.isPending || editMessage.isPending) return;
+    // A secret chat cannot send until the counterpart's key has arrived.
+    if (isSecret && secretReady !== "ready") {
+      toast("Waiting for the other person's key…");
+      return;
+    }
 
     // The message itself is the news now; clear the indicator immediately rather
     // than letting it linger for the rest of its TTL.
@@ -589,15 +631,53 @@ export function ChatWindow({
     // puts the text back, so nothing is lost by clearing now.
     setDraft("");
     setReplyTo(null);
+    setDraftAttachments([]);
     closeAllPopovers();
 
+    if (isSecret) {
+      // Encrypt here, on the device, immediately before the send: the server
+      // only ever receives the envelope, and the optimistic row carries the
+      // words (secretText) so the bubble paints instantly.
+      void (async () => {
+        try {
+          await establishSecretSession(chatId);
+          const envelope = await encryptSecretText(chatId, content);
+          sendMessage.mutate(
+            { content: envelope, secretText: content, replyToId: replyTo?.id ?? null, clientKey },
+            {
+              onSuccess: () => {
+                sendAttempt.current = null;
+                requestAnimationFrame(stickToBottom);
+              },
+              onError: (err) => {
+                sendAttempt.current = { content, key: clientKey, failed: true };
+                console.error("secret send failed:", err);
+              },
+            }
+          );
+        } catch (err) {
+          sendAttempt.current = { content, key: clientKey, failed: true };
+          toast((err as Error)?.message || "Couldn't encrypt the message");
+        }
+      })();
+      return;
+    }
+
     sendMessage.mutate(
-      { content, replyToId: replyTo?.id ?? null, clientKey },
+      {
+        content,
+        replyToId: replyTo?.id ?? null,
+        // Staged uploads ride the same send as the text: one message, one idempotency
+        // key, one undo window. The first attachment names the message's type.
+        ...(attachments.length ? { type: attachments[0].type, attachments } : {}),
+        clientKey,
+      },
       {
         onSuccess: () => {
           sendAttempt.current = null;
           setDraft("");
           setReplyTo(null);
+          setDraftAttachments([]);
           closeAllPopovers();
           requestAnimationFrame(stickToBottom);
         },
@@ -722,6 +802,10 @@ export function ChatWindow({
    * there is nothing to upload — the message just carries the URL + size.
    */
   const sendSticker = useCallback((pick: StickerPick) => {
+    if (isSecret) {
+      toast("Secret chats only support text messages");
+      return;
+    }
     sendMedia([{
       key: "",
       url: pick.url,
@@ -732,9 +816,13 @@ export function ChatWindow({
       width: pick.width,
       height: pick.height,
     }]);
-  }, [sendMedia]);
+  }, [sendMedia, isSecret]);
 
   const sendGif = useCallback((pick: GifPick) => {
+    if (isSecret) {
+      toast("Secret chats only support text messages");
+      return;
+    }
     sendMedia([{
       key: "",
       url: pick.url,
@@ -745,7 +833,7 @@ export function ChatWindow({
       width: pick.width,
       height: pick.height,
     }]);
-  }, [sendMedia]);
+  }, [sendMedia, isSecret]);
 
   /** Reject files the active storage backend cannot take, before uploading them. */
   const checkSizes = async (files: File[], kind?: UploadKind): Promise<File[]> => {
@@ -791,7 +879,18 @@ export function ChatWindow({
     setPendingTimed(null);
   }, []);
 
-  /** Upload the chosen files to storage, then attach them to a new message. */
+  /**
+   * Upload the chosen files to storage, then either send them (timed media, or
+   * the hosted sticker/GIF path which never reaches this function) or stage them
+   * in the composer.
+   *
+   * Staging is what makes a media draft persist: the uploaded bytes are parked
+   * as `draftAttachments`, the caption joins the composer text, and the user's
+   * send button ships them together — so closing the tab or switching chats no
+   * longer throws an upload away. Timed media stays on the direct path, because
+   * a self-destruct timer is a property of the send, not of a draft that might
+   * sit for a week.
+   */
   const sendFiles = async (files: File[], kind?: UploadKind, caption = "", timedSeconds: number | null = null) => {
     const list = (await checkSizes(Array.from(files), kind)).filter((f) => f.size > 0);
     if (!list.length) return;
@@ -822,7 +921,15 @@ export function ChatWindow({
         );
       }
       setMediaProgress(null);
-      sendMedia(metas, caption, timedSeconds);
+      if (timedSeconds != null) {
+        sendMedia(metas, caption, timedSeconds);
+      } else {
+        setDraftAttachments((prev) => [...prev, ...metas]);
+        if (caption.trim()) {
+          setDraft((prev) => (prev.trim() ? `${prev}\n${caption.trim()}` : caption.trim()));
+        }
+        inputRef.current?.focus();
+      }
     } catch (err) {
       console.error(err);
       toast("Upload failed", { description: (err as Error)?.message });
@@ -1032,7 +1139,9 @@ export function ChatWindow({
       },
     });
 
-    const canUndo = message.attachments.length === 0 && !!message.content;
+    // Secret messages can't be restored (the server would have to accept the
+    // plaintext back), so no Undo is offered there.
+    const canUndo = !isSecret && message.attachments.length === 0 && !!message.content;
     toast("Message deleted", {
       description: canUndo ? "It's gone for everyone in this chat." : "Attachments were removed too.",
       ...(canUndo
@@ -1044,7 +1153,7 @@ export function ChatWindow({
           }
         : {}),
     });
-  }, [closeAllPopovers, deleteMessage, discardMessage, restoreMessage]);
+  }, [closeAllPopovers, deleteMessage, discardMessage, restoreMessage, isSecret]);
 
   /**
    * Re-send a message whose send failed (a rejected POST, or a failed upload).
@@ -1067,6 +1176,23 @@ export function ChatWindow({
       return;
     }
     discardMessage(messageId);
+    // A failed secret send holds the plaintext in the cache; re-encrypt it
+    // before it goes out again (the server only accepts envelopes there).
+    if (isSecret) {
+      const plaintext = message.content ?? "";
+      void encryptSecretText(chatId, plaintext)
+        .then((envelope) =>
+          sendMessage.mutate({
+            content: envelope,
+            secretText: plaintext,
+            replyToId: message.replyToId,
+            noUndo: true,
+            ...(message.clientKey ? { clientKey: message.clientKey } : {}),
+          })
+        )
+        .catch((err) => toast((err as Error)?.message || "Couldn't encrypt the message"));
+      return;
+    }
     sendMessage.mutate({
       content: message.content ?? "",
       replyToId: message.replyToId,
@@ -1089,7 +1215,7 @@ export function ChatWindow({
         duration: a.duration,
       })),
     });
-  }, [discardMessage, sendMessage, messages]);
+  }, [discardMessage, sendMessage, messages, isSecret, chatId]);
 
   const moreMessage = moreFor ? messages.find((m) => m.id === moreFor) ?? null : null;
   const moreMsgDeleted = moreMessage?.deletedAt ? true : false;
@@ -1118,52 +1244,31 @@ export function ChatWindow({
         if (files.length) void stageFiles(files);
       }}
     >
-      {/* Header */}
-      <header className="z-10 flex h-16 shrink-0 items-center gap-1 border-b border-line bg-panel/80 px-2 backdrop-blur-xl">
-        {onBack && (
-          <IconButton label="Back to chats" onClick={onBack} className="md:hidden">
-            <ArrowBack />
-          </IconButton>
-        )}
+      <ChatHeader
+        chat={chat}
+        title={title}
+        subtitle={subtitle}
+        onBack={onBack}
+        onOpenProfile={onOpenProfile}
+        onNotAvailable={notAvailable}
+      />
 
-        <button
-          onClick={onOpenProfile}
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-hover"
-        >
-          <Avatar label={title} src={chat?.peer?.image} size={42} online={chat?.peer?.isOnline} />
-          <span className="min-w-0">
-            <span className="block truncate text-[16px] font-semibold leading-tight text-ink">
-              {title}
-            </span>
-            <span
-              className={`block truncate text-[13px] leading-tight ${
-                subtitle?.online ? "text-online" : "text-mist"
-              }`}
-            >
-              {subtitle?.text ?? "\u00a0"}
+      {/* End-to-end-encryption banner, above the pinned strip. */}
+      {isSecret && (
+        <div className="flex items-center gap-2 border-b border-line bg-accent/10 px-3 py-1.5 backdrop-blur sm:px-6">
+          <span className="text-accent">
+            <LockIcon size={14} />
+          </span>
+          <span className="min-w-0 flex-1 text-[12px] text-ink">
+            <span className="font-semibold">End-to-end encrypted</span>
+            <span className="text-mist">
+              {secretReady === "ready"
+                ? " — only you and this device can read these messages"
+                : " — waiting for the other person's key…"}
             </span>
           </span>
-        </button>
-
-        {/*
-          Only offered in direct chats: a 1:1 call has no meaning in a group or
-          a broadcast channel, and showing a dead control there is worse than
-          showing none.
-        */}
-        {chat?.type === "direct" && (
-          <>
-            <IconButton label="Voice call (unavailable)" onClick={() => notAvailable("Voice calls")}>
-              <Phone />
-            </IconButton>
-            <IconButton label="Video call (unavailable)" onClick={() => notAvailable("Video calls")}>
-              <Video />
-            </IconButton>
-          </>
-        )}
-        <IconButton label="Chat info" onClick={onOpenProfile}>
-          <MoreVert />
-        </IconButton>
-      </header>
+        </div>
+      )}
 
       {pinnedMessage && !selectable && (
         <PinnedBanner
@@ -1189,12 +1294,14 @@ export function ChatWindow({
           >
             Copy
           </button>
-          <button
-            onClick={startBulkForward}
-            className="rounded-full bg-accent px-3 py-1.5 text-[13px] font-semibold text-white transition hover:brightness-110"
-          >
-            Forward
-          </button>
+          {!isSecret && (
+            <button
+              onClick={startBulkForward}
+              className="rounded-full bg-accent px-3 py-1.5 text-[13px] font-semibold text-white transition hover:brightness-110"
+            >
+              Forward
+            </button>
+          )}
           {canDeleteSelected && (
             <button
               onClick={deleteSelected}
@@ -1248,44 +1355,13 @@ export function ChatWindow({
           </div>
         )}
 
-        {!isLoading && !hasVisibleMessages && (
-          <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-            <div className="rounded-full bg-accent/10 p-2">
-              <Avatar label={title} src={chat?.peer?.image} size={104} online={chat?.peer?.isOnline} />
-            </div>
-            <div>
-              <div className="text-[22px] font-bold text-ink">{title}</div>
-              {chat?.type === "channel" ? (
-                <p className="mt-0.5 text-sm text-mist">
-                  {chat?.memberCount ?? 0} {chat?.memberCount === 1 ? "subscriber" : "subscribers"}
-                </p>
-              ) : chat?.type === "group" ? (
-                <p className="mt-0.5 text-sm text-mist">
-                  {chat?.memberCount ?? 0} {chat?.memberCount === 1 ? "member" : "members"}
-                </p>
-              ) : (
-                <>
-                  {chat?.peer?.username && (
-                    <p className="text-sm text-accent">@{chat.peer.username}</p>
-                  )}
-                  {chat?.peer?.bio && (
-                    <p className="mx-auto mt-2 max-w-sm whitespace-pre-wrap text-sm leading-relaxed text-mist">
-                      {chat.peer.bio}
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-            <span className="mt-1 rounded-full border border-line bg-panel px-4 py-1.5 text-sm text-fog">
-              No messages here yet — say hello 👋
-            </span>
-          </div>
-        )}
+        {!isLoading && !hasVisibleMessages && <ChatEmptyState chat={chat} />}
 
         <MessageGroup
           messages={messages}
           currentUserId={currentUserId}
           group={chat?.type === "group"}
+          secret={isSecret}
           showAvatars={!!chat?.peer || chat?.type === "group"}
           avatarLabel={title}
           avatarSrc={chat?.peer?.image ?? null}
@@ -1362,8 +1438,9 @@ export function ChatWindow({
               </MenuItem>
               {/* Timed media is unforwardable (the server refuses it too) and
                   its caption is part of the sealed content — neither action is
-                  even offered for it. */}
-              {!moreMsgDeleted && !moreMessage.timedSeconds && (
+                  even offered for it. Secret messages are ciphertext on the
+                  server and cannot leave the chat either. */}
+              {!moreMsgDeleted && !moreMessage.timedSeconds && !isSecret && (
                 <MenuItem
                   icon={<ForwardIcon />}
                   onClick={() => {
@@ -1374,17 +1451,28 @@ export function ChatWindow({
                   Forward
                 </MenuItem>
               )}
-              {!moreMsgDeleted && !!moreMessage.timedSeconds && (
+              {!moreMsgDeleted && (moreMessage.timedSeconds || isSecret) && (
                 <div className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-mist">
                   <span className="shrink-0 opacity-70">
                     <ForwardIcon />
                   </span>
-                  Timed media can&apos;t be forwarded or copied
+                  {moreMessage.timedSeconds ? "Timed media can't be forwarded or copied" : "Secret messages can't be forwarded"}
                 </div>
               )}
               {!moreMsgDeleted && moreMessage.content && !moreMessage.timedSeconds && (
                 <MenuItem icon={<CopyIcon />} onClick={() => moreMessage && copyMessage(moreMessage)}>
                   Copy text
+                </MenuItem>
+              )}
+              {!moreMsgDeleted && moreMessage.content && !!moreMessage.editedAt && !moreMessage.timedSeconds && (
+                <MenuItem
+                  icon={<EditIcon />}
+                  onClick={() => {
+                    closeAllPopovers();
+                    if (moreMessage) setEditHistoryFor(moreMessage);
+                  }}
+                >
+                  Edit history
                 </MenuItem>
               )}
               {!moreMsgDeleted && (
@@ -1407,7 +1495,7 @@ export function ChatWindow({
                   {moreMessage.pinnedAt ? "Unpin" : "Pin"}
                 </MenuItem>
               )}
-              {moreMessage.senderId === currentUserId && !moreMsgDeleted && (
+              {moreMessage.senderId === currentUserId && !moreMsgDeleted && !isSecret && (
                 <MenuItem icon={<EditIcon />} onClick={() => moreMessage && startEdit(moreMessage)}>
                   Edit
                 </MenuItem>
@@ -1473,6 +1561,13 @@ export function ChatWindow({
         messages={forwarding ?? []}
         currentUserId={currentUserId}
         onForwarded={() => clearSelection()}
+      />
+
+      <EditHistoryModal
+        open={!!editHistoryFor}
+        onClose={() => setEditHistoryFor(null)}
+        message={editHistoryFor}
+        canRestore={!!editHistoryFor && editHistoryFor.senderId === currentUserId}
       />
 
       {!atBottom && hasVisibleMessages && (
@@ -1577,6 +1672,12 @@ export function ChatWindow({
             onCancel={clearComposerMode}
           />
         ) : null}
+
+        {/* Uploaded-but-unsent attachments, staged and saved with the draft. */}
+        <DraftAttachmentChips
+          attachments={draftAttachments}
+          onRemove={(index) => setDraftAttachments((prev) => prev.filter((_, idx) => idx !== index))}
+        />
 
         {/* Emoji picker (composer insert) */}
         <Popover
@@ -1715,17 +1816,19 @@ export function ChatWindow({
         </Popover>
 
         <div className="flex items-center gap-1.5 rounded-[24px] border border-line bg-panel-2 px-2 py-1.5 shadow-composer transition-all focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/25">
-          <button
-            ref={attachBtnRef}
-            onClick={toggleAttach}
-            disabled={sendingMedia || !!recording}
-            aria-label="Attach and send files"
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
-              attachOpen ? "bg-hover-2 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
-            }`}
-          >
-            {sendingMedia ? <Spinner className="h-5 w-5" /> : <Paperclip />}
-          </button>
+          {!isSecret && (
+            <button
+              ref={attachBtnRef}
+              onClick={toggleAttach}
+              disabled={sendingMedia || !!recording}
+              aria-label="Attach and send files"
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+                attachOpen ? "bg-hover-2 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
+              }`}
+            >
+              {sendingMedia ? <Spinner className="h-5 w-5" /> : <Paperclip />}
+            </button>
+          )}
 
           <textarea
             ref={inputRef}
@@ -1742,7 +1845,9 @@ export function ChatWindow({
               }
             }}
             onPaste={(e) => {
-              // Pasting a screenshot should attach it, not silently do nothing.
+              // Pasting a screenshot should attach it, not silently do nothing —
+              // but a secret chat takes no attachments, so pasted files are ignored.
+              if (isSecret) return;
               const files = Array.from(e.clipboardData.files);
               if (files.length === 0) return;
               e.preventDefault();
@@ -1790,7 +1895,7 @@ export function ChatWindow({
             className="mc-chat-text max-h-[132px] min-w-0 flex-1 resize-none self-center overflow-y-auto bg-transparent px-1 py-[9px] leading-snug text-ink placeholder:text-fog"
           />
 
-          {draft.trim() ? (
+          {draft.trim() || draftAttachments.length > 0 ? (
             <>
               <button
                 onClick={submit}
@@ -1814,44 +1919,46 @@ export function ChatWindow({
               >
                 <Smile />
               </button>
-              <button
-                type="button"
-                disabled={sendingMedia || !!pendingFiles?.length}
-                aria-label={
-                  recording
-                    ? "Recording in progress"
-                    : recordMode === "video_message"
-                      ? "Record a video message (hold). Tap to switch to voice."
-                      : "Record a voice message (hold). Tap to switch to video."
-                }
-                onPointerDown={holdStart}
-                onPointerMove={holdMove}
-                onPointerUp={holdEnd}
-                onPointerCancel={holdEnd}
-                onLostPointerCapture={holdEnd}
-                onContextMenu={(e) => e.preventDefault()}
-                style={{ touchAction: "none" }}
-                className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 [-webkit-touch-callout:none] ${
-                  recording
-                    ? "bg-danger/15 text-danger"
-                    : lockArmed
-                      ? "bg-accent text-white glow-accent"
-                      : cancelArmed
-                        ? "bg-danger text-white"
-                        : "text-mist hover:bg-hover-2 hover:text-ink"
-                }`}
-              >
-                {recording ? (
-                  <span className="relative flex h-2.5 w-2.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
-                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
-                  </span>
-                ) : recordMode === "video_message" ? (
-                  <Video />
-                ) : (
-                  <Mic />
-                )}
-              </button>
+              {!isSecret && (
+                <button
+                  type="button"
+                  disabled={sendingMedia || !!pendingFiles?.length}
+                  aria-label={
+                    recording
+                      ? "Recording in progress"
+                      : recordMode === "video_message"
+                        ? "Record a video message (hold). Tap to switch to voice."
+                        : "Record a voice message (hold). Tap to switch to video."
+                  }
+                  onPointerDown={holdStart}
+                  onPointerMove={holdMove}
+                  onPointerUp={holdEnd}
+                  onPointerCancel={holdEnd}
+                  onLostPointerCapture={holdEnd}
+                  onContextMenu={(e) => e.preventDefault()}
+                  style={{ touchAction: "none" }}
+                  className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 [-webkit-touch-callout:none] ${
+                    recording
+                      ? "bg-danger/15 text-danger"
+                      : lockArmed
+                        ? "bg-accent text-white glow-accent"
+                        : cancelArmed
+                          ? "bg-danger text-white"
+                          : "text-mist hover:bg-hover-2 hover:text-ink"
+                  }`}
+                >
+                  {recording ? (
+                    <span className="relative flex h-2.5 w-2.5">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+                      <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
+                    </span>
+                  ) : recordMode === "video_message" ? (
+                    <Video />
+                  ) : (
+                    <Mic />
+                  )}
+                </button>
+              )}
             </>
           )}
         </div>

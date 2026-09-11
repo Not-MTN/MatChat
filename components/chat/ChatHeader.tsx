@@ -1,0 +1,110 @@
+"use client";
+import type { ChatSummary } from "@/lib/chat-format";
+import { lastSeenText } from "@/lib/chat-format";
+import { Avatar } from "@/components/ui/Avatar";
+import { IconButton } from "@/components/ui/IconButton";
+import { ArrowBack, BookmarkIcon, MoreVert, Phone, Video } from "./icons";
+
+/**
+ * The chat header: back button, title with avatar, presence/member subtitle,
+ * the 1:1 call affordances and the info button.
+ *
+ * Extracted from ChatWindow as a pure view of the chat summary plus a few
+ * callbacks, for the same reason every other strip was: a 2,000-line component
+ * hides the fact that a feature has a view at all. The subtitle logic lived
+ * inline in ChatWindow; it comes with the header because that is the only place
+ * it is shown.
+ */
+
+/** Best subtitle for the chat header: presence, a last-seen line, or member/subscriber counts. */
+export function headerSubtitle(chat: ChatSummary | null): { text: string; online: boolean } | null {
+  if (chat?.type === "saved") {
+    return { text: "your personal space", online: false };
+  }
+  if (chat?.type === "channel") {
+    const n = chat.memberCount ?? 0;
+    return { text: `${n} ${n === 1 ? "subscriber" : "subscribers"}`, online: false };
+  }
+  if (chat?.type === "group") {
+    const n = chat.memberCount ?? 0;
+    return { text: `${n} ${n === 1 ? "member" : "members"}`, online: false };
+  }
+  if (!chat?.peer) return null;
+  const p = chat.peer;
+  if (p.isOnline) return { text: "online", online: true };
+  if (p.lastSeen) {
+    const ls = lastSeenText(p.lastSeen);
+    if (ls) return { text: ls, online: false };
+  }
+  return { text: `@${p.username}`, online: false };
+}
+
+export function ChatHeader({
+  chat,
+  title,
+  subtitle,
+  onBack,
+  onOpenProfile,
+  onNotAvailable,
+}: {
+  chat: ChatSummary | null;
+  title: string;
+  subtitle: { text: string; online: boolean } | null;
+  onBack?: () => void;
+  onOpenProfile?: () => void;
+  onNotAvailable: (what: string) => void;
+}) {
+  return (
+    <header className="z-10 flex h-16 shrink-0 items-center gap-1 border-b border-line bg-panel/80 px-2 backdrop-blur-xl">
+      {onBack && (
+        <IconButton label="Back to chats" onClick={onBack} className="md:hidden">
+          <ArrowBack />
+        </IconButton>
+      )}
+
+      <button
+        onClick={onOpenProfile}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-hover"
+      >
+        {chat?.type === "saved" ? (
+          <span className="flex h-[42px] w-[42px] items-center justify-center rounded-full bg-accent/15 text-accent">
+            <BookmarkIcon />
+          </span>
+        ) : (
+          <Avatar label={title} src={chat?.peer?.image} size={42} online={chat?.peer?.isOnline} />
+        )}
+        <span className="min-w-0">
+          <span className="block truncate text-[16px] font-semibold leading-tight text-ink">
+            {title}
+          </span>
+          <span
+            className={`block truncate text-[13px] leading-tight ${
+              subtitle?.online ? "text-online" : "text-mist"
+            }`}
+          >
+            {subtitle?.text ?? "\u00a0"}
+          </span>
+        </span>
+      </button>
+
+      {/*
+        Only offered in direct chats: a 1:1 call has no meaning in a group or
+        a broadcast channel, and showing a dead control there is worse than
+        showing none.
+      */}
+      {chat?.type === "direct" && (
+        <>
+          <IconButton label="Voice call (unavailable)" onClick={() => onNotAvailable("Voice calls")}>
+            <Phone />
+          </IconButton>
+          <IconButton label="Video call (unavailable)" onClick={() => onNotAvailable("Video calls")}>
+            <Video />
+          </IconButton>
+        </>
+      )}
+      <IconButton label="Chat info" onClick={onOpenProfile}>
+        <MoreVert />
+      </IconButton>
+    </header>
+  );
+}

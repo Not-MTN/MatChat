@@ -28,6 +28,7 @@ import {
 } from "@/lib/constants";
 import { useRealtimeStatus } from "@/lib/realtime-client";
 import { loadLocalPrefs } from "@/lib/app-prefs";
+import { decryptSecretRow, decryptSecretRows } from "@/lib/secret-chat";
 import { undoLabelFor, undoWindowMs, useUndoGate } from "@/lib/undo-send";
 
 /**
@@ -56,7 +57,8 @@ export const chatKeys = {
   chats: ["chats"] as const,
   messages: (chatId: string) => ["messages", chatId] as const,
   userSearch: (term: string) => ["user-search", term] as const,
-  messageSearch: (term: string) => ["message-search", term] as const,
+  messageSearch: (term: string, filters: MessageSearchFilters = {}) =>
+    ["message-search", term, filters.from ?? "", filters.has ?? "", filters.after ?? "", filters.before ?? ""] as const,
   pinned: (chatId: string) => ["pinned", chatId] as const,
   /**
    * One thread page. Keyed by the CHAT as well as the root, so a realtime frame for
@@ -88,6 +90,8 @@ export const chatKeys = {
    * call — react-query refetches only the bubbles actually on screen.
    */
   poll: (pollId: string) => ["poll", pollId] as const,
+  draft: (chatId: string) => ["draft", chatId] as const,
+  messageEdits: (messageId: string) => ["message-edits", messageId] as const,
 };
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
@@ -319,6 +323,93 @@ export function useChats() {
 }
 
 /**
+ * Start (or resume) a secret chat with another user.
+ *
+ * The endpoint is idempotent per pair, so the mutation can be retried without
+ * duplicating a room. On success the caller opens the returned chat id; the key
+ * exchange itself is driven by `useSecretKeyPublisher` / `useSecretChatSession`
+ * once the chat is on screen or in the list.
+ */
+export function useCreateSecretChat() {
+  return useMutation({
+    mutationFn: (userId: string) =>
+      postJson<{ id: string; existed: boolean }>("/api/secret", { userId }),
+  });
+}
+
+/**
+ * Publish this device's public key for every secret chat in the list, once.
+ *
+ * Key establishment is the part of a secret chat that needs both parties to be
+ * online: the counterpart can only derive the shared key once THIS device has
+ * published its public half. Running this effect over the chat list means the
+ * peer gets a key to work with as soon as the app is open — not only once the
+ * chat itself is opened. Publishing is idempotent (an upsert), so the effect is
+ * cheap to re-run on every list change.
+ */
+export function useSecretKeyPublisher(chats: ChatSummary[] | undefined) {
+  useEffect(() => {
+    const secretIds = (chats ?? []).filter((c) => c.type === "secret").map((c) => c.id);
+    for (const chatId of secretIds) {
+      void import("@/lib/secret-chat").then(({ publishSecretKey }) =>
+        publishSecretKey(chatId).catch(() => {})
+      );
+    }
+  }, [chats]);
+}
+
+/**
+ * The key-establishment state of the OPEN secret chat.
+ *
+ * Returns "waiting" until the counterpart has published their public key (the
+ * chat cannot send or decrypt before that), then "ready". Polls every few
+ * seconds while waiting, so the moment the peer comes online and publishes,
+ * this flips without the user doing anything. Non-secret chats return "ready".
+ */
+export function useSecretChatSession(chatId: string | null, isSecret: boolean): "ready" | "waiting" {
+  // The key-exchange state of the OPEN chat. Reset is derived-from-props state
+  // (React's documented pattern), so switching chats or opening a non-secret
+  // chat never renders one frame with the previous chat's "waiting" still set —
+  // and the effect below is free of a synchronous setState.
+  const [state, setState] = useState<{ chatId: string | null; status: "ready" | "waiting" }>({
+    chatId,
+    status: isSecret ? "waiting" : "ready",
+  });
+  if (state.chatId !== chatId) {
+    setState({ chatId, status: isSecret ? "waiting" : "ready" });
+  }
+
+  useEffect(() => {
+    if (!chatId || !isSecret) return;
+    let alive = true;
+    let settled = false;
+    const establish = () => {
+      void import("@/lib/secret-chat").then(({ establishSecretSession }) =>
+        establishSecretSession(chatId)
+          .then((s) => {
+            if (!alive) return;
+            if (s === "ready") settled = true;
+            setState({ chatId, status: s });
+          })
+          .catch(() => {})
+      );
+    };
+    void establish();
+    // Re-check on a slow interval while the peer has not published yet; once
+    // both keys exist the session is stable, so the poll stops.
+    const timer = setInterval(() => {
+      if (!settled) establish();
+    }, 3000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [chatId, isSecret]);
+
+  return state.status;
+}
+
+/**
  * Messages for one thread, kept current by cursor polling.
  *
  * The first fetch loads the most recent page; every subsequent poll passes the
@@ -373,7 +464,10 @@ export function useMessages(chatId: string | null) {
             `&afterId=${encodeURIComponent(last.id)}`
           : baseUrl;
 
-      const fresh = await getJson<MessageRow[]>(url);
+      // Secret-chat rows arrive as ciphertext; decrypt them here so the cache
+      // (and every renderer reading it) holds plaintext and nothing else ever
+      // has to know the encryption exists. A no-op for ordinary chats.
+      const fresh = await decryptSecretRows(chatId, await getJson<MessageRow[]>(url));
       if (needsFullRefresh) lastFullMessageRefresh.set(chatId, now);
 
       // Re-read the cache *after* the await: a poll that started before you
@@ -458,7 +552,7 @@ export function useMessages(chatId: string | null) {
         `/api/messages?chatId=${encodeURIComponent(chatId)}&rootOnly=1` +
         `&before=${encodeURIComponent(oldest.createdAt)}` +
         `&beforeId=${encodeURIComponent(oldest.id)}`;
-      const older = await getJson<MessageRow[]>(url);
+      const older = await decryptSecretRows(chatId, await getJson<MessageRow[]>(url));
 
       // A short page means we reached the beginning of the conversation.
       if (older.length < DEFAULT_MESSAGES_PER_PAGE) setHasMoreOlder(false);
@@ -580,7 +674,15 @@ export type AttachmentPayload = {
 };
 
 export type SendMessageInput = string | {
+  /** The body as it goes over the wire. In a secret chat this is the ciphertext. */
   content?: string;
+  /**
+   * Client-only: the PLAINTEXT of a secret-chat send. The wire carries the
+   * envelope in `content`; this field lets the optimistic row (and the undo
+   * label) show the real words without the client ever decrypting its own
+   * outbound envelope. Stripped before the request is built.
+   */
+  secretText?: string;
   replyToId?: string | null;
   /** Post into this thread (any message in it; the server flattens to the root). */
   parentMessageId?: string | null;
@@ -771,8 +873,11 @@ function bumpChat(
 export function sendPayload(chatId: string | null, input: SendMessageInput) {
   if (typeof input === "string") return { chatId, content: input };
   const body = { ...input };
-  // `noUndo` steers the client's undo window and is not a field of the API.
+  // `noUndo` steers the client's undo window and is not a field of the API;
+  // `secretText` is the plaintext the client keeps for display — the server
+  // only ever receives the envelope in `content`.
   delete body.noUndo;
+  delete body.secretText;
   return { chatId, ...body };
 }
 
@@ -828,11 +933,15 @@ export function useSendMessage(
       const tempId = TEMP_ID_PREFIX + crypto.randomUUID();
       const now = new Date().toISOString();
       const attachments = draft.attachments ?? [];
+      // In a secret chat `content` is the ciphertext and `secretText` the real
+      // words: the optimistic row (and therefore the cache) holds the words, so
+      // the bubble renders instantly and the server row decrypts on arrival.
+      const optimisticContent = (draft.secretText ?? draft.content)?.trim() || null;
       const optimistic: MessageRow = {
         id: tempId,
         chatId,
         senderId: sender?.id ?? "",
-        content: draft.content?.trim() ? draft.content.trim() : null,
+        content: optimisticContent,
         type: draft.type ?? (attachments.length ? attachments[0].type : "text"),
         replyToId: draft.replyToId ?? null,
         // A pending row is not in a thread view's cache, and the count is the
@@ -880,7 +989,9 @@ export function useSendMessage(
       bumpChat(queryClient, chatId, now, {
         id: tempId,
         senderId: sender?.id ?? "",
-        content: optimistic.content,
+        // A secret chat's list preview is a fixed lock label, never the words:
+        // pass null so nothing transiently holds the plaintext in the list cache.
+        content: draft.secretText != null ? null : optimistic.content,
         type: optimistic.type,
         createdAt: now,
         deletedAt: null,
@@ -900,22 +1011,25 @@ export function useSendMessage(
         })) ?? rows
       );
     },
-    onSuccess: (message, input, context) => {
+    onSuccess: async (message, input, context) => {
       if (!chatId) return;
       // Where the row lands is decided by the SERVER's answer: if the sender quoted a
       // reply inside a thread, the server flattened that to the root, and the message
       // belongs on the root's page rather than on a page for the id the client guessed.
       const parent =
         message.parentMessageId ?? (typeof input === "string" ? null : (input.parentMessageId ?? null));
+      // The server's row for a secret chat is ciphertext; decrypt before it
+      // replaces the plaintext optimistic row in the cache.
+      const delivered = await decryptSecretRow(chatId, message);
       mutateSendPage(queryClient, chatId, parent, (rows) =>
-        mergeMessages(rows.filter((m) => m.id !== context?.tempId), [message])
+        mergeMessages(rows.filter((m) => m.id !== context?.tempId), [delivered])
       );
       if (!parent) {
         queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
-          mergeMessages((prev ?? []).filter((m) => m.id !== context?.tempId), [message])
+          mergeMessages((prev ?? []).filter((m) => m.id !== context?.tempId), [delivered])
         );
       }
-      bumpChat(queryClient, chatId, message.createdAt);
+      bumpChat(queryClient, chatId, delivered.createdAt);
     },
   });
 
@@ -948,12 +1062,17 @@ export function useSendMessage(
       void flushMessageSend(chatId, entry.input);
     },
     onUndo: ({ input }) => {
-      const text = typeof input === "string" ? input : (input.content ?? "");
+      // For a secret chat the undo must hand back the WORDS (secretText), never
+      // the envelope, or the composer would fill with ciphertext.
+      const text = typeof input === "string" ? input : (input.secretText ?? input.content ?? "");
       // A cancelled media send does not re-open the picker, and a composer someone
       // has started typing into again is theirs, not a place to dump old text.
       if (text) hooks?.restoreTo?.((current) => (current.trim() ? current : text));
     },
-    label: ({ input }) => undoLabelFor(typeof input === "string" ? { content: input } : input),
+    label: ({ input }) =>
+      undoLabelFor(
+        typeof input === "string" ? { content: input } : { ...input, content: input.secretText ?? input.content }
+      ),
     skip: ({ input }) => typeof input === "object" && !!input.noUndo,
   });
 
@@ -1093,6 +1212,41 @@ export function useRestoreMessage(chatId: string | null) {
   });
 }
 
+/** One historical version of a message, as the edits endpoint returns it. */
+export interface MessageEditEntry {
+  id: string;
+  content: string;
+  createdAt: string;
+  editorName: string | null;
+  editorUsername: string | null;
+}
+
+/** The edit history of one message, oldest first. Refetched after a restore. */
+export function useMessageEdits(messageId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.messageEdits(messageId ?? ""),
+    queryFn: () => getJson<{ edits: MessageEditEntry[] }>(`/api/messages/${encodeURIComponent(messageId!)}/edits`),
+    enabled: !!messageId,
+    staleTime: 60_000,
+  });
+}
+
+/** Restore an older version of the sender's own message (recorded as a new edit). */
+export function useRestoreEdit(chatId: string | null) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (editId: string) =>
+      postJson<MessageRow>(`/api/messages/edits/${encodeURIComponent(editId)}/restore`, {}),
+    onSuccess: (message) => {
+      if (!chatId) return;
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) => replaceMessage(prev, message));
+      // The restore recorded itself in the history — refetch so the list shows it.
+      queryClient.invalidateQueries({ queryKey: chatKeys.messageEdits(message.id) });
+    },
+  });
+}
+
 export function useToggleReaction(chatId: string | null) {
   const queryClient = useQueryClient();
 
@@ -1113,9 +1267,12 @@ export function useToggleReaction(chatId: string | null) {
       if (!chatId || !context?.previous) return;
       queryClient.setQueryData(chatKeys.messages(chatId), context.previous);
     },
-    onSuccess: (message) => {
+    onSuccess: async (message) => {
       if (!chatId) return;
-      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) => replaceMessage(prev, message));
+      // The response row of a secret chat is ciphertext; decrypt before it
+      // replaces the plaintext already in the cache.
+      const delivered = await decryptSecretRow(chatId, message);
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) => replaceMessage(prev, delivered));
     },
   });
 }
@@ -2026,6 +2183,23 @@ export function useCreateChat() {
   });
 }
 
+/**
+ * Find or create the caller's Saved Messages chat (lazy, idempotent). Used by
+ * the dedicated sidebar row so a brand-new account can open Saved Messages
+ * before it has ever been created; the returned id is the chat to select, and
+ * the chat list is invalidated so the next poll carries the new entry.
+ */
+export function useEnsureSavedChat() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => postJson<{ id: string; existed: boolean }>("/api/saved", {}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
 /** Debounced user search; keeps the previous results on screen while typing. */
 export function useSearchUsers(rawQuery: string) {
   const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);
@@ -2038,6 +2212,18 @@ export function useSearchUsers(rawQuery: string) {
     placeholderData: (previous) => previous,
   });
 }
+
+/**
+ * Client-side shape of the filters the search endpoint accepts. Mirrors
+ * MessageSearchFilters in lib/queries.ts so browser code never imports the
+ * Drizzle-bearing module.
+ */
+export type MessageSearchFilters = {
+  from?: string;
+  has?: "photo" | "video" | "voice" | "file" | "link";
+  after?: string;
+  before?: string;
+};
 
 /**
  * One hit from message search. Mirrors MessageSearchHit in lib/queries.ts;
@@ -2060,22 +2246,47 @@ export type MessageSearchHit = {
 };
 
 /**
- * Debounced search across the text of every message in the caller's chats.
+ * Debounced search across the text of every message in the caller's chats,
+ * narrowed by the optional filters (sender, media kind, date range).
  *
- * Same debounce and placeholder behaviour as user search, so typing does not
- * flash an empty state between keystrokes.
+ * The search is enabled when there is either a text term or at least one
+ * filter, so a filter-only query (e.g. "every photo") works while a single
+ * keystroke still does not hit the endpoint.
  */
-export function useSearchMessages(rawQuery: string) {
+export function useSearchMessages(rawQuery: string, filters: MessageSearchFilters = {}) {
   const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);
+  // The sender box is typed like the search box, so it gets the same debounce;
+  // the chips and date pickers are discrete choices that settle in one change.
+  const from = useDebouncedValue(filters.from?.trim() ?? "", SEARCH_DEBOUNCE_MS);
+  const effective: MessageSearchFilters = { ...filters, from };
 
   return useQuery({
-    queryKey: chatKeys.messageSearch(term),
-    queryFn: () =>
-      getJson<MessageSearchHit[]>(`/api/search/messages?q=${encodeURIComponent(term)}`),
-    enabled: term.length >= MIN_SEARCH_QUERY,
+    queryKey: chatKeys.messageSearch(term, effective),
+    queryFn: () => getJson<MessageSearchHit[]>(messageSearchUrl(term, effective)),
+    enabled: term.length >= MIN_SEARCH_QUERY || hasActiveFilter(effective),
     staleTime: 30_000,
     placeholderData: (previous) => previous,
   });
+}
+
+/** Any non-text filter counts as something to search for. */
+function hasActiveFilter(filters: MessageSearchFilters): boolean {
+  return Boolean(
+    filters.from?.trim() || filters.has || filters.after || filters.before
+  );
+}
+
+/** Build the search URL, encoding only the parameters that are actually set. */
+function messageSearchUrl(term: string, filters: MessageSearchFilters): string {
+  // URLSearchParams percent-encodes every value, so this is parameterisation,
+  // not string building — the search box can contain anything.
+  const qs = new URLSearchParams();
+  if (term) qs.set("q", term);
+  if (filters.from?.trim()) qs.set("from", filters.from.trim());
+  if (filters.has) qs.set("has", filters.has);
+  if (filters.after) qs.set("after", filters.after);
+  if (filters.before) qs.set("before", filters.before);
+  return `/api/search/messages?${qs.toString()}`;
 }
 
 /** Settles to `value` after it has stopped changing for `delayMs`. */
@@ -2278,11 +2489,12 @@ export function usePinMessage(chatId: string | null) {
       if (!chatId || !context?.previous) return;
       queryClient.setQueryData(chatKeys.messages(chatId), context.previous);
     },
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
       if (!chatId) return;
       if (data.message) {
+        const delivered = await decryptSecretRow(chatId, data.message);
         queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
-          replaceMessage(prev, data.message!)
+          replaceMessage(prev, delivered)
         );
       }
       // The banner reads its own endpoint (unpinning has to fall back to the
@@ -2302,10 +2514,12 @@ export function usePinnedMessage(chatId: string | null) {
   return useQuery({
     queryKey: chatKeys.pinned(chatId ?? ""),
     enabled: !!chatId,
-    queryFn: () =>
-      getJson<{ message: MessageRow | null }>(
+    queryFn: async () => {
+      const { message } = await getJson<{ message: MessageRow | null }>(
         `/api/chats/${encodeURIComponent(chatId!)}/pinned`
-      ).then((r) => r.message),
+      );
+      return message ? decryptSecretRow(chatId!, message) : null;
+    },
     staleTime: 30_000,
   });
 }
@@ -2354,9 +2568,12 @@ export function useLoadMessageContext(chatId: string | null) {
       if (already) return already;
 
       try {
-        const rows = await getJson<MessageRow[]>(
-          `/api/messages/context?chatId=${encodeURIComponent(chatId)}` +
-            `&messageId=${encodeURIComponent(messageId)}`
+        const rows = await decryptSecretRows(
+          chatId,
+          await getJson<MessageRow[]>(
+            `/api/messages/context?chatId=${encodeURIComponent(chatId)}` +
+              `&messageId=${encodeURIComponent(messageId)}`
+          )
         );
         if (rows.length === 0) return null;
         // The row is returned whatever it is, but only top-level messages are spliced
@@ -2417,4 +2634,144 @@ export function useDeleteAccount() {
     mutationFn: (payload: { confirmation: string; password: string }) =>
       postJson<{ ok: boolean }>("/api/security/account", payload),
   });
+}
+
+// ── Composer drafts ──────────────────────────────────────────────────────────
+
+const DRAFT_SAVE_DEBOUNCE_MS = 800;
+
+/**
+ * The server-side shape of an attachment held by a draft. Mirrors what the
+ * composer sends when it posts a media message, minus anything that only exists
+ * on the wire after upload (the `backend` hint).
+ */
+export type DraftAttachmentMeta = {
+  type: string;
+  key?: string | null;
+  url: string;
+  filename?: string | null;
+  mimeType?: string | null;
+  size?: number | null;
+  width?: number | null;
+  height?: number | null;
+  duration?: number | null;
+};
+
+/** The composer state a draft saves and restores: text, quote, uploads. */
+export interface DraftSnapshot {
+  content: string;
+  replyToId: string | null;
+  attachments: DraftAttachmentMeta[];
+}
+
+/** Write one draft to the server. `keepalive` for the page-teardown flush. */
+function flushDraft(chatId: string, snapshot: DraftSnapshot, keepalive = false): void {
+  void fetch(`/api/drafts/${encodeURIComponent(chatId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      content: snapshot.content,
+      replyToId: snapshot.replyToId,
+      attachments: snapshot.attachments,
+    }),
+    keepalive,
+  }).catch(() => {
+    // A draft save that fails is corrected by the next autosave or reload.
+  });
+}
+
+/**
+ * Attach load/autosave/flush behaviour to the composer's own state, so a draft —
+ * text, reply quote and staged attachments — outlives the tab and the device.
+ *
+ * The composer keeps its plain `useState` values (that is what a dozen callbacks
+ * already read and write), and this hook adds the three behaviours they lack:
+ *
+ *   • load — on chat change the saved state replaces whatever is in the box,
+ *     via `applyLoaded` (which the composer uses to also re-fetch a reply quote
+ *     and re-stage attachments);
+ *   • autosave — debounced so a keystroke burst is one request;
+ *   • flush — the pending state is written immediately when the chat changes or
+ *     the page tears down, so a draft typed moments before leaving is not lost
+ *     to the debounce window.
+ *
+ * The send path already empties the composer on success, so that same clearing
+ * is what empties the server row — no extra coupling.
+ */
+export function useDraftPersistence(
+  chatId: string | null,
+  snapshot: DraftSnapshot,
+  applyLoaded: (saved: DraftSnapshot) => void
+): void {
+  // Suppress the autosave for the state we are about to load, so a freshly read
+  // draft is not written straight back (and the previous chat's state is never
+  // written into the new one while the request is in flight).
+  const suppressSave = useRef(true);
+
+  useEffect(() => {
+    suppressSave.current = true;
+    if (!chatId) return;
+    let cancelled = false;
+    getJson<{ content: string | null; replyToId: string | null; attachments: DraftAttachmentMeta[] | null }>(
+      `/api/drafts/${encodeURIComponent(chatId)}`
+    )
+      .then((d) => {
+        if (cancelled) return;
+        suppressSave.current = true;
+        applyLoaded({
+          content: d.content ?? "",
+          replyToId: d.replyToId ?? null,
+          attachments: d.attachments ?? [],
+        });
+      })
+      .catch(() => {
+        // A failed load is not worth interrupting the composer: keep the box as
+        // it is, and let the next autosave re-establish the draft server-side.
+        if (!cancelled) suppressSave.current = false;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chatId, applyLoaded]);
+
+  const pending = useRef<{ chatId: string; snapshot: DraftSnapshot } | null>(null);
+
+  // Deps are the fields, not the `snapshot` object (which is rebuilt every
+  // render), so a keystroke-adjacent re-render does not re-queue a save. The
+  // closure's fields are the values of the change that triggered this run.
+  const { content, replyToId, attachments } = snapshot;
+  useEffect(() => {
+    if (suppressSave.current) {
+      suppressSave.current = false;
+      return;
+    }
+    if (!chatId) return;
+    pending.current = { chatId, snapshot: { content, replyToId, attachments } };
+    const id = window.setTimeout(() => {
+      const p = pending.current;
+      pending.current = null;
+      if (p) flushDraft(p.chatId, p.snapshot);
+    }, DRAFT_SAVE_DEBOUNCE_MS);
+    return () => window.clearTimeout(id);
+  }, [content, replyToId, attachments, chatId]);
+
+  // Flush whatever is still waiting when this chat goes away (switch or unmount).
+  useEffect(() => {
+    return () => {
+      const p = pending.current;
+      pending.current = null;
+      if (p) flushDraft(p.chatId, p.snapshot, true);
+    };
+  }, [chatId]);
+
+  // …and when the page itself goes away.
+  useEffect(() => {
+    const onHide = () => {
+      const p = pending.current;
+      pending.current = null;
+      if (p) flushDraft(p.chatId, p.snapshot, true);
+    };
+    window.addEventListener("pagehide", onHide);
+    return () => window.removeEventListener("pagehide", onHide);
+  }, []);
 }

@@ -33,6 +33,35 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   Channel info (add/remove subscribers, rename) and unsubscribe at any time.
   Subscriber posting is blocked server-side.
 - Replies, edits, soft-delete, emoji **reactions**, categorized/searchable emoji picker
+- **Edit history**: every edit remembers the version it replaced, and the sender
+  can restore any older version from the message's ⋯ menu — a restore is recorded
+  as another edit, so nothing is ever overwritten without being remembered
+- **Advanced search**: message search narrows by sender (`from:`), attachment kind
+  (photos, videos, voice, files, links) and a date window — every filter is applied
+  server-side through the same membership join, so it can only ever narrow what you
+  can already see, and a filter alone (with no text) is a valid search
+- **Saved Messages**: a personal self-chat, always pinned above your chat list,
+  for notes, links and forwarded media. It is an ordinary chat under the hood
+  (forwards, search and export all work) with no counterpart, so it never shows
+  presence or receipts — and it is created lazily on first tap, exactly once per
+  user (a partial unique index makes racing creations collapse into one)
+- **Secret chats**: end-to-end encrypted one-to-one chats, started from a
+  contact's profile. Messages are encrypted on your device (X25519 → HKDF →
+  AES-256-GCM) before they leave it and decrypted only on the recipient's —
+  the server relays your public key and stores ciphertext, and never sees the
+  plaintext. Because of that, secret chats are text-only, are excluded from
+  search and export, and can't be forwarded, edited or restored; the chat list
+  and push previews show a fixed lock label instead of a snippet
+- **Rich text** inline in any message: `**bold**`, `__italic__`, `~~strikethrough~~`,
+  `` `code` `` and `||spoiler||` (tap to reveal). Spoiler text is sealed out of the
+  chat-list preview, push previews and search results — the surfaces without the
+  reveal interaction — while mentions and links inside a formatted span still resolve
+- **Drafts**: your un-sent message follows you across chats, tabs and devices — the
+  text, a reply quote, and any photos/files you've staged all come back with the
+  composer and autosave as you go. Staging an upload no longer commits it: picked
+  media lands in the composer as removable chips and goes out when you press send
+  (timed media still sends directly, since a self-destruct timer belongs to a send,
+  not to a week-old draft)
 - **Threads**: "Reply in thread" from a message's ⋯ menu (or the chip under a message
   that already has one) opens a panel with the root at the top and its replies below,
   and you answer there. Threads are one level deep — a reply to a reply joins the

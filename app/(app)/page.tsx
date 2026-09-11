@@ -14,7 +14,15 @@ import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
 import { ContactsModal } from "@/components/contacts/ContactsModal";
 import { DiscoverChannelsModal } from "@/components/channels/DiscoverChannelsModal";
-import { useChats, useMe, usePresenceHeartbeat, useRecoverTwoStep } from "@/lib/chat-queries";
+import {
+  useChats,
+  useCreateSecretChat,
+  useMe,
+  usePresenceHeartbeat,
+  useRecoverTwoStep,
+  useSecretKeyPublisher,
+} from "@/lib/chat-queries";
+import { toast } from "sonner";
 import { syncPushRegistration } from "@/lib/notifications";
 import { useCurrentUserId } from "@/lib/current-user";
 import { usePrefs } from "@/components/providers";
@@ -62,6 +70,22 @@ export default function ChatApp() {
   const [searchTerm, setSearchTerm] = useState("");
 
   const { data: chats = [], isLoading, isError, error, refetch } = useChats();
+
+  // Publish this device's public key for every secret chat in the list, so the
+  // counterpart can derive the shared key as soon as the app is open — not only
+  // once they open the specific chat. Idempotent and fire-and-forget.
+  useSecretKeyPublisher(chats);
+
+  const createSecretChat = useCreateSecretChat();
+  const startSecretChat = (userId: string) => {
+    createSecretChat.mutate(userId, {
+      onSuccess: ({ id }) => {
+        setActiveChatId(id);
+        void refetch();
+      },
+      onError: (err) => toast.error((err as Error)?.message || "Couldn't start a secret chat"),
+    });
+  };
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
 
@@ -255,6 +279,7 @@ export default function ChatApp() {
               void refetch();
             });
         }}
+        onStartSecretChat={startSecretChat}
       />
 
       <ContactsModal

@@ -1,5 +1,14 @@
 "use client";
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, TEMP_ID_PREFIX, isTempId, mergeMessages } from "@/lib/chat-format";
 import type {
@@ -29,6 +38,13 @@ import {
 import { useRealtimeStatus } from "@/lib/realtime-client";
 import { loadLocalPrefs } from "@/lib/app-prefs";
 import { decryptSecretRow, decryptSecretRows } from "@/lib/secret-chat";
+import {
+  clearSecretIndex,
+  indexSecretMessages,
+  searchSecretIndex,
+  subscribeSecretIndex,
+  type SecretSearchEntry,
+} from "@/lib/secret-search-index";
 import { undoLabelFor, undoWindowMs, useUndoGate } from "@/lib/undo-send";
 
 /**
@@ -519,7 +535,7 @@ export function useMessages(chatId: string | null) {
       // Secret-chat rows arrive as ciphertext; decrypt them here so the cache
       // (and every renderer reading it) holds plaintext and nothing else ever
       // has to know the encryption exists. A no-op for ordinary chats.
-      const fresh = await decryptSecretRows(chatId, await getJson<MessageRow[]>(url));
+      const fresh = await decryptAndIndexSecretRows(chatId, await getJson<MessageRow[]>(url));
       if (needsFullRefresh) lastFullMessageRefresh.set(chatId, now);
 
       // Re-read the cache *after* the await: a poll that started before you
@@ -604,7 +620,7 @@ export function useMessages(chatId: string | null) {
         `/api/messages?chatId=${encodeURIComponent(chatId)}&rootOnly=1` +
         `&before=${encodeURIComponent(oldest.createdAt)}` +
         `&beforeId=${encodeURIComponent(oldest.id)}`;
-      const older = await decryptSecretRows(chatId, await getJson<MessageRow[]>(url));
+      const older = await decryptAndIndexSecretRows(chatId, await getJson<MessageRow[]>(url));
 
       // A short page means we reached the beginning of the conversation.
       if (older.length < DEFAULT_MESSAGES_PER_PAGE) setHasMoreOlder(false);
@@ -2202,6 +2218,12 @@ export function useLeaveChatList() {
   return useMutation({
     mutationFn: (chatId: string) =>
       deleteJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}`),
+    // Leaving a chat drops its decrypted text from the local search index. The
+    // index is memory-only, so this is not about persistence — it is about a
+    // conversation you have left still turning up in your search results.
+    onSuccess: (_result, chatId: string) => {
+      clearSecretIndex(chatId);
+    },
     onMutate: async (chatId: string) => {
       await queryClient.cancelQueries({ queryKey: chatKeys.chats });
       // Only the removed row is remembered, not the whole list — see the note
@@ -2314,6 +2336,57 @@ export type MessageSearchHit = {
  * filter, so a filter-only query (e.g. "every photo") works while a single
  * keystroke still does not hit the endpoint.
  */
+/**
+ * Decrypt a page of rows, then index the plaintext of the ones that needed it.
+ *
+ * This is the only place secret plaintext is searchable, and it is here because
+ * it is the only place the plaintext exists: the server holds ciphertext and
+ * cannot index what it cannot read, and shipping the words up to be indexed
+ * would undo the encryption. See lib/secret-search-index.ts for what that costs
+ * (only what this device has already decrypted is findable) and why that is the
+ * right trade.
+ *
+ * The "was this row encrypted" test is identity, not guesswork: decryptSecretRow
+ * returns a NEW object when it decrypted an envelope and the same reference when
+ * the row was never encrypted.
+ */
+async function decryptAndIndexSecretRows(chatId: string, rows: MessageRow[]): Promise<MessageRow[]> {
+  const out = await decryptSecretRows(chatId, rows);
+  const indexed: SecretSearchEntry[] = [];
+  for (let i = 0; i < out.length; i += 1) {
+    if (out[i] === rows[i]) continue;
+    const row = out[i];
+    if (!row.content) continue;
+    indexed.push({
+      messageId: row.id,
+      chatId,
+      senderId: row.senderId,
+      senderName: row.senderName ?? null,
+      text: row.content,
+      createdAt: row.createdAt,
+    });
+  }
+  if (indexed.length > 0) indexSecretMessages(indexed);
+  return out;
+}
+
+/**
+ * Local search hits from the secret-chat index, shaped for the same result list
+ * the server's hits use.
+ *
+ * Re-renders when the index changes, so scrolling a secret chat into view makes
+ * its messages findable without the caller having to know that happened.
+ */
+export function useSecretSearchHits(rawQuery: string): SecretSearchEntry[] {
+  const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => subscribeSecretIndex(bump), []);
+  return useMemo(
+    () => (term.length >= MIN_SEARCH_QUERY ? searchSecretIndex(term) : []),
+    [term]
+  );
+}
+
 export function useSearchMessages(rawQuery: string, filters: MessageSearchFilters = {}) {
   const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);
   // The sender box is typed like the search box, so it gets the same debounce;
@@ -2501,9 +2574,10 @@ export function useDeleteChat(kind: "group" | "channel") {
   return useMutation({
     mutationFn: (chatId: string) =>
       deleteJson<{ ok: boolean }>(`/api/${kind}s/${encodeURIComponent(chatId)}`),
-    onSuccess: () => {
+    onSuccess: (_result, chatId: string) => {
       queryClient.invalidateQueries({ queryKey: chatKeys.chats });
       if (kind === "channel") queryClient.invalidateQueries({ queryKey: chatKeys.discoverChannels });
+      clearSecretIndex(chatId);
     },
   });
 }

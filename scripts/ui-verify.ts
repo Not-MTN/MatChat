@@ -5862,6 +5862,13 @@ async function main() {
     });
 
     const verified = await renderBanner();
+    // Wait for the identity query to land before reading anything. The banner
+    // renders immediately and the query resolves a tick later, so asserting on
+    // the first paint is a race that only loses under load — which is exactly how
+    // it behaved once the suite got longer.
+    const settled = (host: HTMLElement) =>
+      /Verified|Verify|Identity changed|Keys don't match/.test(host.textContent ?? "");
+    await until(() => settled(verified.host));
     // Captured before unmount: React empties the container it rendered into, so
     // reading innerHTML afterwards would be reading a blank page.
     const verifiedText = verified.host.textContent ?? "";
@@ -5932,10 +5939,7 @@ async function main() {
     });
 
     const quiet = await renderBanner();
-    await act(async () => {
-      await flush();
-      await flush();
-    });
+    await until(() => settled(quiet.host));
     const quietText = quiet.host.textContent ?? "";
     check(
       !quiet.host.querySelector('[role="alert"]'),
@@ -6113,8 +6117,8 @@ async function main() {
 
     // And it is not a permanent state: re-rendering without a new request leaves
     // the caret alone rather than stealing it back from wherever the user went.
-    dom.window.document.activeElement instanceof dom.window.HTMLElement &&
-      (dom.window.document.activeElement as HTMLElement).blur();
+    const focused = dom.window.document.activeElement;
+    if (focused instanceof dom.window.HTMLElement) focused.blur();
     await act(async () => {
       view.root.render(
         withProviders(
@@ -6137,6 +6141,152 @@ async function main() {
     await act(async () => {
       view.root.unmount();
     });
+  }
+
+  // ══ 42. KEY BACKUP IN THE SECURITY SCREEN ════════════════════════════════════
+  // The crypto is covered server-side; what a UI check adds is that a person can
+  // actually get a code out of the screen, and that the warning about there being
+  // no recovery is on it rather than in a manual nobody reads.
+  section("42. The security screen produces a key backup code");
+  {
+    const { SecretKeyBackupSection } = await import("../components/settings/SecretKeyBackupSection");
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "66666666-6666-4666-8666-666666666666";
+    const pair = (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    dom.window.localStorage.setItem(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: Buffer.from(await crypto.subtle.exportKey("pkcs8", pair.privateKey)).toString("base64"),
+          pub: Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("base64"),
+          published: true,
+        },
+      })
+    );
+
+    const view = await render(withProviders(el(SecretKeyBackupSection, {})));
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    const text = () => view.host.textContent ?? "";
+    check(
+      text().includes("Secret chat keys") &&
+        text().includes("live only in this browser") &&
+        text().includes("stored nowhere by us"),
+      "the section says plainly that the keys live only in this browser and are not kept by anyone else"
+    );
+    check(
+      text().includes("lose the passphrase and it is gone for good"),
+      "…and that there is no recovery, before it asks for a passphrase"
+    );
+
+    // Type a passphrase and create the backup.
+    const passInput = view.host.querySelector(
+      'input[aria-label="Backup passphrase"]'
+    ) as HTMLInputElement | null;
+    check(!!passInput, "there is somewhere to put the passphrase");
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        "value"
+      )?.set;
+      setter?.call(passInput, "correct horse battery");
+      passInput?.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await flush();
+    });
+    const create = (Array.from(view.host.querySelectorAll("button")) as HTMLButtonElement[]).find(
+      (b) => (b.textContent ?? "").includes("Create backup")
+    );
+    check(!!create, "and a button that makes one");
+    await act(async () => {
+      create?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+      await flush();
+    });
+    await until(() => !!view.host.querySelector("[data-key-backup]"));
+
+    const code = view.host.querySelector("[data-key-backup]") as HTMLTextAreaElement | null;
+    check(
+      (code?.value ?? "").startsWith("MATCHAT-KEYS-V1:"),
+      "the code it produces is a labelled backup, ready to copy",
+      (code?.value ?? "").slice(0, 20)
+    );
+    check(
+      text().includes("not stored anywhere and will not be shown again"),
+      "…with the one warning that matters attached to it"
+    );
+
+    await act(async () => {
+      view.root.unmount();
+    });
+    g.localStorage = prevStorage;
+  }
+
+  // ══ 43. SEND LATER ═══════════════════════════════════════════════════════════
+  // The queue itself is covered against the real database; what a UI check adds
+  // is that a person can find the control, pick a time, and see the one caveat
+  // that would otherwise read as a bug — that delivery is within a minute of the
+  // chosen moment, not on the second.
+  section("43. The composer offers a send-later control with its caveat visible");
+  {
+    const { ScheduledSend } = await import("../components/chat/ScheduledSend");
+    const chatId = "77777777-7777-4777-8777-777777777777";
+    const g2 = globalThis as { fetch?: unknown };
+    const realFetch = g2.fetch;
+    // The queue query will run; answer it empty rather than letting it fail.
+    g2.fetch = (async () =>
+      new Response(JSON.stringify({ scheduled: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    const view = await render(
+      withProviders(
+        el(ScheduledSend, { chatId, getDraft: () => "read this tomorrow", replyToId: null, onScheduled: () => {} })
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+
+    const trigger = view.host.querySelector(
+      'button[aria-label="Send this message later"]'
+    ) as HTMLButtonElement | null;
+    check(!!trigger, "the composer has a send-later control");
+    check(
+      !view.host.querySelector("#scheduled-at"),
+      "…which keeps its time picker closed until asked, rather than adding a field to the composer"
+    );
+
+    await act(async () => {
+      trigger?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+      await flush();
+    });
+    const text = () => view.host.textContent ?? "";
+    check(!!view.host.querySelector("#scheduled-at"), "opening it offers a time to send at");
+    check(
+      view.host.querySelector("#scheduled-at")?.getAttribute("type") === "datetime-local",
+      "…as an absolute local time, not a relative offset the timezone could reinterpret"
+    );
+    check(
+      text().includes("allow up to a minute"),
+      "and says out loud that delivery is the first run after that moment, not on the second"
+    );
+    check(
+      text().includes("Queue this message"),
+      "the action is worded as queueing, not as sending — the message has not gone anywhere yet"
+    );
+
+    await act(async () => {
+      view.root.unmount();
+    });
+    g2.fetch = realFetch;
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

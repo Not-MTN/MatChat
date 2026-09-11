@@ -41,6 +41,7 @@ import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
 import { ChatHeader, headerSubtitle } from "./ChatHeader";
 import { SecretChatBanner } from "./SecretChatBanner";
+import { ScheduledSend } from "./ScheduledSend";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
@@ -1783,6 +1784,23 @@ export function ChatWindow({
               </span>
             </button>
           ) : null}
+              {/*
+                Not offered in a secret chat: the text is encrypted at the moment
+                of sending, and a queued row would have to wait in the database in
+                the clear. The route refuses it too, so this is a hidden button
+                rather than a broken one.
+              */}
+              {!isSecret ? (
+                <ScheduledSend
+                  chatId={chatId}
+                  getDraft={() => draft}
+                  replyToId={replyTo?.id ?? null}
+                  onScheduled={() => {
+                    setDraft("");
+                    setReplyTo(null);
+                  }}
+                />
+              ) : null}
           <button
             ref={attachBtnRef}
             onClick={toggleAttach}

@@ -9,6 +9,7 @@ import {
   useEnsureSavedChat,
   useMe,
   useSearchMessages,
+  useSecretSearchHits,
 } from "@/lib/chat-queries";
 import { MIN_SEARCH_QUERY, SAVED_CHAT_TYPE } from "@/lib/constants";
 import { Avatar } from "@/components/ui/Avatar";
@@ -187,7 +188,40 @@ export function ChatListSidebar({
     searchingMessages ? query : "",
     searchingMessages ? messageFilters : {},
   );
-  const hits = searchingMessages && Array.isArray(messageHits) ? messageHits : [];
+  /**
+   * Secret-chat hits come from this device, not the server: the server holds
+   * ciphertext and cannot search it, so what a secret chat can find is what this
+   * browser has already decrypted. They are merged into the same list rather
+   * than shown separately, because to the person searching there is one search
+   * box and it either finds the message or it does not.
+   */
+  const secretHits = useSecretSearchHits(searchingMessages ? query : "");
+  const hits = useMemo(() => {
+    const serverHits = searchingMessages && Array.isArray(messageHits) ? messageHits : [];
+    if (secretHits.length === 0) return serverHits;
+    const seen = new Set(serverHits.map((h) => h.id));
+    const extra = secretHits
+      .filter((h) => !seen.has(h.messageId))
+      .map((h) => {
+        const chat = chats.find((c) => c.id === h.chatId);
+        return {
+          id: h.messageId,
+          chatId: h.chatId,
+          chatName: chat?.name ?? null,
+          chatType: chat?.type ?? "secret",
+          peerUsername: chat?.peer?.username ?? null,
+          peerDisplayName: chat?.peer?.displayName ?? chat?.peer?.name ?? null,
+          peerImage: chat?.peer?.image ?? null,
+          content: h.text,
+          createdAt: h.createdAt,
+          senderId: h.senderId,
+          senderName: h.senderName,
+          senderUsername: chat?.peer?.username ?? null,
+          isMine: h.senderId === me?.id,
+        };
+      });
+    return [...serverHits, ...extra];
+  }, [searchingMessages, messageHits, secretHits, chats, me?.id]);
 
   const contactCount = contacts?.length ?? 0;
 

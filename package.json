@@ -21,6 +21,7 @@
     "verify:limits": "tsx scripts/audit-limits.ts",
     "check:build": "node scripts/check-build-output.mjs",
     "jobs:cleanup": "tsx scripts/run-cleanup.ts",
+    "jobs:scheduled": "tsx scripts/run-scheduled.ts",
     "db:generate": "drizzle-kit generate",
     "db:push": "drizzle-kit push",
     "db:migrate": "node scripts/vercel-migrate.mjs"

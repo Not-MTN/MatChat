@@ -16,6 +16,7 @@
  *   • The derived AES key is cached in memory, keyed by (chat, peer public key),
  *     so a message decrypts once per key establishment and never touches disk.
  */
+import type { SecretKeyState } from "./secret-backup";
 import {
   isSecretEnvelope,
   parseSecretEnvelope,
@@ -890,6 +891,55 @@ async function sessionContext(
  */
 function chainIdFor(myPub: string, peerPub: string): { send: string; recv: string } {
   return myPub < peerPub ? { send: "lo", recv: "hi" } : { send: "hi", recv: "lo" };
+}
+
+/**
+ * Everything a restore needs to pick this device's secret chats back up: the
+ * keyring and the ratchet state, as stored.
+ *
+ * The two have to travel together and the reason is not obvious from either on
+ * its own. Message keys come from a chain whose position is stored next to the
+ * keys; restoring the keys without the position starts the counter at zero under
+ * an epoch the other side has already seen, which reuses message keys — the exact
+ * failure the ratchet exists to prevent. So a caller that takes one without the
+ * other is a bug, and the shape here makes that hard to do by accident.
+ *
+ * What is deliberately absent is the record of which safety numbers this device
+ * verified. That is a claim about a comparison a person made on a screen they
+ * were looking at, and it does not survive a move to a device that never showed
+ * it. A restored device starts unverified and asks again.
+ */
+export function exportSecretKeyState(): SecretKeyState {
+  const rawKeys = storage()?.getItem(KEYRING_KEY) ?? "{}";
+  const rawRatchet = storage()?.getItem(RATCHET_STORAGE_KEY) ?? "{}";
+  const asRecord = (raw: string): Record<string, unknown> => {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  };
+  return { keys: asRecord(rawKeys), ratchet: asRecord(rawRatchet) };
+}
+
+/**
+ * Replace this device's secret-chat key state with a restored copy.
+ *
+ * Every derived value in memory is dropped on the way in: the session keys, the
+ * raw shared secrets and the message-key cache were all computed from the OLD
+ * keys, and keeping them would mean sealing new messages with a key the restored
+ * chain knows nothing about.
+ */
+export function importSecretKeyState(state: SecretKeyState): void {
+  const store = storage();
+  if (!store) throw new Error("This browser has no storage for the keys");
+  store.setItem(KEYRING_KEY, JSON.stringify(state.keys ?? {}));
+  store.setItem(RATCHET_STORAGE_KEY, JSON.stringify(state.ratchet ?? {}));
+  aesKeyCache.clear();
+  bitsCache.clear();
+  peerPubCache.clear();
+  messageKeyCache.clear();
 }
 
 /** Forget a chat's ratchet state: a new peer key, a logout, or a test. */

@@ -4090,6 +4090,461 @@ async function main() {
     );
   }
 
+  // ══ 5z6. KEY BACKUP AND RESTORE ══════════════════════════════════════════════
+  // The property that matters is not "a backup encrypts and decrypts" — it is that
+  // a restored device picks the chain up where it left off. Restore the keys
+  // without the ratchet position and the new device reuses message keys under an
+  // epoch the peer has already seen, which is worse than losing the history.
+  section("5z6. Key backup: restore continues the ratchet instead of restarting it");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const relayed = new Map<string, Map<string, string>>();
+    let device = "alice";
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const m = /\/api\/secret\/([^/]+)\/key/.exec(url);
+      if (!m) return new Response("nope", { status: 404 });
+      const id = decodeURIComponent(m[1]);
+      const bag = relayed.get(id) ?? new Map<string, string>();
+      const json = (o: unknown) =>
+        new Response(JSON.stringify(o), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { publicKey: string };
+        bag.set(device, body.publicKey);
+        relayed.set(id, bag);
+        return json({ ok: true });
+      }
+      const peer = Array.from(bag.entries()).find(([u]) => u !== device)?.[1] ?? null;
+      return json({ chatId: id, peerPublicKey: peer, fingerprint: null, keysPublished: bag.size });
+    }) as unknown as typeof fetch;
+
+    const {
+      ensureLocalKeyPair,
+      publishSecretKey,
+      invalidateSecretSession,
+      encryptSecretText,
+      decryptSecretContent,
+      exportSecretKeyState,
+      importSecretKeyState,
+      trustSecretIdentity,
+    } = await import("../lib/secret-chat");
+    const { createSecretKeyBackup, openSecretKeyBackup } = await import("../lib/secret-backup");
+
+    const RING = "matchat.secretChatKeys.v1";
+    const chatId = crypto.randomUUID();
+    device = "alice";
+    await ensureLocalKeyPair(chatId);
+    const ringA = store.get(RING) ?? "";
+    await publishSecretKey(chatId);
+    store.delete(RING);
+    device = "bob";
+    await ensureLocalKeyPair(chatId);
+    const ringB = store.get(RING) ?? "";
+    await publishSecretKey(chatId);
+    const as = async (who: "alice" | "bob") => {
+      device = who;
+      store.set(RING, who === "alice" ? ringA : ringB);
+      invalidateSecretSession(chatId);
+    };
+
+    // Alice sends a few, then pins an identity so the backup has something it
+    // must NOT carry.
+    await as("alice");
+    const sent: string[] = [];
+    for (let i = 0; i < 3; i += 1) sent.push(await encryptSecretText(chatId, `before ${i}`));
+    await trustSecretIdentity(chatId);
+    check(
+      (store.get("matchat.secretVerify.v1") ?? "").length > 0,
+      "the harness has a verification pin in place, which is what the backup must leave behind"
+    );
+
+    const state = exportSecretKeyState();
+    check(
+      Object.keys(state.keys).length === 1 && Object.keys(state.ratchet).length === 1,
+      "a backup carries the keyring AND the ratchet position — one without the other is a bug"
+    );
+    check(
+      !JSON.stringify(state).includes(store.get("matchat.secretVerify.v1") ?? "\u0000never\u0000"),
+      "…and it does not carry which numbers this device verified: that check does not survive a new screen"
+    );
+
+    const passphrase = "correct horse battery";
+    const blob = await createSecretKeyBackup(state, passphrase);
+    check(
+      blob.startsWith("MATCHAT-KEYS-V1:") && !blob.includes(ringA.slice(20, 40)),
+      "the backup is one labelled line, and the private key is not sitting in it unread"
+    );
+    check(
+      (await openSecretKeyBackup(blob, "wrong passphrase")) === null,
+      "a wrong passphrase opens nothing"
+    );
+    check(
+      (await openSecretKeyBackup(blob.slice(0, -3) + "AAA", passphrase)) === null,
+      "a damaged code opens nothing either — and says so in the same voice, not a different one"
+    );
+    check(
+      (await openSecretKeyBackup("MATCHAT-KEYS-V1:AAAA:AAAA:AAAA", passphrase)) === null,
+      "a well-shaped blob that is not one of ours is refused rather than half-parsed"
+    );
+    let rejected = false;
+    try {
+      await createSecretKeyBackup(state, "short");
+    } catch {
+      rejected = true;
+    }
+    check(rejected, "a passphrase too short to protect anything is refused at the door");
+
+    // ── The new phone ────────────────────────────────────────────────────────
+    store.clear();
+    const restored = await openSecretKeyBackup(blob, passphrase);
+    check(!!restored, "the code opens on a device that has nothing on it");
+    importSecretKeyState(restored!);
+    // Compare the key material rather than the stored JSON: the snapshot taken
+    // for the relay predates the `published` flag being set, so the two strings
+    // differ for a reason that has nothing to do with the backup.
+    const restoredPair = (JSON.parse(store.get(RING) ?? "{}") as Record<string, { priv: string; pub: string }>)[
+      chatId
+    ];
+    const originalPair = (JSON.parse(ringA) as Record<string, { priv: string; pub: string }>)[chatId];
+    check(
+      restoredPair?.priv === originalPair?.priv && restoredPair?.pub === originalPair?.pub,
+      "…and the restored key pair is byte for byte the one that was backed up"
+    );
+    check(
+      restoredPair?.pub === (JSON.parse(ringA) as Record<string, { pub: string }>)[chatId].pub,
+      "so the peer sees no key change at all — which is the whole reason to restore instead of re-keying"
+    );
+
+    device = "alice";
+    invalidateSecretSession(chatId);
+    const afterRestore = JSON.parse(await encryptSecretText(chatId, "after restore")) as { n: number };
+    check(
+      afterRestore.n === 3,
+      "the restored device continues the chain at the next position instead of restarting at zero",
+      `sent 0,1,2 then ${afterRestore.n}`
+    );
+
+    // And the peer can still read both halves — the old messages and the new one.
+    await as("bob");
+    check(
+      (await decryptSecretContent(chatId, sent[0])) === "before 0",
+      "the peer still opens a message sent before the backup"
+    );
+    device = "alice";
+    store.set(RING, ringA);
+    invalidateSecretSession(chatId);
+    const newest = await encryptSecretText(chatId, "after restore");
+    await as("bob");
+    check(
+      (await decryptSecretContent(chatId, newest)) === "after restore",
+      "…and the one sent after the restore, which is the part that would break on a reused key"
+    );
+
+    globalThis.fetch = prevFetch;
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
+  // ══ 5z7. SEARCHING A SECRET CHAT, LOCALLY ═══════════════════════════════════
+  // The server cannot search what it cannot read, so a secret chat is searched on
+  // the device that decrypted it. The index holds plaintext in memory, which
+  // makes its rules worth pinning down: it must not duplicate a page it has seen
+  // twice, it must follow an edit, it must stop growing, and leaving a chat must
+  // take its words out of your results.
+  section("5z7. Local secret-chat search: bounded, de-duplicated, dropped on leave");
+  {
+    const {
+      indexSecretMessages,
+      searchSecretIndex,
+      clearSecretIndex,
+      secretIndexSize,
+      subscribeSecretIndex,
+      SECRET_INDEX_MAX_PER_CHAT,
+      SECRET_INDEX_MAX_RESULTS,
+    } = await import("../lib/secret-search-index");
+
+    clearSecretIndex();
+    const chatA = crypto.randomUUID();
+    const chatB = crypto.randomUUID();
+    const entry = (messageId: string, chatId: string, text: string, minute = 0) => ({
+      messageId,
+      chatId,
+      senderId: "u1",
+      senderName: "Ana",
+      text,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 10, minute)).toISOString(),
+    });
+
+    indexSecretMessages([
+      entry("m1", chatA, "The launch is on Friday"),
+      entry("m2", chatA, "Bring the Ledger to the meeting", 1),
+      entry("m3", chatB, "ledger balance is fine", 2),
+    ]);
+    check(
+      searchSecretIndex("ledger").length === 2,
+      "a search finds the word in every chat this device has read, case-insensitively"
+    );
+    check(
+      searchSecretIndex("ledger", chatA).length === 1 &&
+        searchSecretIndex("ledger", chatA)[0].messageId === "m2",
+      "…and can be scoped to one chat"
+    );
+    // One term, two matches, two chats, deliberately out of insertion order.
+    const ordered = searchSecretIndex("ledger");
+    check(
+      ordered[0].messageId === "m3" && ordered[1].messageId === "m2",
+      "results come back newest first, because 'where did we say that' means recently"
+    );
+    check(searchSecretIndex("").length === 0 && searchSecretIndex("   ").length === 0, "an empty term matches nothing");
+    check(searchSecretIndex("zzzz").length === 0, "a word that is not there returns nothing rather than everything");
+
+    // The same page is decrypted again on every poll.
+    indexSecretMessages([entry("m1", chatA, "The launch is on Friday")]);
+    check(
+      secretIndexSize(chatA) === 2 && searchSecretIndex("launch").length === 1,
+      "re-indexing a page already seen does not duplicate it — the same message is not two results"
+    );
+
+    indexSecretMessages([entry("m1", chatA, "The launch moved to Monday")]);
+    check(
+      searchSecretIndex("Monday").length === 1 && searchSecretIndex("Friday").length === 0,
+      "an edited message is searched by its new words, not the ones it used to have"
+    );
+
+    let notified = 0;
+    const unsubscribe = subscribeSecretIndex(() => {
+      notified += 1;
+    });
+    indexSecretMessages([entry("m9", chatA, "something new", 5)]);
+    check(notified === 1, "writing to the index tells its subscribers, so an open search updates");
+    indexSecretMessages([entry("m9", chatA, "something new", 5)]);
+    check(notified === 1, "…and a write that changed nothing does not");
+    unsubscribe();
+    indexSecretMessages([entry("m10", chatA, "after unsubscribe", 6)]);
+    check(notified === 1, "an unsubscribed listener hears nothing");
+
+    // The cap, and which end it evicts.
+    clearSecretIndex();
+    const many = Array.from({ length: SECRET_INDEX_MAX_PER_CHAT + 50 }, (_, i) =>
+      entry(`bulk-${i}`, chatA, `filler number ${i}`, i % 60)
+    );
+    indexSecretMessages(many);
+    check(
+      secretIndexSize(chatA) === SECRET_INDEX_MAX_PER_CHAT,
+      "the index stops growing: a long conversation cannot hold memory hostage",
+      `${secretIndexSize(chatA)} of ${SECRET_INDEX_MAX_PER_CHAT}`
+    );
+    check(
+      searchSecretIndex("filler number 0").length === 0 &&
+        searchSecretIndex(`filler number ${SECRET_INDEX_MAX_PER_CHAT + 49}`).length === 1,
+      "…and what it drops is the OLDEST, not the message you just read"
+    );
+
+    clearSecretIndex(chatB);
+    check(
+      secretIndexSize(chatA) === SECRET_INDEX_MAX_PER_CHAT && secretIndexSize(chatB) === 0,
+      "clearing one chat leaves the others alone"
+    );
+    clearSecretIndex();
+    check(secretIndexSize() === 0, "and clearing everything empties it");
+
+    const capped = Array.from({ length: SECRET_INDEX_MAX_RESULTS + 20 }, (_, i) =>
+      entry(`cap-${i}`, chatA, "repeated word here", i)
+    );
+    indexSecretMessages(capped);
+    check(
+      searchSecretIndex("repeated").length === SECRET_INDEX_MAX_RESULTS,
+      "a search returns a bounded page rather than every match it found"
+    );
+
+    // The wiring, asserted where it lives: both places a page of messages is
+    // fetched have to go through the decrypt-and-index path, or a secret chat is
+    // searchable only for the half of its history that happens to load first.
+    const queriesSrc = readFileSync(join(process.cwd(), "lib/chat-queries.ts"), "utf8");
+    check(
+      (queriesSrc.match(/decryptAndIndexSecretRows\(chatId, await getJson<MessageRow\[\]>\(url\)\)/g) ?? []).length === 2,
+      "both the poll and the scroll-back decrypt-and-index, so the whole loaded history is searchable"
+    );
+    check(
+      queriesSrc.includes("clearSecretIndex(chatId)"),
+      "leaving or deleting a chat takes its words out of the index"
+    );
+    const sidebarSrc = readFileSync(
+      join(process.cwd(), "components/chat/ChatListSidebar.tsx"),
+      "utf8"
+    );
+    check(
+      sidebarSrc.includes("useSecretSearchHits(") && /\[\.\.\.serverHits, \.\.\.extra\]/.test(sidebarSrc),
+      "local hits are merged into the same result list, not shown as a separate kind of search"
+    );
+    clearSecretIndex();
+  }
+
+  // ══ 5z8. SCHEDULED SENDS ════════════════════════════════════════════════════
+  // The table and the client hooks for this already existed and nothing answered
+  // them — queueing a message was a 404. These checks cover the half that was
+  // missing, and the property that matters most: a row that waits does not get to
+  // skip the checks that ran when it was queued, because membership and blocking
+  // change in the meantime.
+  section("5z8. Scheduled sends: queued, delivered when due, re-authorized at send time");
+  {
+    const {
+      createScheduledMessage,
+      listScheduledMessages,
+      cancelScheduledMessage,
+      sendDueScheduledMessages,
+    } = await import("../lib/scheduled");
+
+    const [sender] = await db
+      .insert(schema.users)
+      .values({ email: "scheduler@example.com", username: "scheduler", name: "Sched" } as any)
+      .returning({ id: schema.users.id });
+    const [recipient] = await db
+      .insert(schema.users)
+      .values({ email: "recipient@example.com", username: "recipient", name: "Recip" } as any)
+      .returning({ id: schema.users.id });
+    const chatId = await createDirectChat(db, sender.id, recipient.id);
+    const secretId = await createSecretChat(db, sender.id, recipient.id);
+
+    const soon = await createScheduledMessage(db, {
+      userId: sender.id,
+      chatId,
+      content: "in a minute",
+      scheduledAt: new Date(Date.now() + 60_000),
+    });
+    check(
+      soon.status === "pending" && soon.attempts === 0,
+      "queueing a message writes a pending row and nothing else"
+    );
+    check(
+      (await db.select().from(schema.messages).where(eq(schema.messages.chatId, chatId))).length === 0,
+      "…and it is NOT in the thread: a queued row is not a message"
+    );
+
+    const firstRun = await sendDueScheduledMessages(db);
+    check(
+      firstRun.sent === 0 && (await listScheduledMessages(db, sender.id, chatId)).length === 1,
+      "a message whose time has not come is left alone"
+    );
+
+    // Its time arrives.
+    await db
+      .update(schema.scheduledMessages)
+      .set({ scheduledAt: new Date(Date.now() - 1000) })
+      .where(eq(schema.scheduledMessages.id, soon.id));
+    const secondRun = await sendDueScheduledMessages(db);
+    check(secondRun.sent === 1 && secondRun.chatIds[0] === chatId, "the job delivers what has come due");
+
+    const delivered = await db
+      .select({ content: schema.messages.content, senderId: schema.messages.senderId })
+      .from(schema.messages)
+      .where(eq(schema.messages.chatId, chatId));
+    check(
+      delivered.length === 1 && delivered[0].content === "in a minute",
+      "…and what arrives is an ordinary message with the queued text"
+    );
+    const afterSend = await listScheduledMessages(db, sender.id, chatId);
+    check(
+      afterSend.length === 0,
+      "a delivered row leaves the queue — the words are in the thread now, not in two places"
+    );
+
+    // ── Authorization is re-checked when it is sent, not trusted from queue time
+    const evicted = await createScheduledMessage(db, {
+      userId: sender.id,
+      chatId,
+      content: "after I was removed",
+      scheduledAt: new Date(Date.now() + 60_000),
+    });
+    await db
+      .delete(schema.chatParticipants)
+      .where(eq(schema.chatParticipants.chatId, chatId));
+    await db
+      .update(schema.scheduledMessages)
+      .set({ scheduledAt: new Date(Date.now() - 1000) })
+      .where(eq(schema.scheduledMessages.id, evicted.id));
+    const thirdRun = await sendDueScheduledMessages(db);
+    check(
+      thirdRun.sent === 0 && thirdRun.failed === 1,
+      "a sender who lost access while the message waited does NOT get it delivered"
+    );
+    const evictedRows = await db
+      .select({ attempts: schema.scheduledMessages.attempts, lastError: schema.scheduledMessages.lastError })
+      .from(schema.scheduledMessages)
+      .where(eq(schema.scheduledMessages.id, evicted.id));
+    check(
+      (evictedRows[0]?.attempts ?? 0) === 1 && !!evictedRows[0]?.lastError,
+      "…and the failure is recorded with a reason, not silently dropped"
+    );
+    for (let i = 0; i < 5; i += 1) {
+      await db
+        .update(schema.scheduledMessages)
+        .set({ status: "pending", scheduledAt: new Date(Date.now() - 1000) })
+        .where(eq(schema.scheduledMessages.id, evicted.id));
+      await sendDueScheduledMessages(db);
+    }
+    const exhausted = await db
+      .select({ status: schema.scheduledMessages.status })
+      .from(schema.scheduledMessages)
+      .where(eq(schema.scheduledMessages.id, evicted.id));
+    check(
+      exhausted[0]?.status === "failed",
+      "retries are bounded, so an undeliverable row is reported instead of retried on every run forever"
+    );
+
+    // ── Cancellation and ownership ───────────────────────────────────────────
+    const cancellable = await createScheduledMessage(db, {
+      userId: sender.id,
+      chatId: secretId,
+      content: "cancel me",
+      scheduledAt: new Date(Date.now() + 60_000),
+    });
+    check(
+      (await cancelScheduledMessage(db, cancellable.id, recipient.id)) === false,
+      "somebody else cannot cancel your queued message"
+    );
+    check(
+      (await listScheduledMessages(db, recipient.id)).length === 0,
+      "…and cannot see it either"
+    );
+    check(
+      (await cancelScheduledMessage(db, cancellable.id, sender.id)) === true &&
+        (await listScheduledMessages(db, sender.id, secretId)).length === 0,
+      "the owner can cancel, and a cancelled row is gone rather than marked"
+    );
+    check(
+      (await cancelScheduledMessage(db, crypto.randomUUID(), sender.id)) === false,
+      "cancelling a row that does not exist is a clean no, not an error"
+    );
+
+    // The refusal that keeps a secret chat honest.
+    const routeSrc = readFileSync(
+      join(process.cwd(), "app/api/messages/scheduled/route.ts"),
+      "utf8"
+    );
+    check(
+      /isSecretChat\(db, chatId\)/.test(routeSrc) &&
+        /would wait here unencrypted/.test(routeSrc),
+      "the queue refuses a secret chat, because the text would sit in the database in the clear"
+    );
+    check(
+      /mayPostInChat\(db, chatId, user\.id\)/.test(routeSrc) && /notFound\("Chat"\)/.test(routeSrc),
+      "…and queueing goes through the same participant gate as sending, so it is not a way to probe a chat"
+    );
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");

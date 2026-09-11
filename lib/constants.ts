@@ -224,6 +224,22 @@ export const SSE_REPLAY_PAGE = 200;
 export const SSE_HEARTBEAT_MS = 12_000;
 
 /**
+ * How often an open stream asks whether any scheduled message has come due.
+ *
+ * This is the delivery trigger for a deployment with no scheduler of its own —
+ * a Vercel Hobby app, where `vercel.json` cannot carry a sub-daily cron. An open
+ * stream means somebody is using the app, which is precisely when a message
+ * promised for 09:00 needs to arrive; the flush itself is one indexed read when
+ * the queue is empty (see flushDueScheduled), so an idle stream costs almost
+ * nothing and a busy one is throttled per process.
+ *
+ * Kept above SSE_DB_TICK_MS on purpose: this is a delivery cadence, not a
+ * latency requirement, and "up to a quarter of a minute late" is inside what the
+ * queue already tells the user to expect.
+ */
+export const SCHEDULED_FLUSH_TICK_MS = 15_000;
+
+/**
  * Self-imposed stream lifetime. Serverless functions are killed at a hard limit;
  * closing first turns a truncated response into a clean EventSource reconnect.
  * Comfortably under the route's maxDuration of 300s.

@@ -43,8 +43,38 @@ export async function register() {
   // Refuse to serve traffic without a real signing key (throws in production;
   // in development the caller gets a random per-process key instead).
   assertAuthSecretConfigured();
-  if (process.env.DATABASE_URL) return;
 
+  /*
+   * The database is settled FIRST, and the in-process timers start after it —
+   * not before, and not (as they used to be) only on the demo path.
+   *
+   * Order matters because `export const db = createDb()` in lib/db.ts is
+   * evaluated the first time that module is imported, and it reads the demo
+   * handle off globalThis at that moment. A loop that imports @/lib/db before
+   * the demo database exists captures the inert stub forever, and every tick
+   * fails with "DATABASE_URL is not set" — which is what the first version of
+   * the scheduled-send loop did, and why the file below still says not to import
+   * @/lib/db from here.
+   *
+   * Starting them unconditionally matters too: they used to sit after the
+   * `if (process.env.DATABASE_URL) return`, so a container or VM with a real
+   * database — precisely the deployment with no platform scheduler — never
+   * started them at all.
+   */
+  if (!process.env.DATABASE_URL) {
+    await bootDemoDatabaseIfWanted();
+  }
+
+  startMaintenanceLoop();
+  startScheduledLoop();
+}
+
+/**
+ * Boot the seeded in-memory Postgres when this deployment asked for one (or is
+ * simply a development server with no DATABASE_URL). Production never falls
+ * back: it fails loudly instead of serving somebody else's demo rows.
+ */
+async function bootDemoDatabaseIfWanted(): Promise<void> {
   const explicitlyRequested = process.env.MATCHAT_DEMO === "1";
   // Local dev / previews fall back automatically; production never does.
   const devFallback = process.env.NODE_ENV !== "production";
@@ -67,8 +97,6 @@ export async function register() {
   } catch (err) {
     logger.error("failed to boot the demo database", err, { code: "demo_db_failed" });
   }
-
-  startMaintenanceLoop();
 }
 
 /**
@@ -136,4 +164,68 @@ function startMaintenanceLoop() {
       setTimeout(tick, 15_000).unref?.();
     })
     .catch((err) => logger.error("failed to start the maintenance loop", err, { code: "jobs_loop_failed" }));
+}
+
+/**
+ * In-process delivery of scheduled messages.
+ *
+ * ── WHY THIS EXISTS ──────────────────────────────────────────────────────────
+ * Queueing a message worked; sending it did not. Nothing ran the job: the
+ * platform cron is not declared (Vercel Hobby rejects a sub-daily expression at
+ * deploy time, see docs/JOB_SCHEDULING.md), the maintenance loop above only ever
+ * ran the cleanup sweep, and the CLI needs a human. A queue nobody drains is the
+ * worst shape a feature can fail in, because queueing succeeds — the row sits
+ * there marked `pending` and the message simply never arrives.
+ *
+ * Three triggers now exist and any one of them is enough:
+ *   • this timer, for hosts that keep a process alive (a container, a VM, dev);
+ *   • the realtime stream's own tick (app/api/events), which is what covers a
+ *     serverless deployment with no scheduler at all;
+ *   • the HTTP endpoint and the CLI, for an operator with a real scheduler.
+ * All of them share the `job_runs` lease, so overlapping triggers deliver a
+ * message once rather than twice.
+ *
+ * ── WHY NOT ON VERCEL ────────────────────────────────────────────────────────
+ * Platform functions are frozen between requests, so a timer there fires late or
+ * never and can start work inside an unrelated request's budget. The stream tick
+ * is the correct mechanism on that platform, because it runs inside a request
+ * that is genuinely alive.
+ */
+function startScheduledLoop() {
+  if (process.env.MATCHAT_SCHEDULED_LOOP === "0") return;
+  if (process.env.VERCEL) return;
+  if (process.env.NODE_ENV === "production" && !process.env.DATABASE_URL) {
+    // Nothing to deliver: the demo store is not anybody's queue.
+    return;
+  }
+  const seconds = Math.max(
+    5,
+    Number(process.env.MATCHAT_SCHEDULED_TICK_SECONDS) || 20
+  );
+
+  void import("@/lib/scheduled")
+    .then(({ flushDueScheduled }) =>
+      import("@/lib/db").then(({ db }) => ({ flushDueScheduled, db }))
+    )
+    .then(({ flushDueScheduled, db }) => {
+      const tick = () => {
+        flushDueScheduled(db).catch((err) =>
+          logger.error("scheduled send tick threw", err, { code: "scheduled_tick_threw" })
+        );
+      };
+      const timer = setInterval(tick, seconds * 1000);
+      // Never hold the event loop open for a background job.
+      timer.unref?.();
+      // A restart should not mean "the first delivery happens in 20 seconds".
+      setTimeout(tick, 2_000).unref?.();
+      logger.info(`scheduled-send loop every ${seconds}s (disable with MATCHAT_SCHEDULED_LOOP=0)`, {
+        code: "scheduled_loop_started",
+        seconds,
+      });
+    })
+    .catch((err) =>
+      logger.error("failed to start the scheduled-send loop", err, {
+        code: "scheduled_loop_failed",
+      })
+    );
 }

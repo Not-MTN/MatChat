@@ -147,6 +147,44 @@ export function mayStreamFallback(url: string): boolean {
 }
 
 /**
+ * Why a download failed, in a shape a caller can act on.
+ *
+ * `status` is the HTTP answer when there was one (403/404 from our own file
+ * route are the two worth telling apart: one is "you may not read this", the
+ * other is "the object is gone"), and null when the request never completed —
+ * which is what a store that refuses CORS looks like from in here.
+ */
+export class MediaLoadError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null,
+    readonly url: string
+  ) {
+    super(message);
+    this.name = "MediaLoadError";
+  }
+}
+
+/**
+ * Is this URL on another origin?
+ *
+ * This decides whether a failed download is worth falling back from, and the
+ * distinction is a browser rule rather than a preference: `fetch()` on a
+ * cross-origin URL is refused without the store's CORS blessing, while the very
+ * same URL in an `<img>`/`<video>` `src` needs no such blessing. An object store
+ * with no CORS rule therefore breaks download-before-open and nothing else —
+ * which is exactly the shape of "the thumbnail shows, opening it does not".
+ */
+function isCrossOrigin(url: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return new URL(url, window.location.href).origin !== window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Download a file completely and resolve to a local object URL for its bytes.
  *
  * Progress is reported via streaming reads whenever the response body can be
@@ -174,7 +212,13 @@ export function loadMedia(
 
   const task = (async () => {
     const res = await fetch(url, { credentials: "same-origin" });
-    if (!res.ok) throw new Error(`Couldn't load the file (${res.status})`);
+    if (!res.ok) {
+      throw new MediaLoadError(
+        `Couldn't load the file (${res.status})`,
+        res.status,
+        url
+      );
+    }
 
     const totalHeader = res.headers.get("Content-Length");
     const total =
@@ -217,13 +261,35 @@ export function loadMedia(
     return blobUrl;
   })();
 
-  inflight.set(
-    key,
-    task.finally(() => {
-      inflight.delete(key);
+  /*
+   * A download that fails on a CROSS-ORIGIN url is marked streamable right here —
+   * the one place that knows it failed. Callers must not have to remember to do
+   * it, because the failure this covers is invisible from the outside: a store
+   * with no CORS rule refuses `fetch()` while serving the very same URL to an
+   * <img>/<video> src, so the thumbnail in the bubble renders and the viewer
+   * beside it says "couldn't download". Streaming is the recovery.
+   *
+   * Same-origin failures are deliberately NOT marked: /api/files/… answered 403
+   * or 404, and handing the same URL to an <img> would fail identically while
+   * hiding which of the two it was. Those get a retry and the status.
+   */
+  const tracked = task
+    .catch((err: unknown) => {
+      if (isCrossOrigin(url)) allowStreamFallback(url);
+      throw err instanceof MediaLoadError
+        ? err
+        : new MediaLoadError(
+            err instanceof Error ? err.message : "Couldn't load the file",
+            null,
+            url
+          );
     })
-  );
-  return inflight.get(key)!;
+    .finally(() => {
+      inflight.delete(key);
+    });
+
+  inflight.set(key, tracked);
+  return tracked;
 }
 
 /* ── React binding ────────────────────────────────────────────────────────── */
@@ -235,6 +301,13 @@ export interface UseMediaUrlState {
   progress: MediaProgress | null;
   /** True when the download failed (caller may fall back to streaming). */
   error: boolean;
+  /**
+   * What the failure was, for the line under "Couldn't download". The HTTP
+   * status when the server answered, so a 403 ("you may not read this") and a
+   * 404 ("the object is gone") are distinguishable instead of both reading as
+   * "check your connection" — advice that is wrong for both of them.
+   */
+  errorDetail: string | null;
   /**
    * Start (or join) the download. Resolves to the local object URL on success
    * or null on failure — so a play/open tap can await it and act on the
@@ -260,6 +333,7 @@ export function useMediaUrl(
   const [blobUrl, setBlobUrl] = useState<string | null>(() => cachedMediaUrl(url, transform));
   const [progress, setProgress] = useState<MediaProgress | null>(null);
   const [error, setError] = useState(false);
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
   // Track the URL the state belongs to, so a prop change resets cleanly.
   const [forUrl, setForUrl] = useState(url);
 
@@ -268,6 +342,7 @@ export function useMediaUrl(
     setBlobUrl(cachedMediaUrl(url, transform));
     setProgress(null);
     setError(false);
+    setErrorDetail(null);
   }
 
   const load = useCallback((): Promise<string | null> => {
@@ -278,6 +353,7 @@ export function useMediaUrl(
       return Promise.resolve(hit);
     }
     setError(false);
+    setErrorDetail(null);
     setProgress((p) => p ?? { loaded: 0, total: null });
     return loadMedia(url, (p) => setProgress(p), transform)
       .then((local) => {
@@ -285,9 +361,15 @@ export function useMediaUrl(
         setBlobUrl(local);
         return local;
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         setProgress(null);
         setError(true);
+        // The status, when the server gave one. "Check your connection" is the
+        // wrong thing to print for a 403 or a 404, and those are the two a
+        // deployment actually hits when an object was swept or an authorization
+        // rule changed.
+        const status = err instanceof MediaLoadError ? err.status : null;
+        setErrorDetail(status === null ? null : `The server answered ${status}.`);
         return null;
       });
     // `transform` is a dep, so a caller must memoize it (see use-secret-media.ts):
@@ -311,5 +393,5 @@ export function useMediaUrl(
     };
   }, [immediate, url, blobUrl, load]);
 
-  return { blobUrl, progress, error, load };
+  return { blobUrl, progress, error, errorDetail, load };
 }

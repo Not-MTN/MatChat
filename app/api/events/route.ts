@@ -5,11 +5,13 @@ import { requireUnlockedUser } from "@/lib/api";
 import { formatSseFrame, subscribe, type RealtimeEvent } from "@/lib/realtime";
 import { latestEventId, listEventsAfter, type ChatEventRow } from "@/lib/events";
 import {
+  SCHEDULED_FLUSH_TICK_MS,
   SSE_DB_TICK_MS,
   SSE_HEARTBEAT_MS,
   SSE_MAX_STREAM_MS,
   SSE_REPLAY_PAGE,
 } from "@/lib/constants";
+import { flushDueScheduled } from "@/lib/scheduled";
 
 /**
  * GET /api/events — one authenticated Server-Sent Events stream per client,
@@ -249,7 +251,35 @@ export async function GET(req: Request) {
         }, SSE_DB_TICK_MS * 4)
       );
 
-      // 4. Keep-alive comment. Proxies (and the preview proxy in particular)
+      /*
+       * 4. Deliver scheduled messages whose time has come.
+       *
+       * This is what makes "send at 09:00" true on a deployment that has no
+       * scheduler: Vercel Hobby refuses a sub-daily cron at deploy time, so
+       * nothing outside the app is going to call /api/cron/scheduled. An open
+       * stream is a running function with a live database handle, which is the
+       * one place a serverless deployment can reliably do work on a timer.
+       *
+       * It is not the only trigger — instrumentation.ts runs the same flush on a
+       * timer for hosts that keep a process alive, and the HTTP endpoint and CLI
+       * still exist for a real scheduler — and every path shares the same
+       * database lease, so overlapping triggers deliver a message once.
+       *
+       * Nothing about the caller's identity is used: the flush delivers
+       * EVERYBODY's due rows and re-checks each sender's permission at send time
+       * (lib/scheduled.ts). Being connected buys the queue a chance to run, not
+       * anybody a message.
+       */
+      timers.push(
+        setInterval(() => {
+          if (closed) return;
+          void flushDueScheduled(db).catch(() => {
+            /* the next tick retries; the flush never throws by contract */
+          });
+        }, SCHEDULED_FLUSH_TICK_MS)
+      );
+
+      // 5. Keep-alive comment. Proxies (and the preview proxy in particular)
       //    drop idle connections; a comment line is ignored by EventSource.
       timers.push(
         setInterval(() => {
@@ -257,7 +287,7 @@ export async function GET(req: Request) {
         }, SSE_HEARTBEAT_MS)
       );
 
-      // 5. Close before the platform's function timeout can kill us mid-frame.
+      // 6. Close before the platform's function timeout can kill us mid-frame.
       const lifetime = setTimeout(shutdown, SSE_MAX_STREAM_MS);
       // setTimeout is not in `timers` (that array is cleared as intervals), so
       // clear it explicitly when the client leaves.

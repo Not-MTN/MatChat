@@ -766,11 +766,63 @@ async function main() {
 
   resetBackendCache();
   process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
+  delete process.env.BLOB_ACCESS;
+  /*
+   * The mode is unknown here, and that is exactly the case that used to break.
+   *
+   * A presigned upload never runs a server-side read or write, so nothing has
+   * discovered whether the store is public or private by the time the URL is
+   * minted — and the old default guessed "public", handing out
+   * `blob.vercel-storage.com/<key>` for a PRIVATE store. That URL 404s for
+   * everybody, so the message sent, the thumbnail broke, and opening the file
+   * said "couldn't download". App-served is the answer that is correct for both
+   * store modes; the CDN URL is reserved for a store we know is public.
+   */
+  const unknownModeKey = "attachments/photo/x.png";
   check(
-    storage.objectUrl("attachments/photo/x.png") === "https://blob.vercel-storage.com/attachments/photo/x.png",
-    "a Vercel Blob token produces a blob URL (public form before the mode is known)"
+    storage.objectUrl(unknownModeKey) === `/api/files/${encodeURIComponent(unknownModeKey)}`,
+    "a Vercel Blob token produces an app-served URL while the store's access mode is unknown — guessing 'public' is how a private store's files became unopenable"
   );
+  process.env.BLOB_ACCESS = "public";
+  check(
+    storage.objectUrl(unknownModeKey) === `https://blob.vercel-storage.com/${unknownModeKey}`,
+    "a store the operator declared public keeps its direct CDN URL",
+    storage.objectUrl(unknownModeKey)
+  );
+  delete process.env.BLOB_ACCESS;
   check((await storage.activeBackend()) === "blob", "a blob token is preferred over the database");
+
+  /*
+   * Rows written while a deployment minted the wrong kind of URL are healed on
+   * the way out rather than left broken: an absolute store URL is swapped for
+   * the route this deployment would mint today, and only when that route is our
+   * own — a genuinely public store keeps handing out its CDN URL.
+   */
+  check(
+    storage.servingUrlFor(
+      unknownModeKey,
+      `https://blob.vercel-storage.com/${unknownModeKey}`
+    ) === `/api/files/${encodeURIComponent(unknownModeKey)}`,
+    "a stored blob URL this deployment can no longer serve is re-pointed at the authorized route"
+  );
+  process.env.BLOB_ACCESS = "public";
+  check(
+    storage.servingUrlFor(
+      unknownModeKey,
+      `https://blob.vercel-storage.com/${unknownModeKey}`
+    ) === `https://blob.vercel-storage.com/${unknownModeKey}`,
+    "…and a public store's stored URL is left alone — proxying it would cost bandwidth for nothing"
+  );
+  delete process.env.BLOB_ACCESS;
+  check(
+    storage.servingUrlFor(unknownModeKey, `/api/files/${encodeURIComponent(unknownModeKey)}`) ===
+      `/api/files/${encodeURIComponent(unknownModeKey)}`,
+    "a URL that is already the app's own route is returned untouched"
+  );
+  check(
+    storage.servingUrlFor(null, "https://example.com/x.png") === "https://example.com/x.png",
+    "an attachment with no key (a hosted sticker or GIF) keeps its own URL"
+  );
 
   /*
    * Regression: the production upload failure. A Vercel Blob store created
@@ -4582,6 +4634,112 @@ async function main() {
     check(
       (await cancelScheduledMessage(db, crypto.randomUUID(), sender.id)) === false,
       "cancelling a row that does not exist is a clean no, not an error"
+    );
+
+    /*
+     * ── SOMETHING ACTUALLY HAS TO RUN THE QUEUE ──────────────────────────────
+     * Everything above drives `sendDueScheduledMessages` by hand, which is what
+     * made the feature look finished while it was not: queueing worked, and
+     * nothing in a real deployment ever called the job. A sub-daily cron is
+     * rejected on Vercel Hobby at deploy time, the in-process loop only ran the
+     * cleanup sweep, and the CLI needs a human — so the row sat there pending and
+     * the message never arrived. These assert the triggers that replaced it.
+     */
+    const {
+      flushDueScheduled,
+      hasDueScheduled,
+      __resetScheduledFlush,
+      FLUSH_MIN_INTERVAL_MS,
+    } = await import("../lib/scheduled");
+
+    const [ticker] = await db
+      .insert(schema.users)
+      .values({ email: "flusher@example.com", username: "flusher", name: "Flush" } as any)
+      .returning({ id: schema.users.id });
+    const [tickerPeer] = await db
+      .insert(schema.users)
+      .values({ email: "flushpeer@example.com", username: "flushpeer", name: "Peer" } as any)
+      .returning({ id: schema.users.id });
+    const flushChat = await createDirectChat(db, ticker.id, tickerPeer.id);
+
+    __resetScheduledFlush();
+    check(
+      (await hasDueScheduled(db)) === false,
+      "an empty queue reports nothing due — the read a request path can afford"
+    );
+    const idle = await flushDueScheduled(db);
+    check(
+      idle.attempted === false && idle.sent === 0,
+      "with nothing due the flush does no work at all — no lease, no job_runs row"
+    );
+
+    const queuedForFlush = await createScheduledMessage(db, {
+      userId: ticker.id,
+      chatId: flushChat,
+      content: "arrives on its own",
+      scheduledAt: new Date(Date.now() - 1000),
+    });
+    check(
+      (await hasDueScheduled(db)) === true,
+      "…and reports a row whose time has come"
+    );
+    // The idle flush above already spent this process's window; a real caller
+    // would be a later tick. Clear it so this measures delivery, not the throttle.
+    __resetScheduledFlush();
+    const firstFlush = await flushDueScheduled(db);
+    check(
+      firstFlush.attempted === true && firstFlush.sent === 1,
+      "the flush delivers what is due — this is the call a timer or a stream tick makes"
+    );
+    const flushedRow = await db
+      .select({ status: schema.scheduledMessages.status, sentMessageId: schema.scheduledMessages.sentMessageId })
+      .from(schema.scheduledMessages)
+      .where(eq(schema.scheduledMessages.id, queuedForFlush.id));
+    check(
+      flushedRow[0]?.status === "sent" && !!flushedRow[0]?.sentMessageId,
+      "…and the row records the message it became, so a delivery is traceable"
+    );
+    const deliveredByFlush = await db
+      .select({ content: schema.messages.content })
+      .from(schema.messages)
+      .where(eq(schema.messages.id, flushedRow[0]!.sentMessageId!));
+    check(
+      deliveredByFlush[0]?.content === "arrives on its own",
+      "…and what arrives is the queued text, as an ordinary message"
+    );
+
+    // The throttle is what makes it safe to hang this off a request path: this
+    // call lands inside the window the delivery above just opened.
+    const secondFlush = await flushDueScheduled(db);
+    check(
+      secondFlush.attempted === false,
+      `a second flush inside ${FLUSH_MIN_INTERVAL_MS}ms is declined, so a per-tick caller cannot stampede the lease`
+    );
+    __resetScheduledFlush();
+
+    // The triggers themselves. A function nobody calls is the bug, so the wiring
+    // is asserted as plainly as the behaviour.
+    const eventsSrc = readFileSync(join(process.cwd(), "app/api/events/route.ts"), "utf8");
+    check(
+      /flushDueScheduled\(db\)/.test(eventsSrc) && /SCHEDULED_FLUSH_TICK_MS/.test(eventsSrc),
+      "an open realtime stream flushes the queue on its own tick — the trigger a scheduler-less Vercel deployment has"
+    );
+    const instrumentationSrc = readFileSync(join(process.cwd(), "instrumentation.ts"), "utf8");
+    check(
+      /function startScheduledLoop\(/.test(instrumentationSrc) &&
+        /MATCHAT_SCHEDULED_LOOP/.test(instrumentationSrc),
+      "a long-lived process runs the flush on a timer, and says how to turn it off"
+    );
+    check(
+      /startScheduledLoop\(\)/.test(instrumentationSrc) &&
+        !/if \(process\.env\.DATABASE_URL\) return;\s*\n\s*const explicitlyRequested/.test(
+          instrumentationSrc
+        ),
+      "…and it starts whether or not DATABASE_URL is set — a container with a real database is exactly the host with no cron"
+    );
+    check(
+      /await bootDemoDatabaseIfWanted\(\);[\s\S]*startScheduledLoop\(\);/.test(instrumentationSrc),
+      "the database is settled before the loops start, so a tick cannot capture the inert stub (which reads as 'DATABASE_URL is not set')"
     );
 
     // The refusal that keeps a secret chat honest.

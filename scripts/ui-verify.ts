@@ -3924,6 +3924,42 @@ async function main() {
       "allowStreamFallback marks a URL as streamable (timed-media degradation)"
     );
 
+    /*
+     * The failure that made media look sent but unopenable: a store with no CORS
+     * rule refuses `fetch()` while serving the same URL to an <img>. The loader
+     * now marks a CROSS-ORIGIN url streamable by itself, because no caller can be
+     * trusted to remember — and a same-origin one is left alone, since /api/files
+     * answering 403 would fail exactly the same way through an <img> and hiding
+     * the status would cost the diagnosis.
+     */
+    const corsUrl = "https://store.example.com/attachments/photo/no-cors.png";
+    check(
+      !loader.mayStreamFallback(corsUrl),
+      "a cross-origin URL is not streamable before it has been tried"
+    );
+    await loader.loadMedia(corsUrl).catch(() => undefined);
+    check(
+      loader.mayStreamFallback(corsUrl),
+      "a cross-origin download that fails is marked streamable automatically — the store refused fetch(), not the <img>"
+    );
+    const sameOriginDenied = "/api/files/attachments/photo/forbidden.png";
+    g.fetch = (async () =>
+      new Response(new Uint8Array(0), { status: 403 })) as unknown as typeof fetch;
+    await loader.loadMedia(sameOriginDenied).catch(() => undefined);
+    check(
+      !loader.mayStreamFallback(sameOriginDenied),
+      "a same-origin 403 is NOT marked streamable — streaming the same URL would fail identically and hide why"
+    );
+    let deniedStatus: number | null = null;
+    await loader.loadMedia("/api/files/attachments/photo/other-403.png").catch((err: unknown) => {
+      deniedStatus = (err as { status?: number | null })?.status ?? null;
+    });
+    check(
+      deniedStatus === 403,
+      "the rejection carries the HTTP status, so 'check your connection' is not printed for an authorization failure",
+      String(deniedStatus)
+    );
+
     g.fetch = prevFetch;
 
     // progressBytesLabel / progressFraction — the shared display helpers.
@@ -6501,6 +6537,244 @@ async function main() {
     function lsLabel() {
       return dom.window.localStorage.getItem("matchat.deviceLabel.v1");
     }
+  }
+
+  // ══ 46. MEDIA VIEWER: A FILE THAT WILL NOT DOWNLOAD STILL OPENS ═════════════
+  section("46. Media viewer: a file that will not download still opens, and offers a real retry");
+
+  {
+    const { MediaViewer } = await import("../components/chat/MediaViewer");
+
+    const photo = (url: string) => ({
+      id: "att-1",
+      type: "photo",
+      url,
+      key: "attachments/photo/x.png",
+      filename: "x.png",
+      size: 8,
+      mimeType: "image/png",
+      width: 8,
+      height: 8,
+      duration: null,
+      enc: null,
+    });
+
+    const realFetch = g.fetch;
+
+    // (a) A cross-origin store that refuses fetch() — no CORS rule, the default
+    //     for a fresh bucket. The bytes are perfectly reachable through an <img>;
+    //     the viewer used to print "couldn't download" over them instead.
+    const corsUrl = "https://store.example.com/attachments/photo/open-me.png";
+    g.fetch = (async () => {
+      throw new TypeError("CORS blocked");
+    }) as unknown as typeof fetch;
+
+    const streamed = await render(
+      withProviders(
+        el(MediaViewer, {
+          items: [photo(corsUrl)],
+          index: 0,
+          onIndexChange: () => {},
+          onClose: () => {},
+        })
+      )
+    );
+    await until(() => fm_query(streamed.host, "img") !== null, 100);
+    check(
+      fm_query(streamed.host, `img[src="${corsUrl}"]`) !== null,
+      "a cross-origin file whose download failed is streamed into the viewer instead of showing a dead error"
+    );
+    await act(async () => {
+      streamed.root.unmount();
+    });
+
+    // (b) A same-origin refusal is different: /api/files said 403, and streaming
+    //     the same URL would fail identically. That one needs the status and a
+    //     button — the old stage said "try again" with nothing to press.
+    const deniedUrl = "/api/files/attachments/photo/denied.png";
+    let deniedFetches = 0;
+    g.fetch = (async () => {
+      deniedFetches++;
+      return new Response(new Uint8Array(0), { status: 403 });
+    }) as unknown as typeof fetch;
+
+    const denied = await render(
+      withProviders(
+        el(MediaViewer, {
+          items: [photo(deniedUrl)],
+          index: 0,
+          onIndexChange: () => {},
+          onClose: () => {},
+        })
+      )
+    );
+    await until(() => !!denied.host.textContent?.includes("Couldn't download"), 100);
+    check(
+      !!denied.host.textContent?.includes("The server answered 403"),
+      "a refused download says what the server answered, not 'check your connection'",
+      denied.host.textContent?.slice(0, 120) ?? ""
+    );
+    const retry = Array.from(denied.host.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("Try again")
+    );
+    check(!!retry, "…and offers a button to press, which 'try again' with no control does not");
+    const before = deniedFetches;
+    await act(async () => {
+      retry!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    await until(() => deniedFetches > before, 100);
+    check(
+      deniedFetches > before,
+      "the retry actually re-requests the file",
+      `${before} → ${deniedFetches}`
+    );
+    await act(async () => {
+      denied.root.unmount();
+    });
+
+    g.fetch = realFetch;
+  }
+
+  // ══ 47. IN-CHAT SEARCH ══════════════════════════════════════════════════════
+  section("47. In-chat search: one chat, and a result you land on");
+
+  {
+    const { ChatSearchPanel } = await import("../components/chat/ChatSearchPanel");
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+
+    const hit = {
+      id: "msg-77",
+      chatId: "chat-A",
+      chatName: "Ana",
+      chatType: "direct",
+      peerUsername: "ana",
+      peerDisplayName: "Ana",
+      peerImage: null,
+      content: "the deposit landed this morning",
+      createdAt: "2026-05-01T10:00:00.000Z",
+      senderId: "u-ana",
+      senderName: "Ana",
+      senderUsername: "ana",
+      isMine: false,
+    };
+
+    const searchUrls: string[] = [];
+    const realFetch = g.fetch;
+    g.fetch = (async (input: RequestInfo | URL) => {
+      const u = typeof input === "string" ? input : input.toString();
+      if (u.startsWith("/api/search/messages")) {
+        searchUrls.push(u);
+        return { ok: true, status: 200, json: async () => [hit] };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    }) as unknown as typeof fetch;
+
+    const jumped: string[] = [];
+    let closed = 0;
+    const panel = await render(
+      withProviders(
+        el(ChatSearchPanel, {
+          chatId: "chat-A",
+          secret: false,
+          onJump: (id: string) => jumped.push(id),
+          onClose: () => {
+            closed++;
+          },
+        })
+      )
+    );
+
+    const input = fm_query(panel.host, "input[aria-label='Search in this chat']") as HTMLInputElement | null;
+    check(!!input, "the panel opens with a search field for this chat");
+    // React reads a controlled input through the native value setter; assigning
+    // `.value` directly is deduped by its value tracker and fires no change.
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+        input!,
+        "deposit"
+      );
+      input!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    // The box is debounced like every other search in the app.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 400));
+    });
+    check(
+      searchUrls.length > 0 &&
+        searchUrls.every((u) => u.includes("chatId=chat-A") && u.includes("q=deposit")),
+      "the in-chat box asks for THIS chat — the server narrows, it does not post-filter",
+      searchUrls.join(" | ")
+    );
+    await until(() => !!panel.host.textContent?.includes("the deposit landed"), 100);
+    check(
+      !!panel.host.textContent?.includes("the deposit landed"),
+      "the matching message is listed"
+    );
+    check(
+      !panel.host.textContent?.includes(">Ana<"),
+      "the row is led by the sender, not by the chat name repeated on every line"
+    );
+
+    const row = Array.from(panel.host.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("the deposit landed")
+    );
+    await act(async () => {
+      row!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(
+      jumped.length === 1 && jumped[0] === "msg-77",
+      "tapping a result jumps to THAT message — the reason the panel exists",
+      JSON.stringify(jumped)
+    );
+    check(closed === 1, "…and closes the panel, leaving you in the thread");
+
+    await act(async () => {
+      panel.root.unmount();
+    });
+
+    // The global box in the sidebar: same contract, different starting point.
+    searchUrls.length = 0;
+    const opened: Array<{ chatId: string; messageId: string }> = [];
+    const sidebar = await render(
+      withProviders(
+        el(ChatListSidebar, {
+          chats: [],
+          onSelect: () => {},
+          onOpen: () => {},
+          onNewChat: () => {},
+          onMenu: () => {},
+          onMyProfile: () => {},
+          searchTerm: "deposit",
+          onOpenHit: (chatId: string, messageId: string) => opened.push({ chatId, messageId }),
+        })
+      )
+    );
+    await until(() => !!sidebar.host.textContent?.includes("the deposit landed"), 200);
+    check(
+      !!sidebar.host.textContent?.includes("the deposit landed"),
+      "the global box lists the same kind of result"
+    );
+    check(
+      searchUrls.every((u) => !u.includes("chatId=")),
+      "…unscoped, because it searches everything you can see",
+      searchUrls.join(" | ")
+    );
+    const globalRow = Array.from(sidebar.host.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("the deposit landed")
+    );
+    await act(async () => {
+      globalRow!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(
+      opened.length === 1 && opened[0].chatId === "chat-A" && opened[0].messageId === "msg-77",
+      "tapping a global result names the MESSAGE, not just its chat — opening the chat alone drops you at the newest message",
+      JSON.stringify(opened)
+    );
+
+    await act(async () => {
+      sidebar.root.unmount();
+    });
+    g.fetch = realFetch;
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

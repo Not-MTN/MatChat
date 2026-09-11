@@ -42,6 +42,8 @@ import { PinnedBanner } from "./PinnedBanner";
 import { ChatHeader, headerSubtitle } from "./ChatHeader";
 import { SecretChatBanner } from "./SecretChatBanner";
 import { ScheduledSend } from "./ScheduledSend";
+import { ChatSearchPanel, useChatSearchPanel } from "./ChatSearchPanel";
+import { useJumpRequest } from "./use-jump-request";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
@@ -98,6 +100,7 @@ export function ChatWindow({
   onOpenMemberProfile,
   onSearch,
   focusComposerToken = 0,
+  jumpRequest,
 }: {
   chatId: string;
   chat: ChatSummary | null;
@@ -114,6 +117,8 @@ export function ChatWindow({
    * second request for the same chat still fires.
    */
   focusComposerToken?: number;
+  /** Land on one message: what tapping a search result asks for (see use-jump-request). */
+  jumpRequest?: { messageId: string; token: number } | null;
 }) {
   const {
     data: messages = [],
@@ -408,6 +413,11 @@ export function ChatWindow({
     },
     [loadMessageContext, scrollRef]
   );
+  // Arrive on a message from outside the thread (a global search result).
+  useJumpRequest(jumpRequest, jumpToMessage);
+  // The in-chat search box under the header.
+  const { open: searchOpen, toggle: toggleSearch, close: closeSearch } = useChatSearchPanel();
+
   // Auto-scroll on load and when a new message arrives, but only if the user
   // hasn't scrolled up to read history. The typing row is the same height as a
   // short bubble, so it is included — otherwise the indicator would hide below
@@ -1206,7 +1216,18 @@ export function ChatWindow({
         onBack={onBack}
         onOpenProfile={onOpenProfile}
         onNotAvailable={notAvailable}
+        onSearchInChat={toggleSearch}
+        searching={searchOpen}
       />
+
+      {searchOpen && (
+        <ChatSearchPanel
+          chatId={chatId}
+          secret={isSecret}
+          onJump={(messageId) => void jumpToMessage(messageId)}
+          onClose={closeSearch}
+        />
+      )}
 
       {/* End-to-end-encryption banner, above the pinned strip. Owns the
           verification state and the sheet it opens. */}

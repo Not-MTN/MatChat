@@ -79,7 +79,15 @@ export const chatKeys = {
   messages: (chatId: string) => ["messages", chatId] as const,
   userSearch: (term: string) => ["user-search", term] as const,
   messageSearch: (term: string, filters: MessageSearchFilters = {}) =>
-    ["message-search", term, filters.from ?? "", filters.has ?? "", filters.after ?? "", filters.before ?? ""] as const,
+    [
+      "message-search",
+      term,
+      filters.chatId ?? "",
+      filters.from ?? "",
+      filters.has ?? "",
+      filters.after ?? "",
+      filters.before ?? "",
+    ] as const,
   pinned: (chatId: string) => ["pinned", chatId] as const,
   /** A secret chat's safety-number check (this device vs the published keys). */
   secretIdentity: (chatId: string) => ["secret-identity", chatId] as const,
@@ -2357,6 +2365,8 @@ export function useSearchUsers(rawQuery: string) {
  * Drizzle-bearing module.
  */
 export type MessageSearchFilters = {
+  /** Restrict to one chat — the in-chat search box. Narrows; never widens. */
+  chatId?: string;
   from?: string;
   has?: "photo" | "video" | "voice" | "file" | "link";
   after?: string;
@@ -2479,6 +2489,7 @@ function messageSearchUrl(term: string, filters: MessageSearchFilters): string {
   // not string building — the search box can contain anything.
   const qs = new URLSearchParams();
   if (term) qs.set("q", term);
+  if (filters.chatId) qs.set("chatId", filters.chatId);
   if (filters.from?.trim()) qs.set("from", filters.from.trim());
   if (filters.has) qs.set("has", filters.has);
   if (filters.after) qs.set("after", filters.after);

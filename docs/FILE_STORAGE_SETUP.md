@@ -47,22 +47,45 @@ of after a slow upload. Force a backend for testing with
 
 1. Vercel dashboard → **Storage** → **Create Database / Blob store** → Blob.
 2. Connect it to this project. Vercel adds `BLOB_READ_WRITE_TOKEN` automatically.
-3. Redeploy. Uploads now go straight to the blob store and load from its CDN URL.
+3. Redeploy. Uploads now go straight to the blob store.
 
 ### Public and private stores
 
-Stores can be created with **public** or **private** access (Vercel defaults new
-stores to private). Both work with no extra configuration: on the first upload
-MatChat asks for the store's mode, and if the store answers *"Cannot use public
-access on a private store"* it immediately retries as private and remembers the
-mode for the rest of the process.
+Stores can be created with **public** or **private** access, and Vercel defaults
+new stores to private. Uploads work either way with no extra configuration — the
+object is always written with `access: "private"`, which both kinds of store
+accept, so a private store is never a failed upload.
 
-You can pin the mode and skip that probe with an environment variable:
+Where the bytes are *read* from is the part that used to be wrong, and it is
+controlled by one variable:
 
 ```bash
-# Optional. public|private. Default: auto-detect on first upload.
-BLOB_ACCESS=private
+# Optional. public|private. Default: private (serve through the app).
+BLOB_ACCESS=public
 ```
+
+* **Unset, or `private`** — attachment URLs are `/api/files/<key>`. Every open
+  goes through MatChat, which checks the caller is a participant of the chat the
+  attachment belongs to before streaming it with `BLOB_READ_WRITE_TOKEN`. This is
+  the default because it is the only choice that is correct for a store you did
+  not create yourself.
+* **`public`** — attachment URLs are the store's own CDN URL. Nothing is served
+  through the app, so media loads with no session, no latency and no bandwidth on
+  your functions — and **anyone with the URL can read the file**, which for a chat
+  app means a message you can already see is readable by whoever you send the link
+  to. Choose it deliberately, for a store that only ever holds what you are happy
+  to make public.
+
+Set it to `public` on a store that is actually private and every attachment fails
+to open; set it on a store that is actually public and you pay for bandwidth you
+did not need to.
+
+There is no auto-detection. An earlier release guessed `public` on the first
+upload, learned the store refused, and retried as private — so the upload
+succeeded while the *URL it had already handed back* was one the store would
+never serve. That is the "the file sent but will not open" bug, and guessing is
+why it happened: the mode is a property of your store, not something the app can
+discover safely.
 
 Private blobs are never handed to the browser directly (their URLs require a
 bearer token), so MatChat serves them through the authenticated

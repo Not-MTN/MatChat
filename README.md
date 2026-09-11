@@ -39,7 +39,13 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
 - **Advanced search**: message search narrows by sender (`from:`), attachment kind
   (photos, videos, voice, files, links) and a date window — every filter is applied
   server-side through the same membership join, so it can only ever narrow what you
-  can already see, and a filter alone (with no text) is a valid search
+  can already see, and a filter alone (with no text) is a valid search. There are
+  two boxes: the sidebar searches everything you can see, and the magnifier in a
+  chat's header searches that conversation only (the same endpoint with a `chatId`
+  that narrows on top of the membership join, never instead of it). **A result is
+  the message, not a pointer to its chat** — tapping one opens the thread, splices
+  in the surrounding history if the row is outside the loaded window, scrolls to it
+  and flashes it, which is the whole reason to search for something you read in May
 - **Saved Messages**: a personal self-chat, always pinned above your chat list,
   for notes, links and forwarded media. It is an ordinary chat under the hood
   (forwards, search and export all work) with no counterpart, so it never shows
@@ -89,9 +95,15 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   key is needed to read a message
 - **Scheduled send**: queue a message for a specific minute (at least half a minute
   out, at most a year). It lives in a queue table, not in the thread, so nothing can
-  leak it early; a strip above the composer lists what is waiting and cancels it. The
-  per-minute job delivers it through the same path as a live send — same participant
-  check, same push fan-out — and retries a failed row up to three times
+  leak it early; a strip above the composer lists what is waiting and cancels it.
+  Delivery no longer waits for you to point a cron at the app — a queue nobody
+  drains is a message that never arrives, so the app drains its own: a timer in any
+  long-lived process (container, VM, `npm run dev`), and the realtime stream's own
+  tick, which is what covers a serverless deployment with no scheduler at all. All
+  of them share the database lease with the HTTP endpoint and the CLI, so a message
+  is delivered once however many fire. It goes out through the same path as a live
+  send — same participant check, same push fan-out — and a row that cannot be sent
+  is retried up to five times and then reported with the reason
   (`docs/JOB_SCHEDULING.md`)
 - **Export a chat**: JSON or plain text, from the chat's menu. It walks the same
   paginated reader the thread uses, so an export can never contain a message the

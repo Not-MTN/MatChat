@@ -104,7 +104,7 @@ import {
   SECRET_CHAT_TYPE,
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
-import { deleteObject, errorChainText, objectKeyUploader } from "@/lib/storage";
+import { deleteObject, errorChainText, objectKeyUploader, servingUrlFor } from "@/lib/storage";
 import { computeSafetyNumber } from "@/lib/secret-fingerprint";
 import { buildSecretAttachmentEnvelope, type SecretAttachmentEnvelope } from "@/lib/secret-attachment";
 
@@ -2032,6 +2032,15 @@ type RawAttachment = {
  */
 function toAttachmentRow(a: RawAttachment): MessageRow["attachments"][number] {
   const { encIv, encLen, encEpoch, encN, ...rest } = a;
+  /*
+   * The stored URL is re-derived rather than trusted. Rows written when this
+   * deployment minted a URL its store will not serve — a private blob store
+   * guessed as public is the one that happens in production — would otherwise
+   * hand every reader a 404 for a file that is sitting there intact. See
+   * servingUrlFor: it only ever swaps an absolute store URL for our own
+   * authorized route, so a genuinely public store keeps its CDN URL.
+   */
+  rest.url = servingUrlFor(a.key, a.url);
   if (encIv == null || encLen == null) return { ...rest, enc: null };
   const enc =
     encEpoch != null && encN != null
@@ -2312,6 +2321,15 @@ export type MessageSearchHit = {
  * scope past the viewer's own chats.
  */
 export type MessageSearchFilters = {
+  /**
+   * Restrict the search to one chat — the in-chat search box.
+   *
+   * It is a narrowing filter, not a scope: the membership join below is still
+   * what decides what the viewer may see, so naming a chat they are not in
+   * returns nothing rather than that chat's messages. That property is why the
+   * parameter is safe to accept from the client at all.
+   */
+  chatId?: string;
   /** Sender: matches username, name or display name (case-insensitive substring). */
   from?: string;
   /** Attachment kind every hit must carry. */
@@ -2347,9 +2365,9 @@ function hasAttachment(db: Db, kind: NonNullable<MessageSearchFilters["has"]>) {
  *
  * AUTHORIZATION IS THE WHOLE POINT: the query joins through chat_participants
  * for THIS viewer, so a chat they do not belong to can never contribute a row.
- * There is no chatId parameter to forge and no post-filtering in JS that could
- * be skipped — the membership join is the filter, and the filters below only
- * ever narrow it.
+ * No post-filtering in JS could be skipped, and every filter — `chatId`
+ * included — is an additional `where` on top of that join, so the worst a
+ * forged filter can do is narrow the result to nothing.
  *
  * Deleted messages are excluded (a tombstone has no content to match, and
  * surfacing one would leak text the sender retracted).
@@ -2388,6 +2406,9 @@ export async function searchMessages(
     // plaintext term, and surfacing a ciphertext blob as a "result" would be a
     // lie with a lock on it. They are excluded wholesale rather than matched.
     ne(chats.type, SECRET_CHAT_TYPE),
+    // In-chat search. Applied alongside the membership join, never instead of
+    // it, so a chatId can only ever take rows away.
+    filters.chatId ? eq(messages.chatId, filters.chatId) : undefined,
     hasTerm ? ilike(messages.content, pattern) : undefined,
     hasFrom
       ? or(

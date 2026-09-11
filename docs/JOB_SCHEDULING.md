@@ -19,10 +19,10 @@ time. So the work lives in one job with one entry point per trigger.
 
 | You are | Do |
 | --- | --- |
-| Deploying on Vercel (Hobby) | Set `CRON_SECRET`, **and** point an external caller at both endpoints (see “Why Vercel does not schedule these”). `vercel.json` deliberately declares no `crons`, because a sub-daily cron expression is rejected on Hobby *at deploy time* — see “Why Vercel does not schedule these”. |
+| Deploying on Vercel (Hobby) | Set `CRON_SECRET`. **Scheduled sends need nothing else**: the realtime stream flushes the queue on its own tick, so a message goes out while anybody is connected. For the *cleanup* sweep, which nobody notices being late, either point an external caller at `/api/cron/cleanup` or accept that it runs when someone next opens the app. `vercel.json` deliberately declares no `crons`, because a sub-daily cron expression is rejected on Hobby *at deploy time* — see “Why Vercel does not schedule these”. |
 | Deploying on Vercel (Pro) | Set `CRON_SECRET`, then add the `crons` block back to `vercel.json` (the two expressions below). Pro accepts per-minute schedules, so the app self-schedules and there is nothing else to do. |
-| Running a container / VM | Set `CRON_SECRET` **and** `MATCHAT_RUN_JOBS_IN_PROCESS=1`, or point your own scheduler (systemd timer, k8s CronJob, `curl` in crontab) at both endpoints. **If you skip the per-minute one, scheduled sends simply do not send** — see “Scheduled delivery” below. |
-| Developing locally | `npm run jobs:cleanup` whenever you want it to run now, `npm run jobs:scheduled` to flush the send queue. Neither runs on its own unless you ask for it. |
+| Running a container / VM | Nothing is required: the in-process scheduled-send loop is on by default (every 20s, `MATCHAT_SCHEDULED_TICK_SECONDS`), and `MATCHAT_RUN_JOBS_IN_PROCESS=1` adds the hourly cleanup sweep. Your own scheduler (systemd timer, k8s CronJob, `curl` in crontab) is still welcome — every trigger shares one lease. |
+| Developing locally | Scheduled sends deliver on their own (`npm run dev` runs the same loop). `npm run jobs:scheduled` flushes the queue now; `npm run jobs:cleanup` runs a sweep. |
 
 ## Why Vercel does not schedule these
 
@@ -54,9 +54,17 @@ What that leaves, stated plainly:
   correctly, so this one degrades silently rather than visibly.
 * `GET|POST /api/cron/scheduled` — every minute was the intent, and a scheduled send
   is the feature that dies noisily: “send at 09:00” means nothing if the queue is
-  drained once a day.
+  drained once a day. **This one no longer depends on the answer.** The app drains
+  its own queue from two places that are already awake: an in-process timer in any
+  long-lived process (`instrumentation.ts`, on by default, never on Vercel where
+  functions are frozen between requests), and the realtime stream's database tick
+  (`app/api/events`), which is a live function and therefore works on a
+  scale-to-zero platform. Between them a message is delivered up to ~20 seconds
+  after its time whenever the app is running, and up to one stream tick after
+  somebody connects when it is not. The endpoint and the CLI remain for an
+  operator who wants a scheduler to be the only thing in charge.
 
-Choose one:
+If you still want an external caller for the cleanup sweep, choose one:
 
 1. **Upgrade the Vercel plan to Pro** and restore the block above. Simplest, and
    the only option where the schedule ships with the deployment and rolls back with
@@ -73,9 +81,9 @@ Choose one:
      minutes under load, and on GitHub Free they **do not run at all on private
      repositories**. It is the wrong tool for a 09:00 promise precisely because of
      that third caveat; it is fine for the cleanup sweep on a public repo.
-3. **Do not schedule at all**, and accept that scheduled sends are dead on that
-   deployment. This is a legitimate answer for a preview or a demo; it is not
-   legitimate for production. Telling "nothing is calling this" apart from "the
+3. **Do not schedule at all.** Scheduled sends still work — see above. What you
+   give up is the cleanup sweep's cadence, which nobody experiences as a feature.
+   Telling "nothing is calling this" apart from "the
    caller is pointed at the wrong URL" is one query, not a guess — `job_runs` keeps
    `last_started_at` / `last_finished_at` / `last_error` / `consecutive_failures`
    per job, and a row that never moves means nobody is calling:
@@ -193,11 +201,22 @@ The loop claims the same database lease as the HTTP endpoint, so running it next
 to a real scheduler is harmless: one of them does the work, the other gets
 `skipped-locked`.
 
-It runs **cleanup only**. Scheduled delivery is not in the loop on purpose: the
-loop's floor is 5 minutes, which is fine for garbage and is exactly the kind of
-latency that makes a feature called "send at 9:00" a bug report. A non-Vercel host
-that wants scheduled sends points its own one-minute timer at
-`/api/cron/scheduled`, or runs `npm run jobs:scheduled` from crontab.
+It runs **cleanup only**, and it is opt-in: its floor is 5 minutes, which is fine
+for garbage and is exactly the kind of latency that makes a feature called "send
+at 9:00" a bug report.
+
+Scheduled delivery has its own loop beside it (`startScheduledLoop` in
+`instrumentation.ts`) for precisely that reason. It is on by default wherever a
+process stays alive, ticks every 20 seconds (`MATCHAT_SCHEDULED_TICK_SECONDS`,
+floored at 5), never starts on Vercel — where functions are frozen between
+requests, so a timer fires late or never — and is switched off with
+`MATCHAT_SCHEDULED_LOOP=0`. It calls the same `flushDueScheduled` the realtime
+stream calls, so both are throttled per process and both take the same lease.
+
+The cleanup loop stays opt-in because it is the one with a real cost when it
+double-runs beside a platform cron; the send loop does not have that problem, and
+"messages you asked to be sent are never sent" is a worse default than "a sweep
+might run twice".
 
 ## How overlapping runs are prevented
 

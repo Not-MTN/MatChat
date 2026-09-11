@@ -27,6 +27,7 @@ import {
   MoreSmall,
   PinMini,
   SmileMini,
+  TimerIcon,
 } from "./icons";
 
 /**
@@ -59,6 +60,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   showActions,
   onOpenTimed,
   onTimedExpired,
+  onStartTimed,
   timedOpening,
   othersReadAt,
   receiptsVisible,
@@ -101,6 +103,8 @@ export const MessageGroup = React.memo(function MessageGroup({
   onOpenTimed?: (messageId: string) => void;
   /** A revealed timed message's countdown reached zero — remove it (server sweep). */
   onTimedExpired?: () => void;
+  /** A secret chat's self-destructing text came on screen: start its clock. */
+  onStartTimed?: (messageId: string) => void;
   /**
    * The timed media whose download-before-open is running right now (one at a
    * time): its locked tile turns into a live progress indicator.
@@ -211,6 +215,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onToggleSelect={onToggleSelect}
                 onOpenTimed={onOpenTimed}
                 onTimedExpired={onTimedExpired}
+                onStartTimed={onStartTimed}
                 timedOpening={timedOpening}
               />
             </div>
@@ -339,6 +344,7 @@ export const Bubble = React.memo(function Bubble({
   onToggleSelect,
   onOpenTimed,
   onTimedExpired,
+  onStartTimed,
   timedOpening,
   secret,
 }: {
@@ -377,6 +383,8 @@ export const Bubble = React.memo(function Bubble({
   onOpenTimed?: (messageId: string) => void;
   /** A revealed timed message's countdown reached zero — remove it. */
   onTimedExpired?: () => void;
+  /** A secret chat's self-destructing text came on screen: start its clock. */
+  onStartTimed?: (messageId: string) => void;
   /** Download progress while this timed tile's open flow runs (one at a time). */
   timedOpening?: { messageId: string; loaded: number; total: number | null } | null;
 }) {
@@ -455,12 +463,39 @@ export const Bubble = React.memo(function Bubble({
   // signal for "the bytes are still withheld from ME". Rendering off that
   // instead of off `mine` means a stale client that still holds a locked row
   // shows the tile rather than an empty bubble.
-  const isTimedMedia = !deleted && !!message.timedSeconds && !stickerOnly;
+  /**
+   * A secret chat's self-destructing TEXT. Same clock and same sweep as timed
+   * media, with nothing to download: the words are already on the device (they
+   * had to be, to be read at all), so the timer is the whole feature — it says
+   * how long the sentence stays on this screen, and when it runs out the
+   * plaintext is dropped here and the row is swept on the server.
+   *
+   * Told apart from a SEALED timed photo by the message's own type: both arrive
+   * with no attachments (the server withholds the bytes of one and the words of
+   * the other), but only one of them is a sentence with a countdown on it.
+   * Without this the locked-tile branch below claims the message first and the
+   * reader is shown "Timed photo" over a line of text.
+   */
+  const timedText =
+    secret &&
+    !deleted &&
+    !!message.timedSeconds &&
+    message.attachments.length === 0 &&
+    message.type === "text";
+
+  const isTimedMedia = !deleted && !!message.timedSeconds && !stickerOnly && !timedText;
   const timedLocked = isTimedMedia && message.attachments.length === 0;
   /** Mine, revealed, but nobody else has opened it yet: no clock is running. */
   const timedWaiting = isTimedMedia && !message.timedOpenedAt && !timedLocked;
   /** This tile's download-before-open flow is running right now. */
   const timedDownloading = !!timedOpening && timedOpening.messageId === message.id;
+  // The clock is the server's, and it starts for everybody when the first
+  // recipient actually sees the message. Seeing your own does not start it —
+  // reading what you wrote must not spend the window you gave away.
+  useEffect(() => {
+    if (!timedText || mine || message.timedOpenedAt) return;
+    onStartTimed?.(message.id);
+  }, [timedText, mine, message.timedOpenedAt, message.id, onStartTimed]);
   const timedKind =
     message.type === "video"
       ? "video"
@@ -571,7 +606,7 @@ export const Bubble = React.memo(function Bubble({
                   mine ? "text-out-meta" : "text-mist/75"
                 }`}
               >
-                <TimerGlyph />
+                <TimerIcon />
                 {formatTime(createdAt)}
                 {mine && <DeliveryMark status={status} onRetry={handleRetry} />}
               </span>
@@ -582,7 +617,7 @@ export const Bubble = React.memo(function Bubble({
         <div className="flex flex-col">
           {isTimedMedia && message.timedOpenedAt ? (
             <span className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-danger/90">
-              <TimerGlyph />
+              <TimerIcon />
               <TimedCountdown
                 openedAt={message.timedOpenedAt}
                 seconds={message.timedSeconds ?? 0}
@@ -591,7 +626,7 @@ export const Bubble = React.memo(function Bubble({
             </span>
           ) : timedWaiting ? (
             <span className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-mist">
-              <TimerGlyph />
+              <TimerIcon />
               {group ? "Timer starts when someone views it" : "Timer starts when they view it"}
             </span>
           ) : null}
@@ -627,6 +662,24 @@ export const Bubble = React.memo(function Bubble({
         </div>
       ) : (
         <>
+          {timedText ? (
+            <span className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-danger/90">
+              <TimerIcon />
+              {message.timedOpenedAt ? (
+                <TimedCountdown
+                  openedAt={message.timedOpenedAt}
+                  seconds={message.timedSeconds ?? 0}
+                  onExpired={onTimedExpired}
+                />
+              ) : mine ? (
+                <span className="text-mist">
+                  {group ? "Timer starts when someone views it" : "Timer starts when they view it"}
+                </span>
+              ) : (
+                <span className="text-mist">Starting timer…</span>
+              )}
+            </span>
+          ) : null}
           <p className={`mc-chat-text whitespace-pre-wrap break-words leading-snug ${deleted ? "italic opacity-70" : ""}`}>
             {deleted ? "" : message.content ? (
               <MessageText
@@ -1079,16 +1132,6 @@ function TimedCountdown({
     <span className="tabular-nums" data-timed-countdown="">
       {remaining}s
     </span>
-  );
-}
-
-function TimerGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-      <circle cx="12" cy="13" r="8" />
-      <path d="M12 9v4l2.5 2.5" />
-      <path d="M9 2h6" />
-    </svg>
   );
 }
 

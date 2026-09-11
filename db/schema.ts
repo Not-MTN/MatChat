@@ -406,6 +406,32 @@ export const attachments = pgTable("attachments", {
   height: integer("height"),
   /** Playback length in milliseconds for audio/video attachments. */
   duration: integer("duration"),
+  /**
+   * End-to-end encryption marker for a secret chat's attachment: base64 of the
+   * 12-byte AES-GCM nonce this file was sealed with. Null means the bytes are
+   * stored in the clear, which for a secret chat is refused at the send route
+   * rather than merely discouraged (see lib/secret-attachment.ts).
+   *
+   * Deliberately server-VISIBLE: the server cannot read the ciphertext, so the
+   * marker is the only evidence it has that a file was encrypted before upload,
+   * and it is what lets the route reject a plaintext-shaped secret attachment.
+   */
+  encIv: text("enc_iv"),
+  /** Stored ciphertext length in bytes, GCM tag included. Paired with encIv. */
+  encLen: integer("enc_len"),
+  /**
+   * Where this file's key came from: the sender's ratchet epoch and its position
+   * in that chain. Files are sealed with a one-per-item key like messages are,
+   * so one leaked key opens one file rather than every file in the chat — but the
+   * chain only walks forward, so the position has to be stored or the recipient
+   * has no way to find the key again.
+   *
+   * Null on a version-1 marker: a file sealed before the chain existed, under the
+   * chat's long-lived session key. Those still open; nothing new writes one.
+   */
+  encEpoch: text("enc_epoch"),
+  /** Position in `encEpoch`'s chain. Paired with it; null for a legacy marker. */
+  encN: integer("enc_n"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   // Attachments are always fetched by their parent message(s).
@@ -1095,11 +1121,28 @@ export const secretChatKeys = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     /** The X25519 public key, base64 of the 32 raw bytes. Public, not secret. */
     publicKey: text("public_key").notNull(),
+    /**
+     * Which device this key belongs to.
+     *
+     * A person has several devices and each one has its own key pair, because a
+     * key that a phone shares with a laptop is a key a compromised phone can
+     * hand over on the laptop's behalf. The id is generated per browser profile
+     * (see lib/secret-device.ts) and is not a secret — it labels a public key
+     * that is already public.
+     *
+     * Rows written before devices existed carry the empty string, and are treated
+     * as "the one device this person had".
+     */
+    deviceId: text("device_id").default("").notNull(),
+    /** Human-readable name for the device, for the verification list. */
+    deviceLabel: text("device_label"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => ({
-    pk: primaryKey({ columns: [table.chatId, table.userId] }),
+    /** One key per DEVICE per chat, not one per person: see deviceId above. */
+    pk: primaryKey({ columns: [table.chatId, table.userId, table.deviceId] }),
     userIdx: index("secret_chat_keys_user_idx").on(table.userId),
+    chatIdx: index("secret_chat_keys_chat_idx").on(table.chatId),
   })
 );

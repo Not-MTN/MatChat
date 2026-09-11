@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
-import { isParticipant, isSecretChat, listSecretChatKeys, upsertSecretKey } from "@/lib/queries";
+import { isParticipant, isSecretChat, listSecretChatKeys, secretChatSafetyNumber, upsertSecretKey } from "@/lib/queries";
 import { secretKeySchema } from "@/lib/validation";
 import { badRequest, forbidden, notFound, readBody, requireUnlockedUser } from "@/lib/api";
 
@@ -38,9 +38,42 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ chatId: str
   if (!(await isSecretChat(db, chatId))) return notFound("Chat");
   if (!(await isParticipant(db, chatId, user.id))) return forbidden();
 
+  const url = new URL(req.url);
+  // Which of their devices to compare against. Omitted means "the one they are
+  // using now", which is what the chat itself encrypts to.
+  const peerDeviceId = url.searchParams.get("peerDeviceId") ?? undefined;
+  const myDeviceId = url.searchParams.get("myDeviceId") ?? undefined;
+
   const keys = await listSecretChatKeys(db, chatId);
   const peerKey = Array.from(keys.entries()).find(([userId]) => userId !== user.id)?.[1] ?? null;
-  return NextResponse.json({ chatId, peerPublicKey: peerKey });
+
+  // The safety number rides the same relay as the keys, and for the same reason:
+  // it is derived from public keys only, so the server may compute it — but it
+  // is participant-gated (secretChatSafetyNumber checks membership itself), so a
+  // stranger cannot read which key pair this chat uses. It is null until BOTH
+  // sides have published: with one key there is no pair to fingerprint, and a
+  // number invented from a single half would be something to compare that proves
+  // nothing.
+  const view = await secretChatSafetyNumber(db, chatId, user.id, {
+    ...(myDeviceId ? { myDeviceId } : {}),
+    ...(peerDeviceId ? { peerDeviceId } : {}),
+  });
+  return NextResponse.json({
+    chatId,
+    peerPublicKey: peerKey,
+    fingerprint:
+      view.state === "ready" ? { digits: view.digits, groups: view.groups } : null,
+    keysPublished: view.state === "ready" ? 2 : view.state === "pending" ? view.published : 0,
+    /*
+     * The device roster, so the verification screen can list every device the
+     * other person has and check each one separately. Trusting their phone says
+     * nothing about their laptop: a number that quietly covered both would be a
+     * number nobody actually compared.
+     */
+    devices: view.state === "ready" ? view.peerDevices : [],
+    myDeviceId: view.state === "ready" ? view.myDeviceId : null,
+    peerDeviceId: view.state === "ready" ? view.peerDeviceId : null,
+  });
 }
 
 export async function POST(req: NextRequest, ctx: { params: Promise<{ chatId: string }> }) {
@@ -62,6 +95,13 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ chatId: st
   const parsed = await readBody(req, secretKeySchema);
   if (!parsed.ok) return parsed.response;
 
-  await upsertSecretKey(db, chatId, user.id, parsed.data.publicKey);
+  await upsertSecretKey(
+    db,
+    chatId,
+    user.id,
+    parsed.data.publicKey,
+    parsed.data.deviceId ?? "",
+    parsed.data.deviceLabel ?? null
+  );
   return NextResponse.json({ ok: true });
 }

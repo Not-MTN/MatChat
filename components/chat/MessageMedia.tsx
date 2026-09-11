@@ -8,8 +8,8 @@ import {
   mayStreamFallback,
   progressBytesLabel,
   progressFraction,
-  useMediaUrl,
 } from "./media-loader";
+import { isEncryptedAttachment, useAttachmentMedia } from "./secret-media";
 import { useScreenshotGuard } from "./screenshot-guard";
 
 
@@ -126,11 +126,9 @@ export function MessageAttachments({
               aria-label={`Open ${a.filename ?? "photo"}`}
               className="block overflow-hidden"
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={a.url}
+              <AttachmentImage
+                a={a}
                 alt={a.filename ?? "photo"}
-                loading="lazy"
                 className="aspect-square w-full rounded-md object-cover"
               />
             </button>
@@ -329,6 +327,70 @@ function ShieldGlyph() {
   );
 }
 
+/**
+ * A photo whose bytes may be encrypted.
+ *
+ * An ordinary photo renders straight from its storage URL — the network fetch is
+ * the browser's business and the image is the preview. A SECRET photo cannot: the
+ * URL serves ciphertext, so pointing an <img> at it produces a broken tile and a
+ * pointless download of bytes nothing can read. This downloads first, opens the
+ * bytes on the device, and only then hands a local object URL to the <img>.
+ *
+ * One component rather than a branch at each of the three places a photo is drawn,
+ * because "never render a ciphertext URL" is a rule that has to hold in all of
+ * them, and a rule repeated three times is a rule that gets missed in the fourth.
+ */
+function AttachmentImage({
+  a,
+  alt,
+  className,
+}: {
+  a: MessageAttachment;
+  alt: string;
+  className: string;
+}) {
+  const encrypted = isEncryptedAttachment(a);
+  const { blobUrl, progress, error, load } = useAttachmentMedia(a, { immediate: encrypted });
+
+  if (!encrypted) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img src={a.url} alt={alt} loading="lazy" draggable={false} className={className} />
+    );
+  }
+  if (blobUrl) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img src={blobUrl} alt={alt} draggable={false} className={className} />
+    );
+  }
+  // Still downloading, or this device could not open it. Either way the tile says
+  // so instead of showing a broken-image glyph over a file that is perfectly
+  // fine on the sender's device.
+  //
+  // A span, not a button: every caller wraps this in one, and a nested button is
+  // invalid HTML that browsers resolve by moving elements around. The retry is a
+  // tap on the label with the click swallowed, so it re-attempts the download
+  // instead of opening the viewer.
+  return (
+    <span
+      className={`flex items-center justify-center bg-black/25 text-[11px] font-semibold text-white/85 ${className}`}
+      role="status"
+      aria-label={error ? "Couldn't open this photo" : "Downloading photo"}
+      onClick={
+        error
+          ? (e) => {
+              e.stopPropagation();
+              void load();
+            }
+          : undefined
+      }
+    >
+      {error ? "Couldn't open — tap to retry" : progress ? progressBytesLabel(progress) : "…"}
+    </span>
+  );
+}
+
 /* ── photos ────────────────────────────────────────────────────────────────── */
 
 /**
@@ -349,7 +411,7 @@ function PhotoBubble({
   timed: boolean;
   onOpen?: (a: MessageAttachment) => void;
 }) {
-  const { blobUrl, progress, error, load } = useMediaUrl(a.url, { immediate: timed });
+  const { blobUrl, progress, error, load } = useAttachmentMedia(a, { immediate: timed });
   const concealed = useScreenshotGuard(timed && !!blobUrl);
 
   if (timed) {
@@ -421,11 +483,9 @@ function PhotoBubble({
         aria-label={`Open ${a.filename ?? "photo"}`}
         className="media-ring block overflow-hidden rounded-xl ring-1 ring-white/10"
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={a.url}
+        <AttachmentImage
+          a={a}
           alt={a.filename ?? "Photo"}
-          loading="lazy"
           className="max-h-[340px] w-auto max-w-full object-cover"
         />
       </button>
@@ -452,7 +512,7 @@ function VideoBubble({
   timed: boolean;
   onOpen?: (a: MessageAttachment) => void;
 }) {
-  const { blobUrl, progress, error, load } = useMediaUrl(a.url, { immediate: timed });
+  const { blobUrl, progress, error, load } = useAttachmentMedia(a, { immediate: timed });
   const videoRef = useRef<HTMLVideoElement>(null);
   const wantPlay = useRef(false);
   const concealed = useScreenshotGuard(timed && !!blobUrl);
@@ -461,7 +521,11 @@ function VideoBubble({
   // videos fall back to streaming; a timed video keeps trying via Retry —
   // its bytes must be local before anything plays — unless the open flow
   // already marked this URL as undownloadable.
-  const src = blobUrl ?? (error && (!timed || mayStreamFallback(a.url)) ? a.url : null);
+  // An encrypted file has no streamable form: the URL serves ciphertext, so a
+  // failed download is a retry, never a fallback to the original.
+  const src =
+    blobUrl ??
+    (error && !isEncryptedAttachment(a) && (!timed || mayStreamFallback(a.url)) ? a.url : null);
 
   const startPlayback = async () => {
     if (src) return;
@@ -558,7 +622,7 @@ function VideoMessageCircle({
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
-  const { blobUrl, progress: dlProgress, error, load } = useMediaUrl(a.url, { immediate: timed });
+  const { blobUrl, progress: dlProgress, error, load } = useAttachmentMedia(a, { immediate: timed });
   const wantPlay = useRef(false);
   const concealed = useScreenshotGuard(timed && !!blobUrl);
   const duration = a.duration ?? 0;
@@ -724,7 +788,7 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [t, setT] = useState(0);
-  const { blobUrl, progress, error, load } = useMediaUrl(a.url);
+  const { blobUrl, progress, error, load } = useAttachmentMedia(a);
   const wantPlay = useRef(false);
   const duration = a.duration ?? 0;
 
@@ -827,7 +891,7 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
 function AudioCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
   const [playing, setPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const { blobUrl, progress, error, load } = useMediaUrl(a.url);
+  const { blobUrl, progress, error, load } = useAttachmentMedia(a);
   const wantPlay = useRef(false);
 
   useEffect(() => {
@@ -912,7 +976,7 @@ function AudioCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
  * storage backend.
  */
 function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
-  const { blobUrl, progress, error, load } = useMediaUrl(a.url);
+  const { blobUrl, progress, error, load } = useAttachmentMedia(a);
   const [opening, setOpening] = useState(false);
   const fraction = progressFraction(progress);
 

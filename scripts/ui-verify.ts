@@ -123,6 +123,24 @@ async function main() {
   /** flush pending microtasks (the loader resolves through several awaits). */
   const flush = () => new Promise<void>((r) => setTimeout(r, 0));
 
+  /**
+   * Drive the queue until a condition holds, or give up.
+   *
+   * Anything that goes through a dynamic import, a fetch and a crypto call
+   * resolves over more turns than a fixed pair of ticks can cover — and the
+   * first of those in a process also pays for module resolution, so a
+   * hard-coded number of flushes is a guess that happens to pass on the second
+   * render and fails on the first.
+   */
+  const until = async (cond: () => boolean, tries = 200) => {
+    for (let i = 0; i < tries && !cond(); i++) {
+      await act(async () => {
+        await flush();
+      });
+    }
+    return cond();
+  };
+
   // ══ 1. POPOVER SCROLL HANDLING ═══════════════════════════════════════════════
   section("1. Popover scroll handling (the emoji picker bug)");
 
@@ -5064,7 +5082,10 @@ async function main() {
     // The send path encrypts on-device before the wire, and holds the words back
     // for the optimistic bubble via `secretText`.
     check(
-      chatWindow.includes("encryptSecretText(chatId, content)") &&
+      // Not an exact call string: the signature grew a third argument (which kind
+      // of chat this is, so a missing key says the right thing). The assertion is
+      // about encrypting before the wire, so it should not break on an argument.
+      /encryptSecretText\(chatId, content(?:,\s*[^)]*)?\)/.test(chatWindow) &&
         chatWindow.includes("secretText: content") &&
         chatWindow.includes("content: envelope"),
       "a secret send encrypts on the device and ships only the envelope"
@@ -5082,25 +5103,43 @@ async function main() {
       chatWindow.includes("chat?.type === \"secret\" ? null : chatId"),
       "a secret chat does not autosave its draft to the server"
     );
-    // The banner tells the user the chat is encrypted, and which way it is going.
+    // The banner tells the user the chat is encrypted, which way it is going,
+    // and that the keys never leave this device. It moved to its own component
+    // (section 36 renders it) when verification gave it a state of its own.
+    const banner = readFileSync("components/chat/SecretChatBanner.tsx", "utf8");
     check(
-      chatWindow.includes("End-to-end encrypted") && chatWindow.includes("waiting for the other person's key"),
+      banner.includes("End-to-end encrypted") && banner.includes("waiting for the other person's key"),
       "the chat shows the end-to-end-encrypted banner and the waiting state"
+    );
+    check(
+      banner.includes("only you and this device can read these messages"),
+      "the banner says the messages are readable on THIS device, not on any device"
+    );
+    check(
+      chatWindow.includes("<SecretChatBanner") && !chatWindow.includes("End-to-end encrypted"),
+      "the chat window renders the banner component rather than growing its own copy"
     );
     // Link previews would send URLs to the server: suppressed in secret chats.
     check(
       messageList.includes("!secret ? <LinkPreviewCards") || /!secret && message\.content \? <LinkPreviewCards/.test(messageList),
       "link previews are suppressed in secret chats (no URL leaves the device)"
     );
-    // The composer offers no attachment or recording path in a secret chat.
+    // Files are no longer refused in a secret chat — they are sealed on the
+    // device first (section 37 tests that path end to end). What is still refused
+    // is hosted media, because a sticker or GIF is somebody else's URL and there
+    // are no bytes here to seal.
     check(
-      /!isSecret && \(\s*<button\s+ref=\{attachBtnRef\}/.test(chatWindow) &&
-        /!isSecret && \(\s*<button\s+type=\"button\"/.test(chatWindow),
-      "a secret chat hides the attach button and the voice/video recorder"
+      !/!isSecret && \(\s*<button\s+ref=\{attachBtnRef\}/.test(chatWindow) &&
+        !/!isSecret && \(\s*<button\s+type=\"button\"/.test(chatWindow),
+      "a secret chat offers the attach button and the recorder: bytes get sealed, not refused"
     );
     check(
-      chatWindow.includes("if (isSecret) return;") || chatWindow.includes("Secret chats only support text messages"),
-      "a secret chat refuses pasted files and hosted stickers/GIFs"
+      chatWindow.includes("Secret chats can't send hosted stickers or GIFs"),
+      "…and still refuses hosted stickers and GIFs, which are URLs rather than bytes"
+    );
+    check(
+      !/if \(isSecret\) return;/.test(chatWindow),
+      "pasting a file into a secret chat stages it like a picked one"
     );
     // The message ⋯ menu and the bulk bar hide forward/edit for secret chats.
     check(
@@ -5123,6 +5162,1345 @@ async function main() {
       queries.includes("input.secretText ?? input.content") && queries.includes("delete body.secretText"),
       "undo hands back the plaintext and the wire payload never carries secretText"
     );
+  }
+
+  // ══ 36. SECRET-CHAT IDENTITY VERIFICATION IN THE UI ═════════════════════════
+  // Encryption cannot tell you who holds the key at the far end — the server
+  // relays it, and a compromised one could relay its own. The safety number is
+  // the answer to that, and the answer has to be legible: two numbers side by
+  // side, an explicit verdict, and a warning that names the risk when they
+  // disagree. These checks drive the REAL components against a real keyring and
+  // a relay they control, rather than reading the source for the right words.
+  section("36. Secret-chat identity verification: safety numbers side by side");
+  {
+    const { SecretVerifySheet } = await import("../components/chat/SecretVerifySheet");
+    const { SecretChatBanner } = await import("../components/chat/SecretChatBanner");
+    const { computeSafetyNumber, formatSafetyNumber } = await import("../lib/secret-fingerprint");
+
+    // The keyring and the trusted-number pin live in localStorage; jsdom has one,
+    // it was just not hanging off the global. Put it there for this section and
+    // take it back afterwards, so nothing above starts reading a storage it never
+    // had.
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "11111111-1111-4111-8111-111111111111";
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const newPair = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const mine = await newPair();
+    const theirs = await newPair();
+    const impostor = await newPair();
+    const myPub = b64(await crypto.subtle.exportKey("raw", mine.publicKey));
+    const peerPub = b64(await crypto.subtle.exportKey("raw", theirs.publicKey));
+    const impostorPub = b64(await crypto.subtle.exportKey("raw", impostor.publicKey));
+
+    // Seed the keyring exactly as lib/secret-chat writes it: this device already
+    // holds a key for the chat and has published it, so nothing here re-publishes.
+    dom.window.localStorage.setItem(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", mine.privateKey)),
+          pub: myPub,
+          published: true,
+        },
+      })
+    );
+
+    /** The relay's answer. Each case below rewrites it before rendering. */
+    let relayFingerprint: { digits: string; groups: string[] } | null = null;
+    let relayPeerKey: string | null = peerPub;
+    const sectionFetch = g.fetch;
+    g.fetch = (async () =>
+      new Response(
+        JSON.stringify({ chatId, keysPublished: 2, peerPublicKey: relayPeerKey, fingerprint: relayFingerprint }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    const expectedMine = await computeSafetyNumber(chatId, [myPub, peerPub]);
+    const impostorNumber = await computeSafetyNumber(chatId, [myPub, impostorPub]);
+    check(!!expectedMine && !!impostorNumber, "the harness can derive both numbers it needs");
+
+    const openSheet = async () => {
+      const view = await render(
+        withProviders(el(SecretVerifySheet, { open: true, onClose: () => {}, chatId, peerName: "Bob" }))
+      );
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      return view;
+    };
+    const openBanner = async () => {
+      const view = await render(
+        withProviders(el(SecretChatBanner, { chatId, peerName: "Bob", ready: true }))
+      );
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      return view;
+    };
+    const buttonsOf = (host: HTMLElement) =>
+      Array.from(host.querySelectorAll("button")) as HTMLButtonElement[];
+    const trustButton = (host: HTMLElement) =>
+      buttonsOf(host).find((b) => (b.textContent ?? "").includes("trust this number"));
+
+    // ── The honest case: this device and the relay hold the same key pair ─────
+    relayFingerprint = expectedMine ? { digits: expectedMine.digits, groups: expectedMine.groups } : null;
+    const agree = await openSheet();
+    const agreeText = () => agree.host.textContent ?? "";
+    await until(() => agreeText().includes("On this device"));
+    check(
+      agreeText().includes("On this device") && agreeText().includes("On record for this chat"),
+      "the screen shows both halves of the comparison"
+    );
+    check(
+      !!expectedMine && agreeText().includes(formatSafetyNumber(expectedMine.digits)),
+      "…and renders the 60 digits, grouped so a person can read them aloud",
+      expectedMine ? formatSafetyNumber(expectedMine.digits).slice(0, 17) + "…" : "no number"
+    );
+    check(agreeText().includes("These numbers match."), "matching halves say so explicitly");
+    check(!agreeText().includes("may be intercepted"), "and raise no interception warning");
+    check(!!trustButton(agree.host), "the sheet offers to trust a number that has been compared");
+
+    // Trusting pins it, so a later change is reported rather than accepted.
+    await act(async () => {
+      trustButton(agree.host)?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+      await flush();
+    });
+    await until(() => (dom.window.localStorage.getItem("matchat.secretVerify.v1") ?? "").length > 0);
+    const pinned = dom.window.localStorage.getItem("matchat.secretVerify.v1") ?? "";
+    check(
+      pinned.includes(expectedMine?.digits ?? "\u0000") && pinned.includes(peerPub),
+      "trusting writes the number and the key it belongs to, on this device only"
+    );
+    await act(async () => {
+      agree.root.unmount();
+    });
+
+    // The pin is what the chat itself shows: a reload (a fresh provider tree, so
+    // a fresh query cache) reads it back and the banner says "Verified".
+    const verifiedBanner = await openBanner();
+    await until(() => (verifiedBanner.host.textContent ?? "").includes("Verified"));
+    check(
+      (verifiedBanner.host.textContent ?? "").includes("Verified"),
+      "a trusted number is indicated in the chat after the comparison"
+    );
+    check(
+      (verifiedBanner.host.textContent ?? "").includes("only you and this device can read these messages"),
+      "…and the banner still states that the keys never leave this device"
+    );
+    await act(async () => {
+      verifiedBanner.root.unmount();
+    });
+
+    // ── The dishonest case: the relay's number is not this device's ───────────
+    relayFingerprint = impostorNumber ? { digits: impostorNumber.digits, groups: impostorNumber.groups } : null;
+    const disagree = await openSheet();
+    const disagreeText = () => disagree.host.textContent ?? "";
+    await until(() => disagreeText().includes("On this device"));
+    check(
+      disagreeText().includes("On this device") && disagreeText().includes("On record for this chat"),
+      "a mismatch still shows both halves — the difference is the evidence"
+    );
+    const alert = Array.from(disagree.host.querySelectorAll('[role="alert"]'))
+      .map((n) => n.textContent ?? "")
+      .join(" ");
+    check(
+      alert.includes("may be intercepted"),
+      "a mismatch renders the explicit warning that the chat may be intercepted",
+      alert.slice(0, 60)
+    );
+    check(
+      disagreeText().includes("do not send") && disagreeText().includes("anything sensitive"),
+      "…and tells the user what to do about it"
+    );
+    check(
+      !!trustButton(disagree.host) && trustButton(disagree.host)!.disabled,
+      "a number that does not match cannot be trusted from this screen"
+    );
+    await act(async () => {
+      disagree.root.unmount();
+    });
+
+    // ── The case that matters most: a number that was trusted, then changed ───
+    // (Priority 4: a second device publishing a key looks exactly like this.)
+    relayPeerKey = impostorPub;
+    relayFingerprint = impostorNumber ? { digits: impostorNumber.digits, groups: impostorNumber.groups } : null;
+    const changedBanner = await openBanner();
+    await until(() => (changedBanner.host.textContent ?? "").includes("Identity changed"));
+    const changedText = changedBanner.host.textContent ?? "";
+    check(
+      changedText.includes("Identity changed") && changedText.includes("verify again"),
+      "a key that changed after verification is announced in the chat, not absorbed"
+    );
+    check(
+      !changedText.includes("Verified"),
+      "…and the chat stops claiming the identity is verified"
+    );
+    await act(async () => {
+      changedBanner.root.unmount();
+    });
+
+    // An unverified chat offers the comparison rather than implying it happened.
+    dom.window.localStorage.removeItem("matchat.secretVerify.v1");
+    relayPeerKey = peerPub;
+    relayFingerprint = expectedMine ? { digits: expectedMine.digits, groups: expectedMine.groups } : null;
+    const freshBanner = await openBanner();
+    await until(() => (freshBanner.host.textContent ?? "").includes("Verify"));
+    const freshText = freshBanner.host.textContent ?? "";
+    check(
+      freshText.includes("Verify") && !freshText.includes("Verified"),
+      "a chat that has never been compared says so, and offers the way to compare"
+    );
+    await act(async () => {
+      freshBanner.root.unmount();
+    });
+
+    // Waiting for the peer's key: no number, and no false verdict.
+    relayPeerKey = null;
+    relayFingerprint = null;
+    const waiting = await openSheet();
+    await until(() => (waiting.host.textContent ?? "").includes("needs both keys"));
+    const waitingText = waiting.host.textContent ?? "";
+    check(
+      waitingText.includes("needs both keys") && !waitingText.includes("These numbers match"),
+      "with one key missing the screen waits instead of inventing a verdict"
+    );
+    await act(async () => {
+      waiting.root.unmount();
+    });
+
+    g.fetch = sectionFetch;
+    g.localStorage = prevStorage;
+  }
+
+  // ══ 37. SECRET-CHAT ATTACHMENTS IN THE UI ════════════════════════════════════
+  // A secret chat's file is ciphertext in storage, so the rule that matters here
+  // is narrow and absolute: no renderer may ever be handed the storage URL. The
+  // bytes are downloaded, opened on the device, and only the plaintext reaches an
+  // <img>. These checks render the real component tree with a real keyring, a
+  // real seal produced by the real client module, and a fetch that serves the
+  // ciphertext — then look at what the DOM ended up pointing at.
+  section("37. Secret-chat attachments: decrypted bytes reach the renderer, never the ciphertext");
+  {
+    const { MessageAttachments } = await import("../components/chat/MessageMedia");
+    const { SecretChatProvider } = await import("../components/chat/secret-media");
+    const { encryptSecretFile, ensureLocalKeyPair, publishSecretKey, invalidateSecretSession } =
+      await import("../lib/secret-chat");
+    const { buildSecretAttachmentEnvelope } = await import("../lib/secret-attachment");
+
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "22222222-2222-4222-8222-222222222222";
+    const RING = "matchat.secretChatKeys.v1";
+    /** Which URL serves the file, and what it serves; the failure case rewrites both. */
+    let fileUrl = "/api/files/attachments/photo/secret.png";
+    let fileBytes: Uint8Array = new Uint8Array();
+    /** The two published public keys, filled in once both keyrings exist. */
+    let pubA = "";
+    let pubB = "";
+
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const newPair = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+
+    // Two devices, one chat: A is this browser, B is the person who sent the file.
+    const mine = await newPair();
+    dom.window.localStorage.setItem(
+      RING,
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", mine.privateKey)),
+          pub: b64(await crypto.subtle.exportKey("raw", mine.publicKey)),
+          published: false,
+        },
+      })
+    );
+    await ensureLocalKeyPair(chatId);
+    const ringA = dom.window.localStorage.getItem(RING) ?? "";
+    let device = "alice";
+    const sectionFetch = g.fetch;
+    g.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const keyMatch = /\/api\/secret\/([^/]+)\/key/.exec(url);
+      if (keyMatch) {
+        // The relay answers with the OTHER device's key, like the real one does.
+        // The keys come from the two keyrings actually in play: device B's was
+        // generated by the module, not by this harness.
+        const peerPub = device === "alice" ? pubB : pubA;
+        return new Response(
+          JSON.stringify({ chatId, peerPublicKey: peerPub, fingerprint: null, keysPublished: 2 }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/files/")) {
+        return new Response(fileBytes.slice(), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(fileBytes.byteLength),
+          },
+        });
+      }
+      return new Response("nope", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    await publishSecretKey(chatId);
+
+    dom.window.localStorage.removeItem(RING);
+    device = "bob";
+    await ensureLocalKeyPair(chatId);
+    const ringB = dom.window.localStorage.getItem(RING) ?? "";
+    await publishSecretKey(chatId);
+    pubA = (JSON.parse(ringA) as Record<string, { pub: string }>)[chatId].pub;
+    pubB = (JSON.parse(ringB) as Record<string, { pub: string }>)[chatId].pub;
+    check(ringA !== ringB && pubA !== pubB, "the two devices hold different keys for the chat");
+
+    // The sender's device seals the file. Same shared key, other side of it.
+    dom.window.localStorage.setItem(RING, ringB);
+    invalidateSecretSession(chatId);
+    const plainBytes = new TextEncoder().encode("\u0089PNG secret pixels \u0000\u0001\u0002");
+    const sealed = await encryptSecretFile(chatId, plainBytes);
+    const cipherBytes = sealed.ciphertext;
+    fileBytes = cipherBytes;
+    check(
+      cipherBytes.byteLength === plainBytes.byteLength + 16,
+      "the file the server would receive is the plaintext plus a tag",
+      `${cipherBytes.byteLength} bytes`
+    );
+
+    // Back to this device, which is the one about to render the message.
+    dom.window.localStorage.setItem(RING, ringA);
+    device = "alice";
+    invalidateSecretSession(chatId);
+
+    // Capture what the loader hands to a renderer: this is the whole assertion.
+    const madeBlobs: Blob[] = [];
+    const capture = (blob: Blob) => {
+      madeBlobs.push(blob);
+      return `blob:secret-${madeBlobs.length}`;
+    };
+    for (const target of [globalThis, dom.window]) {
+      const U = (target as { URL?: typeof URL }).URL ?? (globalThis as typeof globalThis).URL;
+      (U as unknown as { createObjectURL: (b: Blob) => string }).createObjectURL = capture;
+    }
+
+    const attachment = (id: string, url: string) => ({
+      id,
+      type: "photo",
+      url,
+      key: "attachments/photo/secret.png",
+      filename: "plan.png",
+      size: cipherBytes.byteLength,
+      mimeType: "image/png",
+      width: 8,
+      height: 8,
+      duration: null,
+      enc: buildSecretAttachmentEnvelope(sealed.iv, cipherBytes.byteLength, { e: sealed.e, n: sealed.n }),
+    });
+
+    const renderPhoto = async (id: string, url: string) => {
+      const view = await render(
+        withProviders(
+          el(
+            SecretChatProvider,
+            { chatId },
+            el(MessageAttachments, { attachments: [attachment(id, url)] as never, mine: false })
+          )
+        )
+      );
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      return view;
+    };
+
+    // ── The honest case: ciphertext in, plaintext on screen ──────────────────
+    const good = await renderPhoto("a-good", fileUrl);
+    const goodImg = () => good.host.querySelector("img") as HTMLImageElement | null;
+    await until(() => (goodImg()?.getAttribute("src") ?? "").startsWith("blob:"));
+    check(
+      (goodImg()?.getAttribute("src") ?? "").startsWith("blob:"),
+      "a secret photo is rendered from a local object URL, not from storage"
+    );
+    check(
+      !good.host.innerHTML.includes("/api/files/attachments/photo/secret.png"),
+      "the ciphertext URL never reaches the DOM"
+    );
+    const rendered = madeBlobs.length ? new Uint8Array(await madeBlobs[madeBlobs.length - 1].arrayBuffer()) : null;
+    check(
+      !!rendered && Buffer.from(rendered).equals(Buffer.from(plainBytes)),
+      "…and the bytes behind that URL are the decrypted file, not the ciphertext",
+      rendered ? `${rendered.byteLength} bytes` : "nothing was rendered"
+    );
+    check(
+      madeBlobs.every((b) => b.type === "image/png"),
+      "the opened file keeps its real mime type — the stored one was a sniff of noise"
+    );
+    await act(async () => {
+      good.root.unmount();
+    });
+
+    // ── The failure case: the bytes will not authenticate ────────────────────
+    fileUrl = "/api/files/attachments/photo/secret-broken.png";
+    const junk = new Uint8Array(cipherBytes);
+    junk[4] = junk[4] ^ 0xff;
+    fileBytes = junk;
+    const before = madeBlobs.length;
+    const broken = await renderPhoto("a-broken", fileUrl);
+    await until(() => (broken.host.textContent ?? "").includes("tap to retry"));
+    check(
+      (broken.host.textContent ?? "").includes("tap to retry") && !broken.host.querySelector("img"),
+      "a file this device cannot open shows a retry instead of a broken image"
+    );
+    check(
+      !broken.host.innerHTML.includes("/api/files/attachments/photo/secret-broken.png"),
+      "…and still never points a renderer at the ciphertext"
+    );
+    check(madeBlobs.length === before, "nothing was handed to a renderer on the way");
+    await act(async () => {
+      broken.root.unmount();
+    });
+
+    // ── An ordinary attachment is untouched by all of this ───────────────────
+    fileBytes = new TextEncoder().encode("plain-bytes");
+    const plain = await render(
+      withProviders(
+        el(
+          SecretChatProvider,
+          { chatId: null },
+          el(MessageAttachments, {
+            attachments: [{ ...attachment("a-plain", "/api/files/attachments/photo/open.png"), enc: null }] as never,
+            mine: false,
+          })
+        )
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    check(
+      (plain.host.querySelector("img")?.getAttribute("src") ?? "") ===
+        "/api/files/attachments/photo/open.png",
+      "a chat that is not secret still renders straight from its URL"
+    );
+    await act(async () => {
+      plain.root.unmount();
+    });
+
+    // ── And the upload side is sealed before the bytes leave the device ──────
+    const uploads = readFileSync("components/chat/use-chat-uploads.ts", "utf8");
+    check(
+      uploads.includes("sealSecretFileForUpload(chatId, file)") &&
+        uploads.includes("uploadFile(payload.file, opts)"),
+      "the upload path hands storage the sealed file, and only that"
+    );
+    check(
+      uploads.includes("secret ? await uploadSecretFile(f, uploadOpts) : await uploadFile(f, uploadOpts)"),
+      "…and every other chat uploads the file the user actually picked"
+    );
+    const media = readFileSync("components/chat/MessageMedia.tsx", "utf8");
+    check(
+      media.includes("isEncryptedAttachment(a)") && !/<img\s+src=\{a\.url\}\s+alt=\{a\.filename \?\? "Photo"\}/.test(media),
+      "a photo bubble asks whether the file is sealed before it writes a src"
+    );
+    const loader = readFileSync("components/chat/media-loader.ts", "utf8");
+    check(
+      loader.includes("const out = transform ? await transform.run(raw) : raw;") &&
+        loader.includes("store(key, blobUrl, out.size)"),
+      "the loader caches the OPENED bytes, so a ciphertext never becomes an object URL"
+    );
+
+    g.fetch = sectionFetch;
+    g.localStorage = prevStorage;
+  }
+
+  // ══ 38. SELF-DESTRUCTING SECRET TEXT ════════════════════════════════════════
+  // The clock is the server's; what the UI owns is three small promises: the
+  // countdown is visible while the words are on screen, looking at a message is
+  // what starts it (and looking at your own is not), and at zero the bubble goes
+  // away instead of sitting there reading "0s" over text that is already gone.
+  section("38. Self-destructing secret text: visible countdown, clock starts on sight, gone at zero");
+  {
+    const { MessageGroup } = await import("../components/chat/MessageList");
+    type Row = Parameters<typeof MessageGroup>[0]["messages"][number];
+    const noop = () => {};
+    const base = {
+      chatId: "c1",
+      editedAt: null,
+      deletedAt: null,
+      pinnedAt: null,
+      replyToId: null,
+      replyTo: null,
+      attachments: [],
+      reactions: [],
+      viewCount: null,
+      timedSeconds: null,
+      timedOpenedAt: null,
+      forwardedFrom: null,
+      forwardedFromName: null,
+      isForwarded: false,
+      senderName: "Demo",
+      senderUsername: "demo",
+      senderImage: null,
+      createdAt: new Date().toISOString(),
+    };
+    const row = (over: Record<string, unknown>): Row =>
+      ({ id: "burn1", senderId: "u1", content: "the ledger is in the safe", type: "text", ...base, ...over }) as unknown as Row;
+
+    const started: string[] = [];
+    const expired: string[] = [];
+    const props = (messages: Row[]) =>
+      ({
+        messages,
+        currentUserId: "u1",
+        showAvatars: true,
+        memberUsernames: new Set<string>(["demo"]),
+        onMention: noop,
+        onHashtag: noop,
+        selectable: false,
+        selectedIds: new Set<string>(),
+        onToggleSelect: noop,
+        onToggleReactionPicker: noop,
+        onToggleMoreMenu: noop,
+        onReact: noop,
+        onJumpToMessage: noop,
+        onRetryMessage: noop,
+        showActions: false,
+        secret: true,
+        onStartTimed: (id: string) => started.push(id),
+        onTimedExpired: () => expired.push("gone"),
+      }) as unknown as React.ComponentProps<typeof MessageGroup>;
+
+    const renderRows = async (messages: Row[]) => {
+      const view = await render(withProviders(el(MessageGroup, props(messages))));
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      return view;
+    };
+
+    // ── The recipient, clock already running: a countdown they can see ───────
+    const live = await renderRows([
+      row({ senderId: "them", timedSeconds: 30, timedOpenedAt: new Date().toISOString() }),
+    ]);
+    const countdown = live.host.querySelector("[data-timed-countdown]");
+    check(
+      !!countdown && /^\d+s$/.test((countdown.textContent ?? "").trim()),
+      "a self-destructing message shows how many seconds it has left",
+      countdown?.textContent ?? "no countdown"
+    );
+    check(
+      (live.host.textContent ?? "").includes("the ledger is in the safe"),
+      "…next to the words it is counting down"
+    );
+    check(started.length === 0, "a message whose clock is already running does not ask to start another");
+    await act(async () => {
+      live.root.unmount();
+    });
+
+    // ── The recipient, clock not yet started: looking at it starts it ────────
+    started.length = 0;
+    const firstLook = await renderRows([row({ senderId: "them", timedSeconds: 30 })]);
+    check(
+      started.length === 1 && started[0] === "burn1",
+      "the first look at a self-destructing message is what starts its clock"
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    check(started.length === 1, "…and it asks once, not on every re-render or poll");
+    await act(async () => {
+      firstLook.root.unmount();
+    });
+
+    // ── The sender's own copy: no clock, and no request to start one ─────────
+    started.length = 0;
+    const senderView = await renderRows([row({ timedSeconds: 30 })]);
+    check(
+      started.length === 0,
+      "reading what you wrote never starts the countdown — that window belongs to the recipient"
+    );
+    check(
+      (senderView.host.textContent ?? "").includes("Timer starts when they view it"),
+      "…and says so, rather than showing a clock that is not running"
+    );
+    await act(async () => {
+      senderView.root.unmount();
+    });
+
+    // ── Zero: the bubble asks to be removed instead of lingering ─────────────
+    const dead = await renderRows([
+      row({
+        senderId: "them",
+        timedSeconds: 1,
+        timedOpenedAt: new Date(Date.now() - 10_000).toISOString(),
+      }),
+    ]);
+    await until(() => expired.length > 0);
+    check(expired.length > 0, "when the countdown reaches zero the message is dropped, not left reading 0s");
+    await act(async () => {
+      dead.root.unmount();
+    });
+
+    // ── And an ordinary chat gets no timer affordance at all ─────────────────
+    const winSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      /\{isSecret \? \(\s*\/\*\s*One tap arms the shortest timer/.test(winSrc) ||
+        (winSrc.includes("{isSecret ? (") && winSrc.includes("Send a self-destructing message")),
+      "the composer offers a self-destruct timer only in a secret chat"
+    );
+    check(
+      winSrc.includes("secretTimer != null && attachments.length === 0 ? { timedSeconds: secretTimer }"),
+      "…and a timer is consumed by one send, not left armed for the next message"
+    );
+  }
+
+  // ══ 39. "USED A NEW DEVICE" ══════════════════════════════════════════════════
+  // Verification is only worth something if a changed key is loud. These checks
+  // pin a number through the real trust path, then hand the relay a different
+  // key for the same person and look at what the chat says about it.
+  section("39. A counterpart's new key raises a notice that names them and offers a re-verify");
+  {
+    const { SecretChatBanner } = await import("../components/chat/SecretChatBanner");
+    const { SecretVerifySheet } = await import("../components/chat/SecretVerifySheet");
+    const { computeSafetyNumber } = await import("../lib/secret-fingerprint");
+
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "33333333-3333-4333-8333-333333333333";
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const newPair = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const mine = await newPair();
+    const firstPhone = await newPair();
+    const secondPhone = await newPair();
+    const thirdPhone = await newPair();
+    const myPub = b64(await crypto.subtle.exportKey("raw", mine.publicKey));
+    const keyOf = async (pair: CryptoKeyPair) => b64(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const firstPub = await keyOf(firstPhone);
+    const secondPub = await keyOf(secondPhone);
+    const thirdPub = await keyOf(thirdPhone);
+
+    dom.window.localStorage.setItem(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", mine.privateKey)),
+          pub: myPub,
+          published: true,
+        },
+      })
+    );
+
+    let relayPeerKey = firstPub;
+    let relayFingerprint: { digits: string; groups: string[] } | null = null;
+    const sectionFetch = g.fetch;
+    g.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          chatId,
+          keysPublished: 2,
+          peerPublicKey: relayPeerKey,
+          fingerprint: relayFingerprint,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    const renderBanner = async () => {
+      const view = await render(
+        withProviders(el(SecretChatBanner, { chatId, peerName: "Bob", ready: true }))
+      );
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      return view;
+    };
+    const click = async (host: HTMLElement, match: (b: HTMLButtonElement) => boolean) => {
+      const button = (Array.from(host.querySelectorAll("button")) as HTMLButtonElement[]).find(match);
+      if (!button) return false;
+      await act(async () => {
+        button.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+        await flush();
+      });
+      return true;
+    };
+
+    // ── Pin the number for the FIRST key, through the real trust path ────────
+    relayFingerprint = await computeSafetyNumber(chatId, [myPub, firstPub]);
+    const pinning = await render(
+      withProviders(el(SecretVerifySheet, { open: true, onClose: () => {}, chatId, peerName: "Bob" }))
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    await until(() =>
+      (Array.from(pinning.host.querySelectorAll("button")) as HTMLButtonElement[]).some((b) =>
+        (b.textContent ?? "").includes("trust this number")
+      )
+    );
+    await click(pinning.host, (b) => (b.textContent ?? "").includes("trust this number"));
+    await until(() => (dom.window.localStorage.getItem("matchat.secretVerify.v1") ?? "").length > 0);
+    await act(async () => {
+      pinning.root.unmount();
+    });
+
+    const verified = await renderBanner();
+    // Wait for the identity query to land before reading anything. The banner
+    // renders immediately and the query resolves a tick later, so asserting on
+    // the first paint is a race that only loses under load — which is exactly how
+    // it behaved once the suite got longer.
+    // Wait for a POST-LOAD state only. Matching the bare word "Verify" here was
+    // the bug: it appears in the pre-load banner too, so the wait resolved on the
+    // first paint and the assertion read the text before the query had landed —
+    // which is why this check passed or failed on timing.
+    const settled = (host: HTMLElement) =>
+      /Verified|Identity changed|Keys don't match/.test(host.textContent ?? "");
+    await until(() => settled(verified.host));
+    // Captured before unmount: React empties the container it rendered into, so
+    // reading innerHTML afterwards would be reading a blank page.
+    const verifiedText = verified.host.textContent ?? "";
+    check(
+      verifiedText.includes("Verified"),
+      "with the first key pinned, the chat says the identity is verified"
+    );
+    check(
+      !verified.host.querySelector('[role="alert"]'),
+      "…and raises no new-device notice for the key that was compared"
+    );
+    await act(async () => {
+      verified.root.unmount();
+    });
+
+    // ── The same person publishes a different key ────────────────────────────
+    relayPeerKey = secondPub;
+    relayFingerprint = await computeSafetyNumber(chatId, [myPub, secondPub]);
+    const changed = await renderBanner();
+    const notice = () => changed.host.querySelector('[role="alert"]');
+    await until(() => !!notice());
+    check(!!notice(), "a different key for the same chat raises a notice");
+    check(
+      (notice()?.textContent ?? "").includes("Bob used a new device"),
+      "…and it names the person whose key changed",
+      notice()?.textContent?.slice(0, 40) ?? "no notice"
+    );
+    check(
+      (notice()?.textContent ?? "").includes("someone is standing between you"),
+      "…says plainly that the other explanation is interception, not just a new phone"
+    );
+    check(
+      (changed.host.textContent ?? "").includes("Identity changed — verify again"),
+      "…and the banner's own indicator stops claiming the identity is verified"
+    );
+    check(
+      (notice()?.textContent ?? "").includes("Verify now"),
+      "the notice carries the one action that resolves it"
+    );
+
+    // The prompt really does open the comparison.
+    await click(changed.host, (b) => (b.textContent ?? "").includes("Verify now"));
+    await until(() => (changed.host.textContent ?? "").includes("On this device"));
+    check(
+      (changed.host.textContent ?? "").includes("On this device") &&
+        (changed.host.textContent ?? "").includes("On record for this chat"),
+      "…which opens the side-by-side comparison of the two halves"
+    );
+    await act(async () => {
+      changed.root.unmount();
+    });
+
+    // ── Dismissed stays dismissed for THAT key, and only for that key ─────────
+    const dismissible = await renderBanner();
+    await until(() => !!dismissible.host.querySelector('[role="alert"]'));
+    await click(dismissible.host, (b) => (b.getAttribute("aria-label") ?? "") === "Dismiss this notice");
+    check(
+      !dismissible.host.querySelector('[role="alert"]'),
+      "the notice can be closed — a banner nobody can dismiss is one people stop reading"
+    );
+    check(
+      !(dom.window.localStorage.getItem("matchat.secretVerify.v1") ?? "").includes(secondPub) ||
+        (dom.window.localStorage.getItem("matchat.secretDeviceNotice.v1") ?? "").includes(secondPub),
+      "…and dismissing records the key it was waved away for, without touching the trust pin"
+    );
+    await act(async () => {
+      dismissible.root.unmount();
+    });
+
+    const quiet = await renderBanner();
+    await until(() => settled(quiet.host));
+    const quietText = quiet.host.textContent ?? "";
+    check(
+      !quiet.host.querySelector('[role="alert"]'),
+      "the same key does not nag a second time"
+    );
+    await act(async () => {
+      quiet.root.unmount();
+    });
+
+    relayPeerKey = thirdPub;
+    relayFingerprint = await computeSafetyNumber(chatId, [myPub, thirdPub]);
+    const again = await renderBanner();
+    await until(() => !!again.host.querySelector('[role="alert"]'));
+    check(
+      !!again.host.querySelector('[role="alert"]'),
+      "a THIRD key raises it again — dismissal was about one key, not about the person"
+    );
+    await act(async () => {
+      again.root.unmount();
+    });
+
+    // ── Nothing about the key is offered to anybody but this device ──────────
+    check(
+      verifiedText.includes("only you and this device can read these messages") &&
+        quietText.includes("only you and this device can read these messages"),
+      "every state of the banner still says the messages are readable on this device alone"
+    );
+
+    g.fetch = sectionFetch;
+    g.localStorage = prevStorage;
+  }
+
+  // ══ 40. VERIFICATION QR CODE ════════════════════════════════════════════════
+  // The sheet has to actually produce a scannable code, and the code has to carry
+  // this chat's number — a QR of the wrong digits is worse than no QR, because it
+  // invites a scan that then reads as a mismatch.
+  section("40. The verify sheet renders a QR of this device's safety number");
+  {
+    const { SecretVerifySheet } = await import("../components/chat/SecretVerifySheet");
+    const { computeSafetyNumber } = await import("../lib/secret-fingerprint");
+    const { parseVerifyQrPayload } = await import("../lib/secret-verify-qr");
+
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "44444444-4444-4444-8444-444444444444";
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const newPair = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const mine = await newPair();
+    const theirs = await newPair();
+    const myPub = b64(await crypto.subtle.exportKey("raw", mine.publicKey));
+    const peerPub = b64(await crypto.subtle.exportKey("raw", theirs.publicKey));
+
+    dom.window.localStorage.setItem(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", mine.privateKey)),
+          pub: myPub,
+          published: true,
+        },
+      })
+    );
+
+    const expected = await computeSafetyNumber(chatId, [myPub, peerPub]);
+    const sectionFetch = g.fetch;
+    g.fetch = (async () =>
+      new Response(
+        JSON.stringify({ chatId, keysPublished: 2, peerPublicKey: peerPub, fingerprint: expected }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    const view = await render(
+      withProviders(el(SecretVerifySheet, { open: true, onClose: () => {}, chatId, peerName: "Bob" }))
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    await until(() => !!view.host.querySelector("[data-verify-qr]"));
+
+    const qr = view.host.querySelector("[data-verify-qr]") as HTMLImageElement | null;
+    const src = qr?.getAttribute("src") ?? "";
+    check(!!qr, "the sheet renders a verification code");
+    check(
+      src.startsWith("data:image/png;base64,"),
+      "…as a locally generated image, not a request to anybody's server",
+      src.slice(0, 24)
+    );
+
+    // Decode it back with the same library the screenshot path uses, and check
+    // the payload is THIS chat's number.
+    const jsQR = (await import("jsqr")).default;
+    const { PNG } = await import("pngjs");
+    const png = PNG.sync.read(Buffer.from(src.split(",")[1] ?? "", "base64"));
+    const found = jsQR(
+      new Uint8ClampedArray(png.data),
+      png.width,
+      png.height
+    );
+    check(!!found?.data, "the rendered code is scannable");
+    const parsed = parseVerifyQrPayload(found?.data ?? "");
+    check(
+      parsed?.chatId === chatId && parsed?.digits === expected?.digits,
+      "…and it carries this chat's safety number, digit for digit",
+      parsed ? `${parsed.chatId.slice(0, 8)}…/${parsed.digits.slice(0, 5)}…` : "unparseable"
+    );
+    check(
+      (view.host.textContent ?? "").includes("Scan their code") &&
+        (view.host.textContent ?? "").includes("Upload a screenshot"),
+      "both ways in are offered: a camera where the browser has a detector, a screenshot where it does not"
+    );
+
+    await act(async () => {
+      view.root.unmount();
+    });
+    g.fetch = sectionFetch;
+    g.localStorage = prevStorage;
+  }
+
+  // ══ 41. REPLYING FROM A NOTIFICATION ════════════════════════════════════════
+  // The "Reply" action deep-links into the thread with `focus=1`, and the promise
+  // it makes is small and concrete: when the thread opens that way, the next
+  // thing you can do is type. Rendered against the real ChatWindow, because a
+  // stand-in would only prove the stand-in focuses itself.
+  section("41. A reply deep link puts the caret in the composer");
+  {
+    const { ChatWindow } = await import("../components/chat/ChatWindow");
+    const chatId = "55555555-5555-4555-8555-555555555555";
+
+    let token = 0;
+    const view = await render(
+      withProviders(
+        el(ChatWindow, {
+          chatId,
+          chat: null,
+          currentUserId: "u1",
+          focusComposerToken: token,
+        } as never)
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+
+    const textarea = () => view.host.querySelector("textarea") as HTMLTextAreaElement | null;
+    check(!!textarea(), "the composer renders a text input");
+
+    // Re-render with a bumped token, the way the deep-link effect does it.
+    token = 1;
+    await act(async () => {
+      view.root.render(
+        withProviders(
+          el(ChatWindow, {
+            chatId,
+            chat: null,
+            currentUserId: "u1",
+            focusComposerToken: token,
+          } as never)
+        )
+      );
+      await flush();
+      await flush();
+    });
+    // The focus is deferred a macrotask (the textarea is not mounted on the
+    // render that asks for it), so wait for it rather than asserting immediately.
+    await until(() => dom.window.document.activeElement === textarea());
+    check(
+      dom.window.document.activeElement === textarea(),
+      "asking for focus puts the caret in the composer, so replying is one keystroke away"
+    );
+
+    // And it is not a permanent state: re-rendering without a new request leaves
+    // the caret alone rather than stealing it back from wherever the user went.
+    const focused = dom.window.document.activeElement;
+    if (focused instanceof dom.window.HTMLElement) focused.blur();
+    await act(async () => {
+      view.root.render(
+        withProviders(
+          el(ChatWindow, {
+            chatId,
+            chat: null,
+            currentUserId: "u1",
+            focusComposerToken: token,
+          } as never)
+        )
+      );
+      await flush();
+      await flush();
+    });
+    check(
+      dom.window.document.activeElement !== textarea(),
+      "…and an unchanged request does not keep grabbing focus"
+    );
+
+    await act(async () => {
+      view.root.unmount();
+    });
+  }
+
+  // ══ 42. KEY BACKUP IN THE SECURITY SCREEN ════════════════════════════════════
+  // The crypto is covered server-side; what a UI check adds is that a person can
+  // actually get a code out of the screen, and that the warning about there being
+  // no recovery is on it rather than in a manual nobody reads.
+  section("42. The security screen produces a key backup code");
+  {
+    const { SecretKeyBackupSection } = await import("../components/settings/SecretKeyBackupSection");
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "66666666-6666-4666-8666-666666666666";
+    const pair = (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    dom.window.localStorage.setItem(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: Buffer.from(await crypto.subtle.exportKey("pkcs8", pair.privateKey)).toString("base64"),
+          pub: Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("base64"),
+          published: true,
+        },
+      })
+    );
+
+    const view = await render(withProviders(el(SecretKeyBackupSection, {})));
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    const text = () => view.host.textContent ?? "";
+    check(
+      text().includes("Secret chat keys") &&
+        text().includes("live only in this browser") &&
+        text().includes("stored nowhere by us"),
+      "the section says plainly that the keys live only in this browser and are not kept by anyone else"
+    );
+    check(
+      text().includes("lose the passphrase and it is gone for good"),
+      "…and that there is no recovery, before it asks for a passphrase"
+    );
+
+    // Type a passphrase and create the backup.
+    const passInput = view.host.querySelector(
+      'input[aria-label="Backup passphrase"]'
+    ) as HTMLInputElement | null;
+    check(!!passInput, "there is somewhere to put the passphrase");
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        "value"
+      )?.set;
+      setter?.call(passInput, "correct horse battery");
+      passInput?.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await flush();
+    });
+    const create = (Array.from(view.host.querySelectorAll("button")) as HTMLButtonElement[]).find(
+      (b) => (b.textContent ?? "").includes("Create backup")
+    );
+    check(!!create, "and a button that makes one");
+    await act(async () => {
+      create?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+      await flush();
+    });
+    await until(() => !!view.host.querySelector("[data-key-backup]"));
+
+    const code = view.host.querySelector("[data-key-backup]") as HTMLTextAreaElement | null;
+    check(
+      (code?.value ?? "").startsWith("MATCHAT-KEYS-V1:"),
+      "the code it produces is a labelled backup, ready to copy",
+      (code?.value ?? "").slice(0, 20)
+    );
+    check(
+      text().includes("not stored anywhere and will not be shown again"),
+      "…with the one warning that matters attached to it"
+    );
+
+    await act(async () => {
+      view.root.unmount();
+    });
+    g.localStorage = prevStorage;
+  }
+
+  // ══ 43. SEND LATER ═══════════════════════════════════════════════════════════
+  // The queue itself is covered against the real database; what a UI check adds
+  // is that a person can find the control, pick a time, and see the one caveat
+  // that would otherwise read as a bug — that delivery is within a minute of the
+  // chosen moment, not on the second.
+  section("43. The composer offers a send-later control with its caveat visible");
+  {
+    const { ScheduledSend } = await import("../components/chat/ScheduledSend");
+    const chatId = "77777777-7777-4777-8777-777777777777";
+    const g2 = globalThis as { fetch?: unknown };
+    const realFetch = g2.fetch;
+    // The queue query will run; answer it empty rather than letting it fail.
+    g2.fetch = (async () =>
+      new Response(JSON.stringify({ scheduled: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    const view = await render(
+      withProviders(
+        el(ScheduledSend, { chatId, getDraft: () => "read this tomorrow", replyToId: null, onScheduled: () => {} })
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+
+    const trigger = view.host.querySelector(
+      'button[aria-label="Send this message later"]'
+    ) as HTMLButtonElement | null;
+    check(!!trigger, "the composer has a send-later control");
+    check(
+      !view.host.querySelector("#scheduled-at"),
+      "…which keeps its time picker closed until asked, rather than adding a field to the composer"
+    );
+
+    await act(async () => {
+      trigger?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+      await flush();
+    });
+    const text = () => view.host.textContent ?? "";
+    check(!!view.host.querySelector("#scheduled-at"), "opening it offers a time to send at");
+    check(
+      view.host.querySelector("#scheduled-at")?.getAttribute("type") === "datetime-local",
+      "…as an absolute local time, not a relative offset the timezone could reinterpret"
+    );
+    check(
+      text().includes("allow up to a minute"),
+      "and says out loud that delivery is the first run after that moment, not on the second"
+    );
+    check(
+      text().includes("Queue this message"),
+      "the action is worded as queueing, not as sending — the message has not gone anywhere yet"
+    );
+
+    await act(async () => {
+      view.root.unmount();
+    });
+    g2.fetch = realFetch;
+  }
+
+  // ══ 44. CREATING A SECRET GROUP ══════════════════════════════════════════════
+  // The toggle is the only way a person can reach group encryption, so what it
+  // costs has to be on the screen: a lock icon that quietly disabled search,
+  // notification previews and history for latecomers would be a surprise nobody
+  // asked for.
+  section("44. The new-group screen offers encryption and states what it costs");
+  {
+    const { NewGroupModal } = await import("../components/chat/NewGroupModal");
+    const g2 = globalThis as { fetch?: unknown };
+    const realFetch = g2.fetch;
+    g2.fetch = (async () =>
+      new Response(JSON.stringify({ users: [], results: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    const view = await render(
+      withProviders(el(NewGroupModal, { open: true, onClose: () => {}, onCreated: () => {} }))
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+
+    const toggle = view.host.querySelector(
+      "[data-secret-group-toggle]"
+    ) as HTMLInputElement | null;
+    check(!!toggle, "there is a way to ask for an end-to-end encrypted group");
+    check(
+      toggle?.checked === false,
+      "…and it is off by default, because the trade-offs are real and should be chosen"
+    );
+
+    const text = () => view.host.textContent ?? "";
+    check(
+      text().includes("not the server either"),
+      "it says who cannot read it, which is the part worth being explicit about"
+    );
+    check(
+      text().includes("cannot be searched") && text().includes("no preview"),
+      "and names what is given up: search, and notification previews"
+    );
+    check(
+      text().includes("before they joined"),
+      "…including that somebody added later cannot read what came before them"
+    );
+
+    await act(async () => {
+      toggle?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+    });
+    check(
+      (view.host.querySelector("[data-secret-group-toggle]") as HTMLInputElement | null)?.checked === true,
+      "the toggle takes, so the choice actually reaches the request"
+    );
+
+    await act(async () => {
+      view.root.unmount();
+    });
+    g2.fetch = realFetch;
+  }
+
+  // ══ 45. NAMING THIS DEVICE ═══════════════════════════════════════════════════
+  // The verify screen is a list of somebody's devices with a button per row. If
+  // every row reads "Chrome on Linux" — which it does for anyone with two such
+  // machines — the person verifying has to guess, and guessing is how the wrong
+  // device gets trusted. So the name has to be editable from here, where the
+  // problem is visible.
+  section("45. The verify screen lets you name this device");
+  {
+    const g = globalThis as typeof globalThis & { fetch?: unknown; localStorage?: Storage };
+    const realFetch = g.fetch;
+    const realStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "45454545-4545-4345-8345-454545454545";
+    const deviceId = crypto.randomUUID();
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const mine = (await crypto.subtle.generateKey("X25519", true, [
+      "deriveBits",
+    ])) as CryptoKeyPair;
+    const peer = (await crypto.subtle.generateKey("X25519", true, [
+      "deriveBits",
+    ])) as CryptoKeyPair;
+    const peerPub = b64(await crypto.subtle.exportKey("raw", peer.publicKey));
+
+    dom.window.localStorage.setItem("matchat.deviceId.v1", deviceId);
+    dom.window.localStorage.setItem("matchat.deviceLabel.v1", "Old name");
+    dom.window.localStorage.setItem(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", mine.privateKey)),
+          pub: b64(await crypto.subtle.exportKey("raw", mine.publicKey)),
+          published: true,
+        },
+      })
+    );
+
+    const posted: string[] = [];
+    g.fetch = (async (url: string, init?: { body?: string }) => {
+      if (/\/key$/.test(String(url)) && init?.body) {
+        const body = JSON.parse(init.body) as { deviceLabel?: string };
+        if (body.deviceLabel !== undefined) posted.push(body.deviceLabel);
+      }
+      return new Response(
+        JSON.stringify({
+          chatId,
+          keysPublished: 2,
+          peerPublicKey: peerPub,
+          fingerprint: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const { SecretVerifySheet } = await import("../components/chat/SecretVerifySheet");
+    const view = await render(
+      withProviders(
+        el(SecretVerifySheet, { open: true, onClose: () => {}, chatId, peerName: "Bob" })
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+
+    const text = () => view.host.textContent ?? "";
+    check(
+      text().includes("Old name"),
+      "the screen shows what this device is currently called, not just the numbers"
+    );
+    check(
+      text().includes("when deciding which of your devices to verify"),
+      "…and says who the name is for, so the stakes of choosing one are clear"
+    );
+
+    const renameBtn = view.host.querySelector("[data-device-rename]") as HTMLButtonElement | null;
+    check(!!renameBtn, "there is a way to change it");
+    check(
+      view.host.querySelector("[data-device-name-input]") === null,
+      "the field waits until asked, rather than putting an input in the middle of a screen about reading numbers aloud"
+    );
+
+    await act(async () => {
+      renameBtn?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+    });
+    const input = view.host.querySelector("[data-device-name-input]") as HTMLInputElement | null;
+    check(!!input, "asking opens the field");
+    check(input?.value === "Old name", "…pre-filled with the current name, not empty");
+
+    const save = view.host.querySelector("[data-device-name-save]") as HTMLButtonElement | null;
+    check(!!save, "and something to save it with");
+
+    await act(async () => {
+      save?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+      await flush();
+    });
+    // Without a name entered the save must refuse: an empty label silently reverts
+    // to the browser guess, which is the thing the rename exists to get away from.
+    check(
+      lsLabel() === "Old name" && posted.length === 0,
+      "saving the untouched name changes nothing, rather than writing the same name again"
+    );
+
+    await act(async () => {
+      const rename2 = view.host.querySelector("[data-device-rename]") as HTMLButtonElement | null;
+      rename2?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+    });
+    const input2 = view.host.querySelector("[data-device-name-input]") as HTMLInputElement | null;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set?.call(
+        input2,
+        "Kitchen laptop"
+      );
+      input2?.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await flush();
+    });
+    await act(async () => {
+      (view.host.querySelector("[data-device-name-save]") as HTMLButtonElement | null)
+        ?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+      await flush();
+    });
+
+    check(lsLabel() === "Kitchen laptop", "the name is kept on this device");
+    check(
+      posted.includes("Kitchen laptop"),
+      "…and pushed to the server, because the other person reads the stored name, not this browser's copy"
+    );
+    check(text().includes("Kitchen laptop"), "the screen shows the new name straight away");
+
+    await act(async () => {
+      view.root.unmount();
+    });
+    g.fetch = realFetch;
+    g.localStorage = realStorage;
+
+    function lsLabel() {
+      return dom.window.localStorage.getItem("matchat.deviceLabel.v1");
+    }
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

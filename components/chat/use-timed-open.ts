@@ -1,10 +1,11 @@
 "use client";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import type { MessageRow } from "@/lib/chat-format";
 import { chatKeys, prepareTimedMessage, useOpenTimedMessage } from "@/lib/chat-queries";
 import { allowStreamFallback, loadMedia } from "./media-loader";
+import { secretMediaTransform } from "./secret-media";
 
 /**
  * Download-before-open for timed/self-destructing media.
@@ -36,6 +37,11 @@ export function useTimedOpen(
   openTimedFlow: (messageId: string) => Promise<void>;
   /** A revealed message's countdown hit zero (or the server says 410): drop it. */
   expireTimedLocally: () => void;
+  /**
+   * Start the clock on a timed message with nothing to download — a secret
+   * chat's self-destructing text. Called once, when the bubble first appears.
+   */
+  startTimedClock: (messageId: string) => void;
 } {
   const queryClient = useQueryClient();
   const openTimed = useOpenTimedMessage(chatId);
@@ -92,11 +98,25 @@ export function useTimedOpen(
         const attachment = prepared.attachments[0];
         if (!attachment) throw new Error("Nothing to open");
 
+        // A secret attachment is decrypted on the way in, by the same transform
+        // the bubble uses — so the bytes are local AND readable before the clock
+        // starts, which is the entire point of downloading first.
+        const transform = secretMediaTransform(chatId, attachment);
         try {
-          await loadMedia(attachment.url, (p) =>
-            setTimedOpening({ messageId, loaded: p.loaded, total: p.total })
+          await loadMedia(
+            attachment.url,
+            (p) => setTimedOpening({ messageId, loaded: p.loaded, total: p.total }),
+            transform
           );
-        } catch {
+        } catch (err) {
+          if (transform) {
+            // Streaming is not a fallback here: the URL serves ciphertext, and a
+            // player pointed at it would show noise rather than the file.
+            toast("Couldn't open this file", {
+              description: (err as Error)?.message ?? "This device can't decrypt it.",
+            });
+            return;
+          }
           // Pre-download impossible — degrade honestly to streaming.
           allowStreamFallback(attachment.url);
           toast("Slow connection", {
@@ -123,8 +143,31 @@ export function useTimedOpen(
         setTimedOpening(null);
       }
     },
-    [timedOpening, messages, openTimed, expireTimedLocally]
+    [timedOpening, messages, openTimed, expireTimedLocally, chatId]
   );
 
-  return { timedOpening, openTimedFlow, expireTimedLocally };
+  /**
+   * Timed TEXT has no bytes to pre-download, so there is no prepare step: the
+   * clock starts the moment the message is on screen. The server keeps it a
+   * single stamp — whoever sees it first starts it for everybody — and the
+   * sender's own view never does, so reading your own words cannot burn the
+   * window you gave away.
+   *
+   * The in-flight set is what makes "once" true across re-renders: a poll that
+   * lands while the request is outstanding must not fire a second one.
+   */
+  const startingRef = useRef(new Set<string>());
+  const startTimedClock = useCallback(
+    (messageId: string) => {
+      if (!chatId || startingRef.current.has(messageId)) return;
+      startingRef.current.add(messageId);
+      void openTimed.mutateAsync(messageId).catch((err: unknown) => {
+        const status = (err as { status?: number })?.status;
+        if (status === 410) expireTimedLocally();
+      });
+    },
+    [chatId, openTimed, expireTimedLocally]
+  );
+
+  return { timedOpening, openTimedFlow, expireTimedLocally, startTimedClock };
 }

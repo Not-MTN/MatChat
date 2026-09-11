@@ -438,6 +438,14 @@ export interface MessageAttachment {
   height: number | null;
   /** Playback length in milliseconds (audio/video). */
   duration: number | null;
+  /**
+   * End-to-end encryption marker: present (and required) on a secret chat's
+   * attachment, null everywhere else. It carries the nonce and the ciphertext
+   * length a recipient needs in order to download and decrypt the bytes — see
+   * lib/secret-attachment.ts. It is public by design: the server cannot read the
+   * file, and this is how it knows the file WAS encrypted.
+   */
+  enc?: { v: number; iv: string; len: number; e?: string; n?: number } | null;
 }
 
 /** Short label used when an attachment is quoted or previewed without a caption. */
@@ -469,6 +477,16 @@ export interface MessageRow {
   senderId: string;
   /** Caption text (text messages store the body here; media stores optional caption). */
   content: string | null;
+  /**
+   * Set client-side when a decrypted row turned out to be a secret group's key
+   * rather than something a person wrote. The key is absorbed on the way through
+   * and the row is dropped from the list: nobody sent a message, so nothing should
+   * appear, and the payload is key material that has no business sitting in a
+   * render cache beside real messages.
+   *
+   * Never set by the server — the server cannot tell, because it cannot read it.
+   */
+  secretKeyMessage?: boolean;
   /** text | photo | video | audio | voice | video_message | document */
   type: string;
   replyToId: string | null;

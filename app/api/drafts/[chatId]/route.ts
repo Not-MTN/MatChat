@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
-import { getDraft, saveDraft } from "@/lib/queries";
+import { getDraft, isSecretChat, saveDraft } from "@/lib/queries";
 import { assertAttachmentsReferenceable, retainDraftObjects, UploadError } from "@/lib/uploads";
 import { badRequest, readBody, requireUnlockedUser } from "@/lib/api";
 import { draftSchema } from "@/lib/validation";
@@ -63,6 +63,23 @@ export async function PUT(req: Request, ctx: { params: Promise<{ chatId: string 
   if (!parsed.ok) return parsed.response;
 
   const { content, replyToId, attachments } = parsed.data;
+
+  /*
+   * A secret chat has no draft on the server, and this is where that is enforced.
+   *
+   * The composer already refuses to autosave one — but a rule that lives only in a
+   * component is a rule any other client can walk past, and what would land in the
+   * `drafts` table is the plaintext of a message that has not been encrypted yet.
+   * Of everything in this app that could be written in the clear, an unsent secret
+   * message is the one with no ciphertext anywhere to compare it against.
+   *
+   * Refused rather than silently dropped: a client that gets a 403 here has a bug
+   * worth surfacing, and a client that gets a 200 and an empty read-back has no way
+   * to know its words went somewhere they should not have.
+   */
+  if (await isSecretChat(db, chatId)) {
+    return badRequest("Secret chats keep their drafts on the device — nothing unsent is stored here");
+  }
 
   if (attachments?.length) {
     try {

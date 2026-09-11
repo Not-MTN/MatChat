@@ -42,6 +42,17 @@ export const secretKeySchema = z.object({
   publicKey: z
     .string()
     .regex(/^[A-Za-z0-9+/]{43}=$/, "publicKey must be a base64-encoded 32-byte X25519 public key"),
+  /**
+   * Which device this key belongs to. Optional, so a client that predates
+   * devices keeps working and the server stores the empty string, read as "the
+   * one device this person had".
+   *
+   * Bounded because it is echoed back to the other participant in their
+   * verification list, and an unbounded string there is a way to put arbitrary
+   * text on somebody else's screen.
+   */
+  deviceId: z.string().trim().max(64).optional(),
+  deviceLabel: z.string().trim().max(60).optional(),
 });
 
 /**
@@ -80,6 +91,37 @@ const attachmentMetaSchema = z.object({
   width: z.number().int().min(1).max(20000).nullable().optional(),
   height: z.number().int().min(1).max(20000).nullable().optional(),
   duration: z.number().int().min(0).max(86_400_000).nullable().optional(),
+  /**
+   * End-to-end encryption marker, present only on a secret chat's attachment.
+   *
+   * The server cannot read the bytes, so this is the only evidence it has that a
+   * file was encrypted before it was uploaded — and the reason a secret chat can
+   * refuse the plaintext-shaped ones (see lib/secret-attachment.ts). Shape is
+   * validated here; the refusal rule lives in the send route, where the chat type
+   * is known.
+   */
+  enc: z
+    .union([
+      // Version 2: sealed with a one-per-file key from the sender's ratchet, so
+      // the marker has to say where in the chain that key sits — a chain only
+      // walks forward, and the recipient cannot guess the position.
+      z.object({
+        v: z.literal(2),
+        e: z.string().regex(/^[A-Za-z0-9+/]{16}$/, "e must be a base64-encoded 12-byte epoch"),
+        n: z.number().int().min(0),
+        iv: z.string().regex(/^[A-Za-z0-9+/]{16}$/, "iv must be a base64-encoded 12-byte nonce"),
+        len: z.number().int().min(16),
+      }),
+      // Version 1: sealed with the chat's long-lived session key. Still accepted
+      // so a file uploaded before the chain existed keeps opening; nothing new
+      // writes one.
+      z.object({
+        v: z.literal(1),
+        iv: z.string().regex(/^[A-Za-z0-9+/]{16}$/, "iv must be a base64-encoded 12-byte nonce"),
+        len: z.number().int().min(16),
+      }),
+    ])
+    .optional(),
 });
 
 /**
@@ -144,7 +186,14 @@ export const sendMessageSchema = z
   .refine(
     (d) =>
       d.timedSeconds == null ||
-      (d.attachments?.length === 1 && TIMED_MEDIA_KINDS.includes(d.attachments[0].type as (typeof TIMED_MEDIA_KINDS)[number])),
+      // A single photo or video, as always…
+      (d.attachments?.length === 1 &&
+        TIMED_MEDIA_KINDS.includes(d.attachments[0].type as (typeof TIMED_MEDIA_KINDS)[number])) ||
+      // …or plain text. A secret chat can set a timer on the words themselves:
+      // the clock is the server's, the row is swept like timed media, and the
+      // route below refuses this shape in any chat that is not secret (it cannot
+      // tell from here — the chat's kind is a row, not a request field).
+      (d.attachments?.length ?? 0) === 0,
     {
       message: "Timed media can only be a single photo or video",
       path: ["timedSeconds"],
@@ -414,6 +463,15 @@ export const createGroupSchema = z
       .min(MIN_GROUP_NAME, "Give your group a name")
       .max(MAX_GROUP_NAME, `Group name cannot exceed ${MAX_GROUP_NAME} characters`),
     memberIds: memberIdsSchema(MAX_GROUP_MEMBERS - 1),
+    /**
+     * End-to-end encrypt the group.
+     *
+     * Off by default, and the UI has to say why when it is offered: a secret group
+     * cannot be searched by the server, cannot be previewed in a notification, and
+     * loses its history for anyone who joins later — because the key is rotated
+     * when membership changes and a newcomer is not handed the old ones.
+     */
+    secret: z.boolean().optional(),
   })
   // The unique set must not be empty after dropping the creator themselves
   // (defence in depth — the route also rejects this).

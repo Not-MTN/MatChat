@@ -105,6 +105,8 @@ import {
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
 import { deleteObject, errorChainText, objectKeyUploader } from "@/lib/storage";
+import { computeSafetyNumber } from "@/lib/secret-fingerprint";
+import { buildSecretAttachmentEnvelope, type SecretAttachmentEnvelope } from "@/lib/secret-attachment";
 
 // ── Privacy ──────────────────────────────────────────────────────────────────
 // Privacy preferences live in the users.privacy_settings JSON column. The value
@@ -1363,14 +1365,74 @@ export async function isSecretChat(db: Db, chatId: string): Promise<boolean> {
  * is public by definition — this write is an upsert on the composite primary
  * key, so a re-publish (new device, rotated key) overwrites rather than stacks.
  */
-export async function upsertSecretKey(db: Db, chatId: string, userId: string, publicKey: string): Promise<void> {
+/** One published key, with the device it belongs to. */
+export type SecretDeviceKey = {
+  userId: string;
+  /** Empty string for keys published before devices existed. */
+  deviceId: string;
+  deviceLabel: string | null;
+  publicKey: string;
+  updatedAt: string;
+};
+
+/**
+ * Publish (or refresh) one DEVICE's key for a chat.
+ *
+ * The conflict target includes the device id, so a second device adds a key
+ * instead of overwriting the first. That overwrite is what made a new laptop look
+ * like an identity change: same person, same chat, different key, and the other
+ * side had no way to tell a new device from an attacker.
+ *
+ * `deviceId` defaults to the empty string so callers that predate devices keep
+ * working and their rows read as "the one device this person had".
+ */
+export async function upsertSecretKey(
+  db: Db,
+  chatId: string,
+  userId: string,
+  publicKey: string,
+  deviceId = "",
+  deviceLabel?: string | null
+): Promise<void> {
   await db
     .insert(secretChatKeys)
-    .values({ chatId, userId, publicKey, updatedAt: new Date() })
+    .values({
+      chatId,
+      userId,
+      publicKey,
+      deviceId,
+      deviceLabel: deviceLabel ?? null,
+      updatedAt: new Date(),
+    })
     .onConflictDoUpdate({
-      target: [secretChatKeys.chatId, secretChatKeys.userId],
-      set: { publicKey, updatedAt: new Date() },
+      target: [secretChatKeys.chatId, secretChatKeys.userId, secretChatKeys.deviceId],
+      set: {
+        publicKey,
+        updatedAt: new Date(),
+        // A device that renames itself republishes; a null label here would wipe
+        // a name the user chose, so an absent label leaves the stored one alone.
+        ...(deviceLabel !== undefined ? { deviceLabel } : {}),
+      },
     });
+}
+
+/** Every published key in the chat, one per device, newest first. */
+export async function listSecretChatDeviceKeys(
+  db: Db,
+  chatId: string
+): Promise<SecretDeviceKey[]> {
+  const rows = await db
+    .select({
+      userId: secretChatKeys.userId,
+      deviceId: secretChatKeys.deviceId,
+      deviceLabel: secretChatKeys.deviceLabel,
+      publicKey: secretChatKeys.publicKey,
+      updatedAt: secretChatKeys.updatedAt,
+    })
+    .from(secretChatKeys)
+    .where(eq(secretChatKeys.chatId, chatId))
+    .orderBy(desc(secretChatKeys.updatedAt));
+  return rows.map((r) => ({ ...r, updatedAt: r.updatedAt.toISOString() }));
 }
 
 /**
@@ -1379,15 +1441,140 @@ export async function upsertSecretKey(db: Db, chatId: string, userId: string, pu
  * Callers must have checked membership first; the response only carries public
  * keys, which is all a client needs to derive the shared AES key.
  */
+/**
+ * The current key of each participant, keyed by user id.
+ *
+ * With several devices per person this is deliberately lossy — it answers "which
+ * key is this person using now", newest first, which is what the pre-device
+ * callers all want. Anything that needs to address a specific device uses
+ * listSecretChatDeviceKeys.
+ */
 export async function listSecretChatKeys(db: Db, chatId: string): Promise<Map<string, string>> {
-  const rows = await db
-    .select({ userId: secretChatKeys.userId, publicKey: secretChatKeys.publicKey })
-    .from(secretChatKeys)
-    .where(eq(secretChatKeys.chatId, chatId));
-
+  const rows = await listSecretChatDeviceKeys(db, chatId);
   const out = new Map<string, string>();
-  for (const r of rows) out.set(r.userId, r.publicKey);
+  // Already newest-first, so the first key seen for a user is the current one.
+  for (const r of rows) if (!out.has(r.userId)) out.set(r.userId, r.publicKey);
   return out;
+}
+
+/**
+ * What a caller is allowed to know about a secret chat's safety number.
+ *
+ * The four states are the whole authorization story, so they are spelled out
+ * rather than collapsed into `null`:
+ *   • "missing"   — no such secret chat (a caller must not learn which ids exist).
+ *   • "forbidden" — the chat exists but the caller is not in it.
+ *   • "pending"   — the caller is in it, but fewer than two public keys have
+ *                   been published, so there is no pair to fingerprint yet.
+ *   • "ready"     — the number, derived from the two published public keys.
+ */
+export type SecretSafetyNumberView =
+  | { state: "missing" }
+  | { state: "forbidden" }
+  | { state: "pending"; published: number; participants: number }
+  | {
+      state: "ready";
+      digits: string;
+      groups: string[];
+      keys: Record<string, string>;
+      /** Which device on each side this number describes. */
+      myDeviceId: string;
+      peerDeviceId: string;
+      /**
+       * Every device the OTHER person has published, each with the number it
+       * forms against the caller's current device. Verification is per device:
+       * trusting their phone says nothing about their laptop, and a number that
+       * quietly covered both would be a number nobody actually compared.
+       */
+      peerDevices: Array<{
+        deviceId: string;
+        deviceLabel: string | null;
+        publicKey: string;
+        digits: string;
+        groups: string[];
+      }>;
+    };
+
+/**
+ * The safety number of a secret chat, participant-gated.
+ *
+ * The derivation (lib/secret-fingerprint.ts) touches public keys only, so the
+ * server can compute it — but computing it is not the same as being allowed to
+ * see it. A stranger who could read the number would learn which key pair a
+ * conversation is using, which is exactly the fact a MITM needs to check their
+ * substitution against. So the membership check happens HERE, in the query, and
+ * not only in the route: a future caller cannot forget it.
+ *
+ * Two published keys are required. Before that there is no pair to fingerprint,
+ * and inventing a number from one half would give the user something to compare
+ * that means nothing.
+ */
+export async function secretChatSafetyNumber(
+  db: Db,
+  chatId: string,
+  userId: string,
+  opts: { myDeviceId?: string; peerDeviceId?: string } = {}
+): Promise<SecretSafetyNumberView> {
+  if (!(await isSecretChat(db, chatId))) return { state: "missing" };
+  if (!(await isParticipant(db, chatId, userId))) return { state: "forbidden" };
+
+  const all = await listSecretChatDeviceKeys(db, chatId);
+  const [countRow] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.chatId, chatId));
+  const participants = countRow?.n ?? 0;
+
+  const mine = all.filter((k) => k.userId === userId);
+  const theirs = all.filter((k) => k.userId !== userId);
+  if (mine.length === 0 || theirs.length === 0) {
+    return { state: "pending", published: all.length, participants };
+  }
+
+  // Newest first, so "the current one" is the first match; an explicit device id
+  // always wins, which is how the UI verifies a specific laptop rather than
+  // whichever device happens to have published last.
+  const pick = (list: SecretDeviceKey[], wanted?: string) =>
+    (wanted ? list.find((k) => k.deviceId === wanted) : undefined) ?? list[0];
+  const my = pick(mine, opts.myDeviceId);
+  const peer = pick(theirs, opts.peerDeviceId);
+  if (!my || !peer) return { state: "pending", published: all.length, participants };
+
+  const number = await computeSafetyNumber(chatId, [my.publicKey, peer.publicKey]);
+  if (!number) return { state: "pending", published: all.length, participants };
+
+  // One number per device they have. Computed here rather than on the client so
+  // the two halves of the comparison the UI shows are derived the same way.
+  const peerDevices: Array<{
+    deviceId: string;
+    deviceLabel: string | null;
+    publicKey: string;
+    digits: string;
+    groups: string[];
+  }> = [];
+  for (const d of theirs) {
+    const n = await computeSafetyNumber(chatId, [my.publicKey, d.publicKey]);
+    if (!n) continue;
+    peerDevices.push({
+      deviceId: d.deviceId,
+      deviceLabel: d.deviceLabel,
+      publicKey: d.publicKey,
+      digits: n.digits,
+      groups: n.groups,
+    });
+  }
+
+  return {
+    state: "ready",
+    digits: number.digits,
+    groups: number.groups,
+    keys: Object.fromEntries(
+      all.map((k) => [k.userId, k.publicKey] as const)
+    ),
+    myDeviceId: my.deviceId,
+    peerDeviceId: peer.deviceId,
+    peerDevices,
+  };
 }
 
 /**
@@ -1824,10 +2011,33 @@ type RawAttachment = {
   width: number | null;
   height: number | null;
   duration: number | null;
+  /**
+   * Secret-chat encryption marker, as stored: the nonce, the ciphertext size, and
+   * (on a version-2 marker) where in the sender's ratchet the file's key sits.
+   */
+  encIv: string | null;
+  encLen: number | null;
+  encEpoch: string | null;
+  encN: number | null;
 };
 
+/**
+ * Reassemble the stored encryption marker into the wire shape a client expects.
+ *
+ * The format version is implied by the columns rather than stored: a row with an
+ * `enc_epoch` was sealed with a one-per-file key from the sender's ratchet
+ * (version 2), and one with only `enc_iv`/`enc_len` was sealed with the chat's
+ * long-lived session key (version 1). Both still open; only the second is written
+ * any more.
+ */
 function toAttachmentRow(a: RawAttachment): MessageRow["attachments"][number] {
-  return a;
+  const { encIv, encLen, encEpoch, encN, ...rest } = a;
+  if (encIv == null || encLen == null) return { ...rest, enc: null };
+  const enc =
+    encEpoch != null && encN != null
+      ? buildSecretAttachmentEnvelope(encIv, encLen, { e: encEpoch, n: encN })
+      : ({ v: 1, iv: encIv, len: encLen } as SecretAttachmentEnvelope);
+  return { ...rest, enc };
 }
 
 function toMessageRow(
@@ -1936,6 +2146,10 @@ async function hydrateMessages(
         width: attachments.width,
         height: attachments.height,
         duration: attachments.duration,
+        encIv: attachments.encIv,
+        encLen: attachments.encLen,
+        encEpoch: attachments.encEpoch,
+        encN: attachments.encN,
       })
       .from(attachments)
       .where(inArray(attachments.messageId, messageIds))
@@ -2366,6 +2580,11 @@ export type NewAttachment = {
   width?: number | null;
   height?: number | null;
   duration?: number | null;
+  /**
+   * A secret chat's attachment arrives already encrypted; this is the marker the
+   * server stores so it can tell that from a plaintext upload. Null elsewhere.
+   */
+  enc?: { v: number; iv: string; len: number; e?: string; n?: number } | null;
 };
 
 export type CreateMessageOptions = {
@@ -2495,6 +2714,10 @@ export async function createMessage(
         width: a.width ?? null,
         height: a.height ?? null,
         duration: a.duration ?? null,
+        encIv: a.enc?.iv ?? null,
+        encLen: a.enc?.len ?? null,
+        encEpoch: a.enc?.e ?? null,
+        encN: a.enc?.n ?? null,
       });
     }
   }
@@ -3388,11 +3611,25 @@ export async function createGroupChat(
   name: string,
   memberIds: string[],
   kind: ChatKind = "group",
-  description?: string | null
+  description?: string | null,
+  secret = false
 ): Promise<string> {
+  /*
+   * A secret group is the same "secret" type as a 1:1 secret chat with more
+   * participants — the type was never structurally limited to two, only
+   * createSecretChat was. What changes is the crypto: a group cannot derive one
+   * key from a pair of public keys, so it uses a shared key that is distributed
+   * over the members' pairwise channels and rotated when membership changes
+   * (lib/secret-group.ts).
+   */
   const [chat] = await db
     .insert(chats)
-    .values({ type: kind, name, createdBy: creatorId, description: description ?? null })
+    .values({
+      type: secret ? SECRET_CHAT_TYPE : kind,
+      name,
+      createdBy: creatorId,
+      description: description ?? null,
+    })
     .returning({ id: chats.id });
 
   // Creating a group is another add path, so it honours blocking and the

@@ -1,6 +1,20 @@
 "use client";
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, TEMP_ID_PREFIX, isTempId, mergeMessages } from "@/lib/chat-format";
 import type {
   ThreadPage,
@@ -29,6 +43,13 @@ import {
 import { useRealtimeStatus } from "@/lib/realtime-client";
 import { loadLocalPrefs } from "@/lib/app-prefs";
 import { decryptSecretRow, decryptSecretRows } from "@/lib/secret-chat";
+import {
+  clearSecretIndex,
+  indexSecretMessages,
+  searchSecretIndex,
+  subscribeSecretIndex,
+  type SecretSearchEntry,
+} from "@/lib/secret-search-index";
 import { undoLabelFor, undoWindowMs, useUndoGate } from "@/lib/undo-send";
 
 /**
@@ -60,6 +81,8 @@ export const chatKeys = {
   messageSearch: (term: string, filters: MessageSearchFilters = {}) =>
     ["message-search", term, filters.from ?? "", filters.has ?? "", filters.after ?? "", filters.before ?? ""] as const,
   pinned: (chatId: string) => ["pinned", chatId] as const,
+  /** A secret chat's safety-number check (this device vs the published keys). */
+  secretIdentity: (chatId: string) => ["secret-identity", chatId] as const,
   /**
    * One thread page. Keyed by the CHAT as well as the root, so a realtime frame for
    * the chat can invalidate every open thread of that chat with one prefix match —
@@ -410,6 +433,61 @@ export function useSecretChatSession(chatId: string | null, isSecret: boolean): 
 }
 
 /**
+ * The verification state of the OPEN secret chat: this device's safety number
+ * against the one the server derived from the published keys, plus whatever this
+ * device has already trusted.
+ *
+ * Fetched, not polled: a safety number only changes when a key does, and the
+ * places that change one (a publish, a re-verify) invalidate this key. Cached for
+ * the life of the tab so the banner's indicator does not flicker on every render.
+ */
+/**
+ * The chat's identity check: is the safety number this device computes still the
+ * one the user compared and trusted?
+ *
+ * It used to be fetched once and cached forever, which was right for the pin and
+ * wrong for everything else: the counterpart can publish a new key at any
+ * moment — a new phone, a reinstall, or somebody intercepting — and a banner
+ * that never re-reads the relay would keep saying "Verified" about a key that is
+ * no longer in the chat. So it re-checks on a slow interval while the chat is
+ * open and immediately when the tab comes back, which is what turns "the other
+ * person moved to a new device" into a notice within a few minutes instead of
+ * the next time the chat happens to be reopened.
+ */
+export function useSecretIdentity(chatId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: chatKeys.secretIdentity(chatId ?? ""),
+    queryFn: () => import("@/lib/secret-chat").then(({ verifySecretIdentity }) => verifySecretIdentity(chatId!)),
+    enabled: !!chatId && enabled,
+    staleTime: 60_000,
+    gcTime: Infinity,
+    refetchOnWindowFocus: true,
+    refetchInterval: 5 * 60_000,
+    retry: false,
+  });
+}
+
+/**
+ * Pin the number this device is showing, after the user has compared it out of
+ * band. On success the identity cache is dropped so the banner flips to
+ * "verified" immediately rather than on the next chat switch.
+ */
+export function useTrustSecretIdentity(chatId: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    // An optional device id: trusting one of their devices must not mark the
+    // others trusted, so the pin is written against the device it describes.
+    mutationFn: (peerDeviceId?: string) =>
+      import("@/lib/secret-chat").then(({ trustSecretIdentity }) =>
+        trustSecretIdentity(chatId!, peerDeviceId)
+      ),
+    onSuccess: () => {
+      if (chatId) void queryClient.invalidateQueries({ queryKey: chatKeys.secretIdentity(chatId) });
+    },
+  });
+}
+
+/**
  * Messages for one thread, kept current by cursor polling.
  *
  * The first fetch loads the most recent page; every subsequent poll passes the
@@ -467,7 +545,7 @@ export function useMessages(chatId: string | null) {
       // Secret-chat rows arrive as ciphertext; decrypt them here so the cache
       // (and every renderer reading it) holds plaintext and nothing else ever
       // has to know the encryption exists. A no-op for ordinary chats.
-      const fresh = await decryptSecretRows(chatId, await getJson<MessageRow[]>(url));
+      const fresh = await decryptAndIndexSecretRows(chatId, await getJson<MessageRow[]>(url));
       if (needsFullRefresh) lastFullMessageRefresh.set(chatId, now);
 
       // Re-read the cache *after* the await: a poll that started before you
@@ -552,7 +630,7 @@ export function useMessages(chatId: string | null) {
         `/api/messages?chatId=${encodeURIComponent(chatId)}&rootOnly=1` +
         `&before=${encodeURIComponent(oldest.createdAt)}` +
         `&beforeId=${encodeURIComponent(oldest.id)}`;
-      const older = await decryptSecretRows(chatId, await getJson<MessageRow[]>(url));
+      const older = await decryptAndIndexSecretRows(chatId, await getJson<MessageRow[]>(url));
 
       // A short page means we reached the beginning of the conversation.
       if (older.length < DEFAULT_MESSAGES_PER_PAGE) setHasMoreOlder(false);
@@ -671,6 +749,11 @@ export type AttachmentPayload = {
   width?: number | null;
   height?: number | null;
   duration?: number | null;
+  /**
+   * A secret chat's attachment arrives sealed; this is the marker that says so
+   * (nonce + ciphertext length). Ordinary attachments leave it off entirely.
+   */
+  enc?: { v: number; iv: string; len: number } | null;
 };
 
 export type SendMessageInput = string | {
@@ -961,6 +1044,10 @@ export function useSendMessage(
           width: a.width ?? null,
           height: a.height ?? null,
           duration: a.duration ?? null,
+          // The marker travels with the optimistic row: without it the sender's
+          // own bubble would hand the ciphertext to an <img> and show a broken
+          // tile until the server row landed.
+          enc: a.enc ?? null,
         })),
         editedAt: null,
         deletedAt: null,
@@ -1720,12 +1807,38 @@ export function useRevokeOtherSessions() {
 export function useCreateGroup() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (fields: { name: string; memberIds: string[] }) =>
+    mutationFn: (fields: { name: string; memberIds: string[]; secret?: boolean }) =>
       postJson<{ id: string }>("/api/groups", fields),
-    onSuccess: () => {
+    onSuccess: (_data, fields) => {
       queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      /*
+       * A secret group needs its first key, and only the creator's device can
+       * make one — the server never sees a key and cannot mint one. Done here
+       * rather than in the component so that every path that can create a secret
+       * group also funds it; a group with no key is a group nobody can send in.
+       */
+      if (fields.secret && _data?.id) {
+        void import("@/lib/secret-group").then(async ({ rotateAndAnnounceGroupKey }) => {
+          await rotateAndAnnounceGroupKey(_data.id);
+        });
+      }
     },
   });
+}
+
+/**
+ * Rotate a secret group's key after a membership change.
+ *
+ * A no-op for an ordinary group, and a no-op for a secret group this device holds
+ * no key for — which is the honest outcome when the caller is not in a position to
+ * mint one. The failure is quiet on purpose: the alternative is a toast about
+ * cryptography on a group where the person was just adding a friend.
+ */
+async function rotateIfSecretGroup(chatId: string, queryClient: QueryClient): Promise<void> {
+  const { currentGroupKey, rotateAndAnnounceGroupKey } = await import("@/lib/secret-group");
+  if (!currentGroupKey(chatId)) return;
+  const rotated = await rotateAndAnnounceGroupKey(chatId);
+  if (rotated) queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
 }
 
 /** Group detail (members + my role). Only meaningful for a group chat you're in. */
@@ -1760,7 +1873,14 @@ export function useAddMembers(chatId: string | null) {
   return useMutation({
     mutationFn: (memberIds: string[]) =>
       postJson<GroupDetail>(`/api/groups/${encodeURIComponent(chatId!)}/members`, { memberIds }),
-    onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+    onSuccess: () => {
+      if (!chatId) return;
+      invalidateGroup(queryClient, chatId);
+      // Membership changed, so the key must change with it. A newcomer is handed
+      // the NEW key only: they cannot read what was sent before they arrived,
+      // which is the honest reading of "joined the group".
+      void rotateIfSecretGroup(chatId, queryClient);
+    },
   });
 }
 
@@ -1781,7 +1901,19 @@ export function useRemoveMember(chatId: string | null) {
       }
       return { left: !!body?.left };
     },
-    onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+    onSuccess: (result) => {
+      if (!chatId) return;
+      invalidateGroup(queryClient, chatId);
+      /*
+       * Someone was removed, so the key has to change or they keep reading.
+       *
+       * Unless the caller is the one who left: they no longer have standing to
+       * mint a key for a group they are not in, and the remaining members' own
+       * devices will rotate when they next notice. Rotating on the way out would
+       * also mean a departing member gets the last word on the group's key.
+       */
+      if (!result.left) void rotateIfSecretGroup(chatId, queryClient);
+    },
   });
 }
 
@@ -2141,6 +2273,12 @@ export function useLeaveChatList() {
   return useMutation({
     mutationFn: (chatId: string) =>
       deleteJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}`),
+    // Leaving a chat drops its decrypted text from the local search index. The
+    // index is memory-only, so this is not about persistence — it is about a
+    // conversation you have left still turning up in your search results.
+    onSuccess: (_result, chatId: string) => {
+      clearSecretIndex(chatId);
+    },
     onMutate: async (chatId: string) => {
       await queryClient.cancelQueries({ queryKey: chatKeys.chats });
       // Only the removed row is remembered, not the whole list — see the note
@@ -2253,6 +2391,65 @@ export type MessageSearchHit = {
  * filter, so a filter-only query (e.g. "every photo") works while a single
  * keystroke still does not hit the endpoint.
  */
+/**
+ * Decrypt a page of rows, then index the plaintext of the ones that needed it.
+ *
+ * This is the only place secret plaintext is searchable, and it is here because
+ * it is the only place the plaintext exists: the server holds ciphertext and
+ * cannot index what it cannot read, and shipping the words up to be indexed
+ * would undo the encryption. See lib/secret-search-index.ts for what that costs
+ * (only what this device has already decrypted is findable) and why that is the
+ * right trade.
+ *
+ * The "was this row encrypted" test is identity, not guesswork: decryptSecretRow
+ * returns a NEW object when it decrypted an envelope and the same reference when
+ * the row was never encrypted.
+ */
+async function decryptAndIndexSecretRows(chatId: string, rows: MessageRow[]): Promise<MessageRow[]> {
+  const out = await decryptSecretRows(chatId, rows);
+  const indexed: SecretSearchEntry[] = [];
+  for (let i = 0; i < out.length; i += 1) {
+    if (out[i] === rows[i]) continue;
+    const row = out[i];
+    if (!row.content) continue;
+    indexed.push({
+      messageId: row.id,
+      chatId,
+      senderId: row.senderId,
+      senderName: row.senderName ?? null,
+      text: row.content,
+      createdAt: row.createdAt,
+    });
+  }
+  if (indexed.length > 0) indexSecretMessages(indexed);
+  /*
+   * Drop the rows that turned out to be group keys. Nobody wrote them, so nothing
+   * should appear in the list — and their content is key material, which is not
+   * something to leave sitting in a render cache next to real messages.
+   *
+   * The identity check above already skips them for search (their content is
+   * nulled), but they would still reach the list as empty bubbles.
+   */
+  return out.filter((row) => !row.secretKeyMessage);
+}
+
+/**
+ * Local search hits from the secret-chat index, shaped for the same result list
+ * the server's hits use.
+ *
+ * Re-renders when the index changes, so scrolling a secret chat into view makes
+ * its messages findable without the caller having to know that happened.
+ */
+export function useSecretSearchHits(rawQuery: string): SecretSearchEntry[] {
+  const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => subscribeSecretIndex(bump), []);
+  return useMemo(
+    () => (term.length >= MIN_SEARCH_QUERY ? searchSecretIndex(term) : []),
+    [term]
+  );
+}
+
 export function useSearchMessages(rawQuery: string, filters: MessageSearchFilters = {}) {
   const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);
   // The sender box is typed like the search box, so it gets the same debounce;
@@ -2440,9 +2637,10 @@ export function useDeleteChat(kind: "group" | "channel") {
   return useMutation({
     mutationFn: (chatId: string) =>
       deleteJson<{ ok: boolean }>(`/api/${kind}s/${encodeURIComponent(chatId)}`),
-    onSuccess: () => {
+    onSuccess: (_result, chatId: string) => {
       queryClient.invalidateQueries({ queryKey: chatKeys.chats });
       if (kind === "channel") queryClient.invalidateQueries({ queryKey: chatKeys.discoverChannels });
+      clearSecretIndex(chatId);
     },
   });
 }
@@ -2580,7 +2778,7 @@ export function useLoadMessageContext(chatId: string | null) {
         // into the line: this cache holds the root-only page the server just filtered,
         // and re-adding a reply here would put a bubble on screen that every other
         // reader of this chat will not see — until the next poll quietly removed it.
-        const line = rows.filter((r) => !r.parentMessageId);
+        const line = rows.filter((r) => !r.parentMessageId && !r.secretKeyMessage);
         if (line.length > 0) {
           queryClient.setQueryData<MessageRow[]>(key, (prev) => mergeMessages(line, prev ?? []));
         }

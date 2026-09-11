@@ -16,6 +16,29 @@ export function BookmarkIcon() {
   );
 }
 
+/**
+ * Stopwatch, for anything with a countdown on it: a timed tile, a
+ * self-destructing secret message, the composer button that arms one.
+ */
+export function TimerIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="13" r="8" />
+      <path d="M12 9v4l2.5 2.5" />
+      <path d="M9 2h6" />
+    </svg>
+  );
+}
+
 /** Padlock for secret (end-to-end encrypted) chats. */
 export function LockIcon({ size = 18 }: { size?: number }) {
   return (
@@ -361,6 +384,32 @@ export function ScissorsGlyph() {
       <line x1="20" y1="4" x2="8.12" y2="15.88" />
       <line x1="14.47" y1="14.48" x2="20" y2="20" />
       <line x1="8.12" y1="8.12" x2="12" y2="12" />
+    </svg>
+  );
+}
+
+/**
+ * Shield with a tick: a secret chat whose safety number this device has already
+ * compared and trusted. Paired with ShieldAlertIcon below — the pair is the whole
+ * vocabulary of the verification indicator, so the two must read at a glance
+ * against each other at 14px in the chat header.
+ */
+export function ShieldCheckIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z" />
+      <path d="m9 12 2 2 4-4" />
+    </svg>
+  );
+}
+
+/** Shield with a bang: the number changed, or the two halves disagree. */
+export function ShieldAlertIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z" />
+      <path d="M12 8v4" />
+      <path d="M12 16h.01" />
     </svg>
   );
 }

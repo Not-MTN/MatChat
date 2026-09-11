@@ -36,6 +36,13 @@ export interface UploadMeta {
   width?: number | null;
   height?: number | null;
   duration?: number | null;
+  /**
+   * Present only for a secret chat, where the bytes uploaded are ciphertext: the
+   * nonce they were sealed with and their length. It rides the attachment all the
+   * way to the recipient's device, which needs it to open the file — and it is
+   * what lets the server refuse an attachment that was never encrypted.
+   */
+  enc?: { v: number; iv: string; len: number } | null;
 }
 
 export interface UploadOptions {

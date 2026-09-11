@@ -5883,6 +5883,164 @@ async function main() {
     (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
   }
 
+  // ══ 5z18. RESTORING A BACKUP ONTO A DIFFERENT DEVICE ═════════════════════════
+  // Per-device identities landed after the backup code was written, and nothing
+  // reconciled them. The backup carries the keyring and the ratchet but not the
+  // device identity, so a restore put the OLD device's keys on a device with a NEW
+  // id — and the restored keyring says `published: true`, so it never re-published.
+  // The peer kept addressing the old id. Result: readable history, and every new
+  // message silently undecryptable.
+  section("5z18. Restoring a backup onto another device still receives");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const chatId = crypto.randomUUID();
+    const gen = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const alice = await gen();
+    const bob = await gen();
+    const oldDevice = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa21";
+    const newDevice = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa22";
+    const bobId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb21";
+    const alicePub = b64(await crypto.subtle.exportKey("raw", alice.publicKey));
+    const bobPub = b64(await crypto.subtle.exportKey("raw", bob.publicKey));
+
+    // Alice's OLD phone published under oldDevice.
+    const aliceKeyring = JSON.stringify({
+      [chatId]: {
+        priv: b64(await crypto.subtle.exportKey("pkcs8", alice.privateKey)),
+        pub: alicePub,
+        published: true,
+      },
+    });
+    const mod = await import("../lib/secret-chat");
+    const backup = await import("../lib/secret-backup");
+
+    // What the relay says, keyed by whoever is asking and which of Alice's devices
+    // the server knows about.
+    let aliceDeviceOnRecord = oldDevice;
+    let asking = "alice";
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          chatId,
+          peerPublicKey: asking === "alice" ? bobPub : alicePub,
+          fingerprint: null,
+          keysPublished: 1,
+          myDeviceId: asking === "alice" ? aliceDeviceOnRecord : bobId,
+          peerDeviceId: asking === "alice" ? bobId : aliceDeviceOnRecord,
+          devices:
+            asking === "alice"
+              ? [
+                  {
+                    deviceId: bobId,
+                    deviceLabel: "bob",
+                    publicKey: bobPub,
+                    digits: "1".repeat(60),
+                    groups: Array.from({ length: 12 }, () => "11111"),
+                  },
+                ]
+              : [
+                  {
+                    deviceId: aliceDeviceOnRecord,
+                    deviceLabel: "alice",
+                    publicKey: alicePub,
+                    digits: "2".repeat(60),
+                    groups: Array.from({ length: 12 }, () => "22222"),
+                  },
+                ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    // ── Take the backup on the old phone ──────────────────────────────────────
+    store.set("matchat.deviceId.v1", oldDevice);
+    store.set("matchat.secretChatKeys.v1", aliceKeyring);
+    const state = mod.exportSecretKeyState();
+    const blob = await backup.createSecretKeyBackup(state, "a long enough passphrase");
+
+    // ── Wipe, as a lost phone would be ────────────────────────────────────────
+    store.clear();
+    const opened = await backup.openSecretKeyBackup(blob, "a long enough passphrase");
+    check(!!opened, "the backup opens with its passphrase");
+
+    // ── Restore onto a NEW device, which has its own identity ─────────────────
+    store.set("matchat.deviceId.v1", newDevice);
+    mod.importSecretKeyState(opened!);
+
+    const ring = JSON.parse(store.get("matchat.secretChatKeys.v1") ?? "{}") as Record<
+      string,
+      { published?: boolean }
+    >;
+    check(
+      ring[chatId]?.published === false,
+      "restoring marks the keys as not yet published, because the server knows them under the OLD device's id and this is a different device"
+    );
+
+    /*
+     * Publishing updates what the SERVER knows, and the relay answers from that.
+     * The stub flips only when a publish actually happens — setting the new id by
+     * hand here would make the next check pass whether or not the client
+     * re-published, which is exactly the failure being tested for.
+     */
+    const stubFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: { method?: string; body?: string }) => {
+      if (/\/key$/.test(String(url)) && init?.method === "POST" && init.body) {
+        const body = JSON.parse(init.body) as { deviceId?: string };
+        if (body.deviceId) aliceDeviceOnRecord = body.deviceId;
+      }
+      return stubFetch(url, init as RequestInit | undefined);
+    }) as unknown as typeof fetch;
+
+    asking = "alice";
+    await mod.publishSecretKey(chatId);
+    check(
+      aliceDeviceOnRecord === newDevice,
+      "the restored device re-publishes under its own id, so the server stops addressing a device that no longer exists"
+    );
+    await mod.fetchSecretKeyRelay(chatId);
+
+    // Bob sends. He addresses whichever device the relay told him about.
+    asking = "bob";
+    store.set("matchat.deviceId.v1", bobId);
+    store.set("matchat.secretChatKeys.v1", JSON.stringify({
+      [chatId]: {
+        priv: b64(await crypto.subtle.exportKey("pkcs8", bob.privateKey)),
+        pub: bobPub,
+        published: true,
+      },
+    }));
+    mod.invalidateSecretSession(chatId);
+    await mod.fetchSecretKeyRelay(chatId);
+    const sent = await mod.encryptSecretText(chatId, "after the restore");
+
+    asking = "alice";
+    store.set("matchat.deviceId.v1", newDevice);
+    store.set("matchat.secretChatKeys.v1", aliceKeyring.replace(oldDevice, newDevice));
+    mod.invalidateSecretSession(chatId);
+    await mod.fetchSecretKeyRelay(chatId);
+    check(
+      (await mod.decryptSecretContent(chatId, sent)) === "after the restore",
+      "…and the restored device can read what arrives afterwards, which is the whole point of restoring"
+    );
+
+    globalThis.fetch = prevFetch;
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");

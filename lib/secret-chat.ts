@@ -1288,7 +1288,26 @@ export function exportSecretKeyState(): SecretKeyState {
 export function importSecretKeyState(state: SecretKeyState): void {
   const store = storage();
   if (!store) throw new Error("This browser has no storage for the keys");
-  store.setItem(KEYRING_KEY, JSON.stringify(state.keys ?? {}));
+  /*
+   * Restored keys are marked unpublished, whatever the backup said.
+   *
+   * The server knows these keys under the device that took the backup. This is a
+   * different device with a different id, and a keyring that still claims
+   * `published` would never re-publish — so the peer would keep addressing the old
+   * device's id and every new message would arrive undecryptable here. Readable
+   * history and a chat that has silently stopped working is the worst shape this
+   * bug could take, because nothing errors.
+   *
+   * The next publish registers these keys under this device's own id, which is also
+   * the honest outcome: a restored device is a new device, and the verify screen
+   * already says identities have to be checked again.
+   */
+  const restored: Record<string, unknown> = {};
+  for (const [chatId, entry] of Object.entries((state.keys ?? {}) as Record<string, unknown>)) {
+    restored[chatId] =
+      entry && typeof entry === "object" ? { ...(entry as object), published: false } : entry;
+  }
+  store.setItem(KEYRING_KEY, JSON.stringify(restored));
   store.setItem(RATCHET_STORAGE_KEY, JSON.stringify(state.ratchet ?? {}));
   aesKeyCache.clear();
   bitsCache.clear();

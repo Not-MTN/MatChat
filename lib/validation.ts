@@ -42,6 +42,17 @@ export const secretKeySchema = z.object({
   publicKey: z
     .string()
     .regex(/^[A-Za-z0-9+/]{43}=$/, "publicKey must be a base64-encoded 32-byte X25519 public key"),
+  /**
+   * Which device this key belongs to. Optional, so a client that predates
+   * devices keeps working and the server stores the empty string, read as "the
+   * one device this person had".
+   *
+   * Bounded because it is echoed back to the other participant in their
+   * verification list, and an unbounded string there is a way to put arbitrary
+   * text on somebody else's screen.
+   */
+  deviceId: z.string().trim().max(64).optional(),
+  deviceLabel: z.string().trim().max(60).optional(),
 });
 
 /**

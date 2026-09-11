@@ -470,7 +470,12 @@ export function useSecretIdentity(chatId: string | null, enabled = true) {
 export function useTrustSecretIdentity(chatId: string | null) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => import("@/lib/secret-chat").then(({ trustSecretIdentity }) => trustSecretIdentity(chatId!)),
+    // An optional device id: trusting one of their devices must not mark the
+    // others trusted, so the pin is written against the device it describes.
+    mutationFn: (peerDeviceId?: string) =>
+      import("@/lib/secret-chat").then(({ trustSecretIdentity }) =>
+        trustSecretIdentity(chatId!, peerDeviceId)
+      ),
     onSuccess: () => {
       if (chatId) void queryClient.invalidateQueries({ queryKey: chatKeys.secretIdentity(chatId) });
     },

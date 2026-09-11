@@ -41,6 +41,7 @@ import {
   listMessagesBefore,
   listMessagesAround,
   listSecretChatKeys,
+  listSecretChatDeviceKeys,
   secretChatSafetyNumber,
   searchMessages,
   resolveMentions,
@@ -3114,7 +3115,10 @@ async function main() {
     const relaySrc = readFileSync(join(process.cwd(), "app/api/secret/[chatId]/key/route.ts"), "utf8");
     check(
       /isParticipant\(db, chatId, user\.id\)\)+ return forbidden\(\)/.test(relaySrc) &&
-        /secretChatSafetyNumber\(db, chatId, user\.id\)/.test(relaySrc),
+        // The call now carries a device selector, so the pattern allows trailing
+        // arguments rather than dropping the assertion: what is being checked is
+        // that the membership gate stands between the caller and the number.
+        /secretChatSafetyNumber\(db, chatId, user\.id[,)]/.test(relaySrc),
       "the key relay gates on membership before it can return a fingerprint"
     );
     check(
@@ -4543,6 +4547,192 @@ async function main() {
       /mayPostInChat\(db, chatId, user\.id\)/.test(routeSrc) && /notFound\("Chat"\)/.test(routeSrc),
       "…and queueing goes through the same participant gate as sending, so it is not a way to probe a chat"
     );
+  }
+
+  // ══ 5z9. MULTIPLE DEVICES PER PERSON ════════════════════════════════════════
+  // The bug this fixes is specific: the primary key was (chat_id, user_id), so a
+  // second device publishing its key OVERWROTE the first. Same person, same chat,
+  // different key — and the other side had no way to tell a new laptop from an
+  // attacker, which is why every reinstall read as "identity changed".
+  section("5z9. Multi-device: keys coexist, and each device is verified on its own");
+  {
+    const [phoneOwner] = await db
+      .insert(schema.users)
+      .values({ email: "devices@example.com", username: "devices", name: "Dev" } as any)
+      .returning({ id: schema.users.id });
+    const [other] = await db
+      .insert(schema.users)
+      .values({ email: "devpeer@example.com", username: "devpeer", name: "Peer" } as any)
+      .returning({ id: schema.users.id });
+    const chatId = await createSecretChat(db, phoneOwner.id, other.id);
+
+    const newKey = async () =>
+      Buffer.from(
+        await crypto.subtle.exportKey(
+          "raw",
+          ((await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair).publicKey
+        )
+      ).toString("base64");
+    const phoneKey = await newKey();
+    const laptopKey = await newKey();
+    const peerKey = await newKey();
+
+    await upsertSecretKey(db, chatId, phoneOwner.id, phoneKey, "device-phone", "Chrome on Android");
+    await upsertSecretKey(db, chatId, phoneOwner.id, laptopKey, "device-laptop", "Firefox on macOS");
+    await upsertSecretKey(db, chatId, other.id, peerKey, "peer-device", "Safari on iOS");
+
+    const all = await listSecretChatDeviceKeys(db, chatId);
+    check(
+      all.length === 3,
+      "a second device ADDS a key instead of overwriting the first — the whole point of the change",
+      `${all.length} keys`
+    );
+    check(
+      all.some((k) => k.deviceId === "device-phone" && k.publicKey === phoneKey) &&
+        all.some((k) => k.deviceId === "device-laptop" && k.publicKey === laptopKey),
+      "…and both of that person's keys are still there, with the labels they published"
+    );
+
+    // Republishing the SAME device refreshes it rather than adding a row.
+    const rotated = await newKey();
+    await upsertSecretKey(db, chatId, phoneOwner.id, rotated, "device-phone", "Chrome on Android");
+    const afterRotate = await listSecretChatDeviceKeys(db, chatId);
+    check(
+      afterRotate.length === 3 &&
+        afterRotate.find((k) => k.deviceId === "device-phone")?.publicKey === rotated,
+      "republishing from the same device rotates that device's key without spawning a third row"
+    );
+
+    const current = await listSecretChatKeys(db, chatId);
+    check(
+      current.size === 2 && current.get(phoneOwner.id) !== undefined,
+      "the one-key-per-person view still answers 'which key is this person using now'"
+    );
+
+    // ── Per-device safety numbers ────────────────────────────────────────────
+    const vsPhone = await secretChatSafetyNumber(db, chatId, other.id, {
+      peerDeviceId: "device-phone",
+    });
+    const vsLaptop = await secretChatSafetyNumber(db, chatId, other.id, {
+      peerDeviceId: "device-laptop",
+    });
+    check(
+      vsPhone.state === "ready" && vsLaptop.state === "ready" && vsPhone.digits !== vsLaptop.digits,
+      "each device forms a DIFFERENT number with you — one number cannot honestly stand for both"
+    );
+    check(
+      vsPhone.state === "ready" &&
+        vsPhone.peerDevices.length === 2 &&
+        new Set(vsPhone.peerDevices.map((d) => d.deviceId)).size === 2,
+      "…and the caller is told about every device the other person has"
+    );
+    check(
+      vsPhone.state === "ready" &&
+        vsPhone.peerDevices.every((d) => d.digits.length === 60) &&
+        vsPhone.peerDevices.some((d) => d.deviceLabel === "Firefox on macOS"),
+      "each listed device carries a full number and the name its owner gave it"
+    );
+    check(
+      vsPhone.state === "ready" && vsPhone.peerDeviceId === "device-phone",
+      "asking for a specific device gets that device, not whichever published last"
+    );
+
+    // A stranger still learns nothing.
+    const [outsider] = await db
+      .insert(schema.users)
+      .values({ email: "devout@example.com", username: "devout", name: "Out" } as any)
+      .returning({ id: schema.users.id });
+    const gated = await secretChatSafetyNumber(db, chatId, outsider.id, {
+      peerDeviceId: "device-phone",
+    });
+    check(
+      gated.state === "forbidden",
+      "naming a device does not widen who may read the number — a stranger is still refused"
+    );
+
+    // ── Pins are per device ──────────────────────────────────────────────────
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+    const prevFetch = globalThis.fetch;
+    let askedDevice: string | null = null;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (!/\/api\/secret\//.test(url)) return new Response("nope", { status: 404 });
+      askedDevice = new URL(url, "http://x").searchParams.get("peerDeviceId");
+      const view = await secretChatSafetyNumber(db, chatId, other.id, {
+        ...(askedDevice ? { peerDeviceId: askedDevice } : {}),
+      });
+      return new Response(
+        JSON.stringify({
+          chatId,
+          peerPublicKey: peerKey,
+          fingerprint:
+            view.state === "ready" ? { digits: view.digits, groups: view.groups } : null,
+          keysPublished: view.state === "ready" ? 2 : 0,
+          devices: view.state === "ready" ? view.peerDevices : [],
+          peerDeviceId: view.state === "ready" ? view.peerDeviceId : null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    // The client is `other`, whose own key is peerKey; publish it so the local
+    // keyring has something to derive from.
+    const ringKey = "matchat.secretChatKeys.v1";
+    // The keyring's public half must be the one published in the database for
+    // this user, or the client's derivation and the relay's can never agree and
+    // every check below would read "mismatch" for a reason that has nothing to do
+    // with devices.
+    store.set(
+      ringKey,
+      JSON.stringify({
+        [chatId]: {
+          priv: Buffer.from(
+            await crypto.subtle.exportKey(
+              "pkcs8",
+              ((await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair)
+                .privateKey
+            )
+          ).toString("base64"),
+          pub: peerKey,
+          published: true,
+        },
+      })
+    );
+
+    const { trustSecretIdentity, verifySecretIdentity, readSecretVerification } = await import(
+      "../lib/secret-chat"
+    );
+    const pinnedPhone = await trustSecretIdentity(chatId, "device-phone");
+    check(!!pinnedPhone, "a device can be verified on its own");
+    check(
+      readSecretVerification(chatId, "device-phone")?.fingerprint === pinnedPhone?.fingerprint,
+      "the pin is stored against the device it describes"
+    );
+    check(
+      readSecretVerification(chatId, "device-laptop") === null,
+      "…and trusting their phone does NOT mark their laptop trusted — nobody read that number"
+    );
+
+    const laptopCheck = await verifySecretIdentity(chatId, "device-laptop");
+    check(
+      laptopCheck.state === "match" && laptopCheck.verified === false,
+      "the unverified laptop still matches but is not marked verified, so it keeps asking"
+    );
+    check(askedDevice === "device-laptop", "and the check went to the server about that device specifically");
+
+    globalThis.fetch = prevFetch;
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
   }
 
   section("6. Request validation (400 instead of a Postgres uuid 500)");

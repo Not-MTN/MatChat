@@ -17,6 +17,7 @@
  *     so a message decrypts once per key establishment and never touches disk.
  */
 import type { SecretKeyState } from "./secret-backup";
+import { thisDeviceId, thisDeviceLabel } from "./secret-device";
 import {
   isSecretEnvelope,
   parseSecretEnvelope,
@@ -128,7 +129,14 @@ export async function publishSecretKey(chatId: string): Promise<void> {
   const res = await fetch(`/api/secret/${encodeURIComponent(chatId)}/key`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ publicKey: pub }),
+    // The key is published WITH the device it belongs to. Without that, a second
+    // device overwrites the first — same person, same chat, different key, and
+    // the other side cannot tell a new laptop from an attacker.
+    body: JSON.stringify({
+      publicKey: pub,
+      deviceId: thisDeviceId(),
+      deviceLabel: thisDeviceLabel(),
+    }),
   });
   if (!res.ok) throw new Error(`Key publish failed (${res.status})`);
   markPublished(chatId);
@@ -140,6 +148,16 @@ export interface SecretKeyRelay {
   /** The safety number derived from the two PUBLISHED keys, null until both exist. */
   fingerprint: SafetyNumber | null;
   keysPublished: number;
+  /** Every device the other person has published, each with its own number. */
+  devices: Array<{
+    deviceId: string;
+    deviceLabel: string | null;
+    publicKey: string;
+    digits: string;
+    groups: string[];
+  }>;
+  myDeviceId: string | null;
+  peerDeviceId: string | null;
 }
 
 /**
@@ -150,13 +168,28 @@ export interface SecretKeyRelay {
  * and so the number shown as "on record" is unambiguously the one the server
  * derived from the keys it is relaying, not a second read that could race it.
  */
-export async function fetchSecretKeyRelay(chatId: string): Promise<SecretKeyRelay | null> {
-  const res = await fetch(`/api/secret/${encodeURIComponent(chatId)}/key`, { cache: "no-store" });
+export async function fetchSecretKeyRelay(
+  chatId: string,
+  opts: { peerDeviceId?: string } = {}
+): Promise<SecretKeyRelay | null> {
+  const qs = opts.peerDeviceId ? `?peerDeviceId=${encodeURIComponent(opts.peerDeviceId)}` : "";
+  const res = await fetch(`/api/secret/${encodeURIComponent(chatId)}/key${qs}`, {
+    cache: "no-store",
+  });
   if (!res.ok) return null;
   const data = (await res.json()) as {
     peerPublicKey?: string | null;
     fingerprint?: { digits?: string; groups?: string[] } | null;
     keysPublished?: number;
+    devices?: Array<{
+      deviceId?: string;
+      deviceLabel?: string | null;
+      publicKey?: string;
+      digits?: string;
+      groups?: string[];
+    }>;
+    myDeviceId?: string | null;
+    peerDeviceId?: string | null;
   };
   const digits = data.fingerprint?.digits;
   return {
@@ -169,6 +202,19 @@ export async function fetchSecretKeyRelay(chatId: string): Promise<SecretKeyRela
         }
       : null,
     keysPublished: typeof data.keysPublished === "number" ? data.keysPublished : 0,
+    // Only devices with a usable key and number are kept: a half-published row
+    // in this list would render as a device that cannot be verified.
+    devices: (data.devices ?? [])
+      .filter((d) => !!d.publicKey && !!d.digits && typeof d.deviceId === "string")
+      .map((d) => ({
+        deviceId: d.deviceId as string,
+        deviceLabel: d.deviceLabel ?? null,
+        publicKey: d.publicKey as string,
+        digits: d.digits as string,
+        groups: d.groups?.length ? d.groups : safetyNumberGroups(d.digits as string),
+      })),
+    myDeviceId: data.myDeviceId ?? null,
+    peerDeviceId: data.peerDeviceId ?? null,
   };
 }
 
@@ -489,6 +535,18 @@ export interface SecretVerificationRecord {
   trustedAt: string;
 }
 
+/**
+ * Storage key for one pin.
+ *
+ * Keyed by chat AND peer device, because a pin is a statement about a specific
+ * key pair: "I compared this device's number". Keying it by chat alone would make
+ * trusting their phone silently mark their laptop trusted too, and a laptop the
+ * user never saw a number for is exactly the one that should still be asking.
+ */
+function pinKey(chatId: string, peerDeviceId: string | null): string {
+  return `${chatId}\u0000${peerDeviceId ?? ""}`;
+}
+
 function loadVerifications(): Record<string, SecretVerificationRecord> {
   const raw = storage()?.getItem(VERIFY_KEY);
   if (!raw) return {};
@@ -511,8 +569,21 @@ function loadVerifications(): Record<string, SecretVerificationRecord> {
 }
 
 /** What this device has already trusted for a chat, or null if it never did. */
-export function readSecretVerification(chatId: string): SecretVerificationRecord | null {
-  return loadVerifications()[chatId] ?? null;
+export function readSecretVerification(
+  chatId: string,
+  peerDeviceId: string | null = null
+): SecretVerificationRecord | null {
+  const all = loadVerifications();
+  const pinned = all[pinKey(chatId, peerDeviceId)];
+  if (pinned) return pinned;
+  /*
+   * A pin written before devices existed lives under the bare chat id. It is
+   * honoured only for a key with no device id, which is what those rows carry —
+   * so an existing verified chat stays verified after the upgrade, and a pin is
+   * never stretched to cover a device that did not exist when it was made.
+   */
+  if (peerDeviceId === "" || peerDeviceId === null) return all[chatId] ?? null;
+  return null;
 }
 
 /** This device's own public key for a chat (generating one if needed). */
@@ -557,19 +628,42 @@ export interface SecretIdentityCheck {
   relayed: SafetyNumber | null;
   trusted: SecretVerificationRecord | null;
   peerPublicKey: string | null;
+  /** Which of their devices this check describes. */
+  peerDeviceId: string | null;
+  /** Every device they have published, each with its own number to compare. */
+  devices: Array<{
+    deviceId: string;
+    deviceLabel: string | null;
+    publicKey: string;
+    digits: string;
+    groups: string[];
+  }>;
 }
 
-export async function verifySecretIdentity(chatId: string): Promise<SecretIdentityCheck> {
+export async function verifySecretIdentity(
+  chatId: string,
+  peerDeviceId?: string
+): Promise<SecretIdentityCheck> {
   const pair = await ensureLocalKeyPair(chatId);
   if (!pair.published) await publishSecretKey(chatId).catch(() => {});
 
-  const relay = await fetchSecretKeyRelay(chatId).catch(() => null);
-  const peerPublicKey = relay?.peerPublicKey ?? null;
-  if (peerPublicKey) peerPubCache.set(chatId, peerPublicKey);
+  const relay = await fetchSecretKeyRelay(chatId, {
+    ...(peerDeviceId ? { peerDeviceId } : {}),
+  }).catch(() => null);
+  // Which device we are talking about: the one asked for, else the one the relay
+  // says is current, else no device at all (nothing published yet).
+  const resolvedDeviceId = peerDeviceId ?? relay?.peerDeviceId ?? null;
+  const peerPublicKey =
+    (resolvedDeviceId
+      ? relay?.devices.find((d) => d.deviceId === resolvedDeviceId)?.publicKey
+      : undefined) ??
+    relay?.peerPublicKey ??
+    null;
+  if (peerPublicKey && !peerDeviceId) peerPubCache.set(chatId, peerPublicKey);
 
   const mine = peerPublicKey ? await computeSafetyNumber(chatId, [pair.pub, peerPublicKey]) : null;
   const relayed = relay?.fingerprint ?? null;
-  const trusted = readSecretVerification(chatId);
+  const trusted = readSecretVerification(chatId, resolvedDeviceId);
 
   const state: SecretIdentityCheck["state"] =
     mine && relayed ? (safetyNumbersEqual(mine.digits, relayed.digits) ? "match" : "mismatch") : "waiting";
@@ -581,7 +675,17 @@ export async function verifySecretIdentity(chatId: string): Promise<SecretIdenti
     state === "match" && !!mine && !!trusted && safetyNumbersEqual(mine.digits, trusted.fingerprint);
   const changed = !!mine && !!trusted && !safetyNumbersEqual(mine.digits, trusted.fingerprint);
 
-  return { state, verified, changed, mine, relayed, trusted, peerPublicKey };
+  return {
+    state,
+    verified,
+    changed,
+    mine,
+    relayed,
+    trusted,
+    peerPublicKey,
+    peerDeviceId: resolvedDeviceId,
+    devices: relay?.devices ?? [],
+  };
 }
 
 /**
@@ -593,8 +697,11 @@ export async function verifySecretIdentity(chatId: string): Promise<SecretIdenti
  * makes a later key substitution visible on a chat that was already trusted.
  * Returns null when there is no number to trust yet.
  */
-export async function trustSecretIdentity(chatId: string): Promise<SecretVerificationRecord | null> {
-  const check = await verifySecretIdentity(chatId);
+export async function trustSecretIdentity(
+  chatId: string,
+  peerDeviceId?: string
+): Promise<SecretVerificationRecord | null> {
+  const check = await verifySecretIdentity(chatId, peerDeviceId);
   if (!check.mine || !check.peerPublicKey) return null;
   const record: SecretVerificationRecord = {
     fingerprint: check.mine.digits,
@@ -602,16 +709,32 @@ export async function trustSecretIdentity(chatId: string): Promise<SecretVerific
     trustedAt: new Date().toISOString(),
   };
   const all = loadVerifications();
-  all[chatId] = record;
+  // Stored against the device it describes, so trusting one device leaves the
+  // others asking. The bare chat id is dropped at the same time: keeping both
+  // would let the legacy pin keep answering for a device that has since changed.
+  all[pinKey(chatId, check.peerDeviceId)] = record;
+  delete all[chatId];
   storage()?.setItem(VERIFY_KEY, JSON.stringify(all));
   return record;
 }
 
 /** Drop a pin — used when the counterpart's key legitimately changes. */
-export function untrustSecretIdentity(chatId: string): void {
+export function untrustSecretIdentity(chatId: string, peerDeviceId?: string | null): void {
   const all = loadVerifications();
-  if (!(chatId in all)) return;
-  delete all[chatId];
+  // An explicit device drops only that pin; without one, every pin for the chat
+  // goes, which is what "this conversation needs re-verifying" should mean.
+  const keys =
+    peerDeviceId === undefined
+      ? Object.keys(all).filter((k) => k === chatId || k.startsWith(`${chatId}\u0000`))
+      : [pinKey(chatId, peerDeviceId)];
+  let removed = false;
+  for (const k of keys) {
+    if (k in all) {
+      delete all[k];
+      removed = true;
+    }
+  }
+  if (!removed) return;
   storage()?.setItem(VERIFY_KEY, JSON.stringify(all));
 }
 

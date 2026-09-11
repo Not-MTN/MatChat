@@ -232,6 +232,13 @@
       "when": 1789126726516,
       "tag": "0032_secret_attachment_ratchet",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1789145444111,
+      "tag": "0033_secret_key_per_device",
+      "breakpoints": true
     }
   ]
 }

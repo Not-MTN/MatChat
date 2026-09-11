@@ -86,6 +86,46 @@ export function SecretVerifySheet({
               />
             </div>
 
+            {/*
+              One row per device they have, each with its own number. A pin is a
+              claim about a specific key pair, so trusting their phone must not
+              mark their laptop trusted — a laptop whose number nobody ever read
+              is exactly the one that should still be asking.
+            */}
+            {(data.devices ?? []).length > 1 ? (
+              <section className="mt-3 rounded-xl border border-line bg-pop/60 p-3">
+                <h3 className="text-[12px] font-semibold text-ink">
+                  {peerName}&apos;s devices
+                </h3>
+                <p className="mb-2 text-[11px] text-mist">
+                  Each one is verified on its own.
+                </p>
+                <ul className="space-y-1.5">
+                  {(data.devices ?? []).map((d) => (
+                    <li key={d.deviceId || "legacy"} className="flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
+                        {d.deviceLabel || "A device"}
+                        {d.deviceId === data.peerDeviceId ? (
+                          <span className="ml-1 text-[11px] text-mist">· in use now</span>
+                        ) : null}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] text-mist">
+                        {formatSafetyNumber(d.digits).slice(0, 11)}…
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => trust.mutate(d.deviceId)}
+                        disabled={trust.isPending}
+                        className="shrink-0 rounded-full border border-line px-2 py-1 text-[11px] font-semibold text-mist transition hover:text-ink disabled:opacity-50"
+                      >
+                        Verify
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
             <SecretVerifyQr
               chatId={chatId}
               digits={mine.digits}
@@ -94,7 +134,7 @@ export function SecretVerifySheet({
                 // A matching scan is the comparison the button below asks for, so
                 // it pins the number the same way — but only on a match. A
                 // mismatch or a code from another chat pins nothing.
-                if (!trust.isPending) trust.mutate();
+                if (!trust.isPending) trust.mutate(undefined);
               }}
             />
 
@@ -143,7 +183,7 @@ export function SecretVerifySheet({
                 <button
                   type="button"
                   disabled={trust.isPending || mismatch}
-                  onClick={() => trust.mutate()}
+                  onClick={() => trust.mutate(undefined)}
                   className="flex-1 rounded-full bg-accent px-4 py-2 text-[13px] font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
                 >
                   {trust.isPending ? "Trusting…" : "We compared them — trust this number"}

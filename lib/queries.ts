@@ -1365,14 +1365,74 @@ export async function isSecretChat(db: Db, chatId: string): Promise<boolean> {
  * is public by definition — this write is an upsert on the composite primary
  * key, so a re-publish (new device, rotated key) overwrites rather than stacks.
  */
-export async function upsertSecretKey(db: Db, chatId: string, userId: string, publicKey: string): Promise<void> {
+/** One published key, with the device it belongs to. */
+export type SecretDeviceKey = {
+  userId: string;
+  /** Empty string for keys published before devices existed. */
+  deviceId: string;
+  deviceLabel: string | null;
+  publicKey: string;
+  updatedAt: string;
+};
+
+/**
+ * Publish (or refresh) one DEVICE's key for a chat.
+ *
+ * The conflict target includes the device id, so a second device adds a key
+ * instead of overwriting the first. That overwrite is what made a new laptop look
+ * like an identity change: same person, same chat, different key, and the other
+ * side had no way to tell a new device from an attacker.
+ *
+ * `deviceId` defaults to the empty string so callers that predate devices keep
+ * working and their rows read as "the one device this person had".
+ */
+export async function upsertSecretKey(
+  db: Db,
+  chatId: string,
+  userId: string,
+  publicKey: string,
+  deviceId = "",
+  deviceLabel?: string | null
+): Promise<void> {
   await db
     .insert(secretChatKeys)
-    .values({ chatId, userId, publicKey, updatedAt: new Date() })
+    .values({
+      chatId,
+      userId,
+      publicKey,
+      deviceId,
+      deviceLabel: deviceLabel ?? null,
+      updatedAt: new Date(),
+    })
     .onConflictDoUpdate({
-      target: [secretChatKeys.chatId, secretChatKeys.userId],
-      set: { publicKey, updatedAt: new Date() },
+      target: [secretChatKeys.chatId, secretChatKeys.userId, secretChatKeys.deviceId],
+      set: {
+        publicKey,
+        updatedAt: new Date(),
+        // A device that renames itself republishes; a null label here would wipe
+        // a name the user chose, so an absent label leaves the stored one alone.
+        ...(deviceLabel !== undefined ? { deviceLabel } : {}),
+      },
     });
+}
+
+/** Every published key in the chat, one per device, newest first. */
+export async function listSecretChatDeviceKeys(
+  db: Db,
+  chatId: string
+): Promise<SecretDeviceKey[]> {
+  const rows = await db
+    .select({
+      userId: secretChatKeys.userId,
+      deviceId: secretChatKeys.deviceId,
+      deviceLabel: secretChatKeys.deviceLabel,
+      publicKey: secretChatKeys.publicKey,
+      updatedAt: secretChatKeys.updatedAt,
+    })
+    .from(secretChatKeys)
+    .where(eq(secretChatKeys.chatId, chatId))
+    .orderBy(desc(secretChatKeys.updatedAt));
+  return rows.map((r) => ({ ...r, updatedAt: r.updatedAt.toISOString() }));
 }
 
 /**
@@ -1381,14 +1441,19 @@ export async function upsertSecretKey(db: Db, chatId: string, userId: string, pu
  * Callers must have checked membership first; the response only carries public
  * keys, which is all a client needs to derive the shared AES key.
  */
+/**
+ * The current key of each participant, keyed by user id.
+ *
+ * With several devices per person this is deliberately lossy — it answers "which
+ * key is this person using now", newest first, which is what the pre-device
+ * callers all want. Anything that needs to address a specific device uses
+ * listSecretChatDeviceKeys.
+ */
 export async function listSecretChatKeys(db: Db, chatId: string): Promise<Map<string, string>> {
-  const rows = await db
-    .select({ userId: secretChatKeys.userId, publicKey: secretChatKeys.publicKey })
-    .from(secretChatKeys)
-    .where(eq(secretChatKeys.chatId, chatId));
-
+  const rows = await listSecretChatDeviceKeys(db, chatId);
   const out = new Map<string, string>();
-  for (const r of rows) out.set(r.userId, r.publicKey);
+  // Already newest-first, so the first key seen for a user is the current one.
+  for (const r of rows) if (!out.has(r.userId)) out.set(r.userId, r.publicKey);
   return out;
 }
 
@@ -1407,7 +1472,28 @@ export type SecretSafetyNumberView =
   | { state: "missing" }
   | { state: "forbidden" }
   | { state: "pending"; published: number; participants: number }
-  | { state: "ready"; digits: string; groups: string[]; keys: Record<string, string> };
+  | {
+      state: "ready";
+      digits: string;
+      groups: string[];
+      keys: Record<string, string>;
+      /** Which device on each side this number describes. */
+      myDeviceId: string;
+      peerDeviceId: string;
+      /**
+       * Every device the OTHER person has published, each with the number it
+       * forms against the caller's current device. Verification is per device:
+       * trusting their phone says nothing about their laptop, and a number that
+       * quietly covered both would be a number nobody actually compared.
+       */
+      peerDevices: Array<{
+        deviceId: string;
+        deviceLabel: string | null;
+        publicKey: string;
+        digits: string;
+        groups: string[];
+      }>;
+    };
 
 /**
  * The safety number of a secret chat, participant-gated.
@@ -1426,26 +1512,68 @@ export type SecretSafetyNumberView =
 export async function secretChatSafetyNumber(
   db: Db,
   chatId: string,
-  userId: string
+  userId: string,
+  opts: { myDeviceId?: string; peerDeviceId?: string } = {}
 ): Promise<SecretSafetyNumberView> {
   if (!(await isSecretChat(db, chatId))) return { state: "missing" };
   if (!(await isParticipant(db, chatId, userId))) return { state: "forbidden" };
 
-  const keys = await listSecretChatKeys(db, chatId);
+  const all = await listSecretChatDeviceKeys(db, chatId);
   const [countRow] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(chatParticipants)
     .where(eq(chatParticipants.chatId, chatId));
   const participants = countRow?.n ?? 0;
-  if (keys.size !== 2) return { state: "pending", published: keys.size, participants };
 
-  const number = await computeSafetyNumber(chatId, Array.from(keys.values()));
-  if (!number) return { state: "pending", published: keys.size, participants };
+  const mine = all.filter((k) => k.userId === userId);
+  const theirs = all.filter((k) => k.userId !== userId);
+  if (mine.length === 0 || theirs.length === 0) {
+    return { state: "pending", published: all.length, participants };
+  }
+
+  // Newest first, so "the current one" is the first match; an explicit device id
+  // always wins, which is how the UI verifies a specific laptop rather than
+  // whichever device happens to have published last.
+  const pick = (list: SecretDeviceKey[], wanted?: string) =>
+    (wanted ? list.find((k) => k.deviceId === wanted) : undefined) ?? list[0];
+  const my = pick(mine, opts.myDeviceId);
+  const peer = pick(theirs, opts.peerDeviceId);
+  if (!my || !peer) return { state: "pending", published: all.length, participants };
+
+  const number = await computeSafetyNumber(chatId, [my.publicKey, peer.publicKey]);
+  if (!number) return { state: "pending", published: all.length, participants };
+
+  // One number per device they have. Computed here rather than on the client so
+  // the two halves of the comparison the UI shows are derived the same way.
+  const peerDevices: Array<{
+    deviceId: string;
+    deviceLabel: string | null;
+    publicKey: string;
+    digits: string;
+    groups: string[];
+  }> = [];
+  for (const d of theirs) {
+    const n = await computeSafetyNumber(chatId, [my.publicKey, d.publicKey]);
+    if (!n) continue;
+    peerDevices.push({
+      deviceId: d.deviceId,
+      deviceLabel: d.deviceLabel,
+      publicKey: d.publicKey,
+      digits: n.digits,
+      groups: n.groups,
+    });
+  }
+
   return {
     state: "ready",
     digits: number.digits,
     groups: number.groups,
-    keys: Object.fromEntries(keys),
+    keys: Object.fromEntries(
+      all.map((k) => [k.userId, k.publicKey] as const)
+    ),
+    myDeviceId: my.deviceId,
+    peerDeviceId: peer.deviceId,
+    peerDevices,
   };
 }
 

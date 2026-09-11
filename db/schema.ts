@@ -1121,11 +1121,28 @@ export const secretChatKeys = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     /** The X25519 public key, base64 of the 32 raw bytes. Public, not secret. */
     publicKey: text("public_key").notNull(),
+    /**
+     * Which device this key belongs to.
+     *
+     * A person has several devices and each one has its own key pair, because a
+     * key that a phone shares with a laptop is a key a compromised phone can
+     * hand over on the laptop's behalf. The id is generated per browser profile
+     * (see lib/secret-device.ts) and is not a secret — it labels a public key
+     * that is already public.
+     *
+     * Rows written before devices existed carry the empty string, and are treated
+     * as "the one device this person had".
+     */
+    deviceId: text("device_id").default("").notNull(),
+    /** Human-readable name for the device, for the verification list. */
+    deviceLabel: text("device_label"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => ({
-    pk: primaryKey({ columns: [table.chatId, table.userId] }),
+    /** One key per DEVICE per chat, not one per person: see deviceId above. */
+    pk: primaryKey({ columns: [table.chatId, table.userId, table.deviceId] }),
     userIdx: index("secret_chat_keys_user_idx").on(table.userId),
+    chatIdx: index("secret_chat_keys_chat_idx").on(table.chatId),
   })
 );

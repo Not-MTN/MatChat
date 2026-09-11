@@ -123,6 +123,24 @@ async function main() {
   /** flush pending microtasks (the loader resolves through several awaits). */
   const flush = () => new Promise<void>((r) => setTimeout(r, 0));
 
+  /**
+   * Drive the queue until a condition holds, or give up.
+   *
+   * Anything that goes through a dynamic import, a fetch and a crypto call
+   * resolves over more turns than a fixed pair of ticks can cover — and the
+   * first of those in a process also pays for module resolution, so a
+   * hard-coded number of flushes is a guess that happens to pass on the second
+   * render and fails on the first.
+   */
+  const until = async (cond: () => boolean, tries = 200) => {
+    for (let i = 0; i < tries && !cond(); i++) {
+      await act(async () => {
+        await flush();
+      });
+    }
+    return cond();
+  };
+
   // ══ 1. POPOVER SCROLL HANDLING ═══════════════════════════════════════════════
   section("1. Popover scroll handling (the emoji picker bug)");
 
@@ -5103,15 +5121,22 @@ async function main() {
       messageList.includes("!secret ? <LinkPreviewCards") || /!secret && message\.content \? <LinkPreviewCards/.test(messageList),
       "link previews are suppressed in secret chats (no URL leaves the device)"
     );
-    // The composer offers no attachment or recording path in a secret chat.
+    // Files are no longer refused in a secret chat — they are sealed on the
+    // device first (section 37 tests that path end to end). What is still refused
+    // is hosted media, because a sticker or GIF is somebody else's URL and there
+    // are no bytes here to seal.
     check(
-      /!isSecret && \(\s*<button\s+ref=\{attachBtnRef\}/.test(chatWindow) &&
-        /!isSecret && \(\s*<button\s+type=\"button\"/.test(chatWindow),
-      "a secret chat hides the attach button and the voice/video recorder"
+      !/!isSecret && \(\s*<button\s+ref=\{attachBtnRef\}/.test(chatWindow) &&
+        !/!isSecret && \(\s*<button\s+type=\"button\"/.test(chatWindow),
+      "a secret chat offers the attach button and the recorder: bytes get sealed, not refused"
     );
     check(
-      chatWindow.includes("if (isSecret) return;") || chatWindow.includes("Secret chats only support text messages"),
-      "a secret chat refuses pasted files and hosted stickers/GIFs"
+      chatWindow.includes("Secret chats can't send hosted stickers or GIFs"),
+      "…and still refuses hosted stickers and GIFs, which are URLs rather than bytes"
+    );
+    check(
+      !/if \(isSecret\) return;/.test(chatWindow),
+      "pasting a file into a secret chat stages it like a picked one"
     );
     // The message ⋯ menu and the bulk bar hide forward/edit for secret chats.
     check(
@@ -5194,23 +5219,6 @@ async function main() {
     const expectedMine = await computeSafetyNumber(chatId, [myPub, peerPub]);
     const impostorNumber = await computeSafetyNumber(chatId, [myPub, impostorPub]);
     check(!!expectedMine && !!impostorNumber, "the harness can derive both numbers it needs");
-
-    /**
-     * Drive the queue until a condition holds, or give up.
-     *
-     * The identity query goes through a dynamic import, a fetch, a keyring read
-     * and twelve SHA-256 calls; the first of those in a process also pays for
-     * module resolution, so a fixed pair of macrotask ticks is not a wait, it is
-     * a guess that happens to pass on the second render.
-     */
-    const until = async (cond: () => boolean, tries = 100) => {
-      for (let i = 0; i < tries && !cond(); i++) {
-        await act(async () => {
-          await flush();
-        });
-      }
-      return cond();
-    };
 
     const openSheet = async () => {
       const view = await render(
@@ -5366,6 +5374,397 @@ async function main() {
 
     g.fetch = sectionFetch;
     g.localStorage = prevStorage;
+  }
+
+  // ══ 37. SECRET-CHAT ATTACHMENTS IN THE UI ════════════════════════════════════
+  // A secret chat's file is ciphertext in storage, so the rule that matters here
+  // is narrow and absolute: no renderer may ever be handed the storage URL. The
+  // bytes are downloaded, opened on the device, and only the plaintext reaches an
+  // <img>. These checks render the real component tree with a real keyring, a
+  // real seal produced by the real client module, and a fetch that serves the
+  // ciphertext — then look at what the DOM ended up pointing at.
+  section("37. Secret-chat attachments: decrypted bytes reach the renderer, never the ciphertext");
+  {
+    const { MessageAttachments } = await import("../components/chat/MessageMedia");
+    const { SecretChatProvider } = await import("../components/chat/secret-media");
+    const { encryptSecretFile, ensureLocalKeyPair, publishSecretKey, invalidateSecretSession } =
+      await import("../lib/secret-chat");
+    const { buildSecretAttachmentEnvelope } = await import("../lib/secret-attachment");
+
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "22222222-2222-4222-8222-222222222222";
+    const RING = "matchat.secretChatKeys.v1";
+    /** Which URL serves the file, and what it serves; the failure case rewrites both. */
+    let fileUrl = "/api/files/attachments/photo/secret.png";
+    let fileBytes: Uint8Array = new Uint8Array();
+    /** The two published public keys, filled in once both keyrings exist. */
+    let pubA = "";
+    let pubB = "";
+
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const newPair = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+
+    // Two devices, one chat: A is this browser, B is the person who sent the file.
+    const mine = await newPair();
+    dom.window.localStorage.setItem(
+      RING,
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", mine.privateKey)),
+          pub: b64(await crypto.subtle.exportKey("raw", mine.publicKey)),
+          published: false,
+        },
+      })
+    );
+    await ensureLocalKeyPair(chatId);
+    const ringA = dom.window.localStorage.getItem(RING) ?? "";
+    let device = "alice";
+    const sectionFetch = g.fetch;
+    g.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const keyMatch = /\/api\/secret\/([^/]+)\/key/.exec(url);
+      if (keyMatch) {
+        // The relay answers with the OTHER device's key, like the real one does.
+        // The keys come from the two keyrings actually in play: device B's was
+        // generated by the module, not by this harness.
+        const peerPub = device === "alice" ? pubB : pubA;
+        return new Response(
+          JSON.stringify({ chatId, peerPublicKey: peerPub, fingerprint: null, keysPublished: 2 }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/files/")) {
+        return new Response(fileBytes.slice(), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(fileBytes.byteLength),
+          },
+        });
+      }
+      return new Response("nope", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    await publishSecretKey(chatId);
+
+    dom.window.localStorage.removeItem(RING);
+    device = "bob";
+    await ensureLocalKeyPair(chatId);
+    const ringB = dom.window.localStorage.getItem(RING) ?? "";
+    await publishSecretKey(chatId);
+    pubA = (JSON.parse(ringA) as Record<string, { pub: string }>)[chatId].pub;
+    pubB = (JSON.parse(ringB) as Record<string, { pub: string }>)[chatId].pub;
+    check(ringA !== ringB && pubA !== pubB, "the two devices hold different keys for the chat");
+
+    // The sender's device seals the file. Same shared key, other side of it.
+    dom.window.localStorage.setItem(RING, ringB);
+    invalidateSecretSession(chatId);
+    const plainBytes = new TextEncoder().encode("\u0089PNG secret pixels \u0000\u0001\u0002");
+    const sealed = await encryptSecretFile(chatId, plainBytes);
+    const cipherBytes = sealed.ciphertext;
+    fileBytes = cipherBytes;
+    check(
+      cipherBytes.byteLength === plainBytes.byteLength + 16,
+      "the file the server would receive is the plaintext plus a tag",
+      `${cipherBytes.byteLength} bytes`
+    );
+
+    // Back to this device, which is the one about to render the message.
+    dom.window.localStorage.setItem(RING, ringA);
+    device = "alice";
+    invalidateSecretSession(chatId);
+
+    // Capture what the loader hands to a renderer: this is the whole assertion.
+    const madeBlobs: Blob[] = [];
+    const capture = (blob: Blob) => {
+      madeBlobs.push(blob);
+      return `blob:secret-${madeBlobs.length}`;
+    };
+    for (const target of [globalThis, dom.window]) {
+      const U = (target as { URL?: typeof URL }).URL ?? (globalThis as typeof globalThis).URL;
+      (U as unknown as { createObjectURL: (b: Blob) => string }).createObjectURL = capture;
+    }
+
+    const attachment = (id: string, url: string) => ({
+      id,
+      type: "photo",
+      url,
+      key: "attachments/photo/secret.png",
+      filename: "plan.png",
+      size: cipherBytes.byteLength,
+      mimeType: "image/png",
+      width: 8,
+      height: 8,
+      duration: null,
+      enc: buildSecretAttachmentEnvelope(sealed.iv, cipherBytes.byteLength),
+    });
+
+    const renderPhoto = async (id: string, url: string) => {
+      const view = await render(
+        withProviders(
+          el(
+            SecretChatProvider,
+            { chatId },
+            el(MessageAttachments, { attachments: [attachment(id, url)] as never, mine: false })
+          )
+        )
+      );
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      return view;
+    };
+
+    // ── The honest case: ciphertext in, plaintext on screen ──────────────────
+    const good = await renderPhoto("a-good", fileUrl);
+    const goodImg = () => good.host.querySelector("img") as HTMLImageElement | null;
+    await until(() => (goodImg()?.getAttribute("src") ?? "").startsWith("blob:"));
+    check(
+      (goodImg()?.getAttribute("src") ?? "").startsWith("blob:"),
+      "a secret photo is rendered from a local object URL, not from storage"
+    );
+    check(
+      !good.host.innerHTML.includes("/api/files/attachments/photo/secret.png"),
+      "the ciphertext URL never reaches the DOM"
+    );
+    const rendered = madeBlobs.length ? new Uint8Array(await madeBlobs[madeBlobs.length - 1].arrayBuffer()) : null;
+    check(
+      !!rendered && Buffer.from(rendered).equals(Buffer.from(plainBytes)),
+      "…and the bytes behind that URL are the decrypted file, not the ciphertext",
+      rendered ? `${rendered.byteLength} bytes` : "nothing was rendered"
+    );
+    check(
+      madeBlobs.every((b) => b.type === "image/png"),
+      "the opened file keeps its real mime type — the stored one was a sniff of noise"
+    );
+    await act(async () => {
+      good.root.unmount();
+    });
+
+    // ── The failure case: the bytes will not authenticate ────────────────────
+    fileUrl = "/api/files/attachments/photo/secret-broken.png";
+    const junk = new Uint8Array(cipherBytes);
+    junk[4] = junk[4] ^ 0xff;
+    fileBytes = junk;
+    const before = madeBlobs.length;
+    const broken = await renderPhoto("a-broken", fileUrl);
+    await until(() => (broken.host.textContent ?? "").includes("tap to retry"));
+    check(
+      (broken.host.textContent ?? "").includes("tap to retry") && !broken.host.querySelector("img"),
+      "a file this device cannot open shows a retry instead of a broken image"
+    );
+    check(
+      !broken.host.innerHTML.includes("/api/files/attachments/photo/secret-broken.png"),
+      "…and still never points a renderer at the ciphertext"
+    );
+    check(madeBlobs.length === before, "nothing was handed to a renderer on the way");
+    await act(async () => {
+      broken.root.unmount();
+    });
+
+    // ── An ordinary attachment is untouched by all of this ───────────────────
+    fileBytes = new TextEncoder().encode("plain-bytes");
+    const plain = await render(
+      withProviders(
+        el(
+          SecretChatProvider,
+          { chatId: null },
+          el(MessageAttachments, {
+            attachments: [{ ...attachment("a-plain", "/api/files/attachments/photo/open.png"), enc: null }] as never,
+            mine: false,
+          })
+        )
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    check(
+      (plain.host.querySelector("img")?.getAttribute("src") ?? "") ===
+        "/api/files/attachments/photo/open.png",
+      "a chat that is not secret still renders straight from its URL"
+    );
+    await act(async () => {
+      plain.root.unmount();
+    });
+
+    // ── And the upload side is sealed before the bytes leave the device ──────
+    const uploads = readFileSync("components/chat/use-chat-uploads.ts", "utf8");
+    check(
+      uploads.includes("sealSecretFileForUpload(chatId, file)") &&
+        uploads.includes("uploadFile(payload.file, opts)"),
+      "the upload path hands storage the sealed file, and only that"
+    );
+    check(
+      uploads.includes("secret ? await uploadSecretFile(f, uploadOpts) : await uploadFile(f, uploadOpts)"),
+      "…and every other chat uploads the file the user actually picked"
+    );
+    const media = readFileSync("components/chat/MessageMedia.tsx", "utf8");
+    check(
+      media.includes("isEncryptedAttachment(a)") && !/<img\s+src=\{a\.url\}\s+alt=\{a\.filename \?\? "Photo"\}/.test(media),
+      "a photo bubble asks whether the file is sealed before it writes a src"
+    );
+    const loader = readFileSync("components/chat/media-loader.ts", "utf8");
+    check(
+      loader.includes("const out = transform ? await transform.run(raw) : raw;") &&
+        loader.includes("store(key, blobUrl, out.size)"),
+      "the loader caches the OPENED bytes, so a ciphertext never becomes an object URL"
+    );
+
+    g.fetch = sectionFetch;
+    g.localStorage = prevStorage;
+  }
+
+  // ══ 38. SELF-DESTRUCTING SECRET TEXT ════════════════════════════════════════
+  // The clock is the server's; what the UI owns is three small promises: the
+  // countdown is visible while the words are on screen, looking at a message is
+  // what starts it (and looking at your own is not), and at zero the bubble goes
+  // away instead of sitting there reading "0s" over text that is already gone.
+  section("38. Self-destructing secret text: visible countdown, clock starts on sight, gone at zero");
+  {
+    const { MessageGroup } = await import("../components/chat/MessageList");
+    type Row = Parameters<typeof MessageGroup>[0]["messages"][number];
+    const noop = () => {};
+    const base = {
+      chatId: "c1",
+      editedAt: null,
+      deletedAt: null,
+      pinnedAt: null,
+      replyToId: null,
+      replyTo: null,
+      attachments: [],
+      reactions: [],
+      viewCount: null,
+      timedSeconds: null,
+      timedOpenedAt: null,
+      forwardedFrom: null,
+      forwardedFromName: null,
+      isForwarded: false,
+      senderName: "Demo",
+      senderUsername: "demo",
+      senderImage: null,
+      createdAt: new Date().toISOString(),
+    };
+    const row = (over: Record<string, unknown>): Row =>
+      ({ id: "burn1", senderId: "u1", content: "the ledger is in the safe", type: "text", ...base, ...over }) as unknown as Row;
+
+    const started: string[] = [];
+    const expired: string[] = [];
+    const props = (messages: Row[]) =>
+      ({
+        messages,
+        currentUserId: "u1",
+        showAvatars: true,
+        memberUsernames: new Set<string>(["demo"]),
+        onMention: noop,
+        onHashtag: noop,
+        selectable: false,
+        selectedIds: new Set<string>(),
+        onToggleSelect: noop,
+        onToggleReactionPicker: noop,
+        onToggleMoreMenu: noop,
+        onReact: noop,
+        onJumpToMessage: noop,
+        onRetryMessage: noop,
+        showActions: false,
+        secret: true,
+        onStartTimed: (id: string) => started.push(id),
+        onTimedExpired: () => expired.push("gone"),
+      }) as unknown as React.ComponentProps<typeof MessageGroup>;
+
+    const renderRows = async (messages: Row[]) => {
+      const view = await render(withProviders(el(MessageGroup, props(messages))));
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      return view;
+    };
+
+    // ── The recipient, clock already running: a countdown they can see ───────
+    const live = await renderRows([
+      row({ senderId: "them", timedSeconds: 30, timedOpenedAt: new Date().toISOString() }),
+    ]);
+    const countdown = live.host.querySelector("[data-timed-countdown]");
+    check(
+      !!countdown && /^\d+s$/.test((countdown.textContent ?? "").trim()),
+      "a self-destructing message shows how many seconds it has left",
+      countdown?.textContent ?? "no countdown"
+    );
+    check(
+      (live.host.textContent ?? "").includes("the ledger is in the safe"),
+      "…next to the words it is counting down"
+    );
+    check(started.length === 0, "a message whose clock is already running does not ask to start another");
+    await act(async () => {
+      live.root.unmount();
+    });
+
+    // ── The recipient, clock not yet started: looking at it starts it ────────
+    started.length = 0;
+    const firstLook = await renderRows([row({ senderId: "them", timedSeconds: 30 })]);
+    check(
+      started.length === 1 && started[0] === "burn1",
+      "the first look at a self-destructing message is what starts its clock"
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    check(started.length === 1, "…and it asks once, not on every re-render or poll");
+    await act(async () => {
+      firstLook.root.unmount();
+    });
+
+    // ── The sender's own copy: no clock, and no request to start one ─────────
+    started.length = 0;
+    const senderView = await renderRows([row({ timedSeconds: 30 })]);
+    check(
+      started.length === 0,
+      "reading what you wrote never starts the countdown — that window belongs to the recipient"
+    );
+    check(
+      (senderView.host.textContent ?? "").includes("Timer starts when they view it"),
+      "…and says so, rather than showing a clock that is not running"
+    );
+    await act(async () => {
+      senderView.root.unmount();
+    });
+
+    // ── Zero: the bubble asks to be removed instead of lingering ─────────────
+    const dead = await renderRows([
+      row({
+        senderId: "them",
+        timedSeconds: 1,
+        timedOpenedAt: new Date(Date.now() - 10_000).toISOString(),
+      }),
+    ]);
+    await until(() => expired.length > 0);
+    check(expired.length > 0, "when the countdown reaches zero the message is dropped, not left reading 0s");
+    await act(async () => {
+      dead.root.unmount();
+    });
+
+    // ── And an ordinary chat gets no timer affordance at all ─────────────────
+    const winSrc = readFileSync(
+      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
+      "utf8"
+    );
+    check(
+      /\{isSecret \? \(\s*\/\*\s*One tap arms the shortest timer/.test(winSrc) ||
+        (winSrc.includes("{isSecret ? (") && winSrc.includes("Send a self-destructing message")),
+      "the composer offers a self-destruct timer only in a secret chat"
+    );
+    check(
+      winSrc.includes("secretTimer != null && attachments.length === 0 ? { timedSeconds: secretTimer }"),
+      "…and a timer is consumed by one send, not left armed for the next message"
+    );
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

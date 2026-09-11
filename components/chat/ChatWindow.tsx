@@ -27,7 +27,7 @@ import {
 import {
   MAX_MESSAGE_LENGTH,
   MAX_MESSAGES_PER_PAGE,
-  maxBytesFor,
+  TIMED_MEDIA_OPTIONS,
   } from "@/lib/constants";
 import { QUICK_REACTIONS } from "@/lib/emoji-data";
 import { Avatar } from "@/components/ui/Avatar";
@@ -71,39 +71,22 @@ import {
   Send,
   Smile,
   Spinner,
+  TimerIcon,
   TrashIcon,
   Video,
   VideoIcon,
   XMini,
   } from "./icons";
 
-import {
-  RecorderBar,
-  type RecordingMode,
-} from "./RecorderBar";
+import { RecorderBar } from "./RecorderBar";
 import { usePrefs } from "@/components/providers";
-import {
-  compressImage,
-  fetchUploadLimits,
-  formatLimit,
-  probeFile,
-  uploadFile,
-  type UploadKind,
-  type UploadMeta,
-} from "./uploads";
+import { type UploadMeta } from "./uploads";
+import { useChatUploads } from "./use-chat-uploads";
 import { useTimedOpen } from "./use-timed-open";
 import { useRecorderHold } from "./use-recorder-hold";
 import { establishSecretSession, encryptSecretText } from "@/lib/secret-chat";
+import { SecretChatProvider } from "./secret-media";
 import { useSecretChatSession } from "@/lib/chat-queries";
-
-/** What is currently being uploaded, shown as a progress strip in the composer. */
-interface MediaProgress {
-  label: string;
-  index: number;
-  total: number;
-  /** 0..1 of the current file. */
-  fraction: number;
-}
 
 export function ChatWindow({
   chatId,
@@ -160,7 +143,7 @@ export function ChatWindow({
   const markRead = useMarkChatRead();
   // Download-before-open for timed media: prepare (reveal, clock idle) →
   // download the whole file with live progress → confirm (clock starts).
-  const { timedOpening, openTimedFlow, expireTimedLocally } = useTimedOpen(
+  const { timedOpening, openTimedFlow, expireTimedLocally, startTimedClock } = useTimedOpen(
     chatId,
     messages
   );
@@ -223,11 +206,16 @@ export function ChatWindow({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
   const attachBtnRef = useRef<HTMLButtonElement>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
-  const docInputRef = useRef<HTMLInputElement>(null);
-  const musicInputRef = useRef<HTMLInputElement>(null);
-  const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
-  const sendingMedia = mediaProgress !== null;
+  /**
+   * Self-destruct timer for the next message in a SECRET chat, in seconds, or
+   * null for a message that stays.
+   *
+   * Timed media already had its own toggle in the attachment composer; this is
+   * the same clock applied to the words. It is offered only here because it is
+   * only honest here — in an ordinary chat the text is stored in the clear, so a
+   * countdown would be theatre, and the send route refuses it.
+   */
+  const [secretTimer, setSecretTimer] = useState<number | null>(null);
   const [editing, setEditing] = useState<MessageRow | null>(null);
 
   const [atBottom, setAtBottom] = useState(true);
@@ -237,12 +225,6 @@ export function ChatWindow({
   const [editHistoryFor, setEditHistoryFor] = useState<MessageRow | null>(null);
   /** Index of the highlighted row in the @mention autocomplete. */
   const [mentionIndex, setMentionIndex] = useState(0);
-  /** Files picked but not yet sent, awaiting an optional caption. */
-  const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
-  const [pendingKind, setPendingKind] = useState<UploadKind | undefined>(undefined);
-  const [pendingCaption, setPendingCaption] = useState("");
-  /** Seconds a staged single media item should self-destruct after first open. */
-  const [pendingTimed, setPendingTimed] = useState<number | null>(null);
   /** True while a file is being dragged over the thread. */
   const [dragging, setDragging] = useState(false);
 
@@ -632,18 +614,30 @@ export function ChatWindow({
     setDraft("");
     setReplyTo(null);
     setDraftAttachments([]);
+    setSecretTimer(null);
     closeAllPopovers();
 
     if (isSecret) {
       // Encrypt here, on the device, immediately before the send: the server
       // only ever receives the envelope, and the optimistic row carries the
-      // words (secretText) so the bubble paints instantly.
+      // words (secretText) so the bubble paints instantly. Any attachments were
+      // sealed when they were uploaded, so they ride along as they are.
       void (async () => {
         try {
           await establishSecretSession(chatId);
-          const envelope = await encryptSecretText(chatId, content);
+          const envelope = content ? await encryptSecretText(chatId, content) : null;
           sendMessage.mutate(
-            { content: envelope, secretText: content, replyToId: replyTo?.id ?? null, clientKey },
+            {
+              ...(envelope ? { content: envelope, secretText: content } : {}),
+              ...(attachments.length
+                ? { type: attachments[0].type, attachments }
+                : {}),
+              // A timer is per message, not a mode: it is consumed by this send
+              // and the composer goes back to "stays" for the next one.
+              ...(secretTimer != null && attachments.length === 0 ? { timedSeconds: secretTimer } : {}),
+              replyToId: replyTo?.id ?? null,
+              clientKey,
+            },
             {
               onSuccess: () => {
                 sendAttempt.current = null;
@@ -766,6 +760,42 @@ export function ChatWindow({
     (attachments: UploadMeta[], caption = "", timedSeconds: number | null = null) => {
       if (!attachments.length) return;
       const first = attachments[0];
+      if (isSecret) {
+        // The BYTES were sealed at upload time; the caption is sealed here, on
+        // the device, immediately before the send. A photo with no caption sends
+        // no `content` at all rather than an envelope around an empty string.
+        void (async () => {
+          try {
+            await establishSecretSession(chatId);
+            const words = caption.trim();
+            const envelope = words ? await encryptSecretText(chatId, words) : null;
+            sendMessage.mutate(
+              {
+                ...(envelope ? { content: envelope, secretText: words } : {}),
+                replyToId: replyTo?.id ?? null,
+                type: first.type,
+                attachments,
+                ...(timedSeconds != null ? { timedSeconds } : {}),
+                clientKey: crypto.randomUUID(),
+              },
+              {
+                onSuccess: () => {
+                  setDraft("");
+                  setReplyTo(null);
+                  setEditing(null);
+                  closeAllPopovers();
+                  requestAnimationFrame(stickToBottom);
+                },
+                onError: (err) => console.error("secret media send failed:", err),
+              }
+            );
+          } catch (err) {
+            console.error(err);
+            toast((err as Error)?.message || "Couldn't encrypt the message");
+          }
+        })();
+        return;
+      }
       sendMessage.mutate(
         {
           content: caption.trim(),
@@ -794,7 +824,7 @@ export function ChatWindow({
         }
       );
     },
-    [sendMessage, replyTo, closeAllPopovers, stickToBottom]
+    [sendMessage, replyTo, closeAllPopovers, stickToBottom, isSecret, chatId]
   );
 
   /**
@@ -803,7 +833,7 @@ export function ChatWindow({
    */
   const sendSticker = useCallback((pick: StickerPick) => {
     if (isSecret) {
-      toast("Secret chats only support text messages");
+      toast("Secret chats can't send hosted stickers or GIFs");
       return;
     }
     sendMedia([{
@@ -820,7 +850,7 @@ export function ChatWindow({
 
   const sendGif = useCallback((pick: GifPick) => {
     if (isSecret) {
-      toast("Secret chats only support text messages");
+      toast("Secret chats can't send hosted stickers or GIFs");
       return;
     }
     sendMedia([{
@@ -835,147 +865,45 @@ export function ChatWindow({
     }]);
   }, [sendMedia, isSecret]);
 
-  /** Reject files the active storage backend cannot take, before uploading them. */
-  const checkSizes = async (files: File[], kind?: UploadKind): Promise<File[]> => {
-    const limits = await fetchUploadLimits();
-    const allowed: File[] = [];
-    for (const file of files) {
-      const effective = kind ?? (file.type.startsWith("image/") ? "photo"
-        : file.type.startsWith("video/") ? "video"
-        : file.type.startsWith("audio/") ? "audio"
-        : "document");
-      const limit = limits[effective] ?? maxBytesFor(effective);
-      if (file.size > limit) {
-        toast(`${file.name} is too large`, {
-          description: `Max ${formatLimit(limit)} for this type.`,
-        });
-        continue;
-      }
-      allowed.push(file);
-    }
-    return allowed;
-  };
-
-  /**
-   * Stage picked files instead of sending them straight away.
-   *
-   * Previously choosing a photo uploaded and sent it in one motion, so there
-   * was no way to add a caption and no chance to back out after picking the
-   * wrong file. The confirm step is where both of those live.
+  /*
+   * Everything that gets bytes into storage: picking, size checks, photo
+   * shrinking, sealing for a secret chat, the upload itself and its progress,
+   * and where the result goes (a send for timed media and voice notes, the
+   * composer for everything else). See use-chat-uploads.ts.
    */
-  const stageFiles = async (files: File[], kind?: UploadKind) => {
-    const list = (await checkSizes(Array.from(files), kind)).filter((f) => f.size > 0);
-    if (!list.length) return;
-    setPendingKind(kind);
-    setPendingCaption("");
-    setPendingTimed(null);
-    setPendingFiles(list);
-  };
-
-  const cancelPending = useCallback(() => {
-    setPendingFiles(null);
-    setPendingKind(undefined);
-    setPendingCaption("");
-    setPendingTimed(null);
-  }, []);
-
-  /**
-   * Upload the chosen files to storage, then either send them (timed media, or
-   * the hosted sticker/GIF path which never reaches this function) or stage them
-   * in the composer.
-   *
-   * Staging is what makes a media draft persist: the uploaded bytes are parked
-   * as `draftAttachments`, the caption joins the composer text, and the user's
-   * send button ships them together — so closing the tab or switching chats no
-   * longer throws an upload away. Timed media stays on the direct path, because
-   * a self-destruct timer is a property of the send, not of a draft that might
-   * sit for a week.
-   */
-  const sendFiles = async (files: File[], kind?: UploadKind, caption = "", timedSeconds: number | null = null) => {
-    const list = (await checkSizes(Array.from(files), kind)).filter((f) => f.size > 0);
-    if (!list.length) return;
-    try {
-      const metas: UploadMeta[] = [];
-      for (let i = 0; i < list.length; i++) {
-        const original = list[i];
-        // Shrink photos in the browser first: a phone photo is often 5–12 MB and
-        // nobody needs that in a chat bubble.
-        const f = original.type.startsWith("image/")
-          ? await compressImage(original, { maxEdge: 1920, quality: 0.85 })
-          : original;
-        setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction: 0 });
-        const probe =
-          f.type.startsWith("image/") || f.type.startsWith("video/")
-            ? await probeFile(f)
-            : { width: null, height: null, duration: null };
-        metas.push(
-          await uploadFile(f, {
-            kind,
-            ...probe,
-            // The destination chat travels with the upload so the server can
-            // authorize the key against it (only members may park bytes for a
-            // chat) and so the cleanup job knows what the object was for.
-            chatId,
-            onProgress: (fraction) => setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction }),
-          })
-        );
+  const {
+    removePendingFile,
+    replacePendingFile,
+    imageInputRef,
+    docInputRef,
+    musicInputRef,
+    mediaProgress,
+    sendingMedia,
+    pendingFiles,
+    pendingKind,
+    pendingCaption,
+    pendingTimed,
+    setPendingCaption,
+    setPendingTimed,
+    stageFiles,
+    cancelPending,
+    sendFiles,
+    uploadRecording,
+    pickImages,
+    pickDocument,
+    pickMusic,
+  } = useChatUploads({
+    chatId,
+    secret: isSecret,
+    onSendMedia: sendMedia,
+    onStaged: (metas, caption) => {
+      setDraftAttachments((prev) => [...prev, ...metas]);
+      if (caption.trim()) {
+        setDraft((prev) => (prev.trim() ? `${prev}\n${caption.trim()}` : caption.trim()));
       }
-      setMediaProgress(null);
-      if (timedSeconds != null) {
-        sendMedia(metas, caption, timedSeconds);
-      } else {
-        setDraftAttachments((prev) => [...prev, ...metas]);
-        if (caption.trim()) {
-          setDraft((prev) => (prev.trim() ? `${prev}\n${caption.trim()}` : caption.trim()));
-        }
-        inputRef.current?.focus();
-      }
-    } catch (err) {
-      console.error(err);
-      toast("Upload failed", { description: (err as Error)?.message });
-    } finally {
-      setMediaProgress(null);
-    }
-  };
-
-  const pickImages = () => imageInputRef.current?.click();
-  const pickDocument = () => docInputRef.current?.click();
-  const pickMusic = () => musicInputRef.current?.click();
-
-  /** Pure upload/send logic for a finished clip; the gesture state around it
-   *  (lock included) is reset by useRecorderHold's finishRecording. */
-  const uploadRecording = async (mode: RecordingMode, blob: Blob, durationMs: number) => {
-    try {
-      const kind: UploadKind = mode;
-      const type = blob.type || (kind === "voice" ? "audio/webm" : "video/webm");
-      const name = recordingFilename(kind, type);
-      const file = new File([blob], name, { type });
-
-      // Video messages join the same staged flow as any recorded/sent video:
-      // the confirm sheet offers a caption and the timed-media option, so a
-      // clip can be reviewed (and its timer set) before anything is uploaded.
-      // Voice messages stay instant, matching Telegram.
-      if (kind === "video_message") {
-        await stageFiles([file], "video_message");
-        return;
-      }
-      setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction: 0 });
-      const meta = await uploadFile(file, {
-        kind,
-        chatId,
-        duration: durationMs,
-        onProgress: (fraction) =>
-          setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction }),
-      });
-      setMediaProgress(null);
-      sendMedia([meta]);
-    } catch (err) {
-      console.error(err);
-      toast("Couldn't send your recording", { description: (err as Error)?.message });
-    } finally {
-      setMediaProgress(null);
-    }
-  };
+      inputRef.current?.focus();
+    },
+  });
 
   // The press-and-hold recording gesture and its engine (voice ⇄ video
   // messages). Everything pointer-related lives in the hook; this window only
@@ -1344,6 +1272,13 @@ export function ChatWindow({
 
         {!isLoading && !hasVisibleMessages && <ChatEmptyState chat={chat} />}
 
+        {/*
+          The secret-chat scope: it hands every media component below the chat
+          id whose session key opens these files, so an attachment marked
+          encrypted is decrypted on the way into the player rather than after it.
+          Null for an ordinary chat, where nothing is transformed.
+        */}
+        <SecretChatProvider chatId={isSecret ? chatId : null}>
         <MessageGroup
           messages={messages}
           currentUserId={currentUserId}
@@ -1368,10 +1303,12 @@ export function ChatWindow({
           onRetryMessage={retryMessage}
           onOpenTimed={(messageId) => void openTimedFlow(messageId)}
           onTimedExpired={expireTimedLocally}
+          onStartTimed={startTimedClock}
           timedOpening={timedOpening}
           othersReadAt={chat?.othersReadAt ?? null}
           receiptsVisible={chat?.receiptsVisible ?? false}
         />
+        </SecretChatProvider>
         {activityText ? (
           <TypingIndicator
             label={activityText}
@@ -1514,19 +1451,8 @@ export function ChatWindow({
           timedSeconds={pendingTimed}
           onCaptionChange={setPendingCaption}
           onTimedChange={setPendingTimed}
-          onRemove={(index) => {
-            setPendingFiles((prev) => {
-              const next = (prev ?? []).filter((_, i) => i !== index);
-              return next.length ? next : null;
-            });
-          }}
-          onReplace={(index, edited) => {
-            setPendingFiles((prev) =>
-              (prev ?? []).map((f, i) => (i === index ? edited : f))
-            );
-            // The replacement is a freshly edited JPEG: reset stale sizing info.
-            setPendingTimed(null);
-          }}
+          onRemove={removePendingFile}
+          onReplace={replacePendingFile}
           onCancel={cancelPending}
           onSend={() => {
             const files = pendingFiles;
@@ -1803,19 +1729,54 @@ export function ChatWindow({
         </Popover>
 
         <div className="flex items-center gap-1.5 rounded-[24px] border border-line bg-panel-2 px-2 py-1.5 shadow-composer transition-all focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/25">
-          {!isSecret && (
+          {/*
+            Offered in a secret chat too: the bytes are sealed on the device
+            before they are uploaded (uploadSecretFile), so the server stores
+            ciphertext and never sees the file. Hosted stickers and GIFs stay
+            refused — there are no bytes here to encrypt, only somebody else's
+            URL.
+          */}
+          {isSecret ? (
+            /*
+              One tap arms the shortest timer, each further tap steps through
+              the same options timed media offers, and the last step switches it
+              back off. A single button rather than a menu because the state it
+              changes has to be visible from the corner of an eye: the label and
+              the ring both say how long the next message will live.
+            */
             <button
-              ref={attachBtnRef}
-              onClick={toggleAttach}
-              disabled={sendingMedia || !!recording}
-              aria-label="Attach and send files"
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
-                attachOpen ? "bg-hover-2 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
+              type="button"
+              onClick={() => {
+                const options = TIMED_MEDIA_OPTIONS as readonly number[];
+                const at = secretTimer == null ? -1 : options.indexOf(secretTimer);
+                setSecretTimer(at >= options.length - 1 ? null : options[at + 1]);
+              }}
+              aria-label={
+                secretTimer
+                  ? `Next message self-destructs ${secretTimer} seconds after it is seen. Tap to change.`
+                  : "Send a self-destructing message"
+              }
+              aria-pressed={!!secretTimer}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+                secretTimer ? "bg-danger/15 text-danger" : "text-mist hover:bg-hover hover:text-ink"
               }`}
             >
-              {sendingMedia ? <Spinner className="h-5 w-5" /> : <Paperclip />}
+              <span className="text-[10px] font-bold tabular-nums">
+                {secretTimer ? `${secretTimer}s` : <TimerIcon size={16} />}
+              </span>
             </button>
-          )}
+          ) : null}
+          <button
+            ref={attachBtnRef}
+            onClick={toggleAttach}
+            disabled={sendingMedia || !!recording}
+            aria-label="Attach and send files"
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+              attachOpen ? "bg-hover-2 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
+            }`}
+          >
+            {sendingMedia ? <Spinner className="h-5 w-5" /> : <Paperclip />}
+          </button>
 
           <textarea
             ref={inputRef}
@@ -1832,9 +1793,9 @@ export function ChatWindow({
               }
             }}
             onPaste={(e) => {
-              // Pasting a screenshot should attach it, not silently do nothing —
-              // but a secret chat takes no attachments, so pasted files are ignored.
-              if (isSecret) return;
+              // Pasting a screenshot should attach it, not silently do nothing.
+              // In a secret chat the pasted bytes are sealed before upload, the
+              // same as a picked file — nothing about the paste changes.
               const files = Array.from(e.clipboardData.files);
               if (files.length === 0) return;
               e.preventDefault();
@@ -1906,46 +1867,50 @@ export function ChatWindow({
               >
                 <Smile />
               </button>
-              {!isSecret && (
-                <button
-                  type="button"
-                  disabled={sendingMedia || !!pendingFiles?.length}
-                  aria-label={
-                    recording
-                      ? "Recording in progress"
-                      : recordMode === "video_message"
-                        ? "Record a video message (hold). Tap to switch to voice."
-                        : "Record a voice message (hold). Tap to switch to video."
-                  }
-                  onPointerDown={holdStart}
-                  onPointerMove={holdMove}
-                  onPointerUp={holdEnd}
-                  onPointerCancel={holdEnd}
-                  onLostPointerCapture={holdEnd}
-                  onContextMenu={(e) => e.preventDefault()}
-                  style={{ touchAction: "none" }}
-                  className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 [-webkit-touch-callout:none] ${
-                    recording
-                      ? "bg-danger/15 text-danger"
-                      : lockArmed
-                        ? "bg-accent text-white glow-accent"
-                        : cancelArmed
-                          ? "bg-danger text-white"
-                          : "text-mist hover:bg-hover-2 hover:text-ink"
-                  }`}
-                >
-                  {recording ? (
-                    <span className="relative flex h-2.5 w-2.5">
-                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
-                      <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
-                    </span>
-                  ) : recordMode === "video_message" ? (
-                    <Video />
-                  ) : (
-                    <Mic />
-                  )}
-                </button>
-              )}
+              {/*
+                A recording is bytes like any other file, so a secret chat takes
+                it too: uploadRecording seals the clip before it is uploaded and
+                sendMedia seals the caption. What a secret chat still refuses is
+                hosted media — a sticker or GIF is a URL, not bytes.
+              */}
+              <button
+                type="button"
+                disabled={sendingMedia || !!pendingFiles?.length}
+                aria-label={
+                  recording
+                    ? "Recording in progress"
+                    : recordMode === "video_message"
+                      ? "Record a video message (hold). Tap to switch to voice."
+                      : "Record a voice message (hold). Tap to switch to video."
+                }
+                onPointerDown={holdStart}
+                onPointerMove={holdMove}
+                onPointerUp={holdEnd}
+                onPointerCancel={holdEnd}
+                onLostPointerCapture={holdEnd}
+                onContextMenu={(e) => e.preventDefault()}
+                style={{ touchAction: "none" }}
+                className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 [-webkit-touch-callout:none] ${
+                  recording
+                    ? "bg-danger/15 text-danger"
+                    : lockArmed
+                      ? "bg-accent text-white glow-accent"
+                      : cancelArmed
+                        ? "bg-danger text-white"
+                        : "text-mist hover:bg-hover-2 hover:text-ink"
+                }`}
+              >
+                {recording ? (
+                  <span className="relative flex h-2.5 w-2.5">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
+                  </span>
+                ) : recordMode === "video_message" ? (
+                  <Video />
+                ) : (
+                  <Mic />
+                )}
+              </button>
             </>
           )}
         </div>
@@ -1963,10 +1928,3 @@ export function ChatWindow({
 
 
 /** A sensible filename for a browser-recorded clip, matching the real MIME. */
-function recordingFilename(kind: UploadKind, mime: string): string {
-  const base = kind === "voice" ? "voice-message" : "video-message";
-  const type = mime.split(";")[0].trim().toLowerCase();
-  if (type === "audio/mp4" || type === "audio/aac") return `${base}.m4a`;
-  if (type === "video/mp4" || type === "video/quicktime") return `${base}.mp4`;
-  return `${base}.webm`;
-}

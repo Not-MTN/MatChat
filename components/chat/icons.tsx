@@ -16,6 +16,29 @@ export function BookmarkIcon() {
   );
 }
 
+/**
+ * Stopwatch, for anything with a countdown on it: a timed tile, a
+ * self-destructing secret message, the composer button that arms one.
+ */
+export function TimerIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="13" r="8" />
+      <path d="M12 9v4l2.5 2.5" />
+      <path d="M9 2h6" />
+    </svg>
+  );
+}
+
 /** Padlock for secret (end-to-end encrypted) chats. */
 export function LockIcon({ size = 18 }: { size?: number }) {
   return (

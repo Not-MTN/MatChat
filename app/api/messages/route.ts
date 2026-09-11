@@ -20,6 +20,7 @@ import {
 import { listMessagesQuerySchema, sendMessageSchema } from "@/lib/validation";
 import { forbidden, readBody, readQuery, requireUnlockedUser } from "@/lib/api";
 import { isSecretEnvelope } from "@/lib/secret-envelope";
+import { secretAttachmentViolation } from "@/lib/secret-attachment";
 import { MAX_MESSAGE_LENGTH, SECRET_MESSAGE_PREVIEW } from "@/lib/constants";
 import { notifyChat } from "@/lib/realtime";
 import { announceMessage } from "@/lib/send";
@@ -119,37 +120,70 @@ export async function POST(req: NextRequest) {
   }
 
   /*
-   * Secret chats only ever accept ciphertext, and only as text.
+   * Secret chats only ever accept ciphertext — words AND bytes.
    *
-   * The server cannot verify the ciphertext — that is the point of E2EE — but
-   * it can refuse the two shapes that would turn the chat into a plaintext
-   * channel by accident: an attachment (whose bytes would sit in object
-   * storage unencrypted) and a body that is not a well-formed envelope. The
-   * plaintext length cap is applied the other way round: secret chats get the
+   * The server cannot verify the ciphertext — that is the point of E2EE — but it
+   * can refuse the shapes that would turn the chat into a plaintext channel by
+   * accident. A body that is not a well-formed envelope is one. An attachment
+   * with no encryption marker is the other, and it is the one that matters now
+   * that files are allowed: the marker (lib/secret-attachment.ts) is the only
+   * evidence the server has that a client encrypted the bytes before uploading
+   * them, so a missing one means the object in storage is readable by anyone who
+   * can reach the bucket. Refusing is what keeps a buggy client from silently
+   * downgrading the chat.
+   *
+   * Hosted media stays refused on its own terms: a sticker or GIF is a URL to
+   * somebody else's CDN, so there are no bytes here to encrypt and the recipient
+   * would fetch it in the clear.
+   *
+   * The plaintext length cap is applied the other way round: secret chats get the
    * envelope room, ordinary chats keep MAX_MESSAGE_LENGTH.
    */
   const secret = await isSecretChat(db, chatId);
   if (secret) {
-    if ((attachments?.length ?? 0) > 0) {
+    const violation = secretAttachmentViolation(attachments);
+    if (violation) return NextResponse.json({ error: violation }, { status: 400 });
+    if (attachments?.some((a) => a.type === "sticker" || a.type === "gif")) {
       return NextResponse.json(
-        { error: "Secret chats don't support attachments yet" },
+        { error: "Secret chats can't send hosted stickers or GIFs" },
         { status: 400 }
       );
     }
-    if (type && type !== "text") {
+    // A media message names its type; a text message may omit it. What is refused
+    // is a media type with nothing attached — a bubble pointing at no bytes.
+    if (type && type !== "text" && (attachments?.length ?? 0) === 0) {
       return NextResponse.json({ error: "Secret chats only support text messages" }, { status: 400 });
     }
-    if (!isSecretEnvelope(content)) {
+    // A caption is optional (a photo needs none); when there is one, it is an
+    // envelope. The send schema already refuses a message with neither.
+    if (content && !isSecretEnvelope(content)) {
       return NextResponse.json(
         { error: "Secret chats require end-to-end encrypted content" },
         { status: 400 }
       );
     }
-  } else if (content && content.length > MAX_MESSAGE_LENGTH) {
-    return NextResponse.json(
-      { error: `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters` },
-      { status: 400 }
-    );
+  } else {
+    if (content && content.length > MAX_MESSAGE_LENGTH) {
+      return NextResponse.json(
+        { error: `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters` },
+        { status: 400 }
+      );
+    }
+    /*
+     * A timer on the WORDS is a secret-chat feature, and only a secret chat gets
+     * one. In an ordinary chat the text sits in the database in the clear, so a
+     * countdown would be a promise the server cannot keep to anybody but the two
+     * people looking at the screen — the row is still readable from a backup, a
+     * replica, or the admin console. The wire schema cannot tell the two apart
+     * (whether a chat is secret is a row, not a request field), so the refusal
+     * lives here, next to the row it just read.
+     */
+    if (timedSeconds != null && (attachments?.length ?? 0) === 0) {
+      return NextResponse.json(
+        { error: "Self-destructing messages are only available in secret chats" },
+        { status: 400 }
+      );
+    }
   }
 
   /*

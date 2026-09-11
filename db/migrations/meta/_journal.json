@@ -218,6 +218,13 @@
       "when": 1789083524110,
       "tag": "0030_secret_chats",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1789088481292,
+      "tag": "0031_secret_attachment_envelopes",
+      "breakpoints": true
     }
   ]
 }

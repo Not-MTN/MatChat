@@ -80,6 +80,22 @@ const attachmentMetaSchema = z.object({
   width: z.number().int().min(1).max(20000).nullable().optional(),
   height: z.number().int().min(1).max(20000).nullable().optional(),
   duration: z.number().int().min(0).max(86_400_000).nullable().optional(),
+  /**
+   * End-to-end encryption marker, present only on a secret chat's attachment.
+   *
+   * The server cannot read the bytes, so this is the only evidence it has that a
+   * file was encrypted before it was uploaded — and the reason a secret chat can
+   * refuse the plaintext-shaped ones (see lib/secret-attachment.ts). Shape is
+   * validated here; the refusal rule lives in the send route, where the chat type
+   * is known.
+   */
+  enc: z
+    .object({
+      v: z.literal(1),
+      iv: z.string().regex(/^[A-Za-z0-9+/]{16}$/, "iv must be a base64-encoded 12-byte nonce"),
+      len: z.number().int().min(16),
+    })
+    .optional(),
 });
 
 /**
@@ -144,7 +160,14 @@ export const sendMessageSchema = z
   .refine(
     (d) =>
       d.timedSeconds == null ||
-      (d.attachments?.length === 1 && TIMED_MEDIA_KINDS.includes(d.attachments[0].type as (typeof TIMED_MEDIA_KINDS)[number])),
+      // A single photo or video, as always…
+      (d.attachments?.length === 1 &&
+        TIMED_MEDIA_KINDS.includes(d.attachments[0].type as (typeof TIMED_MEDIA_KINDS)[number])) ||
+      // …or plain text. A secret chat can set a timer on the words themselves:
+      // the clock is the server's, the row is swept like timed media, and the
+      // route below refuses this shape in any chat that is not secret (it cannot
+      // tell from here — the chat's kind is a row, not a request field).
+      (d.attachments?.length ?? 0) === 0,
     {
       message: "Timed media can only be a single photo or video",
       path: ["timedSeconds"],

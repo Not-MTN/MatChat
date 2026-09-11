@@ -106,6 +106,7 @@ import {
 } from "@/lib/constants";
 import { deleteObject, errorChainText, objectKeyUploader } from "@/lib/storage";
 import { computeSafetyNumber } from "@/lib/secret-fingerprint";
+import { buildSecretAttachmentEnvelope } from "@/lib/secret-attachment";
 
 // ── Privacy ──────────────────────────────────────────────────────────────────
 // Privacy preferences live in the users.privacy_settings JSON column. The value
@@ -1882,10 +1883,24 @@ type RawAttachment = {
   width: number | null;
   height: number | null;
   duration: number | null;
+  /** Secret-chat encryption marker, as stored: the nonce and the ciphertext size. */
+  encIv: string | null;
+  encLen: number | null;
 };
 
+/**
+ * Reassemble the stored encryption marker into the wire shape a client expects.
+ *
+ * The format version is implied by the columns rather than stored: a future
+ * version would need different columns anyway (a bigger nonce, a key id), so a
+ * row that has an `enc_iv` is a version-1 envelope by construction.
+ */
 function toAttachmentRow(a: RawAttachment): MessageRow["attachments"][number] {
-  return a;
+  const { encIv, encLen, ...rest } = a;
+  return {
+    ...rest,
+    enc: encIv != null && encLen != null ? buildSecretAttachmentEnvelope(encIv, encLen) : null,
+  };
 }
 
 function toMessageRow(
@@ -1994,6 +2009,8 @@ async function hydrateMessages(
         width: attachments.width,
         height: attachments.height,
         duration: attachments.duration,
+        encIv: attachments.encIv,
+        encLen: attachments.encLen,
       })
       .from(attachments)
       .where(inArray(attachments.messageId, messageIds))
@@ -2424,6 +2441,11 @@ export type NewAttachment = {
   width?: number | null;
   height?: number | null;
   duration?: number | null;
+  /**
+   * A secret chat's attachment arrives already encrypted; this is the marker the
+   * server stores so it can tell that from a plaintext upload. Null elsewhere.
+   */
+  enc?: { v: number; iv: string; len: number } | null;
 };
 
 export type CreateMessageOptions = {
@@ -2553,6 +2575,8 @@ export async function createMessage(
         width: a.width ?? null,
         height: a.height ?? null,
         duration: a.duration ?? null,
+        encIv: a.enc?.iv ?? null,
+        encLen: a.enc?.len ?? null,
       });
     }
   }

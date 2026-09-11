@@ -406,6 +406,19 @@ export const attachments = pgTable("attachments", {
   height: integer("height"),
   /** Playback length in milliseconds for audio/video attachments. */
   duration: integer("duration"),
+  /**
+   * End-to-end encryption marker for a secret chat's attachment: base64 of the
+   * 12-byte AES-GCM nonce this file was sealed with. Null means the bytes are
+   * stored in the clear, which for a secret chat is refused at the send route
+   * rather than merely discouraged (see lib/secret-attachment.ts).
+   *
+   * Deliberately server-VISIBLE: the server cannot read the ciphertext, so the
+   * marker is the only evidence it has that a file was encrypted before upload,
+   * and it is what lets the route reject a plaintext-shaped secret attachment.
+   */
+  encIv: text("enc_iv"),
+  /** Stored ciphertext length in bytes, GCM tag included. Paired with encIv. */
+  encLen: integer("enc_len"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   // Attachments are always fetched by their parent message(s).

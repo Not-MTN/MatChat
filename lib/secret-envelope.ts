@@ -9,11 +9,20 @@
  * only *recognises* and *refuses malformed* ones. It cannot decrypt them, and
  * nothing here does any cryptography.
  *
- * An envelope is a small JSON object:
+ * An envelope is a small JSON object. Version 1, the format the first secret
+ * chats used, carries only a nonce and ciphertext:
  *
  *   { "v": 1, "iv": "<base64 12 bytes>", "ct": "<base64 ciphertext+tag>" }
  *
- *   • `v`  — format version, so a future key-rotation change can be recognised.
+ * Version 2 adds the ratchet position, so every message is sealed under its own
+ * key instead of one key for the life of the chat (see lib/secret-chat.ts):
+ *
+ *   { "v": 2, "e": "<base64 12 bytes>", "n": 41, "iv": "…", "ct": "…" }
+ *
+ *   • `v`  — format version. Both are still READABLE; only 2 is written.
+ *   • `e`  — the sender's ratchet epoch: random per key pair, so a device that
+ *            loses its counter starts a new chain instead of reusing a key.
+ *   • `n`  — the message's position in that chain.
  *   • `iv` — the random 96-bit AES-GCM nonce (unique per message).
  *   • `ct` — the AES-256-GCM ciphertext with its 128-bit authentication tag
  *            appended, base64-encoded.
@@ -22,12 +31,19 @@
  * here: the server does not need it to recognise an envelope, and the decrypt
  * step rejects a ciphertext that was not sealed against THIS chat.
  */
-export const SECRET_ENVELOPE_VERSION = 1;
+/** The version this client writes. */
+export const SECRET_ENVELOPE_VERSION = 2;
+/** Every version this client can still open — old chats must keep working. */
+export const SECRET_ENVELOPE_LEGACY_VERSIONS = [1];
 
 export interface SecretEnvelope {
   v: number;
   iv: string;
   ct: string;
+  /** Ratchet epoch (v2): base64 of 12 random bytes, fixed for a key pair. */
+  e?: string;
+  /** Position in the sender's ratchet chain (v2). */
+  n?: number;
 }
 
 /**
@@ -44,13 +60,19 @@ export function isSecretEnvelope(content: string | null | undefined): boolean {
   try {
     const o = JSON.parse(content) as Record<string, unknown>;
     return (
-      o &&
-      o.v === SECRET_ENVELOPE_VERSION &&
+      !!o &&
+      isKnownVersion(o.v) &&
       typeof o.iv === "string" &&
       o.iv.length >= 12 &&
       o.iv.length <= 64 &&
       typeof o.ct === "string" &&
-      o.ct.length > 0
+      o.ct.length > 0 &&
+      // A v2 envelope without its ratchet position is not decryptable by
+      // anyone, so it is not an envelope: refusing it here keeps the server from
+      // storing a row no client could ever read.
+      (o.v === SECRET_ENVELOPE_VERSION
+        ? typeof o.e === "string" && o.e.length >= 12 && Number.isInteger(o.n)
+        : true)
     );
   } catch {
     return false;
@@ -73,12 +95,26 @@ export function parseSecretEnvelope(content: string | null | undefined): SecretE
   } catch {
     return null;
   }
-  if (o.v !== SECRET_ENVELOPE_VERSION) return null;
+  if (!isKnownVersion(o.v)) return null;
+  const v = o.v as number;
   const iv = typeof o.iv === "string" ? o.iv : null;
   const ct = typeof o.ct === "string" ? o.ct : null;
   if (!iv || !ct) return null;
   if (!isBase64(iv) || !isBase64(ct)) return null;
-  return { v: SECRET_ENVELOPE_VERSION, iv, ct };
+  if (v === SECRET_ENVELOPE_VERSION) {
+    const e = typeof o.e === "string" ? o.e : null;
+    const n = o.n;
+    if (!e || !isBase64(e) || typeof n !== "number" || !Number.isInteger(n) || n < 0) return null;
+    return { v, iv, ct, e, n };
+  }
+  return { v, iv, ct };
+}
+
+function isKnownVersion(v: unknown): boolean {
+  return (
+    v === SECRET_ENVELOPE_VERSION ||
+    (typeof v === "number" && SECRET_ENVELOPE_LEGACY_VERSIONS.includes(v))
+  );
 }
 
 /** Cheap base64 well-formedness check (no decoding, no dependency on Node's Buffer). */

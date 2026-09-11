@@ -87,18 +87,45 @@ function evict(): void {
   }
 }
 
+/**
+ * A transform applied to the downloaded bytes before they are cached.
+ *
+ * This is how a secret chat's attachment is opened: the object in storage is
+ * ciphertext, and the bytes a player or an <img> needs are the plaintext. The
+ * transform runs once, at the end of the download, and the CACHE HOLDS THE
+ * RESULT — so a decrypted file is never re-decrypted, and, more importantly, the
+ * ciphertext never reaches a component that would put it in a `src` attribute.
+ *
+ * `tag` is part of the cache key precisely because the result differs: the same
+ * URL loaded plain and loaded through a transform are two different files as far
+ * as a renderer is concerned, and sharing one entry between them is how a
+ * ciphertext ends up on screen.
+ */
+export interface MediaTransform {
+  tag: string;
+  run: (blob: Blob) => Promise<Blob>;
+}
+
+/** Where a download's result lives: the URL alone, or namespaced by transform. */
+function cacheKey(url: string, transform?: MediaTransform | null): string {
+  return transform ? `${transform.tag}\u0000${url}` : url;
+}
+
 /** The local object URL if this file is already fully downloaded. */
-export function cachedMediaUrl(url: string | null | undefined): string | null {
+export function cachedMediaUrl(
+  url: string | null | undefined,
+  transform?: MediaTransform | null
+): string | null {
   if (!url) return null;
-  const entry = cache.get(url);
+  const entry = cache.get(cacheKey(url, transform));
   if (!entry) return null;
   entry.at = Date.now();
   return entry.blobUrl;
 }
 
 /** True while the file is still downloading. */
-export function isMediaLoading(url: string): boolean {
-  return inflight.has(url);
+export function isMediaLoading(url: string, transform?: MediaTransform | null): boolean {
+  return inflight.has(cacheKey(url, transform));
 }
 
 /**
@@ -133,14 +160,16 @@ export function mayStreamFallback(url: string): boolean {
  */
 export function loadMedia(
   url: string,
-  onProgress?: (p: MediaProgress) => void
+  onProgress?: (p: MediaProgress) => void,
+  transform?: MediaTransform | null
 ): Promise<string> {
-  const hit = cachedMediaUrl(url);
+  const key = cacheKey(url, transform);
+  const hit = cachedMediaUrl(url, transform);
   if (hit) {
     onProgress?.({ loaded: 1, total: 1 });
     return Promise.resolve(hit);
   }
-  const existing = inflight.get(url);
+  const existing = inflight.get(key);
   if (existing) return existing;
 
   const task = (async () => {
@@ -152,14 +181,25 @@ export function loadMedia(
       totalHeader && Number(totalHeader) > 0 ? Number(totalHeader) : null;
     const contentType = res.headers.get("Content-Type") || "application/octet-stream";
 
+    /**
+     * Cache the bytes a renderer will actually use. A transform failure is a
+     * failure of the whole load — for a secret attachment that means "this
+     * device cannot open this file", and the caller shows the locked tile rather
+     * than falling back to the undecryptable original.
+     */
+    const finish = async (raw: Blob): Promise<string> => {
+      const out = transform ? await transform.run(raw) : raw;
+      const blobUrl = URL.createObjectURL(out);
+      store(key, blobUrl, out.size);
+      return blobUrl;
+    };
+
     if (!res.body) {
       // Very old browsers: no streaming reader, but arrayBuffer() still
       // downloads the whole thing before resolving — which is the contract.
       const buf = new Uint8Array(await res.arrayBuffer());
       onProgress?.({ loaded: buf.byteLength, total: total ?? buf.byteLength });
-      const blobUrl = URL.createObjectURL(new Blob([buf], { type: contentType }));
-      store(url, blobUrl, buf.byteLength);
-      return blobUrl;
+      return finish(new Blob([buf], { type: contentType }));
     }
 
     const reader = res.body.getReader();
@@ -172,26 +212,18 @@ export function loadMedia(
       loaded += value.byteLength;
       onProgress?.({ loaded, total });
     }
-    const blobUrl = URL.createObjectURL(new Blob(chunks, { type: contentType }));
-    store(url, blobUrl, loaded);
+    const blobUrl = await finish(new Blob(chunks, { type: contentType }));
     onProgress?.({ loaded, total: total ?? loaded });
     return blobUrl;
   })();
 
   inflight.set(
-    url,
+    key,
     task.finally(() => {
-      inflight.delete(url);
+      inflight.delete(key);
     })
   );
-  return inflight.get(url)!;
-}
-
-/** Kick off (or join) a download without caring about its result yet. */
-export function warmMedia(url: string): void {
-  void loadMedia(url).catch(() => {
-    /* a failed warm-up just means the next open retries it */
-  });
+  return inflight.get(key)!;
 }
 
 /* ── React binding ────────────────────────────────────────────────────────── */
@@ -221,10 +253,11 @@ export interface UseMediaUrlState {
  */
 export function useMediaUrl(
   url: string | null | undefined,
-  opts: { immediate?: boolean } = {}
+  opts: { immediate?: boolean; transform?: MediaTransform | null } = {}
 ): UseMediaUrlState {
-  const { immediate = false } = opts;
-  const [blobUrl, setBlobUrl] = useState<string | null>(() => cachedMediaUrl(url));
+  const { immediate = false, transform = null } = opts;
+
+  const [blobUrl, setBlobUrl] = useState<string | null>(() => cachedMediaUrl(url, transform));
   const [progress, setProgress] = useState<MediaProgress | null>(null);
   const [error, setError] = useState(false);
   // Track the URL the state belongs to, so a prop change resets cleanly.
@@ -232,21 +265,21 @@ export function useMediaUrl(
 
   if (forUrl !== url) {
     setForUrl(url);
-    setBlobUrl(cachedMediaUrl(url));
+    setBlobUrl(cachedMediaUrl(url, transform));
     setProgress(null);
     setError(false);
   }
 
   const load = useCallback((): Promise<string | null> => {
     if (!url) return Promise.resolve(null);
-    const hit = cachedMediaUrl(url);
+    const hit = cachedMediaUrl(url, transform);
     if (hit) {
       setBlobUrl(hit);
       return Promise.resolve(hit);
     }
     setError(false);
     setProgress((p) => p ?? { loaded: 0, total: null });
-    return loadMedia(url, (p) => setProgress(p))
+    return loadMedia(url, (p) => setProgress(p), transform)
       .then((local) => {
         setProgress(null);
         setBlobUrl(local);
@@ -257,7 +290,11 @@ export function useMediaUrl(
         setError(true);
         return null;
       });
-  }, [url]);
+    // `transform` is a dep, so a caller must memoize it (see use-secret-media.ts):
+    // a fresh object every render would re-arm the download effect below on every
+    // keystroke upstream. The loader dedups in-flight requests, so the cost of
+    // getting that wrong is churn, not a second download.
+  }, [url, transform]);
 
   useEffect(() => {
     if (!immediate || !url || blobUrl) return;

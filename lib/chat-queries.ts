@@ -709,6 +709,11 @@ export type AttachmentPayload = {
   width?: number | null;
   height?: number | null;
   duration?: number | null;
+  /**
+   * A secret chat's attachment arrives sealed; this is the marker that says so
+   * (nonce + ciphertext length). Ordinary attachments leave it off entirely.
+   */
+  enc?: { v: number; iv: string; len: number } | null;
 };
 
 export type SendMessageInput = string | {
@@ -999,6 +1004,10 @@ export function useSendMessage(
           width: a.width ?? null,
           height: a.height ?? null,
           duration: a.duration ?? null,
+          // The marker travels with the optimistic row: without it the sender's
+          // own bubble would hand the ciphertext to an <img> and show a broken
+          // tile until the server row landed.
+          enc: a.enc ?? null,
         })),
         editedAt: null,
         deletedAt: null,

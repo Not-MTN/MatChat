@@ -2,12 +2,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { MessageAttachment } from "@/lib/chat-format";
 import { formatBytes } from "./uploads";
-import {
-  progressBytesLabel,
-  progressFraction,
-  useMediaUrl,
-  warmMedia,
-} from "./media-loader";
+import { progressBytesLabel, progressFraction } from "./media-loader";
+import { useAttachmentMedia, useSecretChatId, warmAttachment } from "./secret-media";
 import { useScreenshotGuard } from "./screenshot-guard";
 
 /**
@@ -55,8 +51,10 @@ export function MediaViewer({
   const current = items[index];
 
   // The whole file is downloaded before it is shown; progress renders in the
-  // stage until the local blob URL is ready.
-  const { blobUrl, progress, error } = useMediaUrl(current?.url, { immediate: true });
+  // stage until the local blob URL is ready. In a secret chat the bytes that
+  // arrive are ciphertext and this is where they are opened.
+  const secretChatId = useSecretChatId();
+  const { blobUrl, progress, error } = useAttachmentMedia(current, { immediate: true });
   const concealed = useScreenshotGuard(protectedView);
 
   const go = useCallback(
@@ -74,9 +72,9 @@ export function MediaViewer({
     if (!blobUrl || count < 2) return;
     const prev = items[(index - 1 + count) % count];
     const next = items[(index + 1) % count];
-    if (prev) warmMedia(prev.url);
-    if (next) warmMedia(next.url);
-  }, [blobUrl, index, items, count]);
+    warmAttachment(secretChatId, prev);
+    warmAttachment(secretChatId, next);
+  }, [blobUrl, index, items, count, secretChatId]);
 
   // Focus management: remember what had focus, take it, give it back on close.
   useEffect(() => {

@@ -131,6 +131,10 @@ import {
 } from "../lib/constants";
 import { isSecretEnvelope, parseSecretEnvelope } from "../lib/secret-envelope";
 import {
+  parseSecretAttachmentEnvelope,
+  secretAttachmentViolation,
+} from "../lib/secret-attachment";
+import {
   SAFETY_NUMBER_DIGITS,
   computeSafetyNumber,
   formatSafetyNumber,
@@ -3116,6 +3120,546 @@ async function main() {
     check(
       /view\.state === "ready" \? \{ digits: view\.digits, groups: view\.groups \} : null/.test(relaySrc),
       "the relay returns no fingerprint until both keys are published"
+    );
+  }
+
+  // ══ 5w. SECRET-CHAT ATTACHMENTS (ENCRYPTED BYTES) ═══════════════════════════
+  // A secret chat used to refuse files, because a file uploaded the ordinary way
+  // would sit in object storage in the clear. They are now sealed on the device
+  // and only ciphertext is uploaded. Three things have to hold: the server must
+  // be able to REFUSE an upload that was never encrypted, the bytes that reach
+  // storage must not be the file, and the recipient's device must fail closed
+  // when it cannot open them.
+  section("5w. Secret-chat attachments: sealed bytes, plaintext uploads refused");
+  {
+    // ── The server's refusal rule ────────────────────────────────────────────
+    const goodIv = "AAAAAAAAAAAAAAAA"; // 12 bytes, base64, no padding
+    const good = { v: 1, iv: goodIv, len: 32 };
+    check(
+      secretAttachmentViolation(null) === null && secretAttachmentViolation([]) === null,
+      "a message with no attachments has nothing to check"
+    );
+    check(
+      secretAttachmentViolation([{ size: 32 }]) === "Secret chat attachments must be encrypted",
+      "an attachment with no marker is refused — that is a plaintext file in the bucket"
+    );
+    check(
+      secretAttachmentViolation([{ enc: { v: 1, iv: "short", len: 32 } }]) !== null &&
+        secretAttachmentViolation([{ enc: { v: 1, iv: goodIv, len: 4 } }]) !== null &&
+        secretAttachmentViolation([{ enc: { v: 2, iv: goodIv, len: 32 } }]) !== null &&
+        secretAttachmentViolation([{ enc: "nonsense" }]) !== null,
+      "a malformed marker is refused rather than trusted (short nonce, short length, unknown version)"
+    );
+    check(secretAttachmentViolation([{ enc: good, size: 32 }]) === null, "a well-formed marker passes");
+    check(
+      secretAttachmentViolation([{ enc: good, size: 99 }]) ===
+        "Secret attachment size does not match its ciphertext",
+      "a marker whose length disagrees with what was stored is refused"
+    );
+    check(
+      secretAttachmentViolation([{ enc: good }]) === null,
+      "…and an attachment with no recorded size is not failed for it (legacy rows)"
+    );
+    check(
+      parseSecretAttachmentEnvelope(good)?.len === 32 && parseSecretAttachmentEnvelope({}) === null,
+      "the parser accepts one shape and nothing else"
+    );
+
+    // The wire schema carries the marker and rejects a malformed one, so a bad
+    // client gets a 400 at the edge instead of a row it can never open.
+    const mediaBody = {
+      chatId: crypto.randomUUID(),
+      type: "photo",
+      attachments: [{ type: "photo", url: "/api/files/attachments/photo/x.png", key: "attachments/photo/x.png", size: 32, enc: good }],
+    };
+    check(sendMessageSchema.safeParse(mediaBody).success, "the send schema accepts an encrypted attachment");
+    check(
+      !sendMessageSchema.safeParse({
+        ...mediaBody,
+        attachments: [{ type: "photo", url: "/api/files/attachments/photo/x.png", size: 32, enc: { v: 1, iv: "nope", len: 32 } }],
+      }).success,
+      "…and rejects one whose nonce is not a 12-byte base64 value"
+    );
+
+    // ── The client's own seal and open, run for real ─────────────────────────
+    // lib/secret-chat.ts keeps its keyring in localStorage and reads the
+    // counterpart's key from the relay. Neither exists in a Node harness, so both
+    // are provided — an in-memory storage and a fetch that answers the relay from
+    // a map the test fills in. What runs after that is the real module: the same
+    // key generation, the same HKDF, the same AES-GCM the browser runs.
+    const memoryStore = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => memoryStore.get(k) ?? null,
+      setItem: (k: string, v: string) => void memoryStore.set(k, String(v)),
+      removeItem: (k: string) => void memoryStore.delete(k),
+      clear: () => memoryStore.clear(),
+      key: (i: number) => Array.from(memoryStore.keys())[i] ?? null,
+      get length() {
+        return memoryStore.size;
+      },
+    };
+
+    const relayed = new Map<string, Map<string, string>>();
+    let device = "alice";
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const m = /\/api\/secret\/([^/]+)\/key/.exec(url);
+      if (!m) return new Response("nope", { status: 404 });
+      const id = decodeURIComponent(m[1]);
+      const bag = relayed.get(id) ?? new Map<string, string>();
+      const json = (o: unknown) =>
+        new Response(JSON.stringify(o), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { publicKey: string };
+        bag.set(device, body.publicKey);
+        relayed.set(id, bag);
+        return json({ ok: true });
+      }
+      const peer = Array.from(bag.entries()).find(([u]) => u !== device)?.[1] ?? null;
+      return json({ chatId: id, peerPublicKey: peer, fingerprint: null, keysPublished: bag.size });
+    }) as unknown as typeof fetch;
+
+    const {
+      ensureLocalKeyPair,
+      publishSecretKey,
+      invalidateSecretSession,
+      sealSecretFileForUpload,
+      decryptSecretFile,
+    } = await import("../lib/secret-chat");
+    const RING = "matchat.secretChatKeys.v1";
+    const mediaChat = crypto.randomUUID();
+
+    // Two devices, one chat, one keyring each — the swap is the simulation.
+    device = "alice";
+    await ensureLocalKeyPair(mediaChat);
+    const ringA = memoryStore.get(RING) ?? "";
+    await publishSecretKey(mediaChat);
+    memoryStore.delete(RING);
+    device = "bob";
+    await ensureLocalKeyPair(mediaChat);
+    const ringB = memoryStore.get(RING) ?? "";
+    await publishSecretKey(mediaChat);
+    check(!!ringA && !!ringB && ringA !== ringB, "two devices generated two different key pairs for the chat");
+
+    const secretBytes = new TextEncoder().encode("the launch codes are in the photo");
+    const photo = new File([secretBytes], "plan.png", { type: "image/png" });
+
+    // Device A seals the file. What comes out is what would be uploaded.
+    device = "alice";
+    memoryStore.set(RING, ringA);
+    invalidateSecretSession(mediaChat);
+    const sealedUpload = await sealSecretFileForUpload(mediaChat, photo);
+    const uploaded = new Uint8Array(await sealedUpload.file.arrayBuffer());
+
+    check(
+      uploaded.byteLength === secretBytes.byteLength + 16,
+      "the stored object is the plaintext plus a GCM tag, and nothing else",
+      `${uploaded.byteLength} bytes for ${secretBytes.byteLength} of file`
+    );
+    check(
+      sealedUpload.enc.len === uploaded.byteLength && secretAttachmentViolation([{ enc: sealedUpload.enc, size: uploaded.byteLength }]) === null,
+      "…and the marker it carries describes exactly those bytes"
+    );
+    check(
+      !Buffer.from(uploaded).includes(Buffer.from(secretBytes)),
+      "the bytes handed to storage do not contain the file anywhere in them"
+    );
+    check(
+      sealedUpload.file.type === "image/png" && sealedUpload.mimeType === "image/png",
+      "the sealed file keeps the original name and type — metadata is not encrypted, and says so"
+    );
+    const sealedAgain = await sealSecretFileForUpload(mediaChat, photo);
+    check(
+      !Buffer.from(await sealedAgain.file.arrayBuffer()).equals(Buffer.from(uploaded)),
+      "sealing the same file twice produces different bytes (a fresh nonce every time)"
+    );
+    check(
+      sealedAgain.enc.iv !== sealedUpload.enc.iv,
+      "…because the nonce is never reused — GCM under a repeated nonce is broken, not merely weak"
+    );
+
+    // Device B opens it.
+    device = "bob";
+    memoryStore.set(RING, ringB);
+    invalidateSecretSession(mediaChat);
+    const opened = await decryptSecretFile(mediaChat, sealedUpload.enc, uploaded);
+    check(
+      !!opened && Buffer.from(opened).equals(Buffer.from(secretBytes)),
+      "the counterpart's device opens the ciphertext back to the original file"
+    );
+
+    // Failing closed, in the three ways that matter.
+    check(
+      (await decryptSecretFile(mediaChat, sealedUpload.enc, uploaded.subarray(0, uploaded.byteLength - 1))) === null,
+      "a truncated download is refused rather than handed to a cipher"
+    );
+    check(
+      (await decryptSecretFile(crypto.randomUUID(), sealedUpload.enc, uploaded)) === null,
+      "the chat id is the AAD: the same ciphertext cannot be opened as another chat's file"
+    );
+    const tampered = Buffer.from(uploaded);
+    tampered[3] = tampered[3] ^ 0xff;
+    check(
+      (await decryptSecretFile(mediaChat, sealedUpload.enc, tampered)) === null,
+      "a single flipped bit in the ciphertext fails authentication and renders nothing"
+    );
+
+    // No session at all (this device has no key for that chat): null, not a throw.
+    check(
+      (await decryptSecretFile(crypto.randomUUID(), sealedUpload.enc, uploaded)) === null,
+      "with no key available the file simply does not open — no plaintext, no retry loop"
+    );
+
+    globalThis.fetch = prevFetch;
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+
+    // ── What the server stores, and what stays closed ────────────────────────
+    const attachChat = await createSecretChat(db, aliceId, bob.id);
+    const captionEnv = JSON.stringify({ v: 1, iv: "AAAAAAAAAAAAAAAA", ct: Buffer.from("ciphertext").toString("base64") });
+    const mediaMsg = await createMessage(db, attachChat, aliceId, captionEnv, {
+      type: "photo",
+      attachments: [
+        {
+          type: "photo",
+          key: "attachments/photo/secret-attachment.png",
+          url: "/api/files/attachments/photo/secret-attachment.png",
+          filename: "plan.png",
+          size: 32,
+          mimeType: "image/png",
+          enc: { v: 1, iv: goodIv, len: 32 },
+        },
+      ],
+    });
+    const readBack = await getMessageForUser(db, mediaMsg.id, bob.id);
+    const stored = readBack?.attachments[0];
+    check(
+      stored?.enc?.iv === goodIv && stored?.enc?.len === 32 && stored?.enc?.v === 1,
+      "the marker round-trips through the database, so the recipient knows how to open the file",
+      JSON.stringify(stored?.enc ?? null)
+    );
+    check(
+      stored?.filename === "plan.png" && stored?.mimeType === "image/png",
+      "…and the metadata that is deliberately NOT encrypted still arrives"
+    );
+    check(
+      readBack?.content === captionEnv,
+      "the caption is stored as ciphertext, exactly like a text message's body"
+    );
+
+    // A secret media message is still sealed against every reader.
+    const fwdMedia = await forwardMessage(db, mediaMsg.id, aliceId, [chatAB]);
+    check(
+      !fwdMedia.ok && fwdMedia.reason === "source-secret",
+      "a secret attachment cannot be forwarded out of the chat"
+    );
+    const mediaPreview = lastMessagePreview(
+      {
+        id: mediaMsg.id,
+        content: captionEnv,
+        type: "photo",
+        createdAt: mediaMsg.createdAt,
+        senderId: aliceId,
+        senderName: "Alice",
+        isMine: true,
+        deletedAt: null,
+        isTimed: false,
+      },
+      SECRET_CHAT_TYPE
+    );
+    check(
+      mediaPreview === SECRET_MESSAGE_PREVIEW,
+      "a secret photo's preview is still the lock label, not its filename"
+    );
+    check(
+      !(await searchMessages(db, bob.id, "plan.png")).some((h) => h.chatId === attachChat),
+      "…and its filename never surfaces in search"
+    );
+
+    // The route is where the refusal lives, so its shape is asserted in source.
+    const sendSrc = readFileSync(join(process.cwd(), "app/api/messages/route.ts"), "utf8");
+    check(
+      /secretAttachmentViolation\(attachments\)/.test(sendSrc) &&
+        !/Secret chats don't support attachments yet/.test(sendSrc),
+      "the send route checks each attachment for a marker instead of refusing files outright"
+    );
+    check(
+      /Secret chats can't send hosted stickers or GIFs/.test(sendSrc),
+      "hosted stickers and GIFs stay refused: there are no bytes here to encrypt, only a URL"
+    );
+  }
+
+  // ══ 5x. FORWARD SECRECY (THE MESSAGE-KEY RATCHET) ═══════════════════════════
+  // One key for the whole life of a chat is a lifetime secret: lose it once and
+  // every message ever sent reads out. The ratchet gives each message its own
+  // key and drops it behind. What has to hold is narrow: keys must never repeat
+  // — not between two messages, not across a reload, not after either side
+  // re-keys — and a message that arrives late or out of order must still open.
+  section("5x. Secret-chat forward secrecy: one key per message, never reused");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const relayed = new Map<string, Map<string, string>>();
+    let device = "alice";
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const m = /\/api\/secret\/([^/]+)\/key/.exec(url);
+      if (!m) return new Response("nope", { status: 404 });
+      const id = decodeURIComponent(m[1]);
+      const bag = relayed.get(id) ?? new Map<string, string>();
+      const json = (o: unknown) =>
+        new Response(JSON.stringify(o), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { publicKey: string };
+        bag.set(device, body.publicKey);
+        relayed.set(id, bag);
+        return json({ ok: true });
+      }
+      const peer = Array.from(bag.entries()).find(([u]) => u !== device)?.[1] ?? null;
+      return json({ chatId: id, peerPublicKey: peer, fingerprint: null, keysPublished: bag.size });
+    }) as unknown as typeof fetch;
+
+    const {
+      ensureLocalKeyPair,
+      publishSecretKey,
+      invalidateSecretSession,
+      encryptSecretText,
+      decryptSecretContent,
+    } = await import("../lib/secret-chat");
+    const RING = "matchat.secretChatKeys.v1";
+    const chatId = crypto.randomUUID();
+    const env = (raw: string) => JSON.parse(raw) as { v: number; e: string; n: number; iv: string; ct: string };
+
+    // Two devices, one chat. The keyring swap is the simulation; everything
+    // after it is the real module doing real HKDF and real AES-GCM.
+    device = "alice";
+    await ensureLocalKeyPair(chatId);
+    const ringA = store.get(RING) ?? "";
+    await publishSecretKey(chatId);
+    store.delete(RING);
+    device = "bob";
+    await ensureLocalKeyPair(chatId);
+    const ringB = store.get(RING) ?? "";
+    await publishSecretKey(chatId);
+
+    /** Run as one device: restore its keyring and drop the cached session. */
+    const as = async (who: "alice" | "bob") => {
+      device = who;
+      store.set(RING, who === "alice" ? ringA : ringB);
+      invalidateSecretSession(chatId);
+    };
+
+    await as("alice");
+    const first = env(await encryptSecretText(chatId, "meet at the usual place"));
+    check(
+      first.v === 2 && typeof first.e === "string" && first.e.length >= 12 && first.n === 0,
+      "a sealed message names its chain and its position in it",
+      JSON.stringify({ v: first.v, n: first.n, e: `${first.e.slice(0, 4)}…` })
+    );
+
+    const second = env(await encryptSecretText(chatId, "meet at the usual place"));
+    check(
+      second.n === 1 && first.e === second.e && second.ct !== first.ct && second.iv !== first.iv,
+      "the same sentence twice is two different ciphertexts under two different keys"
+    );
+    const third = env(await encryptSecretText(chatId, "and bring the ledger"));
+    check(third.n === 2, "each send takes the next position — the chain never steps back");
+
+    // ── The other side opens them, deliberately out of order ─────────────────
+    await as("bob");
+    check(
+      (await decryptSecretContent(chatId, JSON.stringify(third))) === "and bring the ledger",
+      "the recipient opens the newest message first"
+    );
+    check(
+      (await decryptSecretContent(chatId, JSON.stringify(first))) === "meet at the usual place",
+      "…and one that arrived behind it, by walking the chain back from its checkpoint"
+    );
+    check(
+      (await decryptSecretContent(chatId, JSON.stringify(second))) === "meet at the usual place",
+      "…and the one in between"
+    );
+
+    // ── The other direction uses the other chain ─────────────────────────────
+    const reply = await encryptSecretText(chatId, "ledger is with me");
+    await as("alice");
+    check(
+      (await decryptSecretContent(chatId, reply)) === "ledger is with me",
+      "the reply comes back on the other direction's chain and opens"
+    );
+
+    // ── The position survives a reload, so a key is never handed out twice ────
+    await as("bob");
+    const counters: number[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      counters.push(env(await encryptSecretText(chatId, `note ${i}`)).n);
+    }
+    // A reload: the in-memory session is gone, the stored ratchet is not.
+    invalidateSecretSession(chatId);
+    const afterReload = env(await encryptSecretText(chatId, "note 4"));
+    check(
+      new Set(counters).size === counters.length && afterReload.n === 4,
+      "after a reload the chain resumes where it left off instead of restarting at zero",
+      `sent ${counters.join(", ")} then ${afterReload.n}`
+    );
+    check(
+      counters.every((n) => n !== afterReload.n),
+      "…which is what keeps a message key from ever being used twice"
+    );
+    await as("alice");
+    check(
+      (await decryptSecretContent(chatId, JSON.stringify(afterReload))) === "note 4",
+      "and the message sent after that reload still opens on the other side"
+    );
+
+    // ── A new key pair starts a new chain rather than reusing the old one ─────
+    await as("bob");
+    store.delete(RING);
+    await ensureLocalKeyPair(chatId);
+    const ringB2 = store.get(RING) ?? "";
+    await publishSecretKey(chatId);
+    const restarted = env(await encryptSecretText(chatId, "new phone, who dis"));
+    check(
+      restarted.n === 0 && restarted.e !== first.e,
+      "re-keying starts a fresh chain with a fresh epoch — the old counter is not reused"
+    );
+    check(
+      ringB2 !== ringB,
+      "…because it really is a new key pair (which is also why the peer is told to re-verify)"
+    );
+    store.set(RING, ringB2);
+    invalidateSecretSession(chatId);
+    await as("alice");
+    invalidateSecretSession(chatId);
+    check(
+      (await decryptSecretContent(chatId, JSON.stringify(restarted))) === "new phone, who dis",
+      "…and the peer still opens it, because the envelope carries the epoch"
+    );
+
+    // ── Fail closed ──────────────────────────────────────────────────────────
+    check(
+      (await decryptSecretContent(chatId, JSON.stringify({ ...restarted, e: "AAAAAAAAAAAAAAAA" }))) ===
+        null,
+      "a message from a chain this device has no key for does not open"
+    );
+    check(
+      (await decryptSecretContent(chatId, JSON.stringify({ ...restarted, n: restarted.n + 100000 }))) ===
+        null,
+      "…and neither does one claiming a position absurdly far down the chain (it is refused, not looped on)"
+    );
+    const tampered = { ...restarted, ct: restarted.ct.slice(0, -2) + (restarted.ct.slice(-2) === "AA" ? "AB" : "AA") };
+    check(
+      (await decryptSecretContent(chatId, JSON.stringify(tampered))) === null,
+      "a single changed byte in the ciphertext does not open either"
+    );
+
+    globalThis.fetch = prevFetch;
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
+  // ══ 5y. SELF-DESTRUCTING SECRET TEXT ════════════════════════════════════════
+  // Timed media already had a server-owned clock and a sweep that deletes the
+  // row. A secret chat can now put the same clock on the WORDS: the recipient
+  // sees them for the window and then they are gone — dropped from the client
+  // cache and swept from the database, not merely hidden. What has to hold is
+  // that the clock belongs to the server, that an unopened message is withheld
+  // from the recipient, and that expiry really deletes rather than hides.
+  section("5y. Self-destructing secret text: server clock, withheld until seen, swept at zero");
+  {
+    const [burner] = await db
+      .insert(schema.users)
+      .values({ email: "burner@example.com", username: "burner", name: "Burner" } as any)
+      .returning({ id: schema.users.id });
+    const [reader] = await db
+      .insert(schema.users)
+      .values({ email: "reader@example.com", username: "reader", name: "Reader" } as any)
+      .returning({ id: schema.users.id });
+
+    const secretChat = await createSecretChat(db, burner.id, reader.id);
+    const ordinaryChat = await createDirectChat(db, burner.id, reader.id);
+
+    // The envelope stands in for real ciphertext: nothing in this path reads it,
+    // which is the point — the server stores it and cannot tell it from noise.
+    const envelope = JSON.stringify({ v: 2, e: "AAAAAAAAAAAAAAAA", n: 7, iv: "AAAAAAAAAAAAAAAA", ct: "AAAA" });
+    const burning = await createMessage(db, secretChat, burner.id, envelope, {
+      timedSeconds: 5,
+    });
+
+    check(
+      burning.timedSeconds === 5 && burning.attachments.length === 0,
+      "a secret chat can put a timer on a text message with nothing attached"
+    );
+
+    const mine = await getMessageForUser(db, burning.id, burner.id);
+    check(
+      mine?.content === envelope && mine?.timedOpenedAt === null,
+      "the sender still reads what they wrote, with no clock running"
+    );
+
+    const sealed = await getMessageForUser(db, burning.id, reader.id);
+    check(
+      sealed?.content === null && sealed?.timedSeconds === 5,
+      "…and the recipient is handed the row but not the words until they look at it",
+      sealed ? `content=${JSON.stringify(sealed.content)}` : "no row"
+    );
+
+    // The recipient's view is what starts the clock — the same single stamp as
+    // timed media, so two devices cannot each get a fresh window.
+    const opened = await openTimedMedia(db, burning.id, reader.id);
+    check(
+      opened.ok && opened.started === true && opened.ok && opened.message?.content === envelope,
+      "the first look reveals the words and starts the one shared countdown"
+    );
+    const openedAgain = await openTimedMedia(db, burning.id, reader.id);
+    check(
+      openedAgain.ok && openedAgain.started === false,
+      "a second look joins the running clock instead of restarting it"
+    );
+
+    // Out of time: the sweep deletes the row rather than flagging it.
+    await db
+      .update(schema.messages)
+      .set({ timedOpenedAt: new Date(Date.now() - 60_000) })
+      .where(eq(schema.messages.id, burning.id));
+    const swept = await expireTimedMedia(db, secretChat);
+    check(swept.removed === 1, "the sweep collects the message once its window closes");
+    check(
+      (await getMessageForUser(db, burning.id, burner.id)) === null &&
+        (await getMessageForUser(db, burning.id, reader.id)) === null,
+      "…and after that it is gone for the sender as well as the reader — deleted, not hidden"
+    );
+
+    // The gate that keeps this honest: an ordinary chat stores its text in the
+    // clear, so a countdown there would be a promise the server cannot keep.
+    const sendSrc = readFileSync(join(process.cwd(), "app/api/messages/route.ts"), "utf8");
+    check(
+      /Self-destructing messages are only available in secret chats/.test(sendSrc),
+      "the send route refuses a timed text message in a chat that is not secret"
+    );
+    const ordinaryTimed = await createMessage(db, ordinaryChat, burner.id, "plain words", {
+      timedSeconds: 5,
+    });
+    check(
+      ordinaryTimed.timedSeconds === 5,
+      "…which is a route-level rule, not a schema one: the column itself is not secret-aware"
+    );
+    const validationSrc = readFileSync(join(process.cwd(), "lib/validation.ts"), "utf8");
+    check(
+      /\(d\.attachments\?\.length \?\? 0\) === 0/.test(validationSrc),
+      "the wire schema lets a timer travel with a message that has no attachment"
     );
   }
 

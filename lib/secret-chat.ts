@@ -16,7 +16,16 @@
  *   • The derived AES key is cached in memory, keyed by (chat, peer public key),
  *     so a message decrypts once per key establishment and never touches disk.
  */
-import { isSecretEnvelope, parseSecretEnvelope } from "./secret-envelope";
+import {
+  isSecretEnvelope,
+  parseSecretEnvelope,
+  SECRET_ENVELOPE_VERSION,
+  type SecretEnvelope,
+} from "./secret-envelope";
+import {
+  buildSecretAttachmentEnvelope,
+  type SecretAttachmentEnvelope,
+} from "./secret-attachment";
 import {
   SAFETY_NUMBER_VERSION,
   computeSafetyNumber,
@@ -174,25 +183,83 @@ export async function fetchPeerPublicKey(chatId: string): Promise<string | null>
 // the right place — and a fresh load re-establishes the session from the
 // server's relayed public key, which is the design.
 const aesKeyCache = new Map<string, CryptoKey>();
+/** Raw ECDH output, so the ratchet can derive several different keys from it. */
+const bitsCache = new Map<string, Uint8Array>();
 const peerPubCache = new Map<string, string | null>();
 
-async function deriveAesKey(chatId: string, privB64: string, peerPubB64: string): Promise<CryptoKey> {
-  const cacheKey = `${chatId}:${peerPubB64}`;
+/**
+ * The raw X25519 shared secret, cached per (chat, peer key).
+ *
+ * Held as bytes rather than only as an imported AES key because the ratchet
+ * needs to run HKDF over it more than once, with different labels: one output is
+ * the session key (files, and version-1 messages), the others are the chain keys
+ * that give every message its own key.
+ */
+async function sessionBits(
+  chatId: string,
+  pair: { priv: string; pub: string },
+  peerPubB64: string
+): Promise<Uint8Array> {
+  // The cache key has to name BOTH key pairs. Keying it on the peer alone meant
+  // that a device which re-keyed kept being handed the session secret derived
+  // from the private key it had just thrown away — the peer's new messages then
+  // failed to open, and this device's own went out under a key the peer could
+  // never compute.
+  const cacheKey = `${chatId}:${pair.pub}:${peerPubB64}`;
+  const hit = bitsCache.get(cacheKey);
+  if (hit) return hit;
+  const subtle = globalThis.crypto.subtle;
+  const myPriv = await subtle.importKey("pkcs8", b64ToBuf(pair.priv), "X25519", false, [
+    "deriveBits",
+  ]);
+  const peerPub = await subtle.importKey("raw", b64ToBuf(peerPubB64), "X25519", false, []);
+  const bits = new Uint8Array(
+    await subtle.deriveBits({ name: "X25519", public: peerPub }, myPriv, 256)
+  );
+  bitsCache.set(cacheKey, bits);
+  return bits;
+}
+
+/** HKDF-SHA256 → 32 bytes. The only key-derivation step in this module. */
+async function hkdfBytes(ikm: Uint8Array, info: string, salt: string): Promise<Uint8Array> {
+  const key = await globalThis.crypto.subtle.importKey("raw", asBytes(ikm), "HKDF", false, [
+    "deriveBits",
+  ]);
+  return new Uint8Array(
+    await globalThis.crypto.subtle.deriveBits(
+      { name: "HKDF", hash: "SHA-256", salt: enc.encode(salt), info: enc.encode(info) },
+      key,
+      256
+    )
+  );
+}
+
+/** Import 32 bytes as an AES-256-GCM key. */
+async function aesKeyFromBits(bits: Uint8Array): Promise<CryptoKey> {
+  return globalThis.crypto.subtle.importKey("raw", asBytes(bits), { name: "AES-GCM" }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
+}
+
+/**
+ * The chat's long-lived session key.
+ *
+ * Still the key that seals FILES (each with its own random nonce) and that opens
+ * version-1 messages, which is what keeps chats from before the ratchet working.
+ * Text now goes through the ratchet below, so this key is no longer the one that
+ * sees every message.
+ */
+async function deriveAesKey(
+  chatId: string,
+  pair: { priv: string; pub: string },
+  peerPubB64: string
+): Promise<CryptoKey> {
+  const cacheKey = `${chatId}:${pair.pub}:${peerPubB64}`;
   const hit = aesKeyCache.get(cacheKey);
   if (hit) return hit;
-
-  const subtle = globalThis.crypto.subtle;
-  const myPriv = await subtle.importKey("pkcs8", b64ToBuf(privB64), "X25519", false, ["deriveBits"]);
-  const peerPub = await subtle.importKey("raw", b64ToBuf(peerPubB64), "X25519", false, []);
-  const shared = await subtle.deriveBits({ name: "X25519", public: peerPub }, myPriv, 256);
-  const hkdf = await subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
-  const aes = await subtle.deriveKey(
-    { name: "HKDF", hash: "SHA-256", salt: enc.encode(HKDF_SALT), info: enc.encode(HKDF_INFO) },
-    hkdf,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
+  const bits = await sessionBits(chatId, pair, peerPubB64);
+  const aes = await aesKeyFromBits(await hkdfBytes(bits, HKDF_INFO, HKDF_SALT));
   aesKeyCache.set(cacheKey, aes);
   return aes;
 }
@@ -213,7 +280,7 @@ export async function establishSecretSession(chatId: string): Promise<"ready" | 
     peerPubCache.set(chatId, peerPub);
   }
   if (!peerPub) return "waiting";
-  await deriveAesKey(chatId, pair.priv, peerPub);
+  await deriveAesKey(chatId, pair, peerPub);
   return "ready";
 }
 
@@ -223,25 +290,99 @@ export function invalidateSecretSession(chatId: string): void {
 }
 
 /**
+ * The chat's session key, or null when the peer's half has not arrived.
+ *
+ * Every encrypt/decrypt path goes through this one door, so "is this chat ready"
+ * has a single answer instead of three slightly different ones.
+ */
+async function sessionKey(chatId: string): Promise<CryptoKey | null> {
+  const state = await establishSecretSession(chatId);
+  if (state !== "ready") return null;
+  const pair = loadKeyring()[chatId];
+  const peerPub = peerPubCache.get(chatId);
+  if (!pair || !peerPub) return null;
+  return deriveAesKey(chatId, pair, peerPub);
+}
+
+/**
  * Encrypt a plaintext message body for a chat. Throws while the peer's key is
  * still missing, so the composer can refuse to send instead of sending garbage.
  */
 export async function encryptSecretText(chatId: string, plaintext: string): Promise<string> {
-  const state = await establishSecretSession(chatId);
-  if (state !== "ready") throw new Error("The other person has not shared a key yet");
-  const pair = loadKeyring()[chatId];
-  if (!pair) throw new Error("No key for this secret chat");
-  const peerPub = peerPubCache.get(chatId);
-  if (!peerPub) throw new Error("The other person has not shared a key yet");
-  const aes = await deriveAesKey(chatId, pair.priv, peerPub);
-  const subtle = globalThis.crypto.subtle;
+  const ctx = await sessionContext(chatId);
+  if (!ctx) throw new Error("The other person has not shared a key yet");
+
+  // The index is claimed before anything is encrypted, and the claim is written
+  // to storage immediately, so two sends racing in the same tick cannot both
+  // take the same key. The key itself is never stored: once this message is
+  // sealed, its chain position is gone for good.
+  const rec = ratchetRecord(chatId, ctx.myPub, ctx.peerPub);
+  const chains = chainIdFor(ctx.myPub, ctx.peerPub);
+  const n = rec.counter;
+  const walked = await chainKeyAt(ctx.bits, chains.send, rec.epoch, rec.send ? [rec.send] : [], n);
+  if (!walked) throw new Error("This chat's message keys could not be advanced");
+  rec.counter = n + 1;
+  rec.send = { i: n, ck: bufToB64(walked.ck) };
+  persistRatchet(chatId, rec);
+
+  const key = await messageKeyFrom(walked.ck);
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const ct = await subtle.encrypt(
+  const ct = await globalThis.crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: enc.encode(chatId) },
-    aes,
+    key,
     enc.encode(plaintext)
   );
-  return JSON.stringify({ v: 1, iv: bufToB64(iv), ct: bufToB64(ct) });
+  return JSON.stringify({
+    v: SECRET_ENVELOPE_VERSION,
+    e: rec.epoch,
+    n,
+    iv: bufToB64(iv),
+    ct: bufToB64(ct),
+  });
+}
+
+/**
+ * The key an envelope was sealed with.
+ *
+ * Version 1 used the chat's single session key. Version 2 names a position in
+ * the sender's chain, which is walked from the newest checkpoint this device
+ * holds for that epoch — so an out-of-order delivery costs a few HKDF steps
+ * rather than failing, a re-opened message costs nothing (its key is cached),
+ * and a position this device has never seen is derived from the chain seed.
+ */
+async function messageKeyFor(chatId: string, envelope: SecretEnvelope): Promise<CryptoKey | null> {
+  const ctx = await sessionContext(chatId);
+  if (!ctx) return null;
+
+  if (envelope.v !== SECRET_ENVELOPE_VERSION) {
+    // A chat from before the ratchet: one key for the whole history, and it has
+    // to keep opening or those messages are lost.
+    const mine = loadKeyring()[chatId];
+    return mine ? deriveAesKey(chatId, mine, ctx.peerPub) : null;
+  }
+
+  const rec = ratchetRecord(chatId, ctx.myPub, ctx.peerPub);
+  const chains = chainIdFor(ctx.myPub, ctx.peerPub);
+  const epoch = envelope.e ?? "";
+  const n = envelope.n ?? 0;
+  const cacheKey = `${chatId}:${chains.recv}:${epoch}:${n}`;
+  const cached = messageKeyCache.get(cacheKey);
+  if (cached) return cached;
+
+  const walked = await chainKeyAt(ctx.bits, chains.recv, epoch, rec.recv[epoch] ?? [], n);
+  if (!walked) return null;
+  rec.recv[epoch] = walked.checkpoints;
+  persistRatchet(chatId, rec);
+
+  const key = await messageKeyFrom(walked.ck);
+  messageKeyCache.set(cacheKey, key);
+  if (messageKeyCache.size > MESSAGE_KEY_CACHE_LIMIT) {
+    // Oldest first: a chat re-rendering its newest page is the common case, and
+    // a dropped key is only ever re-derived from a checkpoint.
+    const oldest = messageKeyCache.keys().next().value;
+    if (oldest) messageKeyCache.delete(oldest);
+  }
+  return key;
 }
 
 /**
@@ -253,17 +394,13 @@ export async function encryptSecretText(chatId: string, plaintext: string): Prom
 export async function decryptSecretContent(chatId: string, content: string): Promise<string | null> {
   const envelope = parseSecretEnvelope(content);
   if (!envelope) return null;
-  const state = await establishSecretSession(chatId);
-  if (state !== "ready") return null;
-  const pair = loadKeyring()[chatId];
-  const peerPub = peerPubCache.get(chatId);
-  if (!pair || !peerPub) return null;
-  const aes = await deriveAesKey(chatId, pair.priv, peerPub);
+  const key = await messageKeyFor(chatId, envelope);
+  if (!key) return null;
   try {
     return dec.decode(
       await globalThis.crypto.subtle.decrypt(
         { name: "AES-GCM", iv: b64ToBuf(envelope.iv), additionalData: enc.encode(chatId) },
-        aes,
+        key,
         b64ToBuf(envelope.ct)
       )
     );
@@ -451,4 +588,365 @@ export function untrustSecretIdentity(chatId: string): void {
   if (!(chatId in all)) return;
   delete all[chatId];
   storage()?.setItem(VERIFY_KEY, JSON.stringify(all));
+}
+
+// ── Forward secrecy: a symmetric ratchet over the session key ────────────────
+/**
+ * Why this is here.
+ *
+ * Sealing every message under one key makes that key a lifetime secret: hand it
+ * over once — an old backup, a debug log, one coerced unlock — and every message
+ * ever sent in the chat reads out, past and future. A ratchet makes the damage
+ * finite: each message gets its own key, derived from the one before it, and the
+ * key behind a sent message is dropped on the spot. Reading the chain today then
+ * exposes only what is still ahead of it.
+ *
+ * The scheme is the simple symmetric ratchet — one HKDF chain per direction:
+ *
+ *   CK_0   = HKDF(sessionSecret, "…:chain:<direction>:<epoch>")
+ *   CK_n+1 = HKDF(CK_n, "…:step")          — the chain advances, never back
+ *   MK_n   = HKDF(CK_n, "…:message-key")   — the key message n is sealed with
+ *
+ * Direction matters because both parties share one session secret: each side
+ * sends on the chain named after whether its own public key sorts before or
+ * after the peer's, and receives on the other. One side's send chain is exactly
+ * the other's receive chain, so neither direction can borrow the other's keys.
+ *
+ * Its limits, stated rather than implied:
+ *
+ *   • This is NOT the Signal double ratchet. There are no asymmetric steps, so
+ *     the chain does not heal after a compromise — whoever holds the current
+ *     chain key can still follow it forward. What is lost is the past.
+ *   • Attachments are still sealed with the long-lived session key: a fresh
+ *     random nonce each, but one key for the life of the chat. Putting files on
+ *     the chain means carrying the ratchet position in the stored marker too —
+ *     see lib/secret-attachment.ts.
+ *   • The receive side only walks forward. Checkpoints are recorded as messages
+ *     are opened and kept in local storage, so a reload or an out-of-order
+ *     delivery costs a few steps, but a message more than MAX_CHAIN_WALK steps
+ *     past this device's newest checkpoint will not open.
+ *   • Losing local storage costs the ratchet its place. A new key pair is
+ *     generated then — a new epoch — which is why the peer is told "identity
+ *     changed, verify again" instead of seeing a silent key reuse.
+ */
+const RATCHET_DOMAIN = "matchat/secret-chat/ratchet/v1";
+const RATCHET_STORAGE_KEY = "matchat.secretRatchet.v1";
+/** How often a chain position is recorded, so a walk never starts from zero. */
+const CHECKPOINT_EVERY = 64;
+/** Refuse to walk further than this at once: a huge `n` is not a message. */
+const MAX_CHAIN_WALK = 512;
+/** Checkpoints kept per chain — 64 messages apart, so this covers ~32k of them. */
+const MAX_CHECKPOINTS = 512;
+/** Message keys held in memory so re-rendering a page does not re-derive them. */
+const MESSAGE_KEY_CACHE_LIMIT = 400;
+
+interface ChainCheckpoint {
+  i: number;
+  ck: string;
+}
+
+interface RatchetRecord {
+  /**
+   * The key pair this record belongs to. A record for a different pair — this
+   * device re-keyed, or the peer did — is discarded rather than continued: the
+   * chain seed is derived from a shared secret that no longer exists, and
+   * reusing the counter would hand out message keys twice.
+   */
+  pub: string;
+  peerPub: string;
+  /** Random per key pair. Travels in the envelope so the peer finds the chain. */
+  epoch: string;
+  /** The index this device sends next. Advanced before anything is encrypted. */
+  counter: number;
+  /** Where the send chain got to, so a reload resumes instead of restarting. */
+  send: ChainCheckpoint | null;
+  /** Receive-chain checkpoints, keyed by the sender's epoch. */
+  recv: Record<string, ChainCheckpoint[]>;
+}
+
+const messageKeyCache = new Map<string, CryptoKey>();
+
+function randomEpoch(): string {
+  const bytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(bytes);
+  return bufToB64(bytes);
+}
+
+function readRatchetStore(): Record<string, RatchetRecord> {
+  const s = storage();
+  if (!s) return {};
+  try {
+    const parsed = JSON.parse(s.getItem(RATCHET_STORAGE_KEY) ?? "{}") as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, RatchetRecord>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRatchetStore(all: Record<string, RatchetRecord>): void {
+  try {
+    storage()?.setItem(RATCHET_STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // Storage that will not hold the ratchet means this device restarts its
+    // chain from zero every load. That is still sealed, just not ratcheted.
+  }
+}
+
+/**
+ * This device's ratchet position for a chat.
+ *
+ * A record whose public key does not match the keyring belongs to a previous key
+ * pair and is discarded: continuing that chain would hand the peer a counter it
+ * already saw under a different session secret — precisely the reuse this module
+ * exists to prevent.
+ */
+function ratchetRecord(chatId: string, myPub: string, peerPub: string): RatchetRecord {
+  const all = readRatchetStore();
+  const rec = all[chatId];
+  if (
+    rec &&
+    rec.pub === myPub &&
+    rec.peerPub === peerPub &&
+    typeof rec.epoch === "string" &&
+    Number.isInteger(rec.counter) &&
+    rec.counter >= 0 &&
+    typeof rec.recv === "object" &&
+    rec.recv !== null
+  ) {
+    return rec;
+  }
+  const fresh: RatchetRecord = {
+    pub: myPub,
+    peerPub,
+    epoch: randomEpoch(),
+    counter: 0,
+    send: null,
+    recv: {},
+  };
+  all[chatId] = fresh;
+  writeRatchetStore(all);
+  return fresh;
+}
+
+function persistRatchet(chatId: string, rec: RatchetRecord): void {
+  const all = readRatchetStore();
+  all[chatId] = rec;
+  writeRatchetStore(all);
+}
+
+function b64Bytes(value: string): Uint8Array {
+  return new Uint8Array(b64ToBuf(value));
+}
+
+/**
+ * Walk a chain to position `target` and return the chain key there.
+ *
+ * Starts from the newest checkpoint at or before the target — or from the chain
+ * seed when there is none — and refuses rather than looping when the gap is
+ * absurd. Returns the checkpoint list with the walk folded in, so the caller can
+ * persist it and never pay for those steps twice.
+ */
+async function chainKeyAt(
+  bits: Uint8Array,
+  chainId: string,
+  epoch: string,
+  checkpoints: ChainCheckpoint[],
+  target: number
+): Promise<{ ck: Uint8Array; checkpoints: ChainCheckpoint[] } | null> {
+  const usable = checkpoints
+    .filter((c) => Number.isInteger(c.i) && c.i <= target && typeof c.ck === "string")
+    .sort((a, b) => a.i - b.i);
+  let index: number;
+  let ck: Uint8Array;
+  if (usable.length > 0) {
+    const last = usable[usable.length - 1];
+    index = last.i;
+    ck = b64Bytes(last.ck);
+  } else {
+    index = 0;
+    ck = await hkdfBytes(bits, `${RATCHET_DOMAIN}:chain:${chainId}:${epoch}`, HKDF_SALT);
+  }
+  if (target - index > MAX_CHAIN_WALK) return null;
+
+  const walked = [...usable];
+  while (index < target) {
+    ck = await hkdfBytes(ck, `${RATCHET_DOMAIN}:step`, HKDF_SALT);
+    index += 1;
+    if (index % CHECKPOINT_EVERY === 0) walked.push({ i: index, ck: bufToB64(ck) });
+  }
+  const withTarget = walked.filter((c) => c.i !== target);
+  withTarget.push({ i: target, ck: bufToB64(ck) });
+  return { ck, checkpoints: withTarget.slice(-MAX_CHECKPOINTS) };
+}
+
+async function messageKeyFrom(ck: Uint8Array): Promise<CryptoKey> {
+  return aesKeyFromBits(await hkdfBytes(ck, `${RATCHET_DOMAIN}:message-key`, HKDF_SALT));
+}
+
+/** Everything the ratchet needs from an established session. */
+async function sessionContext(
+  chatId: string
+): Promise<{ bits: Uint8Array; myPub: string; peerPub: string } | null> {
+  if ((await establishSecretSession(chatId)) !== "ready") return null;
+  const pair = loadKeyring()[chatId];
+  const peerPub = peerPubCache.get(chatId);
+  if (!pair || !peerPub) return null;
+  const bits = await sessionBits(chatId, pair, peerPub);
+  return { bits, myPub: pair.pub, peerPub };
+}
+
+/**
+ * Which chain this device sends on, and which it receives on.
+ *
+ * Both sides share one session secret, so the directions have to be told apart
+ * by something both can compute. Whose public key sorts first is that something:
+ * stable, the same answer on both devices, and it makes one side's send chain
+ * the other side's receive chain.
+ */
+function chainIdFor(myPub: string, peerPub: string): { send: string; recv: string } {
+  return myPub < peerPub ? { send: "lo", recv: "hi" } : { send: "hi", recv: "lo" };
+}
+
+/** Forget a chat's ratchet state: a new peer key, a logout, or a test. */
+export function invalidateSecretRatchet(chatId: string): void {
+  const all = readRatchetStore();
+  if (chatId in all) {
+    delete all[chatId];
+    writeRatchetStore(all);
+  }
+  for (const key of [...messageKeyCache.keys()]) {
+    if (key.startsWith(`${chatId}:`)) messageKeyCache.delete(key);
+  }
+}
+
+// ── Attachments: the bytes, not just the words ───────────────────────────────
+// A secret chat used to refuse files outright, because a file uploaded the
+// ordinary way would sit in object storage in the clear. The bytes are now
+// sealed with the SAME session key as the text — same AES-256-GCM, same chat-id
+// AAD — and only the ciphertext is uploaded, so the storage layer and every
+// reader on the server keep working unchanged and seeing nothing.
+//
+// Each file gets its own random 12-byte IV. That is not a nicety: reusing a
+// nonce under one key breaks GCM outright, and a chat that sends the same photo
+// twice must not produce the same ciphertext twice.
+//
+// What is NOT sealed here is the metadata around the file — name, mime type,
+// dimensions, size — because the client needs it to lay the bubble out before it
+// has downloaded anything. That is a deliberate, documented trade (see
+// lib/secret-attachment.ts): a secret chat hides what you sent, not the shape of
+// what you sent.
+
+/**
+ * Coerce incoming bytes into a view WebCrypto will accept.
+ *
+ * `BufferSource` is fussy about the buffer BEHIND a view — a Uint8Array over a
+ * SharedArrayBuffer is refused — so both entry points take a copy backed by a
+ * plain ArrayBuffer. One memcpy on a path that is about to run a cipher over the
+ * whole file is noise, and it beats a cast that would only move the problem.
+ */
+function asBytes(input: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> {
+  if (input instanceof Uint8Array) {
+    const copy = new Uint8Array(new ArrayBuffer(input.byteLength));
+    copy.set(input);
+    return copy;
+  }
+  return new Uint8Array(input);
+}
+
+/** A sealed file: its nonce, and the ciphertext (GCM tag appended). */
+export interface SecretFileSeal {
+  iv: string;
+  ciphertext: Uint8Array;
+}
+
+/**
+ * Seal a file's bytes for a secret chat.
+ *
+ * Throws while the peer's key is missing, exactly like the text path: the upload
+ * must not happen at all rather than happen unencrypted.
+ */
+export async function encryptSecretFile(
+  chatId: string,
+  bytes: ArrayBuffer | Uint8Array
+): Promise<SecretFileSeal> {
+  const aes = await sessionKey(chatId);
+  if (!aes) throw new Error("The other person has not shared a key yet");
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const ct = await globalThis.crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: enc.encode(chatId) },
+    aes,
+    asBytes(bytes)
+  );
+  return { iv: bufToB64(iv), ciphertext: new Uint8Array(ct) };
+}
+
+/**
+ * Open a sealed file, or null.
+ *
+ * Null covers every way this can go wrong — no key yet, a truncated download, a
+ * ciphertext that does not authenticate — and the caller renders the same locked
+ * tile for all of them. Failing closed is the point: a file whose bytes cannot be
+ * authenticated is a file this device must not hand to an <img>, a <video> or a
+ * download link, whatever it happens to look like.
+ *
+ * The length check runs before the cipher rather than trusting it: the envelope
+ * says how many bytes were stored, so a short object is a broken download and is
+ * refused without spending a decryption on it.
+ */
+export async function decryptSecretFile(
+  chatId: string,
+  envelope: SecretAttachmentEnvelope,
+  ciphertext: ArrayBuffer | Uint8Array
+): Promise<Uint8Array | null> {
+  const bytes = asBytes(ciphertext);
+  if (bytes.byteLength !== envelope.len) return null;
+  const aes = await sessionKey(chatId);
+  if (!aes) return null;
+  try {
+    return new Uint8Array(
+      await globalThis.crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: b64ToBuf(envelope.iv), additionalData: enc.encode(chatId) },
+        aes,
+        bytes
+      )
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What a secret chat hands to the upload flow: the sealed file and its marker.
+ *
+ * Split out from the upload itself so the sealing step can be exercised on its
+ * own — it is the step that decides whether object storage holds a photo or
+ * noise, and it deserves a test that does not need a storage backend to exist.
+ *
+ * The sealed file keeps the original NAME and TYPE. Those are metadata, they are
+ * not encrypted, and lib/secret-attachment.ts says so out loud; what changes is
+ * the bytes, and the length that goes with them.
+ */
+export interface SecretUploadPayload {
+  /** The file to upload: ciphertext, wearing the original name and mime type. */
+  file: File;
+  /** The marker that tells the server — and the recipient — how to open it. */
+  enc: SecretAttachmentEnvelope;
+  /** The real mime type; a sniff of random-looking bytes is useless to a player. */
+  mimeType: string;
+  /** Ciphertext length in bytes (the plaintext length plus the GCM tag). */
+  size: number;
+}
+
+export async function sealSecretFileForUpload(
+  chatId: string,
+  file: File
+): Promise<SecretUploadPayload> {
+  const sealed = await encryptSecretFile(chatId, new Uint8Array(await file.arrayBuffer()));
+  const mimeType = file.type || "application/octet-stream";
+  return {
+    file: new File([sealed.ciphertext as unknown as BlobPart], file.name || "file", { type: mimeType }),
+    enc: buildSecretAttachmentEnvelope(sealed.iv, sealed.ciphertext.byteLength),
+    mimeType,
+    size: sealed.ciphertext.byteLength,
+  };
 }

@@ -90,7 +90,25 @@ const attachmentMetaSchema = z.object({
   size: z.number().int().min(0).nullable().optional(),
   width: z.number().int().min(1).max(20000).nullable().optional(),
   height: z.number().int().min(1).max(20000).nullable().optional(),
-  duration: z.number().int().min(0).max(86_400_000).nullable().optional(),
+  /**
+   * Milliseconds, NORMALIZED not policed. The browser reports a container's
+   * duration as a double in seconds, and `probeFile`'s `* 1000` lands on a
+   * fraction for almost every real video; a client that ships that fraction
+   * raw used to fail the `.int()` check here and the WHOLE message was
+   * rejected with 400 "Invalid request body" — every video send on the
+   * direct-to-storage path, while photos sailed through. The proxied upload
+   * path has always rounded this same field (`parseInt` on the form value),
+   * so rejecting the JSON path for the same input was a shape the client
+   * could not even be consistent about. Accept any finite value in range and
+   * round to the integer the attachments column stores.
+   */
+  duration: z
+    .number()
+    .min(0)
+    .max(86_400_000)
+    .transform((v) => Math.round(v))
+    .nullable()
+    .optional(),
   /**
    * End-to-end encryption marker, present only on a secret chat's attachment.
    *

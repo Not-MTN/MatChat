@@ -2,7 +2,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
-import { chatTitle, isTempId, lastSeenText } from "@/lib/chat-format";
+import { chatTitle, isTempId } from "@/lib/chat-format";
 import { useTypingIndicator, useActivitySignal, activityLabel } from "@/lib/use-typing";
 import {
   useDeleteMessage,
@@ -39,6 +39,7 @@ import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
 import { ComposerQuote } from "./ComposerQuote";
 import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
+import { ChatHeader, headerSubtitle } from "./ChatHeader";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
@@ -53,8 +54,6 @@ import {
   senderLabel,
 } from "./MessageList";
 import {
-  ArrowBack,
-  BookmarkIcon,
   CheckIcon,
   CopyIcon,
   Dots,
@@ -62,11 +61,10 @@ import {
   EditIcon,
   FileBoxIcon,
   ForwardIcon,
+  LockIcon,
   Mic,
-  MoreVert,
   MusicIcon,
   Paperclip,
-  Phone,
   PhotoIcon,
   PinIcon,
   ReplyIcon,
@@ -95,6 +93,8 @@ import {
 } from "./uploads";
 import { useTimedOpen } from "./use-timed-open";
 import { useRecorderHold } from "./use-recorder-hold";
+import { establishSecretSession, encryptSecretText } from "@/lib/secret-chat";
+import { useSecretChatSession } from "@/lib/chat-queries";
 
 /** What is currently being uploaded, shown as a progress strip in the composer. */
 interface MediaProgress {
@@ -103,29 +103,6 @@ interface MediaProgress {
   total: number;
   /** 0..1 of the current file. */
   fraction: number;
-}
-
-/** Best subtitle for the chat header: presence, a last-seen line, or member/subscriber counts. */
-function headerSubtitle(chat: ChatSummary | null): { text: string; online: boolean } | null {
-  if (chat?.type === "saved") {
-    return { text: "your personal space", online: false };
-  }
-  if (chat?.type === "channel") {
-    const n = chat.memberCount ?? 0;
-    return { text: `${n} ${n === 1 ? "subscriber" : "subscribers"}`, online: false };
-  }
-  if (chat?.type === "group") {
-    const n = chat.memberCount ?? 0;
-    return { text: `${n} ${n === 1 ? "member" : "members"}`, online: false };
-  }
-  if (!chat?.peer) return null;
-  const p = chat.peer;
-  if (p.isOnline) return { text: "online", online: true };
-  if (p.lastSeen) {
-    const ls = lastSeenText(p.lastSeen);
-    if (ls) return { text: ls, online: false };
-  }
-  return { text: `@${p.username}`, online: false };
 }
 
 export function ChatWindow({
@@ -226,8 +203,11 @@ export function ChatWindow({
     },
     [loadContext]
   );
+  // Secret chats never autosave drafts: a draft is stored as plaintext on the
+  // server, and a secret chat's plaintext must not leave this device. Passing
+  // null disables the whole persistence cycle (load and save) for them.
   useDraftPersistence(
-    chatId,
+    chat?.type === "secret" ? null : chatId,
     { content: draft, replyToId: replyTo?.id ?? null, attachments: draftAttachments },
     applyLoadedDraft
   );
@@ -302,6 +282,8 @@ export function ChatWindow({
   // and asking the groups API about a DM would 404.
   const isGroupish = chat?.type === "group" || chat?.type === "channel";
   const isChannel = chat?.type === "channel";
+  const isSecret = chat?.type === "secret";
+  const secretReady = useSecretChatSession(chatId, isSecret);
   const { data: groupDetail } = useGroupDetail(isChannel ? null : isGroupish ? chatId : null);
   // Channels have their own detail endpoint; the groups one 404s for them.
   const { data: channelDetail } = useChannelDetail(isChannel ? chatId : null);
@@ -608,6 +590,11 @@ export function ChatWindow({
     // A send needs text or a staged attachment; the two travel together as one
     // message, so a photo album with a caption is a single undo window.
     if ((!content && attachments.length === 0) || sendMessage.isPending || editMessage.isPending) return;
+    // A secret chat cannot send until the counterpart's key has arrived.
+    if (isSecret && secretReady !== "ready") {
+      toast("Waiting for the other person's key…");
+      return;
+    }
 
     // The message itself is the news now; clear the indicator immediately rather
     // than letting it linger for the rest of its TTL.
@@ -646,6 +633,35 @@ export function ChatWindow({
     setReplyTo(null);
     setDraftAttachments([]);
     closeAllPopovers();
+
+    if (isSecret) {
+      // Encrypt here, on the device, immediately before the send: the server
+      // only ever receives the envelope, and the optimistic row carries the
+      // words (secretText) so the bubble paints instantly.
+      void (async () => {
+        try {
+          await establishSecretSession(chatId);
+          const envelope = await encryptSecretText(chatId, content);
+          sendMessage.mutate(
+            { content: envelope, secretText: content, replyToId: replyTo?.id ?? null, clientKey },
+            {
+              onSuccess: () => {
+                sendAttempt.current = null;
+                requestAnimationFrame(stickToBottom);
+              },
+              onError: (err) => {
+                sendAttempt.current = { content, key: clientKey, failed: true };
+                console.error("secret send failed:", err);
+              },
+            }
+          );
+        } catch (err) {
+          sendAttempt.current = { content, key: clientKey, failed: true };
+          toast((err as Error)?.message || "Couldn't encrypt the message");
+        }
+      })();
+      return;
+    }
 
     sendMessage.mutate(
       {
@@ -786,6 +802,10 @@ export function ChatWindow({
    * there is nothing to upload — the message just carries the URL + size.
    */
   const sendSticker = useCallback((pick: StickerPick) => {
+    if (isSecret) {
+      toast("Secret chats only support text messages");
+      return;
+    }
     sendMedia([{
       key: "",
       url: pick.url,
@@ -796,9 +816,13 @@ export function ChatWindow({
       width: pick.width,
       height: pick.height,
     }]);
-  }, [sendMedia]);
+  }, [sendMedia, isSecret]);
 
   const sendGif = useCallback((pick: GifPick) => {
+    if (isSecret) {
+      toast("Secret chats only support text messages");
+      return;
+    }
     sendMedia([{
       key: "",
       url: pick.url,
@@ -809,7 +833,7 @@ export function ChatWindow({
       width: pick.width,
       height: pick.height,
     }]);
-  }, [sendMedia]);
+  }, [sendMedia, isSecret]);
 
   /** Reject files the active storage backend cannot take, before uploading them. */
   const checkSizes = async (files: File[], kind?: UploadKind): Promise<File[]> => {
@@ -1115,7 +1139,9 @@ export function ChatWindow({
       },
     });
 
-    const canUndo = message.attachments.length === 0 && !!message.content;
+    // Secret messages can't be restored (the server would have to accept the
+    // plaintext back), so no Undo is offered there.
+    const canUndo = !isSecret && message.attachments.length === 0 && !!message.content;
     toast("Message deleted", {
       description: canUndo ? "It's gone for everyone in this chat." : "Attachments were removed too.",
       ...(canUndo
@@ -1127,7 +1153,7 @@ export function ChatWindow({
           }
         : {}),
     });
-  }, [closeAllPopovers, deleteMessage, discardMessage, restoreMessage]);
+  }, [closeAllPopovers, deleteMessage, discardMessage, restoreMessage, isSecret]);
 
   /**
    * Re-send a message whose send failed (a rejected POST, or a failed upload).
@@ -1150,6 +1176,23 @@ export function ChatWindow({
       return;
     }
     discardMessage(messageId);
+    // A failed secret send holds the plaintext in the cache; re-encrypt it
+    // before it goes out again (the server only accepts envelopes there).
+    if (isSecret) {
+      const plaintext = message.content ?? "";
+      void encryptSecretText(chatId, plaintext)
+        .then((envelope) =>
+          sendMessage.mutate({
+            content: envelope,
+            secretText: plaintext,
+            replyToId: message.replyToId,
+            noUndo: true,
+            ...(message.clientKey ? { clientKey: message.clientKey } : {}),
+          })
+        )
+        .catch((err) => toast((err as Error)?.message || "Couldn't encrypt the message"));
+      return;
+    }
     sendMessage.mutate({
       content: message.content ?? "",
       replyToId: message.replyToId,
@@ -1172,7 +1215,7 @@ export function ChatWindow({
         duration: a.duration,
       })),
     });
-  }, [discardMessage, sendMessage, messages]);
+  }, [discardMessage, sendMessage, messages, isSecret, chatId]);
 
   const moreMessage = moreFor ? messages.find((m) => m.id === moreFor) ?? null : null;
   const moreMsgDeleted = moreMessage?.deletedAt ? true : false;
@@ -1201,58 +1244,31 @@ export function ChatWindow({
         if (files.length) void stageFiles(files);
       }}
     >
-      {/* Header */}
-      <header className="z-10 flex h-16 shrink-0 items-center gap-1 border-b border-line bg-panel/80 px-2 backdrop-blur-xl">
-        {onBack && (
-          <IconButton label="Back to chats" onClick={onBack} className="md:hidden">
-            <ArrowBack />
-          </IconButton>
-        )}
+      <ChatHeader
+        chat={chat}
+        title={title}
+        subtitle={subtitle}
+        onBack={onBack}
+        onOpenProfile={onOpenProfile}
+        onNotAvailable={notAvailable}
+      />
 
-        <button
-          onClick={onOpenProfile}
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-hover"
-        >
-          {chat?.type === "saved" ? (
-            <span className="flex h-[42px] w-[42px] items-center justify-center rounded-full bg-accent/15 text-accent">
-              <BookmarkIcon />
-            </span>
-          ) : (
-            <Avatar label={title} src={chat?.peer?.image} size={42} online={chat?.peer?.isOnline} />
-          )}
-          <span className="min-w-0">
-            <span className="block truncate text-[16px] font-semibold leading-tight text-ink">
-              {title}
-            </span>
-            <span
-              className={`block truncate text-[13px] leading-tight ${
-                subtitle?.online ? "text-online" : "text-mist"
-              }`}
-            >
-              {subtitle?.text ?? "\u00a0"}
+      {/* End-to-end-encryption banner, above the pinned strip. */}
+      {isSecret && (
+        <div className="flex items-center gap-2 border-b border-line bg-accent/10 px-3 py-1.5 backdrop-blur sm:px-6">
+          <span className="text-accent">
+            <LockIcon size={14} />
+          </span>
+          <span className="min-w-0 flex-1 text-[12px] text-ink">
+            <span className="font-semibold">End-to-end encrypted</span>
+            <span className="text-mist">
+              {secretReady === "ready"
+                ? " — only you and this device can read these messages"
+                : " — waiting for the other person's key…"}
             </span>
           </span>
-        </button>
-
-        {/*
-          Only offered in direct chats: a 1:1 call has no meaning in a group or
-          a broadcast channel, and showing a dead control there is worse than
-          showing none.
-        */}
-        {chat?.type === "direct" && (
-          <>
-            <IconButton label="Voice call (unavailable)" onClick={() => notAvailable("Voice calls")}>
-              <Phone />
-            </IconButton>
-            <IconButton label="Video call (unavailable)" onClick={() => notAvailable("Video calls")}>
-              <Video />
-            </IconButton>
-          </>
-        )}
-        <IconButton label="Chat info" onClick={onOpenProfile}>
-          <MoreVert />
-        </IconButton>
-      </header>
+        </div>
+      )}
 
       {pinnedMessage && !selectable && (
         <PinnedBanner
@@ -1278,12 +1294,14 @@ export function ChatWindow({
           >
             Copy
           </button>
-          <button
-            onClick={startBulkForward}
-            className="rounded-full bg-accent px-3 py-1.5 text-[13px] font-semibold text-white transition hover:brightness-110"
-          >
-            Forward
-          </button>
+          {!isSecret && (
+            <button
+              onClick={startBulkForward}
+              className="rounded-full bg-accent px-3 py-1.5 text-[13px] font-semibold text-white transition hover:brightness-110"
+            >
+              Forward
+            </button>
+          )}
           {canDeleteSelected && (
             <button
               onClick={deleteSelected}
@@ -1343,6 +1361,7 @@ export function ChatWindow({
           messages={messages}
           currentUserId={currentUserId}
           group={chat?.type === "group"}
+          secret={isSecret}
           showAvatars={!!chat?.peer || chat?.type === "group"}
           avatarLabel={title}
           avatarSrc={chat?.peer?.image ?? null}
@@ -1419,8 +1438,9 @@ export function ChatWindow({
               </MenuItem>
               {/* Timed media is unforwardable (the server refuses it too) and
                   its caption is part of the sealed content — neither action is
-                  even offered for it. */}
-              {!moreMsgDeleted && !moreMessage.timedSeconds && (
+                  even offered for it. Secret messages are ciphertext on the
+                  server and cannot leave the chat either. */}
+              {!moreMsgDeleted && !moreMessage.timedSeconds && !isSecret && (
                 <MenuItem
                   icon={<ForwardIcon />}
                   onClick={() => {
@@ -1431,12 +1451,12 @@ export function ChatWindow({
                   Forward
                 </MenuItem>
               )}
-              {!moreMsgDeleted && !!moreMessage.timedSeconds && (
+              {!moreMsgDeleted && (moreMessage.timedSeconds || isSecret) && (
                 <div className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-mist">
                   <span className="shrink-0 opacity-70">
                     <ForwardIcon />
                   </span>
-                  Timed media can&apos;t be forwarded or copied
+                  {moreMessage.timedSeconds ? "Timed media can't be forwarded or copied" : "Secret messages can't be forwarded"}
                 </div>
               )}
               {!moreMsgDeleted && moreMessage.content && !moreMessage.timedSeconds && (
@@ -1475,7 +1495,7 @@ export function ChatWindow({
                   {moreMessage.pinnedAt ? "Unpin" : "Pin"}
                 </MenuItem>
               )}
-              {moreMessage.senderId === currentUserId && !moreMsgDeleted && (
+              {moreMessage.senderId === currentUserId && !moreMsgDeleted && !isSecret && (
                 <MenuItem icon={<EditIcon />} onClick={() => moreMessage && startEdit(moreMessage)}>
                   Edit
                 </MenuItem>
@@ -1796,17 +1816,19 @@ export function ChatWindow({
         </Popover>
 
         <div className="flex items-center gap-1.5 rounded-[24px] border border-line bg-panel-2 px-2 py-1.5 shadow-composer transition-all focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/25">
-          <button
-            ref={attachBtnRef}
-            onClick={toggleAttach}
-            disabled={sendingMedia || !!recording}
-            aria-label="Attach and send files"
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
-              attachOpen ? "bg-hover-2 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
-            }`}
-          >
-            {sendingMedia ? <Spinner className="h-5 w-5" /> : <Paperclip />}
-          </button>
+          {!isSecret && (
+            <button
+              ref={attachBtnRef}
+              onClick={toggleAttach}
+              disabled={sendingMedia || !!recording}
+              aria-label="Attach and send files"
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+                attachOpen ? "bg-hover-2 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
+              }`}
+            >
+              {sendingMedia ? <Spinner className="h-5 w-5" /> : <Paperclip />}
+            </button>
+          )}
 
           <textarea
             ref={inputRef}
@@ -1823,7 +1845,9 @@ export function ChatWindow({
               }
             }}
             onPaste={(e) => {
-              // Pasting a screenshot should attach it, not silently do nothing.
+              // Pasting a screenshot should attach it, not silently do nothing —
+              // but a secret chat takes no attachments, so pasted files are ignored.
+              if (isSecret) return;
               const files = Array.from(e.clipboardData.files);
               if (files.length === 0) return;
               e.preventDefault();
@@ -1895,44 +1919,46 @@ export function ChatWindow({
               >
                 <Smile />
               </button>
-              <button
-                type="button"
-                disabled={sendingMedia || !!pendingFiles?.length}
-                aria-label={
-                  recording
-                    ? "Recording in progress"
-                    : recordMode === "video_message"
-                      ? "Record a video message (hold). Tap to switch to voice."
-                      : "Record a voice message (hold). Tap to switch to video."
-                }
-                onPointerDown={holdStart}
-                onPointerMove={holdMove}
-                onPointerUp={holdEnd}
-                onPointerCancel={holdEnd}
-                onLostPointerCapture={holdEnd}
-                onContextMenu={(e) => e.preventDefault()}
-                style={{ touchAction: "none" }}
-                className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 [-webkit-touch-callout:none] ${
-                  recording
-                    ? "bg-danger/15 text-danger"
-                    : lockArmed
-                      ? "bg-accent text-white glow-accent"
-                      : cancelArmed
-                        ? "bg-danger text-white"
-                        : "text-mist hover:bg-hover-2 hover:text-ink"
-                }`}
-              >
-                {recording ? (
-                  <span className="relative flex h-2.5 w-2.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
-                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
-                  </span>
-                ) : recordMode === "video_message" ? (
-                  <Video />
-                ) : (
-                  <Mic />
-                )}
-              </button>
+              {!isSecret && (
+                <button
+                  type="button"
+                  disabled={sendingMedia || !!pendingFiles?.length}
+                  aria-label={
+                    recording
+                      ? "Recording in progress"
+                      : recordMode === "video_message"
+                        ? "Record a video message (hold). Tap to switch to voice."
+                        : "Record a voice message (hold). Tap to switch to video."
+                  }
+                  onPointerDown={holdStart}
+                  onPointerMove={holdMove}
+                  onPointerUp={holdEnd}
+                  onPointerCancel={holdEnd}
+                  onLostPointerCapture={holdEnd}
+                  onContextMenu={(e) => e.preventDefault()}
+                  style={{ touchAction: "none" }}
+                  className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 [-webkit-touch-callout:none] ${
+                    recording
+                      ? "bg-danger/15 text-danger"
+                      : lockArmed
+                        ? "bg-accent text-white glow-accent"
+                        : cancelArmed
+                          ? "bg-danger text-white"
+                          : "text-mist hover:bg-hover-2 hover:text-ink"
+                  }`}
+                >
+                  {recording ? (
+                    <span className="relative flex h-2.5 w-2.5">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+                      <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
+                    </span>
+                  ) : recordMode === "video_message" ? (
+                    <Video />
+                  ) : (
+                    <Mic />
+                  )}
+                </button>
+              )}
             </>
           )}
         </div>

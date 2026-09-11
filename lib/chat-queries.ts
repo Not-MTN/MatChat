@@ -28,6 +28,7 @@ import {
 } from "@/lib/constants";
 import { useRealtimeStatus } from "@/lib/realtime-client";
 import { loadLocalPrefs } from "@/lib/app-prefs";
+import { decryptSecretRow, decryptSecretRows } from "@/lib/secret-chat";
 import { undoLabelFor, undoWindowMs, useUndoGate } from "@/lib/undo-send";
 
 /**
@@ -322,6 +323,93 @@ export function useChats() {
 }
 
 /**
+ * Start (or resume) a secret chat with another user.
+ *
+ * The endpoint is idempotent per pair, so the mutation can be retried without
+ * duplicating a room. On success the caller opens the returned chat id; the key
+ * exchange itself is driven by `useSecretKeyPublisher` / `useSecretChatSession`
+ * once the chat is on screen or in the list.
+ */
+export function useCreateSecretChat() {
+  return useMutation({
+    mutationFn: (userId: string) =>
+      postJson<{ id: string; existed: boolean }>("/api/secret", { userId }),
+  });
+}
+
+/**
+ * Publish this device's public key for every secret chat in the list, once.
+ *
+ * Key establishment is the part of a secret chat that needs both parties to be
+ * online: the counterpart can only derive the shared key once THIS device has
+ * published its public half. Running this effect over the chat list means the
+ * peer gets a key to work with as soon as the app is open — not only once the
+ * chat itself is opened. Publishing is idempotent (an upsert), so the effect is
+ * cheap to re-run on every list change.
+ */
+export function useSecretKeyPublisher(chats: ChatSummary[] | undefined) {
+  useEffect(() => {
+    const secretIds = (chats ?? []).filter((c) => c.type === "secret").map((c) => c.id);
+    for (const chatId of secretIds) {
+      void import("@/lib/secret-chat").then(({ publishSecretKey }) =>
+        publishSecretKey(chatId).catch(() => {})
+      );
+    }
+  }, [chats]);
+}
+
+/**
+ * The key-establishment state of the OPEN secret chat.
+ *
+ * Returns "waiting" until the counterpart has published their public key (the
+ * chat cannot send or decrypt before that), then "ready". Polls every few
+ * seconds while waiting, so the moment the peer comes online and publishes,
+ * this flips without the user doing anything. Non-secret chats return "ready".
+ */
+export function useSecretChatSession(chatId: string | null, isSecret: boolean): "ready" | "waiting" {
+  // The key-exchange state of the OPEN chat. Reset is derived-from-props state
+  // (React's documented pattern), so switching chats or opening a non-secret
+  // chat never renders one frame with the previous chat's "waiting" still set —
+  // and the effect below is free of a synchronous setState.
+  const [state, setState] = useState<{ chatId: string | null; status: "ready" | "waiting" }>({
+    chatId,
+    status: isSecret ? "waiting" : "ready",
+  });
+  if (state.chatId !== chatId) {
+    setState({ chatId, status: isSecret ? "waiting" : "ready" });
+  }
+
+  useEffect(() => {
+    if (!chatId || !isSecret) return;
+    let alive = true;
+    let settled = false;
+    const establish = () => {
+      void import("@/lib/secret-chat").then(({ establishSecretSession }) =>
+        establishSecretSession(chatId)
+          .then((s) => {
+            if (!alive) return;
+            if (s === "ready") settled = true;
+            setState({ chatId, status: s });
+          })
+          .catch(() => {})
+      );
+    };
+    void establish();
+    // Re-check on a slow interval while the peer has not published yet; once
+    // both keys exist the session is stable, so the poll stops.
+    const timer = setInterval(() => {
+      if (!settled) establish();
+    }, 3000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [chatId, isSecret]);
+
+  return state.status;
+}
+
+/**
  * Messages for one thread, kept current by cursor polling.
  *
  * The first fetch loads the most recent page; every subsequent poll passes the
@@ -376,7 +464,10 @@ export function useMessages(chatId: string | null) {
             `&afterId=${encodeURIComponent(last.id)}`
           : baseUrl;
 
-      const fresh = await getJson<MessageRow[]>(url);
+      // Secret-chat rows arrive as ciphertext; decrypt them here so the cache
+      // (and every renderer reading it) holds plaintext and nothing else ever
+      // has to know the encryption exists. A no-op for ordinary chats.
+      const fresh = await decryptSecretRows(chatId, await getJson<MessageRow[]>(url));
       if (needsFullRefresh) lastFullMessageRefresh.set(chatId, now);
 
       // Re-read the cache *after* the await: a poll that started before you
@@ -461,7 +552,7 @@ export function useMessages(chatId: string | null) {
         `/api/messages?chatId=${encodeURIComponent(chatId)}&rootOnly=1` +
         `&before=${encodeURIComponent(oldest.createdAt)}` +
         `&beforeId=${encodeURIComponent(oldest.id)}`;
-      const older = await getJson<MessageRow[]>(url);
+      const older = await decryptSecretRows(chatId, await getJson<MessageRow[]>(url));
 
       // A short page means we reached the beginning of the conversation.
       if (older.length < DEFAULT_MESSAGES_PER_PAGE) setHasMoreOlder(false);
@@ -583,7 +674,15 @@ export type AttachmentPayload = {
 };
 
 export type SendMessageInput = string | {
+  /** The body as it goes over the wire. In a secret chat this is the ciphertext. */
   content?: string;
+  /**
+   * Client-only: the PLAINTEXT of a secret-chat send. The wire carries the
+   * envelope in `content`; this field lets the optimistic row (and the undo
+   * label) show the real words without the client ever decrypting its own
+   * outbound envelope. Stripped before the request is built.
+   */
+  secretText?: string;
   replyToId?: string | null;
   /** Post into this thread (any message in it; the server flattens to the root). */
   parentMessageId?: string | null;
@@ -774,8 +873,11 @@ function bumpChat(
 export function sendPayload(chatId: string | null, input: SendMessageInput) {
   if (typeof input === "string") return { chatId, content: input };
   const body = { ...input };
-  // `noUndo` steers the client's undo window and is not a field of the API.
+  // `noUndo` steers the client's undo window and is not a field of the API;
+  // `secretText` is the plaintext the client keeps for display — the server
+  // only ever receives the envelope in `content`.
   delete body.noUndo;
+  delete body.secretText;
   return { chatId, ...body };
 }
 
@@ -831,11 +933,15 @@ export function useSendMessage(
       const tempId = TEMP_ID_PREFIX + crypto.randomUUID();
       const now = new Date().toISOString();
       const attachments = draft.attachments ?? [];
+      // In a secret chat `content` is the ciphertext and `secretText` the real
+      // words: the optimistic row (and therefore the cache) holds the words, so
+      // the bubble renders instantly and the server row decrypts on arrival.
+      const optimisticContent = (draft.secretText ?? draft.content)?.trim() || null;
       const optimistic: MessageRow = {
         id: tempId,
         chatId,
         senderId: sender?.id ?? "",
-        content: draft.content?.trim() ? draft.content.trim() : null,
+        content: optimisticContent,
         type: draft.type ?? (attachments.length ? attachments[0].type : "text"),
         replyToId: draft.replyToId ?? null,
         // A pending row is not in a thread view's cache, and the count is the
@@ -883,7 +989,9 @@ export function useSendMessage(
       bumpChat(queryClient, chatId, now, {
         id: tempId,
         senderId: sender?.id ?? "",
-        content: optimistic.content,
+        // A secret chat's list preview is a fixed lock label, never the words:
+        // pass null so nothing transiently holds the plaintext in the list cache.
+        content: draft.secretText != null ? null : optimistic.content,
         type: optimistic.type,
         createdAt: now,
         deletedAt: null,
@@ -903,22 +1011,25 @@ export function useSendMessage(
         })) ?? rows
       );
     },
-    onSuccess: (message, input, context) => {
+    onSuccess: async (message, input, context) => {
       if (!chatId) return;
       // Where the row lands is decided by the SERVER's answer: if the sender quoted a
       // reply inside a thread, the server flattened that to the root, and the message
       // belongs on the root's page rather than on a page for the id the client guessed.
       const parent =
         message.parentMessageId ?? (typeof input === "string" ? null : (input.parentMessageId ?? null));
+      // The server's row for a secret chat is ciphertext; decrypt before it
+      // replaces the plaintext optimistic row in the cache.
+      const delivered = await decryptSecretRow(chatId, message);
       mutateSendPage(queryClient, chatId, parent, (rows) =>
-        mergeMessages(rows.filter((m) => m.id !== context?.tempId), [message])
+        mergeMessages(rows.filter((m) => m.id !== context?.tempId), [delivered])
       );
       if (!parent) {
         queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
-          mergeMessages((prev ?? []).filter((m) => m.id !== context?.tempId), [message])
+          mergeMessages((prev ?? []).filter((m) => m.id !== context?.tempId), [delivered])
         );
       }
-      bumpChat(queryClient, chatId, message.createdAt);
+      bumpChat(queryClient, chatId, delivered.createdAt);
     },
   });
 
@@ -951,12 +1062,17 @@ export function useSendMessage(
       void flushMessageSend(chatId, entry.input);
     },
     onUndo: ({ input }) => {
-      const text = typeof input === "string" ? input : (input.content ?? "");
+      // For a secret chat the undo must hand back the WORDS (secretText), never
+      // the envelope, or the composer would fill with ciphertext.
+      const text = typeof input === "string" ? input : (input.secretText ?? input.content ?? "");
       // A cancelled media send does not re-open the picker, and a composer someone
       // has started typing into again is theirs, not a place to dump old text.
       if (text) hooks?.restoreTo?.((current) => (current.trim() ? current : text));
     },
-    label: ({ input }) => undoLabelFor(typeof input === "string" ? { content: input } : input),
+    label: ({ input }) =>
+      undoLabelFor(
+        typeof input === "string" ? { content: input } : { ...input, content: input.secretText ?? input.content }
+      ),
     skip: ({ input }) => typeof input === "object" && !!input.noUndo,
   });
 
@@ -1151,9 +1267,12 @@ export function useToggleReaction(chatId: string | null) {
       if (!chatId || !context?.previous) return;
       queryClient.setQueryData(chatKeys.messages(chatId), context.previous);
     },
-    onSuccess: (message) => {
+    onSuccess: async (message) => {
       if (!chatId) return;
-      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) => replaceMessage(prev, message));
+      // The response row of a secret chat is ciphertext; decrypt before it
+      // replaces the plaintext already in the cache.
+      const delivered = await decryptSecretRow(chatId, message);
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) => replaceMessage(prev, delivered));
     },
   });
 }
@@ -2370,11 +2489,12 @@ export function usePinMessage(chatId: string | null) {
       if (!chatId || !context?.previous) return;
       queryClient.setQueryData(chatKeys.messages(chatId), context.previous);
     },
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
       if (!chatId) return;
       if (data.message) {
+        const delivered = await decryptSecretRow(chatId, data.message);
         queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
-          replaceMessage(prev, data.message!)
+          replaceMessage(prev, delivered)
         );
       }
       // The banner reads its own endpoint (unpinning has to fall back to the
@@ -2394,10 +2514,12 @@ export function usePinnedMessage(chatId: string | null) {
   return useQuery({
     queryKey: chatKeys.pinned(chatId ?? ""),
     enabled: !!chatId,
-    queryFn: () =>
-      getJson<{ message: MessageRow | null }>(
+    queryFn: async () => {
+      const { message } = await getJson<{ message: MessageRow | null }>(
         `/api/chats/${encodeURIComponent(chatId!)}/pinned`
-      ).then((r) => r.message),
+      );
+      return message ? decryptSecretRow(chatId!, message) : null;
+    },
     staleTime: 30_000,
   });
 }
@@ -2446,9 +2568,12 @@ export function useLoadMessageContext(chatId: string | null) {
       if (already) return already;
 
       try {
-        const rows = await getJson<MessageRow[]>(
-          `/api/messages/context?chatId=${encodeURIComponent(chatId)}` +
-            `&messageId=${encodeURIComponent(messageId)}`
+        const rows = await decryptSecretRows(
+          chatId,
+          await getJson<MessageRow[]>(
+            `/api/messages/context?chatId=${encodeURIComponent(chatId)}` +
+              `&messageId=${encodeURIComponent(messageId)}`
+          )
         );
         if (rows.length === 0) return null;
         // The row is returned whatever it is, but only top-level messages are spliced

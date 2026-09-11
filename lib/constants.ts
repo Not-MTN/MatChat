@@ -43,9 +43,33 @@ export const MAX_FORWARD_TARGETS = 10;
 export const SAVED_CHAT_TYPE = "saved";
 export const SAVED_CHAT_NAME = "Saved Messages";
 
-/** Hard cap on a single message body. Stored in a `text` column, so this is a
- *  product/abuse limit rather than a database one. */
+/** End-to-end encrypted one-to-one chat type. */
+export const SECRET_CHAT_TYPE = "secret";
+
+/**
+ * Hard cap on a single message body. Stored in a `text` column, so this is a
+ *  product/abuse limit rather than a database one.
+ *
+ * This is the PLAINTEXT cap. In a secret chat the same 4000 characters travel
+ * as an AES-GCM envelope (base64 of the ciphertext, plus a 12-byte IV and the
+ * JSON wrapper), which is necessarily longer than the text it protects — so the
+ * wire cap for secret-chat content is `MAX_SECRET_CONTENT_LENGTH` below, and
+ * this constant remains the cap on what a human may type.
+ */
 export const MAX_MESSAGE_LENGTH = 4000;
+
+/**
+ * The largest a secret-chat `content` field may be on the wire.
+ *
+ * It is the envelope size for a worst-case `MAX_MESSAGE_LENGTH` message:
+ * 4000 × 4 UTF-8 bytes of ciphertext base64 (~21336 chars) plus the IV and the
+ * JSON wrapper. The server can only ever see the envelope, so this — not
+ * `MAX_MESSAGE_LENGTH` — is what it enforces on the stored column.
+ */
+export const MAX_SECRET_CONTENT_LENGTH = 22_000;
+
+/** The lock-screen / chat-list preview for a message whose plaintext the server never saw. */
+export const SECRET_MESSAGE_PREVIEW = "\u{1F512} Secret message";
 
 /* ── Groups ──────────────────────────────────────────────────────────────── */
 /** Maximum group name length. */

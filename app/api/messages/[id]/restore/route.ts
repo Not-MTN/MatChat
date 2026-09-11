@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
-import { getMessageForUser, restoreMessage } from "@/lib/queries";
+import { getMessageForUser, isSecretChat, restoreMessage } from "@/lib/queries";
 import { forbidden, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 import { notifyChat } from "@/lib/realtime";
 import { restoreMessageSchema } from "@/lib/validation";
@@ -36,6 +36,13 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   if (!existing) return notFound("Message");
   if (existing.senderId !== user.id) return forbidden();
   if (!existing.deletedAt) return NextResponse.json({ error: "Message is not deleted" }, { status: 409 });
+
+  // Restoring hands the client-supplied text back to `messages.content` — in a
+  // secret chat that would write plaintext onto the server. Refused; a deleted
+  // secret message stays deleted on this device's copy.
+  if (await isSecretChat(db, existing.chatId)) {
+    return NextResponse.json({ error: "Deleted secret messages can't be restored" }, { status: 403 });
+  }
 
   const message = await restoreMessage(db, parsedId.data, user.id, parsed.data.content);
   if (!message) return notFound("Message");

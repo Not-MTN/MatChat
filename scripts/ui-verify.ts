@@ -2099,6 +2099,12 @@ async function main() {
       new URL("../components/chat/ChatWindow.tsx", import.meta.url),
       "utf8"
     );
+    // The header (and its call affordances) were extracted to ChatHeader.tsx;
+    // the honesty checks now read both the header and the toast text.
+    const headerSrc = readFileSync(
+      new URL("../components/chat/ChatHeader.tsx", import.meta.url),
+      "utf8"
+    );
 
     // Phase 13 concluded that 1:1 WebRTC cannot be delivered honestly on this
     // stack yet: signalling has no cross-instance payload path, and there is no
@@ -2114,12 +2120,12 @@ async function main() {
       "…they state plainly that calling is unavailable in this build"
     );
     check(
-      windowSrc.includes('label="Voice call (unavailable)"') &&
-        windowSrc.includes('label="Video call (unavailable)"'),
+      headerSrc.includes('label="Voice call (unavailable)"') &&
+        headerSrc.includes('label="Video call (unavailable)"'),
       "the unavailability is in the accessible name, not only the toast"
     );
     check(
-      windowSrc.includes('{chat?.type === "direct" && ('),
+      headerSrc.includes('{chat?.type === "direct" && ('),
       "call buttons appear only in direct chats, never in groups or channels"
     );
 
@@ -5038,6 +5044,84 @@ async function main() {
       mediaBody.length > 0 && !/useUndoGate|undoPending/.test(mediaBody),
       "…and the media path does not grow its own copy of the gate",
       "two undo windows means two countdowns on one send"
+    );
+  }
+
+  // ══ 35. SECRET CHATS IN THE UI ══════════════════════════════════════════════
+  // The client is where the plaintext lives, so the UI has to be the part that
+  // refuses to send a secret chat's content anywhere unencrypted. These checks
+  // read the actual source of the components, the same way the undo-window
+  // checks above do — what matters is what a user can *do*, and that only the
+  // source can prove.
+  section("35. Secret chats: encrypted send, sealed previews, no unencrypted leaks");
+  {
+    const chatWindow = readFileSync("components/chat/ChatWindow.tsx", "utf8");
+    const messageList = readFileSync("components/chat/MessageList.tsx", "utf8");
+    const profileModal = readFileSync("components/profile/ContactProfileModal.tsx", "utf8");
+    const chatList = readFileSync("components/chat/ChatList.tsx", "utf8");
+    const secretChat = readFileSync("lib/secret-chat.ts", "utf8");
+
+    // The send path encrypts on-device before the wire, and holds the words back
+    // for the optimistic bubble via `secretText`.
+    check(
+      chatWindow.includes("encryptSecretText(chatId, content)") &&
+        chatWindow.includes("secretText: content") &&
+        chatWindow.includes("content: envelope"),
+      "a secret send encrypts on the device and ships only the envelope"
+    );
+    check(
+      secretChat.includes("deriveBits({ name: \"X25519\"") &&
+        secretChat.includes("name: \"HKDF\"") &&
+        secretChat.includes("name: \"AES-GCM\"") &&
+        secretChat.includes("additionalData: enc.encode(chatId)"),
+      "the client crypto is X25519 → HKDF → AES-256-GCM with the chat id as AAD"
+    );
+    // The plaintext never reaches the server's draft store: drafts are disabled
+    // for secret chats.
+    check(
+      chatWindow.includes("chat?.type === \"secret\" ? null : chatId"),
+      "a secret chat does not autosave its draft to the server"
+    );
+    // The banner tells the user the chat is encrypted, and which way it is going.
+    check(
+      chatWindow.includes("End-to-end encrypted") && chatWindow.includes("waiting for the other person's key"),
+      "the chat shows the end-to-end-encrypted banner and the waiting state"
+    );
+    // Link previews would send URLs to the server: suppressed in secret chats.
+    check(
+      messageList.includes("!secret ? <LinkPreviewCards") || /!secret && message\.content \? <LinkPreviewCards/.test(messageList),
+      "link previews are suppressed in secret chats (no URL leaves the device)"
+    );
+    // The composer offers no attachment or recording path in a secret chat.
+    check(
+      /!isSecret && \(\s*<button\s+ref=\{attachBtnRef\}/.test(chatWindow) &&
+        /!isSecret && \(\s*<button\s+type=\"button\"/.test(chatWindow),
+      "a secret chat hides the attach button and the voice/video recorder"
+    );
+    check(
+      chatWindow.includes("if (isSecret) return;") || chatWindow.includes("Secret chats only support text messages"),
+      "a secret chat refuses pasted files and hosted stickers/GIFs"
+    );
+    // The message ⋯ menu and the bulk bar hide forward/edit for secret chats.
+    check(
+      chatWindow.includes("!isSecret && (") && chatWindow.includes("Secret messages can't be forwarded"),
+      "forward and edit are hidden for secret messages, with an explanatory note"
+    );
+    // The chat list shows a lock beside the title.
+    check(
+      chatList.includes("c.type === \"secret\" ? <LockGlyph /> : null"),
+      "the chat list marks secret chats with a lock glyph"
+    );
+    // The profile sheet is the entry point for starting one.
+    check(
+      profileModal.includes("Start Secret Chat") && profileModal.includes("onStartSecretChat"),
+      "a contact's profile offers “Start Secret Chat”"
+    );
+    // The undo bar restores the WORDS, never the ciphertext envelope.
+    const queries = readFileSync("lib/chat-queries.ts", "utf8");
+    check(
+      queries.includes("input.secretText ?? input.content") && queries.includes("delete body.secretText"),
+      "undo hands back the plaintext and the wire payload never carries secretText"
     );
   }
 

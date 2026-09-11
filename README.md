@@ -45,6 +45,13 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   (forwards, search and export all work) with no counterpart, so it never shows
   presence or receipts — and it is created lazily on first tap, exactly once per
   user (a partial unique index makes racing creations collapse into one)
+- **Secret chats**: end-to-end encrypted one-to-one chats, started from a
+  contact's profile. Messages are encrypted on your device (X25519 → HKDF →
+  AES-256-GCM) before they leave it and decrypted only on the recipient's —
+  the server relays your public key and stores ciphertext, and never sees the
+  plaintext. Because of that, secret chats are text-only, are excluded from
+  search and export, and can't be forwarded, edited or restored; the chat list
+  and push previews show a fixed lock label instead of a snippet
 - **Rich text** inline in any message: `**bold**`, `__italic__`, `~~strikethrough~~`,
   `` `code` `` and `||spoiler||` (tap to reveal). Spoiler text is sealed out of the
   chat-list preview, push previews and search results — the surfaces without the

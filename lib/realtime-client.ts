@@ -3,6 +3,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ActivityKind } from "./realtime";
 import { mergeMessages, type MessageRow, type ThreadPage } from "./chat-format";
+import { decryptSecretRow } from "./secret-chat";
 
 /**
  * Browser side of realtime: ONE EventSource for the whole tab.
@@ -251,34 +252,39 @@ export function useRealtimeSync(queryClient: QueryClient) {
         isMessageRow(frame.message)
       ) {
         const incoming = frame.message;
-        if (incoming.parentMessageId) {
-          // A reply belongs to its thread, not to the chat line: the line is roots
-          // only, so merging this row in would paint a bubble for the sender that
-          // nobody else's client will ever show, and drop it again on the next
-          // poll. The thread page gets it, and only if the panel is open with that
-          // page cached — a closed panel fetches fresh when it opens.
-          queryClient.setQueryData<ThreadPage>(
-            ["thread", frame.chatId, incoming.parentMessageId, ""],
-            (prev) =>
-              prev
-                ? {
-                    ...prev,
-                    replies: mergeMessages(prev.replies, [incoming]),
-                    // The total is the server's number; a locally-inserted reply
-                    // would be a lie by one the moment the page is refetched, so the
-                    // count is only advanced when this row is genuinely new.
-                    total: prev.replies.some((m) => m.id === incoming.id)
-                      ? prev.total
-                      : prev.total + 1,
-                  }
-                : prev
-          );
-        } else {
-          queryClient.setQueryData<MessageRow[]>(["messages", frame.chatId], (prev) => {
-            if (!prev) return prev;
-            return mergeMessages(prev, [incoming]);
-          });
-        }
+        // A secret-chat snapshot is ciphertext on the wire; decrypt it before
+        // it joins the cache, so the bubble paints without waiting for the next
+        // poll. No-op for ordinary rows, so the path is shared.
+        void decryptSecretRow(frame.chatId, incoming).then((decrypted) => {
+          if (decrypted.parentMessageId) {
+            // A reply belongs to its thread, not to the chat line: the line is roots
+            // only, so merging this row in would paint a bubble for the sender that
+            // nobody else's client will ever show, and drop it again on the next
+            // poll. The thread page gets it, and only if the panel is open with that
+            // page cached — a closed panel fetches fresh when it opens.
+            queryClient.setQueryData<ThreadPage>(
+              ["thread", frame.chatId, decrypted.parentMessageId, ""],
+              (prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      replies: mergeMessages(prev.replies, [decrypted]),
+                      // The total is the server's number; a locally-inserted reply
+                      // would be a lie by one the moment the page is refetched, so the
+                      // count is only advanced when this row is genuinely new.
+                      total: prev.replies.some((m) => m.id === decrypted.id)
+                        ? prev.total
+                        : prev.total + 1,
+                    }
+                  : prev
+            );
+          } else {
+            queryClient.setQueryData<MessageRow[]>(["messages", frame.chatId], (prev) => {
+              if (!prev) return prev;
+              return mergeMessages(prev, [decrypted]);
+            });
+          }
+        });
       }
 
       // The chat list reflects every kind of change: new message previews,

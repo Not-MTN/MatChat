@@ -30,13 +30,17 @@ import {
   createDirectChat,
   createGroupChat,
   createMessage,
+  createSecretChat,
   findDirectChat,
+  findSecretChat,
   isParticipant,
+  isSecretChat,
   listChatsForUser,
   listMessages,
   listMessagesSince,
   listMessagesBefore,
   listMessagesAround,
+  listSecretChatKeys,
   searchMessages,
   resolveMentions,
   forwardMessage,
@@ -75,6 +79,7 @@ import {
   addContact,
   softDeleteMessage,
   userExists,
+  upsertSecretKey,
   blockedUserIds,
   canInteractWithUser,
   canReadObjectKey,
@@ -116,10 +121,14 @@ import { newObjectKey, objectKeyUploader } from "../lib/storage";
 import {
   LAST_MESSAGE_PREVIEW_CHARS,
   MAX_PINNED_CHATS,
+  MAX_SECRET_CONTENT_LENGTH,
   MIN_SEARCH_QUERY,
   PRESENCE_ONLINE_THRESHOLD_MS,
+  SECRET_CHAT_TYPE,
+  SECRET_MESSAGE_PREVIEW,
   SYSTEM_MESSAGE_TTL_MS,
 } from "../lib/constants";
+import { isSecretEnvelope, parseSecretEnvelope } from "../lib/secret-envelope";
 import { chatTitle, lastMessagePreview, mediaLabel, mergeMessages, unreadBadge } from "../lib/chat-format";
 import {
   MAX_MESSAGE_LENGTH,
@@ -130,6 +139,7 @@ import {
   searchMessagesQuerySchema,
   forwardMessageSchema,
   messageContextQuerySchema,
+  secretKeySchema,
   sendMessageSchema,
   updateProfileSchema,
   updateSettingsSchema,
@@ -2807,6 +2817,146 @@ async function main() {
     check((await leaveChat(db, first.id, aliceId)) === false, "the owner cannot leave their saved chat");
   }
 
+  // ══ 5s. SECRET CHATS (E2EE) ═══════════════════════════════════════════════
+  // The server half of end-to-end encryption. Message content never reaches the
+  // server as plaintext: the server relays public keys, stores ciphertext
+  // envelopes, and every reader that would otherwise expose content (preview,
+  // search, export, forward) is told the chat is secret instead. The client
+  // holds the private keys and does the crypto; this section proves the server
+  // only ever sees what it is allowed to see.
+  section("5s. Secret chats: key relay, ciphertext-only storage, sealed readers");
+  {
+    // Creation is pairwise and idempotent-lookup, exactly like a DM.
+    const secretChat = await createSecretChat(db, aliceId, bob.id);
+    check((await isSecretChat(db, secretChat)) === true, "a created secret chat is type secret");
+    check((await findSecretChat(db, aliceId, bob.id)) === secretChat, "findSecretChat returns the pairwise chat");
+    check((await findSecretChat(db, bob.id, aliceId)) === secretChat, "findSecretChat is symmetric in the two participants");
+    check((await findSecretChat(db, aliceId, carol.id)) === null, "no secret chat exists for a pair that never made one");
+
+    // Membership: both participants may post; nobody else exists in the room.
+    check((await isParticipant(db, secretChat, aliceId)) === true, "the creator is a participant");
+    check((await isParticipant(db, secretChat, bob.id)) === true, "the counterpart is a participant");
+    check((await isParticipant(db, secretChat, carol.id)) === false, "a stranger is not a participant");
+    check((await mayPostInChat(db, secretChat, aliceId)) === "ok", "the creator may post");
+    check((await mayPostInChat(db, secretChat, bob.id)) === "ok", "the counterpart may post");
+    check((await mayPostInChat(db, secretChat, carol.id)) === "no-member", "a stranger may not post");
+
+    // The chat list resolves the peer and hides the member count, like a DM.
+    const secretInList = (await listChatsForUser(db, bob.id)).find((c) => c.id === secretChat);
+    check(
+      secretInList?.type === SECRET_CHAT_TYPE && secretInList.peer?.id === aliceId && secretInList.memberCount === null,
+      "the secret chat lists as type secret, with the peer resolved and no member count",
+      JSON.stringify({ type: secretInList?.type, peer: secretInList?.peer?.id, memberCount: secretInList?.memberCount })
+    );
+
+    // Key relay: the server stores PUBLIC keys and returns the counterpart's.
+    await upsertSecretKey(db, secretChat, aliceId, "A".repeat(43) + "=");
+    await upsertSecretKey(db, secretChat, bob.id, "B".repeat(43) + "=");
+    const relayed = await listSecretChatKeys(db, secretChat);
+    check(relayed.get(aliceId) === "A".repeat(43) + "=" && relayed.get(bob.id) === "B".repeat(43) + "=", "both public keys are stored and readable");
+    await upsertSecretKey(db, secretChat, aliceId, "C".repeat(43) + "=");
+    check((await listSecretChatKeys(db, secretChat)).get(aliceId) === "C".repeat(43) + "=", "re-publishing overwrites rather than stacking");
+
+    // A genuine envelope, built exactly as the client builds it (X25519 →
+    // HKDF → AES-256-GCM, chat id as AAD), passes the server's structural
+    // check — and decrypts back to the original on a second party's keys.
+    const e2e = new TextEncoder();
+    const e2eDec = new TextDecoder();
+    const pairA = (await crypto.subtle.generateKey("X25519", true, ["deriveKey", "deriveBits"])) as CryptoKeyPair;
+    const pairB = (await crypto.subtle.generateKey("X25519", true, ["deriveKey", "deriveBits"])) as CryptoKeyPair;
+    const pubARaw = await crypto.subtle.exportKey("raw", pairA.publicKey);
+    const pubBRaw = await crypto.subtle.exportKey("raw", pairB.publicKey);
+    const privAPkcs8 = await crypto.subtle.exportKey("pkcs8", pairA.privateKey);
+    const deriveFor = async (privPkcs8: ArrayBuffer, peerPub: ArrayBuffer) => {
+      const priv = await crypto.subtle.importKey("pkcs8", privPkcs8, "X25519", false, ["deriveBits"]);
+      const pub = await crypto.subtle.importKey("raw", peerPub, "X25519", false, []);
+      const shared = await crypto.subtle.deriveBits({ name: "X25519", public: pub }, priv, 256);
+      const hkdf = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+      return crypto.subtle.deriveKey(
+        { name: "HKDF", hash: "SHA-256", salt: e2e.encode("matchat/secret-chat/v1"), info: e2e.encode("aes-256-gcm") },
+        hkdf,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+    };
+    const aesA = await deriveFor(privAPkcs8, pubBRaw);
+    const aesB = await deriveFor(await crypto.subtle.exportKey("pkcs8", pairB.privateKey), pubARaw);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: e2e.encode(secretChat) }, aesA, e2e.encode("e2ee hello"));
+    const envelope = JSON.stringify({ v: 1, iv: Buffer.from(iv).toString("base64"), ct: Buffer.from(ct).toString("base64") });
+    check(isSecretEnvelope(envelope) && parseSecretEnvelope(envelope) !== null, "a genuine client envelope passes the server's structural check");
+    check(!isSecretEnvelope("e2ee hello") && parseSecretEnvelope("e2ee hello") === null, "plaintext is rejected as an envelope");
+    const parsedEnv = parseSecretEnvelope(envelope)!;
+    const roundTrip = e2eDec.decode(
+      await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: Buffer.from(parsedEnv.iv, "base64"), additionalData: e2e.encode(secretChat) },
+        aesB,
+        Buffer.from(parsedEnv.ct, "base64")
+      )
+    );
+    check(roundTrip === "e2ee hello", "the counterpart's keys decrypt the envelope back to the plaintext");
+
+    // The AAD binds a ciphertext to its chat: decrypting under another id fails.
+    let boundWrong = false;
+    try {
+      await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: Buffer.from(parsedEnv.iv, "base64"), additionalData: e2e.encode("some-other-chat") },
+        aesB,
+        Buffer.from(parsedEnv.ct, "base64")
+      );
+    } catch {
+      boundWrong = true;
+    }
+    check(boundWrong, "the chat id is the AAD — a ciphertext cannot be replayed into another chat");
+
+    // The preview is a lock label, never the envelope; on every side.
+    const secretMsg = await createMessage(db, secretChat, aliceId, envelope);
+    const preview = lastMessagePreview(
+      {
+        id: secretMsg.id,
+        content: envelope,
+        type: "text",
+        createdAt: secretMsg.createdAt,
+        senderId: aliceId,
+        senderName: "Alice",
+        isMine: true,
+        deletedAt: null,
+        isTimed: false,
+      },
+      SECRET_CHAT_TYPE
+    );
+    check(preview === SECRET_MESSAGE_PREVIEW, "the preview of a secret chat is the lock label, not the ciphertext", preview ?? "");
+
+    // Search excludes secret chats outright (their content is ciphertext).
+    const plainChat = await createDirectChat(db, aliceId, bob.id);
+    await createMessage(db, plainChat, aliceId, "searchable needle phrase");
+    await createMessage(db, secretChat, aliceId, envelope);
+    const hits = await searchMessages(db, bob.id, "needle");
+    check(!hits.some((h) => h.chatId === secretChat), "a secret chat's message never surfaces in search");
+
+    // Forwarding out of a secret chat is refused (the source is ciphertext).
+    const fwdSecret = await forwardMessage(db, secretMsg.id, aliceId, [plainChat]);
+    check(!fwdSecret.ok && fwdSecret.reason === "source-secret", "forwarding a secret message is refused with source-secret");
+
+    // The wire schema accepts an envelope-sized body; the route (not the
+    // schema) is where the plaintext cap applies.
+    check(sendMessageSchema.safeParse({ chatId: secretChat, content: envelope }).success, "the send schema accepts an envelope body");
+    check(secretKeySchema.safeParse({ publicKey: "A".repeat(43) + "=" }).success, "a 32-byte base64 public key validates");
+    check(!secretKeySchema.safeParse({ publicKey: "short" }).success, "a malformed public key is rejected");
+    check(!secretKeySchema.safeParse({ publicKey: "A".repeat(44) + "=" }).success, "a 33-byte public key is rejected");
+
+    // The export route refuses secret chats (checked in source, since the HTTP
+    // handler needs a session).
+    const readAt = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    const exportSrc = readAt("app/api/export/[chatId]/route.ts");
+    check(/Secret chats can't be exported/.test(exportSrc), "the export route refuses secret chats");
+    const editSrc = readAt("app/api/messages/[id]/route.ts");
+    check(/Secret messages can't be edited/.test(editSrc), "the edit route refuses secret messages");
+    const restoreSrc = readAt("app/api/messages/[id]/restore/route.ts");
+    check(/Deleted secret messages can't be restored/.test(restoreSrc), "the restore route refuses deleted secret messages");
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");
@@ -2907,10 +3057,18 @@ async function main() {
     !sendMessageSchema.safeParse({ chatId: chatAB, content: "    " }).success,
     "sendMessageSchema rejects a whitespace-only message"
   );
+  // The wire cap is the secret-chat ENVELOPE cap (base64 ciphertext of the same
+  // plaintext is necessarily longer). The plaintext limit is enforced per chat
+  // type in the route, where the chat's type is known; the schema guards the
+  // stored column.
   check(
-    !sendMessageSchema.safeParse({ chatId: chatAB, content: "x".repeat(MAX_MESSAGE_LENGTH + 1) })
+    !sendMessageSchema.safeParse({ chatId: chatAB, content: "x".repeat(MAX_SECRET_CONTENT_LENGTH + 1) })
       .success,
-    `sendMessageSchema enforces MAX_MESSAGE_LENGTH (${MAX_MESSAGE_LENGTH})`
+    `sendMessageSchema enforces the wire cap (${MAX_SECRET_CONTENT_LENGTH})`
+  );
+  check(
+    sendMessageSchema.safeParse({ chatId: chatAB, content: "x".repeat(MAX_MESSAGE_LENGTH) }).success,
+    `sendMessageSchema accepts a full MAX_MESSAGE_LENGTH body (${MAX_MESSAGE_LENGTH})`
   );
   check(
     !sendMessageSchema.safeParse({ chatId: chatAB, content: 123 }).success,

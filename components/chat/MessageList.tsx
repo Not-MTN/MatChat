@@ -62,6 +62,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   timedOpening,
   othersReadAt,
   receiptsVisible,
+  secret,
 }: {
   messages: MessageRow[];
   currentUserId?: string;
@@ -69,6 +70,8 @@ export const MessageGroup = React.memo(function MessageGroup({
   othersReadAt?: string | null;
   /** Whether receipts may be displayed at all (mutual privacy setting). */
   receiptsVisible?: boolean;
+  /** Secret chat: suppress link previews (which would send URLs to the server). */
+  secret?: boolean;
   group?: boolean;
   showAvatars: boolean;
   avatarLabel?: string;
@@ -181,6 +184,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                 message={m}
                 mine={mine}
                 group={!!group}
+                secret={secret}
                 createdAt={m.createdAt}
                 editedAt={m.editedAt}
                 top={isBurst}
@@ -336,11 +340,14 @@ export const Bubble = React.memo(function Bubble({
   onOpenTimed,
   onTimedExpired,
   timedOpening,
+  secret,
 }: {
   message: MessageRow;
   mine: boolean;
   /** Multi-person chat: changes only how a few labels are worded. */
   group?: boolean;
+  /** Secret chat: no link previews (they would send URLs to the server). */
+  secret?: boolean;
   createdAt: string;
   editedAt: string | null;
   top: boolean;
@@ -604,7 +611,7 @@ export const Bubble = React.memo(function Bubble({
                   onHashtag={onHashtag}
                 />
               </p>
-              {!deleted ? <LinkPreviewCards text={message.content} /> : null}
+              {!deleted && !secret ? <LinkPreviewCards text={message.content} /> : null}
             </>
           ) : null}
           <div className="mt-1 flex justify-end">
@@ -630,7 +637,7 @@ export const Bubble = React.memo(function Bubble({
               />
             ) : null}
           </p>
-          {!deleted && message.content ? <LinkPreviewCards text={message.content} /> : null}
+          {!deleted && !secret && message.content ? <LinkPreviewCards text={message.content} /> : null}
           <span
             className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
               mine ? "text-out-meta" : "text-mist/75"

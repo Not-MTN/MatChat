@@ -10,6 +10,7 @@ import {
   expireTimedMedia,
   getMessageForUser,
   isParticipant,
+  isSecretChat,
   listMessages,
   resolveThreadRoot,
   listMessagesBefore,
@@ -18,6 +19,8 @@ import {
 } from "@/lib/queries";
 import { listMessagesQuerySchema, sendMessageSchema } from "@/lib/validation";
 import { forbidden, readBody, readQuery, requireUnlockedUser } from "@/lib/api";
+import { isSecretEnvelope } from "@/lib/secret-envelope";
+import { MAX_MESSAGE_LENGTH, SECRET_MESSAGE_PREVIEW } from "@/lib/constants";
 import { notifyChat } from "@/lib/realtime";
 import { announceMessage } from "@/lib/send";
 import { assertAttachmentsReferenceable, markIntentsAttached, UploadError } from "@/lib/uploads";
@@ -113,6 +116,40 @@ export async function POST(req: NextRequest) {
     if (!replied || replied.chatId !== chatId) {
       return NextResponse.json({ error: "Reply target not found" }, { status: 404 });
     }
+  }
+
+  /*
+   * Secret chats only ever accept ciphertext, and only as text.
+   *
+   * The server cannot verify the ciphertext — that is the point of E2EE — but
+   * it can refuse the two shapes that would turn the chat into a plaintext
+   * channel by accident: an attachment (whose bytes would sit in object
+   * storage unencrypted) and a body that is not a well-formed envelope. The
+   * plaintext length cap is applied the other way round: secret chats get the
+   * envelope room, ordinary chats keep MAX_MESSAGE_LENGTH.
+   */
+  const secret = await isSecretChat(db, chatId);
+  if (secret) {
+    if ((attachments?.length ?? 0) > 0) {
+      return NextResponse.json(
+        { error: "Secret chats don't support attachments yet" },
+        { status: 400 }
+      );
+    }
+    if (type && type !== "text") {
+      return NextResponse.json({ error: "Secret chats only support text messages" }, { status: 400 });
+    }
+    if (!isSecretEnvelope(content)) {
+      return NextResponse.json(
+        { error: "Secret chats require end-to-end encrypted content" },
+        { status: 400 }
+      );
+    }
+  } else if (content && content.length > MAX_MESSAGE_LENGTH) {
+    return NextResponse.json(
+      { error: `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters` },
+      { status: 400 }
+    );
   }
 
   /*
@@ -219,8 +256,13 @@ export async function POST(req: NextRequest) {
     chatId,
     message,
     sender: user,
-    content: content ?? null,
+    // A secret chat's content is ciphertext: mention resolution and previews
+    // must never be fed it, so the preview is a fixed lock label instead. The
+    // realtime snapshot below still carries the row (ciphertext) so the
+    // recipient's client can decrypt it instantly.
+    content: secret ? null : content ?? null,
     timedSeconds: timedSeconds ?? null,
+    previewOverride: secret ? SECRET_MESSAGE_PREVIEW : undefined,
   });
 
   return NextResponse.json(message, { status: 201 });

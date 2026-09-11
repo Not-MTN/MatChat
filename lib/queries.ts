@@ -33,6 +33,7 @@ import {
   messages,
   pushSubscriptions,
   reactions,
+  secretChatKeys,
   sessions,
   userSettings,
   users,
@@ -100,6 +101,7 @@ import {
   PRESENCE_ONLINE_THRESHOLD_MS,
   SAVED_CHAT_NAME,
   SAVED_CHAT_TYPE,
+  SECRET_CHAT_TYPE,
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
 import { deleteObject, errorChainText, objectKeyUploader } from "@/lib/storage";
@@ -399,7 +401,11 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
 
   if (rows.length === 0) return [];
 
-  const directIds = rows.filter((r) => r.type === "direct").map((r) => r.id);
+  // Secret chats resolve their counterpart exactly like DMs do (the title is
+  // the other person), so they share the peer lookup.
+  const directIds = rows
+    .filter((r) => r.type === "direct" || r.type === SECRET_CHAT_TYPE)
+    .map((r) => r.id);
   const peers = new Map<string, ChatPeer>();
 
   // Member/subscriber counts for groups & channels (so the list can render
@@ -493,7 +499,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     isMuted: r.isMuted,
     isArchived: r.isArchived,
     folder: r.folder,
-    memberCount: r.type === "direct" || r.type === "saved" ? null : groupCounts.get(r.id) ?? 0,
+    memberCount: r.type === "direct" || r.type === "saved" || r.type === SECRET_CHAT_TYPE ? null : groupCounts.get(r.id) ?? 0,
     peer: peers.get(r.id) ?? null,
     unreadCount: unread.get(r.id) ?? 0,
     lastReadAt: r.lastReadAt?.toISOString() ?? null,
@@ -1294,6 +1300,97 @@ export async function createDirectChat(db: Db, userA: string, userB: string): Pr
 }
 
 /**
+ * The existing secret chat between two people, if one exists.
+ *
+ * A secret chat is a 1:1 room (type "secret") whose content is end-to-end
+ * encrypted. One per pair, like a DM: the lookup is the same pairwise
+ * membership scan `findDirectChat` uses, scoped to the secret type.
+ */
+export async function findSecretChat(db: Db, userA: string, userB: string): Promise<string | null> {
+  const participantChats = (userId: string) =>
+    db
+      .select({ chatId: chatParticipants.chatId })
+      .from(chatParticipants)
+      .where(eq(chatParticipants.userId, userId));
+
+  const [row] = await db
+    .select({ id: chats.id })
+    .from(chats)
+    .where(
+      and(
+        eq(chats.type, SECRET_CHAT_TYPE),
+        inArray(chats.id, participantChats(userA)),
+        inArray(chats.id, participantChats(userB))
+      )
+    )
+    .limit(1);
+
+  return row?.id ?? null;
+}
+
+/**
+ * Create a secret chat between two people.
+ *
+ * Structurally a DM with a different type: both participants are added
+ * immediately, so the chat appears in the counterpart's list and their client
+ * can publish a key and start reading. No name, no member count — the peer
+ * resolves the title exactly like a direct chat does.
+ */
+export async function createSecretChat(db: Db, userA: string, userB: string): Promise<string> {
+  const [chat] = await db
+    .insert(chats)
+    .values({ type: SECRET_CHAT_TYPE, createdBy: userA })
+    .returning({ id: chats.id });
+
+  await db.insert(chatParticipants).values([
+    { chatId: chat.id, userId: userA, role: "member" },
+    { chatId: chat.id, userId: userB, role: "member" },
+  ]);
+
+  return chat.id;
+}
+
+/** Whether a chat is a secret chat (no membership implied). */
+export async function isSecretChat(db: Db, chatId: string): Promise<boolean> {
+  const [row] = await db.select({ type: chats.type }).from(chats).where(eq(chats.id, chatId)).limit(1);
+  return row?.type === SECRET_CHAT_TYPE;
+}
+
+/**
+ * Record (or replace) this user's public key half for a secret chat.
+ *
+ * The public key is the only secret-chat material the server ever holds, and it
+ * is public by definition — this write is an upsert on the composite primary
+ * key, so a re-publish (new device, rotated key) overwrites rather than stacks.
+ */
+export async function upsertSecretKey(db: Db, chatId: string, userId: string, publicKey: string): Promise<void> {
+  await db
+    .insert(secretChatKeys)
+    .values({ chatId, userId, publicKey, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: [secretChatKeys.chatId, secretChatKeys.userId],
+      set: { publicKey, updatedAt: new Date() },
+    });
+}
+
+/**
+ * The public keys of every participant of a secret chat, keyed by user id.
+ *
+ * Callers must have checked membership first; the response only carries public
+ * keys, which is all a client needs to derive the shared AES key.
+ */
+export async function listSecretChatKeys(db: Db, chatId: string): Promise<Map<string, string>> {
+  const rows = await db
+    .select({ userId: secretChatKeys.userId, publicKey: secretChatKeys.publicKey })
+    .from(secretChatKeys)
+    .where(eq(secretChatKeys.chatId, chatId));
+
+  const out = new Map<string, string>();
+  for (const r of rows) out.set(r.userId, r.publicKey);
+  return out;
+}
+
+/**
  * The caller's Saved Messages chat, created on first use.
  *
  * A one-participant chat (the owner is the only member) where a user keeps
@@ -2073,6 +2170,10 @@ export async function searchMessages(
 
   const conditions = [
     isNull(messages.deletedAt),
+    // Secret chats hold ciphertext, not text: nothing in them can match a
+    // plaintext term, and surfacing a ciphertext blob as a "result" would be a
+    // lie with a lock on it. They are excluded wholesale rather than matched.
+    ne(chats.type, SECRET_CHAT_TYPE),
     hasTerm ? ilike(messages.content, pattern) : undefined,
     hasFrom
       ? or(
@@ -3636,8 +3737,9 @@ export async function mayPostInChat(
   // not deletion, and unblocking restores the conversation), so the check has
   // to happen on write rather than by removing membership. Group chats are
   // deliberately unaffected: blocking is a personal boundary, not a veto over
-  // shared rooms — Telegram behaves the same way.
-  if (type === "direct") {
+  // shared rooms — Telegram behaves the same way. Secret chats are one-to-one
+  // too, so the same boundary applies to them.
+  if (type === "direct" || type === SECRET_CHAT_TYPE) {
     const peer = await directChatPeer(db, chatId, userId);
     if (peer) {
       const relation = await canInteractWithUser(db, userId, peer);
@@ -4025,7 +4127,7 @@ export async function listMessagesAround(
 
 export type ForwardOutcome =
   | { ok: true; delivered: { chatId: string; message: MessageRow }[] }
-  | { ok: false; reason: "source-forbidden" | "source-not-found" | "source-timed" | "target-forbidden" };
+  | { ok: false; reason: "source-forbidden" | "source-not-found" | "source-timed" | "source-secret" | "target-forbidden" };
 
 /**
  * Copy a message into one or more other chats.
@@ -4057,6 +4159,13 @@ export async function forwardMessage(
   if (source.timedSeconds) return { ok: false, reason: "source-timed" };
   if (!(await isParticipant(db, source.chatId, senderId))) {
     return { ok: false, reason: "source-forbidden" };
+  }
+
+  // A secret message is ciphertext on the server: forwarding it into an
+  // ordinary chat would copy a blob nobody there can read (and would leak the
+  // envelope out of the room it is bound to). Refused, not silently degraded.
+  if (await isSecretChat(db, source.chatId)) {
+    return { ok: false, reason: "source-secret" };
   }
 
   const targets = [...new Set(targetChatIds)];

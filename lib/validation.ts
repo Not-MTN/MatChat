@@ -6,6 +6,7 @@ import {
   MAX_MESSAGE_LENGTH,
   MAX_MESSAGES_PER_PAGE,
   MAX_SEARCH_RESULTS,
+  MAX_SECRET_CONTENT_LENGTH,
   MIN_GROUP_NAME,
   MAX_GROUP_DESCRIPTION,
   TIMED_MEDIA_KINDS,
@@ -23,6 +24,24 @@ export { MAX_MESSAGE_LENGTH };
 
 export const createChatSchema = z.object({
   userId: z.uuid("userId must be a valid user id"),
+});
+
+/** Start (or resume) a secret chat with another user. */
+export const secretChatCreateSchema = z.object({
+  userId: z.uuid("userId must be a valid user id"),
+});
+
+/**
+ * The body of a secret-chat key publication.
+ *
+ * An X25519 public key is always exactly 32 raw bytes, which base64-encodes to
+ * 44 characters ending in one `=` pad. The server stores it verbatim — it is a
+ * public key, and the point of publishing it is for the other side to read it.
+ */
+export const secretKeySchema = z.object({
+  publicKey: z
+    .string()
+    .regex(/^[A-Za-z0-9+/]{43}=$/, "publicKey must be a base64-encoded 32-byte X25519 public key"),
 });
 
 /**
@@ -70,10 +89,15 @@ const attachmentMetaSchema = z.object({
 export const sendMessageSchema = z
   .object({
     chatId: z.uuid("chatId must be a valid chat id"),
+    // The wire cap is the ENVELOPE cap: in a secret chat the same plaintext
+    // travels as base64 ciphertext, which is necessarily longer. The plaintext
+    // limit (`MAX_MESSAGE_LENGTH`) is enforced in the route once the chat type
+    // is known, so ordinary chats keep their old ceiling and secret chats get
+    // the room their envelopes need.
     content: z
       .string()
       .trim()
-      .max(MAX_MESSAGE_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`)
+      .max(MAX_SECRET_CONTENT_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`)
       .optional(),
     type: z.enum(["text", "photo", "video", "audio", "voice", "video_message", "document", "sticker", "gif"]).optional(),
     replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),

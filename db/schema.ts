@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core/columns/common";
-import { bigint, boolean, customType, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, customType, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 /**
  * A Postgres `bytea` column. Drizzle has no built-in binary column type, so the
@@ -1063,5 +1063,43 @@ export const drafts = pgTable(
     ownerChat: uniqueIndex("drafts_owner_chat_idx").on(table.userId, table.chatId),
     /** Cascade delete and any per-chat listing find drafts by chat. */
     chatIdx: index("drafts_chat_idx").on(table.chatId),
+  })
+);
+
+/**
+ * Public key halves of a secret chat's key exchange.
+ *
+ * Secret chats are end-to-end encrypted: message content is encrypted on the
+ * sender's device and decrypted only on the recipient's, so the server must
+ * never store a private key or any plaintext. The only thing the server needs
+ * to hold is each participant's PUBLIC key, so the two sides can perform
+ * X25519 key agreement and derive the same AES key without the server ever
+ * seeing it. A public key is not a secret — publishing it here is the whole
+ * point of the handshake.
+ *
+ * One row per participant per chat: the composite primary key enforces it, and
+ * the `user_id` index serves the \"which chats has this device already joined\"
+ * bookkeeping that keeps a client from re-publishing on every load. Deleting a
+ * chat or an account removes the keys with it (cascade), which is correct —
+ * without the chat there is nothing left to decrypt, and a key without its
+ * owner would only sit there being stale.
+ */
+export const secretChatKeys = pgTable(
+  "secret_chat_keys",
+  {
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The X25519 public key, base64 of the 32 raw bytes. Public, not secret. */
+    publicKey: text("public_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.chatId, table.userId] }),
+    userIdx: index("secret_chat_keys_user_idx").on(table.userId),
   })
 );

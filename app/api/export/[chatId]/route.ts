@@ -1,9 +1,10 @@
 import { eq } from "drizzle-orm";
+import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db, type Db } from "@/lib/db";
 import { users } from "@/db/schema";
 import { enforceLimit } from "@/lib/rate-limit";
-import { directChatPeer, expireTimedMedia, getChatBrief, isParticipant } from "@/lib/queries";
+import { directChatPeer, expireTimedMedia, getChatBrief, isParticipant, isSecretChat } from "@/lib/queries";
 import { chatTitle } from "@/lib/chat-format";
 import { badRequest, forbidden, requireUnlockedUser } from "@/lib/api";
 import {
@@ -79,6 +80,16 @@ export async function GET(req: Request, ctx: { params: Promise<{ chatId: string 
     // A chat that exists but is not yours reads as forbidden; one that does not
     // exist is indistinguishable from it, so a stranger cannot even probe ids.
     return forbidden();
+  }
+
+  // A secret chat's export would be a dump of ciphertext — the server cannot
+  // decrypt it, and there is nothing useful or honest to write. Refused flatly
+  // rather than emitting a file full of envelopes.
+  if (await isSecretChat(db, chatId)) {
+    return NextResponse.json(
+      { error: "Secret chats can't be exported — the server never sees their contents" },
+      { status: 403 }
+    );
   }
 
   const format = new URL(req.url).searchParams.get("format") ?? "json";

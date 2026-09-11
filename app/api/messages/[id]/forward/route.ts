@@ -48,6 +48,9 @@ export async function POST(
     if (result.reason === "source-timed") {
       return NextResponse.json({ error: "Timed media can't be forwarded" }, { status: 403 });
     }
+    if (result.reason === "source-secret") {
+      return NextResponse.json({ error: "Secret messages can't be forwarded" }, { status: 403 });
+    }
     return forbidden();
   }
 

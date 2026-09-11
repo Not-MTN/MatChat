@@ -7,6 +7,7 @@
  * tokenization with no server imports.
  */
 import { plainTextOf } from "@/lib/message-entities";
+import { SECRET_MESSAGE_PREVIEW } from "@/lib/constants";
 
 export interface ChatPeer {
   id: string;
@@ -234,6 +235,13 @@ export function lastMessagePreview(
 ): string | null {
   if (!last) return null;
   if (last.deletedAt) return "This message was deleted";
+
+  // A secret chat's preview must never render its `content`: on the wire that
+  // field is the ciphertext envelope, not the message. The list (and the push
+  // preview that shares this helper) shows a fixed lock label instead, on every
+  // device — the sender's own list included, because the plaintext lives only
+  // in the opened chat.
+  if (chatType === "secret") return SECRET_MESSAGE_PREVIEW;
 
   // A service notice already reads as a full sentence about the room ("Ana
   // added Ben"), so it is shown verbatim — never attributed to a sender, which

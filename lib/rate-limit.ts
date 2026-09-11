@@ -178,6 +178,8 @@ export const LIMITS = {
   typing: { windowSeconds: 60, max: 180 },
   /** Mutating a message (edit / delete / restore / pin / react). */
   messageMutate: { windowSeconds: 60, max: 60 },
+  /** Publishing a secret-chat public key (once per device per chat, in practice). */
+  secretKey: { windowSeconds: 60 * 60, max: 30 },
   /*
    * The rest of the write surface. These exist because "mutations are cheap" is
    * only true until something writes a row, fans out a realtime frame and wakes

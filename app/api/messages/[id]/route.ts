@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
-import { deleteMessageAttachments, getMessageForUser, softDeleteMessage, updateMessageContent } from "@/lib/queries";
+import { deleteMessageAttachments, getMessageForUser, isSecretChat, softDeleteMessage, updateMessageContent } from "@/lib/queries";
 import { forbidden, notFound, readBody, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 import { notifyChat } from "@/lib/realtime";
 import { deleteObject } from "@/lib/storage";
@@ -36,6 +36,14 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
   const existing = await getMessageForUser(db, messageId, user.id);
   if (!existing) return notFound("Message");
   if (existing.senderId !== user.id) return forbidden();
+
+  // Editing stores the edited text in `messages.content`, and in a secret chat
+  // the client's plaintext must never reach that column — the edit body would
+  // have to be re-encrypted first. Editing is therefore refused here (and the
+  // client hides the control) rather than risking a plaintext write.
+  if (await isSecretChat(db, existing.chatId)) {
+    return NextResponse.json({ error: "Secret messages can't be edited" }, { status: 403 });
+  }
 
   const message = await updateMessageContent(db, messageId, user.id, parsed.data.content);
   if (!message) return notFound("Message");

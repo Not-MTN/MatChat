@@ -32,19 +32,38 @@
  * step rejects a ciphertext that was not sealed against THIS chat.
  */
 /** The version this client writes. */
-export const SECRET_ENVELOPE_VERSION = 2;
+export const SECRET_ENVELOPE_VERSION = 3;
 /** Every version this client can still open — old chats must keep working. */
-export const SECRET_ENVELOPE_LEGACY_VERSIONS = [1];
+export const SECRET_ENVELOPE_LEGACY_VERSIONS = [1, 2];
 
-export interface SecretEnvelope {
-  v: number;
+/** One recipient's copy of a message: its own nonce, its own chain position. */
+export interface SecretEnvelopeEntry {
+  /** Ratchet epoch: base64 of 12 random bytes, fixed for a device pair. */
+  e: string;
+  /** Position in the sender's chain FOR THAT RECIPIENT DEVICE. */
+  n: number;
   iv: string;
   ct: string;
-  /** Ratchet epoch (v2): base64 of 12 random bytes, fixed for a key pair. */
-  e?: string;
-  /** Position in the sender's ratchet chain (v2). */
-  n?: number;
 }
+
+/**
+ * Version 3 carries one copy per recipient device.
+ *
+ *   { "v": 3, "d": "<sender device id>",
+ *     "per": { "<recipient device id>": { "e": "…", "n": 12, "iv": "…", "ct": "…" } } }
+ *
+ * Why the copies cannot be shared. Each pair of devices has its own ratchet, so
+ * the message key that opens a copy for their phone is a different key from the
+ * one for their laptop, at a different position in a different chain. Sealing one
+ * ciphertext for both would mean both devices deriving the same key, which is
+ * exactly what per-device identities exist to prevent.
+ *
+ * `d` names the SENDER's device because the recipient needs it to pick the right
+ * chain: a message row says who sent it, not which of their devices did.
+ */
+export type SecretEnvelope =
+  | { v: 1 | 2; iv: string; ct: string; e?: string; n?: number }
+  | { v: 3; d: string; per: Record<string, SecretEnvelopeEntry> };
 
 /**
  * Is this string shaped like a secret envelope?
@@ -59,21 +78,41 @@ export function isSecretEnvelope(content: string | null | undefined): boolean {
   if (!content || content.length < 24 || content[0] !== "{") return false;
   try {
     const o = JSON.parse(content) as Record<string, unknown>;
-    return (
-      !!o &&
-      isKnownVersion(o.v) &&
-      typeof o.iv === "string" &&
-      o.iv.length >= 12 &&
-      o.iv.length <= 64 &&
-      typeof o.ct === "string" &&
-      o.ct.length > 0 &&
-      // A v2 envelope without its ratchet position is not decryptable by
-      // anyone, so it is not an envelope: refusing it here keeps the server from
-      // storing a row no client could ever read.
-      (o.v === SECRET_ENVELOPE_VERSION
-        ? typeof o.e === "string" && o.e.length >= 12 && Number.isInteger(o.n)
-        : true)
-    );
+    if (!o || !isKnownVersion(o.v)) return false;
+
+    // v3 has no top-level nonce or ciphertext — each recipient device's copy
+    // carries its own — so the two shapes are validated separately rather than
+    // through one condition that has to make exceptions for itself.
+    if (o.v === 3) {
+      if (typeof o.d !== "string" || o.d.length === 0) return false;
+      if (!o.per || typeof o.per !== "object") return false;
+      const entries = Object.values(o.per as Record<string, unknown>);
+      // An envelope with no copies is one nobody could open, so it is not an
+      // envelope: refusing it here keeps the server from storing a dead row.
+      if (entries.length === 0) return false;
+      return entries.every((entry) => {
+        if (!entry || typeof entry !== "object") return false;
+        const e = entry as Record<string, unknown>;
+        return (
+          typeof e.iv === "string" &&
+          e.iv.length >= 12 &&
+          e.iv.length <= 64 &&
+          typeof e.ct === "string" &&
+          e.ct.length > 0 &&
+          typeof e.e === "string" &&
+          e.e.length >= 12 &&
+          Number.isInteger(e.n)
+        );
+      });
+    }
+
+    if (typeof o.iv !== "string" || o.iv.length < 12 || o.iv.length > 64) return false;
+    if (typeof o.ct !== "string" || o.ct.length === 0) return false;
+    // A v2 envelope without its ratchet position is not decryptable by anyone.
+    if (o.v === 2) {
+      return typeof o.e === "string" && o.e.length >= 12 && Number.isInteger(o.n);
+    }
+    return true;
   } catch {
     return false;
   }
@@ -97,17 +136,43 @@ export function parseSecretEnvelope(content: string | null | undefined): SecretE
   }
   if (!isKnownVersion(o.v)) return null;
   const v = o.v as number;
+
+  // ── v3: one copy per recipient device ──────────────────────────────────────
+  if (v === 3) {
+    const d = typeof o.d === "string" && o.d.length > 0 ? o.d : null;
+    if (!d || !o.per || typeof o.per !== "object") return null;
+    const per: Record<string, SecretEnvelopeEntry> = {};
+    let any = false;
+    for (const [deviceId, raw] of Object.entries(o.per as Record<string, unknown>)) {
+      if (!raw || typeof raw !== "object") return null;
+      const entry = raw as Record<string, unknown>;
+      const iv = entry.iv;
+      const ct = entry.ct;
+      const e = entry.e;
+      const n = entry.n;
+      if (typeof iv !== "string" || typeof ct !== "string" || typeof e !== "string") return null;
+      if (!isBase64(iv) || !isBase64(ct) || !isBase64(e)) return null;
+      if (typeof n !== "number" || !Number.isInteger(n) || n < 0) return null;
+      per[deviceId] = { e, n, iv, ct };
+      any = true;
+    }
+    // An envelope with no copies is one nobody can open; refusing it here is the
+    // same rule as refusing a v2 without its ratchet position.
+    if (!any) return null;
+    return { v: 3, d, per };
+  }
+
   const iv = typeof o.iv === "string" ? o.iv : null;
   const ct = typeof o.ct === "string" ? o.ct : null;
   if (!iv || !ct) return null;
   if (!isBase64(iv) || !isBase64(ct)) return null;
-  if (v === SECRET_ENVELOPE_VERSION) {
+  if (v === 2) {
     const e = typeof o.e === "string" ? o.e : null;
     const n = o.n;
     if (!e || !isBase64(e) || typeof n !== "number" || !Number.isInteger(n) || n < 0) return null;
-    return { v, iv, ct, e, n };
+    return { v: 2, iv, ct, e, n };
   }
-  return { v, iv, ct };
+  return { v: 1, iv, ct };
 }
 
 function isKnownVersion(v: unknown): boolean {

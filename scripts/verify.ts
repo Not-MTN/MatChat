@@ -2900,6 +2900,9 @@ async function main() {
     check(isSecretEnvelope(envelope) && parseSecretEnvelope(envelope) !== null, "a genuine client envelope passes the server's structural check");
     check(!isSecretEnvelope("e2ee hello") && parseSecretEnvelope("e2ee hello") === null, "plaintext is rejected as an envelope");
     const parsedEnv = parseSecretEnvelope(envelope)!;
+    // This envelope predates per-device fan-out, so it carries its nonce and
+    // ciphertext at the top level rather than one copy per recipient.
+    if (parsedEnv.v === 3) throw new Error("expected a pre-fan-out envelope here");
     const roundTrip = e2eDec.decode(
       await crypto.subtle.decrypt(
         { name: "AES-GCM", iv: Buffer.from(parsedEnv.iv, "base64"), additionalData: e2e.encode(secretChat) },
@@ -4730,6 +4733,203 @@ async function main() {
       "the unverified laptop still matches but is not marked verified, so it keeps asking"
     );
     check(askedDevice === "device-laptop", "and the check went to the server about that device specifically");
+
+    globalThis.fetch = prevFetch;
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
+  // ══ 5z10. FAN-OUT: EVERY DEVICE CAN READ ════════════════════════════════════
+  // Publishing separate keys is only half of multi-device. The other half is that
+  // a message has to reach all of them — and it cannot reach them with one
+  // ciphertext, because each pair of devices has its own ratchet.
+  section("5z10. Fan-out: one copy per device, each on its own chain");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const chatId = crypto.randomUUID();
+    const gen = async () => (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const alice = await gen();
+    const bobPhone = await gen();
+    const bobLaptop = await gen();
+    const phoneId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+    const laptopId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+
+    // Alice's keyring, and the relay telling her about both of Bob's devices.
+    store.set(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", alice.privateKey)),
+          pub: b64(await crypto.subtle.exportKey("raw", alice.publicKey)),
+          published: true,
+        },
+      })
+    );
+    const prevFetch = globalThis.fetch;
+    const aliceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const alicePub = b64(await crypto.subtle.exportKey("raw", alice.publicKey));
+    const phonePub = b64(await crypto.subtle.exportKey("raw", bobPhone.publicKey));
+    const laptopPub = b64(await crypto.subtle.exportKey("raw", bobLaptop.publicKey));
+    const device = (deviceId: string, publicKey: string, label: string, digit: string) => ({
+      deviceId,
+      deviceLabel: label,
+      publicKey,
+      digits: digit.repeat(60),
+      groups: Array.from({ length: 12 }, () => digit.repeat(5)),
+    });
+    // The relay answers with the OTHER side's devices, so it has to know who is
+    // asking — a stub that always returns Bob's devices cannot test Bob reading.
+    let asking = "alice";
+    globalThis.fetch = (async () => {
+      const mine = asking === "alice";
+      return new Response(
+        JSON.stringify({
+          chatId,
+          peerPublicKey: mine ? phonePub : alicePub,
+          fingerprint: null,
+          keysPublished: 2,
+          myDeviceId: mine ? aliceId : asking,
+          peerDeviceId: mine ? phoneId : aliceId,
+          devices: mine
+            ? [
+                device(phoneId, phonePub, "Chrome on Android", "1"),
+                device(laptopId, laptopPub, "Firefox on macOS", "2"),
+              ]
+            : [device(aliceId, alicePub, "Alice's device", "3")],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const mod = await import("../lib/secret-chat");
+    // Alice's own device id, which the envelope names as its sender. Without it
+    // thisDeviceId() invents one and the assertion below is comparing against a
+    // string the test never chose.
+    store.set("matchat.deviceId.v1", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    await mod.fetchSecretKeyRelay(chatId);
+
+    const sealed = await mod.encryptSecretText(chatId, "for both of your devices");
+    const env = JSON.parse(sealed) as {
+      v: number;
+      d: string;
+      per: Record<string, { e: string; n: number; iv: string; ct: string }>;
+    };
+    check(
+      env.v === 3 && env.d === "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "the sender writes one envelope naming its own device"
+    );
+    check(
+      Object.keys(env.per).length === 2 && !!env.per[phoneId] && !!env.per[laptopId],
+      "…with a separate copy for every device the other person has"
+    );
+    check(
+      env.per[phoneId].ct !== env.per[laptopId].ct && env.per[phoneId].iv !== env.per[laptopId].iv,
+      "the copies are different ciphertexts — one sealed blob for both would mean both deriving one key"
+    );
+    check(
+      env.per[phoneId].e !== env.per[laptopId].e,
+      "each copy rides its own ratchet epoch, because each device PAIR has its own chain"
+    );
+    check(
+      isSecretEnvelope(sealed) && parseSecretEnvelope(sealed) !== null,
+      "the server still recognises it as an envelope, so the plaintext refusal still holds"
+    );
+    check(
+      !isSecretEnvelope(JSON.stringify({ v: 3, d: "x", per: {} })),
+      "…and an envelope with no copies is refused, not stored as a row nobody could open"
+    );
+
+    // Bob's phone reads its copy.
+    const asBob = async (pair: CryptoKeyPair, deviceId: string) => {
+      asking = deviceId;
+      store.set(
+        "matchat.secretChatKeys.v1",
+        JSON.stringify({
+          [chatId]: {
+            priv: b64(await crypto.subtle.exportKey("pkcs8", pair.privateKey)),
+            pub: b64(await crypto.subtle.exportKey("raw", pair.publicKey)),
+            published: true,
+          },
+        })
+      );
+      store.set("matchat.deviceId.v1", deviceId);
+      mod.invalidateSecretSession(chatId);
+    };
+
+    await asBob(bobPhone, phoneId);
+    await mod.fetchSecretKeyRelay(chatId);
+    check(
+      (await mod.decryptSecretContent(chatId, sealed)) === "for both of your devices",
+      "their phone opens the copy addressed to it"
+    );
+    await asBob(bobLaptop, laptopId);
+    await mod.fetchSecretKeyRelay(chatId);
+    check(
+      (await mod.decryptSecretContent(chatId, sealed)) === "for both of your devices",
+      "…and so does their laptop, which is the whole point of the change"
+    );
+
+    // A device that was not addressed gets nothing, and must not go looking.
+    const thirdDevice = await gen();
+    await asBob(thirdDevice, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3");
+    await mod.fetchSecretKeyRelay(chatId);
+    check(
+      (await mod.decryptSecretContent(chatId, sealed)) === null,
+      "a device with no copy of its own gets nothing — it does not try the other devices' mail"
+    );
+
+    // The fallback: no roster means the single-copy envelope every client reads.
+    store.delete("matchat.secretChatKeys.v1");
+    store.set(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", alice.privateKey)),
+          pub: b64(await crypto.subtle.exportKey("raw", alice.publicKey)),
+          published: true,
+        },
+      })
+    );
+    const legacyChat = crypto.randomUUID();
+    store.set(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [legacyChat]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", alice.privateKey)),
+          pub: b64(await crypto.subtle.exportKey("raw", alice.publicKey)),
+          published: true,
+        },
+      })
+    );
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          chatId: legacyChat,
+          peerPublicKey: b64(await crypto.subtle.exportKey("raw", bobPhone.publicKey)),
+          fingerprint: null,
+          keysPublished: 2,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+    mod.invalidateSecretSession(legacyChat);
+    await mod.fetchSecretKeyRelay(legacyChat);
+    const fallback = JSON.parse(await mod.encryptSecretText(legacyChat, "old style")) as { v: number };
+    check(
+      fallback.v === 2,
+      "a peer with no device roster still gets the single-copy envelope, so nothing breaks mid-upgrade"
+    );
 
     globalThis.fetch = prevFetch;
     (globalThis as { localStorage?: unknown }).localStorage = prevStorage;

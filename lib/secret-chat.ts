@@ -192,6 +192,11 @@ export async function fetchSecretKeyRelay(
     peerDeviceId?: string | null;
   };
   const digits = data.fingerprint?.digits;
+  const roster = new Map<string, string>();
+  for (const d of data.devices ?? []) {
+    if (typeof d.deviceId === "string" && d.publicKey) roster.set(d.deviceId, d.publicKey);
+  }
+  if (roster.size > 0) peerDevicesCache.set(chatId, roster);
   return {
     peerPublicKey: data.peerPublicKey ?? null,
     fingerprint: digits
@@ -233,6 +238,14 @@ const aesKeyCache = new Map<string, CryptoKey>();
 /** Raw ECDH output, so the ratchet can derive several different keys from it. */
 const bitsCache = new Map<string, Uint8Array>();
 const peerPubCache = new Map<string, string | null>();
+/**
+ * Every device the peer has published, by device id.
+ *
+ * A v3 envelope carries one copy per recipient device and names the SENDER's
+ * device, so the recipient has to map that id back to a public key to find the
+ * right chain. Filled by the key relay, which the client already reads.
+ */
+const peerDevicesCache = new Map<string, Map<string, string>>();
 
 /**
  * The raw X25519 shared secret, cached per (chat, peer key).
@@ -360,9 +373,10 @@ async function sessionKey(chatId: string): Promise<CryptoKey | null> {
  * never stored: once the item is sealed, its chain position is gone for good.
  */
 async function claimSendKey(
-  chatId: string
+  chatId: string,
+  peerPub?: string
 ): Promise<{ key: CryptoKey; epoch: string; n: number } | null> {
-  const ctx = await sessionContext(chatId);
+  const ctx = await sessionContext(chatId, peerPub);
   if (!ctx) return null;
   const rec = ratchetRecord(chatId, ctx.myPub, ctx.peerPub);
   const chains = chainIdFor(ctx.myPub, ctx.peerPub);
@@ -380,22 +394,60 @@ async function claimSendKey(
  * still missing, so the composer can refuse to send instead of sending garbage.
  */
 export async function encryptSecretText(chatId: string, plaintext: string): Promise<string> {
+  const roster = peerDevicesCache.get(chatId);
+  const body = enc.encode(plaintext);
+
+  /*
+   * One copy per device the other person has.
+   *
+   * The copies cannot share a ciphertext: each pair of devices has its own
+   * ratchet, so the key that opens their phone's copy is a different key from
+   * their laptop's, at a different position in a different chain. Sealing once for
+   * both would mean both devices deriving the same key, which is precisely what
+   * per-device identities exist to prevent.
+   *
+   * Devices are claimed in a stable order (sorted by id) so the ratchet
+   * positions are reproducible if a send is retried, and a device that cannot be
+   * claimed is skipped rather than failing the whole message — a half-published
+   * device should cost that device the message, not the sender their send.
+   */
+  if (roster && roster.size > 0) {
+    const per: Record<string, { e: string; n: number; iv: string; ct: string }> = {};
+    for (const deviceId of [...roster.keys()].sort()) {
+      const peerPub = roster.get(deviceId);
+      if (!peerPub) continue;
+      const claimed = await claimSendKey(chatId, peerPub);
+      if (!claimed) continue;
+      const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+      const ct = await globalThis.crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: enc.encode(chatId) },
+        claimed.key,
+        body
+      );
+      per[deviceId] = {
+        e: claimed.epoch,
+        n: claimed.n,
+        iv: bufToB64(iv),
+        ct: bufToB64(ct),
+      };
+    }
+    if (Object.keys(per).length > 0) {
+      return JSON.stringify({ v: 3, d: thisDeviceId(), per });
+    }
+  }
+
+  // No device roster — a peer on a client that predates devices, or a chat whose
+  // relay has not been read yet. Falls back to the single-copy envelope, which
+  // every client can still open.
   const claimed = await claimSendKey(chatId);
   if (!claimed) throw new Error("The other person has not shared a key yet");
-  const { key, epoch: claimEpoch, n } = claimed;
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const ct = await globalThis.crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: enc.encode(chatId) },
-    key,
-    enc.encode(plaintext)
+    claimed.key,
+    body
   );
-  return JSON.stringify({
-    v: SECRET_ENVELOPE_VERSION,
-    e: claimEpoch,
-    n,
-    iv: bufToB64(iv),
-    ct: bufToB64(ct),
-  });
+  return JSON.stringify({ v: 2, e: claimed.epoch, n: claimed.n, iv: bufToB64(iv), ct: bufToB64(ct) });
 }
 
 /**
@@ -407,18 +459,43 @@ export async function encryptSecretText(chatId: string, plaintext: string): Prom
  * rather than failing, a re-opened message costs nothing (its key is cached),
  * and a position this device has never seen is derived from the chain seed.
  */
-async function messageKeyFor(chatId: string, envelope: SecretEnvelope): Promise<CryptoKey | null> {
-  const ctx = await sessionContext(chatId);
+async function messageKeyFor(
+  chatId: string,
+  envelope: SecretEnvelope,
+  entry?: { e: string; n: number },
+  senderDeviceId?: string
+): Promise<CryptoKey | null> {
+  /*
+   * A v3 envelope names the device that SENT it, and the chain is per device
+   * pair, so the sender's public key has to be looked up before any key can be
+   * derived. Without that lookup the recipient would walk the chain of whichever
+   * device published last and get the wrong key — which fails closed, but for the
+   * wrong reason and on every message from their other devices.
+   */
+  const senderPub = senderDeviceId
+    ? peerDevicesCache.get(chatId)?.get(senderDeviceId) ?? null
+    : null;
+  if (senderDeviceId && !senderPub) return null;
+
+  const ctx = await sessionContext(chatId, senderPub ?? undefined);
   if (!ctx) return null;
 
-  if (envelope.v !== SECRET_ENVELOPE_VERSION) {
+  // v3 always arrives with an explicit entry, so the fallback only ever applies
+  // to a v2 envelope. Written as a positive check on 3 rather than a negative one
+  // on 1 because the v1|v2 arm of the union does not narrow on a single member.
+  if (envelope.v === 3) {
+    if (!entry) return null;
+    return chainKeyForReceive(chatId, ctx, entry.e, entry.n);
+  }
+
+  if (typeof envelope.e !== "string" || typeof envelope.n !== "number") {
     // A chat from before the ratchet: one key for the whole history, and it has
     // to keep opening or those messages are lost.
     const mine = loadKeyring()[chatId];
     return mine ? deriveAesKey(chatId, mine, ctx.peerPub) : null;
   }
 
-  return chainKeyForReceive(chatId, ctx, envelope.e ?? "", envelope.n ?? 0);
+  return chainKeyForReceive(chatId, ctx, envelope.e, envelope.n);
 }
 
 /**
@@ -465,14 +542,35 @@ async function chainKeyForReceive(
 export async function decryptSecretContent(chatId: string, content: string): Promise<string | null> {
   const envelope = parseSecretEnvelope(content);
   if (!envelope) return null;
-  const key = await messageKeyFor(chatId, envelope);
+
+  // One copy per recipient device: take this device's, and only this device's.
+  // A copy addressed to their laptop is not readable here and must not be tried —
+  // it is a different key on a different chain, and "try them all" would be a
+  // device happily opening mail addressed to somebody else.
+  let iv: string;
+  let ct: string;
+  let entry: { e: string; n: number } | undefined;
+  let senderDeviceId: string | undefined;
+  if (envelope.v === 3) {
+    const mine = envelope.per[thisDeviceId()];
+    if (!mine) return null;
+    iv = mine.iv;
+    ct = mine.ct;
+    entry = { e: mine.e, n: mine.n };
+    senderDeviceId = envelope.d;
+  } else {
+    iv = envelope.iv;
+    ct = envelope.ct;
+  }
+
+  const key = await messageKeyFor(chatId, envelope, entry, senderDeviceId);
   if (!key) return null;
   try {
     return dec.decode(
       await globalThis.crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: b64ToBuf(envelope.iv), additionalData: enc.encode(chatId) },
+        { name: "AES-GCM", iv: b64ToBuf(iv), additionalData: enc.encode(chatId) },
         key,
-        b64ToBuf(envelope.ct)
+        b64ToBuf(ct)
       )
     );
   } catch {
@@ -994,11 +1092,14 @@ async function messageKeyFrom(ck: Uint8Array): Promise<CryptoKey> {
 
 /** Everything the ratchet needs from an established session. */
 async function sessionContext(
-  chatId: string
+  chatId: string,
+  peerPubOverride?: string
 ): Promise<{ bits: Uint8Array; myPub: string; peerPub: string } | null> {
   if ((await establishSecretSession(chatId)) !== "ready") return null;
   const pair = loadKeyring()[chatId];
-  const peerPub = peerPubCache.get(chatId);
+  // An explicit key addresses one DEVICE of the peer. Without one, the chat's
+  // current peer key is used, which is what a single-device chat has always done.
+  const peerPub = peerPubOverride ?? peerPubCache.get(chatId);
   if (!pair || !peerPub) return null;
   const bits = await sessionBits(chatId, pair, peerPub);
   return { bits, myPub: pair.pub, peerPub };

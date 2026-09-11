@@ -5082,7 +5082,10 @@ async function main() {
     // The send path encrypts on-device before the wire, and holds the words back
     // for the optimistic bubble via `secretText`.
     check(
-      chatWindow.includes("encryptSecretText(chatId, content)") &&
+      // Not an exact call string: the signature grew a third argument (which kind
+      // of chat this is, so a missing key says the right thing). The assertion is
+      // about encrypting before the wire, so it should not break on an argument.
+      /encryptSecretText\(chatId, content(?:,\s*[^)]*)?\)/.test(chatWindow) &&
         chatWindow.includes("secretText: content") &&
         chatWindow.includes("content: envelope"),
       "a secret send encrypts on the device and ships only the envelope"
@@ -6285,6 +6288,68 @@ async function main() {
     check(
       text().includes("Queue this message"),
       "the action is worded as queueing, not as sending — the message has not gone anywhere yet"
+    );
+
+    await act(async () => {
+      view.root.unmount();
+    });
+    g2.fetch = realFetch;
+  }
+
+  // ══ 44. CREATING A SECRET GROUP ══════════════════════════════════════════════
+  // The toggle is the only way a person can reach group encryption, so what it
+  // costs has to be on the screen: a lock icon that quietly disabled search,
+  // notification previews and history for latecomers would be a surprise nobody
+  // asked for.
+  section("44. The new-group screen offers encryption and states what it costs");
+  {
+    const { NewGroupModal } = await import("../components/chat/NewGroupModal");
+    const g2 = globalThis as { fetch?: unknown };
+    const realFetch = g2.fetch;
+    g2.fetch = (async () =>
+      new Response(JSON.stringify({ users: [], results: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    const view = await render(
+      withProviders(el(NewGroupModal, { open: true, onClose: () => {}, onCreated: () => {} }))
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+
+    const toggle = view.host.querySelector(
+      "[data-secret-group-toggle]"
+    ) as HTMLInputElement | null;
+    check(!!toggle, "there is a way to ask for an end-to-end encrypted group");
+    check(
+      toggle?.checked === false,
+      "…and it is off by default, because the trade-offs are real and should be chosen"
+    );
+
+    const text = () => view.host.textContent ?? "";
+    check(
+      text().includes("not the server either"),
+      "it says who cannot read it, which is the part worth being explicit about"
+    );
+    check(
+      text().includes("cannot be searched") && text().includes("no preview"),
+      "and names what is given up: search, and notification previews"
+    );
+    check(
+      text().includes("before they joined"),
+      "…including that somebody added later cannot read what came before them"
+    );
+
+    await act(async () => {
+      toggle?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+    });
+    check(
+      (view.host.querySelector("[data-secret-group-toggle]") as HTMLInputElement | null)?.checked === true,
+      "the toggle takes, so the choice actually reaches the request"
     );
 
     await act(async () => {

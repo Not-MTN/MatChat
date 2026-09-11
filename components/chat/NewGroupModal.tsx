@@ -48,6 +48,7 @@ function Body({
   const [name, setName] = useState("");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Map<string, Pickable>>(new Map());
+  const [secret, setSecret] = useState(false);
 
   const search = useSearchUsers(query);
   const create = useCreateGroup();
@@ -76,7 +77,7 @@ function Body({
   const submit = () => {
     if (!canCreate) return;
     create.mutate(
-      { name: name.trim(), memberIds: Array.from(selected.keys()) },
+      { name: name.trim(), memberIds: Array.from(selected.keys()), secret },
       {
         onSuccess: (chat) => {
           onClose();
@@ -200,6 +201,33 @@ function Body({
       </div>
 
       <div className="border-t border-line px-4 py-3">
+        {/*
+          Off by default, and the costs are spelled out rather than hidden behind a
+          lock icon: a secret group cannot be searched by the server, cannot be
+          previewed in a notification, and a person who joins later cannot read what
+          was sent before they arrived — the key is rotated when membership changes
+          and newcomers are not handed the old ones. Those are the right properties,
+          but they are surprises if nobody says so up front.
+        */}
+        <label className="mb-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-line bg-panel-2 p-3">
+          <input
+            type="checkbox"
+            checked={secret}
+            onChange={(e) => setSecret(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
+            data-secret-group-toggle=""
+          />
+          <span className="min-w-0">
+            <span className="block text-[13px] font-semibold text-ink">
+              End-to-end encrypted
+            </span>
+            <span className="block text-[11px] leading-snug text-mist">
+              Nobody outside the group can read it — not the server either. It cannot be
+              searched, notifications show no preview, and anyone added later cannot read
+              what was sent before they joined.
+            </span>
+          </span>
+        </label>
         <button
           onClick={submit}
           disabled={!canCreate}

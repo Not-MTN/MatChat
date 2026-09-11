@@ -283,6 +283,15 @@ export function ChatWindow({
   const isGroupish = chat?.type === "group" || chat?.type === "channel";
   const isChannel = chat?.type === "channel";
   const isSecret = chat?.type === "secret";
+  /*
+   * A secret chat with a name is a secret GROUP (direct chats carry their title in
+   * `peer` and leave `name` null). The send path needs to know which, because the
+   * two fail differently when there is no key yet: a direct chat is waiting on the
+   * other person, a group is waiting on this device to receive one — and telling
+   * somebody in a five-person group to wait for "the other person" is wrong and
+   * unactionable.
+   */
+  const isSecretGroup = isSecret && chat?.name !== null && chat?.name !== undefined;
   const secretReady = useSecretChatSession(chatId, isSecret);
   const { data: groupDetail } = useGroupDetail(isChannel ? null : isGroupish ? chatId : null);
   // Channels have their own detail endpoint; the groups one 404s for them.
@@ -643,7 +652,7 @@ export function ChatWindow({
       void (async () => {
         try {
           await establishSecretSession(chatId);
-          const envelope = content ? await encryptSecretText(chatId, content) : null;
+          const envelope = content ? await encryptSecretText(chatId, content, isSecretGroup ? "group" : "direct") : null;
           sendMessage.mutate(
             {
               ...(envelope ? { content: envelope, secretText: content } : {}),
@@ -786,7 +795,7 @@ export function ChatWindow({
           try {
             await establishSecretSession(chatId);
             const words = caption.trim();
-            const envelope = words ? await encryptSecretText(chatId, words) : null;
+            const envelope = words ? await encryptSecretText(chatId, words, isSecretGroup ? "group" : "direct") : null;
             sendMessage.mutate(
               {
                 ...(envelope ? { content: envelope, secretText: words } : {}),
@@ -842,7 +851,7 @@ export function ChatWindow({
         }
       );
     },
-    [sendMessage, replyTo, closeAllPopovers, stickToBottom, isSecret, chatId]
+    [sendMessage, replyTo, closeAllPopovers, stickToBottom, isSecret, isSecretGroup, chatId]
   );
 
   /**
@@ -1126,7 +1135,7 @@ export function ChatWindow({
     // before it goes out again (the server only accepts envelopes there).
     if (isSecret) {
       const plaintext = message.content ?? "";
-      void encryptSecretText(chatId, plaintext)
+      void encryptSecretText(chatId, plaintext, isSecretGroup ? "group" : "direct")
         .then((envelope) =>
           sendMessage.mutate({
             content: envelope,
@@ -1161,7 +1170,7 @@ export function ChatWindow({
         duration: a.duration,
       })),
     });
-  }, [discardMessage, sendMessage, messages, isSecret, chatId]);
+  }, [discardMessage, sendMessage, messages, isSecret, isSecretGroup, chatId]);
 
   const moreMessage = moreFor ? messages.find((m) => m.id === moreFor) ?? null : null;
   const moreMsgDeleted = moreMessage?.deletedAt ? true : false;

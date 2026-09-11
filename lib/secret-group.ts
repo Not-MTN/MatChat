@@ -113,6 +113,20 @@ export function storeGroupKey(chatId: string, generation: GroupKeyGeneration): v
   saveAll(all);
 }
 
+/**
+ * A specific generation, not just the newest.
+ *
+ * A file is wrapped under the generation that was current when it was sent, and a
+ * chat that has rotated since still has to be able to open it — so lookups are by
+ * generation, not "whatever is newest".
+ */
+export function loadGroupKeyGeneration(
+  chatId: string,
+  generation: number
+): GroupKeyGeneration | null {
+  return (loadAll()[chatId] ?? []).find((g) => g.g === generation) ?? null;
+}
+
 /** Forget a chat's group keys — leaving the group, or a test. */
 export function clearGroupKeys(chatId: string): void {
   const all = loadAll();

@@ -24,6 +24,7 @@ import {
   type SecretEnvelope,
 } from "./secret-envelope";
 import {
+  buildGroupAttachmentEnvelope,
   buildSecretAttachmentEnvelope,
   type SecretAttachmentEnvelope,
 } from "./secret-attachment";
@@ -405,9 +406,23 @@ async function claimSendKey(
  * between two modules that only call each other at runtime would work, but it
  * would also be the kind of thing that breaks on a bundler upgrade.
  */
-export async function encryptSecretText(chatId: string, plaintext: string): Promise<string> {
+export async function encryptSecretText(
+  chatId: string,
+  plaintext: string,
+  kind: "direct" | "group" = "direct"
+): Promise<string> {
   const { currentGroupKey, encryptGroupText } = await import("./secret-group");
   if (currentGroupKey(chatId)) return encryptGroupText(chatId, plaintext);
+  if (kind === "group") {
+    /*
+     * A group with no key on this device cannot be sent into, and saying "the
+     * other person has not shared a key" would be wrong twice over: there is no
+     * single other person, and the fix is not for them to do anything. The honest
+     * causes are that this device joined before the key reached it, or it was
+     * cleared — and both resolve by reopening the chat, not by waiting on anybody.
+     */
+    throw new Error("This group has no encryption key on this device yet — reopen the chat and try again");
+  }
   return encryptPairwiseSecretText(chatId, plaintext);
 }
 
@@ -1254,6 +1269,12 @@ export interface SecretFileSeal {
   /** Ratchet epoch and position this file's key came from — both go in the marker. */
   e: string;
   n: number;
+  /**
+   * Present when the file was sealed for a secret GROUP: the generation of the
+   * group key used, and the file's own key wrapped under it. A 1:1 seal has no
+   * group field and carries its chain position instead.
+   */
+  group?: { g: number; iv: string; ct: string };
 }
 
 /**
@@ -1266,6 +1287,52 @@ export async function encryptSecretFile(
   chatId: string,
   bytes: ArrayBuffer | Uint8Array
 ): Promise<SecretFileSeal> {
+  /*
+   * A secret GROUP has no pairwise chain to put a file on: the file has to be
+   * openable by every member, and each member's chain with the sender is a
+   * different chain. So the file gets its own random key, and that key is wrapped
+   * with the group key everybody already holds — one wrap, readable by all, and
+   * still a fresh key per file so one leaked file key opens one file.
+   */
+  const { currentGroupKey } = await import("./secret-group");
+  const group = currentGroupKey(chatId);
+  if (group) {
+    const fileKeyBytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
+    const wrapKey = await globalThis.crypto.subtle.importKey(
+      "raw",
+      asBytes(b64ToBuf(group.key)),
+      { name: "AES-GCM" },
+      false,
+      ["encrypt", "decrypt"]
+    );
+    const wrapIv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const wrapped = await globalThis.crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: wrapIv, additionalData: enc.encode(`${chatId}:${group.g}`) },
+      wrapKey,
+      fileKeyBytes
+    );
+    const fileKey = await globalThis.crypto.subtle.importKey(
+      "raw",
+      fileKeyBytes as Uint8Array<ArrayBuffer>,
+      { name: "AES-GCM" },
+      false,
+      ["encrypt"]
+    );
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const ct = await globalThis.crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: enc.encode(chatId) },
+      fileKey,
+      asBytes(bytes)
+    );
+    return {
+      iv: bufToB64(iv),
+      ciphertext: new Uint8Array(ct),
+      e: "",
+      n: 0,
+      group: { g: group.g, iv: bufToB64(wrapIv), ct: bufToB64(wrapped) },
+    };
+  }
+
   // A file takes its own place on the same chain as the words, so one leaked key
   // opens one file rather than every file this chat ever sent. The position goes
   // in the marker: the chain only walks forward, so the recipient cannot find the
@@ -1306,10 +1373,54 @@ export async function decryptSecretFile(
 ): Promise<Uint8Array | null> {
   const bytes = asBytes(ciphertext);
   if (bytes.byteLength !== envelope.len) return null;
+
+  // A group file: unwrap its own key with the group key of the named generation.
+  if (envelope.v === 3) {
+    if (!envelope.gk || typeof envelope.g !== "number") return null;
+    const { loadGroupKeyGeneration } = await import("./secret-group");
+    const generation = loadGroupKeyGeneration(chatId, envelope.g);
+    if (!generation) return null;
+    try {
+      const wrapKey = await globalThis.crypto.subtle.importKey(
+        "raw",
+        asBytes(b64ToBuf(generation.key)),
+        { name: "AES-GCM" },
+        false,
+        ["decrypt"]
+      );
+      const fileKeyBytes = await globalThis.crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv: b64ToBuf(envelope.gk.iv),
+          additionalData: enc.encode(`${chatId}:${envelope.g}`),
+        },
+        wrapKey,
+        asBytes(b64ToBuf(envelope.gk.ct))
+      );
+      const fileKey = await globalThis.crypto.subtle.importKey(
+        "raw",
+        new Uint8Array(fileKeyBytes) as Uint8Array<ArrayBuffer>,
+        { name: "AES-GCM" },
+        false,
+        ["decrypt"]
+      );
+      return new Uint8Array(
+        await globalThis.crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: b64ToBuf(envelope.iv), additionalData: enc.encode(chatId) },
+          fileKey,
+          bytes
+        )
+      );
+    } catch {
+      // Not the right generation, or a ciphertext from another chat.
+      return null;
+    }
+  }
+
   // A marker with a chain position names the key; one without is a file sealed
   // before the chain existed, under the chat's long-lived session key.
   let key: CryptoKey | null;
-  if (envelope.e != null && envelope.n != null) {
+  if (envelope.e != null && envelope.n != null && envelope.e !== "") {
     const ctx = await sessionContext(chatId);
     key = ctx ? await chainKeyForReceive(chatId, ctx, envelope.e, envelope.n) : null;
   } else {
@@ -1359,10 +1470,15 @@ export async function sealSecretFileForUpload(
   const mimeType = file.type || "application/octet-stream";
   return {
     file: new File([sealed.ciphertext as unknown as BlobPart], file.name || "file", { type: mimeType }),
-    enc: buildSecretAttachmentEnvelope(sealed.iv, sealed.ciphertext.byteLength, {
-      e: sealed.e,
-      n: sealed.n,
-    }),
+    enc: sealed.group
+      ? buildGroupAttachmentEnvelope(sealed.iv, sealed.ciphertext.byteLength, sealed.group.g, {
+          iv: sealed.group.iv,
+          ct: sealed.group.ct,
+        })
+      : buildSecretAttachmentEnvelope(sealed.iv, sealed.ciphertext.byteLength, {
+          e: sealed.e,
+          n: sealed.n,
+        }),
     mimeType,
     size: sealed.ciphertext.byteLength,
   };

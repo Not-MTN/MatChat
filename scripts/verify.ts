@@ -5208,6 +5208,116 @@ async function main() {
     (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
   }
 
+  // ══ 5z13. FILES IN A SECRET GROUP ════════════════════════════════════════════
+  // A pairwise chain cannot carry a group file: every member's chain with the
+  // sender is a different chain, so a file sealed on one of them is readable by
+  // exactly one person. The file gets its own key, wrapped with the group key.
+  section("5z13. Group attachments: one wrap, every member can open it");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const chatId = crypto.randomUUID();
+    const chat = await import("../lib/secret-chat");
+    const group = await import("../lib/secret-group");
+    const { parseSecretAttachmentEnvelope } = await import("../lib/secret-attachment");
+
+    const keyB64 = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64");
+    group.storeGroupKey(chatId, { g: 4, key: keyB64, receivedAt: new Date().toISOString() });
+
+    const original = new TextEncoder().encode("a photo, encrypted for the whole group");
+    const seal = await chat.encryptSecretFile(chatId, original);
+    check(
+      !!seal.group && seal.group.g === 4,
+      "a group file is sealed under the group key and says which generation wrapped it"
+    );
+    check(
+      Buffer.from(seal.ciphertext).equals(Buffer.from(original)) === false,
+      "what gets uploaded is not the original bytes"
+    );
+
+    const marker = buildMarker(seal);
+    const parsed = parseSecretAttachmentEnvelope(marker);
+    check(
+      parsed?.v === 3 && parsed?.g === 4 && !!parsed?.gk,
+      "the marker is a well-formed v3, so the server's refusal rule still recognises it as encrypted"
+    );
+    check(
+      parseSecretAttachmentEnvelope({ v: 3, iv: marker.iv, len: marker.len, g: 4 }) === null,
+      "…and a v3 marker that has lost its wrapped key is refused, not stored as a file nobody can open"
+    );
+
+    // Every member holds the same group key, so every member can open it. Each
+    // gets their OWN storage holding that key — repeating one decryption three
+    // times would prove nothing about three people.
+    for (const who of ["member one", "member two", "member three"]) {
+      store.delete("matchat.secretGroupKeys.v1");
+      group.storeGroupKey(chatId, { g: 4, key: keyB64, receivedAt: new Date().toISOString() });
+      const opened = await chat.decryptSecretFile(chatId, parsed!, seal.ciphertext);
+      check(
+        !!opened && new TextDecoder().decode(opened) === "a photo, encrypted for the whole group",
+        `${who} can open it — a pairwise chain would have made this readable by exactly one of them`
+      );
+    }
+
+    // Rotation: the old generation still opens old files, the new one does not
+    // rewrite them, and a device holding only the new key cannot.
+    group.storeGroupKey(chatId, {
+      g: 5,
+      key: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"),
+      receivedAt: new Date().toISOString(),
+    });
+    check(
+      !!(await chat.decryptSecretFile(chatId, parsed!, seal.ciphertext)),
+      "rotating does not orphan a file that was already sent — the generation is kept"
+    );
+
+    // A member who joined after the rotation holds only generation 5.
+    store.delete("matchat.secretGroupKeys.v1");
+    group.storeGroupKey(chatId, {
+      g: 5,
+      key: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"),
+      receivedAt: new Date().toISOString(),
+    });
+    check(
+      (await chat.decryptSecretFile(chatId, parsed!, seal.ciphertext)) === null,
+      "a member who joined later cannot open a file sent before they arrived"
+    );
+
+    // A ciphertext from another chat must not open, even holding the key.
+    group.storeGroupKey(chatId, { g: 4, key: keyB64, receivedAt: new Date().toISOString() });
+    const otherChat = crypto.randomUUID();
+    group.storeGroupKey(otherChat, { g: 4, key: keyB64, receivedAt: new Date().toISOString() });
+    check(
+      (await chat.decryptSecretFile(otherChat, parsed!, seal.ciphertext)) === null,
+      "the same file lifted into another chat does not open — the chat id is in the AAD of both layers"
+    );
+
+    group.clearGroupKeys(chatId);
+    group.clearGroupKeys(otherChat);
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+
+    function buildMarker(sl: { iv: string; ciphertext: Uint8Array; group?: { g: number; iv: string; ct: string } }) {
+      return {
+        v: 3,
+        iv: sl.iv,
+        len: sl.ciphertext.byteLength,
+        g: sl.group?.g ?? 0,
+        gk: { iv: sl.group?.iv ?? "", ct: sl.group?.ct ?? "" },
+      };
+    }
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");

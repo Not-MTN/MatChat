@@ -42,9 +42,9 @@
  * fact that you sent a 2.4 MB PNG called "passport-scan.png".
  */
 /** The version this client writes. */
-export const SECRET_ATTACHMENT_VERSION = 2;
+export const SECRET_ATTACHMENT_VERSION = 3;
 /** Markers still readable: files sealed before the chain existed. */
-export const SECRET_ATTACHMENT_LEGACY_VERSIONS = [1];
+export const SECRET_ATTACHMENT_LEGACY_VERSIONS = [1, 2];
 
 /** AES-GCM's tag is 128 bits, so even an empty file produces 16 ciphertext bytes. */
 export const GCM_TAG_BYTES = 16;
@@ -58,10 +58,22 @@ export interface SecretAttachmentEnvelope {
   iv: string;
   /** Stored ciphertext length in bytes, GCM tag included. */
   len: number;
-  /** Ratchet epoch this file's key came from (v2). */
+  /** Ratchet epoch this file's key came from (v2, 1:1 chats). */
   e?: string;
-  /** Position in that chain (v2). */
+  /** Position in that chain (v2, 1:1 chats). */
   n?: number;
+  /**
+   * Group key generation this file's key was wrapped under (v3).
+   *
+   * A group has no pairwise chain to put a file on — the file has to be openable
+   * by every member, and each member's chain with the sender is a different chain.
+   * So the file gets its own random key, and that key is wrapped with the group
+   * key everybody already holds. The generation says which one, because the key
+   * rotates when membership changes.
+   */
+  g?: number;
+  /** The wrapped file key: { iv, ct }, both base64 (v3). */
+  gk?: { iv: string; ct: string };
 }
 
 /** Is this value shaped like an attachment encryption marker? */
@@ -85,13 +97,21 @@ export function parseSecretAttachmentEnvelope(value: unknown): SecretAttachmentE
   if (!known) return null;
   if (typeof o.iv !== "string" || !IV_B64.test(o.iv)) return null;
   if (typeof o.len !== "number" || !Number.isInteger(o.len) || o.len < GCM_TAG_BYTES) return null;
-  if (o.v === SECRET_ATTACHMENT_VERSION) {
-    // A v2 marker that has lost its chain position cannot be opened by anybody,
-    // so it is not a marker: refusing it here is what stops a client from
-    // uploading a file it sealed with a key it never recorded.
+  if (o.v === 3) {
+    // A group marker whose wrapped key is missing or malformed cannot be opened by
+    // anybody, so it is not a marker — the same rule that applies to a v2 marker
+    // that has lost its chain position.
+    if (typeof o.g !== "number" || !Number.isInteger(o.g) || o.g < 0) return null;
+    const gk = o.gk as Record<string, unknown> | undefined;
+    if (!gk || typeof gk !== "object") return null;
+    if (typeof gk.iv !== "string" || !IV_B64.test(gk.iv)) return null;
+    if (typeof gk.ct !== "string" || gk.ct.length === 0) return null;
+    return { v: 3, iv: o.iv, len: o.len, g: o.g, gk: { iv: gk.iv, ct: gk.ct } };
+  }
+  if (o.v === 2) {
     if (typeof o.e !== "string" || !IV_B64.test(o.e)) return null;
     if (typeof o.n !== "number" || !Number.isInteger(o.n) || o.n < 0) return null;
-    return { v: SECRET_ATTACHMENT_VERSION, iv: o.iv, len: o.len, e: o.e, n: o.n };
+    return { v: 2, iv: o.iv, len: o.len, e: o.e, n: o.n };
   }
   return { v: o.v as number, iv: o.iv, len: o.len };
 }
@@ -102,7 +122,17 @@ export function buildSecretAttachmentEnvelope(
   ciphertextBytes: number,
   chain: { e: string; n: number }
 ): SecretAttachmentEnvelope {
-  return { v: SECRET_ATTACHMENT_VERSION, iv: ivB64, len: ciphertextBytes, e: chain.e, n: chain.n };
+  return { v: 2, iv: ivB64, len: ciphertextBytes, e: chain.e, n: chain.n };
+}
+
+/** Build the marker for a file sealed in a secret GROUP. */
+export function buildGroupAttachmentEnvelope(
+  ivB64: string,
+  ciphertextBytes: number,
+  generation: number,
+  wrapped: { iv: string; ct: string }
+): SecretAttachmentEnvelope {
+  return { v: 3, iv: ivB64, len: ciphertextBytes, g: generation, gk: wrapped };
 }
 
 /** Anything that carries an attachment's encryption marker, as it crosses the wire. */

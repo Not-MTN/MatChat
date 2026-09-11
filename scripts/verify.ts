@@ -5409,6 +5409,150 @@ async function main() {
     (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
   }
 
+  // ══ 5z15. FILES IN A 1:1 WITH SEVERAL DEVICES ═════════════════════════════════
+  // Fan-out made every device able to read a message. It did nothing for files: a
+  // file was sealed under ONE chain key, so of the two devices a person usually has,
+  // exactly one could open it. That is the worst possible split — the file looks
+  // delivered, and one screen shows a thumbnail that never resolves.
+  section("5z15. 1:1 attachments: every device of the peer can open the file");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const chatId = crypto.randomUUID();
+    const gen = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const alice = await gen();
+    const bobPhone = await gen();
+    const bobLaptop = await gen();
+    const aliceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5";
+    const phoneId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb5";
+    const laptopId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb6";
+    const alicePub = b64(await crypto.subtle.exportKey("raw", alice.publicKey));
+    const phonePub = b64(await crypto.subtle.exportKey("raw", bobPhone.publicKey));
+    const laptopPub = b64(await crypto.subtle.exportKey("raw", bobLaptop.publicKey));
+
+    const keyringFor = async (pair: CryptoKeyPair) =>
+      JSON.stringify({
+        [chatId]: {
+          priv: b64(await crypto.subtle.exportKey("pkcs8", pair.privateKey)),
+          pub: b64(await crypto.subtle.exportKey("raw", pair.publicKey)),
+          published: true,
+        },
+      });
+    store.set("matchat.secretChatKeys.v1", await keyringFor(alice));
+    store.set("matchat.deviceId.v1", aliceId);
+
+    const device = (deviceId: string, publicKey: string, digit: string) => ({
+      deviceId,
+      deviceLabel: "device",
+      publicKey,
+      digits: digit.repeat(60),
+      groups: Array.from({ length: 12 }, () => digit.repeat(5)),
+    });
+    // The relay answers with the OTHER side's devices, so it must know who is
+    // asking — a stub that always returns Bob's devices cannot test Bob reading.
+    let asking = "alice";
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      const mine = asking === "alice";
+      return new Response(
+        JSON.stringify({
+          chatId,
+          peerPublicKey: mine ? phonePub : alicePub,
+          fingerprint: null,
+          keysPublished: 2,
+          myDeviceId: mine ? aliceId : asking,
+          peerDeviceId: mine ? phoneId : aliceId,
+          devices: mine
+            ? [device(phoneId, phonePub, "1"), device(laptopId, laptopPub, "2")]
+            : [device(aliceId, alicePub, "3")],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const mod = await import("../lib/secret-chat");
+    const { parseSecretAttachmentEnvelope } = await import("../lib/secret-attachment");
+    await mod.fetchSecretKeyRelay(chatId);
+
+    const original = new TextEncoder().encode("a photo for both of your devices");
+    const seal = await mod.encryptSecretFile(chatId, original);
+    check(
+      !!seal.perDevice && Object.keys(seal.perDevice.per).length === 2,
+      "a 1:1 file is wrapped once per device the other person has, not sealed under one key"
+    );
+    check(
+      !!seal.perDevice &&
+        !!seal.perDevice.per[phoneId] &&
+        !!seal.perDevice.per[laptopId] &&
+        seal.perDevice.per[phoneId].ct !== seal.perDevice.per[laptopId].ct,
+      "the two wrapped keys differ — one key for both devices is what per-device identities exist to prevent"
+    );
+
+    const marker = {
+      v: 4,
+      iv: seal.iv,
+      len: seal.ciphertext.byteLength,
+      d: seal.perDevice?.d ?? "",
+      k: seal.perDevice?.per ?? {},
+    };
+    const parsed = parseSecretAttachmentEnvelope(marker);
+    check(
+      parsed?.v === 4 && !!parsed?.k && Object.keys(parsed.k ?? {}).length === 2,
+      "the marker is a well-formed v4, so the server's plaintext refusal still recognises it as encrypted"
+    );
+    check(
+      parseSecretAttachmentEnvelope({ v: 4, iv: marker.iv, len: marker.len, d: aliceId, k: {} }) === null,
+      "…and a v4 marker with no wrapped keys is refused rather than stored as a file nobody can open"
+    );
+
+    // Each of Bob's devices opens the file with its own keyring and device id.
+    const asBob = async (pair: CryptoKeyPair, deviceId: string) => {
+      asking = deviceId;
+      store.set("matchat.secretChatKeys.v1", await keyringFor(pair));
+      store.set("matchat.deviceId.v1", deviceId);
+      mod.invalidateSecretSession(chatId);
+      await mod.fetchSecretKeyRelay(chatId);
+    };
+
+    await asBob(bobPhone, phoneId);
+    const onPhone = await mod.decryptSecretFile(chatId, parsed!, seal.ciphertext);
+    check(
+      !!onPhone && new TextDecoder().decode(onPhone) === "a photo for both of your devices",
+      "their phone opens the file"
+    );
+
+    await asBob(bobLaptop, laptopId);
+    const onLaptop = await mod.decryptSecretFile(chatId, parsed!, seal.ciphertext);
+    check(
+      !!onLaptop && new TextDecoder().decode(onLaptop) === "a photo for both of your devices",
+      "…and so does their laptop — before this change exactly one of these two could"
+    );
+
+    // A device nobody sealed for gets nothing, and must not try the other's copy.
+    const third = await gen();
+    await asBob(third, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb7");
+    check(
+      (await mod.decryptSecretFile(chatId, parsed!, seal.ciphertext)) === null,
+      "a device with no copy of its own gets nothing rather than trying another device's wrapped key"
+    );
+
+    globalThis.fetch = prevFetch;
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");

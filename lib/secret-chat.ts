@@ -25,6 +25,7 @@ import {
 } from "./secret-envelope";
 import {
   buildGroupAttachmentEnvelope,
+  buildPerDeviceAttachmentEnvelope,
   buildSecretAttachmentEnvelope,
   type SecretAttachmentEnvelope,
 } from "./secret-attachment";
@@ -1310,6 +1311,11 @@ export interface SecretFileSeal {
    * group field and carries its chain position instead.
    */
   group?: { g: number; iv: string; ct: string };
+  /**
+   * Present when a 1:1 file was sealed once per recipient device: the sending
+   * device, and one wrapped copy of the file's own key per recipient device.
+   */
+  perDevice?: { d: string; per: Record<string, { e: string; n: number; iv: string; ct: string }> };
 }
 
 /**
@@ -1368,17 +1374,81 @@ export async function encryptSecretFile(
     };
   }
 
+  const plaintextBytes = asBytes(bytes);
+
+  /*
+   * 1:1, and the other person has more than one device.
+   *
+   * The file gets its own random key, and that key is wrapped once per recipient
+   * device under that device's own ratchet position. Sealing the file directly
+   * under one chain key — what this did before — produced a ciphertext only one of
+   * their devices could open, so a person on a phone and a laptop saw the file in
+   * one and a tile that never resolved in the other.
+   *
+   * The wraps cannot be shared, for the same reason the text copies cannot: each
+   * pair of devices has its own ratchet, and two devices deriving the same key is
+   * exactly what per-device identities exist to prevent.
+   */
+  const roster = peerDevicesCache.get(chatId);
+  if (roster && roster.size > 0) {
+    const fileKeyBytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
+    const fileKey = await globalThis.crypto.subtle.importKey(
+      "raw",
+      fileKeyBytes as Uint8Array<ArrayBuffer>,
+      { name: "AES-GCM" },
+      false,
+      ["encrypt"]
+    );
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const ct = await globalThis.crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: enc.encode(chatId) },
+      fileKey,
+      plaintextBytes
+    );
+
+    const per: Record<string, { e: string; n: number; iv: string; ct: string }> = {};
+    // Sorted by id, so ratchet positions are reproducible if the upload is retried.
+    for (const deviceId of [...roster.keys()].sort()) {
+      const peerPub = roster.get(deviceId);
+      if (!peerPub) continue;
+      const claimed = await claimSendKey(chatId, peerPub);
+      if (!claimed) continue;
+      const wrapIv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+      const wrapped = await globalThis.crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: wrapIv, additionalData: enc.encode(chatId) },
+        claimed.key,
+        fileKeyBytes
+      );
+      per[deviceId] = {
+        e: claimed.epoch,
+        n: claimed.n,
+        iv: bufToB64(wrapIv),
+        ct: bufToB64(wrapped),
+      };
+    }
+    if (Object.keys(per).length > 0) {
+      return {
+        iv: bufToB64(iv),
+        ciphertext: new Uint8Array(ct),
+        e: "",
+        n: 0,
+        perDevice: { d: thisDeviceId(), per },
+      };
+    }
+  }
+
   // A file takes its own place on the same chain as the words, so one leaked key
   // opens one file rather than every file this chat ever sent. The position goes
   // in the marker: the chain only walks forward, so the recipient cannot find the
-  // key again without it.
+  // key again without it. Reaches here when the peer has no device roster — an
+  // older client, or a relay this device has not read yet.
   const claimed = await claimSendKey(chatId);
   if (!claimed) throw new Error("The other person has not shared a key yet");
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const ct = await globalThis.crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: enc.encode(chatId) },
     claimed.key,
-    asBytes(bytes)
+    plaintextBytes
   );
   return {
     iv: bufToB64(iv),
@@ -1408,6 +1478,51 @@ export async function decryptSecretFile(
 ): Promise<Uint8Array | null> {
   const bytes = asBytes(ciphertext);
   if (bytes.byteLength !== envelope.len) return null;
+
+  // A 1:1 file sealed once per recipient device: find this device's wrapped copy of
+  // the file key and unwrap it with that device's own ratchet position.
+  if (envelope.v === 4) {
+    if (!envelope.k || !envelope.d) return null;
+    const mine = thisDeviceId();
+    const entry = envelope.k[mine];
+    if (!entry) return null;
+    try {
+      // The marker names the device that SENT the file, and the chain is per device
+      // pair, so the sender's public key has to be looked up before any key can be
+      // derived — the same lookup the text path does. Passing the device id here
+      // instead would walk whichever device published last and get the wrong key:
+      // fails closed, but for the wrong reason and on every file from their other
+      // devices.
+      const senderPub = peerDevicesCache.get(chatId)?.get(envelope.d) ?? null;
+      if (!senderPub) return null;
+      const ctx = await sessionContext(chatId, senderPub);
+      if (!ctx) return null;
+      const wrapKey = await chainKeyForReceive(chatId, ctx, entry.e, entry.n);
+      if (!wrapKey) return null;
+      const fileKeyBytes = await globalThis.crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: b64ToBuf(entry.iv), additionalData: enc.encode(chatId) },
+        wrapKey,
+        asBytes(b64ToBuf(entry.ct))
+      );
+      const fileKey = await globalThis.crypto.subtle.importKey(
+        "raw",
+        new Uint8Array(fileKeyBytes) as Uint8Array<ArrayBuffer>,
+        { name: "AES-GCM" },
+        false,
+        ["decrypt"]
+      );
+      return new Uint8Array(
+        await globalThis.crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: b64ToBuf(envelope.iv), additionalData: enc.encode(chatId) },
+          fileKey,
+          bytes
+        )
+      );
+    } catch {
+      // Not addressed to this device, or the ciphertext is from another chat.
+      return null;
+    }
+  }
 
   // A group file: unwrap its own key with the group key of the named generation.
   if (envelope.v === 3) {
@@ -1510,10 +1625,17 @@ export async function sealSecretFileForUpload(
           iv: sealed.group.iv,
           ct: sealed.group.ct,
         })
-      : buildSecretAttachmentEnvelope(sealed.iv, sealed.ciphertext.byteLength, {
-          e: sealed.e,
-          n: sealed.n,
-        }),
+      : sealed.perDevice
+        ? buildPerDeviceAttachmentEnvelope(
+            sealed.iv,
+            sealed.ciphertext.byteLength,
+            sealed.perDevice.d,
+            sealed.perDevice.per
+          )
+        : buildSecretAttachmentEnvelope(sealed.iv, sealed.ciphertext.byteLength, {
+            e: sealed.e,
+            n: sealed.n,
+          }),
     mimeType,
     size: sealed.ciphertext.byteLength,
   };

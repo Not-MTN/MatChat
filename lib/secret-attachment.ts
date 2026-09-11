@@ -42,9 +42,9 @@
  * fact that you sent a 2.4 MB PNG called "passport-scan.png".
  */
 /** The version this client writes. */
-export const SECRET_ATTACHMENT_VERSION = 3;
+export const SECRET_ATTACHMENT_VERSION = 4;
 /** Markers still readable: files sealed before the chain existed. */
-export const SECRET_ATTACHMENT_LEGACY_VERSIONS = [1, 2];
+export const SECRET_ATTACHMENT_LEGACY_VERSIONS = [1, 2, 3];
 
 /** AES-GCM's tag is 128 bits, so even an empty file produces 16 ciphertext bytes. */
 export const GCM_TAG_BYTES = 16;
@@ -74,6 +74,18 @@ export interface SecretAttachmentEnvelope {
   g?: number;
   /** The wrapped file key: { iv, ct }, both base64 (v3). */
   gk?: { iv: string; ct: string };
+  /** Sending device (v4) — a message row records the sender USER, not the device. */
+  d?: string;
+  /**
+   * One wrapped copy of the file key per recipient device (v4).
+   *
+   * A 1:1 file used to be sealed under a single chain key, which meant exactly one
+   * of the other person's devices could open it — a phone and a laptop, one
+   * working thumbnail and one that never loads. The file still gets its own random
+   * key, but now that key is wrapped once per device, each under that device's own
+   * ratchet position, so every device can open it and no two devices share a key.
+   */
+  k?: Record<string, { e: string; n: number; iv: string; ct: string }>;
 }
 
 /** Is this value shaped like an attachment encryption marker? */
@@ -97,6 +109,22 @@ export function parseSecretAttachmentEnvelope(value: unknown): SecretAttachmentE
   if (!known) return null;
   if (typeof o.iv !== "string" || !IV_B64.test(o.iv)) return null;
   if (typeof o.len !== "number" || !Number.isInteger(o.len) || o.len < GCM_TAG_BYTES) return null;
+  if (o.v === 4) {
+    if (typeof o.d !== "string" || o.d.length === 0) return null;
+    const k = o.k as Record<string, unknown> | undefined;
+    if (!k || typeof k !== "object" || Object.keys(k).length === 0) return null;
+    const out: SecretAttachmentEnvelope["k"] = {};
+    for (const [deviceId, entry] of Object.entries(k)) {
+      const w = entry as Record<string, unknown> | undefined;
+      if (!w || typeof w !== "object") return null;
+      if (typeof w.e !== "string" || !IV_B64.test(w.e)) return null;
+      if (typeof w.n !== "number" || !Number.isInteger(w.n) || w.n < 0) return null;
+      if (typeof w.iv !== "string" || !IV_B64.test(w.iv)) return null;
+      if (typeof w.ct !== "string" || w.ct.length === 0) return null;
+      out[deviceId] = { e: w.e, n: w.n, iv: w.iv, ct: w.ct };
+    }
+    return { v: 4, iv: o.iv, len: o.len, d: o.d, k: out };
+  }
   if (o.v === 3) {
     // A group marker whose wrapped key is missing or malformed cannot be opened by
     // anybody, so it is not a marker — the same rule that applies to a v2 marker
@@ -123,6 +151,16 @@ export function buildSecretAttachmentEnvelope(
   chain: { e: string; n: number }
 ): SecretAttachmentEnvelope {
   return { v: 2, iv: ivB64, len: ciphertextBytes, e: chain.e, n: chain.n };
+}
+
+/** Build the marker for a 1:1 file sealed once per recipient device. */
+export function buildPerDeviceAttachmentEnvelope(
+  ivB64: string,
+  ciphertextBytes: number,
+  senderDeviceId: string,
+  per: Record<string, { e: string; n: number; iv: string; ct: string }>
+): SecretAttachmentEnvelope {
+  return { v: 4, iv: ivB64, len: ciphertextBytes, d: senderDeviceId, k: per };
 }
 
 /** Build the marker for a file sealed in a secret GROUP. */

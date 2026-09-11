@@ -4511,10 +4511,38 @@ async function main() {
       "retries are bounded, so an undeliverable row is reported instead of retried on every run forever"
     );
 
+    /*
+     * ── A secret chat is refused by the writer, not just by the route ─────────
+     * A queued row is plaintext in a table until its time comes, which is exactly
+     * what a secret chat promises never to be. The HTTP handler checks for it, but
+     * the guard belongs next to the insert — a rule that lives in one caller is a
+     * rule the next caller will not have.
+     */
+    let secretRefused = "";
+    try {
+      await createScheduledMessage(db, {
+        userId: sender.id,
+        chatId: secretId,
+        content: "should never be queued",
+        scheduledAt: new Date(Date.now() + 60_000),
+      });
+    } catch (err) {
+      secretRefused = (err as Error).message;
+    }
+    check(
+      secretRefused.includes("unencrypted"),
+      "queueing into a secret chat is refused by the writer itself, and the reason says why",
+      secretRefused || "no error thrown"
+    );
+    check(
+      (await listScheduledMessages(db, sender.id, secretId)).length === 0,
+      "…and nothing was written, so no plaintext is sitting in the queue"
+    );
+
     // ── Cancellation and ownership ───────────────────────────────────────────
     const cancellable = await createScheduledMessage(db, {
       userId: sender.id,
-      chatId: secretId,
+      chatId,
       content: "cancel me",
       scheduledAt: new Date(Date.now() + 60_000),
     });
@@ -4526,9 +4554,12 @@ async function main() {
       (await listScheduledMessages(db, recipient.id)).length === 0,
       "…and cannot see it either"
     );
+    // About THIS row, not the whole queue: other rows are legitimately pending in
+    // the same chat, so an empty-list assertion here would be testing something
+    // else and would break the first time another row was added above.
     check(
       (await cancelScheduledMessage(db, cancellable.id, sender.id)) === true &&
-        (await listScheduledMessages(db, sender.id, secretId)).length === 0,
+        !(await listScheduledMessages(db, sender.id, chatId)).some((r) => r.id === cancellable.id),
       "the owner can cancel, and a cancelled row is gone rather than marked"
     );
     check(

@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import { scheduledMessages, users } from "@/db/schema";
 import type { Db } from "@/lib/db";
-import { createMessage, mayPostInChat } from "@/lib/queries";
+import { createMessage, isSecretChat, mayPostInChat } from "@/lib/queries";
 import { announceMessage } from "@/lib/send";
 import { logger } from "@/lib/log";
 import { runJob, type JobResult } from "@/lib/jobs";
@@ -81,6 +81,20 @@ export async function createScheduledMessage(
     replyToId?: string | null;
   }
 ): Promise<ScheduledView> {
+  /*
+   * Refused here as well as in the route, and the route is not enough on its own.
+   *
+   * A queued row sits in the database as plaintext until its time comes, which is
+   * exactly what a secret chat promises never to happen. The HTTP handler checks
+   * for it, but this is the function that writes the row — and a guard that lives
+   * only in one caller is a guard that the next caller will not have. Putting it
+   * next to the insert means the invariant travels with the write instead of with
+   * whoever remembered to ask.
+   */
+  if (await isSecretChat(db, input.chatId)) {
+    throw new Error("Secret chats cannot queue a message — the text would wait here unencrypted");
+  }
+
   const [row] = await db
     .insert(scheduledMessages)
     .values({

@@ -4935,6 +4935,173 @@ async function main() {
     (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
   }
 
+  // ══ 5z11. GROUP E2EE AND KEY ROTATION ═══════════════════════════════════════
+  // A shared key that never changes means anyone who ever held it can read
+  // everything sent after they left. So the property under test is not "the group
+  // key encrypts and decrypts" — it is that a removed member stops being able to
+  // read, and that what they could already read stays readable, because rotation
+  // protects the future and cannot unshow the past.
+  section("5z11. Group E2EE: rotation revokes the future, not the past");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const chatId = crypto.randomUUID();
+    const gen = async () => (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const raw = async (p: CryptoKeyPair) => b64(await crypto.subtle.exportKey("raw", p.publicKey));
+
+    const alice = await gen();
+    const bob = await gen();
+    const carol = await gen();
+    const ids = {
+      alice: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      bob: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      carol: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    };
+    const pubs = { alice: await raw(alice), bob: await raw(bob), carol: await raw(carol) };
+    const privs = {
+      alice: b64(await crypto.subtle.exportKey("pkcs8", alice.privateKey)),
+      bob: b64(await crypto.subtle.exportKey("pkcs8", bob.privateKey)),
+      carol: b64(await crypto.subtle.exportKey("pkcs8", carol.privateKey)),
+    };
+
+    // Who is still in the group. Rotation gives the new key to these and only
+    // these, which is the whole mechanism.
+    let members: Array<"alice" | "bob" | "carol"> = ["alice", "bob", "carol"];
+    let asking: "alice" | "bob" | "carol" = "alice";
+
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      const others = members.filter((m) => m !== asking);
+      return new Response(
+        JSON.stringify({
+          chatId,
+          peerPublicKey: others.length ? pubs[others[0]] : null,
+          fingerprint: null,
+          keysPublished: members.length,
+          myDeviceId: ids[asking],
+          peerDeviceId: others.length ? ids[others[0]] : null,
+          devices: others.map((m) => ({
+            deviceId: ids[m],
+            deviceLabel: `${m}'s device`,
+            publicKey: pubs[m],
+            digits: "1".repeat(60),
+            groups: Array.from({ length: 12 }, () => "11111"),
+          })),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const chat = await import("../lib/secret-chat");
+    const group = await import("../lib/secret-group");
+
+    // One localStorage backs every simulated device, so the group-key store has
+    // to be swapped per device — otherwise a key Alice mints is already sitting in
+    // "Carol's" storage and the revocation test passes for the wrong reason.
+    const groupKeysByDevice: Record<string, string | null> = { alice: null, bob: null, carol: null };
+    const GROUPS = "matchat.secretGroupKeys.v1";
+    const as = async (who: "alice" | "bob" | "carol") => {
+      const current = store.get(GROUPS) ?? null;
+      if (current !== null) groupKeysByDevice[asking] = current;
+      asking = who;
+      if (groupKeysByDevice[who] !== null) store.set(GROUPS, groupKeysByDevice[who] as string);
+      else store.delete(GROUPS);
+      store.set(
+        "matchat.secretChatKeys.v1",
+        JSON.stringify({ [chatId]: { priv: privs[who], pub: pubs[who], published: true } })
+      );
+      store.set("matchat.deviceId.v1", ids[who]);
+      chat.invalidateSecretSession(chatId);
+      await chat.fetchSecretKeyRelay(chatId);
+    };
+
+    // Alice founds the group and hands out the first key.
+    await as("alice");
+    const keyMessage = await group.rotateGroupKey(chatId, 1);
+    for (const who of ["bob", "carol"] as const) {
+      await as(who);
+      const opened = await group.openGroupKeyMessage(chatId, keyMessage);
+      check(
+        opened?.g === 1 && opened.key.length > 0,
+        `${who} receives the group key over their own pairwise channel`,
+        opened ? `generation ${opened.g}` : "nothing"
+      );
+    }
+
+    await as("alice");
+    const first = await group.encryptGroupText(chatId, "hello group");
+    for (const who of ["bob", "carol"] as const) {
+      await as(who);
+      check(
+        (await group.decryptGroupContent(chatId, first)) === "hello group",
+        `…and ${who} can read a message sealed under it`
+      );
+    }
+
+    // ── Carol leaves; the key rotates ────────────────────────────────────────
+    members = ["alice", "bob"];
+    await as("alice");
+    const rotated = await group.rotateGroupKey(chatId, 2);
+    await as("bob");
+    const bobGot = await group.openGroupKeyMessage(chatId, rotated);
+    check(bobGot?.g === 2, "a remaining member is given the new key");
+
+    await as("alice");
+    const afterRotation = await group.encryptGroupText(chatId, "carol is not here");
+
+    // Carol still holds generation 1 — nothing took it off her device, and
+    // nothing could. What she must not be able to do is read what came after.
+    await as("carol");
+    check(
+      (await group.decryptGroupContent(chatId, first)) === "hello group",
+      "a removed member can still read what was sent BEFORE she left — rotation does not rewrite history"
+    );
+    check(
+      (await group.decryptGroupContent(chatId, afterRotation)) === null,
+      "…and cannot read anything after: she never received the key those messages use"
+    );
+    check(
+      (await group.openGroupKeyMessage(chatId, rotated)) === null,
+      "the new key was never addressed to her device, so there is nothing for her to unwrap"
+    );
+
+    // A ciphertext from another chat must not open here, even with the key.
+    const otherChat = crypto.randomUUID();
+    store.set(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({ [chatId]: { priv: privs.bob, pub: pubs.bob, published: true } })
+    );
+    store.set("matchat.deviceId.v1", ids.bob);
+    const lifted = JSON.parse(afterRotation) as Record<string, unknown>;
+    check(
+      (await group.decryptGroupContent(otherChat, JSON.stringify(lifted))) === null,
+      "a group message lifted into another chat does not open — the chat id is the AAD"
+    );
+
+    // Garbage and ordinary messages are not group keys.
+    check(
+      (await group.openGroupKeyMessage(chatId, "not json")) === null &&
+        (await group.openGroupKeyMessage(chatId, JSON.stringify({ gv: 1, g: 2, iv: "x", ct: "y" }))) === null,
+      "an ordinary message or garbage is not mistaken for a group key"
+    );
+
+    group.clearGroupKeys(chatId);
+    globalThis.fetch = prevFetch;
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");

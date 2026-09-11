@@ -2970,6 +2970,23 @@ async function main() {
     check(/Secret messages can't be edited/.test(editSrc), "the edit route refuses secret messages");
     const restoreSrc = readAt("app/api/messages/[id]/restore/route.ts");
     check(/Deleted secret messages can't be restored/.test(restoreSrc), "the restore route refuses deleted secret messages");
+    /*
+     * The draft route, which is the one that mattered most and had no guard at all
+     * until now. The composer declines to autosave a secret chat, but that is a
+     * rule inside a component: any other client could PUT one, and what would land
+     * in the drafts table is the plaintext of a message not yet encrypted — the one
+     * secret-chat leak with no ciphertext anywhere to compare it against.
+     */
+    const draftSrc = readAt("app/api/drafts/[chatId]/route.ts");
+    check(
+      /isSecretChat\(db, chatId\)/.test(draftSrc) && /Secret chats keep their drafts on the device/.test(draftSrc),
+      "the draft route refuses secret chats server-side, not only in the composer"
+    );
+    // The guard has to sit BEFORE the write, or it is decoration.
+    check(
+      draftSrc.indexOf("isSecretChat(db, chatId)") < draftSrc.indexOf("await saveDraft("),
+      "…and it does so before the row is written, rather than after"
+    );
   }
 
   // ══ 5v. SECRET-CHAT IDENTITY VERIFICATION (SAFETY NUMBERS) ═════════════════

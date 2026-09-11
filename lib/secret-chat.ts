@@ -21,7 +21,6 @@ import { thisDeviceId, thisDeviceLabel } from "./secret-device";
 import {
   isSecretEnvelope,
   parseSecretEnvelope,
-  SECRET_ENVELOPE_VERSION,
   type SecretEnvelope,
 } from "./secret-envelope";
 import {
@@ -393,7 +392,36 @@ async function claimSendKey(
  * Encrypt a plaintext message body for a chat. Throws while the peer's key is
  * still missing, so the composer can refuse to send instead of sending garbage.
  */
+/**
+ * Seal a message for a chat.
+ *
+ * Dispatches on what this device holds rather than on a flag the caller has to
+ * remember to pass: a chat with a group key is a secret GROUP and is sealed under
+ * that key, anything else is a 1:1 secret chat and is sealed per device. One
+ * funnel means the composer, the retry path and the tests cannot disagree about
+ * which encryption a chat uses.
+ *
+ * The group module is imported lazily because it imports this one; a static cycle
+ * between two modules that only call each other at runtime would work, but it
+ * would also be the kind of thing that breaks on a bundler upgrade.
+ */
 export async function encryptSecretText(chatId: string, plaintext: string): Promise<string> {
+  const { currentGroupKey, encryptGroupText } = await import("./secret-group");
+  if (currentGroupKey(chatId)) return encryptGroupText(chatId, plaintext);
+  return encryptPairwiseSecretText(chatId, plaintext);
+}
+
+/**
+ * The 1:1 path: one copy per device the other person has.
+ *
+ * Exported separately because group-key distribution uses it directly — routing
+ * that through the dispatcher above would find the group key it just stored and
+ * seal the key with itself.
+ */
+export async function encryptPairwiseSecretText(
+  chatId: string,
+  plaintext: string
+): Promise<string> {
   const roster = peerDevicesCache.get(chatId);
   const body = enc.encode(plaintext);
 
@@ -540,6 +568,13 @@ async function chainKeyForReceive(
  * indistinguishable from "not for me" and must not be retried loudly.
  */
 export async function decryptSecretContent(chatId: string, content: string): Promise<string | null> {
+  // A group message is a different shape (`gv`, not `v`) and a different key, so
+  // it is recognised before the pairwise parse rather than after a failed one.
+  if (content.startsWith("{") && /"gv"\s*:/.test(content.slice(0, 40))) {
+    const { decryptGroupContent } = await import("./secret-group");
+    return decryptGroupContent(chatId, content);
+  }
+
   const envelope = parseSecretEnvelope(content);
   if (!envelope) return null;
 

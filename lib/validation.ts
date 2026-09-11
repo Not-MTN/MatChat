@@ -463,6 +463,15 @@ export const createGroupSchema = z
       .min(MIN_GROUP_NAME, "Give your group a name")
       .max(MAX_GROUP_NAME, `Group name cannot exceed ${MAX_GROUP_NAME} characters`),
     memberIds: memberIdsSchema(MAX_GROUP_MEMBERS - 1),
+    /**
+     * End-to-end encrypt the group.
+     *
+     * Off by default, and the UI has to say why when it is offered: a secret group
+     * cannot be searched by the server, cannot be previewed in a notification, and
+     * loses its history for anyone who joins later — because the key is rotated
+     * when membership changes and a newcomer is not handed the old ones.
+     */
+    secret: z.boolean().optional(),
   })
   // The unique set must not be empty after dropping the creator themselves
   // (defence in depth — the route also rejects this).

@@ -34,6 +34,17 @@ export async function POST(req: NextRequest) {
   const toInvite = others.filter((id) => valid.has(id) && !barred.has(id));
   if (toInvite.length === 0) return badRequest("None of the selected people are available");
 
-  const id = await createGroupChat(db, user.id, name, toInvite);
+  // A secret group is created like any other and then handed its first key by the
+  // creator's device — the server never sees the key and cannot mint one, which is
+  // the point. See lib/secret-group.ts.
+  const id = await createGroupChat(
+    db,
+    user.id,
+    name,
+    toInvite,
+    "group",
+    null,
+    parsed.data.secret === true
+  );
   return NextResponse.json({ id }, { status: 201 });
 }

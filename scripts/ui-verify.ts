@@ -5866,8 +5866,12 @@ async function main() {
     // renders immediately and the query resolves a tick later, so asserting on
     // the first paint is a race that only loses under load — which is exactly how
     // it behaved once the suite got longer.
+    // Wait for a POST-LOAD state only. Matching the bare word "Verify" here was
+    // the bug: it appears in the pre-load banner too, so the wait resolved on the
+    // first paint and the assertion read the text before the query had landed —
+    // which is why this check passed or failed on timing.
     const settled = (host: HTMLElement) =>
-      /Verified|Verify|Identity changed|Keys don't match/.test(host.textContent ?? "");
+      /Verified|Identity changed|Keys don't match/.test(host.textContent ?? "");
     await until(() => settled(verified.host));
     // Captured before unmount: React empties the container it rendered into, so
     // reading innerHTML afterwards would be reading a blank page.

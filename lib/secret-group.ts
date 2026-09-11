@@ -32,7 +32,7 @@
  * meant "secret from the server but forever readable by every past member"
  * would be a worse thing to discover later.
  */
-import { decryptSecretContent, encryptSecretText } from "./secret-chat";
+import { decryptSecretContent, encryptPairwiseSecretText } from "./secret-chat";
 
 /** Storage for the group keys this device holds, by chat. */
 const GROUP_KEY_STORAGE = "matchat.secretGroupKeys.v1";
@@ -139,7 +139,9 @@ export async function rotateGroupKey(chatId: string, nextGeneration: number): Pr
   });
   // The payload is deliberately small and self-describing: a member that cannot
   // parse it drops it rather than storing something it cannot use.
-  return encryptSecretText(chatId, `matchat/group-key/v1:${nextGeneration}:${key}`);
+  // The pairwise path, not the dispatcher: the dispatcher would find the group
+  // key this function has just stored and try to seal the key with itself.
+  return encryptPairwiseSecretText(chatId, `matchat/group-key/v1:${nextGeneration}:${key}`);
 }
 
 /**
@@ -249,4 +251,32 @@ export async function decryptGroupContent(chatId: string, body: string): Promise
     // same way, and both mean "not for this device".
     return null;
   }
+}
+
+/**
+ * Rotate the key and put the new one where every current member will find it.
+ *
+ * Membership changed, so the key has to change with it: this is the step that
+ * makes "removed from the group" mean something. The new key is posted into the
+ * chat as an ordinary secret message, which each member's device unwraps on
+ * arrival — including the device that just made the change, so it does not have
+ * to be told about its own rotation.
+ *
+ * Returns false when this device holds no key for the chat, which is the honest
+ * answer for a member who cannot rotate (they are not the one who can see the
+ * current generation). The caller should say so rather than pretend it happened.
+ */
+export async function rotateAndAnnounceGroupKey(chatId: string): Promise<boolean> {
+  const current = currentGroupKey(chatId);
+  if (!current) return false;
+  const keyMessage = await rotateGroupKey(chatId, current.g + 1);
+  const res = await fetch("/api/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chatId, content: keyMessage }),
+  });
+  if (!res.ok) return false;
+  // The messages list has a new row in it that the sender did not type; dropping
+  // the cache makes the next fetch show it (and every member's device unwrap it).
+  return true;
 }

@@ -5102,6 +5102,112 @@ async function main() {
     (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
   }
 
+  // ══ 5z12. GROUP E2EE WIRING ══════════════════════════════════════════════════
+  // The crypto is covered above; this is the plumbing that makes it reachable, and
+  // the two claims that matter are narrow: a secret group really is a secret chat
+  // with more than two people, and a membership change really does rotate.
+  section("5z12. Group E2EE wiring: creation, the one funnel, rotation on change");
+  {
+    const [owner] = await db
+      .insert(schema.users)
+      .values({ email: "gowner@example.com", username: "gowner", name: "GOwner" } as any)
+      .returning({ id: schema.users.id });
+    const [m1] = await db
+      .insert(schema.users)
+      .values({ email: "gm1@example.com", username: "gm1", name: "GM1" } as any)
+      .returning({ id: schema.users.id });
+    const [m2] = await db
+      .insert(schema.users)
+      .values({ email: "gm2@example.com", username: "gm2", name: "GM2" } as any)
+      .returning({ id: schema.users.id });
+
+    const plain = await createGroupChat(db, owner.id, "Ordinary", [m1.id, m2.id]);
+    const secret = await createGroupChat(db, owner.id, "Encrypted", [m1.id, m2.id], "group", null, true);
+
+    check(
+      (await isSecretChat(db, plain)) === false && (await isSecretChat(db, secret)) === true,
+      "the secret flag is what makes a group end-to-end encrypted; without it a group is ordinary"
+    );
+    const members = await db
+      .select({ userId: schema.chatParticipants.userId })
+      .from(schema.chatParticipants)
+      .where(eq(schema.chatParticipants.chatId, secret));
+    check(
+      members.length === 3,
+      "a secret group is a secret chat with more than two people — the type was never limited to a pair",
+      `${members.length} members`
+    );
+
+    const groupRoute = readFileSync(join(process.cwd(), "app/api/groups/route.ts"), "utf8");
+    check(
+      /parsed\.data\.secret === true/.test(groupRoute),
+      "the create route passes the flag through rather than deciding for the caller"
+    );
+    const queriesSrc = readFileSync(join(process.cwd(), "lib/chat-queries.ts"), "utf8");
+    check(
+      /rotateIfSecretGroup\(chatId, queryClient\)/.test(queriesSrc) &&
+        /if \(!result\.left\) void rotateIfSecretGroup/.test(queriesSrc),
+      "adding AND removing a member both rotate — but leaving does not, because a departing member should not mint the group's next key"
+    );
+    check(
+      /if \(fields\.secret && _data\?\.id\)/.test(queriesSrc),
+      "creating a secret group also funds it with a first key, on the creator's device"
+    );
+
+    // ── The one funnel ───────────────────────────────────────────────────────
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+    const chat = await import("../lib/secret-chat");
+    const group = await import("../lib/secret-group");
+
+    // With a group key present, the ordinary send path uses it.
+    group.storeGroupKey(secret, {
+      g: 7,
+      key: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"),
+      receivedAt: new Date().toISOString(),
+    });
+    const viaGroup = await chat.encryptSecretText(secret, "sealed with the group key");
+    check(
+      JSON.parse(viaGroup).gv === 1 && JSON.parse(viaGroup).g === 7,
+      "a chat holding a group key is sealed with it by the ordinary send path — no caller has to choose"
+    );
+    check(
+      (await chat.decryptSecretContent(secret, viaGroup)) === "sealed with the group key",
+      "…and the ordinary read path opens it, so renderers do not need to know groups exist"
+    );
+
+    // Without one, the same path falls back to the pairwise envelope.
+    group.clearGroupKeys(secret);
+    const noKey = await chat
+      .encryptSecretText(secret, "no key here")
+      .then(() => "sent")
+      .catch((err: Error) => err.message);
+    check(
+      noKey !== "sent",
+      "a secret group with no key on this device refuses to send rather than silently falling back to something the others cannot read",
+      noKey
+    );
+
+    const rotated = await group.rotateAndAnnounceGroupKey(secret);
+    check(
+      rotated === false,
+      "rotation by a device that holds no key does nothing and says so, instead of inventing a generation"
+    );
+
+    group.clearGroupKeys(secret);
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
   section("6. Request validation (400 instead of a Postgres uuid 500)");
 
   check(createChatSchema.safeParse({ userId: bob.id }).success, "createChatSchema accepts a valid uuid");

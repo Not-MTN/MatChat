@@ -3611,11 +3611,25 @@ export async function createGroupChat(
   name: string,
   memberIds: string[],
   kind: ChatKind = "group",
-  description?: string | null
+  description?: string | null,
+  secret = false
 ): Promise<string> {
+  /*
+   * A secret group is the same "secret" type as a 1:1 secret chat with more
+   * participants — the type was never structurally limited to two, only
+   * createSecretChat was. What changes is the crypto: a group cannot derive one
+   * key from a pair of public keys, so it uses a shared key that is distributed
+   * over the members' pairwise channels and rotated when membership changes
+   * (lib/secret-group.ts).
+   */
   const [chat] = await db
     .insert(chats)
-    .values({ type: kind, name, createdBy: creatorId, description: description ?? null })
+    .values({
+      type: secret ? SECRET_CHAT_TYPE : kind,
+      name,
+      createdBy: creatorId,
+      description: description ?? null,
+    })
     .returning({ id: chats.id });
 
   // Creating a group is another add path, so it honours blocking and the

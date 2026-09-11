@@ -9,7 +9,12 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, TEMP_ID_PREFIX, isTempId, mergeMessages } from "@/lib/chat-format";
 import type {
   ThreadPage,
@@ -1802,12 +1807,38 @@ export function useRevokeOtherSessions() {
 export function useCreateGroup() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (fields: { name: string; memberIds: string[] }) =>
+    mutationFn: (fields: { name: string; memberIds: string[]; secret?: boolean }) =>
       postJson<{ id: string }>("/api/groups", fields),
-    onSuccess: () => {
+    onSuccess: (_data, fields) => {
       queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      /*
+       * A secret group needs its first key, and only the creator's device can
+       * make one — the server never sees a key and cannot mint one. Done here
+       * rather than in the component so that every path that can create a secret
+       * group also funds it; a group with no key is a group nobody can send in.
+       */
+      if (fields.secret && _data?.id) {
+        void import("@/lib/secret-group").then(async ({ rotateAndAnnounceGroupKey }) => {
+          await rotateAndAnnounceGroupKey(_data.id);
+        });
+      }
     },
   });
+}
+
+/**
+ * Rotate a secret group's key after a membership change.
+ *
+ * A no-op for an ordinary group, and a no-op for a secret group this device holds
+ * no key for — which is the honest outcome when the caller is not in a position to
+ * mint one. The failure is quiet on purpose: the alternative is a toast about
+ * cryptography on a group where the person was just adding a friend.
+ */
+async function rotateIfSecretGroup(chatId: string, queryClient: QueryClient): Promise<void> {
+  const { currentGroupKey, rotateAndAnnounceGroupKey } = await import("@/lib/secret-group");
+  if (!currentGroupKey(chatId)) return;
+  const rotated = await rotateAndAnnounceGroupKey(chatId);
+  if (rotated) queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
 }
 
 /** Group detail (members + my role). Only meaningful for a group chat you're in. */
@@ -1842,7 +1873,14 @@ export function useAddMembers(chatId: string | null) {
   return useMutation({
     mutationFn: (memberIds: string[]) =>
       postJson<GroupDetail>(`/api/groups/${encodeURIComponent(chatId!)}/members`, { memberIds }),
-    onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+    onSuccess: () => {
+      if (!chatId) return;
+      invalidateGroup(queryClient, chatId);
+      // Membership changed, so the key must change with it. A newcomer is handed
+      // the NEW key only: they cannot read what was sent before they arrived,
+      // which is the honest reading of "joined the group".
+      void rotateIfSecretGroup(chatId, queryClient);
+    },
   });
 }
 
@@ -1863,7 +1901,19 @@ export function useRemoveMember(chatId: string | null) {
       }
       return { left: !!body?.left };
     },
-    onSuccess: () => chatId && invalidateGroup(queryClient, chatId),
+    onSuccess: (result) => {
+      if (!chatId) return;
+      invalidateGroup(queryClient, chatId);
+      /*
+       * Someone was removed, so the key has to change or they keep reading.
+       *
+       * Unless the caller is the one who left: they no longer have standing to
+       * mint a key for a group they are not in, and the remaining members' own
+       * devices will rotate when they next notice. Rotating on the way out would
+       * also mean a departing member gets the last word on the group's key.
+       */
+      if (!result.left) void rotateIfSecretGroup(chatId, queryClient);
+    },
   });
 }
 

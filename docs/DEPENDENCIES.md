@@ -46,7 +46,16 @@ change becomes a broken test.
 `@playwright/test` drives the browser tests in `e2e/` (`npm run verify:e2e`). It is
 kept out of `npm run check` on purpose: it needs a real Chromium, which a
 browser-less CI container cannot provide, and a suite that fails for want of a
-download teaches people to ignore failures. Run it where a browser exists.
+download teaches people to ignore failures. Run it where a browser exists:
+
+    npx playwright install chromium && npm run verify:e2e
+
+Six specs cover what the jsdom suite structurally cannot: a real image the browser
+decoded, a countdown on a real clock, a real service-worker registration, and
+WebCrypto in a page. **They have not been executed yet** — both browser download
+hosts were unreachable where they were written, so no binary could be installed.
+They parse (`npx playwright test --list` finds all six) and they typecheck, but
+"has not been run" is not "passes"; treat the first run as a first run.
 
 Two of these are worth explaining, because both are the kind of decision that gets
 "fixed" wrongly later:

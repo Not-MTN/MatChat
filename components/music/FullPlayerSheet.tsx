@@ -1,0 +1,361 @@
+"use client";
+import React, { useEffect, useRef } from "react";
+import {
+  pause,
+  resume,
+  next,
+  prev,
+  seek,
+  stop,
+  unlockAudio,
+  usePlayerPosition,
+  usePlayerState,
+  type MusicTrack,
+} from "@/lib/player";
+import { formatDuration } from "@/components/chat/uploads";
+import { Artwork } from "./MiniPlayerBar";
+import { useIsTrackSaved, useToggleSave } from "@/lib/music/client";
+
+/**
+ * Full player: bottom sheet on mobile, centered modal on desktop.
+ * Dismiss returns the user to exactly what they were doing; playback continues
+ * because the engine lives above every surface.
+ *
+ * Position ticks stay inside this leaf — the chat tree never re-renders for them.
+ */
+export function FullPlayerSheet({
+  open,
+  onClose,
+  onShare,
+  onInvite,
+  onOpenQueue,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** Opens "Share track to…" without stopping playback. */
+  onShare?: (track: MusicTrack) => void;
+  /** Soft "now playing" invite — same wire as share, labelled for local play. */
+  onInvite?: (track: MusicTrack) => void;
+  onOpenQueue?: () => void;
+}) {
+  const state = usePlayerState();
+  const { positionMs, durationMs } = usePlayerPosition();
+  const scrubbing = useRef(false);
+  const savedQ = useIsTrackSaved(state.current);
+  const toggleSave = useToggleSave();
+  const saved = !!savedQ.data?.saved;
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (e.key === " " || e.key === "k" || e.key === "K") {
+        e.preventDefault();
+        if (state.status === "playing") pause();
+        else void resume();
+        return;
+      }
+      if (e.key === "ArrowRight" || e.key === "l" || e.key === "L") {
+        e.preventDefault();
+        seek(positionMs + 10_000);
+        return;
+      }
+      if (e.key === "ArrowLeft" || e.key === "j" || e.key === "J") {
+        e.preventDefault();
+        seek(Math.max(0, positionMs - 10_000));
+        return;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open, onClose, state.status, positionMs]);
+
+  if (!open || !state.current) return null;
+
+  const track = state.current;
+  const playing = state.status === "playing" || state.status === "loading";
+  const dur = durationMs || track.durationMs || 0;
+  const pct = dur > 0 ? Math.min(100, (positionMs / dur) * 100) : 0;
+  const kindLabel =
+    track.provider === "itunes"
+      ? "Preview · Provided courtesy of iTunes"
+      : track.provider === "archive"
+        ? track.license
+          ? `Internet Archive · ${track.license}`
+          : "Internet Archive"
+        : track.provider === "jamendo"
+          ? track.license
+            ? `Jamendo · ${track.license}`
+            : "Jamendo"
+          : track.attribution || "Shared file";
+
+  return (
+    <div className="fixed inset-0 z-[60]" data-full-player="" role="presentation">
+      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
+
+      {/* Mobile: bottom sheet. Desktop: centered card. */}
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Now playing"
+        onClick={(e) => e.stopPropagation()}
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line bg-panel shadow-modal sm:bottom-auto sm:top-1/2 sm:max-h-[min(720px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
+        style={{ animation: "playerSheetIn 0.28s cubic-bezier(0.32,0.72,0,1)" }}
+      >
+        <style>{`@keyframes playerSheetIn{from{transform:translateY(24px);opacity:0}to{transform:translateY(0);opacity:1}}@media(min-width:640px){@keyframes playerSheetIn{from{transform:translateY(calc(-50% + 16px));opacity:0}to{transform:translateY(-50%);opacity:1}}}`}</style>
+
+        {/* Grab handle (mobile). */}
+        <div className="flex justify-center pt-3 sm:hidden" aria-hidden="true">
+          <span className="h-1 w-10 rounded-full bg-line" />
+        </div>
+
+        <div className="flex items-center justify-between px-4 pb-1 pt-2 sm:pt-4">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-full px-2 py-1 text-[13px] font-semibold text-mist transition-colors hover:bg-hover hover:text-ink"
+          >
+            Close
+          </button>
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-fog">Now playing</span>
+          {onShare ? (
+            <button
+              type="button"
+              onClick={() => onShare(track)}
+              aria-label={`Share ${track.title}`}
+              className="rounded-full px-2 py-1 text-[13px] font-semibold text-accent transition-colors hover:bg-hover"
+              data-share-from-full=""
+            >
+              Share
+            </button>
+          ) : (
+            <span className="w-14" aria-hidden="true" />
+          )}
+        </div>
+
+        <div className="flex flex-1 flex-col items-center overflow-y-auto px-6 pb-8 pt-2">
+          <Artwork track={track} size={260} className="shadow-lg ring-1 ring-line sm:!h-[280px] sm:!w-[280px]" />
+
+          <div className="mt-6 w-full text-center">
+            <h2 className="truncate text-xl font-bold text-ink">{track.title}</h2>
+            <p className="mt-1 truncate text-[15px] text-mist">{track.artist}</p>
+            {track.album ? <p className="mt-0.5 truncate text-[13px] text-fog">{track.album}</p> : null}
+          </div>
+
+          {/* Seek */}
+          <div className="mt-6 w-full">
+            <input
+              type="range"
+              min={0}
+              max={Math.max(1, dur)}
+              step={250}
+              value={Math.min(positionMs, dur || positionMs)}
+              aria-label="Seek"
+              onMouseDown={() => {
+                scrubbing.current = true;
+              }}
+              onTouchStart={() => {
+                scrubbing.current = true;
+              }}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                // Live-scrub the displayed position via the engine so the leaf stays in sync.
+                seek(v);
+              }}
+              onMouseUp={() => {
+                scrubbing.current = false;
+              }}
+              onTouchEnd={() => {
+                scrubbing.current = false;
+              }}
+              className="player-seek h-2 w-full cursor-pointer appearance-none rounded-full bg-inset accent-[var(--color-accent,#10B981)] touch-manipulation sm:h-1.5"
+              onPointerDown={() => unlockAudio()}
+              style={{
+                background: `linear-gradient(to right, var(--color-accent, #10B981) ${pct}%, var(--color-inset, #2a2f3a) ${pct}%)`,
+              }}
+            />
+            <div className="mt-1.5 flex justify-between text-[11px] tabular-nums text-fog">
+              <span>{formatDuration(positionMs)}</span>
+              <span>{dur > 0 ? formatDuration(dur) : "—"}</span>
+            </div>
+          </div>
+
+          {/* Transport */}
+          <div className="mt-4 flex items-center justify-center gap-4">
+            <button
+              type="button"
+              onPointerDown={() => unlockAudio()}
+              onClick={() => void prev()}
+              aria-label="Previous"
+              disabled={state.queueLength <= 1 && positionMs < 3000}
+              className="flex h-11 w-11 items-center justify-center rounded-full text-ink transition-colors hover:bg-hover disabled:opacity-30"
+            >
+              <PrevGlyph />
+            </button>
+            <button
+              type="button"
+              onPointerDown={() => unlockAudio()}
+              onClick={() => {
+                if (playing) pause();
+                else void resume();
+              }}
+              aria-label={playing ? "Pause" : "Play"}
+              className="flex h-16 w-16 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-transform hover:scale-105 active:scale-95 touch-manipulation"
+            >
+              {state.status === "loading" ? (
+                <SpinnerGlyph large />
+              ) : playing ? (
+                <PauseGlyph large />
+              ) : (
+                <PlayGlyph large />
+              )}
+            </button>
+            <button
+              type="button"
+              onPointerDown={() => unlockAudio()}
+              onClick={() => void next()}
+              aria-label="Next"
+              disabled={
+                state.queueLength <= 1 ||
+                (state.queueIndex >= 0 && state.queueIndex >= state.queueLength - 1)
+              }
+              className="flex h-11 w-11 items-center justify-center rounded-full text-ink transition-colors hover:bg-hover disabled:opacity-30"
+            >
+              <NextGlyph />
+            </button>
+          </div>
+          <div className="mt-3 flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => void toggleSave(track, saved)}
+              aria-label={saved ? "Remove from library" : "Save to library"}
+              className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-colors ${
+                saved
+                  ? "border-accent/40 bg-accent/10 text-accent"
+                  : "border-line text-ink hover:bg-hover"
+              }`}
+              data-save-from-full=""
+            >
+              {saved ? "Saved" : "Save"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                stop();
+                onClose();
+              }}
+              aria-label="Stop"
+              className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-mist hover:bg-hover hover:text-ink"
+              data-stop-from-full=""
+            >
+              Stop
+            </button>
+          </div>
+          <p className="mt-2 text-center text-[10px] text-fog">
+            Space pause · ←/→ seek 10s · Esc close
+          </p>
+
+          {state.error ? (
+            <p className="mt-4 text-center text-[12px] font-semibold text-danger">{state.error}</p>
+          ) : null}
+
+          <p className="mt-6 max-w-sm text-center text-[11px] leading-snug text-fog">
+            {kindLabel}
+            {track.provider !== "matchat" ? (
+              <>
+                {" · "}
+                Streamed from the provider — MatChat never rehosts the audio.
+              </>
+            ) : null}
+          </p>
+          <p className="mt-2 max-w-sm text-center text-[10px] leading-snug text-fog/80">
+            Background playback works best from the installed app (Add to Home Screen on
+            iPhone/iPad; Install on Android/desktop). Browser tabs may pause when locked.
+            Streamed from the provider — MatChat never rehosts the audio.
+          </p>
+
+          <div className="mt-5 flex w-full flex-wrap items-center justify-center gap-2">
+            {onOpenQueue ? (
+              <button
+                type="button"
+                onClick={onOpenQueue}
+                className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
+                data-open-queue=""
+              >
+                Queue{state.queueLength > 0 ? ` · ${state.queueLength}` : ""}
+              </button>
+            ) : null}
+            {onShare ? (
+              <button
+                type="button"
+                onClick={() => onShare(track)}
+                className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
+              >
+                Share to chat
+              </button>
+            ) : null}
+            {onInvite && track.provider !== "matchat" ? (
+              <button
+                type="button"
+                onClick={() => onInvite(track)}
+                className="rounded-full border border-accent/40 bg-accent/10 px-3 py-1.5 text-[12px] font-semibold text-accent hover:bg-accent/15"
+                data-listen-invite=""
+              >
+                Invite to listen
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PlayGlyph({ large }: { large?: boolean }) {
+  const s = large ? 28 : 16;
+  return (
+    <svg width={s} height={s} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M8 5v14l11-7z" />
+    </svg>
+  );
+}
+function PauseGlyph({ large }: { large?: boolean }) {
+  const s = large ? 28 : 16;
+  return (
+    <svg width={s} height={s} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M6 5h4v14H6zM14 5h4v14h-4z" />
+    </svg>
+  );
+}
+function SpinnerGlyph({ large }: { large?: boolean }) {
+  const s = large ? 28 : 16;
+  return (
+    <svg className="animate-spin" width={s} height={s} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
+      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+    </svg>
+  );
+}
+function PrevGlyph() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M6 6h2v12H6V6zm3.5 6 8.5 6V6l-8.5 6z" />
+    </svg>
+  );
+}
+function NextGlyph() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M16 6h2v12h-2V6zM5 18l8.5-6L5 6v12z" />
+    </svg>
+  );
+}

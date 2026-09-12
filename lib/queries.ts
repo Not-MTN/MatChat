@@ -683,6 +683,7 @@ async function lastMessagesFor(
       senderId: messages.senderId,
       content: messages.content,
       type: messages.type,
+      metadata: messages.metadata,
       createdAt: messages.createdAt,
       deletedAt: messages.deletedAt,
       timedSeconds: messages.timedSeconds,
@@ -702,6 +703,14 @@ async function lastMessagesFor(
     // and caption, so hiding it from their own list would just be inconsistent.
     const lockedTimed =
       !!r.timedSeconds && !r.timedOpenedAt && !r.deletedAt && r.senderId !== viewerId;
+    let musicLabel: string | null = null;
+    if (r.type === "music" && r.metadata && typeof r.metadata === "object") {
+      const m = (r.metadata as { music?: { title?: unknown; artist?: unknown; listenInvite?: unknown } }).music;
+      if (m && typeof m.title === "string" && typeof m.artist === "string") {
+        const base = `${m.title.trim().slice(0, 200)} — ${m.artist.trim().slice(0, 200)}`;
+        musicLabel = m.listenInvite === true ? `Listen · ${base}` : base;
+      }
+    }
     out.set(r.chatId, {
       id: r.id,
       senderId: r.senderId,
@@ -713,6 +722,7 @@ async function lastMessagesFor(
       senderName: r.senderDisplayName ?? r.senderName,
       isMine: r.senderId === viewerId,
       isTimed: lockedTimed,
+      musicLabel,
     });
   }
   return out;
@@ -1998,6 +2008,8 @@ type RawReplyPreview = {
   senderUsername: string | null;
   content: string | null;
   deletedAt: Date | null;
+  type?: string | null;
+  musicLabel?: string | null;
 };
 
 type RawAttachment = {
@@ -2132,11 +2144,32 @@ async function hydrateMessages(
         senderUsername: users.username,
         content: messages.content,
         deletedAt: messages.deletedAt,
+        type: messages.type,
+        metadata: messages.metadata,
       })
       .from(messages)
       .innerJoin(users, eq(users.id, messages.senderId))
       .where(inArray(messages.id, replyIds));
-    for (const r of replyRows) replyMap.set(r.id, r);
+    for (const r of replyRows) {
+      let musicLabel: string | null = null;
+      if (r.type === "music" && r.metadata && typeof r.metadata === "object") {
+        const m = (r.metadata as { music?: { title?: unknown; artist?: unknown } }).music;
+        if (m && typeof m.title === "string" && typeof m.artist === "string") {
+          musicLabel = `${m.title.trim().slice(0, 200)} — ${m.artist.trim().slice(0, 200)}`;
+        }
+      }
+      // Drop metadata from the wire reply preview — only the label travels.
+      replyMap.set(r.id, {
+        id: r.id,
+        senderId: r.senderId,
+        senderName: r.senderName,
+        senderUsername: r.senderUsername,
+        content: r.content,
+        deletedAt: r.deletedAt,
+        type: r.type,
+        musicLabel,
+      });
+    }
   }
 
   // Attachments for these messages (metadata only; bytes live in object storage).
@@ -4475,6 +4508,9 @@ export async function forwardMessage(
             duration: a.duration ?? null,
           }))
         : undefined,
+      // Snapshot copy without re-resolve (forwardedFromName precedent): the
+      // stored music/location/poll metadata travels with the row as-is.
+      metadata: source.metadata ?? null,
       forwardedFrom: attributedId,
       forwardedFromName: attributedName,
       isForwarded: true,

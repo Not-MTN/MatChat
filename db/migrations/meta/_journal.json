@@ -239,6 +239,13 @@
       "when": 1789145444111,
       "tag": "0033_secret_key_per_device",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1789168582408,
+      "tag": "0034_music_library",
+      "breakpoints": true
     }
   ]
 }

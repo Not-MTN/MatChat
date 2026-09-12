@@ -24,6 +24,7 @@ import { secretAttachmentViolation } from "@/lib/secret-attachment";
 import { MAX_MESSAGE_LENGTH, SECRET_MESSAGE_PREVIEW } from "@/lib/constants";
 import { notifyChat } from "@/lib/realtime";
 import { announceMessage } from "@/lib/send";
+import { authoritativeTrack, trackToSnapshot } from "@/lib/music/providers";
 import { assertAttachmentsReferenceable, markIntentsAttached, UploadError } from "@/lib/uploads";
 
 /**
@@ -91,7 +92,7 @@ export async function POST(req: NextRequest) {
   const parsed = await readBody(req, sendMessageSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { chatId, content, type, replyToId, parentMessageId, attachments, timedSeconds, clientKey } =
+  const { chatId, content, type, replyToId, parentMessageId, attachments, timedSeconds, clientKey, music } =
     parsed.data;
 
   // Members of a DM/group may post; in a broadcast channel only the owner may;
@@ -149,9 +150,19 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+    // Provider-reference music is somebody else's URL with no bytes to encrypt —
+    // same policy as hosted stickers/GIFs. File-backed matchat music is allowed
+    // through the existing uploadSecretFile sealing path (one audio attachment).
+    if (music && music.provider !== "matchat") {
+      return NextResponse.json(
+        { error: "Secret chats can't send hosted music — send the file instead" },
+        { status: 400 }
+      );
+    }
     // A media message names its type; a text message may omit it. What is refused
     // is a media type with nothing attached — a bubble pointing at no bytes.
-    if (type && type !== "text" && (attachments?.length ?? 0) === 0) {
+    // Music is the deliberate exception: provider tracks carry metadata only.
+    if (type && type !== "text" && type !== "music" && (attachments?.length ?? 0) === 0) {
       return NextResponse.json({ error: "Secret chats only support text messages" }, { status: 400 });
     }
     // A caption is optional (a photo needs none); when there is one, it is an
@@ -249,15 +260,57 @@ export async function POST(req: NextRequest) {
     throw err;
   }
 
+  /*
+   * Music anti-forgery: when provider ≠ matchat, re-resolve (provider, trackId)
+   * through the provider cache and OVERWRITE title/artist/album/artwork/preview
+   * with authoritative values. Fail closed if re-resolution fails — consistent
+   * with repo culture ("Can't verify that track right now — send the file instead").
+   * Forwards copy the stored snapshot without re-resolve (forwardedFromName precedent).
+   */
+  let musicMetadata: Record<string, unknown> | null = null;
+  let resolvedType =
+    type ?? (music ? "music" : attachments && attachments.length ? attachments[0].type : "text");
+  if (music) {
+    if (music.provider === "matchat") {
+      musicMetadata = {
+        music: {
+          ...music,
+          ...(music.listenInvite ? { listenInvite: true } : {}),
+        },
+      };
+      resolvedType = "music";
+    } else {
+      const authoritative = await authoritativeTrack(music.provider, music.trackId);
+      if (!authoritative) {
+        return NextResponse.json(
+          { error: "Can't verify that track right now — send the file instead" },
+          { status: 400 }
+        );
+      }
+      musicMetadata = {
+        music: {
+          provider: authoritative.provider,
+          trackId: authoritative.trackId,
+          ...trackToSnapshot(authoritative),
+          // Client intent only — not a capability claim. The bubble still plays
+          // locally; there is no shared transport to forge.
+          ...(music.listenInvite ? { listenInvite: true } : {}),
+        },
+      };
+      resolvedType = "music";
+    }
+  }
+
   let message: Awaited<ReturnType<typeof createMessage>>;
   try {
     message = await createMessage(db, chatId, user.id, content?.trim() || null, {
-      type: type ?? (attachments && attachments.length ? attachments[0].type : "text"),
+      type: resolvedType,
       replyToId,
       parentMessageId: threadRootId,
       attachments: attachments?.length ? attachments : undefined,
       timedSeconds: timedSeconds ?? null,
       clientKey: clientKey ?? null,
+      metadata: musicMetadata,
     });
   } catch (err) {
     // Two retries in flight at once (double tap, or a retry racing the poll that

@@ -46,7 +46,8 @@ import { ChatSearchPanel, useChatSearchPanel } from "./ChatSearchPanel";
 import { useJumpRequest } from "./use-jump-request";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
-import type { GifPick, StickerPick } from "./StickerGifPanels";
+import { MusicShareSheet } from "@/components/music/MusicShareSheet";
+import { useComposerMediaSend } from "./use-composer-media-send";
 import { useMessageSelection } from "./use-message-selection";
 import { useChatPopovers } from "./use-chat-popovers";
 import { AttachmentComposer } from "./AttachmentComposer";
@@ -272,6 +273,7 @@ export function ChatWindow({
     toggleReactionFor,
     toggleMoreFor,
   } = useChatPopovers();
+  const [musicShareOpen, setMusicShareOpen] = useState(false);
 
   const title = chat ? chatTitle(chat) : "Chat";
   const baseSubtitle = headerSubtitle(chat);
@@ -864,43 +866,17 @@ export function ChatWindow({
     [sendMessage, replyTo, closeAllPopovers, stickToBottom, isSecret, isSecretGroup, chatId]
   );
 
-  /**
-   * Stickers and GIFs are hosted media (Google's Noto CDN, GIPHY/Tenor), so
-   * there is nothing to upload — the message just carries the URL + size.
-   */
-  const sendSticker = useCallback((pick: StickerPick) => {
-    if (isSecret) {
-      toast("Secret chats can't send hosted stickers or GIFs");
-      return;
-    }
-    sendMedia([{
-      key: "",
-      url: pick.url,
-      type: "sticker",
-      filename: pick.label,
-      size: 0,
-      mimeType: "image/gif",
-      width: pick.width,
-      height: pick.height,
-    }]);
-  }, [sendMedia, isSecret]);
-
-  const sendGif = useCallback((pick: GifPick) => {
-    if (isSecret) {
-      toast("Secret chats can't send hosted stickers or GIFs");
-      return;
-    }
-    sendMedia([{
-      key: "",
-      url: pick.url,
-      type: "gif",
-      filename: pick.label,
-      size: 0,
-      mimeType: "image/gif",
-      width: pick.width,
-      height: pick.height,
-    }]);
-  }, [sendMedia, isSecret]);
+  const { sendSticker, sendGif, sendMusicTrack } = useComposerMediaSend({
+    isSecret,
+    sendMedia,
+    sendMessage,
+    replyToId: replyTo?.id ?? null,
+    onSent: () => {
+      setReplyTo(null);
+      closeAllPopovers();
+      requestAnimationFrame(stickToBottom);
+    },
+  });
 
   /*
    * Everything that gets bytes into storage: picking, size checks, photo
@@ -1516,6 +1492,16 @@ export function ChatWindow({
 
 
 
+      
+      {musicShareOpen ? (
+        <MusicShareSheet
+          open={musicShareOpen}
+          onClose={() => setMusicShareOpen(false)}
+          onPickFile={() => pickMusic()}
+          onPickTrack={sendMusicTrack}
+        />
+      ) : null}
+
       <ForwardModal
         open={!!forwarding && forwarding.length > 0}
         onClose={() => setForwarding(null)}
@@ -1535,7 +1521,8 @@ export function ChatWindow({
         <button
           onClick={stickToBottom}
           aria-label="Jump to latest message"
-          className="absolute bottom-[96px] left-1/2 z-10 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-panel/95 text-mist shadow-lg backdrop-blur transition-all hover:text-ink"
+          className="absolute left-1/2 z-10 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-panel/95 text-mist shadow-lg backdrop-blur transition-all hover:text-ink"
+          style={{ bottom: "calc(96px + var(--mc-mini-player-h, 0px))" }}
         >
           <Down />
         </button>
@@ -1596,6 +1583,11 @@ export function ChatWindow({
         className={`relative z-10 shrink-0 px-2 pb-2 sm:px-4 sm:pb-3 ${
           readOnlyChannel ? "hidden" : ""
         }`}
+        style={{
+          // Clear the fixed mini player strip when music is playing (CSS var
+          // published by MusicPlayerBridge). Zero when the strip is hidden.
+          paddingBottom: "calc(0.5rem + var(--mc-mini-player-h, 0px) + env(safe-area-inset-bottom, 0px))",
+        }}
       >
         {mediaProgress && (
           <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line bg-pop/95 px-3 py-2 shadow-sm">
@@ -1769,7 +1761,13 @@ export function ChatWindow({
               <MenuItem icon={<FileBoxIcon />} onClick={() => { closeAllPopovers(); pickDocument(); }}>
                 Document / file
               </MenuItem>
-              <MenuItem icon={<MusicIcon />} onClick={() => { closeAllPopovers(); pickMusic(); }}>
+              <MenuItem
+                icon={<MusicIcon />}
+                onClick={() => {
+                  closeAllPopovers();
+                  setMusicShareOpen(true);
+                }}
+              >
                 Music / audio
               </MenuItem>
             </MenuGroup>

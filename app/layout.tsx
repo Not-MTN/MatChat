@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { Providers } from "@/components/providers";
 import { ThemedToaster } from "@/components/ThemedToaster";
@@ -10,6 +10,25 @@ export const metadata: Metadata = {
   // Enables install-to-homescreen, which is also what lets iOS deliver Web Push.
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon-192.png", apple: "/icon-192.png" },
+  appleWebApp: {
+    capable: true,
+    title: "MatChat",
+    statusBarStyle: "black-translucent",
+  },
+  formatDetection: {
+    telephone: false,
+  },
+};
+
+/** Mobile/tablet viewport: no surprise zoom on input focus; cover notched phones. */
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#0b1220" },
+    { media: "(prefers-color-scheme: light)", color: "#f4f6fb" },
+  ],
 };
 
 /**

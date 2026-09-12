@@ -189,6 +189,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
     // Start capture on mount.
     useEffect(() => {
       let disposed = false;
+      let heldExclusive = false;
       disposedRef.current = false;
       sentRef.current = false;
       pendingRelease.current = false;
@@ -211,14 +212,20 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
           return;
         }
         try {
-          if (document.documentElement.dataset.pauseMusicRecording === "1") {
-            document.querySelectorAll("audio,video").forEach((el) => {
-              try {
-                (el as HTMLMediaElement).pause();
-              } catch {
-                /* ignore */
-              }
-            });
+          // Yield the global music player while the mic is live. Honours the
+          // pauseMusicRecording pref inside the engine; videos keep their own
+          // native controls and are left alone (they are not the music layer).
+          const { requestExclusive, releaseExclusive } = await import("@/lib/player");
+          if (disposed) {
+            // Unmounted while the module was loading — nothing to hold.
+          } else {
+            requestExclusive("recording");
+            heldExclusive = true;
+            // If cleanup already ran (race with the await above), undo immediately.
+            if (disposed) {
+              releaseExclusive("recording");
+              heldExclusive = false;
+            }
           }
           // On iOS the permission prompt must originate in the user's gesture,
           // so the composer acquires the stream first and hands it to us. Fall
@@ -302,6 +309,11 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
         }
         mediaRef.current?.getTracks().forEach((t) => t.stop());
         mediaRef.current = null;
+        if (heldExclusive) {
+          void import("@/lib/player").then(({ releaseExclusive }) =>
+            releaseExclusive("recording")
+          );
+        }
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [mode, initialStream]);

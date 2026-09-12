@@ -83,6 +83,11 @@ export interface ChatPrefs {
   raiseToSpeak: boolean;
   pauseMusicRecording: boolean;
   pauseMusicMedia: boolean;
+  /**
+   * When false, POST /api/music/history is a no-op. Default on. Enforced
+   * server-side (the only kind of pref this repo allows a settings row for).
+   */
+  historyEnabled: boolean;
   microphone: MicDevice;
   directShare: boolean;
   showAdult: boolean;
@@ -132,6 +137,7 @@ export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   raiseToSpeak: false,
   pauseMusicRecording: true,
   pauseMusicMedia: true,
+  historyEnabled: true,
   microphone: "default",
   directShare: true,
   showAdult: false,

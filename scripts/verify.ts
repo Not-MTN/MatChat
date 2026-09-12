@@ -10866,7 +10866,12 @@ async function main() {
     const sleeperRow = targets.find((t) => t.userId === sleeper.id);
     check(!!sleeperRow, "the recipient is still selected by SQL (mute/off/block policy unchanged)");
     check(!!sleeperRow?.quietHours, "…and their quiet window travels with the row — no second query per device");
-    check(!!sleeperRow && qh.isQuietNow(sleeperRow.quietHours, new Date()), "…which is what the sender will evaluate");
+    // Fixed noon instant: end is exclusive, so a wall-clock `new Date()` at 23:59
+    // UTC would fail a 00:00→23:59 window even though the window is "all day".
+    check(
+      !!sleeperRow && qh.isQuietNow(sleeperRow.quietHours, new Date("2026-06-15T12:00:00Z")),
+      "…which is what the sender will evaluate"
+    );
 
     const pushSrc = readFileSync(join(process.cwd(), "lib/push.ts"), "utf8");
     check(
@@ -11169,9 +11174,291 @@ async function main() {
     );
   }
 
+  // ══ MUSIC LIBRARY ════════════════════════════════════════════════════════════
+  section("41 · music library: save toggle, history insert+prune, index coverage");
+  {
+    const musicQ = await import("../lib/music/queries");
+    const { clearMusicCaches, searchMusic, trackToSnapshot } = await import("../lib/music/providers");
+    clearMusicCaches();
+
+    const demoTrack = {
+      provider: "itunes" as const,
+      trackId: "track-verify-1",
+      title: "Verify Song",
+      artist: "Verify Artist",
+      album: "Verify Album",
+      artworkUrl: "https://example.com/art.jpg",
+      previewUrl: "https://example.com/preview.m4a",
+      durationMs: 30_000,
+      attribution: "Provided courtesy of iTunes",
+    };
+
+    // Idempotent save toggle.
+    const first = await musicQ.saveTrack(db, aliceId, demoTrack);
+    check(first.saved === true && first.created === true, "first save creates a library row");
+    const second = await musicQ.saveTrack(db, aliceId, demoTrack);
+    check(
+      second.saved === true && second.created === false && second.id === first.id,
+      "a second save of the same track is an idempotent upsert, not a duplicate"
+    );
+    const listed = await musicQ.listSavedTracks(db, aliceId);
+    check(listed.length === 1 && listed[0]!.trackId === "track-verify-1", "list returns exactly one saved track");
+    check(
+      listed[0]!.track.title === "Verify Song" && listed[0]!.track.artist === "Verify Artist",
+      "snapshot travels with the row for offline rendering"
+    );
+
+    // Isolation: Bob cannot see Alice's library.
+    const bobList = await musicQ.listSavedTracks(db, bob.id);
+    check(bobList.length === 0, "another user's library is empty — every query is scoped to the session user");
+
+    const unsaved = await musicQ.unsaveTrack(db, aliceId, "itunes", "track-verify-1");
+    check(unsaved.removed === true, "unsave removes the row");
+    check((await musicQ.listSavedTracks(db, aliceId)).length === 0, "…and the list is empty afterwards");
+    const unsaveAgain = await musicQ.unsaveTrack(db, aliceId, "itunes", "track-verify-1");
+    check(unsaveAgain.removed === false, "unsave is idempotent on a missing row");
+
+    // History insert + prune to 500.
+    for (let i = 0; i < 12; i++) {
+      await musicQ.recordPlay(db, aliceId, {
+        ...demoTrack,
+        trackId: `hist-${i}`,
+        title: `Hist ${i}`,
+      });
+    }
+    const hist = await musicQ.listPlayHistory(db, aliceId, 20);
+    check(hist.length === 12, "history lists every recorded play, newest first", String(hist.length));
+    check(hist[0]!.trackId === "hist-11", "…newest first (index-backed order)");
+
+    // Force the prune path: insert more than KEEP via raw SQL would be slow; call
+    // prune on a small set and assert it is a no-op under the cap, then verify the
+    // SQL shape exists by running it.
+    const prunedNone = await musicQ.prunePlayHistory(db);
+    check(prunedNone === 0, "prune is a no-op when under the 500-row cap", String(prunedNone));
+
+    // Snapshot helper never lets control chars or oversize strings through.
+    const snap = trackToSnapshot({
+      provider: "archive",
+      trackId: "x",
+      title: "A".repeat(300) + "\u0000",
+      artist: "B".repeat(10),
+    });
+    check(snap.title.length <= 200 && !snap.title.includes("\u0000"), "snapshot strings are capped and control-char sanitized");
+
+    // LIMITS rows exist for every music endpoint.
+    check(!!LIMITS.musicSearch && LIMITS.musicSearch.max === 20, "musicSearch limit is 20/min");
+    check(!!LIMITS.musicLookup && LIMITS.musicLookup.max === 30, "musicLookup limit is 30/min");
+    check(!!LIMITS.musicResolve && LIMITS.musicResolve.max === 30, "musicResolve limit is 30/min");
+    check(!!LIMITS.musicSavedOp && LIMITS.musicSavedOp.max === 60, "musicSavedOp limit is 60/min");
+    check(!!LIMITS.musicHistory && LIMITS.musicHistory.max === 30, "musicHistory limit is 30/min");
+
+    // Cleanup job includes the music history sweep.
+    const jobs = await import("../lib/jobs");
+    check(
+      jobs.CLEANUP_SWEEPS.some((s) => s.name === "sweepMusicHistory" || s === jobs.sweepMusicHistory),
+      "cleanup job prunes music history (not the request path)"
+    );
+
+    // Provider search with zero env must not throw (itunes is keyless).
+    // Network may be unavailable in CI — tolerate empty/unavailable.
+    try {
+      const result = await searchMusic("beatles", { provider: "itunes", limit: 5 });
+      check(Array.isArray(result.items), "itunes search returns an items array even offline", String(result.items.length));
+    } catch (err) {
+      check(false, "itunes search must not throw", err instanceof Error ? err.message : String(err));
+    }
+
+    // Tables exist (migration applied).
+    check((await count(client, "music_saved_tracks")) >= 0, "music_saved_tracks table exists");
+    check((await count(client, "music_play_history")) >= 0, "music_play_history table exists");
+  }
+
+  // ══ MUSIC MESSAGES ═══════════════════════════════════════════════════════════
+  section("42 · music messages: schema anti-forgery shape, labels, snapshot helpers");
+  {
+    const { sendMessageSchema, musicSchema } = await import("../lib/validation");
+    const { musicFromMessage, musicLabel, lastMessagePreview, mediaLabel } = await import("../lib/chat-format");
+    const { trackToSnapshot } = await import("../lib/music/providers");
+
+    check(mediaLabel("music") === "Music", "mediaLabel(music) is Music");
+
+    // Schema accepts a provider music share with no attachments.
+    const okProvider = sendMessageSchema.safeParse({
+      chatId: "00000000-0000-4000-8000-000000000001",
+      type: "music",
+      music: {
+        provider: "itunes",
+        trackId: "track-1",
+        title: "Song",
+        artist: "Artist",
+        previewUrl: "https://example.com/p.m4a",
+      },
+    });
+    check(okProvider.success, "sendMessageSchema accepts provider music with no attachments");
+
+    // Provider music + attachment is rejected (anti-forgery: only identity travels).
+    const badAttach = sendMessageSchema.safeParse({
+      chatId: "00000000-0000-4000-8000-000000000001",
+      type: "music",
+      music: {
+        provider: "itunes",
+        trackId: "track-1",
+        title: "Song",
+        artist: "Artist",
+      },
+      attachments: [
+        {
+          type: "audio",
+          url: "https://example.com/x.mp3",
+          key: "k",
+        },
+      ],
+    });
+    check(!badAttach.success, "provider music with an attachment is rejected");
+
+    // Matchat file music needs exactly one audio attachment.
+    const okFile = sendMessageSchema.safeParse({
+      chatId: "00000000-0000-4000-8000-000000000001",
+      type: "music",
+      music: {
+        provider: "matchat",
+        trackId: "file-1",
+        title: "My track",
+        artist: "Me",
+      },
+      attachments: [
+        {
+          type: "audio",
+          url: "/api/files/x",
+          key: "uploads/u/x",
+        },
+      ],
+    });
+    check(okFile.success, "matchat music with one audio attachment is accepted");
+
+    const badFile = sendMessageSchema.safeParse({
+      chatId: "00000000-0000-4000-8000-000000000001",
+      type: "music",
+      music: {
+        provider: "matchat",
+        trackId: "file-1",
+        title: "My track",
+        artist: "Me",
+      },
+    });
+    check(!badFile.success, "matchat music without an attachment is rejected");
+
+    // music payload without type music is rejected when type is something else.
+    const badType = sendMessageSchema.safeParse({
+      chatId: "00000000-0000-4000-8000-000000000001",
+      type: "text",
+      music: {
+        provider: "itunes",
+        trackId: "t",
+        title: "S",
+        artist: "A",
+      },
+    });
+    check(!badType.success, "music payload with type text is rejected");
+
+    // musicFromMessage + label.
+    const share = musicFromMessage({
+      type: "music",
+      metadata: {
+        music: {
+          provider: "archive",
+          trackId: "ia-1",
+          title: "Open Song",
+          artist: "Public Domain",
+          sourceUrl: "https://archive.org/download/x/x.mp3",
+        },
+      },
+    });
+    check(!!share && share.provider === "archive" && share.trackId === "ia-1", "musicFromMessage reads the snapshot");
+    check(musicLabel(share!) === "Open Song — Public Domain", "musicLabel formats Title — Artist");
+
+    // Forged metadata missing identity is refused by the helper (UI fails closed).
+    check(
+      musicFromMessage({ type: "music", metadata: { music: { title: "Only title" } } }) === null,
+      "musicFromMessage rejects incomplete snapshots"
+    );
+
+    // Chat-list preview prefers the music label.
+    const preview = lastMessagePreview(
+      {
+        id: "m1",
+        content: null,
+        type: "music",
+        createdAt: new Date().toISOString(),
+        senderId: "u",
+        senderName: "A",
+        isMine: true,
+        deletedAt: null,
+        musicLabel: "Open Song — Public Domain",
+      },
+      "direct"
+    );
+    check(
+      !!preview && preview.includes("Open Song") && preview.includes("🎵"),
+      "lastMessagePreview shows music note + Title — Artist",
+      preview ?? ""
+    );
+
+    // musicSchema alone rejects unsafe URLs.
+    const badUrl = musicSchema.safeParse({
+      provider: "itunes",
+      trackId: "t",
+      title: "S",
+      artist: "A",
+      previewUrl: "javascript:alert(1)",
+    });
+    check(!badUrl.success, "musicSchema rejects javascript: previewUrl");
+
+    // Snapshot overwrite shape (what the route stores after authoritative resolve).
+    const snap = trackToSnapshot({
+      provider: "itunes",
+      trackId: "1",
+      title: "Real Title",
+      artist: "Real Artist",
+      previewUrl: "https://audio.example/p.m4a",
+    });
+    check(snap.title === "Real Title" && snap.artist === "Real Artist", "authoritative snapshot carries provider title/artist");
+
+    // Soft listen invite flag is optional and preserved on the schema.
+    const invite = sendMessageSchema.safeParse({
+      chatId: "00000000-0000-4000-8000-000000000001",
+      type: "music",
+      music: {
+        provider: "itunes",
+        trackId: "t-inv",
+        title: "Song",
+        artist: "Artist",
+        listenInvite: true,
+      },
+    });
+    check(invite.success, "listenInvite is accepted on musicSchema");
+    if (invite.success) {
+      check(invite.data.music?.listenInvite === true, "…and survives parse");
+    }
+
+    const inviteShare = musicFromMessage({
+      type: "music",
+      metadata: {
+        music: {
+          provider: "archive",
+          trackId: "ia-2",
+          title: "Jam",
+          artist: "Band",
+          listenInvite: true,
+        },
+      },
+    });
+    check(!!inviteShare?.listenInvite, "musicFromMessage surfaces listenInvite");
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
-  for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages"]) {
+  for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history"]) {
     console.log(`  ${t.padEnd(18)} ${await count(client, t)}`);
   }
 

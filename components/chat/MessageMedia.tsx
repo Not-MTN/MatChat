@@ -2,6 +2,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { MessageAttachment } from "@/lib/chat-format";
+import {
+  matchatTrackFromAttachment,
+  pause,
+  play,
+  releaseExclusive,
+  requestExclusive,
+  resume,
+  unlockAudio,
+  usePlayerPosition,
+  usePlayerState,
+} from "@/lib/player";
 import { formatBytes, formatDuration } from "./uploads";
 import { MediaViewer } from "./MediaViewer";
 import {
@@ -783,72 +794,101 @@ function VideoMessageCircle({
 
 /* ── audio ─────────────────────────────────────────────────────────────────── */
 
-/** Voice-message bubble: circular play button + a growing progress bar. */
+/**
+ * Voice-message bubble: circular play button + a growing progress bar.
+ *
+ * Playback is delegated to the global player singleton (lib/player.ts). There is
+ * NO per-bubble <audio> — exactly one element app-wide. While a voice note is
+ * playing we hold an exclusive lock so music pauses per the pauseMusicMedia pref;
+ * releasing it on end/pause lets music resume.
+ */
 function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
-  const audioRef = useRef<HTMLAudioElement>(null);
-  const [playing, setPlaying] = useState(false);
-  const [t, setT] = useState(0);
   const { blobUrl, progress, error, load } = useAttachmentMedia(a);
   const wantPlay = useRef(false);
   const duration = a.duration ?? 0;
+  const holding = useRef(false);
 
+  // Coarse state only — position ticks live in VoiceFill/VoiceTime leaves under us.
+  const player = usePlayerState();
+  // Attachment ids are unique across the app, so (matchat, a.id) is enough.
+  const isMine = player.current?.provider === "matchat" && player.current?.trackId === a.id;
+  const playing = isMine && (player.status === "playing" || player.status === "loading");
+
+  // Hold exclusive only while THIS voice note is actively playing. User pause or
+  // a different track taking over releases so music can resume (pref-honouring).
   useEffect(() => {
-    const el = audioRef.current;
-    if (!el) return;
-    const onTime = () => setT(el.currentTime * 1000);
-    const onEnd = () => {
-      setPlaying(false);
-      setT(0);
-    };
-    el.addEventListener("timeupdate", onTime);
-    el.addEventListener("ended", onEnd);
+    if (holding.current && (!isMine || player.status === "paused" || player.status === "idle" || player.status === "error")) {
+      // Still playing loading counts as holding; paused/idle/error release.
+      if (!(isMine && (player.status === "playing" || player.status === "loading"))) {
+        releaseExclusive("voice");
+        holding.current = false;
+      }
+    }
     return () => {
-      el.removeEventListener("timeupdate", onTime);
-      el.removeEventListener("ended", onEnd);
+      if (holding.current) {
+        releaseExclusive("voice");
+        holding.current = false;
+      }
     };
-  }, [blobUrl]);
+  }, [isMine, player.status]);
 
   // The clip finished downloading after a play tap: start it now.
   useEffect(() => {
-    if (blobUrl && wantPlay.current) {
-      wantPlay.current = false;
-      void safePlay(audioRef.current).then(() => setPlaying(true)).catch(() => setPlaying(false));
+    if (!blobUrl || !wantPlay.current) return;
+    wantPlay.current = false;
+    const track = matchatTrackFromAttachment(
+      { id: a.id, filename: "Voice message", duration: a.duration },
+      blobUrl
+    );
+    track.title = "Voice message";
+    track.artist = "Voice message";
+    // Exclusive BEFORE play so music yields without this clip pausing itself.
+    if (!holding.current) {
+      requestExclusive("voice");
+      holding.current = true;
     }
-  }, [blobUrl]);
+    void play(track, undefined, "chat");
+  }, [blobUrl, a.id, a.duration]);
 
   const toggle = async () => {
-    const el = audioRef.current;
-    if (!el || !blobUrl) {
-      if (!blobUrl) {
-        wantPlay.current = true;
-        await load();
-      }
+    if (!blobUrl) {
+      wantPlay.current = true;
+      await load();
       return;
     }
     if (playing) {
-      el.pause();
-      setPlaying(false);
-    } else {
-      if (document.documentElement.dataset.pauseMusicMedia === "1") {
-        document.querySelectorAll("audio").forEach((other) => {
-          if (other !== el) other.pause();
-        });
-      }
-      void safePlay(el).then(() => setPlaying(true)).catch(() => setPlaying(false));
+      pause();
+      return;
     }
+    // Same voice note paused mid-way → resume; otherwise start fresh.
+    if (isMine && player.status === "paused") {
+      await resume();
+      return;
+    }
+    const track = matchatTrackFromAttachment(
+      { id: a.id, filename: "Voice message", duration: a.duration },
+      blobUrl
+    );
+    track.title = "Voice message";
+    track.artist = "Voice message";
+    // Pause music first (exclusive), then start the voice clip as current.
+    if (!holding.current) {
+      requestExclusive("voice");
+      holding.current = true;
+    }
+    await play(track, undefined, "chat");
   };
 
-  const pct = duration ? Math.min(100, (t / duration) * 100) : 0;
   const fraction = progressFraction(progress);
 
   return (
     <div className="mt-1.5">
-      <audio ref={audioRef} src={blobUrl ?? undefined} preload="metadata" />
       <div className="flex w-[min(240px,100%)] items-center gap-2">
         <button
           onClick={() => void toggle()}
+          onPointerDown={() => unlockAudio()}
           aria-label={playing ? "Pause" : "Play voice message"}
-          className={`media-btn relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 ${
+          className={`media-btn relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 touch-manipulation sm:h-10 sm:w-10 ${
             mine ? "bg-white/20 text-white" : "bg-accent text-white"
           }`}
         >
@@ -873,50 +913,90 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
               retry download
             </button>
           ) : (
-            <div
-              className={`media-fill absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/70" : "bg-accent"}`}
-              style={{ width: `${pct}%` }}
-            />
+            <VoiceFill active={isMine} mine={mine} duration={duration} />
           )}
         </div>
-        <span className={`shrink-0 text-[11px] font-medium tabular-nums ${mine ? "text-out-meta" : "text-mist/80"}`}>
-          {playing ? formatDuration(t) : formatDuration(duration)}
-        </span>
+        <VoiceTime active={isMine} playing={playing} duration={duration} mine={mine} />
       </div>
     </div>
   );
 }
 
-/** Song / audio-file card with an inline player. */
+/** Progress fill — own position subscription so the chat tree does not tick. */
+function VoiceFill({ active, mine, duration }: { active: boolean; mine: boolean; duration: number }) {
+  const { positionMs } = usePlayerPosition();
+  const t = active ? positionMs : 0;
+  const pct = duration ? Math.min(100, (t / duration) * 100) : 0;
+  return (
+    <div
+      className={`media-fill absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/70" : "bg-accent"}`}
+      style={{ width: `${pct}%` }}
+    />
+  );
+}
+
+function VoiceTime({
+  active,
+  playing,
+  duration,
+  mine,
+}: {
+  active: boolean;
+  playing: boolean;
+  duration: number;
+  mine: boolean;
+}) {
+  const { positionMs } = usePlayerPosition();
+  const t = active && playing ? positionMs : duration;
+  return (
+    <span className={`shrink-0 text-[11px] font-medium tabular-nums ${mine ? "text-out-meta" : "text-mist/80"}`}>
+      {formatDuration(playing && active ? positionMs : t)}
+    </span>
+  );
+}
+
+/**
+ * Song / audio-file card. Play delegates to the global player — no per-card
+ * <audio>. Cards for the currently-playing ref show the pause glyph.
+ */
 function AudioCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
-  const [playing, setPlaying] = useState(false);
-  const audioRef = useRef<HTMLAudioElement>(null);
   const { blobUrl, progress, error, load } = useAttachmentMedia(a);
   const wantPlay = useRef(false);
+  const player = usePlayerState();
+  const isMine = player.current?.provider === "matchat" && player.current?.trackId === a.id;
+  const playing = isMine && (player.status === "playing" || player.status === "loading");
 
   useEffect(() => {
-    if (blobUrl && wantPlay.current) {
-      wantPlay.current = false;
-      void safePlay(audioRef.current).then(() => setPlaying(true)).catch(() => setPlaying(false));
-    }
-  }, [blobUrl]);
+    if (!blobUrl || !wantPlay.current) return;
+    wantPlay.current = false;
+    const track = matchatTrackFromAttachment(
+      { id: a.id, filename: a.filename, duration: a.duration },
+      blobUrl
+    );
+    void play(track, undefined, "chat");
+  }, [blobUrl, a.id, a.filename, a.duration]);
 
   const toggle = async () => {
-    const el = audioRef.current;
-    if (!el || !blobUrl) {
-      if (!blobUrl) {
-        wantPlay.current = true;
-        await load();
-      }
+    if (!blobUrl) {
+      wantPlay.current = true;
+      await load();
       return;
     }
     if (playing) {
-      el.pause();
-      setPlaying(false);
-    } else {
-      void safePlay(el).then(() => setPlaying(true)).catch(() => setPlaying(false));
+      pause();
+      return;
     }
+    if (isMine && player.status === "paused") {
+      await resume();
+      return;
+    }
+    const track = matchatTrackFromAttachment(
+      { id: a.id, filename: a.filename, duration: a.duration },
+      blobUrl
+    );
+    await play(track, undefined, "chat");
   };
+
   const fraction = progressFraction(progress);
   return (
     <div
@@ -924,11 +1004,11 @@ function AudioCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
         mine ? "border-white/15 bg-black/10" : "border-line bg-black/10"
       }`}
     >
-      <audio ref={audioRef} src={blobUrl ?? undefined} preload="metadata" />
       <button
         onClick={() => void toggle()}
+        onPointerDown={() => unlockAudio()}
         aria-label={playing ? "Pause" : "Play"}
-        className={`media-btn relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+        className={`media-btn relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full touch-manipulation sm:h-9 sm:w-9 ${
           mine ? "bg-white/20 text-white" : "bg-accent text-white"
         }`}
       >

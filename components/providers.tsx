@@ -9,6 +9,7 @@ import {
   saveLocalPrefs,
   type ChatPrefs,
 } from "@/lib/app-prefs";
+import { MusicPlayerBridge } from "@/components/music/MusicPlayerBridge";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
@@ -29,7 +30,16 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       <RealtimeBridge queryClient={queryClient} />
-      <PrefsProvider>{children}</PrefsProvider>
+      <PrefsProvider>
+        {children}
+        {/*
+          Global audio chrome. Same lifetime rationale as RealtimeBridge: the
+          player must survive every in-app navigation (chat switches, modals,
+          the music surface) because the product IS the player. Mounted here,
+          not inside any screen. Renders nothing until a track is active.
+        */}
+        <MusicPlayerBridge />
+      </PrefsProvider>
     </QueryClientProvider>
   );
 }

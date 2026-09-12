@@ -255,6 +255,21 @@ export const LIMITS = {
    * around two image loads per second of continuous scrolling.
    */
   linkImage: { windowSeconds: 60, max: 120 },
+  /*
+   * Music. Provider quotas (iTunes ~20 req/min/IP) make server-side metering
+   * mandatory rather than decorative — each of these is also a write or an
+   * outbound fetch, so an unbounded client would turn us into a free mirror.
+   */
+  /** Catalog search. Mirrors the iTunes throttle reality. */
+  musicSearch: { windowSeconds: 60, max: 20 },
+  /** Batch lookup of up to 20 ids. */
+  musicLookup: { windowSeconds: 60, max: 30 },
+  /** Resolve a (provider, trackId) to a stream URL the browser fetches itself. */
+  musicResolve: { windowSeconds: 60, max: 30 },
+  /** Save / unsave toggle. */
+  musicSavedOp: { windowSeconds: 60, max: 60 },
+  /** Record a play or list history. */
+  musicHistory: { windowSeconds: 60, max: 30 },
 } as const satisfies Record<string, LimitRule>;
 
 export type LimitName = keyof typeof LIMITS;

@@ -21,6 +21,7 @@ export function MenuDrawer({
   onOpenSettings,
   onOpenContacts,
   onOpenDiscover,
+  onOpenMusic,
 }: {
   open: boolean;
   onClose: () => void;
@@ -31,6 +32,7 @@ export function MenuDrawer({
   onOpenSettings?: () => void;
   onOpenContacts?: () => void;
   onOpenDiscover?: () => void;
+  onOpenMusic?: () => void;
 }) {
   const { data: me } = useMe();
   const router = useRouter();
@@ -94,6 +96,9 @@ export function MenuDrawer({
           )}
           {onOpenDiscover && (
             <MenuRow onClick={() => { onOpenDiscover(); onClose(); }} icon={<CompassIcon />} label="Discover channels" hint="Browse public channels" />
+          )}
+          {onOpenMusic && (
+            <MenuRow onClick={() => { onOpenMusic(); onClose(); }} icon={<MusicNoteIcon />} label="Music" hint="Browse, play, share" />
           )}
           <MenuRow onClick={() => { onEditProfile(); onClose(); }} icon={<PencilIcon />} label="Edit profile" hint="Name, bio and photo" />
           {onOpenSettings && (
@@ -171,6 +176,15 @@ function CompassIcon() {
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <circle cx="12" cy="12" r="10" />
       <path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z" />
+    </svg>
+  );
+}
+function MusicNoteIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 18V5l12-2v13" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="18" cy="16" r="3" />
     </svg>
   );
 }

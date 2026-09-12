@@ -796,6 +796,23 @@ export type SendMessageInput = string | {
    * request is built, so it never reaches the server.
    */
   noUndo?: boolean;
+  /**
+   * Provider music share. Sent as type "music" + metadata; the server re-resolves
+   * and overwrites the snapshot. File-backed music uses attachments instead.
+   */
+  music?: {
+    provider: "itunes" | "archive" | "jamendo" | "matchat";
+    trackId: string;
+    title: string;
+    artist: string;
+    album?: string;
+    artworkUrl?: string;
+    previewUrl?: string;
+    sourceUrl?: string;
+    durationMs?: number;
+    license?: string;
+    listenInvite?: boolean;
+  };
 };
 
 /** Who the optimistic copy of an outgoing message is from. */
@@ -1033,7 +1050,8 @@ export function useSendMessage(
         chatId,
         senderId: sender?.id ?? "",
         content: optimisticContent,
-        type: draft.type ?? (attachments.length ? attachments[0].type : "text"),
+        type: draft.type ?? (draft.music ? "music" : attachments.length ? attachments[0].type : "text"),
+        metadata: draft.music ? { music: draft.music } : null,
         replyToId: draft.replyToId ?? null,
         // A pending row is not in a thread view's cache, and the count is the
         // server's business; both are placeholders the real row overwrites.
@@ -1092,6 +1110,10 @@ export function useSendMessage(
         deletedAt: null,
         senderName: sender?.name ?? null,
         isMine: true,
+        musicLabel:
+          draft.music && draft.music.title && draft.music.artist
+            ? `${draft.music.title} — ${draft.music.artist}`
+            : null,
       });
       return { tempId, previous };
     },

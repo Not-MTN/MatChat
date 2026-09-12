@@ -75,6 +75,13 @@ export function exportAttachment(a: MessageAttachment): ExportAttachment {
 
 /** One message as the JSON export writes it. */
 export function exportMessageJson(row: MessageRow): Record<string, unknown> {
+  // Music: export the (provider, trackId) ref + render snapshot, never a signed
+  // stream URL that could be rehosted. sourceUrl/previewUrl are provider CDN
+  // paths (or same-origin file refs for matchat) — safe to include as metadata.
+  const music =
+    row.type === "music" && row.metadata && typeof row.metadata === "object"
+      ? (row.metadata as { music?: unknown }).music ?? null
+      : null;
   return {
     id: row.id,
     createdAt: row.createdAt,
@@ -87,6 +94,7 @@ export function exportMessageJson(row: MessageRow): Record<string, unknown> {
     isForwarded: row.isForwarded,
     forwardedFromName: row.forwardedFromName,
     attachments: (row.attachments ?? []).map(exportAttachment),
+    ...(music ? { music } : {}),
   };
 }
 
@@ -128,6 +136,14 @@ export function messageTextLine(row: MessageRow, viewerId: string): string {
   const parts: string[] = [];
   const body = row.content == null ? "" : plainTextOf(row.content);
   if (body.trim()) parts.push(body);
+  if (row.type === "music" && row.metadata && typeof row.metadata === "object") {
+    const m = (row.metadata as { music?: { title?: string; artist?: string; provider?: string; trackId?: string } }).music;
+    if (m?.title && m?.artist) {
+      parts.push(`🎵 ${m.title} — ${m.artist}${m.provider && m.trackId ? ` [${m.provider}:${m.trackId}]` : ""}`);
+    } else {
+      parts.push("🎵 Music");
+    }
+  }
   for (const a of row.attachments ?? []) parts.push(attachmentText(a));
   const text = parts.length ? parts.join(" · ") : "(no text)";
 

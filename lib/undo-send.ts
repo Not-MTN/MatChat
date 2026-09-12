@@ -69,6 +69,7 @@ const UNDO_LABEL_BY_TYPE: Record<string, string> = {
   animation: "GIF",
   location: "Location",
   poll: "Poll",
+  music: "Music",
 };
 
 export const UNDO_LABEL_MAX = 64;

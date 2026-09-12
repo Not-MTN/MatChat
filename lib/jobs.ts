@@ -13,6 +13,8 @@ import {
   uploadIntents,
   verifications,
 } from "@/db/schema";
+// music_play_history is pruned via lib/music/queries.prunePlayHistory — imported
+// lazily inside the sweep so the jobs module does not pull provider code.
 import { expireTimedMedia, unreferencedObjectKeys } from "./queries";
 import { deleteObject } from "./storage";
 import { notifyChat } from "./realtime";
@@ -357,6 +359,17 @@ export async function sweepLoginEvents(db: Db): Promise<Record<string, number>> 
  * behaviour, not a regression: a temporarily down site should get a fresh chance
  * after a week, not be remembered as dead forever.
  */
+/**
+ * Keep music_play_history to the newest 500 rows per user. Insert-only on the
+ * request path; this is the only place rows leave the table (aside from account
+ * cascade). Cheap when nobody has played anything.
+ */
+export async function sweepMusicHistory(db: Db): Promise<Record<string, number>> {
+  const { prunePlayHistory } = await import("@/lib/music/queries");
+  const removed = await prunePlayHistory(db);
+  return { "music-history.pruned": removed };
+}
+
 export async function sweepLinkPreviews(db: Db): Promise<Record<string, number>> {
   const cutoff = new Date(Date.now() - LINK_PREVIEW_RETENTION_MS);
   const removed = await deleteInBatches(db, linkPreviews, "urlHash", lt(linkPreviews.updatedAt, cutoff), {
@@ -479,6 +492,7 @@ export const CLEANUP_SWEEPS = [
   sweepExpiredInvites,
   sweepLoginEvents,
   sweepLinkPreviews,
+  sweepMusicHistory,
   sweepUploadIntents,
   sweepOrphanObjects,
 ] as const;

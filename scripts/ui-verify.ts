@@ -5169,8 +5169,12 @@ async function main() {
         !/!isSecret && \(\s*<button\s+type=\"button\"/.test(chatWindow),
       "a secret chat offers the attach button and the recorder: bytes get sealed, not refused"
     );
+    // Hosted-media refuse lives on the composer media-send hook (extracted from
+    // ChatWindow so the window stays under the line budget).
+    const mediaSend = readFileSync("components/chat/use-composer-media-send.ts", "utf8");
     check(
-      chatWindow.includes("Secret chats can't send hosted stickers or GIFs"),
+      mediaSend.includes("Secret chats can't send hosted stickers or GIFs") ||
+        chatWindow.includes("Secret chats can't send hosted stickers or GIFs"),
       "…and still refuses hosted stickers and GIFs, which are URLs rather than bytes"
     );
     check(
@@ -6775,6 +6779,222 @@ async function main() {
       sidebar.root.unmount();
     });
     g.fetch = realFetch;
+  }
+
+  // ══ MUSIC MESSAGES (Phase 3) ═════════════════════════════════════════════════
+  section("48. Music messages: card, picker, anti-forgery wire, secret refuse");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const validation = read("lib/validation.ts");
+    check(validation.includes('export const musicSchema'), "musicSchema is exported");
+    check(validation.includes('"music"'), "sendMessageSchema type enum includes music");
+    check(validation.includes("d.music != null"), "empty body is allowed when music is set");
+
+    const route = read("app/api/messages/route.ts");
+    check(route.includes("authoritativeTrack"), "messages POST re-resolves provider tracks");
+    check(route.includes("trackToSnapshot"), "…and overwrites the snapshot from the provider");
+    check(
+      route.includes("Can't verify that track right now"),
+      "fail-closed copy when re-resolve fails"
+    );
+    check(
+      route.includes("Secret chats can't send hosted music"),
+      "secret chats refuse hosted music refs"
+    );
+
+    const card = read("components/music/MusicCard.tsx");
+    check(card.includes("playMusicTrack"), "MusicCard drives the global player");
+    check(card.includes('data-music-card'), "MusicCard is markable for tests");
+    check(!/<audio[\s>]/i.test(card), "MusicCard has no per-card audio element");
+
+    const picker = read("components/music/MusicPicker.tsx");
+    check(picker.includes("useMusicSearch"), "MusicPicker reuses the library search hook");
+    check(picker.includes("onPick"), "MusicPicker exposes onPick for the composer");
+
+    const list = read("components/chat/MessageList.tsx");
+    check(list.includes("MusicCard"), "MessageList renders MusicCard for music rows");
+    check(list.includes("musicOnly"), "…via a dedicated musicOnly branch");
+
+    const win = read("components/chat/ChatWindow.tsx");
+    const share = read("components/music/MusicShareSheet.tsx");
+    check(win.includes("sendMusicTrack"), "ChatWindow can share a catalog track");
+    check(
+      win.includes("MusicShareSheet") && share.includes("MusicPicker"),
+      "…via MusicShareSheet → MusicPicker"
+    );
+    check(share.includes("Search music to share"), "attach flow offers search alongside file");
+
+    const exportSrc = read("lib/export.ts");
+    check(exportSrc.includes("music"), "export includes the music ref/snapshot");
+
+    const fmt = read("lib/chat-format.ts");
+    check(fmt.includes("musicFromMessage"), "chat-format exposes musicFromMessage");
+    check(fmt.includes('case "music"'), "mediaLabel covers music");
+  }
+
+  // ══ SHARE FROM PLAYER (Phase 4 polish) ═══════════════════════════════════════
+  section("49. Share-from-player: mini/full chrome + chat picker");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const mini = read("components/music/MiniPlayerBar.tsx");
+    check(mini.includes("onShare"), "MiniPlayerBar accepts onShare");
+    check(mini.includes("data-share-from-mini"), "…and renders a share control");
+
+    const full = read("components/music/FullPlayerSheet.tsx");
+    check(full.includes("onShare"), "FullPlayerSheet accepts onShare");
+    check(full.includes("data-share-from-full"), "…and renders a Share action");
+
+    const bridge = read("components/music/MusicPlayerBridge.tsx");
+    check(bridge.includes("ShareTrackToChat"), "MusicPlayerBridge hosts ShareTrackToChat");
+    check(bridge.includes("openShare"), "…wires mini/full share into the picker");
+
+    const share = read("components/music/ShareTrackToChat.tsx");
+    check(share.includes("musicSharePayload"), "share picker builds the same wire payload as the composer");
+    check(share.includes("SECRET_MUSIC_REFUSE") || share.includes("Secret chats can't send hosted music"), "…refuses secret chats client-side");
+    check(share.includes('type === SECRET_CHAT_TYPE') || share.includes("SECRET_CHAT_TYPE"), "…secret chats are identified, not posted to");
+    check(share.includes("/api/messages"), "…POSTs to /api/messages (anti-forgery lives on the server)");
+    check(share.includes("matchat"), "…matchat file tracks are not catalog-shared from the player");
+
+    const surface = read("components/music/MusicSurface.tsx");
+    check(surface.includes("ShareTrackToChat"), "Music surface can share a track to a chat");
+    check(surface.includes("data-share-from-surface"), "…via a per-row share control");
+  }
+
+  // ══ QUEUE + LISTEN INVITE ════════════════════════════════════════════════════
+  section("50. Local queue UI + soft listen invite");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const player = read("lib/player.ts");
+    check(player.includes("export function addToQueue"), "player exposes addToQueue");
+    check(player.includes("export function removeFromQueue"), "…removeFromQueue");
+    check(player.includes("export function clearQueue"), "…clearQueue");
+    check(player.includes("export async function playQueue"), "…playQueue");
+    check(
+      player.includes('src === "library" || src === "search"') &&
+        player.includes("syncQueueAround"),
+      "library/search plays sync the queue; chat/voice do not wipe it"
+    );
+
+    const queueSheet = read("components/music/QueueSheet.tsx");
+    check(queueSheet.includes("data-queue-sheet"), "QueueSheet is markable");
+    check(queueSheet.includes("removeFromQueue"), "…can remove entries");
+    check(queueSheet.includes("this device only"), "…states it is local-only");
+
+    const full = read("components/music/FullPlayerSheet.tsx");
+    check(full.includes("data-open-queue"), "full player opens the queue");
+    check(full.includes("data-listen-invite"), "full player offers Invite to listen");
+
+    const bridge = read("components/music/MusicPlayerBridge.tsx");
+    check(bridge.includes("QueueSheet"), "bridge mounts QueueSheet");
+    check(bridge.includes("listenInvite"), "…and soft-invite mode on share");
+
+    const card = read("components/music/MusicCard.tsx");
+    check(card.includes("listenInvite"), "MusicCard labels soft invites");
+    check(card.includes("Now playing invite"), "…with honest local-play copy");
+
+    const surface = read("components/music/MusicSurface.tsx");
+    check(surface.includes("data-play-all"), "Music surface offers Play all");
+    check(surface.includes("data-add-queue") || surface.includes("addToQueue"), "…and Add to queue");
+    check(surface.includes("playMusicBatch"), "Play all goes through playMusicBatch");
+
+    const media = read("components/chat/MessageMedia.tsx");
+    check(
+      media.includes("requestExclusive(\"voice\")") &&
+        media.includes("Exclusive BEFORE play"),
+      "voice notes take exclusive before play so they do not pause themselves"
+    );
+
+    const route = read("app/api/messages/route.ts");
+    check(route.includes("listenInvite"), "messages POST preserves listenInvite on the snapshot");
+  }
+
+  // ══ MUSIC POLISH ═════════════════════════════════════════════════════════════
+  section("51. Music polish: chrome clearance, voice hide, full-player keys");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const player = read("lib/player.ts");
+    check(player.includes("isVoiceMessageTrack"), "player distinguishes voice notes from music");
+    check(player.includes("isMusicChromeTrack"), "…and exposes a chrome gate");
+
+    const bridge = read("components/music/MusicPlayerBridge.tsx");
+    check(bridge.includes("isMusicChromeTrack"), "bridge hides chrome for voice notes");
+    check(bridge.includes("--mc-mini-player-h"), "…publishes mini-player height as a CSS var");
+    check(bridge.includes("matchat:open-chat"), "share-to-one-chat can open that chat");
+
+    const win = read("components/chat/ChatWindow.tsx");
+    check(win.includes("--mc-mini-player-h"), "composer clears the mini player strip");
+
+    const full = read("components/music/FullPlayerSheet.tsx");
+    check(full.includes("ArrowRight") && full.includes("ArrowLeft"), "full player seeks with arrow keys");
+    check(full.includes("data-save-from-full"), "…can save the current track");
+    check(full.includes("data-stop-from-full"), "…and stop cleanly");
+
+    const mini = read("components/music/MiniPlayerBar.tsx");
+    check(mini.includes("data-next-from-mini") || mini.includes("NextMiniGlyph"), "mini bar offers next when queued");
+    check(mini.includes("stop()"), "…and stop via context menu");
+
+    const card = read("components/music/MusicCard.tsx");
+    check(card.includes("data-add-queue-card"), "in-chat music card can add to queue");
+
+    const page = read("app/(app)/page.tsx");
+    check(page.includes("matchat:open-chat"), "app shell listens for share→open-chat");
+  }
+
+  // ══ CROSS-PLATFORM MUSIC ═════════════════════════════════════════════════════
+  section("52. Cross-platform music: unlock, measure, viewport, honesty");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const player = read("lib/player.ts");
+    check(player.includes("export function unlockAudio"), "player exposes unlockAudio for gesture priming");
+    check(player.includes("playsInline"), "…sets playsInline for iOS inline playback");
+    check(!/crossOrigin\s*=\s*["']anonymous["']/.test(player), "…does not set crossOrigin (provider CORS)");
+    check(player.includes("NotAllowedError"), "…maps autoplay blocks to Tap play to start");
+    check(player.includes("visibilitychange"), "…re-syncs after backgrounding");
+
+    const mini = read("components/music/MiniPlayerBar.tsx");
+    check(mini.includes("unlockAudio"), "mini bar unlocks on pointer down");
+    check(mini.includes("touch-none") || mini.includes("Seek"), "…scrub control is touch-friendly");
+    check(mini.includes("h-11") || mini.includes("min-h-11"), "…touch targets ≥44px on small screens");
+
+    const bridge = read("components/music/MusicPlayerBridge.tsx");
+    check(bridge.includes("ResizeObserver"), "bridge measures mini-player height");
+    check(bridge.includes("orientationchange"), "…and remeasures on rotate");
+    check(bridge.includes("safe-area-inset-bottom"), "…respects notched safe areas");
+
+    const layout = read("app/layout.tsx");
+    check(layout.includes("viewportFit") || layout.includes("viewport-fit"), "root viewport covers safe areas");
+    check(layout.includes("appleWebApp") || layout.includes("apple-mobile-web-app"), "apple web app meta for A2HS");
+
+    const manifest = read("public/manifest.webmanifest");
+    check(manifest.includes('"orientation"'), "manifest allows any orientation (phones + tablets)");
+    check(manifest.includes("standalone"), "…installs as standalone");
+
+    const docs = read("docs/MUSIC.md");
+    check(docs.includes("iOS") && docs.includes("Android") && docs.includes("Windows"), "platform matrix is documented");
+    check(docs.includes("User gesture"), "…documents the gesture requirement honestly");
+
+    const settings = read("components/settings/SettingsModal.tsx");
+    check(settings.includes("data-music-platform-note"), "settings states install-for-iOS background audio");
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

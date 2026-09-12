@@ -180,7 +180,11 @@ const RULES: Rule[] = [
       f.startsWith("lib/email.ts") ||
       // The GIF proxy talks to api.giphy.com / tenor.googleapis.com only; the
       // user's query is a *path component*, never the authority.
-      f.startsWith("app/api/gifs/route.ts"),
+      f.startsWith("app/api/gifs/route.ts") ||
+      // Music adapters talk only to fixed free hosts (itunes.apple.com,
+      // archive.org, api.jamendo.com). The user's search term is a query
+      // string, never the authority — same shape as the GIF proxy.
+      f.startsWith("lib/music/providers.ts"),
     skipClientComponents: true,
   },
   {

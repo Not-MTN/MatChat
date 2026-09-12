@@ -1,5 +1,6 @@
 "use client";
 import React, { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { ChatListSidebar } from "@/components/chat/ChatListSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { NewChatModal } from "@/components/chat/NewChatModal";
@@ -33,6 +34,12 @@ import {
   useUnreadTotal,
 } from "@/lib/use-notifications";
 
+/** Music UI is code-split so the chat critical path never loads provider code. */
+const MusicSurface = dynamic(
+  () => import("@/components/music/MusicSurface").then((m) => m.MusicSurface),
+  { ssr: false }
+);
+
 export default function ChatApp() {
   // Provided by app/(app)/layout.tsx from the already-validated server session.
   const currentUserId = useCurrentUserId();
@@ -62,6 +69,8 @@ export default function ChatApp() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false);
   const [discoverOpen, setDiscoverOpen] = useState(false);
+  /** Music is a mode of the main pane, not a route — same pattern as opening a chat. */
+  const [musicOpen, setMusicOpen] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
@@ -83,6 +92,18 @@ export default function ChatApp() {
   } | null>(null);
 
   const { data: chats = [], isLoading, isError, error, refetch } = useChats();
+
+  // Share-from-player can jump into a chat without ChatWindow owning the picker.
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const chatId = (e as CustomEvent<{ chatId?: string }>).detail?.chatId;
+      if (!chatId) return;
+      setMusicOpen(false);
+      setActiveChatId(chatId);
+    };
+    window.addEventListener("matchat:open-chat", onOpen as EventListener);
+    return () => window.removeEventListener("matchat:open-chat", onOpen as EventListener);
+  }, []);
 
   // Publish this device's public key for every secret chat in the list, so the
   // counterpart can derive the shared key as soon as the app is open — not only
@@ -142,8 +163,10 @@ export default function ChatApp() {
     }
   }, [chats]);
 
-  // Responsive: on phones the list is replaced by the thread once one is open.
-  const showList = !activeChatId;
+  // Responsive: on phones the list is replaced by the thread (or Music) once open.
+  // Music is a main-pane mode, same as a chat — back returns instantly, playback continues.
+  const showList = !activeChatId && !musicOpen;
+  const showMain = !!activeChatId || musicOpen;
 
   return (
     <>
@@ -155,7 +178,10 @@ export default function ChatApp() {
         <ChatListSidebar
           chats={chats}
           activeId={activeChatId ?? undefined}
-          onSelect={setActiveChatId}
+          onSelect={(id) => {
+            setMusicOpen(false);
+            setActiveChatId(id);
+          }}
           onOpen={(c) => c.peer && setProfileUserId(c.peer.id)}
           onNewChat={() => setShowNew(true)}
           onMenu={() => setMenuOpen(true)}
@@ -164,6 +190,7 @@ export default function ChatApp() {
           searchTerm={searchTerm}
           onSearchTermChange={setSearchTerm}
           onOpenHit={(chatId, messageId) => {
+            setMusicOpen(false);
             setActiveChatId(chatId);
             // A fresh token every time: tapping the same result twice has to
             // scroll to it twice.
@@ -174,46 +201,54 @@ export default function ChatApp() {
 
       <div
         className={`${
-          activeChatId ? "flex " : "hidden "
+          showMain ? "flex " : "hidden "
         }md:flex h-full min-w-0 flex-1 flex-col`}
       >
-        {isError && !activeChat && (
-          <div className="m-4 flex items-center gap-3 rounded-xl bg-danger/10 p-3 text-sm text-danger">
-            <span className="flex-1">{(error as Error)?.message ?? "Couldn't load conversations"}</span>
-            <button onClick={() => refetch()} className="font-semibold underline">
-              Retry
-            </button>
-          </div>
-        )}
-
-        {activeChatId && activeChat ? (
-          <ChatWindow
-            chatId={activeChat.id}
-            chat={activeChat}
-            focusComposerToken={focusRequest}
-            jumpRequest={
-              jumpRequest?.chatId === activeChat.id
-                ? { messageId: jumpRequest.messageId, token: jumpRequest.token }
-                : null
-            }
-            currentUserId={currentUserId ?? undefined}
-            onBack={() => setActiveChatId(null)}
-            onOpenProfile={() => {
-              if (activeChat.peer) setProfileUserId(activeChat.peer.id);
-              else if (activeChat.type === "channel") setChannelInfoChatId(activeChat.id);
-              else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
-              else setEditProfile(true);
-            }}
-            onOpenMemberProfile={(userId) => setProfileUserId(userId)}
-            onSearch={(term) => {
-              setSearchTerm(term);
-              // On a phone the thread covers the sidebar; show the results.
-              setActiveChatId(null);
-            }}
+        {musicOpen ? (
+          <MusicSurface
+            onBack={() => setMusicOpen(false)}
           />
-        ) : !activeChatId ? (
-          <EmptyState hasError={isError} />
-        ) : null}
+        ) : (
+          <>
+            {isError && !activeChat && (
+              <div className="m-4 flex items-center gap-3 rounded-xl bg-danger/10 p-3 text-sm text-danger">
+                <span className="flex-1">{(error as Error)?.message ?? "Couldn't load conversations"}</span>
+                <button onClick={() => refetch()} className="font-semibold underline">
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {activeChatId && activeChat ? (
+              <ChatWindow
+                chatId={activeChat.id}
+                chat={activeChat}
+                focusComposerToken={focusRequest}
+                jumpRequest={
+                  jumpRequest?.chatId === activeChat.id
+                    ? { messageId: jumpRequest.messageId, token: jumpRequest.token }
+                    : null
+                }
+                currentUserId={currentUserId ?? undefined}
+                onBack={() => setActiveChatId(null)}
+                onOpenProfile={() => {
+                  if (activeChat.peer) setProfileUserId(activeChat.peer.id);
+                  else if (activeChat.type === "channel") setChannelInfoChatId(activeChat.id);
+                  else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
+                  else setEditProfile(true);
+                }}
+                onOpenMemberProfile={(userId) => setProfileUserId(userId)}
+                onSearch={(term) => {
+                  setSearchTerm(term);
+                  // On a phone the thread covers the sidebar; show the results.
+                  setActiveChatId(null);
+                }}
+              />
+            ) : !activeChatId ? (
+              <EmptyState hasError={isError} />
+            ) : null}
+          </>
+        )}
       </div>
 
       {/* Overlays */}
@@ -236,6 +271,10 @@ export default function ChatApp() {
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenContacts={() => setContactsOpen(true)}
         onOpenDiscover={() => setDiscoverOpen(true)}
+        onOpenMusic={() => {
+          setActiveChatId(null);
+          setMusicOpen(true);
+        }}
       />
 
       <SettingsModal

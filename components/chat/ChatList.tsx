@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Reorder, useDragControls, type DragControls } from "framer-motion";
 import type { ChatSummary } from "@/lib/chat-format";
 import { chatTitle, formatWhen, lastMessagePreview, presenceLabel, unreadBadge } from "@/lib/chat-format";
+import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { Avatar } from "@/components/ui/Avatar";
 import { usePrefs } from "@/components/providers";
 import { useLeaveChatList, useReorderPinnedChats, useUpdateChatFlags } from "@/lib/chat-queries";
@@ -588,6 +589,9 @@ const ChatRow = React.memo(function ChatRow({
             <span className={`truncate text-[15px] font-medium ${active ? "text-ink" : "text-ink/90"}`}>
               {title}
             </span>
+            {/* The tick rides on the person, not the conversation: only a direct
+                chat has a peer to be ticked, and a group's title is its own. */}
+            <OfficialMark id={c.peer?.id} size={13} />
             {c.folder ? (
               <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-accent">
                 {c.folder}

@@ -1,3 +1,4 @@
+import type { PlatformRole } from "@/lib/platform-roles";
 /**
  * Chat presentation types and pure formatting helpers.
  *
@@ -94,8 +95,16 @@ export interface ProfileSummary {
   twoStepEnabled?: boolean;
   /** Stored quiet-hours window, validated on read by lib/quiet-hours.ts. */
   quietHours?: unknown;
-  /** "member" | "admin". Presentation only; the admin routes re-read the column. */
-  role?: string;
+  /**
+   * "member" | "curator" | "admin" | "owner". Presentation only — it exists so the
+   * menu can decide whether to offer Staff & permissions, and every privileged
+   * route re-reads the column from the database instead of trusting this.
+   * Self only: the profile read that strangers use never selects it, because
+   * publishing the operator list is publishing a target list (docs/MODERATION.md).
+   * A rename from `string` to the real union, so a client cannot compare against a
+   * role the ladder does not have and get a silently-false answer.
+   */
+  role?: PlatformRole;
 }
 
 

@@ -2,6 +2,7 @@
 import type { ChatSummary } from "@/lib/chat-format";
 import { lastSeenText } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
+import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { IconButton } from "@/components/ui/IconButton";
 import { ArrowBack, BookmarkIcon, MoreVert, Phone, Video } from "./icons";
 
@@ -80,8 +81,11 @@ export function ChatHeader({
           <Avatar label={title} src={chat?.peer?.image} size={42} online={chat?.peer?.isOnline} />
         )}
         <span className="min-w-0">
-          <span className="block truncate text-[16px] font-semibold leading-tight text-ink">
-            {title}
+          <span className="flex min-w-0 items-center gap-1">
+            <span className="truncate text-[16px] font-semibold leading-tight text-ink">{title}</span>
+            {/* Same set the profile sheet and the message rows read, so an open
+                conversation, its log and the person's profile always agree. */}
+            <OfficialMark id={chat?.peer?.id} size={13} />
           </span>
           <span
             className={`block truncate text-[13px] leading-tight ${

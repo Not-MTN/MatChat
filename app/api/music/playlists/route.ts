@@ -3,7 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 import { badRequest, forbidden, gateTwoStep, readBody, requireUser, unauthorized } from "@/lib/api";
-import { isAdmin } from "@/lib/queries";
+import { hasCapability } from "@/lib/permissions";
 import { catalogCounts, createPlaylist, listPlaylists } from "@/lib/music/catalog";
 
 /**
@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
   const locked = await gateTwoStep(req, user.id);
   if (locked) return locked;
 
-  if (!(await isAdmin(db, user.id))) return forbidden();
+  if (!(await hasCapability(db, user.id, "music.playlists"))) return forbidden();
 
   const limited = await enforceLimit(db, "musicAdminOp", `user:${user.id}`);
   if (limited) return limited;

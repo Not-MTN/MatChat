@@ -11,6 +11,8 @@ import {
 import { lastSeenText, userLabel } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
+import { VerifiedTick } from "@/components/ui/VerifiedTick";
+import { useOfficialCheck } from "@/lib/staff";
 
 /**
  * Profile sheet for another person — a cover band, big overlapping avatar, name
@@ -37,6 +39,13 @@ export function ContactProfileModal({
   const removeContact = useRemoveContact();
   const setBlocked = useSetBlocked();
 
+  const isOfficial = useOfficialCheck();
+  /**
+   * Ticked if this profile's account is one the deployment stands behind. Keyed on
+   * the id we were handed rather than on the fetched profile, so the badge appears
+   * with the name instead of one frame after it.
+   */
+  const official = isOfficial(userId);
   const name = profile ? userLabel(profile) : "Loading…";
   const online = !!profile?.isOnline;
   const isSaved = !!userId && !!contacts?.some((c) => c.userId === userId);
@@ -81,6 +90,12 @@ export function ContactProfileModal({
               <h2 className="max-w-[240px] truncate text-center text-[20px] font-bold text-ink">
                 {name}
               </h2>
+              {/*
+                Keyed on the profile's id, from the same cached set every other
+                surface reads — so the badge here and the badge in a chat log can
+                never disagree, and a revocation clears both at once.
+              */}
+              {official ? <VerifiedTick size={18} className="text-accent" /> : null}
               {profile?.pronouns ? (
                 <span className="rounded-md bg-hover-2 px-1.5 py-0.5 text-[11px] font-medium text-mist">
                   {profile.pronouns}
@@ -226,7 +241,10 @@ export function ContactProfileModal({
                 </Row>
               ) : null}
               <Row label="Username" icon={<AtIcon />}>
-                @{profile.username}
+                <span className="inline-flex items-center gap-1" data-profile-username="">
+                  @{profile.username}
+                  {official ? <VerifiedTick size={12} title="Official MatChat account" /> : null}
+                </span>
               </Row>
               {profile.personalChannel ? (
                 <button

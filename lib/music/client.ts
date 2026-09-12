@@ -16,6 +16,7 @@ import {
   type PlayerSource,
 } from "@/lib/player";
 import type { CatalogSong } from "@/lib/music/song-track";
+import type { Capability, PlatformRole } from "@/lib/platform-roles";
 
 export type { CatalogSong };
 
@@ -108,14 +109,23 @@ export function useRecommendations(enabled = true) {
   });
 }
 
-/** What this account can do with the library (admin?) + catalog size + AI status. */
+/**
+ * What this account can do with the library, plus catalog size and AI status.
+ *
+ * `capabilities` is the list to render from; `admin` remains as the "can write the
+ * catalog at all" shorthand the surface already used. Neither authorizes anything —
+ * the routes re-read the role on every request (see app/api/music/access).
+ */
 export function useMusicAccess() {
   return useQuery({
     queryKey: musicKeys.access,
     staleTime: 5 * 60 * 1000,
     queryFn: () =>
       json<{
+        role: PlatformRole;
+        capabilities: Capability[];
         admin: boolean;
+        owner: boolean;
         counts: { songs: number; playlists: number };
         ai: { configured: boolean; model: string | null };
       }>("/api/music/access"),

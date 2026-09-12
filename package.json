@@ -22,6 +22,7 @@
     "verify:e2e": "playwright test",
     "check:build": "node scripts/check-build-output.mjs",
     "jobs:cleanup": "tsx scripts/run-cleanup.ts",
+    "admin:staff": "tsx scripts/admin.ts",
     "jobs:scheduled": "tsx scripts/run-scheduled.ts",
     "db:generate": "drizzle-kit generate",
     "db:push": "drizzle-kit push",

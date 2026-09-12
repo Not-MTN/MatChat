@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 import { badRequest, forbidden, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
-import { isAdmin } from "@/lib/queries";
+import { hasCapability } from "@/lib/permissions";
 import { deleteSong, songById } from "@/lib/music/catalog";
 
 /**
@@ -23,7 +23,7 @@ export async function DELETE(
   const locked = await gateTwoStep(req, user.id);
   if (locked) return locked;
 
-  if (!(await isAdmin(db, user.id))) return forbidden();
+  if (!(await hasCapability(db, user.id, "music.catalog"))) return forbidden();
 
   const limited = await enforceLimit(db, "musicAdminOp", `user:${user.id}`);
   if (limited) return limited;

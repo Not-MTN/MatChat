@@ -3,7 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 import { badRequest, forbidden, gateTwoStep, readBody, requireUser, unauthorized } from "@/lib/api";
-import { isAdmin } from "@/lib/queries";
+import { hasCapability } from "@/lib/permissions";
 import {
   addSongsToPlaylist,
   deletePlaylist,
@@ -35,7 +35,7 @@ async function adminGate(req: NextRequest): Promise<{ ok: true; userId: string }
   if (!user) return { ok: false, response: unauthorized() };
   const locked = await gateTwoStep(req, user.id);
   if (locked) return { ok: false, response: locked };
-  if (!(await isAdmin(db, user.id))) return { ok: false, response: forbidden() };
+  if (!(await hasCapability(db, user.id, "music.playlists"))) return { ok: false, response: forbidden() };
   const limited = await enforceLimit(db, "musicAdminOp", `user:${user.id}`);
   if (limited) return { ok: false, response: limited };
   return { ok: true, userId: user.id };

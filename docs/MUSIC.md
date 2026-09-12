@@ -15,17 +15,27 @@ there are no previews, no third-party catalogs, no licensing walls.
 | Playlists | `music_playlists` + `music_playlist_songs` | Admin-curated, global, ordered; covers derive from the first song. |
 | Likes/history | `music_saved_tracks` / `music_play_history` | Unchanged — catalog songs are `provider:"matchat"` tracks, so hearts, history, queue and chat shares all keep working. |
 
-### Becoming an admin
+### Who may write the catalog
 
-Nothing in the app can grant admin (by design — see the `users.platformRole`
-comment in `db/schema.ts`). The deployment owner runs one SQL statement:
+Music is the only place MatChat has real platform powers today, and they are
+capabilities rather than a single "admin" flag: `music.catalog` (add and delete
+songs), `music.playlists`, `music.ai`. A **Music curator** holds exactly those and
+nothing else; an **admin** also reads the staff roster; an **owner** grants both.
+`GET /api/music/access` reports the caller's list, and every route re-reads it.
 
-```sql
-UPDATE users SET platform_role = 'admin' WHERE username = 'someone';
+Granting one is the owner's job — from **Staff & permissions** (the menu, or the
+**Team** button beside Manage), or from a shell:
+
+```bash
+npm run admin:staff -- grant @lina curator --note "launch catalog"
 ```
 
-Admins see a **Manage** button on the Music surface: add songs (file + metadata
-form) and delete them. The demo account is seeded as an admin.
+See [`ADMIN_ROLES.md`](ADMIN_ROLES.md) for the ladder, the first-owner bootstrap
+(`MATCHAT_OWNER_USERNAMES`) and why no account may change its own role.
+
+Staff see a **Manage** button on the Music surface: add songs (file + metadata
+form) and delete them. The demo seeds `demo` as an admin, `lina` as a curator and
+`matin` as the owner, so all three states are demonstrable.
 
 ## AI — playlists and suggestions
 

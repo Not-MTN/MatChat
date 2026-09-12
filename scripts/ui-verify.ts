@@ -6998,6 +6998,169 @@ async function main() {
     check(settings.includes("data-music-platform-note"), "settings states install-for-iOS background audio");
   }
 
+
+  // ══ PLATFORM ROLES (owner / admin / curator, and the tick) ═══════════════════
+  section("53. Staff panel per rung, and the official tick in a real DOM");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root_ = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root_, rel), "utf8");
+
+    const { StaffPanel } = await import("../components/admin/StaffPanel");
+    const { OfficialMark } = await import("../components/ui/VerifiedTick");
+
+    /*
+     * A fetch router, because which requests a panel is ALLOWED to make is half of
+     * what this feature has to get right. `requested` is the assertion: a member
+     * must not probe /api/admin/roles at all, and the panel is what would probe it.
+     */
+    const scenario: { role: string } = { role: "member" };
+    const requested: string[] = [];
+    const realFetch = g.fetch;
+    const json = (data: unknown) =>
+      new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+    g.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requested.push(url);
+      if (url === "/api/me") {
+        return json({ id: "u-boss", username: "boss", name: "boss", role: scenario.role, isOnline: true, lastSeen: null, createdAt: "2026-01-01T00:00:00.000Z" });
+      }
+      if (url.startsWith("/api/admin/roles")) {
+        return json({
+          me: { role: scenario.role, canGrant: scenario.role === "owner" },
+          staff: [
+            { id: "u-boss", username: "boss", name: "Boss", role: "owner", since: "2026-02-01T00:00:00.000Z", grantedBy: "deployment" },
+            { id: "u-lina", username: "lina", name: "Lina", role: "curator", since: "2026-02-02T00:00:00.000Z", grantedBy: "boss" },
+          ],
+          log: [
+            { id: "g1", action: "grant", role: "curator", targetUsername: "lina", actorUsername: "boss", note: "launch catalog", createdAt: "2026-02-02T00:00:00.000Z" },
+          ],
+          grantable: ["curator", "admin", "owner"],
+        });
+      }
+      if (url.startsWith("/api/users/verified")) {
+        return json({ role: "owner", accounts: [{ id: "u-boss", username: "Boss" }] });
+      }
+      return new Response("{}", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const mountFor = async (role: string, node: React.ReactElement) => {
+      scenario.role = role;
+      requested.length = 0;
+      const { host } = await render(withProviders(node));
+      // Until /api/me has landed and the panel has had its chance to ask for more.
+      await until(() => requested.some((u) => u === "/api/me"));
+      // Inside act(), so the follow-up query state lands without React warning
+      // about an un-wrapped update — the assertions below read what it rendered.
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      return host;
+    };
+
+    // ── a member: nothing rendered, and nothing requested ───────────────────────
+    {
+      const host = await mountFor("member", React.createElement(StaffPanel, { open: true, onClose: () => {} }));
+      check(host.innerHTML.trim() === "", "a member's staff panel renders nothing at all");
+      check(!requested.includes("/api/admin/roles"), "…and does not even issue the request a 403 would answer");
+    }
+
+    // ── an admin: the roster, read-only, with the reason ────────────────────────
+    {
+      const host = await mountFor("admin", React.createElement(StaffPanel, { open: true, onClose: () => {} }));
+      const seen = await until(() => host.querySelectorAll("[data-staff-row]").length === 2);
+      check(seen, "an admin sees the roster the panel fetched (two staff rows)");
+      check(host.querySelector("[data-grant-form]") === null, "…but no grant form — admins cannot hand out roles");
+      check(/only the owner/i.test(host.textContent ?? ""), "…and the refusal is explained in words, not a dead button");
+      check(/lina/.test(host.textContent ?? "") && /curator/i.test(host.textContent ?? ""), "…rows name the account and the role");
+      check(/launch catalog/.test(host.textContent ?? ""), "…and the log shows the note that came with the grant");
+    }
+
+    // ── the owner: the form, with the handle as the target ───────────────────────
+    {
+      const host = await mountFor("owner", React.createElement(StaffPanel, { open: true, onClose: () => {} }));
+      await until(() => !!host.querySelector("[data-grant-form]"));
+      const form = host.querySelector("[data-grant-form]");
+      check(!!form, "the owner gets the grant form");
+      check(!!form?.querySelector("[data-grant-handle]"), "…keyed on an @handle (the server resolves the person, never a client-supplied id)");
+      const roles = [...(form?.querySelectorAll("[data-grant-role]") ?? [])].map((b) => b.getAttribute("data-grant-role"));
+      check(
+        JSON.stringify(roles) === JSON.stringify(["curator", "admin", "owner"]),
+        "…offering exactly the grantable rungs — no 'member' button to typo",
+        roles.join(",")
+      );
+      check(/Member/.test(host.textContent ?? "") && /Owner/.test(host.textContent ?? ""), "…plus the ladder spelled out for whoever opens it");
+    }
+
+    // ── the tick itself, in the same render pass as everything else ─────────────
+    {
+      requested.length = 0;
+      const { host } = await render(
+        withProviders(
+          React.createElement(
+            "div",
+            null,
+            React.createElement(OfficialMark, { id: "u-boss" }),
+            React.createElement(OfficialMark, { id: "Boss" }),
+            React.createElement(OfficialMark, { id: "u-lina" }),
+            React.createElement(OfficialMark, { id: null })
+          )
+        )
+      );
+      const ticked = await until(() => host.querySelectorAll("[data-verified-tick]").length > 0);
+      check(ticked, "the tick renders once the verified set has loaded");
+      check(
+        host.querySelectorAll("[data-verified-tick]").length === 2,
+        "…for the owner by id AND by handle (search and forwards only ever have one of the two), and for nobody else"
+      );
+      const svg = host.querySelector("[data-verified-tick]");
+      check(svg?.getAttribute("role") === "img" && /Official/i.test(svg?.getAttribute("aria-label") ?? ""), "…announced as an official account, not a bare glyph");
+      check(/Official MatChat account/.test(svg?.querySelector("title")?.textContent ?? ""), "…with the same words in the tooltip");
+    }
+    g.fetch = realFetch;
+
+    // ── wiring: the entry points, and what must never be in the bundle ──────────
+    {
+      const drawer = read("components/chat/MenuDrawer.tsx");
+      check(drawer.includes('can(myRole, "staff.read")'), "the menu entry is drawn from a capability, not a role string");
+      check(/onOpenStaff && maySeeStaff/.test(drawer), "…and a member sees no entry at all");
+
+      const surface = read("components/music/MusicSurface.tsx");
+      check(surface.includes('capabilities.includes("staff.read")'), "the music Team button reads the same capability list the routes enforce");
+
+      const panel = read("components/admin/StaffPanel.tsx");
+      check(!/role === "admin"/.test(panel) && !/=== "owner"/.test(panel), "the panel branches on capabilities and on VERIFIED_ROLE, never on a role string");
+      for (const rel of ["components/chat/MenuDrawer.tsx", "components/music/MusicSurface.tsx", "components/profile/ContactProfileModal.tsx"]) {
+        const src = read(rel).replace(/\/\*[\s\S]*?\*\//g, "");
+        check(!/=== "owner"/.test(src), `${rel} hardcodes no role literal — VERIFIED_ROLE and the cached set are the sources`);
+      }
+      check(panel.includes("useStaff(open && canRead)"), "…and the query itself is gated, not just the markup");
+
+      const access = read("app/api/music/access/route.ts");
+      check(access.includes("capabilitiesFor(role)"), "the access endpoint publishes the capability list");
+      const songs = read("app/api/music/songs/route.ts");
+      check(songs.includes('hasCapability(db, user.id, "music.catalog")'), "the catalog write route asks a capability");
+      check(!/isAdmin/.test(songs), "…and no longer the old single-boolean helper");
+      check(!read("lib/queries.ts").includes("export async function isAdmin"), "isAdmin is gone, so it cannot be reused as a shortcut");
+
+      // Authority is never a client-side opinion — this is the check that keeps the
+      // tick from becoming a security feature by accident.
+      const adminRoutes = ["app/api/admin/roles/route.ts"];
+      for (const rel of adminRoutes) {
+        const src = read(rel);
+        check(src.includes("requireUser"), `${rel} gates on a session`);
+        check(src.includes("gateTwoStep"), `…and on a locked session`);
+      }
+      // The grant target is a handle, and the body schema must not grow a user id:
+      // "who gets power" is the one decision in the app that may not be a client's.
+      const grantRoute = read("app/api/admin/roles/route.ts");
+      check(/username: z\.string\(\)/.test(grantRoute) || grantRoute.includes("username: z.string().trim()"), "the grant body takes a username");
+      check(!/userId|user_id/.test(grantRoute.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "")), "…and never a client-supplied user id");
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

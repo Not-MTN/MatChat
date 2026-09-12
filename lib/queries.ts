@@ -91,6 +91,7 @@ import type {
   UserPrivacy,
 } from "@/lib/chat-format";
 import { DEFAULT_PRIVACY } from "@/lib/chat-format";
+import { normalizeRole } from "@/lib/platform-roles";
 import { plainTextOf } from "@/lib/message-entities";
 import {
   INVITE_CODE_BYTES,
@@ -980,7 +981,10 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     lastSeen: row.lastSeen?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     isSelf: true,
-    role: row.platformRole ?? "member",
+    // Normalized, not defaulted: the column is free text, so a value the ladder has
+    // never heard of must read as "member" (no powers, no badge) rather than
+    // reaching the client as a string some `role === "admin"` check will miss.
+    role: normalizeRole(row.platformRole),
     privacy: parsePrivacySettings(row.privacySettings),
     notificationsEnabled: settings?.notificationsEnabled ?? true,
     prefs,
@@ -5431,16 +5435,15 @@ export async function messageViewCounts(
 }
 
 /**
- * Is this account an operator? One indexed read, at the moment a route needs it.
+ * Platform authority is NOT decided here any more. `isAdmin` used to live in this
+ * file and answered "is this account an admin?" — one boolean for every admin
+ * surface, which stopped being enough the moment a music curator needed to exist
+ * without also getting the keys to moderation.
  *
- * Deliberately NOT folded into the session payload: a role change should take
- * effect on the next request, not on the next sign-in, and a cookie that says
- * "admin" for thirty days after the person was demoted is a bug with a long tail.
+ * The ladder and its capabilities are in lib/permissions.ts; routes ask
+ * `hasCapability(db, userId, "music.catalog")` rather than naming a role. Read it
+ * from there and this stays one source of truth rather than two that drift.
  */
-export async function isAdmin(db: Db, userId: string): Promise<boolean> {
-  const [row] = await db.select({ platformRole: users.platformRole }).from(users).where(eq(users.id, userId)).limit(1);
-  return row?.platformRole === "admin";
-}
 
 
 /** Suspend or restore an account. Returns whether a row actually changed. */

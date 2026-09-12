@@ -65,8 +65,37 @@ export async function register() {
     await bootDemoDatabaseIfWanted();
   }
 
+  // The operator bootstrap runs here, after the database is settled and before a
+  // single request is served, so the first page load already has an owner to
+  // render. Awaited deliberately: on the grant route's first request the owner
+  // must exist, not "exist after this other thing finishes".
+  await applyOwnerBootstrap();
+
   startMaintenanceLoop();
   startScheduledLoop();
+}
+
+/**
+ * Promote MATCHAT_OWNER_USERNAMES to owner. See lib/bootstrap-owner.ts for why
+ * this is an env var applied at boot rather than a route anybody can call.
+ *
+ * The dynamic import is the same discipline as the loops below: @/lib/db must not
+ * be evaluated from this module at top level, or `db` is snapshotted before the
+ * demo handle exists and every query afterwards fails with "DATABASE_URL is not
+ * set". And nothing here may throw — a boot broken by a typo'd handle is worse
+ * than a boot that logs the typo.
+ */
+async function applyOwnerBootstrap(): Promise<void> {
+  if (!process.env.MATCHAT_OWNER_USERNAMES) return;
+  try {
+    const [{ db }, { bootstrapOwners }] = await Promise.all([
+      import("@/lib/db"),
+      import("@/lib/bootstrap-owner"),
+    ]);
+    await bootstrapOwners(db);
+  } catch (err) {
+    logger.error("owner bootstrap could not run", err, { code: "owner_bootstrap_unavailable" });
+  }
 }
 
 /**

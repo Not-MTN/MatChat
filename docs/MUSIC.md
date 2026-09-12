@@ -6,12 +6,18 @@ does not rehost third-party audio.
 
 ## Providers — what you need to run
 
-| Provider | Audio | Setup |
-| --- | --- | --- |
-| iTunes Search | 30 s previews (AAC) | **None.** Keyless, always on. |
-| Internet Archive | Full-length legal audio | **None.** Keyless, always on. |
-| Jamendo | Full tracks (CC) | **One env var**: `JAMENDO_CLIENT_ID` (free registration, non-commercial tier — remove the adapter first if MatChat goes commercial). |
-| MatChat files | User uploads / demo loops | Always available; plays same-origin files. |
+| Provider | Audio | Catalog | Setup |
+| --- | --- | --- | --- |
+| Internet Archive | **Full tracks** | public domain / CC / legal live recordings | **None.** Keyless, always on. |
+| Jamendo | **Full tracks** | **500,000–600,000+ CC songs** by ~40,000 independent artists | **One env var**: `JAMENDO_CLIENT_ID` (free registration, non-commercial tier — remove the adapter first if MatChat goes commercial). |
+| iTunes Search | 30 s previews only | mainstream catalog, clips only | **None**, but **opt-in**: excluded from default results. |
+| MatChat files | Full tracks | user uploads / demo loops | Always available; plays same-origin files. |
+
+**Previews are opt-in.** The default search ("Full songs") fans out only to
+full-track catalogs — iTunes never mixes in, because it only licenses 30-second
+clips. A "30s previews" chip searches iTunes explicitly; `provider=itunes` on
+the API does the same. Old saved/shared iTunes refs keep playing (as previews)
+via lookup/resolve.
 
 No environment variable is required for playback by default. If search says the
 catalog is unreachable, the server has no outbound internet — the UI shows this
@@ -20,20 +26,19 @@ honestly and everything local (likes, history, shared/demo files) keeps working.
 
 ## Full songs vs previews
 
-This is a licensing wall, not a configuration gap:
+This boundary is licensing, not configuration:
 
 - **iTunes gives 30-second previews and nothing else.** Apple's free Search API
   licenses only preview clips; there is no key or setting that unlocks full
-  major-label tracks for free.
+  major-label tracks for free. That is why it is opt-in.
 - **Internet Archive and Jamendo are full songs** — public-domain/CC/live
-  recordings stream start to finish (`kind: "full"` in resolve).
+  recordings stream start to finish (`kind: "full"` in resolve). Jamendo alone
+  is roughly half a million full tracks; neither catalog carries current
+  commercial chart hits, because nobody legally free has those.
 - Uploaded/shared audio files always play in full.
 
-The Search tab has a **"Full songs only"** filter (`data-full-only`) that hides
-preview-only iTunes results; turning it on while the iTunes chip is selected
-hops back to All instead of guaranteeing an empty list. Rows are labelled
-`30s preview` / `full track`, and the full player shows the same badge on the
-artwork.
+Rows are labelled `30s preview` / `full track`, and the full player shows the
+same badge on the artwork.
 
 ## The surfaces (components/music/MusicSurface.tsx)
 
@@ -41,9 +46,10 @@ artwork.
   (recently played) and **Made for you** (recommendations), each a horizontally
   scrolling shelf of square cards with hover/press play overlays and an
   equalizer marker on the playing card.
-- **Search** — one box across all configured catalogs, provider chips (All /
-  iTunes / Archive / Jamendo-when-keyed), suggestion chips, skeleton loading,
-  and an honest offline card instead of a fake empty state.
+- **Search** — one box across the full-track catalogs, provider chips (Full
+  songs / Internet Archive / Jamendo-when-keyed / 30s-previews opt-in),
+  suggestion chips, skeleton loading, and an honest offline card instead of a
+  fake empty state.
 - **Library** — **Liked Songs** (hearted tracks, play-all, per-row unheart) and
   **Recently played** with relative timestamps. Likes and history are per-account
   server rows (`music_saved_tracks`, `music_play_history`) and follow the user

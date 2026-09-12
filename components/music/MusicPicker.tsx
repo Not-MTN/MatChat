@@ -96,7 +96,7 @@ export function MusicPicker({
         )}
       </div>
       <p className="border-t border-line px-3 py-1.5 text-[10px] text-fog">
-        Previews courtesy of iTunes · full tracks from the Internet Archive
+        Full tracks: Internet Archive · Jamendo when keyed · iTunes previews opt-in
       </p>
     </div>
   );

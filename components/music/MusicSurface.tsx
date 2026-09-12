@@ -233,16 +233,12 @@ function HomeTab({
       </Shelf>
 
       <p className="mt-6 px-4 text-center text-[11px] leading-snug text-fog">
-        Previews courtesy of iTunes · full tracks from the Internet Archive
-        {availableChipJamendo()}. MatChat never rehosts the audio — your browser
-        streams it directly.
+        Full tracks from the Internet Archive · Jamendo when JAMENDO_CLIENT_ID is
+        set · iTunes 30-second previews are opt-in under Search. MatChat never
+        rehosts the audio — your browser streams it directly.
       </p>
     </div>
   );
-}
-
-function availableChipJamendo(): string {
-  return " · Jamendo when JAMENDO_CLIENT_ID is set";
 }
 
 function LikedHero({ liked, loading }: { liked: MusicTrack[]; loading: boolean }) {
@@ -452,8 +448,6 @@ function SearchTab({
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
   const [provider, setProvider] = useState<string>("all");
-  /** Hide 30-second previews — only Archive/Jamendo/uploaded tracks play in full. */
-  const [fullOnly, setFullOnly] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -463,25 +457,16 @@ function SearchTab({
 
   const search = useMusicSearch(debounced, provider);
   const searching = debounced.length >= 2;
-  const items = useMemo(
-    () =>
-      dedupe(search.data?.items ?? []).filter(
-        (t) => !fullOnly || (t.provider !== "itunes" || !!t.sourceUrl)
-      ),
-    [search.data, fullOnly]
-  );
+  const items = useMemo(() => dedupe(search.data?.items ?? []), [search.data]);
 
+  // "Full songs" is the default (all = Archive + Jamendo when keyed — never
+  // iTunes). Previews are an explicit opt-in chip: iTunes only licenses
+  // 30-second clips, so they never sneak into full-song results.
   const chips: [string, string][] = [
-    ["all", "All"],
-    ...available.map((p) => [p.id, p.label] as [string, string]),
+    ["all", "Full songs"],
+    ...available.filter((p) => p.id !== "itunes").map((p) => [p.id, p.label] as [string, string]),
+    ["itunes", "30s previews"],
   ];
-
-  const toggleFullOnly = () => {
-    // A "full songs" filter over the preview-only iTunes catalog is always
-    // empty — hop back to All instead of showing a guaranteed dead end.
-    if (!fullOnly && provider === "itunes") setProvider("all");
-    setFullOnly((v) => !v);
-  };
 
   return (
     <div
@@ -506,6 +491,13 @@ function SearchTab({
               type="button"
               onClick={() => setProvider(id)}
               aria-pressed={provider === id}
+              title={
+                id === "itunes"
+                  ? "iTunes only licenses 30-second clips — opt-in"
+                  : id === "all"
+                    ? "Full-length tracks: Internet Archive + Jamendo when keyed"
+                    : undefined
+              }
               className={`rounded-full px-3 py-1 text-[12px] font-semibold transition-colors ${
                 provider === id
                   ? "bg-accent text-white"
@@ -515,20 +507,6 @@ function SearchTab({
               {label}
             </button>
           ))}
-          <button
-            type="button"
-            onClick={toggleFullOnly}
-            aria-pressed={fullOnly}
-            data-full-only=""
-            title="iTunes only licenses 30-second previews — Internet Archive and Jamendo have full tracks"
-            className={`rounded-full px-3 py-1 text-[12px] font-semibold transition-colors ${
-              fullOnly
-                ? "bg-accent text-white"
-                : "bg-inset text-mist hover:bg-hover hover:text-ink"
-            }`}
-          >
-            Full songs only
-          </button>
         </div>
       </div>
 
@@ -569,9 +547,9 @@ function SearchTab({
         ) : items.length === 0 ? (
           <Quiet>
             {search.data?.providerUnavailable
-              ? "Catalog can't be reached from this network right now."
-              : fullOnly
-                ? "No full-length matches. Switch “Full songs only” off to see 30-second previews too."
+              ? "Full-song catalogs can't be reached from this network right now."
+              : provider === "all"
+                ? "No full-length matches here. Try “30s previews” for the wider iTunes catalog."
                 : "No matches. Try a different spelling or switch provider."}
           </Quiet>
         ) : (
@@ -861,9 +839,10 @@ export function OfflineHint() {
     <div className="rounded-2xl border border-line bg-panel p-4">
       <p className="text-[13px] font-semibold text-ink">Catalogs can&apos;t be reached from this network</p>
       <p className="mt-1.5 text-[12px] leading-relaxed text-mist">
-        Search and streaming pull from <b className="font-semibold text-ink">iTunes</b> and the{" "}
-        <b className="font-semibold text-ink">Internet Archive</b> — both are free and need no API key.
-        Adding <b className="font-semibold text-ink">Jamendo</b> only takes one environment variable:{" "}
+        Search pulls <b className="font-semibold text-ink">full-length tracks</b> from the{" "}
+        <b className="font-semibold text-ink">Internet Archive</b> and{" "}
+        <b className="font-semibold text-ink">Jamendo</b> (500,000+ CC songs) — both
+        free. Jamendo needs one environment variable:{" "}
         <code className="rounded bg-inset px-1 py-0.5 text-[11px]">JAMENDO_CLIENT_ID</code>.
       </p>
       <p className="mt-1.5 text-[12px] text-mist">

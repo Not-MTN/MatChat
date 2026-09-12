@@ -1,0 +1,277 @@
+"use client";
+/**
+ * Client helpers for the music layer: TanStack keys, resolve-and-play, history
+ * recording with a ≥30 s throttle, save toggle.
+ *
+ * All music queries live under ["music", …]. SSE/chat invalidation must never
+ * touch these keys and vice versa.
+ */
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef } from "react";
+import {
+  play as enginePlay,
+  playQueue as enginePlayQueue,
+  usePlayerState,
+  type MusicTrack,
+  type PlayerSource,
+} from "@/lib/player";
+
+export const musicKeys = {
+  all: ["music"] as const,
+  search: (provider: string, q: string) => ["music", "search", provider, q] as const,
+  saved: ["music", "saved"] as const,
+  savedOne: (provider: string, trackId: string) =>
+    ["music", "saved", provider, trackId] as const,
+  history: ["music", "history"] as const,
+};
+
+async function json<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error || `Request failed (${res.status})`);
+  }
+  return (await res.json()) as T;
+}
+
+export function useMusicSearch(q: string, provider: string = "all") {
+  const trimmed = q.trim();
+  return useQuery({
+    queryKey: musicKeys.search(provider, trimmed),
+    enabled: trimmed.length >= 2,
+    staleTime: 8 * 60 * 1000,
+    queryFn: () =>
+      json<{
+        items: MusicTrack[];
+        provider: string;
+        live: boolean;
+        providerUnavailable?: boolean;
+      }>(
+        `/api/music/search?q=${encodeURIComponent(trimmed)}&provider=${encodeURIComponent(provider)}&limit=30`
+      ),
+  });
+}
+
+export function useSavedTracks() {
+  return useQuery({
+    queryKey: musicKeys.saved,
+    staleTime: 0,
+    queryFn: () =>
+      json<{ items: Array<{ id: string; track: MusicTrack; createdAt: string }> }>(
+        "/api/music/saved"
+      ),
+  });
+}
+
+export function usePlayHistory() {
+  return useQuery({
+    queryKey: musicKeys.history,
+    staleTime: 0,
+    queryFn: () =>
+      json<{ items: Array<{ id: string; track: MusicTrack; playedAt: string }> }>(
+        "/api/music/history?limit=40"
+      ),
+  });
+}
+
+export function useIsTrackSaved(track: Pick<MusicTrack, "provider" | "trackId"> | null) {
+  return useQuery({
+    queryKey: track
+      ? musicKeys.savedOne(track.provider, track.trackId)
+      : ["music", "saved", "none"],
+    enabled: !!track,
+    staleTime: 30_000,
+    queryFn: async () => {
+      if (!track) return { saved: false };
+      return json<{ saved: boolean }>(
+        `/api/music/saved?provider=${encodeURIComponent(track.provider)}&trackId=${encodeURIComponent(track.trackId)}`
+      );
+    },
+  });
+}
+
+export function useSaveTrack() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (track: MusicTrack) =>
+      json<{ saved: true; id: string; created: boolean }>("/api/music/saved", {
+        method: "POST",
+        body: JSON.stringify(track),
+      }),
+    onSuccess: (_data, track) => {
+      void qc.invalidateQueries({ queryKey: musicKeys.saved });
+      void qc.invalidateQueries({
+        queryKey: musicKeys.savedOne(track.provider, track.trackId),
+      });
+    },
+  });
+}
+
+export function useUnsaveTrack() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (track: Pick<MusicTrack, "provider" | "trackId">) =>
+      json<{ removed: boolean }>(
+        `/api/music/saved?provider=${encodeURIComponent(track.provider)}&trackId=${encodeURIComponent(track.trackId)}`,
+        { method: "DELETE" }
+      ),
+    onSuccess: (_data, track) => {
+      void qc.invalidateQueries({ queryKey: musicKeys.saved });
+      void qc.invalidateQueries({
+        queryKey: musicKeys.savedOne(track.provider, track.trackId),
+      });
+    },
+  });
+}
+
+/**
+ * Resolve a provider track to a playable URL (server verifies identity), then
+ * hand it to the global engine. matchat tracks already carry sourceUrl.
+ */
+export async function playMusicTrack(
+  track: MusicTrack,
+  source: PlayerSource = "search"
+): Promise<void> {
+  if (track.provider === "matchat") {
+    await enginePlay(track, undefined, source);
+    return;
+  }
+  // Prefer a durable sourceUrl (archive/jamendo); otherwise resolve a fresh preview.
+  if (track.sourceUrl) {
+    await enginePlay(track, undefined, source);
+    return;
+  }
+  try {
+    const resolved = await json<{
+      url: string;
+      kind: "preview" | "full";
+      expiresAt: string | null;
+      attribution?: string;
+    }>("/api/music/resolve", {
+      method: "POST",
+      body: JSON.stringify({ provider: track.provider, trackId: track.trackId }),
+    });
+    const playable: MusicTrack = {
+      ...track,
+      ...(resolved.kind === "full"
+        ? { sourceUrl: resolved.url }
+        : { previewUrl: resolved.url }),
+      attribution: resolved.attribution ?? track.attribution,
+    };
+    await enginePlay(playable, undefined, source);
+  } catch {
+    // Fall through to whatever URL the snapshot already has.
+    await enginePlay(track, undefined, source);
+  }
+}
+
+/**
+ * Resolve each track (best-effort) then hand the batch to the engine as a queue.
+ * Failures on individual resolves keep the original snapshot URL.
+ */
+export async function playMusicBatch(
+  tracks: MusicTrack[],
+  startIndex = 0,
+  source: PlayerSource = "queue"
+): Promise<void> {
+  if (tracks.length === 0) return;
+  const resolved: MusicTrack[] = [];
+  for (const t of tracks) {
+    if (t.provider === "matchat" || t.sourceUrl || t.previewUrl) {
+      resolved.push(t);
+      continue;
+    }
+    try {
+      const r = await json<{
+        url: string;
+        kind: "preview" | "full";
+        attribution?: string;
+      }>("/api/music/resolve", {
+        method: "POST",
+        body: JSON.stringify({ provider: t.provider, trackId: t.trackId }),
+      });
+      resolved.push({
+        ...t,
+        ...(r.kind === "full" ? { sourceUrl: r.url } : { previewUrl: r.url }),
+        attribution: r.attribution ?? t.attribution,
+      });
+    } catch {
+      resolved.push(t);
+    }
+  }
+  const start = Math.max(0, Math.min(startIndex, resolved.length - 1));
+  await enginePlayQueue(resolved, start, source);
+}
+
+const HISTORY_MIN_MS = 30_000;
+
+/**
+ * Records a play once the current track has been listening ≥30 s, or on end.
+ * Honours historyEnabled server-side; client just avoids spamming.
+ */
+export function useHistoryRecorder() {
+  const state = usePlayerState();
+  const lastSent = useRef<string | null>(null);
+  const startedAt = useRef<number>(0);
+  const sentForKey = useRef<string | null>(null);
+  const qc = useQueryClient();
+
+  const track = state.current;
+  const status = state.status;
+  const trackKey = track ? `${track.provider}:${track.trackId}` : null;
+
+  // Reset bookkeeping when the identity changes.
+  useEffect(() => {
+    startedAt.current = Date.now();
+    lastSent.current = null;
+    sentForKey.current = null;
+  }, [trackKey]);
+
+  useEffect(() => {
+    if (!track || !trackKey) return;
+    if (status === "playing" && !startedAt.current) startedAt.current = Date.now();
+
+    const elapsed = startedAt.current ? Date.now() - startedAt.current : 0;
+    if (elapsed < 1_000) return;
+    if (sentForKey.current === trackKey) return;
+
+    // Send on end/pause after real listening, or once 30 s of play has accrued.
+    const ended = status === "paused" || status === "idle" || status === "error";
+    if (status === "playing" && elapsed < HISTORY_MIN_MS) return;
+    if (!ended && elapsed < HISTORY_MIN_MS) return;
+
+    sentForKey.current = trackKey;
+    lastSent.current = trackKey;
+    const body = track;
+    void fetch("/api/music/history", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+      .then(() => {
+        void qc.invalidateQueries({ queryKey: musicKeys.history });
+      })
+      .catch(() => {
+        /* history is best-effort */
+      });
+  }, [track, trackKey, status, qc]);
+}
+
+/** Convenience: toggle save. */
+export function useToggleSave() {
+  const save = useSaveTrack();
+  const unsave = useUnsaveTrack();
+  return useCallback(
+    async (track: MusicTrack, currentlySaved: boolean) => {
+      if (currentlySaved) await unsave.mutateAsync(track);
+      else await save.mutateAsync(track);
+    },
+    [save, unsave]
+  );
+}

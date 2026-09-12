@@ -74,6 +74,14 @@ export async function announceMessage(
     // An unopened timed message hides its caption from everyone — including
     // push previews, which would otherwise leak it on the lock screen.
     const isTimed = !!args.timedSeconds;
+    // Music shares: prefer the verified "🎵 Title — Artist" label over a bare type.
+    let musicLabel: string | null = null;
+    if (message.type === "music" && message.metadata && typeof message.metadata === "object") {
+      const m = (message.metadata as { music?: { title?: unknown; artist?: unknown } }).music;
+      if (m && typeof m.title === "string" && typeof m.artist === "string") {
+        musicLabel = `${m.title.trim().slice(0, 200)} — ${m.artist.trim().slice(0, 200)}`;
+      }
+    }
     const preview =
       args.previewOverride ??
       lastMessagePreview(
@@ -87,6 +95,7 @@ export async function announceMessage(
           isMine: false,
           deletedAt: null,
           isTimed,
+          musicLabel,
         },
         isDirect ? "direct" : "group"
       ) ??

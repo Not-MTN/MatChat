@@ -659,6 +659,20 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
           <ToggleRow title="Pause music while recording" checked={prefs.pauseMusicRecording} onChange={(v) => setPrefs({ pauseMusicRecording: v })} />
           <div className="border-t border-line/60" />
           <ToggleRow title="Pause music while playing media" checked={prefs.pauseMusicMedia} onChange={(v) => setPrefs({ pauseMusicMedia: v })} />
+          <div className="border-t border-line/60" />
+          <ToggleRow
+            title="Save listening history"
+            description="Recently played shows up in Music. Turn off and new plays stop being recorded."
+            checked={prefs.historyEnabled}
+            onChange={(v) => setPrefs({ historyEnabled: v })}
+          />
+          <div className="border-t border-line/60 px-0 py-3">
+            <p className="text-[12px] leading-snug text-fog" data-music-platform-note="">
+              Music plays in this browser on phones, tablets, and desktops. For lock-screen
+              controls and background audio on iPhone/iPad, install MatChat to your Home Screen.
+              Android and desktop browsers usually keep Media Session controls without installing.
+            </p>
+          </div>
           <div className="border-t border-line/60 py-3">
             <SelectRow
               label="Microphone for voice messages"

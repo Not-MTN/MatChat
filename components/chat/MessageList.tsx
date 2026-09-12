@@ -18,6 +18,8 @@ import { tokenizeMessage } from "@/lib/message-entities";
 import { LinkPreviewCards } from "./LinkPreview";
 import { Avatar } from "@/components/ui/Avatar";
 import { MessageAttachments } from "./MessageMedia";
+import { MusicCard } from "@/components/music/MusicCard";
+import { musicFromMessage, musicLabel } from "@/lib/chat-format";
 import {
   Check,
   CheckMini,
@@ -453,6 +455,12 @@ export const Bubble = React.memo(function Bubble({
     !message.content &&
     !message.replyTo;
 
+  const musicOnly =
+    !deleted &&
+    message.type === "music" &&
+    (message.attachments.length === 0 ||
+      (message.attachments.length === 1 && message.attachments[0].type === "audio"));
+
   // Timed/self-destructing media. Before anybody opens it the server sends the
   // row with the content withheld (locked tile); after a recipient opens it the
   // same row carries the real attachment plus the one shared countdown.
@@ -483,7 +491,7 @@ export const Bubble = React.memo(function Bubble({
     message.attachments.length === 0 &&
     message.type === "text";
 
-  const isTimedMedia = !deleted && !!message.timedSeconds && !stickerOnly && !timedText;
+  const isTimedMedia = !deleted && !!message.timedSeconds && !stickerOnly && !timedText && !musicOnly;
   const timedLocked = isTimedMedia && message.attachments.length === 0;
   /** Mine, revealed, but nobody else has opened it yet: no clock is running. */
   const timedWaiting = isTimedMedia && !message.timedOpenedAt && !timedLocked;
@@ -553,7 +561,21 @@ export const Bubble = React.memo(function Bubble({
           <div className="truncate opacity-80">{previewText(message.replyTo)}</div>
         </button>
       )}
-      {stickerOnly ? (
+      {musicOnly ? (
+        <div className="flex flex-col">
+          <MusicCard message={message} mine={mine} />
+          <div className="mt-1 flex justify-end">
+            <TimeRow
+              mine={mine}
+              createdAt={createdAt}
+              editedAt={editedAt}
+              status={status}
+              onRetry={handleRetry}
+              viewCount={message.viewCount ?? null}
+            />
+          </div>
+        </div>
+      ) : stickerOnly ? (
         <div className="relative">
           <MessageAttachments attachments={message.attachments} mine={mine} caption={null} />
           <span className="sticker-time pointer-events-none absolute -bottom-0.5 right-0 inline-flex select-none items-center gap-1 rounded-full bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-none tracking-wide text-white/90 backdrop-blur-sm">
@@ -970,10 +992,18 @@ export function previewText(message: {
   type?: string | null;
   attachments?: MessageRow["attachments"] | null;
   deletedAt?: string | null;
+  metadata?: unknown;
+  musicLabel?: string | null;
 } | null): string {
   if (!message) return "";
   if (message.deletedAt) return "Message";
   if (message.content) return message.content;
+  if (message.type === "music") {
+    if (message.musicLabel) return `🎵 ${message.musicLabel}`;
+    const share = musicFromMessage({ type: "music", metadata: message.metadata });
+    if (share) return `🎵 ${musicLabel(share)}`;
+    return "🎵 Music";
+  }
   const first = message.attachments?.[0];
   if (first) return attachmentLabel(first);
   if (message.type && message.type !== "text") return message.type;

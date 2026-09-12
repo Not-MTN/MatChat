@@ -219,6 +219,11 @@ export interface ChatLastMessage {
    * "Timed photo / video" label instead of leaking text.
    */
   isTimed?: boolean;
+  /**
+   * Chat-list / search label for a music share: "Title — Artist". Built once on
+   * the server from the verified snapshot so the list never re-parses metadata.
+   */
+  musicLabel?: string | null;
 }
 
 /**
@@ -260,9 +265,14 @@ export function lastMessagePreview(
 
   // Markers are stripped and spoiler content is replaced, so a preview never
   // prints `**bold**` or leaks `||hidden||` onto a lock screen or chat-list row.
+  // Music shares prefer the verified "🎵 Title — Artist" label over a bare type.
   const body = last.content?.trim()
     ? plainTextOf(last.content).replace(/\s+/g, " ").trim()
-    : mediaLabel(last.type);
+    : last.type === "music" && last.musicLabel
+      ? `🎵 ${last.musicLabel}`
+      : last.type === "music"
+        ? "🎵 Music"
+        : mediaLabel(last.type);
   if (!body) return null;
 
   // A DM has only one other person, so naming them adds nothing. Groups and
@@ -292,6 +302,8 @@ export function mediaLabel(type: string): string {
       return "Sticker";
     case "gif":
       return "GIF";
+    case "music":
+      return "Music";
     // A poll's own text is the question, so the bubble shows it; these labels are
     // for the rows that quote it (a reply preview, a chat-list line, a push).
     case "poll":
@@ -419,6 +431,10 @@ export interface MessageReplyPreview {
   senderUsername: string | null;
   content: string | null;
   deletedAt: string | null;
+  /** Message type so a reply quote can label media (music, photo, …) without content. */
+  type?: string | null;
+  /** Verified "Title — Artist" when the quoted message is a music share. */
+  musicLabel?: string | null;
 }
 
 /**
@@ -843,4 +859,67 @@ export function mapLinkFor(pin: Pick<LocationPin, "latitude" | "longitude">): st
 /** The bubble's own label, shared with the chat-list preview. */
 export function locationLabel(pin: LocationPin): string {
   return pin.label ?? `${pin.latitude.toFixed(3)}, ${pin.longitude.toFixed(3)}`;
+}
+
+/** Normalized music share from a message row's metadata.music snapshot. */
+export type MusicShare = {
+  provider: "itunes" | "archive" | "jamendo" | "matchat";
+  trackId: string;
+  title: string;
+  artist: string;
+  album?: string;
+  artworkUrl?: string;
+  previewUrl?: string;
+  sourceUrl?: string;
+  durationMs?: number;
+  license?: string;
+  attribution?: string;
+  /** Soft invite — play locally; no shared transport. */
+  listenInvite?: boolean;
+};
+
+export function musicFromMessage(message: {
+  type: string;
+  metadata?: unknown;
+}): MusicShare | null {
+  if (message.type !== "music") return null;
+  const raw = (message.metadata as { music?: unknown } | null | undefined)?.music;
+  if (!raw || typeof raw !== "object") return null;
+  const m = raw as Record<string, unknown>;
+  const provider = m.provider;
+  if (
+    provider !== "itunes" &&
+    provider !== "archive" &&
+    provider !== "jamendo" &&
+    provider !== "matchat"
+  ) {
+    return null;
+  }
+  const trackId = typeof m.trackId === "string" ? m.trackId.trim().slice(0, 64) : "";
+  const title = typeof m.title === "string" ? m.title.trim().slice(0, 200) : "";
+  const artist = typeof m.artist === "string" ? m.artist.trim().slice(0, 200) : "";
+  if (!trackId || !title || !artist) return null;
+  const num = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 86_400_000 ? Math.round(v) : undefined;
+  const str = (v: unknown, max: number) =>
+    typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined;
+  return {
+    provider,
+    trackId,
+    title,
+    artist,
+    album: str(m.album, 200),
+    artworkUrl: str(m.artworkUrl, 2000),
+    previewUrl: str(m.previewUrl, 2000),
+    sourceUrl: str(m.sourceUrl, 2000),
+    durationMs: num(m.durationMs),
+    license: str(m.license, 80),
+    attribution: str(m.attribution, 120),
+    listenInvite: m.listenInvite === true ? true : undefined,
+  };
+}
+
+/** Chat-list / search caption for a music share. */
+export function musicLabel(share: Pick<MusicShare, "title" | "artist">): string {
+  return `${share.title} — ${share.artist}`;
 }

@@ -1,0 +1,253 @@
+"use client";
+import React, { useMemo, useState } from "react";
+import { toast } from "sonner";
+import {
+  canPostInChat,
+  chatTitle,
+  type ChatSummary,
+} from "@/lib/chat-format";
+import { useChats } from "@/lib/chat-queries";
+import { MAX_FORWARD_TARGETS, SECRET_CHAT_TYPE } from "@/lib/constants";
+import { Avatar } from "@/components/ui/Avatar";
+import { Modal } from "@/components/ui/Modal";
+import type { MusicTrack } from "@/lib/player";
+import { musicSharePayload, SECRET_MUSIC_REFUSE } from "@/components/music/send-music";
+import { Artwork } from "./MiniPlayerBar";
+
+/**
+ * "Share track to…" — pick chats and POST type:"music" messages through the
+ * same anti-forgery path as the composer. Lives above the chat tree (player
+ * bridge) so a track can be shared without the chat window being mounted.
+ *
+ * Secret chats are listed but disabled: hosted refs have no bytes to encrypt
+ * (same policy as the composer). Matchat file tracks are refused entirely —
+ * they need sealed attachment bytes, not a provider identity.
+ */
+export function ShareTrackToChat({
+  open,
+  track,
+  onClose,
+  currentUserId,
+  onShared,
+  listenInvite = false,
+}: {
+  open: boolean;
+  track: MusicTrack | null;
+  onClose: () => void;
+  currentUserId?: string | null;
+  /** Called with the single target when exactly one chat was chosen (jump UX). */
+  onShared?: (chatId: string) => void;
+  /** Soft "now playing" invite — recipient plays locally; no position sync. */
+  listenInvite?: boolean;
+}) {
+  const { data: chats } = useChats();
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [query, setQuery] = useState("");
+  const [pending, setPending] = useState(false);
+
+  const q = query.trim().toLowerCase();
+
+  const targets = useMemo(() => {
+    const list = (chats ?? []).filter((c) =>
+      canPostInChat(c.type, !!currentUserId && c.createdBy === currentUserId)
+    );
+    if (!q) return list;
+    return list.filter((c) => {
+      const title = chatTitle(c).toLowerCase();
+      return title.includes(q) || (c.peer?.username.toLowerCase() ?? "").includes(q);
+    });
+  }, [chats, currentUserId, q]);
+
+  const close = () => {
+    setSelected(new Set());
+    setQuery("");
+    setPending(false);
+    onClose();
+  };
+
+  const toggle = (chat: ChatSummary) => {
+    if (chat.type === SECRET_CHAT_TYPE) {
+      toast(SECRET_MUSIC_REFUSE);
+      return;
+    }
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(chat.id)) next.delete(chat.id);
+      else if (next.size < MAX_FORWARD_TARGETS) next.add(chat.id);
+      else toast(`You can share to at most ${MAX_FORWARD_TARGETS} chats at once`);
+      return next;
+    });
+  };
+
+  const submit = async () => {
+    if (!track || selected.size === 0 || pending) return;
+    if (track.provider === "matchat") {
+      toast("Shared files stay with their chat — open that chat to forward the file");
+      return;
+    }
+    const chatIds = [...selected];
+    setPending(true);
+    const body = musicSharePayload(track, { listenInvite });
+    let ok = 0;
+    let lastError = "";
+    for (const chatId of chatIds) {
+      try {
+        const res = await fetch("/api/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatId, ...body }),
+        });
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        if (!res.ok) {
+          lastError = data?.error || `Couldn't share (${res.status})`;
+          // Secret refuse from the server is expected if a stale list slipped through.
+          if (res.status === 400 && lastError.toLowerCase().includes("secret")) {
+            toast(SECRET_MUSIC_REFUSE);
+          }
+          continue;
+        }
+        ok += 1;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : "Network error";
+      }
+    }
+    setPending(false);
+    if (ok === 0) {
+      toast.error(lastError || "Couldn't share that track");
+      return;
+    }
+    const verb = listenInvite ? "Invited" : "Shared";
+    toast(
+      ok === chatIds.length
+        ? `${verb} in ${ok} ${ok === 1 ? "chat" : "chats"}`
+        : `${verb} in ${ok} of ${chatIds.length} chats`
+    );
+    if (ok === 1 && chatIds.length === 1) onShared?.(chatIds[0]!);
+    close();
+  };
+
+  if (!open || !track) return null;
+
+  return (
+    <Modal open={open} onClose={close} size="md">
+      <div className="flex flex-col gap-3 p-4" data-share-track-to-chat="">
+        <div className="flex items-center justify-between">
+          <h2 className="text-[16px] font-bold text-ink">{listenInvite ? "Invite to listen" : "Share music"}</h2>
+          <button
+            type="button"
+            onClick={close}
+            className="rounded-full px-2 py-1 text-[12px] font-semibold text-mist hover:bg-hover hover:text-ink"
+          >
+            Close
+          </button>
+        </div>
+        <div className="flex items-center gap-3 rounded-xl border border-line bg-inset/40 px-3 py-2.5">
+          <Artwork track={track} size={48} />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[14px] font-semibold text-ink">{track.title}</p>
+            <p className="truncate text-[12px] text-mist">{track.artist}</p>
+            {listenInvite ? (
+              <p className="mt-0.5 text-[11px] text-fog">
+                They tap play on their device — positions stay independent.
+              </p>
+            ) : null}
+          </div>
+        </div>
+
+        {track.provider === "matchat" ? (
+          <p className="rounded-xl border border-line bg-panel px-3 py-2 text-[12px] text-mist">
+            This is a file you uploaded. Forward it from the chat it was sent in —
+            a catalog share needs a provider identity, not a sealed file.
+          </p>
+        ) : (
+          <>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search chats…"
+              aria-label="Search chats"
+              className="mc-input w-full"
+              autoFocus
+            />
+            <ul className="max-h-[min(360px,50vh)] space-y-0.5 overflow-y-auto">
+              {targets.length === 0 ? (
+                <li className="px-2 py-6 text-center text-[13px] text-mist">No chats to share to</li>
+              ) : (
+                targets.map((c) => {
+                  const secret = c.type === SECRET_CHAT_TYPE;
+                  const isOn = selected.has(c.id);
+                  const title = chatTitle(c);
+                  return (
+                    <li key={c.id}>
+                      <button
+                        type="button"
+                        onClick={() => toggle(c)}
+                        disabled={secret}
+                        title={secret ? SECRET_MUSIC_REFUSE : undefined}
+                        className={`flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors ${
+                          secret
+                            ? "cursor-not-allowed opacity-50"
+                            : isOn
+                              ? "bg-accent/12"
+                              : "hover:bg-hover"
+                        }`}
+                      >
+                        <Avatar
+                          label={title}
+                          src={c.image ?? c.peer?.image ?? null}
+                          size={36}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[14px] font-medium text-ink">
+                            {title}
+                          </span>
+                          <span className="block truncate text-[11px] text-fog">
+                            {secret
+                              ? "Secret · send the file instead"
+                              : c.type === "direct"
+                                ? c.peer?.username
+                                  ? `@${c.peer.username}`
+                                  : "Direct"
+                                : c.type}
+                          </span>
+                        </span>
+                        <span
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${
+                            isOn
+                              ? "border-accent bg-accent text-white"
+                              : "border-line bg-panel text-transparent"
+                          }`}
+                          aria-hidden="true"
+                        >
+                          ✓
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })
+              )}
+            </ul>
+            <div className="flex items-center justify-end gap-2 border-t border-line pt-3">
+              <button
+                type="button"
+                onClick={close}
+                className="rounded-full px-3 py-1.5 text-[13px] font-semibold text-mist hover:bg-hover hover:text-ink"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void submit()}
+                disabled={selected.size === 0 || pending}
+                className="rounded-full bg-accent px-4 py-1.5 text-[13px] font-semibold text-white transition-opacity disabled:opacity-40"
+              >
+                {pending ? (listenInvite ? "Inviting…" : "Sharing…") : selected.size <= 1 ? (listenInvite ? "Invite" : "Share") : (listenInvite ? `Invite ${selected.size}` : `Share to ${selected.size}`)}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}

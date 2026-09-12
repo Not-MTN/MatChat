@@ -143,6 +143,50 @@ const attachmentMetaSchema = z.object({
 });
 
 /**
+ * Provider-reference music share. Identity is (provider, trackId); everything
+ * else is a render snapshot the server overwrites from the provider at send
+ * time (anti-forgery). Matchat file-backed music uses an ordinary audio
+ * attachment instead and leaves this field off.
+ */
+export const musicSchema = z.object({
+  provider: z.enum(["itunes", "archive", "jamendo", "matchat"]),
+  trackId: z.string().trim().min(1).max(64),
+  title: z.string().trim().min(1).max(200),
+  artist: z.string().trim().min(1).max(200),
+  album: z.string().trim().max(200).optional(),
+  artworkUrl: z
+    .string()
+    .trim()
+    .max(2000)
+    .refine((u) => !u || isSafeMediaUrl(u), "artworkUrl must be http(s) or same-origin")
+    .optional(),
+  previewUrl: z
+    .string()
+    .trim()
+    .max(2000)
+    .refine((u) => !u || isSafeMediaUrl(u), "previewUrl must be http(s) or same-origin")
+    .optional(),
+  sourceUrl: z
+    .string()
+    .trim()
+    .max(2000)
+    .refine((u) => !u || isSafeMediaUrl(u), "sourceUrl must be http(s) or same-origin")
+    .optional(),
+  durationMs: z
+    .number()
+    .min(0)
+    .max(86_400_000)
+    .optional()
+    .transform((v) => (v == null ? undefined : Math.round(v))),
+  license: z.string().trim().max(80).optional(),
+  /**
+   * Soft "now playing" invite: same music wire as a share, but the bubble is
+   * labelled so the recipient knows tapping plays locally — no position sync.
+   */
+  listenInvite: z.boolean().optional(),
+});
+
+/**
  * A message is either plain text (`content`) or carries media/file metadata
  * (`attachments`, with optional caption in `content`). This covers both.
  */
@@ -159,7 +203,7 @@ export const sendMessageSchema = z
       .trim()
       .max(MAX_SECRET_CONTENT_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`)
       .optional(),
-    type: z.enum(["text", "photo", "video", "audio", "voice", "video_message", "document", "sticker", "gif"]).optional(),
+    type: z.enum(["text", "photo", "video", "audio", "voice", "video_message", "document", "sticker", "gif", "music"]).optional(),
     replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
     /**
      * Post this message inside a thread. Any message id in the thread works — the
@@ -196,11 +240,48 @@ export const sendMessageSchema = z
    * format check still keeps the column from becoming a place to stash text.
    */
   clientKey: z.uuid("clientKey must be a valid uuid").optional(),
+  /**
+   * Music share payload. For provider tracks there is no attachment; the server
+   * re-resolves (provider, trackId) and overwrites the snapshot. Matchat
+   * file-backed music uses attachments of kind "audio" and leaves this off.
+   */
+  music: musicSchema.optional(),
 })
-  .refine((d) => (d.content?.trim()?.length ?? 0) > 0 || (d.attachments?.length ?? 0) > 0, {
-    message: "Nothing to send",
-    path: ["content"],
-  })
+  .refine(
+    (d) =>
+      (d.content?.trim()?.length ?? 0) > 0 ||
+      (d.attachments?.length ?? 0) > 0 ||
+      d.music != null,
+    {
+      message: "Nothing to send",
+      path: ["content"],
+    }
+  )
+  .refine(
+    (d) => {
+      if (!d.music) return true;
+      if (d.music.provider === "matchat") {
+        // File-backed: exactly one audio attachment (secret sealing path reuses it).
+        return (
+          (d.attachments?.length ?? 0) === 1 &&
+          d.attachments![0].type === "audio"
+        );
+      }
+      // Provider ref: no attachment bytes — only the verified identity.
+      return (d.attachments?.length ?? 0) === 0;
+    },
+    {
+      message: "Provider music carries no attachment; file music needs exactly one audio attachment",
+      path: ["music"],
+    }
+  )
+  .refine(
+    (d) => !d.music || d.type === "music" || d.type == null,
+    {
+      message: "music payload requires type \"music\"",
+      path: ["type"],
+    }
+  )
   .refine(
     (d) =>
       d.timedSeconds == null ||

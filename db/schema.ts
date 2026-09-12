@@ -1146,3 +1146,59 @@ export const secretChatKeys = pgTable(
     chatIdx: index("secret_chat_keys_chat_idx").on(table.chatId),
   })
 );
+
+/**
+ * A track the user pinned to their library.
+ *
+ * Identity is (provider, track_id) — MatChat is not a catalog; the provider owns
+ * the song. `snapshot` is render-only fallback (title/artist/art) so a library
+ * row still paints if the provider is briefly unreachable, justified exactly like
+ * linkPreviews and forwardedFromName. The unique index makes the save toggle an
+ * idempotent upsert.
+ */
+export const musicSavedTracks = pgTable(
+  "music_saved_tracks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    trackId: text("track_id").notNull(),
+    /** Render-only: {title, artist, album?, artworkUrl?, …}. Never queried alone. */
+    snapshot: jsonb("snapshot").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    ownerTrackUnique: uniqueIndex("music_saved_tracks_user_provider_track_idx").on(
+      table.userId,
+      table.provider,
+      table.trackId
+    ),
+  })
+);
+
+/**
+ * Recently played. Insert-only; pruned to the newest 500 rows per user inside
+ * the existing cleanup job — never on the request path. The read path IS the
+ * (user_id, played_at desc) index.
+ */
+export const musicPlayHistory = pgTable(
+  "music_play_history",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    trackId: text("track_id").notNull(),
+    snapshot: jsonb("snapshot").notNull(),
+    playedAt: timestamp("played_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    userPlayedIdx: index("music_play_history_user_played_idx").on(
+      table.userId,
+      table.playedAt.desc()
+    ),
+  })
+);

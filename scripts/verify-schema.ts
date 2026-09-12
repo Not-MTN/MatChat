@@ -71,7 +71,7 @@ function tableEntries(): Array<{ name: string; columns: Array<{ name: string; ty
     }
   }
   if (out.length < 20) {
-    // The schema has 24 tables; a run that "discovers" almost none is a broken
+    // The schema has 26+ tables; a run that "discovers" almost none is a broken
     // check, not a clean database.
     throw new Error(`only ${out.length} tables discovered from db/schema.ts — the accessor drifted`);
   }

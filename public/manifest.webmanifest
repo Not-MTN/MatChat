@@ -13,5 +13,15 @@
       "type": "image/png",
       "purpose": "any"
     }
+  ],
+  "orientation": "any",
+  "display_override": [
+    "standalone",
+    "minimal-ui",
+    "browser"
+  ],
+  "categories": [
+    "social",
+    "music"
   ]
 }

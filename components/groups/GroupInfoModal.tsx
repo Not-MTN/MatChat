@@ -19,6 +19,7 @@ import {
   MIN_SEARCH_QUERY,
 } from "@/lib/constants";
 import { userLabel } from "@/lib/chat-format";
+import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { InviteLinks } from "@/components/groups/InviteLinks";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
@@ -425,6 +426,14 @@ function Body({
                         <span className="flex items-center gap-2">
                           <span className="truncate text-[14px] font-medium text-ink">{userLabel(m)}</span>
                           {isMe && <span className="text-xs text-mist">(you)</span>}
+                          {/*
+                            Two different "owner"s meet in this row, which is exactly the
+                            confusion the platform-role comment warns about: the amber chip
+                            below is the owner of THIS GROUP, the tick is the owner of the
+                            APP. Both are shown, and they are deliberately different shapes
+                            with different words so nobody reads one as the other.
+                          */}
+                          <OfficialMark id={m.userId} size={12} />
                           {(isOwnerRow || isAdminRow) && (
                             <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
                               isOwnerRow ? "bg-amber-400/15 text-amber-300" : "bg-accent/15 text-accent"

@@ -17,6 +17,7 @@ import { attachmentLabel } from "@/lib/chat-format";
 import { tokenizeMessage } from "@/lib/message-entities";
 import { LinkPreviewCards } from "./LinkPreview";
 import { Avatar } from "@/components/ui/Avatar";
+import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { MessageAttachments } from "./MessageMedia";
 import { MusicCard } from "@/components/music/MusicCard";
 import { musicFromMessage, musicLabel } from "@/lib/chat-format";
@@ -541,15 +542,29 @@ export const Bubble = React.memo(function Bubble({
           }`}
         >
           <ForwardMini />
-          Forwarded{message.forwardedFromName ? ` from ${message.forwardedFromName}` : ""}
+          <span>
+            Forwarded{message.forwardedFromName ? ` from ${message.forwardedFromName}` : ""}
+          </span>
+          {/* A forwarded copy carries the original author's standing, so the tick
+              travels with it — and stops travelling the day it is revoked. */}
+          <OfficialMark id={message.forwardedFrom} size={11} />
         </div>
       )}
       {senderName && !mine && (
         <div
-          className="mb-0.5 max-w-[92%] truncate text-[13px] font-semibold leading-tight"
+          className="mb-0.5 flex max-w-[92%] items-center gap-1 truncate text-[13px] font-semibold leading-tight"
           style={{ color: "var(--mc-name-color, " + senderNameColor(message.senderId) + ")" }}
         >
-          {senderName}
+          <span className="truncate">{senderName}</span>
+          {/*
+            The sender's name is the one place in a group where an owner's word
+            carries weight, so that is where the badge belongs — read from the same
+            cached set as the profile sheet, by id, which is why it cannot disagree
+            with it. Nothing here is authoritative: `senderId` came from a row the
+            server wrote, and the role behind the tick is re-read per request by
+            every admin route.
+          */}
+          <OfficialMark id={message.senderId} size={12} />
         </div>
       )}
       {message.replyTo && (

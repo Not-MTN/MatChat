@@ -40,6 +40,18 @@ const MusicSurface = dynamic(
   { ssr: false }
 );
 
+/**
+ * Same treatment for the staff panel, and for a sharper reason: it is the one
+ * screen in the app that only a couple of accounts will ever open, so shipping its
+ * markup to every member's first load buys nothing. `dynamic` keeps it out of the
+ * shared chunk; the panel itself still issues no request for a member (see
+ * components/admin/StaffPanel.tsx).
+ */
+const StaffPanel = dynamic(
+  () => import("@/components/admin/StaffPanel").then((m) => m.StaffPanel),
+  { ssr: false }
+);
+
 export default function ChatApp() {
   // Provided by app/(app)/layout.tsx from the already-validated server session.
   const currentUserId = useCurrentUserId();
@@ -71,6 +83,12 @@ export default function ChatApp() {
   const [discoverOpen, setDiscoverOpen] = useState(false);
   /** Music is a mode of the main pane, not a route — same pattern as opening a chat. */
   const [musicOpen, setMusicOpen] = useState(false);
+  /**
+   * Staff & permissions. Lifted to the shell rather than kept inside MenuDrawer
+   * because the drawer unmounts on close, which would take the panel with it — the
+   * same reason `settingsOpen` lives here.
+   */
+  const [staffOpen, setStaffOpen] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
@@ -275,7 +293,10 @@ export default function ChatApp() {
           setActiveChatId(null);
           setMusicOpen(true);
         }}
+        onOpenStaff={() => setStaffOpen(true)}
       />
+
+      <StaffPanel open={staffOpen} onClose={() => setStaffOpen(false)} />
 
       <SettingsModal
         open={settingsOpen}

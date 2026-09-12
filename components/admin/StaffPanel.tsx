@@ -1,0 +1,344 @@
+"use client";
+import React, { useState } from "react";
+import { toast } from "sonner";
+import { formatWhen, userLabel } from "@/lib/chat-format";
+import { useMe } from "@/lib/chat-queries";
+import { useGrantStaffRole, useStaff, type StaffRow } from "@/lib/staff";
+import {
+  can,
+  capabilitiesFor,
+  VERIFIED_ROLE,
+  normalizeRole,
+  ROLE_HINTS,
+  ROLE_LABELS,
+  PLATFORM_ROLES,
+  type PlatformRole,
+} from "@/lib/platform-roles";
+import { VerifiedTick } from "@/components/ui/VerifiedTick";
+
+/**
+ * Who holds platform power, and the only UI for changing it.
+ *
+ * ── WHO SEES WHAT ────────────────────────────────────────────────────────────
+ *   member   renders nothing and issues no request. A 403 is a correct answer but
+ *            a bad experience, and a hidden panel that still fetches is a probe.
+ *   admin    the roster and the log, read-only, plus the reason why: an account
+ *            that can hand out roles can re-appoint itself after being demoted, so
+ *            `platform.grant` stops at the owner. That sentence is shown rather
+ *            than implied — an admin who cannot find the button should learn the
+ *            rule, not assume a bug.
+ *   owner    the grant form.
+ *
+ * ── WHY THE FORM IS HANDLE-FIRST ─────────────────────────────────────────────
+ * You type `@mira`, not a UUID, because the server resolves the person from the
+ * handle (see findByUsername in lib/permissions.ts). It is also why an operator
+ * can check they picked the right person: the resolution is shown before and after
+ * the write, and a renamed account fails loudly instead of landing on whoever now
+ * holds the old id.
+ *
+ * ── WHY EVERY REFUSAL IS SHOWN VERBATIM ─────────────────────────────────────
+ * The server's reasons ("you cannot change your own role", "that account is the
+ * only owner") are the guardrails, so surfacing them exactly is the difference
+ * between an operator understanding the model and filing a bug about a dead button.
+ */
+export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const me = useMe();
+  const myRole = normalizeRole(me.data?.role);
+  const canRead = can(myRole, "staff.read");
+  const canGrant = can(myRole, "platform.grant");
+
+  // Gated on the caller's own role, so a member never fires a request that can
+  // only be refused. This is also why nothing below re-checks `canRead` — the
+  // early return IS the check, and the server still enforces it independently.
+  const roster = useStaff(open && canRead);
+  const grant = useGrantStaffRole();
+
+  const [handle, setHandle] = useState("");
+  const [role, setRole] = useState<PlatformRole>("curator");
+  const [note, setNote] = useState("");
+
+  if (!open || !canRead) return null;
+
+  const staff = roster.data?.staff ?? [];
+  const log = roster.data?.log ?? [];
+  const target = handle.trim().replace(/^@+/, "");
+
+  const submit = async (next: PlatformRole) => {
+    if (!target) return;
+    try {
+      const res = await grant.mutateAsync({
+        username: target,
+        role: next,
+        note: note.trim() || undefined,
+      });
+      const who = `@${target}`;
+      toast.success(
+        res.changed
+          ? next === "member"
+            ? `Revoked ${who}'s platform role.`
+            : `${who} is now ${ROLE_LABELS[next].toLowerCase()}.`
+          : `${who} already held that role.`
+      );
+      if (next !== "member") {
+        setHandle("");
+        setNote("");
+      }
+    } catch (err) {
+      // The server's own sentence, not a generic "something went wrong": every
+      // refusal here is a rule the operator needs to read.
+      toast.error((err as Error)?.message || "Couldn't change that role.");
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60]" data-staff-panel="">
+      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Staff and permissions"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line bg-pop shadow-modal sm:bottom-auto sm:top-1/2 sm:max-h-[min(760px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
+      >
+        <div className="flex items-center gap-2 border-b border-line px-4 py-3">
+          <h2 className="min-w-0 flex-1 text-[15px] font-bold text-ink">Staff &amp; permissions</h2>
+          <span className="rounded-full bg-inset px-2 py-0.5 text-[11px] font-semibold text-mist">
+            You: {ROLE_LABELS[myRole]}
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist transition-colors hover:bg-hover hover:text-ink"
+          >
+            Close
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          {!canGrant ? (
+            <p className="mb-3 rounded-xl bg-inset px-3 py-2 text-[12px] leading-relaxed text-mist">
+              Admins see the roster but cannot change it — only the owner can grant or revoke roles,
+              so a single compromised admin can&rsquo;t re-appoint itself.
+            </p>
+          ) : null}
+
+          {canGrant ? (
+            <section className="mb-4" data-grant-form="">
+              <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-fog">
+                Give someone a role
+              </h3>
+              <label className="mb-2 block">
+                <span className="mb-1 block text-[11px] font-semibold text-mist">Their @handle</span>
+                <input
+                  className="mc-input w-full text-[13px]"
+                  value={handle}
+                  onChange={(e) => setHandle(e.target.value)}
+                  placeholder="@username"
+                  autoCapitalize="none"
+                  autoComplete="off"
+                  spellCheck={false}
+                  data-grant-handle=""
+                />
+              </label>
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {(["curator", "admin", "owner"] as PlatformRole[]).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setRole(r)}
+                    aria-pressed={role === r}
+                    data-grant-role={r}
+                    className={`rounded-full px-3 py-1.5 text-[12px] font-bold transition-colors ${
+                      role === r ? "bg-accent text-white" : "bg-inset text-mist hover:bg-hover hover:text-ink"
+                    }`}
+                  >
+                    {ROLE_LABELS[r]}
+                  </button>
+                ))}
+              </div>
+              <p className="mb-2 text-[11px] leading-relaxed text-fog">{ROLE_HINTS[role]}</p>
+              <label className="mb-2 block">
+                <span className="mb-1 block text-[11px] font-semibold text-mist">
+                  Why (optional — goes in the audit log)
+                </span>
+                <input
+                  className="mc-input w-full text-[13px]"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value.slice(0, 300))}
+                  placeholder="e.g. curating the launch catalog"
+                  maxLength={300}
+                  data-grant-note=""
+                />
+              </label>
+              <button
+                type="button"
+                disabled={!target || grant.isPending}
+                onClick={() => void submit(role)}
+                className="h-9 w-full rounded-full bg-accent text-[13px] font-bold text-white transition-opacity disabled:opacity-40"
+                data-grant-submit=""
+              >
+                {grant.isPending ? "Saving…" : `Make ${ROLE_LABELS[role].toLowerCase()}`}
+              </button>
+            </section>
+          ) : null}
+
+          <section className="mb-4">
+            <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-fog">
+              Who has power ({staff.length})
+            </h3>
+            {roster.isPending ? (
+              <p className="text-[12px] text-fog">Loading…</p>
+            ) : staff.length === 0 ? (
+              <p className="text-[12px] text-fog">Nobody yet.</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {staff.map((row) => (
+                  <StaffRowView
+                    key={row.id}
+                    row={row}
+                    canGrant={canGrant}
+                    isMe={row.username === me.data?.username}
+                    busy={grant.isPending}
+                    onSetRole={(next) => void submitFor(row, next)}
+                  />
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="mb-4">
+            <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-fog">The ladder</h3>
+            <ul className="space-y-1">
+              {PLATFORM_ROLES.map((r) => (
+                <li key={r} className="text-[11px] leading-relaxed text-mist">
+                  <span className="font-bold text-ink">{ROLE_LABELS[r]}</span> — {ROLE_HINTS[r]}
+                  {capabilitiesFor(r).length ? (
+                    <span className="text-fog"> ({capabilitiesFor(r).join(", ")})</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          {log.length > 0 ? (
+            <section>
+              <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-fog">
+                Recent changes
+              </h3>
+              <ul className="space-y-1">
+                {log.slice(0, 12).map((g) => (
+                  <li key={g.id} className="text-[11px] leading-relaxed text-fog" data-grant-log-row="">
+                    <span className="text-mist">
+                      {g.actorUsername ? `@${g.actorUsername}` : "the deployment"}{" "}
+                      {g.action === "revoke" ? "revoked" : g.action === "bootstrap" ? "bootstrapped" : "granted"}{" "}
+                      <span className="font-semibold text-ink">{ROLE_LABELS[normalizeRole(g.role)]}</span> for{" "}
+                      <span className="font-semibold text-ink">@{g.targetUsername}</span>
+                    </span>{" "}
+                    · {formatWhen(g.createdAt)}
+                    {g.note ? <span className="block italic">“{g.note}”</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+
+  /** A row's own change/revoke, so the handle the server resolves is the row's. */
+  async function submitFor(row: StaffRow, next: PlatformRole) {
+    try {
+      const res = await grant.mutateAsync({ username: row.username, role: next });
+      toast.success(
+        res.changed
+          ? next === "member"
+            ? `Revoked @${row.username}'s role.`
+            : `@${row.username} is now ${ROLE_LABELS[next].toLowerCase()}.`
+          : `@${row.username} already held that role.`
+      );
+    } catch (err) {
+      toast.error((err as Error)?.message || "Couldn't change that role.");
+    }
+  }
+}
+
+/**
+ * One staff member. The row's buttons are rendered only for a caller who may use
+ * them, and a self-row has none at all — the server refuses a self-edit, so a
+ * button that is guaranteed to fail is a worse interface than no button.
+ */
+function StaffRowView({
+  row,
+  canGrant,
+  isMe,
+  busy,
+  onSetRole,
+}: {
+  row: StaffRow;
+  canGrant: boolean;
+  isMe: boolean;
+  busy: boolean;
+  onSetRole: (next: PlatformRole) => void;
+}) {
+  return (
+    <li
+      className="flex items-center gap-2 rounded-xl bg-inset px-3 py-2"
+      data-staff-row={row.username}
+      data-staff-role={row.role}
+    >
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center gap-1 truncate text-[13px] font-semibold text-ink">
+          {userLabel({ name: row.name, displayName: row.name, username: row.username })}
+          {/* The tick comes from the same constant the server query filters on, so
+              a badge in this list can never disagree with a badge in a chat. */}
+          {row.role === VERIFIED_ROLE ? <VerifiedTick size={13} /> : null}
+        </p>
+        <p className="truncate text-[11px] text-fog">
+          @{row.username} · {ROLE_LABELS[row.role]}
+          {row.since ? ` · since ${formatWhen(row.since)}` : ""}
+          {row.grantedBy ? ` · by ${row.grantedBy}` : ""}
+        </p>
+      </div>
+      {canGrant && !isMe ? (
+        <div className="flex shrink-0 items-center gap-1">
+          {row.role !== "curator" ? (
+            <MiniButton disabled={busy} onClick={() => onSetRole("curator")} label="Curator" />
+          ) : null}
+          {row.role !== "admin" ? (
+            <MiniButton disabled={busy} onClick={() => onSetRole("admin")} label="Admin" />
+          ) : null}
+          {row.role !== "owner" ? (
+            <MiniButton disabled={busy} onClick={() => onSetRole("owner")} label="Owner" />
+          ) : null}
+          <MiniButton disabled={busy} onClick={() => onSetRole("member")} label="Remove" danger />
+        </div>
+      ) : null}
+      {isMe ? <span className="shrink-0 text-[11px] font-semibold text-fog">you</span> : null}
+    </li>
+  );
+}
+
+function MiniButton({
+  onClick,
+  label,
+  disabled,
+  danger,
+}: {
+  onClick: () => void;
+  label: string;
+  disabled?: boolean;
+  danger?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`rounded-full px-2 py-1 text-[11px] font-bold transition-colors disabled:opacity-40 ${
+        danger ? "text-danger hover:bg-hover" : "text-mist hover:bg-hover hover:text-ink"
+      }`}
+    >
+      {label}
+    </button>
+  );
+}

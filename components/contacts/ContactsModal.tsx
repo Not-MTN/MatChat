@@ -14,6 +14,7 @@ import {
 import type { ContactSummary } from "@/lib/chat-format";
 import { MIN_SEARCH_QUERY } from "@/lib/constants";
 import { presenceLabel, userLabel } from "@/lib/chat-format";
+import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 
@@ -253,6 +254,7 @@ function Body({
                     >
                       <span className="block truncate text-[14px] font-medium text-ink">
                         {c.nickname || userLabel(c)}
+                        <OfficialMark id={c.userId} size={12} />
                         {c.nickname && c.nickname !== userLabel(c) ? (
                           <span className="ml-1.5 text-xs font-normal text-fog">{userLabel(c)}</span>
                         ) : null}
@@ -366,7 +368,10 @@ function FindPeople({
                 >
                   <Avatar label={userLabel(u)} src={u.image} size={36} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[14px] text-ink">{userLabel(u)}</span>
+                    <span className="flex items-center gap-1 truncate text-[14px] text-ink">
+                      {userLabel(u)}
+                      <OfficialMark id={u.id} size={12} />
+                    </span>
                     <span className="block truncate text-xs text-mist">@{u.username}</span>
                   </span>
                   <span className="rounded-full bg-accent px-3 py-1 text-xs font-semibold text-white">

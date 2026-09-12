@@ -65,25 +65,29 @@ Re-reporting becomes possible again the moment a report is closed.
 
 ## Becoming an admin
 
-There is no in-app promotion, and no request path that can write the column:
-`users.platform_role` is read by exactly one query (`isAdmin`) and is absent from
-every insert, update and validation schema in the server tree — `verify.ts` §37
-scans for writers so that stays true. Promotion is a statement you run against your
-own database:
+There is a ladder now — `owner` > `admin` > `curator` > `member`, in
+[`ADMIN_ROLES.md`](ADMIN_ROLES.md) — and the reports queue is *not* one of its
+capabilities yet, because this tree has no queue route to attach it to. What that
+doc changes for the argument made here is narrow but real: promotion used to be
+"nothing in the app can write this column, ever", and it is now "exactly one guarded
+function can write it, and only an owner can pull that lever".
 
-```sql
-UPDATE users SET platform_role = 'admin' WHERE email = 'you@example.com';
-```
+The cost is still paid on purpose. An "admin" role that any account can acquire — or
+that a validation oversight quietly makes self-serviceable through the profile PATCH
+— is a role that reads other people's reported messages within minutes of shipping.
+So the guards are in `setPlatformRole` rather than in a route, and `verify.ts` §43
+scans the server tree for any other writer of `users.platform_role` and fails the
+build when one appears. The three doors are: the owner-only grant route, the
+operator bootstrap (`MATCHAT_OWNER_USERNAMES`), and `scripts/admin.ts`. The demo
+seed is a fourth, and it is in-memory only.
 
-That is a deliberate cost. An "admin" role that any account can acquire — or that a
-validation oversight quietly makes self-serviceable through the profile PATCH — is a
-role that reads other people's reported messages within minutes of shipping.
-
-The role is also never *displayed* to other users: `getSelfProfile` returns it so the
-security panel knows whether to render the queue, and the profile read that
+The role is still never *displayed* to other users: `getSelfProfile` returns it so
+the security panel knows whether to render the queue, and the profile read that
 strangers use deliberately does not select it. Otherwise the operator list becomes
 public data and the first thing a harasser does is report the people who can see
-them.
+them. The one exception is deliberate and total: the **owner** wears a public tick,
+because that badge is a claim the deployment makes about itself, and it stops at
+exactly one rung — see "The official tick" in [`ADMIN_ROLES.md`](ADMIN_ROLES.md).
 
 ## What MatChat cannot do here, and why there is no button for it
 
@@ -132,8 +136,9 @@ normal account-deletion path, which does work and does cascade).
   stacking tickets; queue `openCount` and reporter label; snapshot bounds, including
   a scan that the keys it returns contain no storage key, no signed URL and no file
   path; a missing target degrades to `{ exists: false }`; single-flight
-  disposition; re-report after close; the `platform_role` writer scan over every
-  server file; the profile schema dropping role keys.
+  disposition; re-report after close; the profile schema dropping role keys. The
+  `platform_role` writer scan lives in §43 now, next to the ladder that made a
+  second (guarded) write path exist.
 - `verify:ui` §32 — in a DOM, driving the real components: the fixed reason list,
   nothing pre-selected and Send inert until something is; the note trimmed and the
   exact target id filed; the sheet closing on success and showing no outcome; for a

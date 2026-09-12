@@ -274,6 +274,13 @@ export const LIMITS = {
   musicAdminOp: { windowSeconds: 60, max: 60 },
   /** AI playlist generation — an outbound model call per request. */
   musicAiOp: { windowSeconds: 60, max: 6 },
+  /**
+   * Handing out or taking back a platform role. Low ceiling on purpose: nobody
+   * legitimately promotes a dozen people a minute, and this is the one write in
+   * the app that makes another account powerful. See `securityOp`, which this
+   * fails closed alongside.
+   */
+  platformGrant: { windowSeconds: 60, max: 8 },
 } as const satisfies Record<string, LimitRule>;
 
 export type LimitName = keyof typeof LIMITS;
@@ -302,6 +309,10 @@ export const CREDENTIAL_LIMITS = new Set<LimitName>([
   // A recovery code IS a second factor, so metering it is the control, not a
   // courtesy: it must not be the way around the thing it recovers.
   "twoStepRecover",
+  // Granting a platform role is the write that makes another account powerful, so
+  // an unreachable counter must not wave it through: the operator retries in a
+  // minute, whereas the one unmetered request an attacker gets is a co-owner.
+  "platformGrant",
 ]);
 
 /** True when a failed counter lookup must block the request. */

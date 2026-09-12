@@ -121,6 +121,10 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
 - **GIFs**: trending + search via GIPHY or Tenor when `GIPHY_API_KEY` /
   `TENOR_API_KEY` is set (see [`docs/GIF_SETUP.md`](docs/GIF_SETUP.md)); otherwise a curated "famous GIFs" grid. Keys stay
   server-side (`/api/gifs`), and the tab remembers your most-used GIFs
+- **Staff & permissions**: a role ladder (owner → admin → curator) with an
+  auditable grant trail, an owner-only panel, an env-var bootstrap for the first
+  owner, and a public **official tick** worn by the owner alone
+  ([`docs/ADMIN_ROLES.md`](docs/ADMIN_ROLES.md))
 - **Music**: an **admin-curated catalog** — platform admins upload songs with
   required name/artist/album/cover metadata, build playlists, and the **AI**
   (any OpenAI-compatible key, or a labelled offline fallback) generates mood
@@ -181,7 +185,8 @@ Everything an operator needs, in `docs/`:
 | [`FILE_STORAGE_SETUP.md`](docs/FILE_STORAGE_SETUP.md) | Backends, the **bucket CORS rule** direct uploads need, and what happens when no object store is configured |
 | [`OBSERVABILITY.md`](docs/OBSERVABILITY.md) | Log format, `MATCHAT_LOG_LEVEL`, how `requestId` correlation is bound, what the logger refuses to print, and how to read the in-process counters |
 | [`JOB_SCHEDULING.md`](docs/JOB_SCHEDULING.md) | Both scheduled jobs (cleanup, scheduled-send delivery) on Vercel, containers and locally; the lease, the status codes, and how to tell each one is actually running |
-| [`MODERATION.md`](docs/MODERATION.md) | What a report contains, what an operator is shown and logged, how an account becomes an admin, and the enforcement MatChat deliberately does not fake |
+| [`MODERATION.md`](docs/MODERATION.md) | What a report contains, what an operator is shown and logged, and the enforcement MatChat deliberately does not fake |
+| [`ADMIN_ROLES.md`](docs/ADMIN_ROLES.md) | The owner / admin / curator ladder, how the first owner is bootstrapped, how roles are granted and audited, and what the official tick does and does not mean |
 | [`PUSH_NOTIFICATIONS_SETUP.md`](docs/PUSH_NOTIFICATIONS_SETUP.md) | VAPID keys and how delivery is tracked |
 | [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
 | [`MUSIC.md`](docs/MUSIC.md) | Free music player: providers, zero-cost rules, and what works on iOS / Android / desktop |

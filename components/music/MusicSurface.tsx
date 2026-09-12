@@ -31,6 +31,7 @@ import { Artwork } from "./MiniPlayerBar";
 import { ArrowBack } from "@/components/chat/icons";
 import { ShareTrackToChat } from "./ShareTrackToChat";
 import { AdminMusicSheet } from "./AdminMusicSheet";
+import { StaffPanel } from "@/components/admin/StaffPanel";
 import { NewPlaylistDialog, PlaylistSheet } from "./PlaylistSheet";
 import { useCurrentUserId } from "@/lib/current-user";
 
@@ -60,6 +61,14 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
 
   const access = useMusicAccess();
   const isAdmin = !!access.data?.admin;
+  /**
+   * Who may open the staff panel from here. Read off the capability list the
+   * access endpoint returns (which is derived from the same table the routes
+   * enforce) rather than from a role string, so this button and the API behind it
+   * cannot disagree about what "admin" means.
+   */
+  const maySeeStaff = !!access.data?.capabilities.includes("staff.read");
+  const [staffOpen, setStaffOpen] = useState(false);
 
   if (openPlaylistId) {
     return (
@@ -91,6 +100,17 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
                 : "Your library"}
             </p>
           </div>
+          {maySeeStaff ? (
+            <button
+              type="button"
+              onClick={() => setStaffOpen(true)}
+              data-music-staff-button=""
+              className="flex h-8 items-center gap-1 rounded-full bg-inset px-3 text-[12px] font-bold text-mist transition-colors hover:bg-hover hover:text-ink"
+            >
+              <ShieldGlyph />
+              Team
+            </button>
+          ) : null}
           {isAdmin ? (
             <button
               type="button"
@@ -131,6 +151,12 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
         currentUserId={currentUserId}
       />
       <AdminMusicSheet open={adminOpen} onClose={() => setAdminOpen(false)} />
+      {/*
+        Team management lives here as well as in the app menu because this is where
+        the question gets asked: an admin looking at the catalog, wondering who else
+        may add to it. Same component, so the two entry points cannot drift.
+      */}
+      <StaffPanel open={staffOpen} onClose={() => setStaffOpen(false)} />
       <NewPlaylistDialog
         open={newPlOpen}
         onClose={() => setNewPlOpen(false)}
@@ -1031,6 +1057,15 @@ function ShareMini() {
     </svg>
   );
 }
+function ShieldGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <path d="M12 3.2l7 2.6v5.4c0 4.3-2.9 7.7-7 9.6-4.1-1.9-7-5.3-7-9.6V5.8l7-2.6z" strokeLinejoin="round" />
+      <path d="M9 12.2l2.1 2.1L15.2 10" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 function PlusGlyph() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">

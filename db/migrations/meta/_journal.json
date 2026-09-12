@@ -253,6 +253,13 @@
       "when": 1789198535497,
       "tag": "0035_music_catalog",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1789213326984,
+      "tag": "0036_platform_grants",
+      "breakpoints": true
     }
   ]
 }

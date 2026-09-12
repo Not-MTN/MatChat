@@ -1,0 +1,342 @@
+/**
+ * Platform authority — the database half.
+ *
+ * The vocabulary (roles, capabilities, who-can-do-what) lives in
+ * lib/platform-roles.ts so the browser can render the same truth without drizzle in
+ * its bundle. This file is the only thing that READS or WRITES `users.platform_role`
+ * on the server, which is the property the whole design depends on:
+ *
+ *   • one read path  → every gate asks the database now, not a cached session claim,
+ *                      so a revocation lands on the next request rather than after
+ *                      the next sign-in;
+ *   • one write path → `setPlatformRole`, whose guards (owner-only, no self-edits,
+ *                      never the last owner, always an audit row) therefore cannot be
+ *                      skipped by writing a route that forgets to copy them.
+ *
+ * verify.ts §43 scans the server tree for writers of the column and fails the build
+ * when a second door appears — the scan is the reason "only one writer" stays true
+ * after the fifth person edits this area, rather than a claim in a comment.
+ *
+ * Note the axis this does NOT cover: `chat_participants.role` (owner/admin/member
+ * inside one group) is a different kind of authority and lives in lib/queries.ts.
+ * Conflating them is how "group admin" quietly becomes "site admin".
+ */
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import type { Db } from "@/lib/db";
+import { platformGrants, users } from "@/db/schema";
+import {
+  can,
+  isGrantableRole,
+  normalizeRole,
+  VERIFIED_ROLE,
+  type Capability,
+  type PlatformRole,
+} from "./platform-roles";
+
+// The pure half, re-exported: server callers import from here, client callers from
+// lib/platform-roles.ts, and neither can end up with a stale copy of the table.
+export * from "./platform-roles";
+
+/* ── Reading a role ────────────────────────────────────────────────────────── */
+
+/**
+ * The account's platform role, read fresh. A miss is a member: an account that
+ * does not exist cannot hold power, and "member" is the answer that keeps every
+ * caller from having to null-check authority.
+ */
+export async function getPlatformRole(db: Db, userId: string): Promise<PlatformRole> {
+  const [row] = await db
+    .select({ platformRole: users.platformRole })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return normalizeRole(row?.platformRole);
+}
+
+export async function hasCapability(db: Db, userId: string, capability: Capability): Promise<boolean> {
+  return can(await getPlatformRole(db, userId), capability);
+}
+
+/**
+ * The bulk form, for a read path that will render N names and needs to know which
+ * are ticked. One query, not N — the same reasoning as every other list read in
+ * lib/queries.ts.
+ */
+export async function verifiedIdSet(db: Db, ids: readonly string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const rows = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(inArray(users.id, ids), eq(users.platformRole, VERIFIED_ROLE)));
+  return new Set(rows.map((r) => r.id));
+}
+
+/**
+ * Every ticked account — the source of the public badge and of nothing else. It is
+ * intentionally narrower than the roster: the tick is display data, so this is the
+ * one query whose result is safe on an unauthenticated-ish read path, and it can
+ * only ever return owners.
+ */
+export async function verifiedAccounts(db: Db): Promise<{ id: string; username: string }[]> {
+  return db
+    .select({ id: users.id, username: users.username })
+    .from(users)
+    .where(eq(users.platformRole, VERIFIED_ROLE))
+    .orderBy(users.username);
+}
+
+/* ── Finding a target by handle ────────────────────────────────────────────── */
+
+export type StaffTarget = {
+  id: string;
+  username: string;
+  name: string | null;
+  role: PlatformRole;
+};
+
+/**
+ * Resolve a `@handle` to an account. Accepts the leading "@" because that is what
+ * a person copies out of a chat.
+ *
+ * Case: usernames are stored exactly as registered (`[a-zA-Z0-9_.]`, so "Matin"
+ * and "matin" are different handles), which means the friendly thing — looking up
+ * "@Matin", typed by hand into a panel — is not the same as the indexed thing. So
+ * the unique index is tried first and a case-folded read is the fallback, never a
+ * replacement: an exact hit always wins, so a second "matin" cannot shadow "Matin".
+ */
+export async function findByUsername(db: Db, username: string): Promise<StaffTarget | null> {
+  const clean = username.trim().replace(/^@+/, "");
+  if (!clean) return null;
+  const select = { id: users.id, username: users.username, name: users.name, platformRole: users.platformRole };
+
+  const [exact] = await db.select(select).from(users).where(eq(users.username, clean)).limit(1);
+  if (exact) return toTarget(exact);
+
+  // The fallback has to run on a miss regardless of how the handle is cased: the
+  // mismatch can live on either side ("@Matin" typed against a stored `matin`, or
+  // the reverse), and testing the QUERY for capitals only catches half of it. The
+  // cost is a seq scan on a miss, which is why this is reached only from a
+  // rate-limited, owner-only panel and a once-per-boot bootstrap — never from a
+  // hot path. A `lower(username)` expression index was the alternative and is
+  // deliberately absent: a UNIQUE one would forbid "Matin" and "matin" from
+  // coexisting, which is a registration rule, not a lookup trick.
+  const [loose] = await db
+    .select(select)
+    .from(users)
+    .where(sql`lower(${users.username}) = lower(${clean})`)
+    .limit(1);
+  return loose ? toTarget(loose) : null;
+}
+
+function toTarget(row: {
+  id: string;
+  username: string;
+  name: string | null;
+  platformRole: string | null;
+}): StaffTarget {
+  return { id: row.id, username: row.username, name: row.name, role: normalizeRole(row.platformRole) };
+}
+
+/* ── The only writer ─────────────────────────────────────────────────────────── */
+
+export type GrantFailure =
+  /** Unknown @handle, or the handle changed between the panel loading and submitting. */
+  | "unknown-target"
+  /** The actor's session is valid but their role no longer grants `platform.grant`. */
+  | "forbidden"
+  /** Somebody tried to change their own role. */
+  | "no-self-edit"
+  /** Already holds exactly that role — a no-op, reported as such rather than written. */
+  | "unchanged"
+  /** Would leave the deployment with no owner at all. */
+  | "last-owner"
+  /** `member` is not a grantable rung, so it cannot be typoed into an upgrade. */
+  | "not-a-staff-role";
+
+export type GrantOutcome = { ok: true; role: PlatformRole; changed: boolean } | { ok: false; reason: GrantFailure };
+
+/**
+ * The ONLY function in the server tree that writes `users.platform_role`.
+ *
+ * Everything below is about one failure mode: a role system whose only control is a
+ * button is one CSRF, one leaked cookie, or one over-permissive route away from
+ * being anybody's. So the guards live here rather than in the route — a route can be
+ * refactored by someone who did not read this comment, this cannot be reached
+ * without passing them.
+ *
+ *   • the actor must hold `platform.grant`, re-read from the database right now,
+ *     not from a session claim or from whatever the client believes;
+ *   • nobody edits their own role. One rule, two holes closed: an owner cannot
+ *     demote themselves out of the last owner (lockout), and cannot step down to
+ *     member as a shortcut around the guards (a hidden path back in);
+ *   • the last owner cannot be demoted or removed by ANYBODY, so a deployment can
+ *     never lose the ability to manage itself;
+ *   • every change appends a `platform_grants` row naming its author. `changed:
+ *     false` writes nothing: a log of no-ops buries the rows that matter.
+ */
+export async function setPlatformRole(
+  db: Db,
+  opts: {
+    /** Who is asking. Null only for the operator bootstrap, which has no human author. */
+    actorId: string | null;
+    targetUsername: string;
+    role: PlatformRole;
+    action?: "grant" | "revoke" | "bootstrap";
+    note?: string | null;
+    /**
+     * Skip the actor-role check. ONLY the bootstrap may set this, and it says so at
+     * its call site: the bootstrap exists for the moment when no owner exists yet,
+     * so the check it would perform is "is the deployment owner the owner" — the
+     * very thing it is there to fix. It promotes and can never demote.
+     */
+    assumeOperator?: boolean;
+  }
+): Promise<GrantOutcome> {
+  const target = await findByUsername(db, opts.targetUsername);
+  if (!target) return { ok: false, reason: "unknown-target" };
+
+  const action = opts.action ?? "grant";
+  const desired: PlatformRole = action === "revoke" ? "member" : opts.role;
+  if (action === "grant" && !isGrantableRole(desired)) {
+    return { ok: false, reason: "not-a-staff-role" };
+  }
+
+  if (opts.actorId && opts.actorId === target.id) return { ok: false, reason: "no-self-edit" };
+
+  if (!opts.assumeOperator) {
+    if (!opts.actorId) return { ok: false, reason: "forbidden" };
+    if (!can(await getPlatformRole(db, opts.actorId), "platform.grant")) {
+      return { ok: false, reason: "forbidden" };
+    }
+  }
+
+  // Never strand the deployment without somebody who can manage roles.
+  if (target.role === "owner" && desired !== "owner") {
+    if ((await countOwners(db)) <= 1) return { ok: false, reason: "last-owner" };
+  }
+
+  if (target.role === desired) return { ok: true, role: desired, changed: false };
+
+  await db.update(users).set({ platformRole: desired }).where(eq(users.id, target.id));
+  await db.insert(platformGrants).values({
+    actorId: opts.actorId,
+    targetId: target.id,
+    targetUsername: target.username,
+    role: desired,
+    action,
+    note: opts.note?.trim().slice(0, 300) || null,
+  });
+
+  return { ok: true, role: desired, changed: true };
+}
+
+export async function countOwners(db: Db): Promise<number> {
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(users)
+    .where(eq(users.platformRole, VERIFIED_ROLE));
+  return Number(row?.n ?? 0);
+}
+
+/* ── The staff roster and its history ──────────────────────────────────────── */
+
+export type StaffRow = StaffTarget & {
+  /** When the target last acquired their current role; null if never granted in-app. */
+  since: string | null;
+  /** Who granted it, by handle; "deployment" for a bootstrap row. */
+  grantedBy: string | null;
+};
+
+/**
+ * Every account holding a staff role.
+ *
+ * The caller must have `staff.read` — this does NOT filter by who is asking,
+ * because it returns a roster, and a roster must never be reconstructible from a
+ * public endpoint. See `verifiedAccounts` for the deliberately-public slice.
+ */
+export async function listStaff(db: Db): Promise<StaffRow[]> {
+  const rows = await db
+    .select({
+      id: users.id,
+      username: users.username,
+      name: users.name,
+      platformRole: users.platformRole,
+    })
+    .from(users)
+    .where(sql`${users.platformRole} <> 'member'`)
+    .orderBy(desc(users.platformRole), users.username);
+  if (rows.length === 0) return [];
+
+  // Newest grant per target, in one query rather than one lookup per staff member.
+  // The actor's handle comes from a LEFT JOIN, not a correlated subquery: a
+  // subquery here silently returns nothing once the actor has renamed themselves,
+  // and "we cannot tell who did this" is exactly the question the table exists to
+  // answer. The join follows the current row, so the log stays readable.
+  const grants = await db
+    .selectDistinctOn([platformGrants.targetId], {
+      targetId: platformGrants.targetId,
+      role: platformGrants.role,
+      action: platformGrants.action,
+      actorUsername: users.username,
+      createdAt: platformGrants.createdAt,
+    })
+    .from(platformGrants)
+    .leftJoin(users, eq(users.id, platformGrants.actorId))
+    .where(inArray(platformGrants.targetId, rows.map((r) => r.id)))
+    .orderBy(platformGrants.targetId, desc(platformGrants.createdAt));
+  const byTarget = new Map(grants.map((g) => [g.targetId, g]));
+
+  return rows.map((r) => {
+    const role = normalizeRole(r.platformRole);
+    const g = byTarget.get(r.id);
+    // A grant row only counts when it describes the role they hold *now*, or
+    // "since" becomes a date from somebody's previous job title.
+    const current = g && g.action !== "revoke" && g.role === role ? g : undefined;
+    return {
+      id: r.id,
+      username: r.username,
+      name: r.name,
+      role,
+      since: current ? current.createdAt.toISOString() : null,
+      grantedBy: current ? (current.actorUsername ?? "deployment") : null,
+    };
+  });
+}
+
+export type GrantLogRow = {
+  id: string;
+  action: string;
+  role: string;
+  targetUsername: string;
+  actorUsername: string | null;
+  note: string | null;
+  createdAt: string;
+};
+
+/** The tail of the audit log — how a change gets explained after the fact. */
+export async function listGrants(db: Db, limit = 50): Promise<GrantLogRow[]> {
+  const rows = await db
+    .select({
+      id: platformGrants.id,
+      action: platformGrants.action,
+      role: platformGrants.role,
+      targetUsername: platformGrants.targetUsername,
+      note: platformGrants.note,
+      createdAt: platformGrants.createdAt,
+      actorUsername: users.username,
+    })
+    .from(platformGrants)
+    // See listStaff: a join, so a renamed operator is still readable in the log.
+    .leftJoin(users, eq(users.id, platformGrants.actorId))
+    .orderBy(desc(platformGrants.createdAt))
+    .limit(Math.min(Math.max(1, limit), 200));
+  return rows.map((r) => ({
+    id: r.id,
+    action: r.action,
+    role: r.role,
+    targetUsername: r.targetUsername,
+    actorUsername: r.actorUsername ?? null,
+    note: r.note,
+    createdAt: r.createdAt.toISOString(),
+  }));
+}

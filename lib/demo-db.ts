@@ -38,13 +38,23 @@ interface SeedUser {
   website?: string;
   online?: boolean;
   lastSeenMinAgo?: number;
+  /**
+   * Platform role, seeded on the row. Every value here except `matin` is
+   * deliberately a *lower* rung than owner, so the demo shows the ladder instead
+   * of a room where everybody has every permission: `demo` can manage the music
+   * library and read the staff roster but cannot grant (that is the owner's
+   * alone), `lina` may touch music only. Sign in as `matin` to see the grant
+   * controls, and the tick, from the other side of the counter.
+   */
+  platformRole?: "member" | "curator" | "admin" | "owner";
 }
 
 const PEOPLE: SeedUser[] = [
-  { email: "demo@matchat.app", username: "demo", name: "demo", displayName: "Demo User", bio: "Your demo account — say hi and try the redesign!", status: "Building MatChat ✨", pronouns: "they/them", location: "Helsinki, Finland", website: "https://matchat.app", online: true },
+  { email: "demo@matchat.app", username: "demo", name: "demo", displayName: "Demo User", bio: "Your demo account — say hi and try the redesign!", status: "Building MatChat ✨", pronouns: "they/them", location: "Helsinki, Finland", website: "https://matchat.app", online: true, platformRole: "admin" },
+  { email: "matin@matchat.app", username: "matin", name: "matin", displayName: "Matin", bio: "I build MatChat. Ping me if something is broken.", status: "Shipping 🚀", location: "Frankfurt am Main, Germany", website: "https://matchat.app", online: true, platformRole: "owner" },
   { email: "mira@example.com", username: "mira", name: "mira", displayName: "Mira Patel", bio: "Product designer ✨ Let's make the web feel friendly.", pronouns: "she/her", location: "Lisbon, Portugal", online: true },
   { email: "kenji@example.com", username: "kenji", name: "kenji", displayName: "Kenji Nakamura", bio: "Coffee, code & cameras ☕📷", location: "Tokyo, Japan" },
-  { email: "lina@example.com", username: "lina", name: "lina", displayName: "Lina Haddad", bio: "Music lover 🎧 building things on the internet.", pronouns: "she/her", location: "Beirut, Lebanon", lastSeenMinAgo: 2 },
+  { email: "lina@example.com", username: "lina", name: "lina", displayName: "Lina Haddad", bio: "Music lover 🎧 building things on the internet.", pronouns: "she/her", location: "Beirut, Lebanon", lastSeenMinAgo: 2, platformRole: "curator" },
   { email: "theo@example.com", username: "theo", name: "theo", displayName: "Theo Bennett", bio: "Full-stack dev. Always shipping.", pronouns: "he/him", location: "London, UK", lastSeenMinAgo: 45 },
   { email: "nora@example.com", username: "nora", name: "nora", displayName: "Nora Almeida", bio: "Photographer 📸 Learning something new every day.", pronouns: "she/her", location: "São Paulo, Brazil", lastSeenMinAgo: 60 * 26 },
 ];
@@ -57,6 +67,14 @@ interface SeedChat {
 }
 
 const CHATS: SeedChat[] = [
+  {
+    with: "matin",
+    lines: [
+      { by: "them", text: "Permissions are wired up now — you can manage the music library from your account.", minutesAgo: 26 },
+      { by: "demo", text: "Nice. The tick next to your name is new too, right?", minutesAgo: 24 },
+      { by: "them", text: "Yes — owner only, on purpose. Granting roles stays with me.", minutesAgo: 22 },
+    ],
+  },
   {
     with: "mira",
     lines: [
@@ -151,9 +169,12 @@ export async function bootstrapDemo(): Promise<unknown> {
     await raw
       .update(schema.users)
       .set({
-        // The demo account owns the music catalog — it is the "admin" whose
-        // Manage sheet (upload songs, playlists, AI mixes) is demonstrable.
-        platformRole: p.username === "demo" ? "admin" : "member",
+        // The demo's staff roles (see SeedUser.platformRole for who gets what and
+        // why). `platform_role` has no in-app write path for ordinary accounts —
+        // this seed is one of the two doors that may set it, the other being the
+        // operator bootstrap — so a demo that wants to show the ladder has to say
+        // so here rather than through a route.
+        platformRole: p.platformRole ?? "member",
         isOnline: !!p.online,
         lastSeen: p.lastSeenMinAgo
           ? new Date(now - p.lastSeenMinAgo * 60_000)

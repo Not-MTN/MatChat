@@ -5,6 +5,8 @@ import { signOut } from "@/lib/auth-client";
 import { useMe } from "@/lib/chat-queries";
 import { userLabel } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
+import { OfficialMark } from "@/components/ui/VerifiedTick";
+import { can, normalizeRole } from "@/lib/platform-roles";
 
 /**
  * The "main menu" drawer opened from the hamburger button — Telegram-style:
@@ -22,6 +24,7 @@ export function MenuDrawer({
   onOpenContacts,
   onOpenDiscover,
   onOpenMusic,
+  onOpenStaff,
 }: {
   open: boolean;
   onClose: () => void;
@@ -33,9 +36,16 @@ export function MenuDrawer({
   onOpenContacts?: () => void;
   onOpenDiscover?: () => void;
   onOpenMusic?: () => void;
+  /** Staff & permissions. Offered only to accounts that may read the roster. */
+  onOpenStaff?: () => void;
 }) {
   const { data: me } = useMe();
   const router = useRouter();
+  // The same affordance rule the settings menu follows: `me.role` exists so the
+  // app can decide what to DRAW, and every admin route re-reads the column from
+  // the database. Hiding this row authorizes nothing — see lib/permissions.ts.
+  const myRole = normalizeRole(me?.role);
+  const maySeeStaff = can(myRole, "staff.read");
 
   useEffect(() => {
     if (!open) return;
@@ -76,6 +86,11 @@ export function MenuDrawer({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-[16px] font-bold text-ink">
               <span className="truncate">{me ? userLabel(me) : "My account"}</span>
+              {/* Your own tick, so the owner is not the one person who has to open
+                  their profile to find out the badge is live. Read from the same
+                  cached set as every other surface rather than from `me.role`:
+                  one question, one answer, and no role string in a component. */}
+              <OfficialMark id={me?.id} size={14} />
               <Chevron />
             </div>
             <div className="truncate text-[13px] text-accent">
@@ -103,6 +118,15 @@ export function MenuDrawer({
           <MenuRow onClick={() => { onEditProfile(); onClose(); }} icon={<PencilIcon />} label="Edit profile" hint="Name, bio and photo" />
           {onOpenSettings && (
             <MenuRow onClick={() => { onOpenSettings(); onClose(); }} icon={<SettingsIcon />} label="Settings" hint="Privacy, security & notifications" />
+          )}
+          {onOpenStaff && maySeeStaff && (
+            <MenuRow
+              onClick={() => { onOpenStaff(); onClose(); }}
+              icon={<ShieldIcon />}
+              label="Staff & permissions"
+              hint={can(myRole, "platform.grant") ? "Grant roles to your team" : "Who has platform power"}
+              data-staff-entry=""
+            />
           )}
 
           <div className="mx-2 my-2 border-t border-line" />
@@ -179,6 +203,15 @@ function CompassIcon() {
     </svg>
   );
 }
+function ShieldIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="M12 3.2l7 2.6v5.4c0 4.3-2.9 7.7-7 9.6-4.1-1.9-7-5.3-7-9.6V5.8l7-2.6z" strokeLinejoin="round" />
+      <path d="M9 12.2l2.1 2.1L15.2 10" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 function MusicNoteIcon() {
   return (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

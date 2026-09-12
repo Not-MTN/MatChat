@@ -11456,6 +11456,272 @@ async function main() {
     check(!!inviteShare?.listenInvite, "musicFromMessage surfaces listenInvite");
   }
 
+
+  // ══ PLATFORM ROLES ═══════════════════════════════════════════════════════════
+  section("43 · platform roles: the ladder, the guards, and the one writer");
+  {
+    const P = await import("../lib/permissions");
+    const R = await import("../lib/platform-roles");
+
+    // ── the capability table itself ─────────────────────────────────────────────
+    check(
+      R.CAPABILITIES.length === 5 &&
+        R.ROLE_CAPS.curator.size === 3 &&
+        !R.ROLE_CAPS.curator.has("staff.read") &&
+        !R.ROLE_CAPS.curator.has("platform.grant"),
+      "a curator holds exactly the three music capabilities — no roster, no grants"
+    );
+    check(
+      R.can("admin", "staff.read") && !R.can("admin", "platform.grant"),
+      "an admin reads the roster but cannot hand out roles (the ladder has a bottom)"
+    );
+    check(
+      R.CAPABILITIES.every((c) => R.can("owner", c)),
+      "the owner holds every capability in the table"
+    );
+    check(
+      R.can("member", "music.catalog") === false && R.capabilitiesFor("member").length === 0,
+      "a member holds none — and `capabilitiesFor` agrees with `can`"
+    );
+    // The fail-closed half of the design: an unknown value must be nothing, not
+    // everything, and not a crash.
+    check(
+      R.normalizeRole("ADMIN") === "member" &&
+        R.normalizeRole("") === "member" &&
+        R.normalizeRole(null) === "member" &&
+        R.normalizeRole(undefined) === "member" &&
+        R.normalizeRole("owner") === "owner",
+      "normalizeRole maps anything unrecognised (including 'ADMIN' with a stray capital) to member"
+    );
+    check(R.roleAtLeast("admin", "curator") && !R.roleAtLeast("curator", "admin"), "rank comparisons follow the ladder");
+    check(!R.isGrantableRole("member") && R.isGrantableRole("curator"), "`member` is not a grantable role");
+
+    // ── behaviour, against real Postgres ────────────────────────────────────────
+    const mkStaff = async (username: string) => {
+      const [u] = await db
+        .insert(schema.users)
+        .values({ email: `${username}@roles.test`, username, name: username } as any)
+        .returning({ id: schema.users.id });
+      return u.id;
+    };
+    const founder = await mkStaff("verif_owner");
+    const curator = await mkStaff("verif_curator");
+    const clerk = await mkStaff("verif_clerk");
+    const outsider = await mkStaff("verif_nobody");
+
+    check((await P.getPlatformRole(db, founder)) === "member", "a fresh account is a member by default, not by inference");
+    check((await P.getPlatformRole(db, "00000000-0000-4000-8000-00000000dead")) === "member", "a missing user reads as member — authority cannot be a null crash");
+
+    // 1. the bootstrap door: no actor, no owner yet, and it still cannot demote.
+    const boot = await P.setPlatformRole(db, {
+      actorId: null,
+      targetUsername: "verif_owner",
+      role: "owner",
+      action: "bootstrap",
+      assumeOperator: true,
+    });
+    check(boot.ok === true && boot.changed === true, "the bootstrap can create the first owner (that is its whole job)");
+    const bootDemote = await P.setPlatformRole(db, {
+      actorId: null,
+      targetUsername: "verif_owner",
+      role: "member",
+      action: "revoke",
+      assumeOperator: true,
+    });
+    check(
+      bootDemote.ok === false && (bootDemote as any).reason === "last-owner",
+      "…but it cannot remove one: the env var promotes, never demotes"
+    );
+
+    // 2. who may grant.
+    const byMember = await P.setPlatformRole(db, { actorId: outsider, targetUsername: "verif_curator", role: "curator" });
+    check(byMember.ok === false && (byMember as any).reason === "forbidden", "a member cannot grant, even calling the setter directly");
+    const byOwner = await P.setPlatformRole(db, { actorId: founder, targetUsername: "verif_curator", role: "curator", note: "launch catalog" });
+    check(byOwner.ok === true && (byOwner as any).changed === true, "the owner's grant lands");
+    check((await P.getPlatformRole(db, curator)) === "curator", "…and takes effect on the next read, not the next sign-in");
+    check(
+      (await P.hasCapability(db, curator, "music.catalog")) === true &&
+        (await P.hasCapability(db, curator, "staff.read")) === false,
+      "the curator may write the catalog and may not read the roster"
+    );
+
+    // 3. an admin is not a second owner.
+    await P.setPlatformRole(db, { actorId: founder, targetUsername: "verif_clerk", role: "admin" });
+    const byAdmin = await P.setPlatformRole(db, { actorId: clerk, targetUsername: "verif_nobody", role: "admin" });
+    check(byAdmin.ok === false && (byAdmin as any).reason === "forbidden", "an admin cannot promote anyone — including themselves into owner");
+
+    // 4. the two refusals an operator needs explained, not hidden.
+    const selfEdit = await P.setPlatformRole(db, { actorId: founder, targetUsername: "verif_owner", role: "curator" });
+    check(selfEdit.ok === false && (selfEdit as any).reason === "no-self-edit", "no account edits its own role");
+    const lastOwner = await P.setPlatformRole(db, { actorId: clerk, targetUsername: "verif_owner", role: "member", action: "revoke" });
+    check(lastOwner.ok === false && (lastOwner as any).reason === "forbidden", "an admin cannot strip the last owner (it is refused earlier, as a non-grantor)");
+    const typoRole = await P.setPlatformRole(db, { actorId: founder, targetUsername: "verif_clerk", role: "member" });
+    check(typoRole.ok === false && (typoRole as any).reason === "not-a-staff-role", "revoking via `grant member` is refused, not silently accepted");
+    const unknown = await P.setPlatformRole(db, { actorId: founder, targetUsername: "verif_ghost", role: "admin" });
+    check(unknown.ok === false && (unknown as any).reason === "unknown-target", "an unknown handle is refused rather than creating a user");
+    const dup = await P.setPlatformRole(db, { actorId: founder, targetUsername: "verif_curator", role: "curator" });
+    check(dup.ok === true && dup.changed === false, "a no-op grant reports itself as a no-op");
+
+    // 5. case-insensitive resolution, with the exact match still winning.
+    const [mixed] = await db
+      .insert(schema.users)
+      .values({ email: "mixed@roles.test", username: "VerifMixed", name: "mixed" } as any)
+      .returning({ id: schema.users.id });
+    const foundLoose = await P.findByUsername(db, "@verifmixed");
+    check(foundLoose?.id === mixed.id, "findByUsername folds case and tolerates the @ a person copies out of chat");
+    check((await P.findByUsername(db, "   ")) === null, "…and a blank or @-only handle is nothing to look up");
+
+    // 6. the audit trail, including what must NOT be in it.
+    const log = await P.listGrants(db, 20);
+    check(log.length > 0, "the grant log is readable and non-empty after real changes");
+    check(
+      log.some((g) => g.targetUsername === "verif_curator" && g.role === "curator" && g.actorUsername === "verif_owner"),
+      "a grant row names the actor, the target and the role"
+    );
+    check(
+      log.some((g) => g.targetUsername === "verif_owner" && g.action === "bootstrap" && g.actorUsername === null),
+      "the bootstrap row is marked as the deployment's act, not a forgery of an author"
+    );
+    // A no-op must not reach the log, or the log becomes noise that buries the rows
+    // that matter — so count the table around a repeat grant rather than trusting
+    // the returned flag alone.
+    const rowsBefore = await count(client, "platform_grants");
+    const repeatNoop = await P.setPlatformRole(db, { actorId: founder, targetUsername: "verif_curator", role: "curator" });
+    const rowsAfter = await count(client, "platform_grants");
+    check(
+      repeatNoop.ok === true && repeatNoop.changed === false && rowsAfter === rowsBefore,
+      "a no-op grant writes no audit row",
+      `before=${rowsBefore} after=${rowsAfter}`
+    );
+    const curatorRows = log.filter((g) => g.targetUsername === "verif_curator" && g.role === "curator").length;
+    check(curatorRows === 1, "…so a real grant appears exactly once", `rows=${curatorRows}`);
+
+    const staff = await P.listStaff(db);
+    check(
+      staff.some((s) => s.username === "verif_owner" && s.role === "owner") &&
+        staff.some((s) => s.username === "verif_clerk" && s.role === "admin") &&
+        !staff.some((s) => s.username === "verif_nobody"),
+      "the roster lists staff and omits members"
+    );
+    const clerkRow = staff.find((s) => s.username === "verif_clerk")!;
+    check(!!clerkRow.since && clerkRow.grantedBy === "verif_owner", "…with when and who, for each change made in-app");
+
+    // 7. the public tick: owners only, and only owners.
+    const ticked = await P.verifiedAccounts(db);
+    check(
+      ticked.some((a) => a.id === founder) &&
+        !ticked.some((a) => a.id === curator || a.id === clerk || a.id === outsider),
+      "the tick is carried by owners and by nobody else — curators and admins stay unlisted"
+    );
+    const idSet = await P.verifiedIdSet(db, [founder, curator, clerk]);
+    check(idSet.has(founder) && !idSet.has(curator) && !idSet.has(clerk), "the bulk lookup answers per-account correctly");
+    check((await P.verifiedIdSet(db, [])).size === 0, "…and issues no query at all for an empty list");
+
+    // 8. the second owner, which is the only way the first can be changed at all.
+    await P.setPlatformRole(db, { actorId: founder, targetUsername: "verif_nobody", role: "owner" });
+    check((await P.countOwners(db)) >= 2, "a second owner can be created by the first");
+    const demote = await P.setPlatformRole(db, { actorId: outsider, targetUsername: "verif_owner", role: "member", action: "revoke" });
+    check(demote.ok === true && demote.changed === true, "once a second owner exists, the first can be revoked by… the other one");
+    check((await P.getPlatformRole(db, founder)) === "member", "…and the demotion is real on the next read");
+
+    // ── the invariant the whole design rests on: ONE writer ─────────────────────
+    // Every file in the server tree is scanned for a write to the column. `allowed`
+    // is exhaustive and each entry carries its reason; anything new that matches is
+    // a finding, which is what keeps this true after the next person edits this area.
+    {
+      const ROOT = process.cwd();
+      const walk = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+          if (entry.name === "node_modules" || entry.name === ".next") continue;
+          const rel = `${dir}/${entry.name}`;
+          if (entry.isDirectory()) out.push(...walk(rel));
+          else if (/\.(ts|tsx)$/.test(entry.name)) out.push(rel);
+        }
+        return out;
+      };
+      const allowed = new Map<string, string>([
+        ["lib/permissions.ts", "setPlatformRole — the guarded setter everything else must go through."],
+        ["lib/demo-db.ts", "seeds roles in the in-memory demo database; it is not a request path."],
+      ]);
+      const WRITE_RE = /\.set\s*\(\s*\{[^}]*platformRole|\.values\s*\(\s*\{[^}]*platformRole|platform_role\s*=(?!=)/g;
+      /*
+       * Comments are stripped first, because this file's own prose QUOTES the very
+       * statement the scan forbids (docs and code comments both show the historical
+       * `UPDATE users SET platform_role = 'admin'`). A scanner that fires on
+       * narrative teaches people to delete the narrative, which is the wrong
+       * direction: the comment is what stops the next person from adding a door.
+       * Stripping is line/block comments only, and `://` inside a string is left
+       * alone so no URL swallows the rest of its line.
+       */
+      const stripComments = (text: string) =>
+        text
+          .replace(/\/\*[\s\S]*?\*\//g, "")
+          .replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
+      const writers: string[] = [];
+      for (const rel of [...walk("app"), ...walk("lib")]) {
+        const text = stripComments(readFileSync(join(ROOT, rel), "utf8"));
+        const hits = [...text.matchAll(WRITE_RE)].length;
+        if (hits > 0 && !allowed.has(rel)) writers.push(`${rel} (${hits})`);
+      }
+      check(writers.length === 0, "nothing outside the two guarded doors writes platform_role", writers.join(", "));
+
+      // The routes a self-promotion would ride in through, checked by name.
+      for (const rel of ["app/api/me/route.ts", "lib/validation.ts", "app/api/settings/route.ts"]) {
+        const text = stripComments(readFileSync(join(ROOT, rel), "utf8"));
+        check(!/platformRole|platform_role/.test(text), `${rel} does not mention the role column at all`);
+      }
+
+      // …and if the profile PATCH is handed role keys anyway, they must not survive.
+      const { updateProfileSchema } = await import("../lib/validation");
+      const smuggled = updateProfileSchema.safeParse({ displayName: "Hi", role: "owner", platformRole: "owner", platform_role: "owner", accountStatus: "active" });
+      check(
+        smuggled.success === true &&
+          !("role" in (smuggled.data as object)) &&
+          !("platformRole" in (smuggled.data as object)) &&
+          !("platform_role" in (smuggled.data as object)) &&
+          !("accountStatus" in (smuggled.data as object)),
+        "a profile PATCH carrying role keys loses them before the update runs"
+      );
+      check((smuggled.data as any).displayName === "Hi", "…while the fields it does accept still apply");
+    }
+
+    // ── the rate bucket that meter this exists, and fails closed ───────────────
+    check(!!LIMITS.platformGrant, "platformGrant has a limit of its own");
+    check(LIMITS.platformGrant.max <= 10, "…and it is tight: nobody promotes a crowd per minute", String(LIMITS.platformGrant.max));
+    const { CREDENTIAL_LIMITS } = await import("../lib/rate-limit");
+    check(CREDENTIAL_LIMITS.has("platformGrant"), "…and it fails CLOSED if the counter is unreachable");
+
+    // ── the bootstrap's own parsing rules, without a database ───────────────────
+    {
+      const { parseOwnerUsernames } = await import("../lib/bootstrap-owner");
+      check(
+        JSON.stringify(parseOwnerUsernames("  @Matin, lina  theo ")) === JSON.stringify(["Matin", "lina", "theo"]),
+        "MATCHAT_OWNER_USERNAMES tolerates @-prefixes, commas, spaces and padding"
+      );
+      check(parseOwnerUsernames("").length === 0 && parseOwnerUsernames(undefined).length === 0, "…and an unset variable is no work at all");
+      check(parseOwnerUsernames(Array.from({ length: 20 }, (_, i) => `u${i}`).join(",")).length === 8, "…and it is capped: an owner list of 20 is a misconfiguration");
+    }
+
+    // ── the operator's env path applies on boot and is idempotent ──────────────
+    {
+      const { bootstrapOwners } = await import("../lib/bootstrap-owner");
+      const saved = process.env.MATCHAT_OWNER_USERNAMES;
+      process.env.MATCHAT_OWNER_USERNAMES = "verif_nobody, verif_ghost";
+      const once = await bootstrapOwners(db);
+      check(once.checked === 2, "the bootstrap looks at every handle it is given");
+      check(once.unknown.includes("verif_ghost"), "…warns about a handle with no account, rather than inventing one");
+      process.env.MATCHAT_OWNER_USERNAMES = "verif_nobody";
+      const twice = await bootstrapOwners(db);
+      check(twice.promoted.length === 0 && twice.alreadyOwner.includes("verif_nobody"), "…and a second boot is a no-op, so it is safe to leave set");
+      if (saved === undefined) delete process.env.MATCHAT_OWNER_USERNAMES;
+      else process.env.MATCHAT_OWNER_USERNAMES = saved;
+    }
+
+    // Tables exist (0036 applied).
+    check((await count(client, "platform_grants")) > 0, "platform_grants exists and holds the audit rows");
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history"]) {

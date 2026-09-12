@@ -52,18 +52,43 @@ export const users = pgTable("users", {
   image: text("image"),
   bio: text("bio"),
   /**
-   * Platform role — "member" | "admin" — and NOT the same thing as
-   * chat_participants.role, which is a group's owner/admin for one chat. Two
-   * kinds of authority in one column is how "chat admin" turns into "site admin"
-   * the first time someone reuses a helper.
+   * Platform role — "member" | "curator" | "admin" | "owner" — and NOT the same
+   * thing as chat_participants.role, which is a group's owner/admin for one
+   * chat. Two kinds of authority in one column is how "chat admin" turns into
+   * "site admin" the first time someone reuses a helper.
+   *
+   * THE LADDER, and what each rung can do, is declared once in
+   * lib/permissions.ts (ROLE_CAPS). Nothing here or in a route is allowed to
+   * hardcode "role === 'admin'": a capability check ("can this account write the
+   * music catalog?") keeps meaning the same thing when a rung is inserted, and
+   * it is the reason a music curator cannot acquire moderation by accident.
+   *
+   *   • owner   — the deployment's operator. Every capability, and the only role
+   *               that can grant or revoke roles. Also the only account that
+   *               carries the public "official" tick (see lib/permissions.ts
+   *               for why the tick stops at owner).
+   *   • admin   — everything except the power to hand out power.
+   *   • curator — the music library only.
+   *   • member  — everyone else.
    *
    * WHY A COLUMN RATHER THAN AN ALLOWLIST IN AN ENV VAR: the reports queue needs
-   * an actor, the disposition has to be attributable to an account (the row stores
+   * an actor, a disposition has to be attributable to an account (the row stores
    * `resolved_by`), and an env-var list of emails cannot be audited after the
-   * person leaves. Nothing in the app can WRITE this column — no profile PATCH
-   * accepts it, no route sets it — so becoming an admin is a database statement by
-   * whoever owns the deployment. That is the whole security model of this column,
-   * and verify.ts asserts the write paths stay shut.
+   * person leaves — nor revoked without a redeploy.
+   *
+   * HOW IT IS WRITTEN, which is the part that used to be "never, from inside the
+   * app" and is now a rule with three doors and no fourth:
+   *   1. `setPlatformRole` (lib/permissions.ts) — the ONLY function that may
+   *      write this column, called by exactly two callers:
+   *   2. the owner-only grant route (app/api/admin/roles), which re-reads the
+   *      GRANTOR's role from the database, refuses self-edits, refuses to demote
+   *      the last owner, and writes a `platform_grants` row per flip;
+   *   3. the operator bootstrap (lib/bootstrap-owner.ts), which applies
+   *      MATCHAT_OWNER_USERNAMES at boot so the first owner can exist at all
+   *      without shell access to the database. It promotes, never demotes.
+   * What is still forbidden, and asserted by verify.ts §43: any other write path,
+   * and any role key in the profile PATCH / registration payload. The ladder is
+   * only worth having if self-promotion stays impossible.
    */
   platformRole: text("platform_role").default("member").notNull(),
   /** A short current-status line shown under a person's name on their profile. */
@@ -969,6 +994,50 @@ export const reports = pgTable(
       .on(table.targetType, table.targetId, table.reporterId)
       .where(sql`${table.status} = 'open'`),
     reporterIdx: index("reports_reporter_idx").on(table.reporterId),
+  })
+);
+
+/**
+ * The audit trail of platform roles being handed out and taken back.
+ *
+ * WHY A TABLE AND NOT "just read the column": the column records who has power
+ * right now, which is the wrong question after the fact. "Who gave Mira admin,
+ * when, and did Matin know?" is the question a deployment owner actually asks,
+ * and it is only answerable from an append-only log. It is also what makes an
+ * in-app grant route safe where an env var was safe for a different reason: the
+ * env var was unforgeable because nobody could edit it, and this is unforgeable
+ * because every edit names its author.
+ *
+ * Rows are never updated or deleted, and the target is remembered by USERNAME as
+ * well as by id: a deleted account must not take its own promotion history with
+ * it, or the trail becomes evidence only for people who are still around. The
+ * actor id is nullable for exactly one case — the operator bootstrap — which has
+ * no human author, and `action = 'bootstrap'` is what marks those rows as "the
+ * deployment did this", not "somebody did this and forgot to say who".
+ */
+export const platformGrants = pgTable(
+  "platform_grants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Who made the change. Null only for `action = 'bootstrap'`. */
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+    /** Who was changed. Kept after deletion so the history survives the account. */
+    targetId: uuid("target_id").references(() => users.id, { onDelete: "set null" }),
+    /** Snapshot of the target's handle at the time — ids are unreadable in a log. */
+    targetUsername: text("target_username").notNull(),
+    /** The role the target holds (or held, for a revoke) after this row. */
+    role: text("role").notNull(),
+    /** "grant" | "revoke" | "bootstrap". */
+    action: text("action").notNull(),
+    /** An optional reason, free text, capped — the operator's own note to memory. */
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** "Show me the recent changes", newest first — the panel's only read. */
+    createdIdx: index("platform_grants_created_idx").on(table.createdAt.desc()),
+    /** "What has happened to this account?" */
+    targetIdx: index("platform_grants_target_idx").on(table.targetId, table.createdAt.desc()),
   })
 );
 

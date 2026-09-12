@@ -3,6 +3,7 @@ import React from "react";
 import type { MessageSearchHit } from "@/lib/chat-queries";
 import { formatWhen } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
+import { OfficialMark } from "@/components/ui/VerifiedTick";
 
 /**
  * One message-search result.
@@ -41,8 +42,14 @@ export function MessageHitRow({
       <Avatar label={title} src={hit.peerImage} size={40} />
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
-          <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">
-            {showChat ? title : who}
+          <span className="flex min-w-0 flex-1 items-center gap-1">
+            <span className="min-w-0 truncate text-[14px] font-semibold text-ink">
+              {showChat ? title : who}
+            </span>
+            {/* Keyed on the sender, because a search hit is about who said it. The
+                viewer's own hits are skipped: your own name does not need a badge
+                to be believed, and it would be noise on every result you filed. */}
+            {!hit.isMine ? <OfficialMark id={hit.senderId} size={12} /> : null}
           </span>
           <span className="shrink-0 text-[11px] text-fog">{formatWhen(hit.createdAt)}</span>
         </span>

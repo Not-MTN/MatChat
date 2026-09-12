@@ -11718,6 +11718,31 @@ async function main() {
       else process.env.MATCHAT_OWNER_USERNAMES = saved;
     }
 
+    // ── the promise the variable makes: it never resurrects a revoked owner ─────
+    //
+    // `verif_owner` was demoted by the co-owner a few lines up, and their handle is
+    // still in the variable — which is exactly the situation both the module comment
+    // and docs/ADMIN_ROLES.md describe: "an owner demoted by a co-owner is *not*
+    // restored, because that would make the env var a resurrection bug". If that is
+    // not enforced, a revocation lasts only until the next redeploy, and the person
+    // who revoked them has no way to make it stick. `verif_clerk` is the control: no
+    // owner has ever revoked them, so the SAME boot must still promote them — the
+    // fix must not be "stop promoting anybody".
+    {
+      const { bootstrapOwners } = await import("../lib/bootstrap-owner");
+      const saved = process.env.MATCHAT_OWNER_USERNAMES;
+      process.env.MATCHAT_OWNER_USERNAMES = "verif_owner, verif_clerk";
+      const outcome = await bootstrapOwners(db);
+      check(
+        (await P.getPlatformRole(db, founder)) === "member",
+        "the env var does not restore an owner another owner revoked"
+      );
+      check(outcome.revoked.includes("verif_owner"), "…and names the handle as revoked instead of skipping it silently");
+      check((await P.getPlatformRole(db, clerk)) === "owner", "…while a handle no owner has ever revoked is still promoted");
+      if (saved === undefined) delete process.env.MATCHAT_OWNER_USERNAMES;
+      else process.env.MATCHAT_OWNER_USERNAMES = saved;
+    }
+
     // Tables exist (0036 applied).
     check((await count(client, "platform_grants")) > 0, "platform_grants exists and holds the audit rows");
   }

@@ -9079,6 +9079,238 @@ async function main() {
     }
   }
 
+  // ══ 24b. PROXIED UPLOADS: the intent's key is the address, not a suggestion ═
+  section("24b. Proxied uploads land at the intent's key (the song-upload regression)");
+  {
+    const { __resetStorageCache } = await import("../lib/storage");
+    const uploads = await import("../lib/uploads");
+    const catalog = await import("../lib/music/catalog");
+
+    // Proxy mode on purpose: no presign-capable store, which is the exact shape
+    // of every local/dev/demo deployment (and of production without Blob/S3) —
+    // the deployments where POST /api/uploads is the path the bytes take.
+    const savedEnv24b: Record<string, string | undefined> = {};
+    const setEnv24b = (name: string, value: string) => {
+      savedEnv24b[name] = process.env[name];
+      process.env[name] = value;
+    };
+    setEnv24b("STORAGE_BACKEND", "db");
+    __resetStorageCache();
+
+    try {
+      // ── the happy path: init → proxied POST → one key everywhere ──────────
+      // The route used to mint a fresh key for bytes that arrived with an
+      // intentId, completing the row under the init's key while the client held
+      // the new one — so the music catalog's verifyCatalogUpload (a lookup by
+      // key) rejected every uploaded song with "That file hasn't finished
+      // uploading", and only the uploader-fallback kept chat attachments alive.
+      const begun = await uploads.beginUpload({
+        db,
+        userId: aliceId!,
+        kind: "audio",
+        declaredType: "audio/mpeg",
+        declaredSize: 1024,
+      });
+      check(begun.grant.mode === "proxy", "without a presign-capable store the grant is proxied", begun.grant.mode);
+
+      const target = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: begun.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 1024,
+      });
+      check(
+        target.ok && target.key === begun.grant.objectKey,
+        "a proxied upload lands at the key its intent minted — the key the client is handed is the key the row records"
+      );
+      check(
+        target.ok && target.intentId === begun.grant.intentId,
+        "…and the row it completes is that intent, not a new one"
+      );
+
+      // The bookkeeping POST /api/uploads performs once the bytes are stored.
+      await uploads.recordProxiedUpload({
+        db,
+        intentId: target.ok ? target.intentId : null,
+        userId: aliceId!,
+        objectKey: target.ok ? target.key : "",
+        maxSize: begun.maxBytes,
+        contentType: "audio/mpeg",
+        size: 1024,
+      });
+      const verified = await catalog.verifyCatalogUpload(db, target.ok ? target.key : "", "audio");
+      check(
+        verified.ok && verified.mime === "audio/mpeg",
+        "…so the music catalog accepts the file the admin form actually holds (the song-upload regression)",
+        verified.ok ? verified.mime : verified.reason
+      );
+      const consumable = await uploads.consumableIntents(db, aliceId!, [target.ok ? target.key : ""]);
+      check(
+        consumable.ok.length === 1,
+        "…and a message may reference the same key on the first try, not through the uploader fallback"
+      );
+
+      // ── a mismatched kind is refused here, exactly as completion refuses it
+      const photoIntent = await uploads.beginUpload({
+        db,
+        userId: aliceId!,
+        kind: "photo",
+        declaredType: "image/png",
+        declaredSize: 8,
+      });
+      const wrongKind = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: photoIntent.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 8,
+      });
+      check(
+        !wrongKind.ok && wrongKind.status === 415,
+        "a photo intent cannot be completed by audio bytes — the proxy path enforces what completion enforces"
+      );
+
+      // ── size: the intent's recorded ceiling, against the real byte count ──
+      const overSize = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: begun.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: begun.maxBytes + 1,
+      });
+      check(
+        !overSize.ok && overSize.status === 413,
+        "the size ceiling is the one the intent recorded, applied to the bytes that arrived"
+      );
+
+      // ── a foreign intentId must not steer bytes at somebody else's key ────
+      const bobsIntent = await uploads.beginUpload({
+        db,
+        userId: bob.id,
+        kind: "audio",
+        declaredType: "audio/mpeg",
+        declaredSize: 8,
+      });
+      const hijack = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: bobsIntent.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 8,
+      });
+      check(
+        hijack.ok && hijack.intentId === null && hijack.key !== bobsIntent.grant.objectKey,
+        "somebody else's intentId is ignored: a fresh key is minted, never Bob's"
+      );
+
+      // ── a retry after a lost response is idempotent ──────────────────────
+      const retried = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: begun.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 1024,
+      });
+      check(
+        retried.ok && retried.key === begun.grant.objectKey && retried.intentId === begun.grant.intentId,
+        "re-posting an upload whose response was lost reuses the same key — a retry cannot fork the object"
+      );
+
+      // ── an intent already attached to a message is never overwritten ─────
+      await db
+        .update(schema.uploadIntents)
+        .set({ status: "attached", attachedAt: new Date() })
+        .where(eq(schema.uploadIntents.id, begun.grant.intentId));
+      const attachedTarget = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: begun.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 1024,
+      });
+      check(
+        attachedTarget.ok && attachedTarget.key !== begun.grant.objectKey && attachedTarget.intentId === null,
+        "an intent whose object is already in a message gets a fresh key — a sent attachment cannot be overwritten from under it"
+      );
+
+      // ── an intent the sweep owns falls back to a fresh key and row ────────
+      const stale = await uploads.beginUpload({
+        db,
+        userId: aliceId!,
+        kind: "audio",
+        declaredType: "audio/mpeg",
+        declaredSize: 8,
+      });
+      await db
+        .update(schema.uploadIntents)
+        .set({ expiresAt: new Date(Date.now() - 1000) })
+        .where(eq(schema.uploadIntents.id, stale.grant.intentId));
+      const staleTarget = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: stale.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 8,
+      });
+      check(
+        staleTarget.ok && staleTarget.intentId === null && staleTarget.key !== stale.grant.objectKey,
+        "an expired intent is left to the sweep; the upload takes a fresh key instead"
+      );
+
+      // ── bytes whose intent row vanished mid-flight still get a row ────────
+      const fresh = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: null,
+        contentType: "image/png",
+        effKind: "photo",
+        size: 8,
+      });
+      await uploads.recordProxiedUpload({
+        db,
+        // A well-formed id no row will match — the sweep won a race, or the
+        // intent never existed. The completed row must be written anyway.
+        intentId: "00000000-0000-0000-0000-000000000000",
+        userId: aliceId!,
+        objectKey: fresh.ok ? fresh.key : "",
+        maxSize: 20 * 1024 * 1024,
+        contentType: "image/png",
+        size: 8,
+      });
+      const healed = await catalog.verifyCatalogUpload(db, fresh.ok ? fresh.key : "", "image");
+      check(
+        healed.ok,
+        "a completed row is written for bytes whose intent vanished mid-flight — a stored file is never left unrecorded",
+        healed.ok ? "" : healed.reason
+      );
+
+      // ── the route is wired to the shared resolver, not a private copy ────
+      // The harness cannot invoke a Next route handler, so this one is a
+      // source-level assertion (the same trick section 14 uses for the
+      // two-step gate): the decision must go through proxiedUploadTarget,
+      // which is the code the checks above actually exercised.
+      const routeSrc = readFileSync(join(process.cwd(), "app/api/uploads/route.ts"), "utf8");
+      check(
+        routeSrc.includes("proxiedUploadTarget") && !routeSrc.includes("newObjectKey("),
+        "POST /api/uploads resolves its storage target through proxiedUploadTarget (no private key minting)"
+      );
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv24b)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      __resetStorageCache();
+    }
+  }
+
   // ══ 25. LINKS: safe parsing, SSRF-guarded previews, cache ══════════════════
   section("25. Links: safe parsing, SSRF guard, metadata, preview cache");
   {

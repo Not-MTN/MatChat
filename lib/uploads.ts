@@ -351,6 +351,115 @@ export async function completeUpload(params: {
 
 export type CompletedUpload = ReturnType<typeof metadataFor>;
 
+/**
+ * Step 1½ — resolve WHERE a proxied upload's bytes must land.
+ *
+ * The contract the direct path has always had: the client PUTs to the address
+ * init signed, which is the intent's key, so the key the client ends up holding
+ * is exactly the key the completed row records. The proxied path (POST
+ * /api/uploads) used to break that contract by minting a *fresh* key for bytes
+ * that arrived with an intentId: the row was completed under the init's key —
+ * an object nobody ever wrote — while the object the client was told about had
+ * no row at all. Every key-based lookup then missed it: the music catalog's
+ * verifyCatalogUpload (which is why adding a song failed with "That file hasn't
+ * finished uploading" on every proxy-mode deployment), consumableIntents, the
+ * attach transition, and the orphan sweep's in-flight protection.
+ *
+ * This function restores the invariant in one place, for the route and the
+ * verify harness to share: with a usable intent, the bytes land at the intent's
+ * key under the intent's ceiling, and the same intent row is the one completed;
+ * without one (no intentId, or one that is not usable) the upload behaves as a
+ * client that posted straight to /api/uploads always has — a fresh key and a
+ * freshly inserted completed row.
+ */
+export async function proxiedUploadTarget(params: {
+  db: Db;
+  userId: string;
+  /** The intentId the client says it got from /api/uploads/init, if any. */
+  intentId: string | null;
+  /** The content type the route sniffed from the actual bytes. */
+  contentType: string;
+  /** The kind the route derived from those bytes (kind folder + ceiling). */
+  effKind: AttachmentKind;
+  size: number;
+}): Promise<
+  | { ok: true; key: string; limit: number; intentId: string | null }
+  | { ok: false; status: number; error: string; code: string }
+> {
+  const intent = await reusableProxiedIntent(params.db, params.userId, params.intentId);
+
+  // The ceiling is the one recorded on the intent (exactly what completion
+  // enforces on the direct path); a keyless upload gets the kind's usual cap.
+  const limit = intent ? intent.maxSize : await maxObjectBytes(maxBytesFor(params.effKind));
+  if (params.size > limit) {
+    return {
+      ok: false,
+      status: 413,
+      error: `File is too large (max ${formatLimit(limit)} for this type)`,
+      code: "too_large",
+    };
+  }
+
+  if (intent) {
+    // Same rule the direct path's completion applies: a key minted for one
+    // media family must not be completed by bytes of another. Without this, a
+    // "photo" intent could park an HTML file under attachments/photo/.
+    const kind = intentKind(intent);
+    if (!kindAcceptsType(kind, params.contentType)) {
+      return {
+        ok: false,
+        status: 415,
+        error: `That file is not a ${kind} (it looks like ${params.contentType})`,
+        code: "wrong_type",
+      };
+    }
+    return { ok: true, key: intent.objectKey, limit, intentId: intent.id };
+  }
+
+  return {
+    ok: true,
+    key: newObjectKey(params.contentType, params.effKind, params.userId),
+    limit,
+    intentId: null,
+  };
+}
+
+/**
+ * The intent a proxied upload may land in, if the client named one and it is
+ * still usable.
+ *
+ * "Usable" means ours (the row's user must match — a foreign intentId must
+ * never steer our bytes at somebody else's key, which embeds that user as the
+ * uploader), alive (pending, or already completed for a retry after a lost
+ * response — re-storing the same bytes at the same key is the idempotent
+ * answer completeUpload gives), and inside its window. Anything else —
+ * attached (the object is part of somebody's message; overwriting a sent
+ * attachment from under it must stay impossible), failed, expired, or past
+ * its expiry — belongs to the sweep or to a message, so the upload falls back
+ * to a fresh key and a fresh row instead.
+ */
+export async function reusableProxiedIntent(
+  db: Db,
+  userId: string,
+  intentId: string | null
+): Promise<UploadIntentRow | null> {
+  if (
+    !intentId ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(intentId)
+  ) {
+    return null;
+  }
+  const [row] = await db
+    .select()
+    .from(uploadIntents)
+    .where(eq(uploadIntents.id, intentId))
+    .limit(1);
+  if (!row || row.userId !== userId) return null;
+  if (row.status !== "pending" && row.status !== "completed") return null;
+  if (row.expiresAt.getTime() <= Date.now()) return null;
+  return row;
+}
+
 /** The metadata a client needs to attach this object to a message. */
 function metadataFor(intent: UploadIntentRow, contentType: string) {
   const kind = intentKind(intent);
@@ -396,7 +505,7 @@ export async function recordProxiedUpload(params: {
   const { db } = { db: params.db };
   const now = new Date();
   if (params.intentId) {
-    await db
+    const completed = await db
       .update(uploadIntents)
       .set({
         status: "completed",
@@ -405,8 +514,21 @@ export async function recordProxiedUpload(params: {
         expiresAt: new Date(now.getTime() + COMPLETED_UPLOAD_TTL_MS),
         updatedAt: now,
       })
-      .where(and(eq(uploadIntents.id, params.intentId), eq(uploadIntents.userId, params.userId)));
-    return;
+      // objectKey is part of the match on purpose: the row this completes must
+      // be the one bound to the key the bytes actually landed at, never some
+      // other row the id happens to name.
+      .where(
+        and(
+          eq(uploadIntents.id, params.intentId),
+          eq(uploadIntents.userId, params.userId),
+          eq(uploadIntents.objectKey, params.objectKey)
+        )
+      )
+      .returning({ id: uploadIntents.id });
+    if (completed.length > 0) return;
+    // No row matched — the intent vanished mid-flight (the sweep won a race
+    // with an upload that was still in progress). Fall through and record the
+    // object that DID land, so stored bytes are never left without a row.
   }
   // No pre-created intent (a client that posted straight to /api/uploads): insert
   // the completed row so the object is referenceable and collectable.

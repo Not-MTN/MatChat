@@ -1,10 +1,12 @@
 # Platform roles: who runs the app, and what a tick means
 
-Three questions this file answers, in the order people actually ask them:
+Four questions this file answers, in the order people actually ask them:
 
 1. *"How do I make somebody a music admin?"* → [Granting a role](#granting-a-role)
 2. *"How do I make myself the owner of the whole app?"* → [The first owner](#the-first-owner)
 3. *"What is the tick next to your name?"* → [The official tick](#the-official-tick)
+4. *"I signed in, and I still have no tick and no Manage button."* →
+   [Still a member](#still-a-member-three-checks)
 
 ## The ladder
 
@@ -58,7 +60,13 @@ Why an env var rather than a route, a setting, or a signup form:
 * it works on Vercel, where there is no shell and no way to run SQL;
 * it **promotes only**. It never demotes, and it does not re-promote an owner that
   another owner revoked, because an env var that resurrects power on the next
-  redeploy is a revocation that did not happen.
+  redeploy is a revocation that did not happen. The rule is enforced against
+  `platform_grants`, not against the current role: `platform_role = 'member'` cannot
+  tell a handle the app never promoted from one an owner deliberately removed, and
+  only the audit row remembers across a restart. A revoked handle is left alone and
+  logged as such, so a boot never quietly undoes an owner's decision. Putting that
+  role back is the deliberate act it was the first time — **Staff & permissions**,
+  or `npm run admin:staff -- grant @handle owner`.
 
 So: set it once, and from then on the app owns the roster. A mistyped handle is
 logged as a warning naming the variable (a silent no-op is how an operator loses an
@@ -144,13 +152,54 @@ written into a message row at send time outlives the revocation, which is the
 already refused, relocated into the chat log. With a live read, a revoked owner
 loses the tick everywhere at once — including next to messages they sent years ago.
 
+## Still a member: three checks
+
+The symptom is always the same shape — no tick next to your name, no **Manage** on
+the Music surface, no **Team** button, and `{"role":"member","capabilities":[]}`
+from `GET /api/music/access`. All three follow from the rung, and every rung is read
+live, so a promotion shows up on the next page load without signing out and back in.
+
+Ask the deployment, in this order. Each answer is a JSON body in the tab where you
+are already signed in — no console, no SQL:
+
+1. **What am I?** `GET /api/me` → `role`. `member` means no rung was ever granted to
+   this account, or the one it had was revoked.
+2. **Does anybody hold the tick?** `GET /api/users/verified` → `accounts`. This is
+   the same read the badge is drawn from, and it is deliberately readable by any
+   signed-in account. An **empty list** means the deployment has no owner at all, so
+   nobody can grant anything from inside the app — that is the boot-time case the
+   env var above exists for. A handle that is not yours means somebody else owns the
+   deployment and only they (or a shell) can promote you.
+3. **Is the database real?** `GET /api/health` → `checks.DATABASE_URL`. `ok` is a
+   real Postgres, and roles persist. **`demo` is the seeded in-memory database**:
+   accounts, and therefore every role, are thrown away on each restart or redeploy,
+   so a promotion can never stick no matter how it was granted. Fix `DATABASE_URL`
+   first, then grant the role — otherwise the next fixable-looking bug is this one,
+   again.
+
+Then get the rung by whichever door you have:
+
+| You have | Do this |
+| --- | --- |
+| A signed-in owner | Settings → **Staff & permissions** (or **Team** in Music), type the `@handle`, pick Owner |
+| Deploy access, no shell (Vercel) | `MATCHAT_OWNER_USERNAMES=<handle>` in the project's env vars, then **redeploy** — env changes apply to new deployments, and the account must already exist |
+| A shell with `DATABASE_URL` | `npm run admin:staff -- grant @handle owner --as you@example.com` |
+
+Two things people read as bugs and should not: the tick is **owner-only**, so a
+curator or admin who can manage the whole music library still wears none; and the
+env var will not restore a handle an owner revoked — that is on purpose, and the
+panel or the CLI is the way back (see [The first owner](#the-first-owner)).
+
 ## Where this is verified
 
 * `verify.ts` §43 — against real Postgres: the ladder's capability table; a curator
   may write the catalog and may not read the roster; an admin may read it and may
   not grant; no self-edits; the last owner cannot be demoted, by an owner or by the
   CLI's own path; every change writes an audit row and every refusal writes none;
-  unknown handles and no-ops; the `platform_role` **writer scan** over the server
+  the boot-time env var promoting an existing account, being a no-op on the second
+  boot, and **leaving a handle an owner revoked alone** while still promoting a
+  handle nobody has ever revoked in the same boot; unknown handles and no-ops; the
+  `platform_role` **writer scan** over the server
   tree (exactly the setters this file names), and the profile schema dropping role
   keys.
 * `verify:ui` — in a DOM: a member renders no staff entry and issues no request; an

@@ -230,6 +230,30 @@ export async function setPlatformRole(
   return { ok: true, role: desired, changed: true };
 }
 
+/**
+ * Has an owner ever revoked this account?
+ *
+ * The question the operator bootstrap has to ask before it promotes anybody, and
+ * the only place the answer survives a restart: `users.platform_role` records the
+ * demotion, but not that a demotion *happened*, so a reboot would read a plain
+ * member and cheerfully promote them back. A revoke row is the durable "an owner
+ * said no" — which is exactly the thing the env var must defer to (see
+ * lib/bootstrap-owner.ts; docs/ADMIN_ROLES.md states the rule in prose).
+ *
+ * Deliberately any revoke, not just the most recent row: once an owner has taken a
+ * role away from this account, the variable no longer speaks for it. Granting it
+ * back is the same deliberate, attributable act it was the first time — from the
+ * panel or `npm run admin:staff` — rather than a side effect of a redeploy.
+ */
+export async function wasRevoked(db: Db, userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: platformGrants.id })
+    .from(platformGrants)
+    .where(and(eq(platformGrants.targetId, userId), eq(platformGrants.action, "revoke")))
+    .limit(1);
+  return !!row;
+}
+
 export async function countOwners(db: Db): Promise<number> {
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })

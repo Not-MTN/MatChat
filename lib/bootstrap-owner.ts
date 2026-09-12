@@ -16,7 +16,9 @@
  *     one, so editing the variable cannot lock a deployment out of itself;
  *   • it survives a demote: an owner demoted by a co-owner is *not* restored,
  *     because that would make the env var a resurrection bug (a revoked admin who
- *     asks a friend to redeploy gets their power back).
+ *     asks a friend to redeploy gets their power back). That rule is enforced in
+ *     the loop below by asking `platform_grants`, which is the only thing that
+ *     remembers a revocation across a boot.
  *
  * That last point is the whole design. The variable means "this handle is the
  * deployment's owner **until an owner says otherwise**", and it applies on the
@@ -55,6 +57,12 @@ export type BootstrapOutcome = {
   alreadyOwner: string[];
   /** Handles that are not accounts (yet). Warned about, never invented. */
   unknown: string[];
+  /**
+   * Handles an owner has already revoked. The variable promotes; it does not
+   * resurrect — once the app's own roster says no, the env var defers to it, and
+   * the outcome says so rather than looking like a typo.
+   */
+  revoked: string[];
 };
 
 /**
@@ -62,14 +70,14 @@ export type BootstrapOutcome = {
  * scripts/admin.ts) can assert on it instead of grepping logs.
  */
 export async function bootstrapOwners(db: Db): Promise<BootstrapOutcome> {
-  const result: BootstrapOutcome = { checked: 0, promoted: [], alreadyOwner: [], unknown: [] };
+  const result: BootstrapOutcome = { checked: 0, promoted: [], alreadyOwner: [], unknown: [], revoked: [] };
   const wanted = parseOwnerUsernames(process.env[OWNER_USERNAMES_ENV]);
   if (wanted.length === 0) return result;
 
   // Imported lazily, and only when there is work to do: db/schema.ts is a module
   // whose evaluation snapshots the demo handle (see instrumentation.ts), so this
   // file must not be the reason a database gets captured before it exists.
-  const { setPlatformRole, findByUsername } = await import("@/lib/permissions");
+  const { setPlatformRole, findByUsername, wasRevoked } = await import("@/lib/permissions");
 
   for (const handle of wanted) {
     result.checked++;
@@ -88,6 +96,30 @@ export async function bootstrapOwners(db: Db): Promise<BootstrapOutcome> {
         result.alreadyOwner.push(handle);
         continue;
       }
+
+      // ── the one rule that stops this from being a resurrection bug ───────────
+      /*
+       * "The variable means: this handle is the deployment's owner **until an owner
+       * says otherwise**." A revocation IS an owner saying otherwise, and the audit
+       * table is where that survives a restart — `users.platform_role` only knows
+       * the account is a member now, which is indistinguishable from a handle that
+       * was never promoted. Without this check, a demoted owner gets their power
+       * back at the next redeploy, which makes the revocation advisory and puts
+       * deploy access above the owner who did the revoking. The env var is for the
+       * FIRST owner, and for adding staff nobody has ever had to revoke; putting a
+       * role back after a deliberate removal belongs in the panel or the CLI, where
+       * it names a human author.
+       */
+      if (await wasRevoked(db, target.id)) {
+        result.revoked.push(handle);
+        logger.info(
+          `MATCHAT_OWNER_USERNAMES lists "@${handle}", whose role an owner revoked — leaving it alone`,
+          { code: "owner_bootstrap_revoked", handle }
+        );
+        increment("owner_bootstrap.revoked");
+        continue;
+      }
+
       const outcome = await setPlatformRole(db, {
         actorId: null,
         targetUsername: target.username,

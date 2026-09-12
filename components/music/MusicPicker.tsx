@@ -80,7 +80,13 @@ export function MusicPicker({
                     <span className="block truncate text-[11px] text-mist">
                       {t.artist}
                       {t.durationMs != null ? ` · ${formatDuration(t.durationMs)}` : ""}
-                      {t.provider === "itunes" && !t.previewUrl ? " · no preview" : ""}
+                      {t.provider === "itunes"
+                        ? t.previewUrl
+                          ? " · 30s preview"
+                          : " · no preview"
+                        : t.provider === "archive" || t.provider === "jamendo"
+                          ? " · full track"
+                          : ""}
                     </span>
                   </span>
                 </button>

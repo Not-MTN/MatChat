@@ -18,6 +18,23 @@ catalog is unreachable, the server has no outbound internet — the UI shows thi
 honestly and everything local (likes, history, shared/demo files) keeps working.
 `GET /api/music/providers` reports what is configured.
 
+## Full songs vs previews
+
+This is a licensing wall, not a configuration gap:
+
+- **iTunes gives 30-second previews and nothing else.** Apple's free Search API
+  licenses only preview clips; there is no key or setting that unlocks full
+  major-label tracks for free.
+- **Internet Archive and Jamendo are full songs** — public-domain/CC/live
+  recordings stream start to finish (`kind: "full"` in resolve).
+- Uploaded/shared audio files always play in full.
+
+The Search tab has a **"Full songs only"** filter (`data-full-only`) that hides
+preview-only iTunes results; turning it on while the iTunes chip is selected
+hops back to All instead of guaranteeing an empty list. Rows are labelled
+`30s preview` / `full track`, and the full player shows the same badge on the
+artwork.
+
 ## The surfaces (components/music/MusicSurface.tsx)
 
 - **Home** — greeting, a **Liked Songs** hero (count + play-all), **Jump back in**

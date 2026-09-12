@@ -452,6 +452,8 @@ function SearchTab({
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
   const [provider, setProvider] = useState<string>("all");
+  /** Hide 30-second previews — only Archive/Jamendo/uploaded tracks play in full. */
+  const [fullOnly, setFullOnly] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -461,12 +463,25 @@ function SearchTab({
 
   const search = useMusicSearch(debounced, provider);
   const searching = debounced.length >= 2;
-  const items = dedupe(search.data?.items ?? []);
+  const items = useMemo(
+    () =>
+      dedupe(search.data?.items ?? []).filter(
+        (t) => !fullOnly || (t.provider !== "itunes" || !!t.sourceUrl)
+      ),
+    [search.data, fullOnly]
+  );
 
   const chips: [string, string][] = [
     ["all", "All"],
     ...available.map((p) => [p.id, p.label] as [string, string]),
   ];
+
+  const toggleFullOnly = () => {
+    // A "full songs" filter over the preview-only iTunes catalog is always
+    // empty — hop back to All instead of showing a guaranteed dead end.
+    if (!fullOnly && provider === "itunes") setProvider("all");
+    setFullOnly((v) => !v);
+  };
 
   return (
     <div
@@ -500,6 +515,20 @@ function SearchTab({
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={toggleFullOnly}
+            aria-pressed={fullOnly}
+            data-full-only=""
+            title="iTunes only licenses 30-second previews — Internet Archive and Jamendo have full tracks"
+            className={`rounded-full px-3 py-1 text-[12px] font-semibold transition-colors ${
+              fullOnly
+                ? "bg-accent text-white"
+                : "bg-inset text-mist hover:bg-hover hover:text-ink"
+            }`}
+          >
+            Full songs only
+          </button>
         </div>
       </div>
 
@@ -541,7 +570,9 @@ function SearchTab({
           <Quiet>
             {search.data?.providerUnavailable
               ? "Catalog can't be reached from this network right now."
-              : "No matches. Try a different spelling or switch provider."}
+              : fullOnly
+                ? "No full-length matches. Switch “Full songs only” off to see 30-second previews too."
+                : "No matches. Try a different spelling or switch provider."}
           </Quiet>
         ) : (
           <TrackList items={items} source="search" onShare={onShare} />
@@ -777,7 +808,13 @@ function TrackRow({
         <span className="block truncate text-[12px] text-mist">
           {track.artist}
           {meta ? ` · ${meta}` : track.durationMs ? ` · ${formatDuration(track.durationMs)}` : ""}
-          {noPreview ? " · no preview" : track.provider === "itunes" ? " · preview" : ""}
+          {noPreview
+            ? " · no preview"
+            : track.provider === "itunes"
+              ? " · 30s preview"
+              : track.provider === "archive" || track.provider === "jamendo"
+                ? " · full track"
+                : ""}
         </span>
       </button>
       {playing ? <Equalizer /> : null}

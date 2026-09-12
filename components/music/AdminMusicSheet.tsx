@@ -108,24 +108,44 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const [art, setArt] = useState<Staged>(null);
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState("");
+  /**
+   * What is uploading right now, and how far it is. The percentage is the
+   * difference between "slow" and "broken": a stalled transfer shows the same
+   * bar frozen at its last fraction until the stall guard errors it out.
+   */
+  const [progress, setProgress] = useState<{ label: string; fraction: number | null } | null>(null);
   const audioInput = useRef<HTMLInputElement>(null);
   const artInput = useRef<HTMLInputElement>(null);
+  const audioPickSeq = useRef(0);
   const createSong = useCreateSong();
 
   const pickAudio = async (file: File | null) => {
     setAudio(null);
     setDurationMs(null);
     if (!file) return;
-    setProgress("Uploading audio…");
+    setProgress({ label: "Uploading audio…", fraction: null });
     try {
-      const meta = await uploadFile(file, { kind: "audio" });
+      const meta = await uploadFile(file, {
+        kind: "audio",
+        onProgress: (f) => setProgress({ label: "Uploading audio…", fraction: f }),
+      });
+      // The bytes are stored: unblock the form immediately. The duration probe
+      // (up to a few seconds for a format the browser must decode) finishes in
+      // the background — letting it hold the "Uploading…" state made the form
+      // look stuck long after the file had already landed.
+      setProgress(null);
       setAudio({ file, key: meta.key, url: meta.url, mime: meta.mimeType });
-      const probed = await probeFile(file).catch(() => null);
-      if (probed?.duration) setDurationMs(Math.round(probed.duration));
-      setProgress("");
+      const seq = ++audioPickSeq.current;
+      probeFile(file)
+        .catch(() => null)
+        .then((probed) => {
+          if (seq === audioPickSeq.current && probed?.duration) {
+            setDurationMs(Math.round(probed.duration));
+          }
+        });
     } catch (err) {
-      setProgress("");
+      audioPickSeq.current++;
+      setProgress(null);
       toast.error((err as Error)?.message || "Audio upload failed");
     }
   };
@@ -133,13 +153,16 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const pickArt = async (file: File | null) => {
     setArt(null);
     if (!file) return;
-    setProgress("Uploading cover…");
+    setProgress({ label: "Uploading cover…", fraction: null });
     try {
-      const meta = await uploadFile(file, { kind: "photo" });
+      const meta = await uploadFile(file, {
+        kind: "photo",
+        onProgress: (f) => setProgress({ label: "Uploading cover…", fraction: f }),
+      });
       setArt({ file, key: meta.key, url: meta.url, mime: meta.mimeType });
-      setProgress("");
+      setProgress(null);
     } catch (err) {
-      setProgress("");
+      setProgress(null);
       toast.error((err as Error)?.message || "Cover upload failed");
     }
   };
@@ -179,8 +202,6 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       setAudio(null);
       setArt(null);
       setDurationMs(null);
-      if (audioInput.current) audioInput.current.value = "";
-      if (artInput.current) artInput.current.value = "";
       onAdded();
     } catch (err) {
       toast.error((err as Error)?.message || "Couldn't add the song");
@@ -194,7 +215,20 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
 
   return (
     <div className="space-y-3.5" data-add-song-form="">
-      {progress ? <p className="text-[12px] font-semibold text-accent">{progress}</p> : null}
+      {progress ? (
+        <div>
+          <p className="text-[12px] font-semibold text-accent">
+            {progress.label}
+            {progress.fraction != null ? ` · ${Math.round(progress.fraction * 100)}%` : ""}
+          </p>
+          <div className="mt-1 h-1 overflow-hidden rounded-full bg-inset">
+            <div
+              className="h-full rounded-full bg-accent transition-[width] duration-200"
+              style={{ width: `${Math.round((progress.fraction ?? 0) * 100)}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
 
       <div className="grid grid-cols-2 gap-2.5">
         <button
@@ -229,8 +263,33 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
           )}
         </button>
       </div>
-      <input ref={audioInput} type="file" accept="audio/*" hidden onChange={(e) => void pickAudio(e.target.files?.[0] ?? null)} />
-      <input ref={artInput} type="file" accept="image/*" hidden onChange={(e) => void pickArt(e.target.files?.[0] ?? null)} />
+      {/*
+        Clear the input after every pick, like the rest of the app's file
+        inputs: otherwise the picker reopens pre-loaded with the previous file
+        and picking the SAME file again fires no change event at all.
+      */}
+      <input
+        ref={audioInput}
+        type="file"
+        accept="audio/*"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0] ?? null;
+          e.target.value = "";
+          void pickAudio(f);
+        }}
+      />
+      <input
+        ref={artInput}
+        type="file"
+        accept="image/*"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0] ?? null;
+          e.target.value = "";
+          void pickArt(f);
+        }}
+      />
 
       <div>
         <label className={label} htmlFor="song-title">Song name *</label>

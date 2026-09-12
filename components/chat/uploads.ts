@@ -73,6 +73,59 @@ type InitResponse = {
   headers?: Record<string, string>;
 };
 
+/** A JSON round trip that never returns is not a slow server — give up. */
+const FETCH_TIMEOUT_MS = 60_000;
+/** A transfer that stops moving (no bytes, no response) is dead, however big. */
+const STALL_TIMEOUT_MS = 60_000;
+let stallTimeoutMs = STALL_TIMEOUT_MS;
+/** Test seam: shorten the stall window so the guard can be checked without a real dead connection. */
+export function __setStallTimeout(ms: number) {
+  stallTimeoutMs = ms;
+}
+export function __resetStallTimeout() {
+  stallTimeoutMs = STALL_TIMEOUT_MS;
+}
+
+/**
+ * XHR has no stall detection: a request whose connection is accepted but never
+ * completes fires neither `onload` nor `onerror`, so the promise built on it
+ * (and the "Uploading…" spinner the UI built on that promise) would live
+ * forever. Re-arm this timer on every upload-progress event and abort when the
+ * transfer stops moving — a slow line still emits progress, a dead one never
+ * does. Returns a disarmer for the handlers that settle the promise normally.
+ */
+function armStallGuard(xhr: XMLHttpRequest, onStall: () => void, quietMs = stallTimeoutMs): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const arm = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      xhr.abort();
+      onStall();
+    }, quietMs);
+  };
+  arm();
+  xhr.upload.addEventListener("progress", arm);
+  return () => {
+    if (timer) clearTimeout(timer);
+  };
+}
+
+async function fetchBounded(input: string, init: RequestInit, ms = FETCH_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      throw new Error("The server stopped responding. Check your connection and try again.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Upload a single file and resolve to its stored metadata.
  *
@@ -94,7 +147,7 @@ export async function uploadFile(file: File, opts: UploadOptions = {}): Promise<
 }
 
 async function startUpload(file: File, opts: UploadOptions): Promise<InitResponse> {
-  const res = await fetch("/api/uploads/init", {
+  const res = await fetchBounded("/api/uploads/init", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
@@ -128,22 +181,43 @@ function putToPresignedUrl(
   onProgress?: (fraction: number) => void
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    let settled = false;
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);
     xhr.responseType = "text";
     for (const [name, value] of Object.entries(headers ?? {})) xhr.setRequestHeader(name, value);
+    // A PUT that never completes (bucket unreachable from the user's network,
+    // a silently dropped CORS preflight) must end in an error, not an
+    // infinite spinner: nothing below fires for a stalled request.
+    const disarm = armStallGuard(xhr, () => {
+      if (settled) return;
+      settled = true;
+      disarm();
+      reject(
+        new Error(
+          "The upload stalled (no progress for a minute). Check your connection — if this keeps happening, the storage bucket may be unreachable from your browser or missing a CORS rule allowing PUT."
+        )
+      );
+    });
     xhr.upload.onprogress = (event) => {
       if (onProgress && event.lengthComputable && event.total > 0) {
         onProgress(Math.min(1, event.loaded / event.total));
       }
     };
-    xhr.onerror = () =>
+    xhr.onerror = () => {
+      if (settled) return;
+      settled = true;
+      disarm();
       reject(
         new Error(
           "The storage service refused the upload. Check your connection — if this persists, the bucket may be missing a CORS rule allowing PUT."
         )
       );
+    };
     xhr.onload = () => {
+      if (settled) return;
+      settled = true;
+      disarm();
       if (xhr.status >= 200 && xhr.status < 300) return resolve();
       reject(new Error(`Storage refused the upload (${xhr.status})`));
     };
@@ -153,7 +227,7 @@ function putToPresignedUrl(
 
 /** Ask the server to verify what landed, and build the attachment metadata. */
 async function completeUpload(init: InitResponse, file: File, opts: UploadOptions): Promise<UploadMeta> {
-  const res = await fetch("/api/uploads/complete", {
+  const res = await fetchBounded("/api/uploads/complete", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
@@ -199,14 +273,31 @@ function uploadViaProxy(file: File, opts: UploadOptions & { intentId?: string | 
     xhr.open("POST", "/api/uploads");
     xhr.responseType = "json";
 
+    let settled = false;
+    // A stalled transfer (a serverless host that freezes mid-request, a
+    // network that blackholes the body) fires no completion event; the
+    // inactivity guard is what turns that into an error.
+    const disarm = armStallGuard(xhr, () => {
+      if (settled) return;
+      settled = true;
+      disarm();
+      reject(new Error("Upload timed out — the transfer stopped making progress. Check your connection and try again."));
+    });
     xhr.upload.onprogress = (event) => {
       if (opts.onProgress && event.lengthComputable && event.total > 0) {
         onProgressFraction(opts.onProgress, event);
       }
     };
-    xhr.onerror = () => reject(new Error("Network error — check your connection"));
-    xhr.ontimeout = () => reject(new Error("Upload timed out"));
+    xhr.onerror = () => {
+      if (settled) return;
+      settled = true;
+      disarm();
+      reject(new Error("Network error — check your connection"));
+    };
     xhr.onload = () => {
+      if (settled) return;
+      settled = true;
+      disarm();
       const json = (xhr.response ?? null) as (UploadMeta & { error?: string; detail?: string }) | null;
       if (xhr.status >= 200 && xhr.status < 300 && json) {
         resolve(json);
@@ -250,11 +341,12 @@ export function fetchUploadLimits(): Promise<UploadLimits> {
   return limitsCache;
 }
 
-/** Read the intrinsic dimensions of an image/video via a temporary object URL. */
+/** Read the intrinsic dimensions/duration of an image, video or audio file via a temporary object URL. */
 export function probeFile(file: File): Promise<{ width: number | null; height: number | null; duration: number | null }> {
   return new Promise((resolve) => {
     const isVideo = file.type.startsWith("video/");
-    if (!file.type.startsWith("image/") && !isVideo) {
+    const isAudio = file.type.startsWith("audio/");
+    if (!file.type.startsWith("image/") && !isVideo && !isAudio) {
       resolve({ width: null, height: null, duration: null });
       return;
     }
@@ -264,7 +356,23 @@ export function probeFile(file: File): Promise<{ width: number | null; height: n
       resolve({ width: w, height: h, duration: d });
     };
     const timer = setTimeout(() => done(null, null, null), 5000);
-    if (isVideo) {
+    if (isAudio) {
+      // Same container-fraction caveat as video: the browser reports the
+      // duration in seconds as a double, so round to whole milliseconds. A
+      // format this browser cannot decode fires onerror and resolves nulls
+      // rather than failing the caller.
+      const a = document.createElement("audio");
+      a.preload = "metadata";
+      a.onloadedmetadata = () => {
+        clearTimeout(timer);
+        done(null, null, Number.isFinite(a.duration) ? Math.round(a.duration * 1000) : null);
+      };
+      a.onerror = () => {
+        clearTimeout(timer);
+        done(null, null, null);
+      };
+      a.src = url;
+    } else if (isVideo) {
       const v = document.createElement("video");
       v.preload = "metadata";
       v.muted = true;

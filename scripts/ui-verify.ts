@@ -7161,6 +7161,210 @@ async function main() {
     }
   }
 
+  // ══ 54. UPLOADS THAT STALL MUST NOT SPIN FOREVER ════════════════════════════
+  // "Uploading audio…" that never ends: the user picks a file in Manage music,
+  // and the form hangs. Every step of the client upload had to be able to FAIL
+  // — a PUT to a storage bucket whose connection is accepted but never
+  // completes (a dropped CORS preflight, a blackholed route, a frozen
+  // serverless function) fires neither onload nor onerror, so without a stall
+  // guard the promise — and the spinner built on it — lives forever.
+  section("54. Stalled uploads end in an error, not an infinite spinner");
+  {
+    const uploads = await import("../components/chat/uploads");
+    const { uploadFile, __setStallTimeout, __resetStallTimeout } = uploads;
+
+    const realFetch = g.fetch;
+    const realXHR = g.XMLHttpRequest;
+    const STALL_MS = 150;
+
+    /** A fake XHR whose event delivery the harness controls. */
+    class StallableXHR {
+      method = "";
+      url = "";
+      status = 0;
+      response: unknown = null;
+      responseType = "";
+      aborted = false;
+      sent = false;
+      onerror: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+      onload: (() => void) | null = null;
+      upload: {
+        onprogress: ((e: { loaded: number; total: number; lengthComputable: boolean }) => void) | null;
+        listeners: Array<(e: { loaded: number; total: number; lengthComputable: boolean }) => void>;
+        addEventListener: (type: string, fn: (e: { loaded: number; total: number; lengthComputable: boolean }) => void) => void;
+      };
+      constructor() {
+        this.upload = {
+          onprogress: null,
+          listeners: [],
+          addEventListener: (type: string, fn: (e: { loaded: number; total: number; lengthComputable: boolean }) => void) => {
+            if (type === "progress") this.upload.listeners.push(fn);
+          },
+        };
+      }
+      open(method: string, url: string) {
+        this.method = method;
+        this.url = url;
+      }
+      setRequestHeader() {}
+      send() {
+        this.sent = true;
+      }
+      abort() {
+        this.aborted = true;
+      }
+      fireProgress(fraction: number) {
+        const e = { loaded: fraction, total: 1, lengthComputable: true };
+        this.upload.listeners.forEach((l) => l(e));
+        this.upload.onprogress?.(e);
+      }
+      fireLoad(status: number, response: unknown) {
+        this.status = status;
+        this.response = response;
+        this.onload?.();
+      }
+      fireError() {
+        this.onerror?.();
+      }
+    }
+    const instances: StallableXHR[] = [];
+    g.XMLHttpRequest = class extends StallableXHR {
+      constructor() {
+        super();
+        instances.push(this);
+      }
+    };
+    g.FormData = dom.window.FormData;
+
+    const file = new dom.window.File([new Uint8Array([1, 2, 3, 4])], "track.mp3", {
+      type: "audio/mpeg",
+    });
+    const initResponse = (mode: "presigned" | "proxy") => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        mode === "presigned"
+          ? {
+              intentId: "11111111-1111-4111-8111-111111111111",
+              objectKey: "attachments/audio/t.mp3",
+              mode,
+              maxBytes: 10_000_000,
+              url: "https://bucket.test/attachments/audio/t.mp3",
+              method: "PUT",
+            }
+          : { intentId: "22222222-2222-4222-8222-222222222222", objectKey: "attachments/audio/t.mp3", mode, maxBytes: 10_000_000 },
+    });
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const rejectOf = async (p: Promise<unknown>) => {
+      try {
+        await p;
+        return null;
+      } catch (err) {
+        return (err as Error).message;
+      }
+    };
+
+    try {
+      __setStallTimeout(STALL_MS);
+
+      // (a) A presigned PUT that never answers must become an error.
+      g.fetch = (async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
+        return { ok: true, status: 200, json: async () => ({}) } as never;
+      }) as unknown as typeof fetch;
+      const hung = await rejectOf(uploadFile(file, { kind: "audio" }));
+      check(
+        !!hung && /stalled/i.test(hung),
+        "a PUT to the bucket that never completes rejects with a stall error, after ~" + STALL_MS + "ms",
+        hung ?? "resolved"
+      );
+      const putXhr = instances.find((x) => x.method === "PUT");
+      check(!!putXhr && putXhr.aborted, "…and the dead request is aborted, not left in the network panel forever");
+
+      // (b) Progress does not immunise the transfer: a file that moves once and
+      //     then dies must still time out (the guard re-arms on progress, it does
+      //     not switch off).
+      g.fetch = (async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
+        return { ok: true, status: 200, json: async () => ({}) } as never;
+      }) as unknown as typeof fetch;
+      const slowStart = uploadFile(file, { kind: "audio" });
+      await wait(20); // let the PUT start, then let it emit one progress event
+      const secondPut = instances[instances.length - 1];
+      secondPut.fireProgress(0.4);
+      const hung2 = await rejectOf(slowStart);
+      check(!!hung2 && /stalled/i.test(hung2), "…and a transfer that stops moving AFTER progress is cut off too", hung2 ?? "resolved");
+
+      // (c) A healthy transfer must NOT be cut off: progress flows, then 200.
+      g.fetch = (async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
+        if (u.endsWith("/api/uploads/complete")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              key: "attachments/audio/t.mp3",
+              url: "/api/files/attachments%2Faudio%2Ft.mp3",
+              type: "audio",
+              filename: "track.mp3",
+              size: 4,
+              mimeType: "audio/mpeg",
+              backend: "s3",
+            }),
+          } as never;
+        }
+        return { ok: true, status: 200, json: async () => ({}) } as never;
+      }) as unknown as typeof fetch;
+      const good = uploadFile(file, { kind: "audio" });
+      await wait(20);
+      const goodPut = instances[instances.length - 1];
+      goodPut.fireProgress(0.5);
+      goodPut.fireLoad(200, "");
+      const goodMeta = (await good) as { key: string; mimeType: string };
+      check(
+        goodMeta.key === "attachments/audio/t.mp3" && goodMeta.mimeType === "audio/mpeg",
+        "…while a transfer that keeps making progress completes normally, and completeUpload follows it",
+        JSON.stringify(goodMeta)
+      );
+
+      // (d) The proxied path (local/Postgres backends) gets the same guarantee:
+      //     a frozen serverless function mid-upload is an error, not a hang.
+      g.fetch = (async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/api/uploads/init")) return initResponse("proxy") as never;
+        return { ok: true, status: 200, json: async () => ({}) } as never;
+      }) as unknown as typeof fetch;
+      const hungProxy = await rejectOf(uploadFile(file, { kind: "audio" }));
+      check(
+        !!hungProxy && /timed out|progress/i.test(hungProxy),
+        "a proxied POST that stops moving rejects too (serverless freeze case)",
+        hungProxy ?? "resolved"
+      );
+      const postXhr = instances.find((x) => x.method === "POST" && x.url === "/api/uploads");
+      check(!!postXhr && postXhr.aborted, "…and that request is aborted as well");
+
+      // (e) A real refusal still reports the refusal, not a stall.
+      g.fetch = (async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
+        return { ok: true, status: 200, json: async () => ({}) } as never;
+      }) as unknown as typeof fetch;
+      const refused = uploadFile(file, { kind: "audio" });
+      await wait(20);
+      instances[instances.length - 1].fireLoad(403, "");
+      const refusedMsg = await rejectOf(refused);
+      check(!!refusedMsg && /403/.test(refusedMsg), "a bucket that answers 403 is reported as 403, not as a stall", refusedMsg ?? "resolved");
+    } finally {
+      __resetStallTimeout();
+      g.fetch = realFetch;
+      g.XMLHttpRequest = realXHR;
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

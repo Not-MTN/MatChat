@@ -111,6 +111,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const [progress, setProgress] = useState("");
   const audioInput = useRef<HTMLInputElement>(null);
   const artInput = useRef<HTMLInputElement>(null);
+  const audioPickSeq = useRef(0);
   const createSong = useCreateSong();
 
   const pickAudio = async (file: File | null) => {
@@ -120,11 +121,22 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
     setProgress("Uploading audio…");
     try {
       const meta = await uploadFile(file, { kind: "audio" });
-      setAudio({ file, key: meta.key, url: meta.url, mime: meta.mimeType });
-      const probed = await probeFile(file).catch(() => null);
-      if (probed?.duration) setDurationMs(Math.round(probed.duration));
+      // The bytes are stored: unblock the form immediately. The duration probe
+      // (up to a few seconds for a format the browser must decode) finishes in
+      // the background — letting it hold the "Uploading…" state made the form
+      // look stuck long after the file had already landed.
       setProgress("");
+      setAudio({ file, key: meta.key, url: meta.url, mime: meta.mimeType });
+      const seq = ++audioPickSeq.current;
+      probeFile(file)
+        .catch(() => null)
+        .then((probed) => {
+          if (seq === audioPickSeq.current && probed?.duration) {
+            setDurationMs(Math.round(probed.duration));
+          }
+        });
     } catch (err) {
+      audioPickSeq.current++;
       setProgress("");
       toast.error((err as Error)?.message || "Audio upload failed");
     }
@@ -179,8 +191,6 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       setAudio(null);
       setArt(null);
       setDurationMs(null);
-      if (audioInput.current) audioInput.current.value = "";
-      if (artInput.current) artInput.current.value = "";
       onAdded();
     } catch (err) {
       toast.error((err as Error)?.message || "Couldn't add the song");
@@ -229,8 +239,33 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
           )}
         </button>
       </div>
-      <input ref={audioInput} type="file" accept="audio/*" hidden onChange={(e) => void pickAudio(e.target.files?.[0] ?? null)} />
-      <input ref={artInput} type="file" accept="image/*" hidden onChange={(e) => void pickArt(e.target.files?.[0] ?? null)} />
+      {/*
+        Clear the input after every pick, like the rest of the app's file
+        inputs: otherwise the picker reopens pre-loaded with the previous file
+        and picking the SAME file again fires no change event at all.
+      */}
+      <input
+        ref={audioInput}
+        type="file"
+        accept="audio/*"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0] ?? null;
+          e.target.value = "";
+          void pickAudio(f);
+        }}
+      />
+      <input
+        ref={artInput}
+        type="file"
+        accept="image/*"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0] ?? null;
+          e.target.value = "";
+          void pickArt(f);
+        }}
+      />
 
       <div>
         <label className={label} htmlFor="song-title">Song name *</label>

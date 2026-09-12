@@ -250,11 +250,12 @@ export function fetchUploadLimits(): Promise<UploadLimits> {
   return limitsCache;
 }
 
-/** Read the intrinsic dimensions of an image/video via a temporary object URL. */
+/** Read the intrinsic dimensions/duration of an image, video or audio file via a temporary object URL. */
 export function probeFile(file: File): Promise<{ width: number | null; height: number | null; duration: number | null }> {
   return new Promise((resolve) => {
     const isVideo = file.type.startsWith("video/");
-    if (!file.type.startsWith("image/") && !isVideo) {
+    const isAudio = file.type.startsWith("audio/");
+    if (!file.type.startsWith("image/") && !isVideo && !isAudio) {
       resolve({ width: null, height: null, duration: null });
       return;
     }
@@ -264,7 +265,23 @@ export function probeFile(file: File): Promise<{ width: number | null; height: n
       resolve({ width: w, height: h, duration: d });
     };
     const timer = setTimeout(() => done(null, null, null), 5000);
-    if (isVideo) {
+    if (isAudio) {
+      // Same container-fraction caveat as video: the browser reports the
+      // duration in seconds as a double, so round to whole milliseconds. A
+      // format this browser cannot decode fires onerror and resolves nulls
+      // rather than failing the caller.
+      const a = document.createElement("audio");
+      a.preload = "metadata";
+      a.onloadedmetadata = () => {
+        clearTimeout(timer);
+        done(null, null, Number.isFinite(a.duration) ? Math.round(a.duration * 1000) : null);
+      };
+      a.onerror = () => {
+        clearTimeout(timer);
+        done(null, null, null);
+      };
+      a.src = url;
+    } else if (isVideo) {
       const v = document.createElement("video");
       v.preload = "metadata";
       v.muted = true;

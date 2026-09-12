@@ -121,6 +121,13 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
 - **GIFs**: trending + search via GIPHY or Tenor when `GIPHY_API_KEY` /
   `TENOR_API_KEY` is set (see [`docs/GIF_SETUP.md`](docs/GIF_SETUP.md)); otherwise a curated "famous GIFs" grid. Keys stay
   server-side (`/api/gifs`), and the tab remembers your most-used GIFs
+- **Music**: a player surface with **Home / Search / Library** tabs — a global
+  mini+full player, queue, and **Liked Songs** + history that follow your account
+  across devices. **Made for you** recommends tracks from your own plays and
+  likes, each with its reason ("Because you liked …"). Catalogs are free and
+  keyless (iTunes previews + Internet Archive; Jamendo with one env var —
+  see [`docs/MUSIC.md`](docs/MUSIC.md)). Demo mode ships four offline-playable
+  loops so the player works without any network
 - Sending **files, photos, videos, voice messages, video messages and songs/audio**
 - **Timed media (self-destructing)**: send a single photo, video or video message
   with a 5/10/30/60s timer. Recipients see a sealed "Timed photo" tile until they

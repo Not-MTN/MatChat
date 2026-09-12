@@ -23,6 +23,8 @@ export const musicKeys = {
   savedOne: (provider: string, trackId: string) =>
     ["music", "saved", provider, trackId] as const,
   history: ["music", "history"] as const,
+  recommend: ["music", "recommend"] as const,
+  providers: ["music", "providers"] as const,
 };
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
@@ -80,6 +82,39 @@ export function usePlayHistory() {
   });
 }
 
+/**
+ * "Made for you" — personalised from the caller's plays + likes, each item
+ * carrying its own reason string. Revalidated when the library or history
+ * changes (a new like can literally change the shelf).
+ */
+export function useRecommendations(enabled = true) {
+  return useQuery({
+    queryKey: musicKeys.recommend,
+    enabled,
+    staleTime: 15 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    queryFn: () =>
+      json<{
+        items: Array<{ track: MusicTrack; reason: string }>;
+        live: boolean;
+        providerUnavailable?: boolean;
+        mode: "history" | "fresh";
+      }>("/api/music/recommend"),
+  });
+}
+
+/** Which catalogs this server has configured (iTunes/Archive always; Jamendo when keyed). */
+export function useMusicProviders() {
+  return useQuery({
+    queryKey: musicKeys.providers,
+    staleTime: 10 * 60 * 1000,
+    queryFn: () =>
+      json<{ providers: Array<{ id: string; label: string; available: boolean }> }>(
+        "/api/music/providers"
+      ),
+  });
+}
+
 export function useIsTrackSaved(track: Pick<MusicTrack, "provider" | "trackId"> | null) {
   return useQuery({
     queryKey: track
@@ -109,6 +144,8 @@ export function useSaveTrack() {
       void qc.invalidateQueries({
         queryKey: musicKeys.savedOne(track.provider, track.trackId),
       });
+      // The recommender seeds from likes — keep the shelf honest after a toggle.
+      void qc.invalidateQueries({ queryKey: musicKeys.recommend });
     },
   });
 }
@@ -126,6 +163,7 @@ export function useUnsaveTrack() {
       void qc.invalidateQueries({
         queryKey: musicKeys.savedOne(track.provider, track.trackId),
       });
+      void qc.invalidateQueries({ queryKey: musicKeys.recommend });
     },
   });
 }
@@ -256,6 +294,8 @@ export function useHistoryRecorder() {
     })
       .then(() => {
         void qc.invalidateQueries({ queryKey: musicKeys.history });
+        // New plays = new seeds. Cheap: the recommend query is rarely mounted.
+        void qc.invalidateQueries({ queryKey: musicKeys.recommend });
       })
       .catch(() => {
         /* history is best-effort */

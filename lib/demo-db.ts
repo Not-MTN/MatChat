@@ -218,5 +218,80 @@ export async function bootstrapDemo(): Promise<unknown> {
       .onConflictDoNothing();
   }
 
+  // ── Music library seed ──────────────────────────────────────────────────────
+  // The demo catalog is `matchat`-provider audio served from /demo-audio (see
+  // scripts/make-demo-audio.mjs): same-origin files that PLAY even with no
+  // outbound internet — provider catalogs (iTunes/Archive) need real egress.
+  // Pre-liking and pre-playing them makes Home/Library/queue demonstrable
+  // immediately; liked counts also feed the recommender's seeds.
+  const DEMO_TRACKS = [
+    {
+      file: "neon-rain.wav",
+      title: "Neon Rain",
+      artist: "MatChat Demo",
+      album: "Offline Loops",
+      durationMs: 91_400,
+    },
+    {
+      file: "midnight-tram.wav",
+      title: "Midnight Tram",
+      artist: "MatChat Demo",
+      album: "Offline Loops",
+      durationMs: 101_100,
+    },
+    {
+      file: "paper-planes.wav",
+      title: "Paper Planes",
+      artist: "MatChat Demo",
+      album: "Offline Loops",
+      durationMs: 80_000,
+    },
+    {
+      file: "slow-orbit.wav",
+      title: "Slow Orbit",
+      artist: "MatChat Demo",
+      album: "Offline Loops",
+      durationMs: 96_000,
+    },
+  ];
+
+  const likedOrder = ["neon-rain.wav", "slow-orbit.wav", "paper-planes.wav"];
+  for (const [i, t] of DEMO_TRACKS.entries()) {
+    const track = {
+      provider: "matchat" as const,
+      trackId: t.file,
+      title: t.title,
+      artist: t.artist,
+      album: t.album,
+      sourceUrl: `/demo-audio/${t.file}`,
+      durationMs: t.durationMs,
+      attribution: "MatChat demo loop",
+    };
+    const snapshot = {
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      sourceUrl: track.sourceUrl,
+      durationMs: track.durationMs,
+      attribution: track.attribution,
+    };
+    if (likedOrder.includes(t.file)) {
+      await raw
+        .insert(schema.musicSavedTracks)
+        .values({ userId: demoId, provider: track.provider, trackId: track.trackId, snapshot })
+        .onConflictDoNothing();
+    }
+    // Two recent plays so "Jump back in" and the recommender have material.
+    if (i < 3) {
+      await raw.insert(schema.musicPlayHistory).values({
+        userId: demoId,
+        provider: track.provider,
+        trackId: track.trackId,
+        snapshot,
+        playedAt: new Date(now - (i + 1) * 47 * 60_000),
+      });
+    }
+  }
+
   return raw;
 }

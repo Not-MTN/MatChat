@@ -1,5 +1,5 @@
 "use client";
-import React, { useCallback, useRef } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import {
   pause,
   resume,
@@ -234,17 +234,26 @@ export function Artwork({
   size: number;
   className?: string;
 }) {
-  if (track.artworkUrl) {
+  // Provider CDNs can be unreachable (offline dev, blocked egress) — fall back
+  // to a glyph tile instead of a broken-image icon. Broken-URL state resets via
+  // the img key when the track (or URL) changes; onError is the only setter.
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
+  const url = track.artworkUrl;
+  const broken = !!url && brokenUrl === url;
+
+  if (url && !broken) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
-        src={track.artworkUrl}
+        key={url}
+        src={url}
         alt=""
         width={size}
         height={size}
         loading="lazy"
         decoding="async"
         draggable={false}
+        onError={() => setBrokenUrl(url)}
         className={`shrink-0 rounded-md object-cover bg-inset ${className}`}
         style={{ width: size, height: size }}
       />

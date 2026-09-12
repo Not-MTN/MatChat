@@ -42,6 +42,14 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // Demo audio (public/demo-audio) is the offline demo catalog — no private
+  // data. It must stay streamable even with a lapsed session: the <audio>
+  // element re-fetches range requests on its own, and redirecting one to the
+  // login page HTML would surface as a playback error on a still-open player.
+  if (pathname.startsWith("/demo-audio/")) {
+    return NextResponse.next();
+  }
+
   const publicRoutes = [
     "/",
     "/login",

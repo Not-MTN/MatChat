@@ -4,6 +4,59 @@ Player-first, provider-second, catalog-never. Free catalogs only (iTunes preview
 Internet Archive, optional Jamendo). The browser streams provider URLs; MatChat
 does not rehost third-party audio.
 
+## Providers — what you need to run
+
+| Provider | Audio | Setup |
+| --- | --- | --- |
+| iTunes Search | 30 s previews (AAC) | **None.** Keyless, always on. |
+| Internet Archive | Full-length legal audio | **None.** Keyless, always on. |
+| Jamendo | Full tracks (CC) | **One env var**: `JAMENDO_CLIENT_ID` (free registration, non-commercial tier — remove the adapter first if MatChat goes commercial). |
+| MatChat files | User uploads / demo loops | Always available; plays same-origin files. |
+
+No environment variable is required for playback by default. If search says the
+catalog is unreachable, the server has no outbound internet — the UI shows this
+honestly and everything local (likes, history, shared/demo files) keeps working.
+`GET /api/music/providers` reports what is configured.
+
+## The surfaces (components/music/MusicSurface.tsx)
+
+- **Home** — greeting, a **Liked Songs** hero (count + play-all), **Jump back in**
+  (recently played) and **Made for you** (recommendations), each a horizontally
+  scrolling shelf of square cards with hover/press play overlays and an
+  equalizer marker on the playing card.
+- **Search** — one box across all configured catalogs, provider chips (All /
+  iTunes / Archive / Jamendo-when-keyed), suggestion chips, skeleton loading,
+  and an honest offline card instead of a fake empty state.
+- **Library** — **Liked Songs** (hearted tracks, play-all, per-row unheart) and
+  **Recently played** with relative timestamps. Likes and history are per-account
+  server rows (`music_saved_tracks`, `music_play_history`) and follow the user
+  across devices.
+
+## Recommendations (lib/music/recommend.ts)
+
+Explainable by construction — no ML, no provider recommender (the free catalogs
+are search-only):
+
+1. Seeds are the user's own top artists from **plays + likes** (likes weigh 3,
+   plays 2; recency breaks ties). Generic/unknown artists are skipped.
+2. Each seed artist is searched across the free catalogs; tracks the user
+   already liked or played are removed; results are de-duped and interleaved
+   round-robin so one artist cannot flood the shelf.
+3. Cold start (nothing played/liked) uses curated seeds, labelled
+   "Fresh picks for you".
+4. Every item carries its reason string ("Because you liked X"), rendered on the
+   card. If catalogs are unreachable the shelf says so instead of pretending.
+
+## Demo catalog (works with zero network)
+
+`scripts/make-demo-audio.mjs` generates four instrumental loops into
+`public/demo-audio/` (committed). In demo mode (`npm run dev:demo`) they are
+seeded as `matchat`-provider tracks for the demo user — some pre-liked, some in
+history — so the player, queue and library are fully exercisable in sandboxes
+and CI where provider catalogs are unreachable. `/demo-audio/*` is allowlisted
+in `proxy.ts` (nothing private; a still-open player must survive a lapsed
+session cookie).
+
 ## What works where
 
 | Surface | Chrome/Edge (Win/macOS/Linux) | Safari macOS | Chrome Android | Safari iOS/iPadOS | Firefox |

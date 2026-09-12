@@ -15,6 +15,9 @@ import {
   type MusicTrack,
   type PlayerSource,
 } from "@/lib/player";
+import type { CatalogSong } from "@/lib/music/song-track";
+
+export type { CatalogSong };
 
 export const musicKeys = {
   all: ["music"] as const,
@@ -24,7 +27,10 @@ export const musicKeys = {
     ["music", "saved", provider, trackId] as const,
   history: ["music", "history"] as const,
   recommend: ["music", "recommend"] as const,
-  providers: ["music", "providers"] as const,
+  access: ["music", "access"] as const,
+  catalog: (q: string) => ["music", "catalog", q] as const,
+  playlists: ["music", "playlists"] as const,
+  playlist: (id: string) => ["music", "playlists", id] as const,
 };
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
@@ -95,23 +101,173 @@ export function useRecommendations(enabled = true) {
     refetchOnWindowFocus: false,
     queryFn: () =>
       json<{
-        items: Array<{ track: MusicTrack; reason: string }>;
+        items: Array<{ track: MusicTrack; reason: string; song?: CatalogSong }>;
         live: boolean;
-        providerUnavailable?: boolean;
-        mode: "history" | "fresh";
+        mode: "ai" | "smart";
       }>("/api/music/recommend"),
   });
 }
 
-/** Which catalogs this server has configured (iTunes/Archive always; Jamendo when keyed). */
-export function useMusicProviders() {
+/** What this account can do with the library (admin?) + catalog size + AI status. */
+export function useMusicAccess() {
   return useQuery({
-    queryKey: musicKeys.providers,
-    staleTime: 10 * 60 * 1000,
+    queryKey: musicKeys.access,
+    staleTime: 5 * 60 * 1000,
     queryFn: () =>
-      json<{ providers: Array<{ id: string; label: string; available: boolean }> }>(
-        "/api/music/providers"
+      json<{
+        admin: boolean;
+        counts: { songs: number; playlists: number };
+        ai: { configured: boolean; model: string | null };
+      }>("/api/music/access"),
+  });
+}
+
+/** The admin-curated catalog. Empty q = browse newest. */
+export function useCatalogSearch(q: string, enabled = true) {
+  const trimmed = q.trim();
+  return useQuery({
+    queryKey: musicKeys.catalog(trimmed),
+    enabled: enabled && trimmed.length >= 2,
+    staleTime: 60 * 1000,
+    queryFn: () =>
+      json<{ items: CatalogSong[] }>(
+        `/api/music/songs?q=${encodeURIComponent(trimmed)}&limit=50`
       ),
+  });
+}
+
+/** Browse newest when there is no query (Library "All songs"). */
+export function useCatalogBrowse(enabled = true) {
+  return useQuery({
+    queryKey: musicKeys.catalog(""),
+    enabled,
+    staleTime: 60 * 1000,
+    queryFn: () => json<{ items: CatalogSong[] }>("/api/music/songs?limit=60"),
+  });
+}
+
+export type PlaylistSummary = {
+  id: string;
+  title: string;
+  description: string | null;
+  origin: string;
+  songCount: number;
+  coverUrl: string | null;
+  createdBy: string;
+  createdAt: string;
+};
+
+export type PlaylistDetail = PlaylistSummary & { songs: CatalogSong[] };
+
+export function usePlaylists(enabled = true) {
+  return useQuery({
+    queryKey: musicKeys.playlists,
+    enabled,
+    staleTime: 30 * 1000,
+    queryFn: () =>
+      json<{
+        items: PlaylistSummary[];
+        counts: { songs: number; playlists: number };
+      }>("/api/music/playlists"),
+  });
+}
+
+export function usePlaylist(id: string | null) {
+  return useQuery({
+    queryKey: id ? musicKeys.playlist(id) : ["music", "playlists", "none"],
+    enabled: !!id,
+    staleTime: 30 * 1000,
+    queryFn: () => json<{ playlist: PlaylistDetail }>(`/api/music/playlists/${id}`),
+  });
+}
+
+function invalidateCatalog(qc: ReturnType<typeof useQueryClient>) {
+  void qc.invalidateQueries({ queryKey: ["music", "catalog"] });
+  void qc.invalidateQueries({ queryKey: musicKeys.playlists });
+  void qc.invalidateQueries({ queryKey: musicKeys.access });
+}
+
+export function useCreateSong() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: Record<string, unknown>) =>
+      json<{ song: CatalogSong }>("/api/music/songs", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    onSuccess: () => invalidateCatalog(qc),
+  });
+}
+
+export function useDeleteSong() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) =>
+      json<{ removed: boolean }>(`/api/music/songs/${id}`, { method: "DELETE" }),
+    onSuccess: () => invalidateCatalog(qc),
+  });
+}
+
+export function useCreatePlaylist() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { title: string; description?: string; songIds?: string[] }) =>
+      json<{ playlist: PlaylistDetail }>("/api/music/playlists", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    onSuccess: () => invalidateCatalog(qc),
+  });
+}
+
+export function useAiPlaylist() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (prompt: string) =>
+      json<{ playlist: PlaylistDetail; mode: "ai" | "smart" }>(
+        "/api/music/ai/playlist",
+        { method: "POST", body: JSON.stringify({ prompt }) }
+      ),
+    onSuccess: () => invalidateCatalog(qc),
+  });
+}
+
+export function useUpdatePlaylist() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { id: string; title?: string; description?: string | null }) =>
+      json<{ playlist: PlaylistDetail }>(`/api/music/playlists/${input.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title: input.title, description: input.description }),
+      }),
+    onSuccess: (_data, input) => {
+      void qc.invalidateQueries({ queryKey: musicKeys.playlists });
+      if (input.id) void qc.invalidateQueries({ queryKey: musicKeys.playlist(input.id) });
+    },
+  });
+}
+
+export function usePlaylistSongsOp() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { id: string; op: "add" | "remove"; songIds: string[] }) =>
+      json<{ playlist: PlaylistDetail }>(`/api/music/playlists/${input.id}`, {
+        method: "PUT",
+        body: JSON.stringify({ op: input.op, songIds: input.songIds }),
+      }),
+    onSuccess: (_data, input) => {
+      void qc.invalidateQueries({ queryKey: musicKeys.playlists });
+      void qc.invalidateQueries({ queryKey: musicKeys.playlist(input.id) });
+    },
+  });
+}
+
+export function useDeletePlaylist() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) =>
+      json<{ removed: boolean }>(`/api/music/playlists/${id}`, { method: "DELETE" }),
+    onSuccess: () => invalidateCatalog(qc),
   });
 }
 

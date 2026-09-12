@@ -1,84 +1,89 @@
 # MatChat Music — platforms
 
-Player-first, provider-second, catalog-never. Free catalogs only (iTunes previews,
-Internet Archive, optional Jamendo). The browser streams provider URLs; MatChat
-does not rehost third-party audio.
+**The library is ours.** Music in MatChat is an admin-curated catalog: platform
+admins upload real audio files with real metadata, curate playlists, and the AI
+builds mixes from what exists. No external provider is part of any user flow —
+there are no previews, no third-party catalogs, no licensing walls.
 
-## Providers — what you need to run
+## How the catalog works
 
-| Provider | Audio | Catalog | Setup |
-| --- | --- | --- | --- |
-| Internet Archive | **Full tracks** | public domain / CC / legal live recordings | **None.** Keyless, always on. |
-| Jamendo | **Full tracks** | **500,000–600,000+ CC songs** by ~40,000 independent artists | **One env var**: `JAMENDO_CLIENT_ID` (free registration, non-commercial tier — remove the adapter first if MatChat goes commercial). |
-| iTunes Search | 30 s previews only | mainstream catalog, clips only | **None**, but **opt-in**: excluded from default results. |
-| MatChat files | Full tracks | user uploads / demo loops | Always available; plays same-origin files. |
+| Piece | Where | Rule |
+| --- | --- | --- |
+| Songs | `music_songs` | `title`, `artist`, `album` + cover art + audio are **required** server-side — the library can never fill with `ekxoo91.mp3`. Genre/year optional. |
+| Uploads | `/api/uploads` → `/api/music/songs` | Bytes go through the standard pipeline (sniffed type, measured size, server-minted keys); the catalog write **verifies the upload intent completed and sniffs as the right kind** before referencing it. |
+| Serving | `/api/music/files/<key>` | Every signed-in user; the key must be referenced by a catalog row. Catalog media is shared library content — private chat attachments keep their own stricter route. |
+| Playlists | `music_playlists` + `music_playlist_songs` | Admin-curated, global, ordered; covers derive from the first song. |
+| Likes/history | `music_saved_tracks` / `music_play_history` | Unchanged — catalog songs are `provider:"matchat"` tracks, so hearts, history, queue and chat shares all keep working. |
 
-**Previews are opt-in.** The default search ("Full songs") fans out only to
-full-track catalogs — iTunes never mixes in, because it only licenses 30-second
-clips. A "30s previews" chip searches iTunes explicitly; `provider=itunes` on
-the API does the same. Old saved/shared iTunes refs keep playing (as previews)
-via lookup/resolve.
+### Becoming an admin
 
-No environment variable is required for playback by default. If search says the
-catalog is unreachable, the server has no outbound internet — the UI shows this
-honestly and everything local (likes, history, shared/demo files) keeps working.
-`GET /api/music/providers` reports what is configured.
+Nothing in the app can grant admin (by design — see the `users.platformRole`
+comment in `db/schema.ts`). The deployment owner runs one SQL statement:
 
-## Full songs vs previews
+```sql
+UPDATE users SET platform_role = 'admin' WHERE username = 'someone';
+```
 
-This boundary is licensing, not configuration:
+Admins see a **Manage** button on the Music surface: add songs (file + metadata
+form) and delete them. The demo account is seeded as an admin.
 
-- **iTunes gives 30-second previews and nothing else.** Apple's free Search API
-  licenses only preview clips; there is no key or setting that unlocks full
-  major-label tracks for free. That is why it is opt-in.
-- **Internet Archive and Jamendo are full songs** — public-domain/CC/live
-  recordings stream start to finish (`kind: "full"` in resolve). Jamendo alone
-  is roughly half a million full tracks; neither catalog carries current
-  commercial chart hits, because nobody legally free has those.
-- Uploaded/shared audio files always play in full.
+## AI — playlists and suggestions
 
-Rows are labelled `30s preview` / `full track`, and the full player shows the
-same badge on the artwork.
+Two engines behind one interface; the UI always says which one ran:
+
+- **AI** (`lib/music/ai.ts`) — any OpenAI-compatible endpoint:
+  `OPENAI_API_KEY` (+ optional `OPENAI_BASE_URL`, `OPENAI_MODEL`). The model
+  only ever *picks ids from the real catalog*; unknown ids are dropped, so it
+  cannot hallucinate songs into your library.
+- **Smart** — the deterministic offline fallback (token overlap on
+  genre/artist/album/title + popularity + the user's likes). Zero config.
+
+"Made for you" ranks catalog songs you have not heard, seeded by your own plays
+and likes ("Because you like X"). Admins can build a playlist from a prompt
+("late night coding session") in the New-playlist dialog; AI-built playlists
+carry an honest `AI` badge, smart-built ones are labelled `smart`.
+
+### Sharing songs to chats
+
+Catalog songs share like any track — the snapshot (title/artist/art/sourceUrl)
+travels with the message and any recipient can play it from the shared library.
+Loose chat file uploads still stay with their chat.
+
+## Legacy providers (kept only for old data)
+
+The iTunes / Internet Archive / Jamendo adapters (`lib/music/providers.ts`)
+are no longer reachable from any user flow. They exist so messages and liked
+tracks saved before the catalog existed keep resolving. New deployments never
+need `JAMENDO_CLIENT_ID`; `OPENAI_API_KEY` is the only music env var worth
+setting.
 
 ## The surfaces (components/music/MusicSurface.tsx)
 
-- **Home** — greeting, a **Liked Songs** hero (count + play-all), **Jump back in**
-  (recently played) and **Made for you** (recommendations), each a horizontally
-  scrolling shelf of square cards with hover/press play overlays and an
-  equalizer marker on the playing card.
-- **Search** — one box across the full-track catalogs, provider chips (Full
-  songs / Internet Archive / Jamendo-when-keyed / 30s-previews opt-in),
-  suggestion chips, skeleton loading, and an honest offline card instead of a
-  fake empty state.
-- **Library** — **Liked Songs** (hearted tracks, play-all, per-row unheart) and
-  **Recently played** with relative timestamps. Likes and history are per-account
-  server rows (`music_saved_tracks`, `music_play_history`) and follow the user
-  across devices.
+- **Home** — greeting, **Liked Songs** hero, **Jump back in**, **Made for you**
+  (badged `AI` or `Smart`), and the **Playlists** shelf (AI playlists badged).
+- **Search** — the local catalog only: title / artist / album / genre, with
+  suggestion chips and skeleton loading.
+- **Library** — Playlists (with + New for admins), **All songs** (browse
+  newest, play-all), **Liked Songs**, **Recently played**.
+- **Playlist sheet** (`PlaylistSheet.tsx`) — cover, description, ordered songs;
+  play-all drives the global queue. Admins add songs by inline catalog search,
+  remove them, rename, delete.
+- **Manage sheet** (`AdminMusicSheet.tsx`, admins) — the add-song form
+  (required metadata enforced client- AND server-side) and the delete list.
+- **New playlist dialog** — "Build with AI" from a mood prompt (with
+  suggestion chips) or "Start empty".
 
-## Recommendations (lib/music/recommend.ts)
-
-Explainable by construction — no ML, no provider recommender (the free catalogs
-are search-only):
-
-1. Seeds are the user's own top artists from **plays + likes** (likes weigh 3,
-   plays 2; recency breaks ties). Generic/unknown artists are skipped.
-2. Each seed artist is searched across the free catalogs; tracks the user
-   already liked or played are removed; results are de-duped and interleaved
-   round-robin so one artist cannot flood the shelf.
-3. Cold start (nothing played/liked) uses curated seeds, labelled
-   "Fresh picks for you".
-4. Every item carries its reason string ("Because you liked X"), rendered on the
-   card. If catalogs are unreachable the shelf says so instead of pretending.
+Every row keeps the heart / add-to-queue / share controls; playback goes
+through the global player (`lib/player.ts`), so leaving the surface never
+stops the music.
 
 ## Demo catalog (works with zero network)
 
 `scripts/make-demo-audio.mjs` generates four instrumental loops into
-`public/demo-audio/` (committed). In demo mode (`npm run dev:demo`) they are
-seeded as `matchat`-provider tracks for the demo user — some pre-liked, some in
-history — so the player, queue and library are fully exercisable in sandboxes
-and CI where provider catalogs are unreachable. `/demo-audio/*` is allowlisted
-in `proxy.ts` (nothing private; a still-open player must survive a lapsed
-session cookie).
+`public/demo-audio/` (committed, with AI-drawn cover art under `covers/`). In
+demo mode they are seeded as catalog rows with full metadata — the demo account
+is the admin — so search, playlists, likes, history and the smart engine are
+all exercisable offline. `/demo-audio/*` is allowlisted in `proxy.ts`.
 
 ## What works where
 

@@ -5,6 +5,7 @@ import { enforceLimit } from "@/lib/rate-limit";
 import { gateTwoStep, readBody, readQuery, requireUser, unauthorized } from "@/lib/api";
 import { isSafeMediaUrl } from "@/lib/validation";
 import { listPlayHistory, recordPlay } from "@/lib/music/queries";
+import { incrementSongPlay } from "@/lib/music/catalog";
 import { userSettings } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import type { MusicTrack } from "@/lib/player";
@@ -112,5 +113,17 @@ export async function POST(req: NextRequest) {
   };
 
   const result = await recordPlay(db, user.id, track);
+
+  // Catalog songs count their plays — this feeds "smart" ranking and the
+  // popularity tiebreaks in AI mixes. Best-effort: a failed counter must never
+  // fail the history write.
+  if (track.provider === "matchat") {
+    try {
+      await incrementSongPlay(db, track.trackId);
+    } catch {
+      /* popularity is approximate by design */
+    }
+  }
+
   return NextResponse.json({ recorded: true, id: result.id }, { status: 201 });
 }

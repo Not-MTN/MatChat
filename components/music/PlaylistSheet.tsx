@@ -85,7 +85,7 @@ export function PlaylistSheet({
           <h1 className="truncate text-[16px] font-bold text-ink">{detail?.title ?? "Playlist"}</h1>
           <p className="truncate text-[11px] text-fog">
             {detail
-              ? `${detail.songCount} song${detail.songCount === 1 ? "" : "s"}${detail.origin === "ai" ? " · made by AI" : " · curated"}`
+              ? `${detail.songCount} song${detail.songCount === 1 ? "" : "s"}${detail.origin === "ai" ? " · made by AI" : " · curated"}${detail.createdByLabel ? ` · by ${detail.createdByLabel}` : ""}`
               : "…"}
           </p>
         </div>
@@ -380,6 +380,11 @@ function PlaylistRow({
           {song.artist}
           {song.durationMs ? ` · ${formatDuration(song.durationMs)}` : ""}
         </span>
+        {song.addedBy ? (
+          <span className="mt-0.5 block truncate text-[10px] text-fog" data-added-by="">
+            Added by {song.addedBy}
+          </span>
+        ) : null}
       </button>
       {playing ? (
         <span className="flex h-3.5 items-end gap-[2px]" aria-hidden="true">

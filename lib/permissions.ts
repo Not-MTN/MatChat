@@ -29,6 +29,8 @@ import {
   isGrantableRole,
   normalizeRole,
   VERIFIED_ROLE,
+  FORMER_STAFF_LABEL,
+  STAFF_NICKNAME_MAX,
   type Capability,
   type PlatformRole,
 } from "./platform-roles";
@@ -92,6 +94,8 @@ export type StaffTarget = {
   username: string;
   name: string | null;
   role: PlatformRole;
+  /** Their public staff alias, if any (see setStaffNickname). */
+  staffNickname: string | null;
 };
 
 /**
@@ -107,7 +111,13 @@ export type StaffTarget = {
 export async function findByUsername(db: Db, username: string): Promise<StaffTarget | null> {
   const clean = username.trim().replace(/^@+/, "");
   if (!clean) return null;
-  const select = { id: users.id, username: users.username, name: users.name, platformRole: users.platformRole };
+  const select = {
+    id: users.id,
+    username: users.username,
+    name: users.name,
+    platformRole: users.platformRole,
+    staffNickname: users.staffNickname,
+  };
 
   const [exact] = await db.select(select).from(users).where(eq(users.username, clean)).limit(1);
   if (exact) return toTarget(exact);
@@ -133,8 +143,15 @@ function toTarget(row: {
   username: string;
   name: string | null;
   platformRole: string | null;
+  staffNickname: string | null;
 }): StaffTarget {
-  return { id: row.id, username: row.username, name: row.name, role: normalizeRole(row.platformRole) };
+  return {
+    id: row.id,
+    username: row.username,
+    name: row.name,
+    role: normalizeRole(row.platformRole),
+    staffNickname: row.staffNickname ?? null,
+  };
 }
 
 /* ── The only writer ─────────────────────────────────────────────────────────── */
@@ -262,15 +279,147 @@ export async function countOwners(db: Db): Promise<number> {
   return Number(row?.n ?? 0);
 }
 
+/* ── Staff nicknames: the public credit under catalog work ─────────────────── */
+
+/**
+ * The name the catalog credits a staff account under.
+ *
+ * Precedence, and why each rung exists:
+ *   1. their nickname — a public alias they (or the owner) chose for exactly
+ *      this purpose, so it is shown even if they have since left the staff
+ *      (it was never their real name, which is the whole point of setting one);
+ *   2. while they ARE staff — display name / name / @handle, because the
+ *      catalog is public and a serving curator's public identity is fair
+ *      credit for public work;
+ *   3. a former staff member with no nickname — the neutral FORMER_STAFF_LABEL,
+ *      because a demotion must not freeze a private person's display name onto
+ *      every song they ever added.
+ */
+export function publicStaffLabel(user: {
+  staffNickname: string | null;
+  displayName: string | null;
+  name: string | null;
+  username: string;
+  platformRole: string | null;
+}): string {
+  const nick = user.staffNickname?.trim();
+  if (nick) return nick;
+  if (normalizeRole(user.platformRole) !== "member") {
+    return user.displayName?.trim() || user.name?.trim() || `@${user.username}`;
+  }
+  return FORMER_STAFF_LABEL;
+}
+
+export type NicknameFailure =
+  | "unknown-target"
+  | "forbidden"
+  | "not-staff"
+  | "too-long"
+  | "taken";
+
+export type NicknameOutcome =
+  | { ok: true; changed: boolean; username: string; nickname: string | null }
+  | { ok: false; reason: NicknameFailure };
+
+/**
+ * Set or clear a staff nickname — the ONE writer of `users.staff_nickname`,
+ * with the same shape of guards as setPlatformRole so a future route cannot
+ * skip them by copying the UPDATE instead of the policy:
+ *
+ *   • your OWN nickname, if you are staff (a curator picks their own DJ name);
+ *   • ANYONE's, if you are the owner (the operator decides how their staff are
+ *     credited — including a former staff member's, whose songs still credit
+ *     them and may need relabelling or clearing);
+ *   • nobody's otherwise. A member's nickname would be inert (the column only
+ *     surfaces through catalog attribution), but inert is not harmless: it is
+ *     a public label waiting for a future feature to start trusting it.
+ *
+ * Nicknames are case-insensitively unique (enforced by the index, pre-checked
+ * here for a friendly answer), capped by STAFF_NICKNAME_MAX, and cleared with
+ * an empty value. A no-op writes nothing and is reported `changed: false`.
+ */
+export async function setStaffNickname(
+  db: Db,
+  opts: {
+    actorId: string;
+    /** Whose nickname changes, by handle; omit (or null) for the actor's own. */
+    targetUsername?: string | null;
+    /** The new nickname; empty or whitespace-only clears it. */
+    nickname: string;
+  }
+): Promise<NicknameOutcome> {
+  const target = opts.targetUsername
+    ? await findByUsername(db, opts.targetUsername)
+    : ((await staffTargetById(db, opts.actorId)) ?? undefined);
+  if (!target) return { ok: false, reason: "unknown-target" };
+
+  const actorRole = await getPlatformRole(db, opts.actorId);
+  const isSelf = target.id === opts.actorId;
+  if (!isSelf && !can(actorRole, "platform.grant")) {
+    return { ok: false, reason: "forbidden" };
+  }
+  // Self-service is a staff perk: a member setting their own nickname would
+  // create a public label that no current surface has any reason to show.
+  if (isSelf && actorRole === "member") return { ok: false, reason: "not-staff" };
+
+  const cleaned = opts.nickname
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, STAFF_NICKNAME_MAX + 1)
+    .trim();
+  if (cleaned.length > STAFF_NICKNAME_MAX) return { ok: false, reason: "too-long" };
+
+  const next = cleaned || null;
+  if ((target.staffNickname ?? null) === next) {
+    return { ok: true, changed: false, username: target.username, nickname: next };
+  }
+
+  if (next) {
+    // The unique index on lower(staff_nickname) is the backstop; this read is
+    // for the message, so a collision is explained instead of a 23505.
+    const [clash] = await db
+      .select({ username: users.username })
+      .from(users)
+      .where(sql`lower(${users.staffNickname}) = lower(${next}) and ${users.id} <> ${target.id}`)
+      .limit(1);
+    if (clash) return { ok: false, reason: "taken" };
+  }
+
+  await db.update(users).set({ staffNickname: next }).where(eq(users.id, target.id));
+  return { ok: true, changed: true, username: target.username, nickname: next };
+}
+
+/** The actor as their own target, or null for an unknown/missing id. */
+async function staffTargetById(db: Db, userId: string): Promise<StaffTarget | null> {
+  const [row] = await db
+    .select({
+      id: users.id,
+      username: users.username,
+      name: users.name,
+      platformRole: users.platformRole,
+      staffNickname: users.staffNickname,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return row ? toTarget(row) : null;
+}
+
 /* ── The staff roster and its history ──────────────────────────────────────── */
 
-export type StaffRow = StaffTarget & {
+export type StaffRow = Omit<StaffTarget, "staffNickname"> & {
+  /**
+   * Their public staff alias — the credit under catalog work. Named `nickname`
+   * on the wire (the roster is a client-facing payload); `staffNickname` is the
+   * column name and stays inside StaffTarget for the internal helpers.
+   */
+  nickname: string | null;
   /** When the target last acquired their current role; null if never granted in-app. */
   since: string | null;
   /** Who granted it, by handle; "deployment" for a bootstrap row. */
   grantedBy: string | null;
 };
-
 /**
  * Every account holding a staff role.
  *
@@ -285,6 +434,7 @@ export async function listStaff(db: Db): Promise<StaffRow[]> {
       username: users.username,
       name: users.name,
       platformRole: users.platformRole,
+      staffNickname: users.staffNickname,
     })
     .from(users)
     .where(sql`${users.platformRole} <> 'member'`)
@@ -321,6 +471,7 @@ export async function listStaff(db: Db): Promise<StaffRow[]> {
       username: r.username,
       name: r.name,
       role,
+      nickname: r.staffNickname ?? null,
       since: current ? current.createdAt.toISOString() : null,
       grantedBy: current ? (current.actorUsername ?? "deployment") : null,
     };

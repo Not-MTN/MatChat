@@ -260,6 +260,13 @@
       "when": 1789213326984,
       "tag": "0036_platform_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1789245619106,
+      "tag": "0037_staff_nickname",
+      "breakpoints": true
     }
   ]
 }

@@ -37,6 +37,25 @@ Staff see a **Manage** button on the Music surface: add songs (file + metadata
 form) and delete them. The demo seeds `demo` as an admin, `lina` as a curator and
 `matin` as the owner, so all three states are demonstrable.
 
+### Attribution: who added what
+
+Every song and playlist carries a public credit — "Added by …" under a song,
+"by …" on a playlist. The credit is resolved server-side on every catalog read
+(`lib/music/catalog.ts`), in this order:
+
+1. the uploader's **staff nickname** — the alias meant for exactly this display,
+   which outlives the role (it was never their real name);
+2. while they are staff: their display name, falling back to their @handle;
+3. a former staff member with no nickname: the neutral **“MatChat staff”** — a
+   demotion must not freeze a private person's name onto every song they added.
+
+Nicknames live in `users.staff_nickname` (unique case-insensitively, ≤40 chars)
+and have exactly one writer, `setStaffNickname` (lib/permissions.ts): **a staff
+member sets their own; the owner sets anyone's** — including a former staff
+member's, which is how a credit is retired. The UI for both is the
+**Staff & permissions** panel (`✎ Nickname` on a row); the route is
+`POST /api/admin/nickname`. Verify harness §44 holds the whole contract.
+
 ## AI — playlists and suggestions
 
 Two engines behind one interface; the UI always says which one ran:

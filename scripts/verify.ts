@@ -11979,6 +11979,173 @@ async function main() {
     check((await count(client, "platform_grants")) > 0, "platform_grants exists and holds the audit rows");
   }
 
+  // ══ 44. Staff nicknames: the public credit under catalog work ══════════════
+  section("44 · staff nicknames: the credit, the rules, and the one writer");
+  {
+    const P = await import("../lib/permissions");
+    const R = await import("../lib/platform-roles");
+    const catalog = await import("../lib/music/catalog");
+
+    // ── the label's precedence, pure and database-free ────────────────────────
+    check(
+      P.publicStaffLabel({ staffNickname: "DJ Lina", displayName: "Lina Haddad", name: "lina", username: "lina", platformRole: "curator" }) === "DJ Lina",
+      "a nickname beats everything — it is the alias chosen for exactly this display"
+    );
+    check(
+      P.publicStaffLabel({ staffNickname: "DJ Lina", displayName: "Lina Haddad", name: "lina", username: "lina", platformRole: "member" }) === "DJ Lina",
+      "…and survives a demotion: it was a public alias, never a private name"
+    );
+    check(
+      P.publicStaffLabel({ staffNickname: null, displayName: "Lina Haddad", name: null, username: "lina", platformRole: "curator" }) === "Lina Haddad",
+      "a staff member without a nickname is credited by their display name"
+    );
+    check(
+      P.publicStaffLabel({ staffNickname: null, displayName: null, name: null, username: "lina", platformRole: "curator" }) === "@lina",
+      "…falling back to the handle when there is no name at all"
+    );
+    check(
+      P.publicStaffLabel({ staffNickname: null, displayName: "Lina Haddad", name: null, username: "lina", platformRole: "member" }) === R.FORMER_STAFF_LABEL,
+      "an ex-staff member with no nickname is credited neutrally, not by a name they can no longer manage"
+    );
+
+    // ── the actors and their targets ─────────────────────────────────────────
+    const mkUser = async (username: string, extra: Record<string, unknown> = {}) => {
+      const [row] = await db
+        .insert(schema.users)
+        .values({ email: `${username}@nick.test`, username, name: username, ...extra } as any)
+        .returning({ id: schema.users.id });
+      return row!.id;
+    };
+    const nickOwner = await mkUser("nick_owner", { platformRole: "owner" });
+    const nickCurator = await mkUser("nick_curator", { platformRole: "curator" });
+    const nickAdmin = await mkUser("nick_admin", { platformRole: "admin" });
+    const nickMember = await mkUser("nick_member", { platformRole: "member" });
+
+    // ── who may set whose ────────────────────────────────────────────────────
+    const byOwner = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_curator", nickname: "Night Owl" });
+    check(byOwner.ok === true && byOwner.changed === true, "the owner names anybody's credit");
+    const byAdminOnOther = await P.setStaffNickname(db, { actorId: nickAdmin, targetUsername: "nick_curator", nickname: "Day Owl" });
+    check(byAdminOnOther.ok === false && byAdminOnOther.reason === "forbidden", "an admin cannot relabel a colleague — only the owner can");
+    const byAdminOnSelf = await P.setStaffNickname(db, { actorId: nickAdmin, nickname: "The Bouncer" });
+    check(byAdminOnSelf.ok === true && byAdminOnSelf.changed === true, "…but an admin may choose their own");
+    const byCuratorOnSelf = await P.setStaffNickname(db, { actorId: nickCurator, nickname: "Night Owl" });
+    check(byCuratorOnSelf.ok === true && byCuratorOnSelf.changed === false, "re-applying the same credit is a no-op, not a write");
+    const byMemberOnSelf = await P.setStaffNickname(db, { actorId: nickMember, nickname: "Nobody" });
+    check(byMemberOnSelf.ok === false && byMemberOnSelf.reason === "not-staff", "a member has no credit to choose — nicknames are a staff thing");
+    const taken = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_admin", nickname: "night owl" });
+    check(taken.ok === false && taken.reason === "taken", "credits are unique case-insensitively — two curators cannot be indistinguishable");
+    const tooLong = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_admin", nickname: "x".repeat(R.STAFF_NICKNAME_MAX + 1) });
+    check(tooLong.ok === false && tooLong.reason === "too-long", `…and capped at ${R.STAFF_NICKNAME_MAX} characters`);
+    const unknown = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_ghost", nickname: "Who" });
+    check(unknown.ok === false && unknown.reason === "unknown-target", "an unknown handle is refused, not invented");
+    const cleared = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_curator", nickname: "   " });
+    check(cleared.ok === true && cleared.changed === true && cleared.nickname === null, "whitespace clears the credit — the display name takes over again");
+
+    // ── the roster the owner edits from ──────────────────────────────────────
+    const roster = await P.listStaff(db);
+    const rosterAdmin = roster.find((r) => r.username === "nick_admin");
+    check(rosterAdmin?.nickname === "The Bouncer", "the staff roster carries each nickname, ready for the panel");
+
+    // ── the catalog credits its authors, by the same rules, everywhere ───────
+    check(
+      (await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_curator", nickname: "Night Owl" })).ok === true,
+      "(re-set the curator's credit for the catalog checks)"
+    );
+    const song = await catalog.createSong(db, nickCurator, {
+      title: "Nick Test Song",
+      artist: "Tester",
+      album: "Nick Album",
+      audioUrl: "/demo-audio/nick-test.wav",
+      artworkUrl: "/demo-audio/covers/nick-test.jpg",
+    });
+    check(song.addedBy === "Night Owl", "a song comes back already credited to the uploader's nickname");
+    const found = (await catalog.searchSongs(db, "Nick Test Song"))[0];
+    check(found?.addedBy === "Night Owl", "…and search reads carry the same credit");
+    check((await catalog.getSongsByIds(db, [song.id]))[0]?.addedBy === "Night Owl", "…as do id lookups (the share/recommend paths)");
+
+    const playlist = await catalog.createPlaylist(db, nickCurator, {
+      title: "Nick Test Playlist",
+      songIds: [song.id],
+    });
+    check(playlist.createdByLabel === "Night Owl", "a playlist carries its curator's credit");
+    check(
+      (await catalog.listPlaylists(db)).find((p) => p.id === playlist.id)?.createdByLabel === "Night Owl",
+      "…in the shelf list too, not just the detail view"
+    );
+
+    // ── demotion: the nickname stays; without one, the credit goes neutral ──
+    await P.setPlatformRole(db, { actorId: nickOwner, targetUsername: "nick_curator", role: "member", action: "revoke" });
+    check(
+      (await catalog.getSongsByIds(db, [song.id]))[0]?.addedBy === "Night Owl",
+      "a demoted curator keeps the credit — the alias was public, and the songs still credit SOMEBODY"
+    );
+    // The owner may still relabel a former staff member, which is the only way
+    // to retire a credit that outlived its role on purpose.
+    const retire = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_curator", nickname: "" });
+    check(retire.ok === true && retire.changed === true, "the owner can retire a former staff member's credit");
+    check(
+      (await catalog.getSongsByIds(db, [song.id]))[0]?.addedBy === R.FORMER_STAFF_LABEL,
+      "…after which their songs are credited to the neutral label, never to a private name"
+    );
+    check(
+      (await catalog.playlistDetail(db, playlist.id))?.createdByLabel === R.FORMER_STAFF_LABEL,
+      "…and so is the playlist they curated"
+    );
+
+    // ── no second door: the same invariant §43 guards for the role ───────────
+    {
+      const ROOT = process.cwd();
+      const walk = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+          if (entry.name === "node_modules" || entry.name === ".next") continue;
+          const rel = `${dir}/${entry.name}`;
+          if (entry.isDirectory()) out.push(...walk(rel));
+          else if (/\.(ts|tsx)$/.test(entry.name)) out.push(rel);
+        }
+        return out;
+      };
+      const allowed = new Map<string, string>([
+        ["lib/permissions.ts", "setStaffNickname — the guarded setter everything else must go through."],
+        ["lib/demo-db.ts", "seeds the demo catalog's credits; it is not a request path."],
+      ]);
+      const stripComments = (text: string) =>
+        text
+          .replace(/\/\*[\s\S]*?\*\//g, "")
+          .replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
+      const WRITE_RE = /\.set\s*\(\s*\{[^}]*staffNickname|\.values\s*\(\s*\{[^}]*staffNickname|staff_nickname\s*=(?!=)/g;
+      const writers: string[] = [];
+      for (const rel of [...walk("app"), ...walk("lib")]) {
+        const text = stripComments(readFileSync(join(ROOT, rel), "utf8"));
+        const hits = [...text.matchAll(WRITE_RE)].length;
+        if (hits > 0 && !allowed.has(rel)) writers.push(`${rel} (${hits})`);
+      }
+      check(writers.length === 0, "nothing outside the guarded setter writes staff_nickname", writers.join(", "));
+
+      // The route is a thin shell over the setter, and it is gated like one.
+      const routeSrc = readFileSync(join(ROOT, "app/api/admin/nickname/route.ts"), "utf8");
+      check(routeSrc.includes("setStaffNickname"), "the nickname route goes through setStaffNickname, never its own UPDATE");
+      check(routeSrc.includes("requireUser") && routeSrc.includes("gateTwoStep"), "…and is behind the session + two-step gates");
+
+      // The self-service routes must not know the column exists.
+      for (const rel of ["app/api/me/route.ts", "lib/validation.ts", "app/api/settings/route.ts"]) {
+        const text = stripComments(readFileSync(join(ROOT, rel), "utf8"));
+        check(!/staffNickname|staff_nickname/.test(text), `${rel} does not mention the nickname column at all`);
+      }
+
+      // …and a profile PATCH carrying nickname keys must lose them.
+      const { updateProfileSchema } = await import("../lib/validation");
+      const smuggled = updateProfileSchema.safeParse({ displayName: "Hi", nickname: "DJ Lina", staffNickname: "DJ Lina", staff_nickname: "DJ Lina" });
+      check(
+        smuggled.success === true &&
+          !("nickname" in (smuggled.data as object)) &&
+          !("staffNickname" in (smuggled.data as object)) &&
+          !("staff_nickname" in (smuggled.data as object)),
+        "a profile PATCH carrying nickname keys loses them before the update runs"
+      );
+    }
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history"]) {

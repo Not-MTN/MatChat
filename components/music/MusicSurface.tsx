@@ -1,15 +1,22 @@
 "use client";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   playMusicBatch,
   playMusicTrack,
   useHistoryRecorder,
   useIsTrackSaved,
-  useMusicSearch,
+  useMusicAccess,
+  useCatalogSearch,
+  useCatalogBrowse,
   usePlayHistory,
+  usePlaylists,
+  useRecommendations,
   useSavedTracks,
   useToggleSave,
+  type CatalogSong,
+  type PlaylistSummary,
 } from "@/lib/music/client";
+import { songToTrack } from "@/lib/music/song-track";
 import {
   addToQueue,
   pause,
@@ -23,262 +30,800 @@ import { formatDuration } from "@/components/chat/uploads";
 import { Artwork } from "./MiniPlayerBar";
 import { ArrowBack } from "@/components/chat/icons";
 import { ShareTrackToChat } from "./ShareTrackToChat";
+import { AdminMusicSheet } from "./AdminMusicSheet";
+import { NewPlaylistDialog, PlaylistSheet } from "./PlaylistSheet";
 import { useCurrentUserId } from "@/lib/current-user";
 
 /**
- * Music discovery surface — a mode of the main pane, not a route.
+ * Music — a mode of the main pane, not a route.
  *
- * Sections: Search · Recently Played · Saved. No "Recommended" (no recommender
- * data without a provider that gives one). Playback goes through the global
- * player; closing this surface never stops the music.
+ * The catalog is OURS: platform admins upload songs with real metadata, curate
+ * playlists, and the AI builds mixes from what exists. Three tabs:
+ *   • Home    — greeting, Liked Songs hero, "Jump back in", "Made for you", playlists
+ *   • Search  — the local catalog (title / artist / album / genre)
+ *   • Library — all songs, playlists, liked songs, recently played
+ *
+ * Playback goes through the global player; leaving this surface never stops
+ * the music.
  */
-export function MusicSurface({ onBack }: { onBack: () => void }) {
-  const [q, setQ] = useState("");
-  const [debounced, setDebounced] = useState("");
-  const [provider, setProvider] = useState<"all" | "itunes" | "archive">("all");
-  const [shareTrack, setShareTrack] = useState<MusicTrack | null>(null);
-  const currentUserId = useCurrentUserId();
+type Tab = "home" | "search" | "library";
 
-  useEffect(() => {
-    const id = window.setTimeout(() => setDebounced(q.trim()), 300);
-    return () => window.clearTimeout(id);
-  }, [q]);
+export function MusicSurface({ onBack }: { onBack: () => void }) {
+  const [tab, setTab] = useState<Tab>("home");
+  const [shareTrack, setShareTrack] = useState<MusicTrack | null>(null);
+  const [openPlaylistId, setOpenPlaylistId] = useState<string | null>(null);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [newPlOpen, setNewPlOpen] = useState(false);
+  const currentUserId = useCurrentUserId();
 
   useHistoryRecorder();
 
-  const search = useMusicSearch(debounced, provider);
-  const history = usePlayHistory();
-  const saved = useSavedTracks();
+  const access = useMusicAccess();
+  const isAdmin = !!access.data?.admin;
 
-  const searching = debounced.length >= 2;
+  if (openPlaylistId) {
+    return (
+      <PlaylistSheet
+        playlistId={openPlaylistId}
+        onBack={() => setOpenPlaylistId(null)}
+        isAdmin={isAdmin}
+      />
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-canvas" data-music-surface="">
-      <header className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-3 py-2.5">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back"
-          className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink"
-        >
-          <ArrowBack />
-        </button>
-        <div className="min-w-0 flex-1">
-          <h1 className="text-[16px] font-bold text-ink">Music</h1>
-          <p className="truncate text-[11px] text-fog">Browse, play, share — free catalogs only</p>
+      <header className="shrink-0 border-b border-line bg-panel px-3 pb-0 pt-2.5">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back"
+            className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink"
+          >
+            <ArrowBack />
+          </button>
+          <div className="min-w-0 flex-1">
+            <h1 className="text-[16px] font-bold leading-tight text-ink">Music</h1>
+            <p className="truncate text-[11px] text-fog">
+              {access.data
+                ? `${access.data.counts.songs} song${access.data.counts.songs === 1 ? "" : "s"} · ${access.data.counts.playlists} playlist${access.data.counts.playlists === 1 ? "" : "s"}${access.data.ai.configured ? " · AI on" : ""}`
+                : "Your library"}
+            </p>
+          </div>
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={() => setAdminOpen(true)}
+              data-admin-music-button=""
+              className="flex h-8 items-center gap-1 rounded-full bg-accent px-3 text-[12px] font-bold text-white transition-transform hover:scale-105 active:scale-95"
+            >
+              <PlusGlyph />
+              Manage
+            </button>
+          ) : null}
         </div>
+        <TabBar tab={tab} onChange={setTab} />
       </header>
 
-      <div className="shrink-0 border-b border-line bg-panel px-3 py-2.5">
-        <input
-          type="search"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search songs, artists…"
-          aria-label="Search music"
-          className="mc-input w-full"
-          autoFocus
+      {tab === "home" ? (
+        <HomeTab
+          isAdmin={isAdmin}
+          onSearch={() => setTab("search")}
+          onOpenPlaylist={(id) => setOpenPlaylistId(id)}
+          onNewPlaylist={() => setNewPlOpen(true)}
         />
-        <div className="mt-2 flex gap-1.5">
-          {(
-            [
-              ["all", "All"],
-              ["itunes", "iTunes"],
-              ["archive", "Archive"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setProvider(id)}
-              className={`rounded-full px-3 py-1 text-[12px] font-semibold transition-colors ${
-                provider === id
-                  ? "bg-accent text-white"
-                  : "bg-inset text-mist hover:bg-hover hover:text-ink"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
+      ) : tab === "search" ? (
+        <SearchTab onShare={setShareTrack} />
+      ) : (
+        <LibraryTab
+          isAdmin={isAdmin}
+          onShare={setShareTrack}
+          onOpenPlaylist={(id) => setOpenPlaylistId(id)}
+          onNewPlaylist={() => setNewPlOpen(true)}
+        />
+      )}
 
-      <div
-        className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
-        style={{ paddingBottom: "calc(6rem + var(--mc-mini-player-h, 0px))" }}
-      >
-        {searching ? (
-          <SearchSection
-            loading={search.isLoading}
-            error={search.isError}
-            unavailable={!!search.data?.providerUnavailable}
-            items={search.data?.items ?? []}
-            live={!!search.data?.live}
-            onShare={setShareTrack}
-          />
-        ) : (
-          <>
-            <Section title="Recently played">
-              {history.isLoading ? (
-                <Quiet>Loading…</Quiet>
-              ) : (history.data?.items.length ?? 0) === 0 ? (
-                <Quiet>Nothing yet — play a track and it shows up here.</Quiet>
-              ) : (
-                <TrackList
-                  items={(history.data?.items ?? []).map((r) => r.track)}
-                  source="library"
-                  onShare={setShareTrack}
-                />
-              )}
-            </Section>
-            <Section title="Saved">
-              {saved.isLoading ? (
-                <Quiet>Loading…</Quiet>
-              ) : (saved.data?.items.length ?? 0) === 0 ? (
-                <Quiet>Tap the heart on any track to keep it here.</Quiet>
-              ) : (
-                <TrackGrid
-                  items={(saved.data?.items ?? []).map((r) => r.track)}
-                  source="library"
-                  onShare={setShareTrack}
-                />
-              )}
-            </Section>
-            <p className="mt-6 px-1 text-center text-[11px] leading-snug text-fog">
-              Previews courtesy of iTunes. Full tracks from the Internet Archive.
-              MatChat never rehosts the audio — your browser streams it directly.
-            </p>
-          </>
-        )}
-      </div>
       <ShareTrackToChat
         open={!!shareTrack}
         track={shareTrack}
         onClose={() => setShareTrack(null)}
         currentUserId={currentUserId}
       />
+      <AdminMusicSheet open={adminOpen} onClose={() => setAdminOpen(false)} />
+      <NewPlaylistDialog
+        open={newPlOpen}
+        onClose={() => setNewPlOpen(false)}
+        onCreated={(id) => setOpenPlaylistId(id)}
+      />
     </div>
   );
 }
 
-function SearchSection({
-  loading,
-  error,
-  unavailable,
-  items,
-  live,
-  onShare,
-}: {
-  loading: boolean;
-  error: boolean;
-  unavailable: boolean;
-  items: MusicTrack[];
-  live: boolean;
-  onShare?: (t: MusicTrack) => void;
-}) {
-  if (loading) return <Quiet>Searching…</Quiet>;
-  if (error) return <Quiet>Couldn&apos;t reach the catalog. Try again in a moment.</Quiet>;
-  if (items.length === 0) {
-    return (
-      <Quiet>
-        {unavailable
-          ? "Catalog is briefly unavailable — try again shortly."
-          : "No matches. Try a different spelling or provider."}
-      </Quiet>
-    );
-  }
+/* ── tabs ─────────────────────────────────────────────────────────────────── */
+
+function TabBar({ tab, onChange }: { tab: Tab; onChange: (t: Tab) => void }) {
+  const tabs: [Tab, string][] = [
+    ["home", "Home"],
+    ["search", "Search"],
+    ["library", "Library"],
+  ];
   return (
-    <Section title={live ? "Results" : "Results (cached)"}>
-      <TrackList items={items} source="search" onShare={onShare} />
-    </Section>
+    <div className="mt-2 flex gap-1" role="tablist" aria-label="Music sections">
+      {tabs.map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          role="tab"
+          aria-selected={tab === id}
+          onClick={() => onChange(id)}
+          className={`relative min-h-9 flex-1 rounded-t-lg px-3 text-[13px] font-semibold transition-colors touch-manipulation ${
+            tab === id ? "text-ink" : "text-mist hover:text-ink"
+          }`}
+          data-music-tab={id}
+        >
+          {label}
+          <span
+            aria-hidden="true"
+            className={`absolute inset-x-3 bottom-0 h-0.5 rounded-full transition-opacity ${
+              tab === id ? "bg-accent opacity-100" : "opacity-0"
+            }`}
+          />
+        </button>
+      ))}
+    </div>
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+/* ── Home ─────────────────────────────────────────────────────────────────── */
+
+function greeting(): string {
+  const h = new Date().getHours();
+  if (h < 5) return "Night owl session";
+  if (h < 12) return "Good morning";
+  if (h < 18) return "Good afternoon";
+  return "Good evening";
+}
+
+function HomeTab({
+  isAdmin,
+  onSearch,
+  onOpenPlaylist,
+  onNewPlaylist,
+}: {
+  isAdmin: boolean;
+  onSearch: () => void;
+  onOpenPlaylist: (id: string) => void;
+  onNewPlaylist: () => void;
+}) {
+  const saved = useSavedTracks();
+  const history = usePlayHistory();
+  const recommend = useRecommendations();
+  const playlists = usePlaylists();
+
+  const liked = (saved.data?.items ?? []).map((r) => r.track);
+  const recent = dedupe((history.data?.items ?? []).map((r) => r.track));
+  const pls = playlists.data?.items ?? [];
+  const mixMode = recommend.data?.mode;
+
   return (
-    <section className="mb-5">
-      <h2 className="mb-2 px-1 text-[12px] font-semibold uppercase tracking-wide text-fog">
-        {title}
-      </h2>
-      {children}
+    <div
+      className="min-h-0 flex-1 overflow-y-auto"
+      style={{ paddingBottom: "calc(6rem + var(--mc-mini-player-h, 0px))" }}
+    >
+      <div className="px-4 pt-4">
+        <h2 className="text-[22px] font-bold leading-tight text-ink">{greeting()}</h2>
+        <p className="mt-0.5 text-[13px] text-mist">Your catalog, your mixes.</p>
+      </div>
+
+      {/* Quick cards */}
+      <div className="mt-4 grid grid-cols-2 gap-2 px-4">
+        <LikedHero liked={liked} loading={saved.isLoading} />
+        <RecentHero recent={recent} loading={history.isLoading} onSearch={onSearch} />
+      </div>
+
+      <Shelf
+        title="Jump back in"
+        loading={history.isLoading}
+        count={recent.length}
+        onPlayAll={() => playMusicBatch(recent, 0, "library")}
+        empty={
+          <EmptyHint
+            icon={<CompassGlyph />}
+            text="Nothing played yet. Search a song and press play — it lands here."
+            action={{ label: "Find music", onClick: onSearch }}
+          />
+        }
+      >
+        {recent.map((t, i) => (
+          <CardTile key={`${t.provider}:${t.trackId}`} track={t} queue={recent} index={i} source="library" />
+        ))}
+      </Shelf>
+
+      <Shelf
+        title="Made for you"
+        badge={mixMode === "ai" ? "AI" : mixMode === "smart" ? "Smart" : undefined}
+        loading={recommend.isLoading}
+        count={recommend.data?.items.length ?? 0}
+        onPlayAll={() => {
+          const items = recommend.data?.items ?? [];
+          if (items.length) void playMusicBatch(items.map((r) => r.track), 0, "search");
+        }}
+        empty={
+          <EmptyHint icon={<SparkGlyph />} text="Play or like a few songs and your mix appears here." />
+        }
+      >
+        {(recommend.data?.items ?? []).map((r) => (
+          <CardTile
+            key={`${r.track.provider}:${r.track.trackId}`}
+            track={r.track}
+            queue={(recommend.data?.items ?? []).map((x) => x.track)}
+            source="search"
+            caption={r.reason}
+          />
+        ))}
+      </Shelf>
+
+      <Shelf
+        title="Playlists"
+        loading={playlists.isLoading}
+        count={pls.length}
+        action={
+          isAdmin ? { label: "New", onClick: onNewPlaylist } : undefined
+        }
+        empty={
+          <EmptyHint
+            icon={<ListGlyph />}
+            text={isAdmin ? "Create the first playlist — by hand or with AI." : "No playlists yet."}
+            action={isAdmin ? { label: "New playlist", onClick: onNewPlaylist } : undefined}
+          />
+        }
+      >
+        {pls.map((p) => (
+          <PlaylistTile key={p.id} playlist={p} onOpen={() => onOpenPlaylist(p.id)} />
+        ))}
+      </Shelf>
+    </div>
+  );
+}
+
+function LikedHero({ liked, loading }: { liked: MusicTrack[]; loading: boolean }) {
+  const play = () => {
+    if (liked.length) void playMusicBatch(liked, 0, "library");
+  };
+  return (
+    <button
+      type="button"
+      onClick={play}
+      onPointerDown={() => unlockAudio()}
+      disabled={liked.length === 0}
+      data-liked-hero=""
+      className="group relative flex min-h-28 flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-accent to-accent-strong p-3 text-left shadow-lg transition-transform hover:scale-[1.02] active:scale-[0.98] disabled:opacity-60 disabled:hover:scale-100 touch-manipulation"
+    >
+      <span className="pointer-events-none absolute -right-4 -top-6 text-white/15" aria-hidden="true">
+        <Heart size={92} filled />
+      </span>
+      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 text-white">
+        <Heart size={16} filled />
+      </span>
+      <span className="relative">
+        <span className="block text-[14px] font-bold text-white">Liked Songs</span>
+        <span className="block text-[11px] text-white/85">
+          {loading ? "Loading…" : liked.length === 0 ? "Tap a heart to fill this" : `${liked.length} song${liked.length === 1 ? "" : "s"} · tap to play`}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function RecentHero({
+  recent,
+  loading,
+  onSearch,
+}: {
+  recent: MusicTrack[];
+  loading: boolean;
+  onSearch: () => void;
+}) {
+  const play = () => {
+    if (recent.length) void playMusicBatch(recent, 0, "library");
+  };
+  return (
+    <button
+      type="button"
+      onClick={recent.length ? play : onSearch}
+      onPointerDown={() => unlockAudio()}
+      className="flex min-h-28 flex-col justify-between rounded-2xl border border-line bg-panel p-3 text-left transition-colors hover:bg-hover touch-manipulation"
+    >
+      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-inset text-accent">
+        <ClockGlyph />
+      </span>
+      <span>
+        <span className="block text-[14px] font-bold text-ink">Recently played</span>
+        <span className="block text-[11px] text-mist">
+          {loading ? "Loading…" : recent.length === 0 ? "Start listening" : `${recent.length} track${recent.length === 1 ? "" : "s"} · resume`}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+/* ── shelf (horizontal cards) ─────────────────────────────────────────────── */
+
+function Shelf({
+  title,
+  badge,
+  loading,
+  count,
+  onPlayAll,
+  action,
+  empty,
+  children,
+}: {
+  title: string;
+  badge?: string;
+  loading?: boolean;
+  count: number;
+  onPlayAll?: () => void;
+  action?: { label: string; onClick: () => void };
+  empty?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const kids = React.Children.toArray(children);
+  return (
+    <section className="mt-6" data-shelf={title}>
+      <div className="flex items-center gap-2 px-4">
+        <h3 className="text-[15px] font-bold text-ink">{title}</h3>
+        {badge ? (
+          <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-accent">
+            {badge}
+          </span>
+        ) : null}
+        <span className="flex-1" />
+        {count > 1 && onPlayAll ? (
+          <button
+            type="button"
+            onClick={() => {
+              unlockAudio();
+              onPlayAll();
+            }}
+            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+          >
+            Play all
+          </button>
+        ) : null}
+        {action && !loading ? (
+          <button
+            type="button"
+            onClick={action.onClick}
+            className="rounded-full bg-inset px-3 py-1 text-[12px] font-semibold text-ink hover:bg-hover"
+          >
+            {action.label}
+          </button>
+        ) : null}
+      </div>
+      {loading ? (
+        <div className="mt-2 flex gap-3 overflow-hidden px-4">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="w-36 shrink-0">
+              <div className="aspect-square w-full animate-pulse rounded-xl bg-panel-2" />
+              <div className="mt-2 h-3 w-4/5 animate-pulse rounded bg-panel-2" />
+              <div className="mt-1.5 h-2.5 w-3/5 animate-pulse rounded bg-panel-2" />
+            </div>
+          ))}
+        </div>
+      ) : count === 0 && empty ? (
+        <div className="mx-4 mt-2">{empty}</div>
+      ) : (
+        <div className="mt-2 flex gap-3 overflow-x-auto px-4 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {kids}
+        </div>
+      )}
     </section>
   );
 }
 
-function Quiet({ children }: { children: React.ReactNode }) {
-  return <p className="px-1 py-6 text-center text-[13px] text-mist">{children}</p>;
-}
-
-function TrackList({
-  items,
+/** Square artwork card for shelves — artwork, hover play, optional caption. */
+function CardTile({
+  track,
+  queue,
+  index = 0,
   source,
-  onShare,
+  caption,
 }: {
-  items: MusicTrack[];
+  track: MusicTrack;
+  queue: MusicTrack[];
+  index?: number;
   source: "search" | "library";
-  onShare?: (t: MusicTrack) => void;
+  caption?: string;
 }) {
-  // De-dupe by (provider, trackId) while preserving order.
-  const unique = useMemo(() => {
-    const seen = new Set<string>();
-    const out: MusicTrack[] = [];
-    for (const t of items) {
-      const k = `${t.provider}:${t.trackId}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      out.push(t);
-    }
-    return out;
-  }, [items]);
+  const player = usePlayerState();
+  const isCurrent =
+    player.current?.provider === track.provider && player.current?.trackId === track.trackId;
+  const playing = isCurrent && (player.status === "playing" || player.status === "loading");
 
-  const playAll = () => {
-    if (unique.length === 0) return;
-    void playMusicBatch(unique, 0, source === "search" ? "search" : "library");
+  const onPlay = async () => {
+    if (playing) {
+      pause();
+      return;
+    }
+    if (isCurrent && player.status === "paused") {
+      await resume();
+      return;
+    }
+    await playMusicBatch(queue, index, source);
   };
 
   return (
-    <div>
-      {unique.length > 1 ? (
-        <div className="mb-1.5 flex justify-end">
-          <button
-            type="button"
-            onClick={playAll}
-            onPointerDown={() => unlockAudio()}
-            className="min-h-9 rounded-full px-3 py-1.5 text-[12px] font-semibold text-accent hover:bg-accent/10 touch-manipulation"
-            data-play-all=""
-          >
-            Play all · {unique.length}
-          </button>
-        </div>
-      ) : null}
-      <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
-        {unique.map((t, i) => (
-          <li key={`${t.provider}:${t.trackId}`} className={i > 0 ? "border-t border-line" : ""}>
-            <TrackRow track={t} source={source} onShare={onShare} queue={unique} index={i} />
-          </li>
-        ))}
-      </ul>
+    <div className="w-36 shrink-0 sm:w-40">
+      <button
+        type="button"
+        onClick={() => void onPlay()}
+        onPointerDown={() => unlockAudio()}
+        aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
+        className={`group relative block aspect-square w-full overflow-hidden rounded-xl border bg-panel-2 transition-all touch-manipulation ${
+          isCurrent ? "border-accent/60 shadow-[0_0_0_1px_rgba(16,185,129,0.35)]" : "border-line hover:border-line-strong"
+        }`}
+      >
+        {track.artworkUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={track.artworkUrl}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-panel-2 to-elev text-accent/60">
+            <MusicGlyph size={34} />
+          </span>
+        )}
+        <span
+          className={`absolute inset-0 flex items-end justify-between bg-gradient-to-t from-black/55 via-transparent to-transparent p-2 transition-opacity ${
+            isCurrent ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
+          }`}
+        >
+          <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white shadow-lg">
+            {playing ? <PauseMini /> : <PlayMini />}
+          </span>
+          {caption ? null : playing ? <Equalizer /> : null}
+        </span>
+      </button>
+      <p className={`mt-1.5 truncate text-[13px] font-semibold ${isCurrent ? "text-accent" : "text-ink"}`}>
+        {track.title}
+      </p>
+      <p className="truncate text-[11px] text-mist">{caption || track.artist}</p>
     </div>
   );
 }
 
-function TrackGrid({
+/** Playlist card — cover mosaic (up to 1 artwork) + count. */
+function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="w-36 shrink-0 text-left sm:w-40"
+      data-playlist-tile=""
+    >
+      <span className="relative block aspect-square w-full overflow-hidden rounded-xl border border-line bg-panel-2 transition-colors hover:border-line-strong">
+        {playlist.coverUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={playlist.coverUrl} alt="" loading="lazy" className="h-full w-full object-cover" />
+        ) : (
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-panel-2 to-elev text-accent/60">
+            <ListGlyph />
+          </span>
+        )}
+        {playlist.origin === "ai" ? (
+          <span className="absolute left-2 top-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white backdrop-blur-sm">
+            AI
+          </span>
+        ) : null}
+        <span className="absolute bottom-2 right-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+          {playlist.songCount}
+        </span>
+      </span>
+      <p className="mt-1.5 truncate text-[13px] font-semibold text-ink">{playlist.title}</p>
+      <p className="truncate text-[11px] text-mist">
+        {playlist.songCount} song{playlist.songCount === 1 ? "" : "s"}
+      </p>
+    </button>
+  );
+}
+
+/* ── Search (the local catalog) ───────────────────────────────────────────── */
+
+const SUGGESTION_CHIPS = ["pop", "rock", "acoustic", "workout", "chill"];
+
+function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
+  const [q, setQ] = useState("");
+  const [debounced, setDebounced] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebounced(q.trim()), 250);
+    return () => window.clearTimeout(id);
+  }, [q]);
+
+  const searching = debounced.length >= 2;
+  const search = useCatalogSearch(debounced, searching);
+  const browse = useCatalogBrowse(!searching);
+  const items: CatalogSong[] = searching ? (search.data?.items ?? []) : (browse.data?.items ?? []);
+  const loading = searching ? search.isLoading : browse.isLoading;
+
+  return (
+    <div
+      className="min-h-0 flex-1 overflow-y-auto"
+      style={{ paddingBottom: "calc(6rem + var(--mc-mini-player-h, 0px))" }}
+    >
+      <div className="sticky top-0 z-10 border-b border-line bg-canvas/95 px-4 py-3 backdrop-blur-md">
+        <input
+          ref={inputRef}
+          type="search"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Songs, artists, albums, genres…"
+          aria-label="Search the catalog"
+          className="mc-input w-full"
+          autoFocus
+        />
+        {!searching ? (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {SUGGESTION_CHIPS.map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => {
+                  setQ(s);
+                  inputRef.current?.focus();
+                }}
+                className="rounded-full border border-line bg-panel px-3 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-hover"
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="px-4 py-3">
+        {loading ? (
+          <div className="space-y-2">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div key={i} className="flex items-center gap-3 rounded-2xl border border-line bg-panel p-2">
+                <div className="h-12 w-12 shrink-0 animate-pulse rounded-lg bg-panel-2" />
+                <div className="flex-1">
+                  <div className="h-3.5 w-2/5 animate-pulse rounded bg-panel-2" />
+                  <div className="mt-2 h-3 w-1/4 animate-pulse rounded bg-panel-2" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : items.length === 0 ? (
+          <Quiet>
+            {searching
+              ? "No matches in the catalog yet."
+              : "The catalog is empty — an admin can add songs from Manage."}
+          </Quiet>
+        ) : (
+          <>
+            <p className="mb-2 px-1 text-[12px] text-fog">
+              {searching ? "Results" : "Recently added"} · {items.length}
+            </p>
+            <SongList items={items} onShare={onShare} />
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Library ──────────────────────────────────────────────────────────────── */
+
+function timeAgo(iso: string): string {
+  const s = Math.max(0, Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  if (s < 86400 * 7) return `${Math.floor(s / 86400)}d ago`;
+  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function LibraryTab({
+  isAdmin,
+  onShare,
+  onOpenPlaylist,
+  onNewPlaylist,
+}: {
+  isAdmin: boolean;
+  onShare: (t: MusicTrack) => void;
+  onOpenPlaylist: (id: string) => void;
+  onNewPlaylist: () => void;
+}) {
+  const saved = useSavedTracks();
+  const history = usePlayHistory();
+  const browse = useCatalogBrowse(true);
+  const playlists = usePlaylists(true);
+  const liked = (saved.data?.items ?? []).map((r) => r.track);
+  const allSongs: CatalogSong[] = browse.data?.items ?? [];
+  const pls = playlists.data?.items ?? [];
+
+  return (
+    <div
+      className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
+      style={{ paddingBottom: "calc(6rem + var(--mc-mini-player-h, 0px))" }}
+    >
+      {/* Playlists */}
+      <div className="mb-2 flex items-center justify-between px-1">
+        <h3 className="text-[15px] font-bold text-ink">Playlists</h3>
+        {isAdmin ? (
+          <button
+            type="button"
+            onClick={onNewPlaylist}
+            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+          >
+            + New
+          </button>
+        ) : null}
+      </div>
+      {playlists.isLoading ? (
+        <Quiet>Loading…</Quiet>
+      ) : pls.length === 0 ? (
+        <EmptyHint icon={<ListGlyph />} text="No playlists yet." action={isAdmin ? { label: "Create one", onClick: onNewPlaylist } : undefined} />
+      ) : (
+        <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
+          {pls.map((p, i) => (
+            <li key={p.id} className={i > 0 ? "border-t border-line" : ""}>
+              <button
+                type="button"
+                onClick={() => onOpenPlaylist(p.id)}
+                className="flex w-full items-center gap-3 px-2.5 py-2 text-left transition-colors hover:bg-hover"
+              >
+                <span className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-panel-2">
+                  {p.coverUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={p.coverUrl} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    <span className="flex h-full w-full items-center justify-center text-accent/60"><ListGlyph /></span>
+                  )}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[14px] font-semibold text-ink">{p.title}</span>
+                  <span className="block truncate text-[11px] text-mist">
+                    {p.songCount} song{p.songCount === 1 ? "" : "s"}{p.origin === "ai" ? " · AI" : ""}
+                  </span>
+                </span>
+                <ChevronGlyph />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* All songs */}
+      <div className="mb-2 mt-7 flex items-center justify-between px-1">
+        <h3 className="text-[15px] font-bold text-ink">All songs</h3>
+        {allSongs.length > 1 ? (
+          <button
+            type="button"
+            onClick={() => {
+              unlockAudio();
+              void playMusicBatch(allSongs.map(songToTrack), 0, "library");
+            }}
+            data-play-all=""
+            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+          >
+            Play all
+          </button>
+        ) : null}
+      </div>
+      {browse.isLoading ? (
+        <Quiet>Loading…</Quiet>
+      ) : allSongs.length === 0 ? (
+        <EmptyHint
+          icon={<MusicGlyph size={22} />}
+          text={isAdmin ? "The catalog is empty — add the first song from Manage." : "No songs yet — ask an admin to add some."}
+        />
+      ) : (
+        <SongList items={allSongs} onShare={onShare} />
+      )}
+
+      {/* Liked songs */}
+      <div className="mb-2 mt-7 flex items-center justify-between px-1">
+        <h3 className="text-[15px] font-bold text-ink">Liked Songs</h3>
+        {liked.length > 1 ? (
+          <button
+            type="button"
+            onClick={() => {
+              unlockAudio();
+              void playMusicBatch(liked, 0, "library");
+            }}
+            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+          >
+            Play all
+          </button>
+        ) : null}
+      </div>
+      {saved.isLoading ? (
+        <Quiet>Loading…</Quiet>
+      ) : liked.length === 0 ? (
+        <EmptyHint icon={<Heart size={22} />} text="Songs you heart live here — on every device." />
+      ) : (
+        <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
+          {liked.map((t, i) => (
+            <li key={`${t.provider}:${t.trackId}`} className={i > 0 ? "border-t border-line" : ""}>
+              <TrackRow track={t} source="library" queue={liked} index={i} onShare={onShare} />
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* Recently played */}
+      <div className="mb-2 mt-7 flex items-center justify-between px-1">
+        <h3 className="text-[15px] font-bold text-ink">Recently played</h3>
+        {(history.data?.items.length ?? 0) > 1 ? (
+          <button
+            type="button"
+            onClick={() => {
+              const items = dedupe((history.data?.items ?? []).map((r) => r.track));
+              if (items.length) void playMusicBatch(items, 0, "library");
+            }}
+            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+          >
+            Play all
+          </button>
+        ) : null}
+      </div>
+      {history.isLoading ? (
+        <Quiet>Loading…</Quiet>
+      ) : (history.data?.items.length ?? 0) === 0 ? (
+        <EmptyHint icon={<ClockGlyph />} text="Play anything and it shows up here — your history, only yours." />
+      ) : (
+        <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
+          {(history.data?.items ?? []).map((r, i) => (
+            <li key={r.id} className={i > 0 ? "border-t border-line" : ""}>
+              <TrackRow track={r.track} source="library" onShare={onShare} meta={timeAgo(r.playedAt)} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/* ── song rows / lists ────────────────────────────────────────────────────── */
+
+function dedupe(items: MusicTrack[]): MusicTrack[] {
+  const seen = new Set<string>();
+  const out: MusicTrack[] = [];
+  for (const t of items) {
+    const k = `${t.provider}:${t.trackId}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(t);
+  }
+  return out;
+}
+
+function SongList({
   items,
-  source,
   onShare,
 }: {
-  items: MusicTrack[];
-  source: "search" | "library";
+  items: CatalogSong[];
   onShare?: (t: MusicTrack) => void;
 }) {
-  // Grid tiles stay play-only (one tap target); share lives on the list rows and the player.
-  void onShare;
+  const tracks = useMemo(() => items.map(songToTrack), [items]);
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-      {items.map((t) => (
-        <TrackTile key={`${t.provider}:${t.trackId}`} track={t} source={source} />
+    <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
+      {items.map((s, i) => (
+        <li key={s.id} className={i > 0 ? "border-t border-line" : ""}>
+          <TrackRow track={tracks[i]!} source="search" onShare={onShare} queue={tracks} index={i} meta={s.genre ?? undefined} />
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }
 
@@ -288,12 +833,14 @@ function TrackRow({
   onShare,
   queue,
   index,
+  meta,
 }: {
   track: MusicTrack;
   source: "search" | "library";
   onShare?: (t: MusicTrack) => void;
   queue?: MusicTrack[];
   index?: number;
+  meta?: string;
 }) {
   const player = usePlayerState();
   const isCurrent =
@@ -302,11 +849,8 @@ function TrackRow({
   const savedQ = useIsTrackSaved(track);
   const toggleSave = useToggleSave();
   const saved = !!savedQ.data?.saved;
-  const noPreview =
-    track.provider === "itunes" && !track.previewUrl && !track.sourceUrl;
 
   const onPlay = async () => {
-    if (noPreview) return;
     if (playing) {
       pause();
       return;
@@ -315,9 +859,8 @@ function TrackRow({
       await resume();
       return;
     }
-    // Play from this row as the start of the visible list so next/ended continue.
     if (queue && queue.length > 1 && typeof index === "number") {
-      await playMusicBatch(queue, index, source === "search" ? "search" : "library");
+      await playMusicBatch(queue, index, source);
       return;
     }
     await playMusicTrack(track, source);
@@ -329,35 +872,33 @@ function TrackRow({
   };
 
   return (
-    <div className="flex items-center gap-3 px-2.5 py-2 transition-colors hover:bg-hover">
+    <div className="group flex items-center gap-3 px-2.5 py-2 transition-colors hover:bg-hover">
       <button
         type="button"
         onClick={() => void onPlay()}
         onPointerDown={() => unlockAudio()}
-        disabled={noPreview}
-        aria-label={playing ? "Pause" : noPreview ? "No preview available" : `Play ${track.title}`}
+        aria-label={playing ? "Pause" : `Play ${track.title}`}
         className="relative shrink-0 touch-manipulation"
       >
-        <Artwork track={track} size={48} />
-        <span className="absolute inset-0 flex items-center justify-center rounded-md bg-black/35 text-white opacity-0 transition-opacity hover:opacity-100">
+        <Artwork track={track} size={48} className={isCurrent ? "ring-1 ring-accent/60" : ""} />
+        <span
+          className={`absolute inset-0 flex items-center justify-center rounded-md bg-black/40 text-white transition-opacity ${
+            playing ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+          }`}
+        >
           {playing ? <PauseMini /> : <PlayMini />}
         </span>
       </button>
-      <button
-        type="button"
-        onClick={() => void onPlay()}
-        disabled={noPreview}
-        className="min-w-0 flex-1 text-left disabled:opacity-60"
-      >
+      <button type="button" onClick={() => void onPlay()} className="min-w-0 flex-1 text-left">
         <span className={`block truncate text-[14px] font-semibold ${isCurrent ? "text-accent" : "text-ink"}`}>
           {track.title}
         </span>
         <span className="block truncate text-[12px] text-mist">
           {track.artist}
-          {track.durationMs ? ` · ${formatDuration(track.durationMs)}` : ""}
-          {noPreview ? " · no preview" : track.provider === "itunes" ? " · preview" : ""}
+          {meta ? ` · ${meta}` : track.durationMs ? ` · ${formatDuration(track.durationMs)}` : ""}
         </span>
       </button>
+      {playing ? <Equalizer /> : null}
       <button
         type="button"
         onClick={onAddQueue}
@@ -368,7 +909,7 @@ function TrackRow({
       >
         <QueueMini />
       </button>
-      {onShare && track.provider !== "matchat" ? (
+      {onShare ? (
         <button
           type="button"
           onClick={() => onShare(track)}
@@ -382,66 +923,79 @@ function TrackRow({
       <button
         type="button"
         onClick={() => void toggleSave(track, saved)}
-        aria-label={saved ? "Remove from library" : "Save to library"}
+        aria-label={saved ? "Remove from liked songs" : "Save to liked songs"}
         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
           saved ? "text-accent" : "text-fog hover:bg-hover hover:text-ink"
         }`}
+        data-like-toggle=""
       >
-        <Heart filled={saved} />
+        <Heart size={18} filled={saved} />
       </button>
     </div>
   );
 }
 
-function TrackTile({
-  track,
-  source,
-}: {
-  track: MusicTrack;
-  source: "search" | "library";
-}) {
-  const player = usePlayerState();
-  const isCurrent =
-    player.current?.provider === track.provider && player.current?.trackId === track.trackId;
-  const playing = isCurrent && (player.status === "playing" || player.status === "loading");
+/* ── honest states & glyphs ───────────────────────────────────────────────── */
 
+export function OfflineHint() {
+  return null;
+}
+
+function EmptyHint({
+  icon,
+  text,
+  action,
+}: {
+  icon: React.ReactNode;
+  text: string;
+  action?: { label: string; onClick: () => void };
+}) {
   return (
-    <button
-      type="button"
-      onClick={() => {
-        if (playing) pause();
-        else if (isCurrent) void resume();
-        else void playMusicTrack(track, source);
-      }}
-      onPointerDown={() => unlockAudio()}
-      className="group flex flex-col overflow-hidden rounded-xl border border-line bg-panel text-left transition-colors hover:bg-hover touch-manipulation"
-    >
-      <div className="relative aspect-square w-full bg-inset">
-        {track.artworkUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={track.artworkUrl}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            className="h-full w-full object-cover"
-          />
-        ) : (
-          <span className="flex h-full w-full items-center justify-center text-accent/50">
-            <MusicGlyph />
-          </span>
-        )}
-        <span className="absolute bottom-2 right-2 flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white opacity-0 shadow-lg transition-opacity group-hover:opacity-100">
-          {playing ? <PauseMini /> : <PlayMini />}
-        </span>
-      </div>
-      <span className="px-2.5 py-2">
-        <span className={`block truncate text-[13px] font-semibold ${isCurrent ? "text-accent" : "text-ink"}`}>
-          {track.title}
-        </span>
-        <span className="block truncate text-[11px] text-mist">{track.artist}</span>
-      </span>
-    </button>
+    <div className="flex flex-col items-center rounded-2xl border border-dashed border-line bg-panel/50 px-6 py-7 text-center">
+      <span className="text-accent/70">{icon}</span>
+      <p className="mt-2 max-w-56 text-[13px] leading-snug text-mist">{text}</p>
+      {action ? (
+        <button
+          type="button"
+          onClick={action.onClick}
+          className="mt-3 rounded-full bg-accent px-4 py-1.5 text-[12px] font-semibold text-white transition-transform hover:scale-105 active:scale-95"
+        >
+          {action.label}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function Quiet({ children }: { children: React.ReactNode }) {
+  return <p className="px-1 py-6 text-center text-[13px] text-mist">{children}</p>;
+}
+
+/** Tiny 3-bar equalizer for "this is the playing track". */
+function Equalizer() {
+  return (
+    <span className="flex h-3.5 items-end gap-[2px]" aria-hidden="true">
+      <style>{`@keyframes mc-eq{0%,100%{height:30%}50%{height:100%}}`}</style>
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          className="w-[3px] rounded-full bg-accent"
+          style={{ animation: `mc-eq ${0.7 + i * 0.18}s ease-in-out ${i * 0.12}s infinite`, height: "60%" }}
+        />
+      ))}
+    </span>
+  );
+}
+
+export function Heart({ size = 18, filled }: { size?: number; filled?: boolean }) {
+  return filled ? (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z" />
+    </svg>
+  ) : (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z" />
+    </svg>
   );
 }
 
@@ -477,20 +1031,55 @@ function ShareMini() {
     </svg>
   );
 }
-function Heart({ filled }: { filled: boolean }) {
-  return filled ? (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z" />
-    </svg>
-  ) : (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z" />
+function PlusGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+      <path d="M12 5v14M5 12h14" />
     </svg>
   );
 }
-function MusicGlyph() {
+function ChevronGlyph() {
   return (
-    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-fog" aria-hidden="true">
+      <path d="M9 18l6-6-6-6" />
+    </svg>
+  );
+}
+function ClockGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
+function CompassGlyph() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M15.5 8.5l-2 5-5 2 2-5z" />
+    </svg>
+  );
+}
+function SparkGlyph() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />
+      <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z" />
+    </svg>
+  );
+}
+function ListGlyph() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 6h12M4 12h12M4 18h6" />
+      <path d="M17 16a2.5 2.5 0 1 0 2 2.4V9l3-1" />
+    </svg>
+  );
+}
+function MusicGlyph({ size = 28 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
       <path d="M9 18V5l12-2v13" />
       <circle cx="6" cy="18" r="3" />
       <circle cx="18" cy="16" r="3" />

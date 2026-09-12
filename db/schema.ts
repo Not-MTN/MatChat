@@ -1202,3 +1202,109 @@ export const musicPlayHistory = pgTable(
     ),
   })
 );
+
+/**
+ * The MatChat song catalog — admin-curated, no external providers.
+ *
+ * This is the "we host our own music" decision: platform admins upload real
+ * audio files with real metadata (title / artist / album / cover art are all
+ * REQUIRED server-side, so the library can never fill up with `ekxoo91.mp3`),
+ * and every signed-in user can search, play, like and share the result.
+ *
+ * Files go through the standard upload pipeline (so bytes are sniffed, size is
+ * measured, and keys are server-minted); the catalog row stores BOTH the object
+ * key and a browser-loadable URL. Uploaded media is served from the dedicated
+ * /api/music/files route (one membership-free check: the key must be referenced
+ * by a catalog row — catalog media is shared library content, not private chat
+ * bytes). `audioUrl` may instead point at a same-origin static asset, which is
+ * how the offline demo catalog boots with zero uploads.
+ */
+export const musicSongs = pgTable(
+  "music_songs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** REQUIRED display metadata — a song without these is refused, not guessed. */
+    title: text("title").notNull(),
+    artist: text("artist").notNull(),
+    album: text("album").notNull(),
+    /** Optional extras — enrich search and AI mixes, never required. */
+    genre: text("genre"),
+    year: integer("year"),
+    /** Object-storage key for the audio (null when audioUrl is a static asset). */
+    audioKey: text("audio_key"),
+    /** Browser-loadable playback URL (/api/music/files/<key> or same-origin /…). */
+    audioUrl: text("audio_url").notNull(),
+    /** Cover art — REQUIRED, same pairing as the audio. */
+    artworkKey: text("artwork_key"),
+    artworkUrl: text("artwork_url").notNull(),
+    audioMime: text("audio_mime"),
+    durationMs: integer("duration_ms"),
+    /** Total recorded plays across the deployment (best-effort counter). */
+    plays: integer("plays").default(0).notNull(),
+    uploadedBy: uuid("uploaded_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** A file can only ever back one catalog row. */
+    audioKeyUnique: uniqueIndex("music_songs_audio_key_idx").on(table.audioKey),
+    artistIdx: index("music_songs_artist_idx").on(table.artist),
+    titleIdx: index("music_songs_title_idx").on(table.title),
+    createdIdx: index("music_songs_created_idx").on(table.createdAt.desc()),
+  })
+);
+
+/**
+ * Admin-curated playlists. Global by design: everyone sees them, only platform
+ * admins (or AI, invoked by an admin) write them. Cover art is derived from the
+ * first song's artwork at read time, so an empty cover field can never rot.
+ */
+export const musicPlaylists = pgTable(
+  "music_playlists",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    description: text("description"),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** How the playlist came to be — "manual" or "ai" (shown honestly in the UI). */
+    origin: text("origin").default("manual").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    createdIdx: index("music_playlists_created_idx").on(table.createdAt.desc()),
+  })
+);
+
+/** Ordered playlist membership. Unique per (playlist, song); position = play order. */
+export const musicPlaylistSongs = pgTable(
+  "music_playlist_songs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    playlistId: uuid("playlist_id")
+      .notNull()
+      .references(() => musicPlaylists.id, { onDelete: "cascade" }),
+    songId: uuid("song_id")
+      .notNull()
+      .references(() => musicSongs.id, { onDelete: "cascade" }),
+    position: integer("position").default(0).notNull(),
+    addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+    addedAt: timestamp("added_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** Adding the same song twice to one playlist is a no-op, not a dupe. */
+    playlistSongUnique: uniqueIndex("music_playlist_songs_unique_idx").on(
+      table.playlistId,
+      table.songId
+    ),
+    /** The read that matters: one playlist's songs, in order. */
+    playlistOrderIdx: index("music_playlist_songs_order_idx").on(
+      table.playlistId,
+      table.position
+    ),
+  })
+);

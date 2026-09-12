@@ -638,8 +638,13 @@ export async function searchMusic(
     }
   }
 
-  // Multi-provider: fan out to every available free adapter, merge.
-  const adapters = getAdapters().filter((a) => a.available && a.id !== "matchat");
+  // Multi-provider: fan out to every available FULL-TRACK adapter. iTunes is
+  // deliberately excluded here — it only serves 30-second previews, and
+  // MatChat's default experience is full songs, not clips. iTunes remains
+  // reachable via the explicit provider=itunes path (the "30s previews" chip).
+  const adapters = getAdapters().filter(
+    (a) => a.available && a.id !== "matchat" && a.id !== "itunes"
+  );
   const per = Math.max(5, Math.ceil(limit / Math.max(1, adapters.length)));
   const settled = await Promise.all(
     adapters.map(async (a) => {

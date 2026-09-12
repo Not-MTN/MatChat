@@ -270,6 +270,10 @@ export const LIMITS = {
   musicSavedOp: { windowSeconds: 60, max: 60 },
   /** Record a play or list history. */
   musicHistory: { windowSeconds: 60, max: 30 },
+  /** Admin catalog mutations: song create/delete, playlist create/edit/delete. */
+  musicAdminOp: { windowSeconds: 60, max: 60 },
+  /** AI playlist generation — an outbound model call per request. */
+  musicAiOp: { windowSeconds: 60, max: 6 },
 } as const satisfies Record<string, LimitRule>;
 
 export type LimitName = keyof typeof LIMITS;

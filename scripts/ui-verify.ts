@@ -6812,7 +6812,8 @@ async function main() {
     check(!/<audio[\s>]/i.test(card), "MusicCard has no per-card audio element");
 
     const picker = read("components/music/MusicPicker.tsx");
-    check(picker.includes("useMusicSearch"), "MusicPicker reuses the library search hook");
+    check(picker.includes("useCatalogSearch"), "MusicPicker searches the admin-curated catalog");
+    check(picker.includes("songToTrack"), "…and maps catalog rows to player tracks");
     check(picker.includes("onPick"), "MusicPicker exposes onPick for the composer");
 
     const list = read("components/chat/MessageList.tsx");

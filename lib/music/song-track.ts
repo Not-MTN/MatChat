@@ -1,0 +1,37 @@
+/**
+ * Client-safe mapping from a catalog song row to the player's MusicTrack.
+ *
+ * Lives in its own module so browser components can import it without pulling
+ * the catalog data layer (and its drizzle dependency) into the client bundle.
+ */
+import type { MusicTrack } from "@/lib/player";
+
+export type CatalogSong = {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  genre: string | null;
+  year: number | null;
+  artworkUrl: string;
+  audioUrl: string;
+  durationMs: number | null;
+  plays: number;
+  uploadedBy: string;
+  createdAt: string;
+};
+
+/** The one mapping every player-facing surface goes through. */
+export function songToTrack(s: CatalogSong): MusicTrack {
+  return {
+    provider: "matchat",
+    trackId: s.id,
+    title: s.title,
+    artist: s.artist,
+    album: s.album,
+    artworkUrl: s.artworkUrl,
+    sourceUrl: s.audioUrl,
+    durationMs: s.durationMs ?? undefined,
+    attribution: s.genre ? `${s.album} · ${s.genre}` : s.album,
+  };
+}

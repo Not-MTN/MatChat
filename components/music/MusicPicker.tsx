@@ -1,14 +1,16 @@
 "use client";
 import React, { useEffect, useState } from "react";
-import { useMusicSearch } from "@/lib/music/client";
+import { useCatalogSearch, type CatalogSong } from "@/lib/music/client";
+import { songToTrack } from "@/lib/music/song-track";
 import type { MusicTrack } from "@/lib/player";
 import { formatDuration } from "@/components/chat/uploads";
 import { Artwork } from "./MiniPlayerBar";
 
 /**
- * Search list for sharing a track into a chat. Reuses MusicSurface search
- * internals; selecting a track calls onPick and the parent sends a type:"music"
- * message (same optimistic+idempotent path as sendSticker).
+ * Search list for sharing a track into a chat — over the ADMIN-CURATED catalog
+ * (no external providers). Selecting a track calls onPick and the parent sends
+ * a type:"music" message whose snapshot travels with it, so every recipient can
+ * play the song from the shared library.
  */
 export function MusicPicker({
   onPick,
@@ -20,12 +22,12 @@ export function MusicPicker({
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
   useEffect(() => {
-    const id = window.setTimeout(() => setDebounced(q.trim()), 300);
+    const id = window.setTimeout(() => setDebounced(q.trim()), 250);
     return () => window.clearTimeout(id);
   }, [q]);
 
-  const search = useMusicSearch(debounced, "all");
-  const items = search.data?.items ?? [];
+  const search = useCatalogSearch(debounced, debounced.length >= 2);
+  const items: CatalogSong[] = search.data?.items ?? [];
 
   return (
     <div
@@ -55,32 +57,30 @@ export function MusicPicker({
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
         {debounced.length < 2 ? (
           <p className="px-2 py-6 text-center text-[13px] text-mist">
-            Type at least 2 characters to search free catalogs.
+            Type at least 2 characters to search your library.
           </p>
         ) : search.isLoading ? (
           <p className="px-2 py-6 text-center text-[13px] text-mist">Searching…</p>
         ) : items.length === 0 ? (
-          <p className="px-2 py-6 text-center text-[13px] text-mist">
-            {search.data?.providerUnavailable
-              ? "Catalog briefly unavailable — try again."
-              : "No matches."}
-          </p>
+          <p className="px-2 py-6 text-center text-[13px] text-mist">No matches in the catalog.</p>
         ) : (
           <ul>
-            {items.map((t) => (
-              <li key={`${t.provider}:${t.trackId}`}>
+            {items.map((s) => (
+              <li key={s.id}>
                 <button
                   type="button"
-                  onClick={() => onPick(t)}
+                  onClick={() => onPick(songToTrack(s))}
                   className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-hover"
                 >
-                  <Artwork track={t} size={40} />
+                  <Artwork
+                    track={{ provider: "matchat", trackId: s.id, title: s.title, artist: s.artist, artworkUrl: s.artworkUrl }}
+                    size={40}
+                  />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] font-semibold text-ink">{t.title}</span>
+                    <span className="block truncate text-[13px] font-semibold text-ink">{s.title}</span>
                     <span className="block truncate text-[11px] text-mist">
-                      {t.artist}
-                      {t.durationMs != null ? ` · ${formatDuration(t.durationMs)}` : ""}
-                      {t.provider === "itunes" && !t.previewUrl ? " · no preview" : ""}
+                      {s.artist}
+                      {s.durationMs != null ? ` · ${formatDuration(s.durationMs)}` : ""}
                     </span>
                   </span>
                 </button>
@@ -90,7 +90,7 @@ export function MusicPicker({
         )}
       </div>
       <p className="border-t border-line px-3 py-1.5 text-[10px] text-fog">
-        Previews courtesy of iTunes · full tracks from the Internet Archive
+        From your library — curated by your admins
       </p>
     </div>
   );

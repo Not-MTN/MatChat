@@ -1,4 +1,9 @@
 "use client";
+
+/** Catalog media lives under these same-origin prefixes; loose chat files don't. */
+function isCatalogSource(url: string | undefined): boolean {
+  return !!url && (url.startsWith("/api/music/files/") || url.startsWith("/demo-audio/"));
+}
 import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -81,7 +86,10 @@ export function ShareTrackToChat({
 
   const submit = async () => {
     if (!track || selected.size === 0 || pending) return;
-    if (track.provider === "matchat") {
+    // Catalog songs (admin uploads + demo loops) share fine — their snapshot
+    // (title/artist/art/sourceUrl) travels with the message and any recipient
+    // can play them. Loose chat files still don't: they stay with their chat.
+    if (track.provider === "matchat" && !isCatalogSource(track.sourceUrl)) {
       toast("Shared files stay with their chat — open that chat to forward the file");
       return;
     }
@@ -154,7 +162,7 @@ export function ShareTrackToChat({
           </div>
         </div>
 
-        {track.provider === "matchat" ? (
+        {track.provider === "matchat" && !isCatalogSource(track.sourceUrl) ? (
           <p className="rounded-xl border border-line bg-panel px-3 py-2 text-[12px] text-mist">
             This is a file you uploaded. Forward it from the chat it was sent in —
             a catalog share needs a provider identity, not a sealed file.

@@ -143,7 +143,28 @@ export function FullPlayerSheet({
         </div>
 
         <div className="flex flex-1 flex-col items-center overflow-y-auto px-6 pb-8 pt-2">
-          <Artwork track={track} size={260} className="shadow-lg ring-1 ring-line sm:!h-[280px] sm:!w-[280px]" />
+          {/* Artwork with a blurred self-glow behind it — cheap, no scripts. */}
+          <div className="relative w-full max-w-[280px]">
+            {track.artworkUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={track.artworkUrl}
+                alt=""
+                aria-hidden="true"
+                className="absolute inset-0 h-full w-full scale-110 rounded-3xl object-cover opacity-45 blur-2xl"
+              />
+            ) : (
+              <span className="absolute inset-0 rounded-3xl bg-accent/20 opacity-60 blur-2xl" aria-hidden="true" />
+            )}
+            <Artwork
+              track={track}
+              size={260}
+              className="relative !h-[min(64vw,260px)] !w-[min(64vw,260px)] shadow-2xl ring-1 ring-line sm:!h-[280px] sm:!w-[280px]"
+            />
+            <span className="absolute left-2 top-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm">
+              {track.provider === "itunes" ? "Preview" : track.provider === "archive" || track.provider === "jamendo" ? "Full track" : "File"}
+            </span>
+          </div>
 
           <div className="mt-6 w-full text-center">
             <h2 className="truncate text-xl font-bold text-ink">{track.title}</h2>

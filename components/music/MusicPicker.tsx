@@ -81,6 +81,7 @@ export function MusicPicker({
                     <span className="block truncate text-[11px] text-mist">
                       {s.artist}
                       {s.durationMs != null ? ` · ${formatDuration(s.durationMs)}` : ""}
+                      {s.addedBy ? ` · by ${s.addedBy}` : ""}
                     </span>
                   </span>
                 </button>

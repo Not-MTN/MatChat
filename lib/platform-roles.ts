@@ -52,6 +52,22 @@ export function normalizeRole(raw: string | null | undefined): PlatformRole {
 }
 
 /**
+ * How long a staff nickname may be. Lives here (not in lib/permissions.ts)
+ * because the browser needs it for the input's maxLength and the server needs
+ * it for the rule — two copies of a limit is how a 40-character field ends up
+ * accepting 64 characters and then failing on save.
+ */
+export const STAFF_NICKNAME_MAX = 40;
+
+/**
+ * The neutral credit for catalog work whose author is no longer staff and set
+ * no nickname. A demotion must not publish a private person's display name on
+ * every song they ever added, and their nickname (a public alias by design) is
+ * allowed to outlive the role — this label is only for the case that has neither.
+ */
+export const FORMER_STAFF_LABEL = "MatChat staff";
+
+/**
  * What a caller is actually allowed to do. Names are `<area>.<verb>` so a new area
  * (moderation, exports, billing) is a new prefix, not a new meaning for a word an
  * existing capability already uses.

@@ -9079,6 +9079,238 @@ async function main() {
     }
   }
 
+  // ══ 24b. PROXIED UPLOADS: the intent's key is the address, not a suggestion ═
+  section("24b. Proxied uploads land at the intent's key (the song-upload regression)");
+  {
+    const { __resetStorageCache } = await import("../lib/storage");
+    const uploads = await import("../lib/uploads");
+    const catalog = await import("../lib/music/catalog");
+
+    // Proxy mode on purpose: no presign-capable store, which is the exact shape
+    // of every local/dev/demo deployment (and of production without Blob/S3) —
+    // the deployments where POST /api/uploads is the path the bytes take.
+    const savedEnv24b: Record<string, string | undefined> = {};
+    const setEnv24b = (name: string, value: string) => {
+      savedEnv24b[name] = process.env[name];
+      process.env[name] = value;
+    };
+    setEnv24b("STORAGE_BACKEND", "db");
+    __resetStorageCache();
+
+    try {
+      // ── the happy path: init → proxied POST → one key everywhere ──────────
+      // The route used to mint a fresh key for bytes that arrived with an
+      // intentId, completing the row under the init's key while the client held
+      // the new one — so the music catalog's verifyCatalogUpload (a lookup by
+      // key) rejected every uploaded song with "That file hasn't finished
+      // uploading", and only the uploader-fallback kept chat attachments alive.
+      const begun = await uploads.beginUpload({
+        db,
+        userId: aliceId!,
+        kind: "audio",
+        declaredType: "audio/mpeg",
+        declaredSize: 1024,
+      });
+      check(begun.grant.mode === "proxy", "without a presign-capable store the grant is proxied", begun.grant.mode);
+
+      const target = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: begun.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 1024,
+      });
+      check(
+        target.ok && target.key === begun.grant.objectKey,
+        "a proxied upload lands at the key its intent minted — the key the client is handed is the key the row records"
+      );
+      check(
+        target.ok && target.intentId === begun.grant.intentId,
+        "…and the row it completes is that intent, not a new one"
+      );
+
+      // The bookkeeping POST /api/uploads performs once the bytes are stored.
+      await uploads.recordProxiedUpload({
+        db,
+        intentId: target.ok ? target.intentId : null,
+        userId: aliceId!,
+        objectKey: target.ok ? target.key : "",
+        maxSize: begun.maxBytes,
+        contentType: "audio/mpeg",
+        size: 1024,
+      });
+      const verified = await catalog.verifyCatalogUpload(db, target.ok ? target.key : "", "audio");
+      check(
+        verified.ok && verified.mime === "audio/mpeg",
+        "…so the music catalog accepts the file the admin form actually holds (the song-upload regression)",
+        verified.ok ? verified.mime : verified.reason
+      );
+      const consumable = await uploads.consumableIntents(db, aliceId!, [target.ok ? target.key : ""]);
+      check(
+        consumable.ok.length === 1,
+        "…and a message may reference the same key on the first try, not through the uploader fallback"
+      );
+
+      // ── a mismatched kind is refused here, exactly as completion refuses it
+      const photoIntent = await uploads.beginUpload({
+        db,
+        userId: aliceId!,
+        kind: "photo",
+        declaredType: "image/png",
+        declaredSize: 8,
+      });
+      const wrongKind = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: photoIntent.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 8,
+      });
+      check(
+        !wrongKind.ok && wrongKind.status === 415,
+        "a photo intent cannot be completed by audio bytes — the proxy path enforces what completion enforces"
+      );
+
+      // ── size: the intent's recorded ceiling, against the real byte count ──
+      const overSize = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: begun.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: begun.maxBytes + 1,
+      });
+      check(
+        !overSize.ok && overSize.status === 413,
+        "the size ceiling is the one the intent recorded, applied to the bytes that arrived"
+      );
+
+      // ── a foreign intentId must not steer bytes at somebody else's key ────
+      const bobsIntent = await uploads.beginUpload({
+        db,
+        userId: bob.id,
+        kind: "audio",
+        declaredType: "audio/mpeg",
+        declaredSize: 8,
+      });
+      const hijack = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: bobsIntent.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 8,
+      });
+      check(
+        hijack.ok && hijack.intentId === null && hijack.key !== bobsIntent.grant.objectKey,
+        "somebody else's intentId is ignored: a fresh key is minted, never Bob's"
+      );
+
+      // ── a retry after a lost response is idempotent ──────────────────────
+      const retried = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: begun.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 1024,
+      });
+      check(
+        retried.ok && retried.key === begun.grant.objectKey && retried.intentId === begun.grant.intentId,
+        "re-posting an upload whose response was lost reuses the same key — a retry cannot fork the object"
+      );
+
+      // ── an intent already attached to a message is never overwritten ─────
+      await db
+        .update(schema.uploadIntents)
+        .set({ status: "attached", attachedAt: new Date() })
+        .where(eq(schema.uploadIntents.id, begun.grant.intentId));
+      const attachedTarget = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: begun.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 1024,
+      });
+      check(
+        attachedTarget.ok && attachedTarget.key !== begun.grant.objectKey && attachedTarget.intentId === null,
+        "an intent whose object is already in a message gets a fresh key — a sent attachment cannot be overwritten from under it"
+      );
+
+      // ── an intent the sweep owns falls back to a fresh key and row ────────
+      const stale = await uploads.beginUpload({
+        db,
+        userId: aliceId!,
+        kind: "audio",
+        declaredType: "audio/mpeg",
+        declaredSize: 8,
+      });
+      await db
+        .update(schema.uploadIntents)
+        .set({ expiresAt: new Date(Date.now() - 1000) })
+        .where(eq(schema.uploadIntents.id, stale.grant.intentId));
+      const staleTarget = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: stale.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 8,
+      });
+      check(
+        staleTarget.ok && staleTarget.intentId === null && staleTarget.key !== stale.grant.objectKey,
+        "an expired intent is left to the sweep; the upload takes a fresh key instead"
+      );
+
+      // ── bytes whose intent row vanished mid-flight still get a row ────────
+      const fresh = await uploads.proxiedUploadTarget({
+        db,
+        userId: aliceId!,
+        intentId: null,
+        contentType: "image/png",
+        effKind: "photo",
+        size: 8,
+      });
+      await uploads.recordProxiedUpload({
+        db,
+        // A well-formed id no row will match — the sweep won a race, or the
+        // intent never existed. The completed row must be written anyway.
+        intentId: "00000000-0000-0000-0000-000000000000",
+        userId: aliceId!,
+        objectKey: fresh.ok ? fresh.key : "",
+        maxSize: 20 * 1024 * 1024,
+        contentType: "image/png",
+        size: 8,
+      });
+      const healed = await catalog.verifyCatalogUpload(db, fresh.ok ? fresh.key : "", "image");
+      check(
+        healed.ok,
+        "a completed row is written for bytes whose intent vanished mid-flight — a stored file is never left unrecorded",
+        healed.ok ? "" : healed.reason
+      );
+
+      // ── the route is wired to the shared resolver, not a private copy ────
+      // The harness cannot invoke a Next route handler, so this one is a
+      // source-level assertion (the same trick section 14 uses for the
+      // two-step gate): the decision must go through proxiedUploadTarget,
+      // which is the code the checks above actually exercised.
+      const routeSrc = readFileSync(join(process.cwd(), "app/api/uploads/route.ts"), "utf8");
+      check(
+        routeSrc.includes("proxiedUploadTarget") && !routeSrc.includes("newObjectKey("),
+        "POST /api/uploads resolves its storage target through proxiedUploadTarget (no private key minting)"
+      );
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv24b)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      __resetStorageCache();
+    }
+  }
+
   // ══ 25. LINKS: safe parsing, SSRF-guarded previews, cache ══════════════════
   section("25. Links: safe parsing, SSRF guard, metadata, preview cache");
   {
@@ -11745,6 +11977,173 @@ async function main() {
 
     // Tables exist (0036 applied).
     check((await count(client, "platform_grants")) > 0, "platform_grants exists and holds the audit rows");
+  }
+
+  // ══ 44. Staff nicknames: the public credit under catalog work ══════════════
+  section("44 · staff nicknames: the credit, the rules, and the one writer");
+  {
+    const P = await import("../lib/permissions");
+    const R = await import("../lib/platform-roles");
+    const catalog = await import("../lib/music/catalog");
+
+    // ── the label's precedence, pure and database-free ────────────────────────
+    check(
+      P.publicStaffLabel({ staffNickname: "DJ Lina", displayName: "Lina Haddad", name: "lina", username: "lina", platformRole: "curator" }) === "DJ Lina",
+      "a nickname beats everything — it is the alias chosen for exactly this display"
+    );
+    check(
+      P.publicStaffLabel({ staffNickname: "DJ Lina", displayName: "Lina Haddad", name: "lina", username: "lina", platformRole: "member" }) === "DJ Lina",
+      "…and survives a demotion: it was a public alias, never a private name"
+    );
+    check(
+      P.publicStaffLabel({ staffNickname: null, displayName: "Lina Haddad", name: null, username: "lina", platformRole: "curator" }) === "Lina Haddad",
+      "a staff member without a nickname is credited by their display name"
+    );
+    check(
+      P.publicStaffLabel({ staffNickname: null, displayName: null, name: null, username: "lina", platformRole: "curator" }) === "@lina",
+      "…falling back to the handle when there is no name at all"
+    );
+    check(
+      P.publicStaffLabel({ staffNickname: null, displayName: "Lina Haddad", name: null, username: "lina", platformRole: "member" }) === R.FORMER_STAFF_LABEL,
+      "an ex-staff member with no nickname is credited neutrally, not by a name they can no longer manage"
+    );
+
+    // ── the actors and their targets ─────────────────────────────────────────
+    const mkUser = async (username: string, extra: Record<string, unknown> = {}) => {
+      const [row] = await db
+        .insert(schema.users)
+        .values({ email: `${username}@nick.test`, username, name: username, ...extra } as any)
+        .returning({ id: schema.users.id });
+      return row!.id;
+    };
+    const nickOwner = await mkUser("nick_owner", { platformRole: "owner" });
+    const nickCurator = await mkUser("nick_curator", { platformRole: "curator" });
+    const nickAdmin = await mkUser("nick_admin", { platformRole: "admin" });
+    const nickMember = await mkUser("nick_member", { platformRole: "member" });
+
+    // ── who may set whose ────────────────────────────────────────────────────
+    const byOwner = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_curator", nickname: "Night Owl" });
+    check(byOwner.ok === true && byOwner.changed === true, "the owner names anybody's credit");
+    const byAdminOnOther = await P.setStaffNickname(db, { actorId: nickAdmin, targetUsername: "nick_curator", nickname: "Day Owl" });
+    check(byAdminOnOther.ok === false && byAdminOnOther.reason === "forbidden", "an admin cannot relabel a colleague — only the owner can");
+    const byAdminOnSelf = await P.setStaffNickname(db, { actorId: nickAdmin, nickname: "The Bouncer" });
+    check(byAdminOnSelf.ok === true && byAdminOnSelf.changed === true, "…but an admin may choose their own");
+    const byCuratorOnSelf = await P.setStaffNickname(db, { actorId: nickCurator, nickname: "Night Owl" });
+    check(byCuratorOnSelf.ok === true && byCuratorOnSelf.changed === false, "re-applying the same credit is a no-op, not a write");
+    const byMemberOnSelf = await P.setStaffNickname(db, { actorId: nickMember, nickname: "Nobody" });
+    check(byMemberOnSelf.ok === false && byMemberOnSelf.reason === "not-staff", "a member has no credit to choose — nicknames are a staff thing");
+    const taken = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_admin", nickname: "night owl" });
+    check(taken.ok === false && taken.reason === "taken", "credits are unique case-insensitively — two curators cannot be indistinguishable");
+    const tooLong = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_admin", nickname: "x".repeat(R.STAFF_NICKNAME_MAX + 1) });
+    check(tooLong.ok === false && tooLong.reason === "too-long", `…and capped at ${R.STAFF_NICKNAME_MAX} characters`);
+    const unknown = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_ghost", nickname: "Who" });
+    check(unknown.ok === false && unknown.reason === "unknown-target", "an unknown handle is refused, not invented");
+    const cleared = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_curator", nickname: "   " });
+    check(cleared.ok === true && cleared.changed === true && cleared.nickname === null, "whitespace clears the credit — the display name takes over again");
+
+    // ── the roster the owner edits from ──────────────────────────────────────
+    const roster = await P.listStaff(db);
+    const rosterAdmin = roster.find((r) => r.username === "nick_admin");
+    check(rosterAdmin?.nickname === "The Bouncer", "the staff roster carries each nickname, ready for the panel");
+
+    // ── the catalog credits its authors, by the same rules, everywhere ───────
+    check(
+      (await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_curator", nickname: "Night Owl" })).ok === true,
+      "(re-set the curator's credit for the catalog checks)"
+    );
+    const song = await catalog.createSong(db, nickCurator, {
+      title: "Nick Test Song",
+      artist: "Tester",
+      album: "Nick Album",
+      audioUrl: "/demo-audio/nick-test.wav",
+      artworkUrl: "/demo-audio/covers/nick-test.jpg",
+    });
+    check(song.addedBy === "Night Owl", "a song comes back already credited to the uploader's nickname");
+    const found = (await catalog.searchSongs(db, "Nick Test Song"))[0];
+    check(found?.addedBy === "Night Owl", "…and search reads carry the same credit");
+    check((await catalog.getSongsByIds(db, [song.id]))[0]?.addedBy === "Night Owl", "…as do id lookups (the share/recommend paths)");
+
+    const playlist = await catalog.createPlaylist(db, nickCurator, {
+      title: "Nick Test Playlist",
+      songIds: [song.id],
+    });
+    check(playlist.createdByLabel === "Night Owl", "a playlist carries its curator's credit");
+    check(
+      (await catalog.listPlaylists(db)).find((p) => p.id === playlist.id)?.createdByLabel === "Night Owl",
+      "…in the shelf list too, not just the detail view"
+    );
+
+    // ── demotion: the nickname stays; without one, the credit goes neutral ──
+    await P.setPlatformRole(db, { actorId: nickOwner, targetUsername: "nick_curator", role: "member", action: "revoke" });
+    check(
+      (await catalog.getSongsByIds(db, [song.id]))[0]?.addedBy === "Night Owl",
+      "a demoted curator keeps the credit — the alias was public, and the songs still credit SOMEBODY"
+    );
+    // The owner may still relabel a former staff member, which is the only way
+    // to retire a credit that outlived its role on purpose.
+    const retire = await P.setStaffNickname(db, { actorId: nickOwner, targetUsername: "nick_curator", nickname: "" });
+    check(retire.ok === true && retire.changed === true, "the owner can retire a former staff member's credit");
+    check(
+      (await catalog.getSongsByIds(db, [song.id]))[0]?.addedBy === R.FORMER_STAFF_LABEL,
+      "…after which their songs are credited to the neutral label, never to a private name"
+    );
+    check(
+      (await catalog.playlistDetail(db, playlist.id))?.createdByLabel === R.FORMER_STAFF_LABEL,
+      "…and so is the playlist they curated"
+    );
+
+    // ── no second door: the same invariant §43 guards for the role ───────────
+    {
+      const ROOT = process.cwd();
+      const walk = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+          if (entry.name === "node_modules" || entry.name === ".next") continue;
+          const rel = `${dir}/${entry.name}`;
+          if (entry.isDirectory()) out.push(...walk(rel));
+          else if (/\.(ts|tsx)$/.test(entry.name)) out.push(rel);
+        }
+        return out;
+      };
+      const allowed = new Map<string, string>([
+        ["lib/permissions.ts", "setStaffNickname — the guarded setter everything else must go through."],
+        ["lib/demo-db.ts", "seeds the demo catalog's credits; it is not a request path."],
+      ]);
+      const stripComments = (text: string) =>
+        text
+          .replace(/\/\*[\s\S]*?\*\//g, "")
+          .replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
+      const WRITE_RE = /\.set\s*\(\s*\{[^}]*staffNickname|\.values\s*\(\s*\{[^}]*staffNickname|staff_nickname\s*=(?!=)/g;
+      const writers: string[] = [];
+      for (const rel of [...walk("app"), ...walk("lib")]) {
+        const text = stripComments(readFileSync(join(ROOT, rel), "utf8"));
+        const hits = [...text.matchAll(WRITE_RE)].length;
+        if (hits > 0 && !allowed.has(rel)) writers.push(`${rel} (${hits})`);
+      }
+      check(writers.length === 0, "nothing outside the guarded setter writes staff_nickname", writers.join(", "));
+
+      // The route is a thin shell over the setter, and it is gated like one.
+      const routeSrc = readFileSync(join(ROOT, "app/api/admin/nickname/route.ts"), "utf8");
+      check(routeSrc.includes("setStaffNickname"), "the nickname route goes through setStaffNickname, never its own UPDATE");
+      check(routeSrc.includes("requireUser") && routeSrc.includes("gateTwoStep"), "…and is behind the session + two-step gates");
+
+      // The self-service routes must not know the column exists.
+      for (const rel of ["app/api/me/route.ts", "lib/validation.ts", "app/api/settings/route.ts"]) {
+        const text = stripComments(readFileSync(join(ROOT, rel), "utf8"));
+        check(!/staffNickname|staff_nickname/.test(text), `${rel} does not mention the nickname column at all`);
+      }
+
+      // …and a profile PATCH carrying nickname keys must lose them.
+      const { updateProfileSchema } = await import("../lib/validation");
+      const smuggled = updateProfileSchema.safeParse({ displayName: "Hi", nickname: "DJ Lina", staffNickname: "DJ Lina", staff_nickname: "DJ Lina" });
+      check(
+        smuggled.success === true &&
+          !("nickname" in (smuggled.data as object)) &&
+          !("staffNickname" in (smuggled.data as object)) &&
+          !("staff_nickname" in (smuggled.data as object)),
+        "a profile PATCH carrying nickname keys loses them before the update runs"
+      );
+    }
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

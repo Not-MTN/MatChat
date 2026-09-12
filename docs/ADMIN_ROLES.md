@@ -105,6 +105,26 @@ grants, and revokes with `role: "member"` (one mutation, one endpoint, one audit
 path — a separate revoke route would have to re-derive the last-owner guard from
 scratch, and would forget it eventually).
 
+## Nicknames: the public credit
+
+Staff rows in the panel carry an optional **nickname** — the name that staff
+member is credited under on the shared music catalog ("Added by …" under a song,
+"by …" on a playlist). It exists so public attribution never has to publish a
+private person's display name.
+
+The rules mirror the role rules, with self-service where a role forbids it:
+
+- **a staff member sets their own** (a curator picks their own DJ name);
+- **the owner sets anyone's** — including a former staff member's, which is the
+  only way to retire a credit that outlived its role;
+- nicknames are unique case-insensitively and ≤ 40 characters; empty clears.
+
+One writer, like the role column: `setStaffNickname` (lib/permissions.ts), behind
+`POST /api/admin/nickname`. A former staff member with no nickname is credited
+neutrally as "MatChat staff" rather than by their name — a demotion must not
+freeze a real name onto every song they ever added. See
+[`MUSIC.md`](MUSIC.md#attribution-who-added-what) for the display side.
+
 ## Auditing: `platform_grants`
 
 Every grant, revocation and bootstrap appends a row: who did it, to whom, from what

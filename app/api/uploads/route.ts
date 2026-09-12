@@ -4,13 +4,12 @@ import { MAX_ANY_UPLOAD_BYTES, maxBytesFor } from "@/lib/constants";
 import {
   ObjectTooLargeError,
   maxObjectBytes,
-  newObjectKey,
   putObject,
   sniffContentType,
   type StorageBackend,
 } from "@/lib/storage";
 import { gateTwoStep, requireUser, unauthorized } from "@/lib/api";
-import { recordProxiedUpload } from "@/lib/uploads";
+import { proxiedUploadTarget, recordProxiedUpload } from "@/lib/uploads";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 
@@ -146,15 +145,30 @@ export async function POST(req: NextRequest) {
             : "audio"
           : "document";
 
-  const limit = await maxObjectBytes(maxBytesFor(effKind));
-  if (bytes.byteLength > limit) {
-    return NextResponse.json(
-      { error: `File is too large (max ${formatLimit(limit)} for this type)` },
-      { status: 413 }
-    );
-  }
+  // When the client pre-registered this upload with /api/uploads/init, the
+  // bytes must land at — and the response must quote — the key that intent
+  // already minted and bound to this user. Minting a fresh one here used to
+  // leave the completed intent row pointing at a key nobody wrote while the
+  // key handed to the client had no row at all, which is exactly what made
+  // the music catalog's "has this upload finished?" check (by key) reject
+  // every song file, and left the real object invisible to the attach/GC
+  // bookkeeping. Size and kind are re-decided against the intent, mirroring
+  // what /api/uploads/complete enforces on the direct path.
+  const intentIdRaw = form.get("intentId");
+  const intentId = typeof intentIdRaw === "string" && intentIdRaw ? intentIdRaw : null;
 
-  const key = newObjectKey(contentType, effKind, user.id);
+  const target = await proxiedUploadTarget({
+    db,
+    userId: user.id,
+    intentId,
+    contentType,
+    effKind,
+    size: bytes.byteLength,
+  });
+  if (!target.ok) {
+    return NextResponse.json({ error: target.error, code: target.code }, { status: target.status });
+  }
+  const { key, limit } = target;
 
   let backend: StorageBackend;
   let url: string;
@@ -201,13 +215,12 @@ export async function POST(req: NextRequest) {
   // response returns: POST /api/messages checks that every attachment key was
   // uploaded by the sender, and a row written after the reply would race that
   // check and reject a message whose file had in fact arrived.
-  const intentIdRaw = typeof form.get("intentId") === "string" ? (form.get("intentId") as string) : null;
-  const intentId = intentIdRaw && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(intentIdRaw)
-    ? intentIdRaw
-    : null;
   await recordProxiedUpload({
     db,
-    intentId,
+    // The intent the target resolved to — null when there was none to use, so
+    // a stale or foreign intentId can never quietly no-op the row update and
+    // leave the stored object unrecorded.
+    intentId: target.intentId,
     userId: user.id,
     objectKey: key,
     maxSize: limit,

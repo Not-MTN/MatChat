@@ -84,6 +84,8 @@ export type StaffRow = {
   username: string;
   name: string | null;
   role: PlatformRole;
+  /** Their public catalog credit ("Added by …"), if one is set. */
+  nickname: string | null;
   since: string | null;
   grantedBy: string | null;
 };
@@ -159,6 +161,35 @@ export function useGrantStaffRole() {
       // And the music surface's buttons are drawn from the same ladder: a curator
       // who was just made an admin should not have to reload to see the roster row.
       void queryClient.invalidateQueries({ queryKey: musicKeys.access });
+    },
+  });
+}
+
+/**
+ * Set or clear a staff nickname — the public "Added by …" credit on catalog
+ * songs and playlists. Owner may relabel anyone; staff may relabel themselves
+ * (the server re-decides; this hook only carries the request).
+ */
+export function useSetStaffNickname() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { username?: string; nickname: string }) =>
+      fetch("/api/admin/nickname", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      }).then(async (res) => {
+        const body = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(body?.error ?? `Request failed (${res.status})`);
+        return body as { ok: true; changed: boolean; target: { username: string; nickname: string | null } };
+      }),
+    onSuccess: () => {
+      // The roster row itself…
+      void queryClient.invalidateQueries({ queryKey: staffKeys.roster });
+      // …and every catalog read that renders the label, so a rename is a
+      // rename everywhere at once rather than "new in search, old in Library".
+      void queryClient.invalidateQueries({ queryKey: ["music", "catalog"] });
+      void queryClient.invalidateQueries({ queryKey: ["music", "playlists"] });
     },
   });
 }

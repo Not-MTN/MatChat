@@ -91,6 +91,22 @@ export const users = pgTable("users", {
    * only worth having if self-promotion stays impossible.
    */
   platformRole: text("platform_role").default("member").notNull(),
+  /**
+   * Public staff alias — the name a staff account is credited under on the
+   * things they add to the shared music catalog ("Added by …" under a song,
+   * "by …" on a playlist). Optional: without one, a staff member's display
+   * name is used; an EX-staff member with no nickname is credited neutrally
+   * as "MatChat staff" rather than by a real name they can no longer manage.
+   *
+   * Written ONLY through setStaffNickname (lib/permissions.ts): the owner may
+   * set or clear anyone's, a staff member may set their own, and nobody else
+   * writes it — the same shape of rule the platform_role column follows, for
+   * the same reason (it is a public label of authority, so it must not be
+   * self-assignable by arbitrary accounts). Case-insensitively unique, so two
+   * curators can never be credited identically.
+   */
+  staffNickname: text("staff_nickname"),
+
   /** A short current-status line shown under a person's name on their profile. */
   status: text("status"),
   /** Free-text pronouns (e.g. "she/her"), shown as a badge by the name. */
@@ -113,6 +129,13 @@ export const users = pgTable("users", {
 }, (table) => ({
   emailIdx: uniqueIndex("users_email_idx").on(table.email),
   usernameIdx: uniqueIndex("users_username_idx").on(table.username),
+  /**
+   * Nicknames are unique case-insensitively ("DJ Lina" and "dj lina" are the
+   * same credit), expressed as a functional index because that is the only form
+   * Postgres unique constraint that folds case. NULLs — the overwhelming
+   * majority of accounts — never collide.
+   */
+  staffNicknameIdx: uniqueIndex("users_staff_nickname_lower_idx").on(sql`lower(${table.staffNickname})`),
 }));
 
 export const sessions = pgTable("sessions", {

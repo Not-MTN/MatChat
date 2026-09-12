@@ -47,10 +47,18 @@ interface SeedUser {
    * controls, and the tick, from the other side of the counter.
    */
   platformRole?: "member" | "curator" | "admin" | "owner";
+  /**
+   * Public staff nickname — the credit under catalog work. Seeded for two staff
+   * accounts so the attribution is visible the moment the demo boots: the
+   * catalog's songs and the "After Hours" playlist are `demo`'s, so they show
+   * the alias rather than a display name, while `lina`'s alias is settable from
+   * the Staff panel to demo the owner's side of the feature.
+   */
+  staffNickname?: string;
 }
 
 const PEOPLE: SeedUser[] = [
-  { email: "demo@matchat.app", username: "demo", name: "demo", displayName: "Demo User", bio: "Your demo account — say hi and try the redesign!", status: "Building MatChat ✨", pronouns: "they/them", location: "Helsinki, Finland", website: "https://matchat.app", online: true, platformRole: "admin" },
+  { email: "demo@matchat.app", username: "demo", name: "demo", displayName: "Demo User", bio: "Your demo account — say hi and try the redesign!", status: "Building MatChat ✨", pronouns: "they/them", location: "Helsinki, Finland", website: "https://matchat.app", online: true, platformRole: "admin", staffNickname: "The Librarian" },
   { email: "matin@matchat.app", username: "matin", name: "matin", displayName: "Matin", bio: "I build MatChat. Ping me if something is broken.", status: "Shipping 🚀", location: "Frankfurt am Main, Germany", website: "https://matchat.app", online: true, platformRole: "owner" },
   { email: "mira@example.com", username: "mira", name: "mira", displayName: "Mira Patel", bio: "Product designer ✨ Let's make the web feel friendly.", pronouns: "she/her", location: "Lisbon, Portugal", online: true },
   { email: "kenji@example.com", username: "kenji", name: "kenji", displayName: "Kenji Nakamura", bio: "Coffee, code & cameras ☕📷", location: "Tokyo, Japan" },
@@ -175,6 +183,7 @@ export async function bootstrapDemo(): Promise<unknown> {
         // operator bootstrap — so a demo that wants to show the ladder has to say
         // so here rather than through a route.
         platformRole: p.platformRole ?? "member",
+        staffNickname: p.staffNickname ?? null,
         isOnline: !!p.online,
         lastSeen: p.lastSeenMinAgo
           ? new Date(now - p.lastSeenMinAgo * 60_000)

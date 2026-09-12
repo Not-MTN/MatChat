@@ -555,6 +555,7 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
       <p className="mt-1.5 truncate text-[13px] font-semibold text-ink">{playlist.title}</p>
       <p className="truncate text-[11px] text-mist">
         {playlist.songCount} song{playlist.songCount === 1 ? "" : "s"}
+        {playlist.createdByLabel ? ` · by ${playlist.createdByLabel}` : ""}
       </p>
     </button>
   );
@@ -720,6 +721,7 @@ function LibraryTab({
                   <span className="block truncate text-[14px] font-semibold text-ink">{p.title}</span>
                   <span className="block truncate text-[11px] text-mist">
                     {p.songCount} song{p.songCount === 1 ? "" : "s"}{p.origin === "ai" ? " · AI" : ""}
+                    {p.createdByLabel ? ` · by ${p.createdByLabel}` : ""}
                   </span>
                 </span>
                 <ChevronGlyph />
@@ -846,7 +848,15 @@ function SongList({
     <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
       {items.map((s, i) => (
         <li key={s.id} className={i > 0 ? "border-t border-line" : ""}>
-          <TrackRow track={tracks[i]!} source="search" onShare={onShare} queue={tracks} index={i} meta={s.genre ?? undefined} />
+          <TrackRow
+            track={tracks[i]!}
+            source="search"
+            onShare={onShare}
+            queue={tracks}
+            index={i}
+            meta={s.genre ?? undefined}
+            addedBy={s.addedBy}
+          />
         </li>
       ))}
     </ul>
@@ -860,6 +870,7 @@ function TrackRow({
   queue,
   index,
   meta,
+  addedBy,
 }: {
   track: MusicTrack;
   source: "search" | "library";
@@ -867,6 +878,8 @@ function TrackRow({
   queue?: MusicTrack[];
   index?: number;
   meta?: string;
+  /** The public credit for a catalog song ("Added by …"), when this row is one. */
+  addedBy?: string | null;
 }) {
   const player = usePlayerState();
   const isCurrent =
@@ -923,6 +936,11 @@ function TrackRow({
           {track.artist}
           {meta ? ` · ${meta}` : track.durationMs ? ` · ${formatDuration(track.durationMs)}` : ""}
         </span>
+        {addedBy ? (
+          <span className="mt-0.5 block truncate text-[10px] text-fog" data-added-by="">
+            Added by {addedBy}
+          </span>
+        ) : null}
       </button>
       {playing ? <Equalizer /> : null}
       <button

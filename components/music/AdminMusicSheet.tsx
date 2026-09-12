@@ -301,6 +301,7 @@ function ManageSongs() {
                   <p className="truncate text-[11px] text-mist">
                     {s.artist} · {s.album}
                     {s.plays > 0 ? ` · ${s.plays} plays` : ""}
+                    {s.addedBy ? ` · added by ${s.addedBy}` : ""}
                   </p>
                 </div>
                 {confirmId === s.id ? (

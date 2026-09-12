@@ -17,10 +17,12 @@ import {
   musicPlaylists,
   musicSongs,
   uploadIntents,
+  users,
 } from "@/db/schema";
 import { trackToSnapshot } from "@/lib/music/providers";
 import { songToTrack } from "@/lib/music/song-track";
 import type { CatalogSong } from "@/lib/music/song-track";
+import { FORMER_STAFF_LABEL, publicStaffLabel } from "@/lib/permissions";
 
 export type { CatalogSong };
 
@@ -37,6 +39,8 @@ export type PlaylistSummary = {
   songCount: number;
   coverUrl: string | null;
   createdBy: string;
+  /** The creator's public credit (staff nickname / display name), like CatalogSong.addedBy. */
+  createdByLabel: string | null;
   createdAt: string;
 };
 
@@ -61,8 +65,47 @@ export function rowToSong(r: SongRow): CatalogSong {
     durationMs: r.durationMs ?? null,
     plays: r.plays,
     uploadedBy: r.uploadedBy,
+    addedBy: null,
     createdAt: r.createdAt.toISOString(),
   };
+}
+
+/*
+ * ── Attribution ─────────────────────────────────────────────────────────────
+ *
+ * The catalog is public, so who added a song is public too — but credited under
+ * the uploader's STAFF NICKNAME (their chosen alias), never their account data.
+ * The label is resolved here, on the server, by the same precedence every time
+ * (see publicStaffLabel): nickname → display name while they are staff → the
+ * neutral "MatChat staff" for an ex-staff member who never set one. A nickname
+ * outlives the role on purpose — it was a public alias, not a private name.
+ */
+
+/** Resolve public labels for many uploader/creator ids in ONE users query. */
+async function staffLabelsFor(
+  db: Db,
+  ids: string[]
+): Promise<Map<string, string>> {
+  const unique = Array.from(new Set(ids.filter((id) => /^[0-9a-f-]{36}$/i.test(id))));
+  if (unique.length === 0) return new Map();
+  const rows = await db
+    .select({
+      id: users.id,
+      username: users.username,
+      name: users.name,
+      displayName: users.displayName,
+      platformRole: users.platformRole,
+      staffNickname: users.staffNickname,
+    })
+    .from(users)
+    .where(inArray(users.id, unique));
+  return new Map(rows.map((u) => [u.id, publicStaffLabel(u)]));
+}
+
+/** Attach `addedBy` labels to catalog songs (batch: one users query per read). */
+async function withUploaderLabels(db: Db, songs: CatalogSong[]): Promise<CatalogSong[]> {
+  const labels = await staffLabelsFor(db, songs.map((s) => s.uploadedBy));
+  return songs.map((s) => ({ ...s, addedBy: labels.get(s.uploadedBy) ?? FORMER_STAFF_LABEL }));
 }
 
 export { songToTrack };
@@ -130,7 +173,10 @@ export async function createSong(
       uploadedBy: adminId,
     })
     .returning();
-  return rowToSong(row!);
+  const song = rowToSong(row!);
+  // The creator is staff (music.catalog), so their own song comes back already
+  // credited — the manage sheet and any optimistic UI can render it as saved.
+  return (await withUploaderLabels(db, [song]))[0]!;
 }
 
 /** Catalog search: ILIKE across title/artist/album/genre; empty q = browse newest. */
@@ -156,14 +202,14 @@ export async function searchSongs(
       )
       .orderBy(desc(musicSongs.plays), desc(musicSongs.createdAt))
       .limit(capped);
-    return rows.map(rowToSong);
+    return await withUploaderLabels(db, rows.map(rowToSong));
   }
   const rows = await db
     .select()
     .from(musicSongs)
     .orderBy(desc(musicSongs.createdAt))
     .limit(capped);
-  return rows.map(rowToSong);
+  return await withUploaderLabels(db, rows.map(rowToSong));
 }
 
 export async function getSongsByIds(db: Db, ids: string[]): Promise<CatalogSong[]> {
@@ -172,7 +218,8 @@ export async function getSongsByIds(db: Db, ids: string[]): Promise<CatalogSong[
   const rows = await db.select().from(musicSongs).where(inArray(musicSongs.id, clean));
   // Preserve the caller's order.
   const byId = new Map(rows.map((r) => [r.id, rowToSong(r)]));
-  return clean.map((id) => byId.get(id)).filter((s): s is CatalogSong => !!s);
+  const songs = clean.map((id) => byId.get(id)).filter((s): s is CatalogSong => !!s);
+  return await withUploaderLabels(db, songs);
 }
 
 export async function songById(db: Db, id: string): Promise<CatalogSong | null> {
@@ -245,6 +292,10 @@ async function summarize(db: Db, rows: PlaylistRow[]): Promise<PlaylistSummary[]
     if (!coverMap.has(c.playlistId)) coverMap.set(c.playlistId, c.artworkUrl);
   }
 
+  // Playlist credit: the creator's public label, resolved in the same one-query
+  // batch as the song labels (it is the same question — "who is this staff
+  // member, publicly?").
+  const creatorLabels = await staffLabelsFor(db, rows.map((r) => r.createdBy));
   return rows.map((r) => ({
     id: r.id,
     title: r.title,
@@ -253,6 +304,7 @@ async function summarize(db: Db, rows: PlaylistRow[]): Promise<PlaylistSummary[]
     songCount: countMap.get(r.id) ?? 0,
     coverUrl: coverMap.get(r.id) ?? null,
     createdBy: r.createdBy,
+    createdByLabel: creatorLabels.get(r.createdBy) ?? FORMER_STAFF_LABEL,
     createdAt: r.createdAt.toISOString(),
   }));
 }
@@ -279,7 +331,7 @@ export async function playlistDetail(db: Db, id: string): Promise<PlaylistDetail
     .orderBy(asc(musicPlaylistSongs.position), asc(musicPlaylistSongs.addedAt));
   return {
     ...summary!,
-    songs: songRows.map((r) => rowToSong(r.song)),
+    songs: await withUploaderLabels(db, songRows.map((r) => rowToSong(r.song))),
   };
 }
 

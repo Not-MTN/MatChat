@@ -18,6 +18,14 @@ export type CatalogSong = {
   durationMs: number | null;
   plays: number;
   uploadedBy: string;
+  /**
+   * The PUBLIC credit for this song — the uploader's staff nickname (or their
+   * display name while they are staff). Resolved server-side by the catalog
+   * layer so no client ever needs the uploader's account data to render
+   * "Added by …". Never null once it has been through the catalog read path;
+   * null only on a row-shaped object that has not been attributed yet.
+   */
+  addedBy: string | null;
   createdAt: string;
 };
 

@@ -164,6 +164,8 @@ export type PlaylistSummary = {
   songCount: number;
   coverUrl: string | null;
   createdBy: string;
+  /** The creator's public credit (staff nickname / display name) — "by …". */
+  createdByLabel: string | null;
   createdAt: string;
 };
 

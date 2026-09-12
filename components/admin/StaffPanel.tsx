@@ -3,7 +3,7 @@ import React, { useState } from "react";
 import { toast } from "sonner";
 import { formatWhen, userLabel } from "@/lib/chat-format";
 import { useMe } from "@/lib/chat-queries";
-import { useGrantStaffRole, useStaff, type StaffRow } from "@/lib/staff";
+import { useGrantStaffRole, useSetStaffNickname, useStaff, type StaffRow } from "@/lib/staff";
 import {
   can,
   capabilitiesFor,
@@ -12,6 +12,7 @@ import {
   ROLE_HINTS,
   ROLE_LABELS,
   PLATFORM_ROLES,
+  STAFF_NICKNAME_MAX,
   type PlatformRole,
 } from "@/lib/platform-roles";
 import { VerifiedTick } from "@/components/ui/VerifiedTick";
@@ -52,6 +53,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
   // early return IS the check, and the server still enforces it independently.
   const roster = useStaff(open && canRead);
   const grant = useGrantStaffRole();
+  const setNickname = useSetStaffNickname();
 
   const [handle, setHandle] = useState("");
   const [role, setRole] = useState<PlatformRole>("curator");
@@ -199,6 +201,8 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
                     isMe={row.username === me.data?.username}
                     busy={grant.isPending}
                     onSetRole={(next) => void submitFor(row, next)}
+                    onSetNickname={(nick) => void setNicknameFor(row, nick)}
+                    nicknameBusy={setNickname.isPending}
                   />
                 ))}
               </ul>
@@ -260,12 +264,35 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
       toast.error((err as Error)?.message || "Couldn't change that role.");
     }
   }
+
+  /**
+   * Nickname writes go through the same row-first pattern as role writes: the
+   * handle the server resolves is the one the row shows, never a free-typed id.
+   */
+  async function setNicknameFor(row: StaffRow, nickname: string) {
+    try {
+      const res = await setNickname.mutateAsync({ username: row.username, nickname });
+      toast.success(
+        res.changed
+          ? nickname.trim()
+            ? `@${row.username} is now credited as “${nickname.trim()}”.`
+            : `Cleared @${row.username}'s nickname — their display name is used instead.`
+          : "No change — that was already their nickname."
+      );
+    } catch (err) {
+      // The server's sentence: "only the owner…", "already in use", etc.
+      toast.error((err as Error)?.message || "Couldn't set that nickname.");
+    }
+  }
 }
 
 /**
  * One staff member. The row's buttons are rendered only for a caller who may use
- * them, and a self-row has none at all — the server refuses a self-edit, so a
- * button that is guaranteed to fail is a worse interface than no button.
+ * them, and a self-row has no role buttons at all — the server refuses a
+ * self-edit, so a button that is guaranteed to fail is a worse interface than no
+ * button. Nicknames are the exception to "no self-edits": the server lets staff
+ * set their OWN nickname (the owner may set anyone's), so the row offers it to
+ * whoever the server would actually accept it from.
  */
 function StaffRowView({
   row,
@@ -273,47 +300,106 @@ function StaffRowView({
   isMe,
   busy,
   onSetRole,
+  onSetNickname,
+  nicknameBusy,
 }: {
   row: StaffRow;
   canGrant: boolean;
   isMe: boolean;
   busy: boolean;
   onSetRole: (next: PlatformRole) => void;
+  onSetNickname: (nickname: string) => void;
+  nicknameBusy: boolean;
 }) {
+  const [editingNick, setEditingNick] = useState(false);
+  const [nick, setNick] = useState(row.nickname ?? "");
+
+  // Mirror the server's rule: anyone may relabel themselves; only the owner may
+  // relabel somebody else. (Curators never see this panel — staff.read stops at
+  // admin — so "staff may set their own" resolves to admins and the owner here.)
+  const canNickname = canGrant || isMe;
+
   return (
     <li
-      className="flex items-center gap-2 rounded-xl bg-inset px-3 py-2"
+      className="rounded-xl bg-inset px-3 py-2"
       data-staff-row={row.username}
       data-staff-role={row.role}
     >
-      <div className="min-w-0 flex-1">
-        <p className="flex items-center gap-1 truncate text-[13px] font-semibold text-ink">
-          {userLabel({ name: row.name, displayName: row.name, username: row.username })}
-          {/* The tick comes from the same constant the server query filters on, so
-              a badge in this list can never disagree with a badge in a chat. */}
-          {row.role === VERIFIED_ROLE ? <VerifiedTick size={13} /> : null}
-        </p>
-        <p className="truncate text-[11px] text-fog">
-          @{row.username} · {ROLE_LABELS[row.role]}
-          {row.since ? ` · since ${formatWhen(row.since)}` : ""}
-          {row.grantedBy ? ` · by ${row.grantedBy}` : ""}
-        </p>
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-1 truncate text-[13px] font-semibold text-ink">
+            {userLabel({ name: row.name, displayName: row.name, username: row.username })}
+            {/* The tick comes from the same constant the server query filters on, so
+                a badge in this list can never disagree with a badge in a chat. */}
+            {row.role === VERIFIED_ROLE ? <VerifiedTick size={13} /> : null}
+          </p>
+          <p className="truncate text-[11px] text-fog">
+            @{row.username} · {ROLE_LABELS[row.role]}
+            {row.nickname ? ` · credited as “${row.nickname}”` : ""}
+            {row.since ? ` · since ${formatWhen(row.since)}` : ""}
+            {row.grantedBy ? ` · by ${row.grantedBy}` : ""}
+          </p>
+        </div>
+        {canGrant && !isMe ? (
+          <div className="flex shrink-0 items-center gap-1">
+            {row.role !== "curator" ? (
+              <MiniButton disabled={busy} onClick={() => onSetRole("curator")} label="Curator" />
+            ) : null}
+            {row.role !== "admin" ? (
+              <MiniButton disabled={busy} onClick={() => onSetRole("admin")} label="Admin" />
+            ) : null}
+            {row.role !== "owner" ? (
+              <MiniButton disabled={busy} onClick={() => onSetRole("owner")} label="Owner" />
+            ) : null}
+            <MiniButton disabled={busy} onClick={() => onSetRole("member")} label="Remove" danger />
+          </div>
+        ) : null}
+        {isMe ? <span className="shrink-0 text-[11px] font-semibold text-fog">you</span> : null}
+        {canNickname ? (
+          <MiniButton
+            disabled={nicknameBusy}
+            onClick={() => {
+              setNick(row.nickname ?? "");
+              setEditingNick((v) => !v);
+            }}
+            label="✎ Nickname"
+          />
+        ) : null}
       </div>
-      {canGrant && !isMe ? (
-        <div className="flex shrink-0 items-center gap-1">
-          {row.role !== "curator" ? (
-            <MiniButton disabled={busy} onClick={() => onSetRole("curator")} label="Curator" />
-          ) : null}
-          {row.role !== "admin" ? (
-            <MiniButton disabled={busy} onClick={() => onSetRole("admin")} label="Admin" />
-          ) : null}
-          {row.role !== "owner" ? (
-            <MiniButton disabled={busy} onClick={() => onSetRole("owner")} label="Owner" />
-          ) : null}
-          <MiniButton disabled={busy} onClick={() => onSetRole("member")} label="Remove" danger />
+      {editingNick ? (
+        <div className="mt-2 border-t border-line pt-2" data-nickname-editor={row.username}>
+          <input
+            className="mc-input w-full text-[13px]"
+            value={nick}
+            onChange={(e) => setNick(e.target.value.slice(0, STAFF_NICKNAME_MAX))}
+            placeholder="e.g. DJ Lina"
+            maxLength={STAFF_NICKNAME_MAX}
+            autoCapitalize="none"
+            autoComplete="off"
+            spellCheck={false}
+            data-nickname-input={row.username}
+          />
+          <p className="mt-1.5 text-[10px] leading-snug text-fog">
+            The public credit under songs and playlists they add. Leave empty to use their name
+            instead. Unique across staff, {STAFF_NICKNAME_MAX} characters max.
+          </p>
+          <div className="mt-1.5 flex justify-end gap-2">
+            <MiniButton onClick={() => setEditingNick(false)} label="Cancel" />
+            <button
+              type="button"
+              disabled={nicknameBusy || nick.trim() === (row.nickname ?? "")}
+              onClick={() => {
+                onSetNickname(nick);
+                setEditingNick(false);
+              }}
+              className="rounded-full bg-accent px-3 py-1 text-[11px] font-bold text-white transition-opacity disabled:opacity-40"
+              data-nickname-save={row.username}
+            >
+              Save
+            </button>
+          </div>
         </div>
       ) : null}
-      {isMe ? <span className="shrink-0 text-[11px] font-semibold text-fog">you</span> : null}
     </li>
   );
 }

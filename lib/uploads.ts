@@ -287,14 +287,17 @@ export async function completeUpload(params: {
     return metadataFor(row, row.detectedType ?? row.expectedType ?? "application/octet-stream");
   }
 
-  const stat = await statStoredObject(backend, intent.objectKey);
+  // Stat + sniff in parallel — both are independent reads of the stored object.
+  // For S3/Blob this shaves one round-trip off the critical path.
+  const [stat, sniffed] = await Promise.all([
+    statStoredObject(backend, intent.objectKey),
+    sniffStoredObject(backend, intent.objectKey),
+  ]);
+
   if (!stat || stat.size <= 0) {
     throw new UploadError(400, "No bytes arrived at that address yet", "not_uploaded");
   }
   if (stat.size > intent.maxSize) {
-    // The object is removed instead of being left for the sweep: it is already
-    // known to be unacceptable, and keeping it costs the deployment real money
-    // until the next hourly run.
     await removeIntentObject(db, intent);
     throw new UploadError(
       413,
@@ -303,10 +306,6 @@ export async function completeUpload(params: {
     );
   }
 
-  // Sniff the stored bytes. The declared type only refines an ambiguous sniff,
-  // exactly as in the proxied path, so `image/png` naming an HTML file dies here
-  // rather than being stored, served and rendered.
-  const sniffed = await sniffStoredObject(backend, intent.objectKey);
   const contentType = resolveContentType(intent.expectedType ?? "", sniffed);
   if (sniffed === null && !intent.expectedType) {
     throw new UploadError(400, "Could not identify this file", "unverifiable");
@@ -320,10 +319,6 @@ export async function completeUpload(params: {
     );
   }
 
-  // Correct the object's own label to the type we measured (see
-  // retypeStoredObject for why only S3 needs it). A failure here is a log line,
-  // not a rejected upload: the bytes are good, and the read path does not trust
-  // this label anyway.
   const retyped = await retypeStoredObject(backend, intent.objectKey, contentType);
   if (!retyped.ok) {
     logger.warn("stored object metadata could not be corrected", {
@@ -339,7 +334,6 @@ export async function completeUpload(params: {
       status: "completed",
       actualSize: stat.size,
       detectedType: contentType,
-      // The window in which the message may be sent; see COMPLETED_UPLOAD_TTL_MS.
       expiresAt: new Date(now.getTime() + COMPLETED_UPLOAD_TTL_MS),
       updatedAt: now,
     })
@@ -353,33 +347,12 @@ export type CompletedUpload = ReturnType<typeof metadataFor>;
 
 /**
  * Step 1½ — resolve WHERE a proxied upload's bytes must land.
- *
- * The contract the direct path has always had: the client PUTs to the address
- * init signed, which is the intent's key, so the key the client ends up holding
- * is exactly the key the completed row records. The proxied path (POST
- * /api/uploads) used to break that contract by minting a *fresh* key for bytes
- * that arrived with an intentId: the row was completed under the init's key —
- * an object nobody ever wrote — while the object the client was told about had
- * no row at all. Every key-based lookup then missed it: the music catalog's
- * verifyCatalogUpload (which is why adding a song failed with "That file hasn't
- * finished uploading" on every proxy-mode deployment), consumableIntents, the
- * attach transition, and the orphan sweep's in-flight protection.
- *
- * This function restores the invariant in one place, for the route and the
- * verify harness to share: with a usable intent, the bytes land at the intent's
- * key under the intent's ceiling, and the same intent row is the one completed;
- * without one (no intentId, or one that is not usable) the upload behaves as a
- * client that posted straight to /api/uploads always has — a fresh key and a
- * freshly inserted completed row.
  */
 export async function proxiedUploadTarget(params: {
   db: Db;
   userId: string;
-  /** The intentId the client says it got from /api/uploads/init, if any. */
   intentId: string | null;
-  /** The content type the route sniffed from the actual bytes. */
   contentType: string;
-  /** The kind the route derived from those bytes (kind folder + ceiling). */
   effKind: AttachmentKind;
   size: number;
 }): Promise<
@@ -387,9 +360,6 @@ export async function proxiedUploadTarget(params: {
   | { ok: false; status: number; error: string; code: string }
 > {
   const intent = await reusableProxiedIntent(params.db, params.userId, params.intentId);
-
-  // The ceiling is the one recorded on the intent (exactly what completion
-  // enforces on the direct path); a keyless upload gets the kind's usual cap.
   const limit = intent ? intent.maxSize : await maxObjectBytes(maxBytesFor(params.effKind));
   if (params.size > limit) {
     return {
@@ -399,11 +369,7 @@ export async function proxiedUploadTarget(params: {
       code: "too_large",
     };
   }
-
   if (intent) {
-    // Same rule the direct path's completion applies: a key minted for one
-    // media family must not be completed by bytes of another. Without this, a
-    // "photo" intent could park an HTML file under attachments/photo/.
     const kind = intentKind(intent);
     if (!kindAcceptsType(kind, params.contentType)) {
       return {
@@ -415,7 +381,6 @@ export async function proxiedUploadTarget(params: {
     }
     return { ok: true, key: intent.objectKey, limit, intentId: intent.id };
   }
-
   return {
     ok: true,
     key: newObjectKey(params.contentType, params.effKind, params.userId),
@@ -424,20 +389,6 @@ export async function proxiedUploadTarget(params: {
   };
 }
 
-/**
- * The intent a proxied upload may land in, if the client named one and it is
- * still usable.
- *
- * "Usable" means ours (the row's user must match — a foreign intentId must
- * never steer our bytes at somebody else's key, which embeds that user as the
- * uploader), alive (pending, or already completed for a retry after a lost
- * response — re-storing the same bytes at the same key is the idempotent
- * answer completeUpload gives), and inside its window. Anything else —
- * attached (the object is part of somebody's message; overwriting a sent
- * attachment from under it must stay impossible), failed, expired, or past
- * its expiry — belongs to the sweep or to a message, so the upload falls back
- * to a fresh key and a fresh row instead.
- */
 export async function reusableProxiedIntent(
   db: Db,
   userId: string,
@@ -460,14 +411,12 @@ export async function reusableProxiedIntent(
   return row;
 }
 
-/** The metadata a client needs to attach this object to a message. */
 function metadataFor(intent: UploadIntentRow, contentType: string) {
   const kind = intentKind(intent);
   void kind;
   return {
     intentId: intent.id,
     key: intent.objectKey,
-    /** Relative for the authorized read route, absolute for a public CDN. */
     url: objectUrl(intent.objectKey),
     type: kind,
     size: intent.actualSize ?? 0,
@@ -476,22 +425,12 @@ function metadataFor(intent: UploadIntentRow, contentType: string) {
   };
 }
 
-/**
- * The kind is not a column, so it is recovered from the key prefix
- * (`attachments/<kind>/…`) that `newObjectKey` wrote. Deriving it from the key
- * rather than from a client field means the ceiling, the served URL and the
- * message bubble can never disagree with the object itself.
- */
 function intentKind(intent: UploadIntentRow): AttachmentKind {
   const m = /^attachments\/([a-z_]+)\//.exec(intent.objectKey);
   const found = m ? (UPLOAD_KINDS as readonly string[]).find((k) => k === m[1]) : undefined;
   return (found as AttachmentKind | undefined) ?? "document";
 }
 
-/**
- * Record the outcome of a *proxied* upload (POST /api/uploads), so both paths
- * produce the same row shape and the same guarantees for authorization and GC.
- */
 export async function recordProxiedUpload(params: {
   db: Db;
   intentId?: string | null;
@@ -514,9 +453,6 @@ export async function recordProxiedUpload(params: {
         expiresAt: new Date(now.getTime() + COMPLETED_UPLOAD_TTL_MS),
         updatedAt: now,
       })
-      // objectKey is part of the match on purpose: the row this completes must
-      // be the one bound to the key the bytes actually landed at, never some
-      // other row the id happens to name.
       .where(
         and(
           eq(uploadIntents.id, params.intentId),
@@ -526,12 +462,7 @@ export async function recordProxiedUpload(params: {
       )
       .returning({ id: uploadIntents.id });
     if (completed.length > 0) return;
-    // No row matched — the intent vanished mid-flight (the sweep won a race
-    // with an upload that was still in progress). Fall through and record the
-    // object that DID land, so stored bytes are never left without a row.
   }
-  // No pre-created intent (a client that posted straight to /api/uploads): insert
-  // the completed row so the object is referenceable and collectable.
   await db
     .insert(uploadIntents)
     .values({
@@ -550,12 +481,10 @@ export async function recordProxiedUpload(params: {
     .onConflictDoNothing();
 }
 
-/** Terminal state for a row whose window closed; the object goes with it. */
 async function markFailed(db: Db, id: string): Promise<void> {
   await db.update(uploadIntents).set({ status: "expired", updatedAt: new Date() }).where(eq(uploadIntents.id, id));
 }
 
-/** Delete the object AND the row for an upload that can never be accepted. */
 async function removeIntentObject(db: Db, intent: UploadIntentRow): Promise<void> {
   try {
     await deleteObject(intent.objectKey);
@@ -568,12 +497,6 @@ async function removeIntentObject(db: Db, intent: UploadIntentRow): Promise<void
   await db.update(uploadIntents).set({ status: "failed", updatedAt: new Date() }).where(eq(uploadIntents.id, intent.id));
 }
 
-/**
- * Attach an object to a message: the transition the authorization chain depends
- * on. Returns the keys the sender is allowed to reference; a key that is not
- * theirs (or not theirs to read) is refused by the caller, which is what closes
- * the "attach somebody else's object, gain read access to it" hole.
- */
 export async function consumableIntents(
   db: Db,
   userId: string,
@@ -591,11 +514,6 @@ export async function consumableIntents(
   const byKey = new Map(rows.map((r) => [r.objectKey, r]));
   for (const key of unique) {
     const row = byKey.get(key);
-    // A `completed` row is only usable inside its window, because the object may
-    // already have been collected once it closes. An `attached` row is a file
-    // that is in somebody's message: its life is bound to that message, not to a
-    // TTL, so re-referencing it (sending the same photo to a second chat) keeps
-    // working after the window has passed.
     const referenceable =
       !!row &&
       (row.status === "attached" ||
@@ -606,22 +524,6 @@ export async function consumableIntents(
   return { ok, rejected };
 }
 
-/**
- * Keep a draft's uploaded-but-unsent objects alive.
- *
- * A draft that references an object must stop the cleanup job from collecting
- * that object before the draft is sent or dropped. Rather than a new terminal
- * status (which would need its own GC rule and a "released" transition back),
- * the draft borrows the existing `completed` window: every autosave rewrites
- * `expiresAt` to now + `COMPLETED_UPLOAD_TTL_MS`, so while the composer is
- * being used the object stays put, and the moment the draft stops being saved
- * — it was sent (the normal `markIntentsAttached` path takes over), cleared, or
- * simply abandoned — the object ages out on the ordinary 24-hour window.
- *
- * Only `completed` rows are renewed: an `attached` object is already bound to a
- * message and must not have its clock touched here, and a `pending`/`expired`
- * row is not a valid reference to renew.
- */
 export async function retainDraftObjects(db: Db, userId: string, keys: string[]): Promise<void> {
   const unique = Array.from(new Set(keys.filter((k): k is string => !!k)));
   if (unique.length === 0) return;
@@ -637,17 +539,12 @@ export async function retainDraftObjects(db: Db, userId: string, keys: string[])
     );
 }
 
-/** Point the rows at the message that consumed them, so they outlive the TTL. */
 export async function markIntentsAttached(db: Db, userId: string, keys: string[]): Promise<void> {
   if (keys.length === 0) return;
   const now = new Date();
   await db
     .update(uploadIntents)
     .set({ status: "attached", attachedAt: now, updatedAt: now })
-    // `expiresAt` is deliberately left alone: an `attached` row is excluded from
-    // the prune query by status, and the object it points at is reclaimed by the
-    // attachment-deletion path instead. Rewriting the column to "never" would be
-    // a second, weaker GC rule to keep in sync for no benefit.
     .where(
       and(
         inArray(uploadIntents.objectKey, keys),
@@ -657,23 +554,6 @@ export async function markIntentsAttached(db: Db, userId: string, keys: string[]
     );
 }
 
-/**
- * The gate for every client-supplied attachment key.
- *
- * Rules, in order:
- *   • an avatar key is public by design (it is rendered next to every message),
- *     so it needs no intent row;
- *   • a key this user uploaded (and that has not expired) may be referenced;
- *   • anything else is refused. In particular, a key the caller merely *learned*
- *     — from a log, a leaked message export, or a guess — cannot be laundered
- *     into an attachment of their own, which is how the read-authorization chain
- *     could previously be turned into a grant.
- *
- * Legacy rows (uploaded before intents existed) keep working through the
- * attachment chain itself: they are already attached to a message, and
- * re-checking that the sender can read their own chat is exactly what
- * `canReadObjectKey` does, so forwarding and editing are unaffected.
- */
 export async function assertAttachmentsReferenceable(
   db: Db,
   userId: string,
@@ -688,8 +568,6 @@ export async function assertAttachmentsReferenceable(
   if (ok.length === keys.length) return;
 
   const missing = keys.filter((k) => !ok.includes(k));
-  // Avatars, and objects already attached to one of THIS user's chats (the
-  // forward path, and every pre-intent upload).
   const readable = await db
     .select({ key: uploadIntents.objectKey })
     .from(uploadIntents)
@@ -705,16 +583,6 @@ export async function assertAttachmentsReferenceable(
   }
 }
 
-/**
- * Which of `keys` are still covered by a live upload intent.
- *
- * The orphan sweep needs this to stand down: an object uploaded sixty seconds ago
- * and not yet attached to a message is *in flight*, not garbage — `attachments`
- * says nothing about it, so without this check the sweep would eat the file the
- * user is still choosing a caption for. The grace period on the sweep reduces how
- * often that could happen; it cannot prevent it, which is why the intent row, not
- * the clock, is the authority.
- */
 export async function keysWithLiveIntent(db: Db, keys: string[]): Promise<Set<string>> {
   if (keys.length === 0) return new Set();
   const rows = await db
@@ -724,7 +592,6 @@ export async function keysWithLiveIntent(db: Db, keys: string[]): Promise<Set<st
   return new Set(rows.map((r) => r.key));
 }
 
-/** Small helper for routes: the ceiling they should quote to the client. */
 export async function limitsForClient() {
   const kinds = UPLOAD_KINDS;
   const out: Record<string, number> = {};
@@ -732,7 +599,6 @@ export async function limitsForClient() {
   return { limits: out, hardMax: MAX_UPLOAD_BYTES.video, direct: directUploadAvailable() };
 }
 
-/** Count of rows in a state — used by the verify harness to assert GC effects. */
 export async function countIntentsBy(db: Db, status: string): Promise<number> {
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })

@@ -211,6 +211,18 @@ export function useCreateSong() {
   });
 }
 
+export function useCreateSongsBatch() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (inputs: Record<string, unknown>[]) =>
+      json<{ songs: CatalogSong[]; errors: { index: number; error: string }[] }>("/api/music/songs/batch", {
+        method: "POST",
+        body: JSON.stringify({ songs: inputs }),
+      }),
+    onSuccess: () => invalidateCatalog(qc),
+  });
+}
+
 export function useDeleteSong() {
   const qc = useQueryClient();
   return useMutation({

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subscribeRealtime } from "@/lib/realtime-client";
 import { TYPING_PING_MS, TYPING_POLL_MS, TYPING_TTL_MS } from "@/lib/constants";
+import { useCurrentUserId } from "@/lib/current-user";
 
 /**
  * Activity indicators ("typing…" / "recording…").
@@ -36,6 +37,28 @@ export function useChatActivityMap(): ReadonlyMap<string, ActivityPerson[]> {
   // chatId → actorId → {name, kind, expiresAt}. A ref so incoming pings don't
   // re-render unless the visible set actually changes.
   const active = useRef(new Map<string, Map<string, StoredActivity>>());
+
+  /**
+   * Our own id, so our own signal can be dropped on the way in.
+   *
+   * Typing reaches the browser by two routes, and only one of them used to
+   * exclude the sender. The live fan-out builds an `audience` that leaves the
+   * typist out (lib/realtime.ts), but the durable cross-instance row is
+   * delivered through /api/events to every participant of the chat — including
+   * the person who wrote it. Nothing on the way in checked, so your own
+   * keystrokes came straight back at you, and in a direct chat
+   * `activityLabel` renders that as a bare "is typing…" with no name: you
+   * appeared to be watching somebody type while they were offline and had not
+   * opened the app at all. In a group it showed your own name typing.
+   *
+   * Filtering here — the one place both routes converge — makes the indicator
+   * correct regardless of what any server path does.
+   */
+  const myId = useCurrentUserId();
+  const myIdRef = useRef<string | null>(myId);
+  useEffect(() => {
+    myIdRef.current = myId;
+  }, [myId]);
 
   useEffect(() => {
     const entries = active.current;
@@ -72,6 +95,9 @@ export function useChatActivityMap(): ReadonlyMap<string, ActivityPerson[]> {
 
     const off = subscribeRealtime((frame) => {
       if (frame.type !== "typing" || !frame.chatId || !frame.actorId) return;
+      // Our own signal, arriving back through the durable-row path. Dropping it
+      // is the whole fix — see myIdRef above.
+      if (frame.actorId === myIdRef.current) return;
       let people = entries.get(frame.chatId);
       if (!people) {
         people = new Map<string, StoredActivity>();
@@ -114,6 +140,10 @@ export function useChatActivityMap(): ReadonlyMap<string, ActivityPerson[]> {
             }
             for (const person of people) {
               if (!person?.id) continue;
+              // Belt and braces: /api/typing already filters on the stored
+              // audience, which excludes the typist — but this is the same
+              // guarantee, and it must not depend on remembering that.
+              if (person.id === myIdRef.current) continue;
               map.set(person.id, {
                 id: person.id,
                 name: person.name || "Someone",

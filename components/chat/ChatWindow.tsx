@@ -370,6 +370,7 @@ export function ChatWindow({
     toggleSelect,
     clearSelection,
     selectOnly,
+    selectFromHold,
   } = useMessageSelection(chatId, messages);
 
   const stickToBottom = useCallback(() => {
@@ -1256,7 +1257,7 @@ export function ChatWindow({
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="chat-backdrop min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6"
+        className="chat-backdrop min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-[calc(0.75rem+var(--mc-mini-player-h,0px))] sm:px-6"
       >
         {isLoading && (
           <div className="flex items-center justify-center gap-1 py-10 text-mist">
@@ -1318,6 +1319,8 @@ export function ChatWindow({
           onMention={handleMention}
           onHashtag={handleHashtag}
           selectable={selectable}
+          onStartReply={startReply}
+          onLongPressSelect={(m) => { closeAllPopovers(); selectFromHold(m.id); }}
           selectedIds={selectedIds}
           onToggleSelect={toggleSelect}
           onToggleReactionPicker={openReaction}
@@ -1522,7 +1525,7 @@ export function ChatWindow({
           onClick={stickToBottom}
           aria-label="Jump to latest message"
           className="absolute left-1/2 z-10 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-panel/95 text-mist shadow-lg backdrop-blur transition-all hover:text-ink"
-          style={{ bottom: "calc(96px + var(--mc-mini-player-h, 0px))" }}
+          style={{ bottom: "96px" }}
         >
           <Down />
         </button>
@@ -1583,11 +1586,6 @@ export function ChatWindow({
         className={`relative z-10 shrink-0 px-2 pb-2 sm:px-4 sm:pb-3 ${
           readOnlyChannel ? "hidden" : ""
         }`}
-        style={{
-          // Clear the fixed mini player strip when music is playing (CSS var
-          // published by MusicPlayerBridge). Zero when the strip is hidden.
-          paddingBottom: "calc(0.5rem + var(--mc-mini-player-h, 0px) + env(safe-area-inset-bottom, 0px))",
-        }}
       >
         {mediaProgress && (
           <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line bg-pop/95 px-3 py-2 shadow-sm">

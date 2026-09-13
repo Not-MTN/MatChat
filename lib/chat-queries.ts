@@ -29,6 +29,7 @@ import type {
   ProfileSummary,
   UserSummary,
   ChatInvite,
+  ReadByResult,
 } from "@/lib/chat-format";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
@@ -123,6 +124,7 @@ export const chatKeys = {
   poll: (pollId: string) => ["poll", pollId] as const,
   draft: (chatId: string) => ["draft", chatId] as const,
   messageEdits: (messageId: string) => ["message-edits", messageId] as const,
+  readBy: (chatId: string, messageId: string) => ["read-by", chatId, messageId] as const,
 };
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
@@ -1345,6 +1347,25 @@ export function useMessageEdits(messageId: string | null) {
     queryFn: () => getJson<{ edits: MessageEditEntry[] }>(`/api/messages/${encodeURIComponent(messageId!)}/edits`),
     enabled: !!messageId,
     staleTime: 60_000,
+  });
+}
+
+/**
+ * Who has read one of your messages, in a group.
+ *
+ * Receipts move every time somebody opens the chat, so this is deliberately
+ * fresher than the edit history next to it — a stale "2 of 5" is worse than
+ * the extra request.
+ */
+export function useReadBy(chatId: string | null, messageId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.readBy(chatId ?? "", messageId ?? ""),
+    queryFn: () =>
+      getJson<ReadByResult>(
+        `/api/chats/${encodeURIComponent(chatId!)}/read-by?messageId=${encodeURIComponent(messageId!)}`
+      ),
+    enabled: !!chatId && !!messageId,
+    staleTime: 15_000,
   });
 }
 

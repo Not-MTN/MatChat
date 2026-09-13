@@ -1,5 +1,7 @@
 "use client";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTopbarHeight } from "@/components/use-topbar-height";
+import { useOverlayBack } from "@/components/use-back-navigation";
 import {
   playMusicBatch,
   playMusicTrack,
@@ -70,6 +72,18 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
   const maySeeStaff = !!access.data?.capabilities.includes("staff.read");
   const [staffOpen, setStaffOpen] = useState(false);
 
+  // Above the PlaylistSheet early return, on purpose: hooks cannot be
+  // conditional. This surface's bar is taller than the chat header's and grows
+  // with its tab row, so the docked mini player reads the real height.
+  const topbarRef = useTopbarHeight();
+
+  // Back closes the playlist / admin sheet instead of leaving the app. Above
+  // the early return with the rest of the hooks — they cannot be conditional.
+  const closePlaylist = useCallback(() => setOpenPlaylistId(null), []);
+  const closeAdmin = useCallback(() => setAdminOpen(false), []);
+  useOverlayBack(!!openPlaylistId, closePlaylist);
+  useOverlayBack(adminOpen, closeAdmin);
+
   if (openPlaylistId) {
     return (
       <PlaylistSheet
@@ -82,7 +96,10 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-canvas" data-music-surface="">
-      <header className="shrink-0 border-b border-line bg-panel px-3 pb-0 pt-2.5">
+      <header
+        ref={topbarRef}
+        className="shrink-0 border-b border-line bg-panel px-3 pb-0 pt-2.5"
+      >
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -150,7 +167,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
         onClose={() => setShareTrack(null)}
         currentUserId={currentUserId}
       />
-      <AdminMusicSheet open={adminOpen} onClose={() => setAdminOpen(false)} />
+      <AdminMusicSheet open={adminOpen} onClose={closeAdmin} />
       {/*
         Team management lives here as well as in the app menu because this is where
         the question gets asked: an admin looking at the catalog, wondering who else
@@ -235,7 +252,7 @@ function HomeTab({
   return (
     <div
       className="min-h-0 flex-1 overflow-y-auto"
-      style={{ paddingBottom: "calc(6rem + var(--mc-mini-player-h, 0px))" }}
+      style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
     >
       <div className="px-4 pt-4">
         <h2 className="text-[22px] font-bold leading-tight text-ink">{greeting()}</h2>
@@ -584,7 +601,7 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
   return (
     <div
       className="min-h-0 flex-1 overflow-y-auto"
-      style={{ paddingBottom: "calc(6rem + var(--mc-mini-player-h, 0px))" }}
+      style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
     >
       <div className="sticky top-0 z-10 border-b border-line bg-canvas/95 px-4 py-3 backdrop-blur-md">
         <input
@@ -681,7 +698,7 @@ function LibraryTab({
   return (
     <div
       className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
-      style={{ paddingBottom: "calc(6rem + var(--mc-mini-player-h, 0px))" }}
+      style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
     >
       {/* Playlists */}
       <div className="mb-2 flex items-center justify-between px-1">

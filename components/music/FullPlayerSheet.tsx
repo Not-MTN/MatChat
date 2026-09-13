@@ -7,6 +7,8 @@ import {
   prev,
   seek,
   stop,
+  toggleShuffle,
+  cycleRepeat,
   unlockAudio,
   usePlayerPosition,
   usePlayerState,
@@ -211,7 +213,19 @@ export function FullPlayerSheet({
           </div>
 
           {/* Transport */}
-          <div className="mt-4 flex items-center justify-center gap-4">
+          <div className="mt-4 flex items-center justify-center gap-3 sm:gap-4">
+            <button
+              type="button"
+              onClick={() => toggleShuffle()}
+              aria-label={state.shuffle ? "Shuffle: on" : "Shuffle: off"}
+              aria-pressed={state.shuffle}
+              title={state.shuffle ? "Shuffle on" : "Shuffle off"}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover ${
+                state.shuffle ? "text-accent" : "text-fog"
+              }`}
+            >
+              <ShuffleGlyph />
+            </button>
             <button
               type="button"
               onPointerDown={() => unlockAudio()}
@@ -247,11 +261,44 @@ export function FullPlayerSheet({
               aria-label="Next"
               disabled={
                 state.queueLength <= 1 ||
-                (state.queueIndex >= 0 && state.queueIndex >= state.queueLength - 1)
+                /*
+                 * With repeat or shuffle on, the last track is not the end of
+                 * the run, so the button stays live. Without either, there is
+                 * genuinely nothing next and a button that does nothing is
+                 * worse than one that is visibly unavailable.
+                 */
+                (state.repeat === "off" &&
+                  !state.shuffle &&
+                  state.queueIndex >= 0 &&
+                  state.queueIndex >= state.queueLength - 1)
               }
               className="flex h-11 w-11 items-center justify-center rounded-full text-ink transition-colors hover:bg-hover disabled:opacity-30"
             >
               <NextGlyph />
+            </button>
+            <button
+              type="button"
+              onClick={() => cycleRepeat()}
+              aria-label={`Repeat: ${
+                state.repeat === "off" ? "off" : state.repeat === "all" ? "all" : "this track"
+              }`}
+              title={
+                state.repeat === "off"
+                  ? "Repeat off"
+                  : state.repeat === "all"
+                    ? "Repeat all"
+                    : "Repeat this track"
+              }
+              className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover ${
+                state.repeat === "off" ? "text-fog" : "text-accent"
+              }`}
+            >
+              <RepeatGlyph />
+              {state.repeat === "one" && (
+                <span className="absolute bottom-0.5 right-1 text-[9px] font-bold leading-none">
+                  1
+                </span>
+              )}
             </button>
           </div>
           <div className="mt-3 flex items-center justify-center gap-2">
@@ -377,6 +424,47 @@ function NextGlyph() {
   return (
     <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M16 6h2v12h-2V6zM5 18l8.5-6L5 6v12z" />
+    </svg>
+  );
+}
+function ShuffleGlyph() {
+  return (
+    <svg
+      width="19"
+      height="19"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M16 3h5v5" />
+      <path d="M4 20 21 3" />
+      <path d="M21 16v5h-5" />
+      <path d="m15 15 6 6" />
+      <path d="M4 4l5 5" />
+    </svg>
+  );
+}
+function RepeatGlyph() {
+  return (
+    <svg
+      width="19"
+      height="19"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m17 2 4 4-4 4" />
+      <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+      <path d="m7 22-4-4 4-4" />
+      <path d="M21 13v1a4 4 0 0 1-4 4H3" />
     </svg>
   );
 }

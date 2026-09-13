@@ -4637,6 +4637,53 @@ async function main() {
     );
 
     /*
+     * ── The two ways a request came back "invalid" ────────────────────────────
+     * What the person saw was a toast reading "Invalid request body" with no
+     * reason on it, for two unrelated causes: a time less than thirty seconds
+     * away (the picker offered the minute that was already running), and an
+     * ISO-8601 timestamp written with an offset instead of a `Z`, which the
+     * schema refused outright. Both are pinned here, at the layer that decides.
+     */
+    const { scheduleMessageSchema } = await import("../lib/validation");
+    const ninetySeconds = new Date(Date.now() + 90_000);
+    const asZ = scheduleMessageSchema.safeParse({
+      chatId,
+      content: "later",
+      scheduledAt: ninetySeconds.toISOString(),
+      replyToId: null,
+    });
+    check(asZ.success, "a scheduled send accepts the `Z` form the composer sends");
+
+    // The same instant, written as local time plus its offset — what a hand-made
+    // request (or any other client) sends. The offset, not the wall-clock text, is
+    // what the instant is.
+    const asOffset = scheduleMessageSchema.safeParse({
+      chatId,
+      content: "later",
+      scheduledAt: new Date(ninetySeconds.getTime() + 5 * 3_600_000)
+        .toISOString()
+        .replace("Z", "+05:00"),
+      replyToId: null,
+    });
+    check(
+      asOffset.success,
+      "…and one written with a UTC offset, which is the same moment written differently"
+    );
+
+    const tooSoon = scheduleMessageSchema.safeParse({
+      chatId,
+      content: "now",
+      scheduledAt: new Date(Date.now() + 5_000).toISOString(),
+      replyToId: null,
+    });
+    const reason = tooSoon.success ? "" : tooSoon.error.issues.map((i) => i.message).join("; ");
+    check(
+      !tooSoon.success && /30 seconds ahead/.test(reason),
+      "a time five seconds away is refused with a sentence that says what to do about it",
+      reason || "accepted"
+    );
+
+    /*
      * ── SOMETHING ACTUALLY HAS TO RUN THE QUEUE ──────────────────────────────
      * Everything above drives `sendDueScheduledMessages` by hand, which is what
      * made the feature look finished while it was not: queueing worked, and

@@ -170,7 +170,15 @@ export default function ChatApp() {
     if (!wanted) return;
     deepLinked.current = true;
     const wantsFocus = params.get("focus") === "1";
-    window.history.replaceState({}, "", window.location.pathname);
+    /*
+     * Drop the query string, keep the ENTRY's state.
+     *
+     * `replaceState` is what makes a refresh stay put instead of re-opening the
+     * chat, but an empty state object throws away whatever the router (and, a line
+     * below, the main pane's back-button entry) put on this entry. Replacing the
+     * URL is the whole intent here; the state is not ours to discard.
+     */
+    window.history.replaceState(window.history.state, "", window.location.pathname);
     // Deferred out of the effect body: opening a thread is a reaction to the
     // URL, not state the render depends on, and setting it synchronously here
     // would cascade a second render pass.

@@ -19,6 +19,7 @@ import {
   usePinMessage,
   useRestoreMessage,
   useDraftPersistence,
+  usePostMessageToChat,
   useSendMessage,
   useToggleReaction,
   type DraftSnapshot,
@@ -51,6 +52,8 @@ import { useComposerMediaSend } from "./use-composer-media-send";
 import { useMessageSelection } from "./use-message-selection";
 import { useChatPopovers } from "./use-chat-popovers";
 import { AttachmentComposer } from "./AttachmentComposer";
+import { useComposerCaret } from "./use-composer-caret";
+import { ComposerActions } from "./ComposerActions";
 import { CreatePollModal } from "./CreatePollModal";
 import { AttachMenu } from "./AttachMenu";
 import {
@@ -67,16 +70,12 @@ import {
   Down,
   EditIcon,
   ForwardIcon,
-  Mic,
   Paperclip,
   PinIcon,
   ReplyIcon,
-  Send,
-  Smile,
   Spinner,
   TimerIcon,
   TrashIcon,
-  Video,
   XMini,
   } from "./icons";
 
@@ -87,6 +86,11 @@ import { useChatUploads } from "./use-chat-uploads";
 import { useTimedOpen } from "./use-timed-open";
 import { useRecorderHold } from "./use-recorder-hold";
 import { establishSecretSession, encryptSecretText } from "@/lib/secret-chat";
+import {
+  parkUploadInOwnerChat,
+  sendUploadToOwnerChat,
+  uploadDestination,
+} from "./deliver-upload";
 import { SecretChatProvider } from "./secret-media";
 import { useSecretChatSession } from "@/lib/chat-queries";
 
@@ -209,6 +213,8 @@ export function ChatWindow({
   // The undo window lives on the send mutation (lib/undo-send), so the chat
   // composer and the thread panel's both get it without either one knowing.
   const sendMessage = useSendMessage(chatId, sender, { restoreTo: setDraft });
+  /** The same handshake, aimed at a chat that is not on screen (deliver-upload.ts). */
+  const postMessageToChat = usePostMessageToChat();
 
   // Typing/recording: who else is active here, and how we announce our own.
   const typingPeople = useTypingIndicator(chatId);
@@ -573,6 +579,12 @@ export function ChatWindow({
 
   const toggleEmoji = () => toggleEmojiAt(emojiBtnRef.current);
 
+  /**
+   * Picked text (an emoji, a sticker's caption word) goes in at the caret and
+   * leaves the caret after it. See use-composer-caret.ts.
+   */
+  const insertIntoDraft = useComposerCaret(inputRef, draft, setDraft);
+
   // Stable identities: these are handed to the memoized message list, so a new
   // function each render would re-render every bubble.
   const openReaction = useCallback(
@@ -795,11 +807,36 @@ export function ChatWindow({
     closeAllPopovers();
   };
 
-  /** Send a media/attachment message after its bytes were uploaded to storage. */
+  /**
+   * Send already-uploaded bytes. `batch` is the chat they belong to: optional,
+   * because the composer's own paths (a sticker, a shared track, a GIF) are always
+   * the chat on screen, while anything that survives an await names it.
+   */
   const sendMedia = useCallback(
-    (attachments: UploadMeta[], caption = "", timedSeconds: number | null = null) => {
+    (
+      attachments: UploadMeta[],
+      caption = "",
+      timedSeconds: number | null = null,
+      batch: { chatId: string; replyToId: string | null } = { chatId, replyToId: replyTo?.id ?? null }
+    ) => {
       if (!attachments.length) return;
       const first = attachments[0];
+
+      // Timed/recorded media that outlived its chat: posted into that chat, never
+      // parked as a draft where it would lose its timer. See deliver-upload.ts.
+      if (uploadDestination(batch, chatId, timedSeconds) === "send") {
+        void sendUploadToOwnerChat({
+          batch,
+          attachments,
+          caption,
+          timedSeconds,
+          isSecret,
+          isSecretGroup,
+          post: postMessageToChat,
+        });
+        return;
+      }
+
       if (isSecret) {
         // The BYTES were sealed at upload time; the caption is sealed here, on
         // the device, immediately before the send. A photo with no caption sends
@@ -864,7 +901,7 @@ export function ChatWindow({
         }
       );
     },
-    [sendMessage, replyTo, closeAllPopovers, stickToBottom, isSecret, isSecretGroup, chatId]
+    [sendMessage, postMessageToChat, replyTo, closeAllPopovers, stickToBottom, isSecret, isSecretGroup, chatId]
   );
 
   const { sendSticker, sendGif, sendMusicTrack } = useComposerMediaSend({
@@ -910,7 +947,15 @@ export function ChatWindow({
     chatId,
     secret: isSecret,
     onSendMedia: sendMedia,
-    onStaged: (metas, caption) => {
+    // A finished upload goes where it STARTED: its own chat's draft, or straight
+    // into that chat when it carries a timer. See deliver-upload.ts.
+
+    onStaged: (metas, caption, batch) => {
+      const destination = uploadDestination(batch, chatId, null);
+      if (destination !== "composer") {
+        void parkUploadInOwnerChat(batch, metas, caption);
+        return;
+      }
       setDraftAttachments((prev) => [...prev, ...metas]);
       if (caption.trim()) {
         setDraft((prev) => (prev.trim() ? `${prev}\n${caption.trim()}` : caption.trim()));
@@ -959,7 +1004,10 @@ export function ChatWindow({
       },
       closeAll: closeAllPopovers,
     },
-    (mode, blob, durationMs) => void uploadRecording(mode, blob, durationMs)
+    (mode, blob, durationMs) =>
+      // Same rule as the confirm sheet: the recording belongs to the chat it was
+      // made in, and a clip that takes a minute to upload can outlast the visit.
+      void uploadRecording(mode, blob, durationMs, { chatId, replyToId: replyTo?.id ?? null })
   );
 
   // Tell the other side while the mic/camera is actually open, not just while
@@ -1486,8 +1534,16 @@ export function ChatWindow({
             const kind = pendingKind;
             const caption = pendingCaption;
             const timed = pendingTimed;
+            /*
+             * The chat and the reply target are pinned HERE, when the user commits
+             * to the upload, and travel with it. A large file can take minutes; if
+             * they move on in the meantime, the batch decides where the bytes are
+             * posted — not whichever conversation happens to be open when the last
+             * one lands.
+             */
+            const batch = { chatId, replyToId: replyTo?.id ?? null };
             cancelPending();
-            void sendFiles(files, kind, caption, timed);
+            void sendFiles(files, kind, caption, timed, batch);
           }}
         />
       )}
@@ -1661,10 +1717,9 @@ export function ChatWindow({
           zIndex={65}
         >
           <EmojiPickerPanel
-            onPick={(char) => {
-              setDraft((d) => d + char);
-              inputRef.current?.focus();
-            }}
+            // At the caret, not at the end: the picker is usable while a message
+            // is half-written now, and an emoji belongs where the person is.
+            onPick={(char) => insertIntoDraft(char)}
             quick={QUICK_REACTIONS}
             recentKind="emoji"
             onPickSticker={sendSticker}
@@ -1890,76 +1945,24 @@ export function ChatWindow({
             className="mc-chat-text max-h-[132px] min-w-0 flex-1 resize-none self-center overflow-y-auto bg-transparent px-1 py-[9px] leading-snug text-ink placeholder:text-fog"
           />
 
-          {draft.trim() || draftAttachments.length > 0 ? (
-            <>
-              <button
-                onClick={submit}
-                disabled={sendMessage.isPending || editMessage.isPending}
-                aria-label={editing ? "Save edit" : "Send message"}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white glow-accent transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
-              >
-                <Send />
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                ref={emojiBtnRef}
-                onClick={toggleEmoji}
-                disabled={sendingMedia || !!recording || !!pendingMode}
-                aria-label="Emoji"
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 hover:bg-hover-2 ${
-                  emojiOpen ? "bg-hover-2 text-accent" : "text-mist hover:text-ink"
-                }`}
-              >
-                <Smile />
-              </button>
-              {/*
-                A recording is bytes like any other file, so a secret chat takes
-                it too: uploadRecording seals the clip before it is uploaded and
-                sendMedia seals the caption. What a secret chat still refuses is
-                hosted media — a sticker or GIF is a URL, not bytes.
-              */}
-              <button
-                type="button"
-                disabled={sendingMedia || !!pendingFiles?.length}
-                aria-label={
-                  recording
-                    ? "Recording in progress"
-                    : recordMode === "video_message"
-                      ? "Record a video message (hold). Tap to switch to voice."
-                      : "Record a voice message (hold). Tap to switch to video."
-                }
-                onPointerDown={holdStart}
-                onPointerMove={holdMove}
-                onPointerUp={holdEnd}
-                onPointerCancel={holdEnd}
-                onLostPointerCapture={holdEnd}
-                onContextMenu={(e) => e.preventDefault()}
-                style={{ touchAction: "none" }}
-                className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 [-webkit-touch-callout:none] ${
-                  recording
-                    ? "bg-danger/15 text-danger"
-                    : lockArmed
-                      ? "bg-accent text-white glow-accent"
-                      : cancelArmed
-                        ? "bg-danger text-white"
-                        : "text-mist hover:bg-hover-2 hover:text-ink"
-                }`}
-              >
-                {recording ? (
-                  <span className="relative flex h-2.5 w-2.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
-                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
-                  </span>
-                ) : recordMode === "video_message" ? (
-                  <Video />
-                ) : (
-                  <Mic />
-                )}
-              </button>
-            </>
-          )}
+          <ComposerActions
+            emojiBtnRef={emojiBtnRef}
+            emojiOpen={emojiOpen}
+            onToggleEmoji={toggleEmoji}
+            emojiDisabled={sendingMedia || !!recording || !!pendingMode}
+            hasContent={!!draft.trim() || draftAttachments.length > 0}
+            onSend={submit}
+            sendDisabled={sendMessage.isPending || editMessage.isPending}
+            editing={!!editing}
+            recording={!!recording}
+            recordMode={recordMode}
+            lockArmed={lockArmed}
+            cancelArmed={cancelArmed}
+            recorderDisabled={sendingMedia || !!pendingFiles?.length}
+            onHoldStart={holdStart}
+            onHoldMove={holdMove}
+            onHoldEnd={holdEnd}
+          />
         </div>
       </div>
     </div>

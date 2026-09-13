@@ -904,7 +904,17 @@ export const createReportSchema = z.object({
 export const scheduleMessageSchema = z.object({
   chatId: z.uuid("chatId must be a valid chat id"),
   content: z.string().trim().min(1, "Nothing to send").max(MAX_MESSAGE_LENGTH),
-  scheduledAt: z.iso.datetime("scheduledAt must be an ISO-8601 timestamp"),
+  /*
+   * `offset: true` on purpose. Without it zod insists on a `Z` suffix, so
+   * `…T09:00:00+02:00` — a perfectly ordinary ISO-8601 instant, and what an API
+   * client or a curl user writes by hand — was refused with "Invalid request
+   * body". The instant is the same moment either way; the route parses it with
+   * `new Date(...)` and stores an absolute timestamp.
+   */
+  scheduledAt: z.iso.datetime({
+    offset: true,
+    error: "scheduledAt must be an ISO-8601 timestamp",
+  }),
   replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
 })
   .refine((d) => new Date(d.scheduledAt).getTime() - Date.now() > 30_000, {

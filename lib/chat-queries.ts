@@ -1574,8 +1574,14 @@ export function usePollVote() {
       }),
     // Write the returned tally straight into the cache: the server counted the
     // ballots already, and refetching would ask the same question again.
+    //
+    // The cached value is the PollView ITSELF, because that is what the query
+    // below unwraps `{ poll }` into. Writing the envelope here instead would leave
+    // the cache holding a shape no reader of this key expects — the bubble would
+    // read `poll.options` off `{ poll: … }`, find undefined, and fall back to the
+    // stale counts, which looks exactly like a vote that did not register.
     onSuccess: (result, variables) => {
-      queryClient.setQueryData(chatKeys.poll(variables.pollId), { poll: result.poll });
+      queryClient.setQueryData(chatKeys.poll(variables.pollId), result.poll);
     },
   });
 }
@@ -1585,8 +1591,9 @@ export function usePollClose() {
   return useMutation({
     mutationFn: (pollId: string) =>
       postJson<{ ok: boolean; poll: PollView }>(`/api/polls/${encodeURIComponent(pollId)}/close`, {}),
+    // Same unwrapped shape as the vote above: one key, one cached value.
     onSuccess: (result, pollId) => {
-      queryClient.setQueryData(chatKeys.poll(pollId), { poll: result.poll });
+      queryClient.setQueryData(chatKeys.poll(pollId), result.poll);
     },
   });
 }

@@ -18,7 +18,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { Db } from "@/lib/db";
-import { randomBytes } from "crypto";
+import { randomBytes, randomUUID } from "crypto";
 import {
   attachments,
   blockedUsers,
@@ -31,6 +31,8 @@ import {
   contacts,
   loginEvents,
   messages,
+  polls,
+  pollVotes,
   pushSubscriptions,
   reactions,
   secretChatKeys,
@@ -5553,4 +5555,317 @@ export async function messageViewCounts(
  */
 
 
-/** Suspend or restore an account. Returns whether a row actually changed. */
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Polls — one question per message, one ballot LINE per (voter, option).
+ *
+ * A poll is a message. The row in `messages` is what makes it visible in the
+ * thread, ordered with everything else, deletable, forwardable and notifiable;
+ * the `polls` row holds the question's options, and `poll_votes` holds the
+ * ballots. Splitting the tally out of `messages.metadata` is not tidiness: every
+ * participant writes a vote, and a vote stored in the message's JSON column
+ * would be a read-modify-write race where two simultaneous taps lose one ballot.
+ * A row per (poll, user, option) makes voting idempotent by index instead.
+ *
+ * WHAT TRAVELS ON THE MESSAGE ROW, AND WHAT DOES NOT: metadata carries the poll
+ * id, the option labels and the multi-select rule — everything a bubble needs to
+ * paint before its tally query answers, and nothing that changes after the send.
+ * Votes, the voter count and `closedAt` live behind /api/polls/[pollId] and are
+ * read by the bubble's own query, so a vote never invalidates a thread page.
+ *
+ * `question` is stored twice — in messages.content, which is what every reader
+ * path already carries, and in polls.question, which is NOT NULL and keeps the
+ * poll table meaningful on its own. The wire always takes the content copy, so a
+ * future edit to one cannot make the two disagree on screen.
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/** One option with its tally. `index` is the ballot value, never the label. */
+export type PollOptionTally = { index: number; label: string; votes: number };
+
+/**
+ * The tally view of a poll. Mirrors PollView in lib/chat-queries.ts, which is the
+ * client's copy of this shape; `question` is empty only for a row whose message
+ * text was cleared, which the bubble renders as "Poll" rather than crashing.
+ */
+export type PollView = {
+  id: string;
+  chatId: string;
+  messageId: string;
+  question: string;
+  options: PollOptionTally[];
+  allowMultiple: boolean;
+  closedAt: string | null;
+  totalVoters: number;
+  /** The option indexes THIS viewer voted for. Empty when they have not voted. */
+  myVotes: number[];
+  /** The message's sender. Only this account may close the poll. */
+  creatorId: string;
+};
+
+/** The stored option list, read defensively — a corrupt row is not a crash. */
+function parseStoredOptions(raw: unknown): { index: number; label: string }[] {
+  if (!Array.isArray(raw)) return [];
+  const out: { index: number; label: string }[] = [];
+  raw.forEach((option, position) => {
+    const item = option as { index?: unknown; label?: unknown } | null;
+    const label = typeof item?.label === "string" ? item.label : null;
+    if (!label) return;
+    out.push({ index: typeof item?.index === "number" ? item.index : position, label });
+  });
+  return out;
+}
+
+/**
+ * Create the poll and the message that carries it.
+ *
+ * TWO INSERTS, AND THE ORDER MATTERS: `poll_votes.poll_id` and `polls.message_id`
+ * are foreign keys, so the message has to exist before the poll row can point at
+ * it. The Neon HTTP driver has no transactions (see the note at the top of this
+ * file), so a failure between the two statements would leave a message whose
+ * metadata names a poll that was never written — a bubble with a question and a
+ * tally endpoint that 404s. That is why the message is removed (soft-deleted, so
+ * the id stays resolvable) when the second insert fails: an un-sent poll is a
+ * better outcome than a permanently half-rendered one, and the caller is told.
+ *
+ * The id is generated here rather than by the column default because the message's
+ * metadata has to name it in the FIRST statement.
+ */
+export async function createPollMessage(
+  db: Db,
+  args: {
+    chatId: string;
+    creatorId: string;
+    question: string;
+    options: string[];
+    allowMultiple?: boolean;
+    replyToId?: string | null;
+    clientKey?: string;
+  }
+): Promise<{ message: MessageRow; pollId: string }> {
+  const pollId = randomUUID();
+  const allowMultiple = args.allowMultiple === true;
+  const labels = args.options.map((label, index) => ({ index, label }));
+
+  const message = await createMessage(db, args.chatId, args.creatorId, args.question, {
+    type: "poll",
+    replyToId: args.replyToId ?? null,
+    clientKey: args.clientKey ?? null,
+    metadata: { poll: { id: pollId, options: labels, allowMultiple } },
+  });
+
+  try {
+    await db.insert(polls).values({
+      id: pollId,
+      messageId: message.id,
+      question: args.question,
+      options: labels,
+      allowMultiple,
+    });
+  } catch (err) {
+    await db.update(messages).set({ deletedAt: new Date() }).where(eq(messages.id, message.id));
+    logger.error("poll row could not be written; the message was withdrawn", err, {
+      code: "poll_write_failed",
+    });
+    throw err;
+  }
+
+  return { message, pollId };
+}
+
+/**
+ * The poll behind a message, or null.
+ *
+ * Used by the create path to answer a replayed idempotent send with the poll it
+ * already created — the client re-sends the same clientKey after a lost response,
+ * and the second answer must name the same poll rather than a second one.
+ */
+export async function pollIdForMessage(db: Db, messageId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ id: polls.id })
+    .from(polls)
+    .where(eq(polls.messageId, messageId))
+    .limit(1);
+  return row?.id ?? null;
+}
+
+/**
+ * Everything a bubble renders, for a viewer who is allowed to see it.
+ *
+ * Authorization is a participant check on the poll's chat, and a non-participant
+ * gets null — the same answer as a poll that does not exist, so the endpoint
+ * cannot be used to probe which ids are real. Voting rules are NOT applied here:
+ * reading a closed poll must stay possible, which is the whole point of keeping
+ * the result visible.
+ */
+export async function pollViewForUser(
+  db: Db,
+  pollId: string,
+  viewerId: string
+): Promise<PollView | null> {
+  const [row] = await db
+    .select({
+      id: polls.id,
+      messageId: polls.messageId,
+      options: polls.options,
+      allowMultiple: polls.allowMultiple,
+      closedAt: polls.closedAt,
+      chatId: messages.chatId,
+      creatorId: messages.senderId,
+      content: messages.content,
+      deletedAt: messages.deletedAt,
+    })
+    .from(polls)
+    .innerJoin(messages, eq(messages.id, polls.messageId))
+    .where(eq(polls.id, pollId))
+    .limit(1);
+  if (!row) return null;
+  if (!(await isParticipant(db, row.chatId, viewerId))) return null;
+
+  /*
+   * Two aggregates rather than one pass over every ballot.
+   *
+   * The grouped read answers "how many votes per option, and did I vote for it"
+   * in one statement; the distinct-voter count is a separate statement because
+   * `count(distinct user_id)` over a grouped query would count distinct users
+   * PER OPTION, which is a different number the moment a multi-select poll exists.
+   * Reading the ballot rows into JavaScript and counting them there would be the
+   * same two numbers at the cost of transferring one row per vote — for a poll in
+   * a large channel that is the whole table.
+   */
+  const grouped = await db
+    .select({
+      optionIndex: pollVotes.optionIndex,
+      votes: sql<number>`count(*)::int`,
+      mine: sql<boolean>`bool_or(${pollVotes.userId} = ${viewerId})`,
+    })
+    .from(pollVotes)
+    .where(eq(pollVotes.pollId, pollId))
+    .groupBy(pollVotes.optionIndex);
+
+  const [totals] = await db
+    .select({ voters: sql<number>`count(distinct ${pollVotes.userId})::int` })
+    .from(pollVotes)
+    .where(eq(pollVotes.pollId, pollId));
+
+  const tally = new Map(grouped.map((g) => [g.optionIndex, { votes: Number(g.votes), mine: !!g.mine }]));
+  const options = parseStoredOptions(row.options);
+  return {
+    id: row.id,
+    chatId: row.chatId,
+    messageId: row.messageId,
+    question: row.content ?? "",
+    options: options.map((option) => ({
+      index: option.index,
+      label: option.label,
+      votes: tally.get(option.index)?.votes ?? 0,
+    })),
+    allowMultiple: row.allowMultiple,
+    closedAt: row.closedAt?.toISOString() ?? null,
+    totalVoters: Number(totals?.voters ?? 0),
+    myVotes: options.filter((o) => tally.get(o.index)?.mine).map((o) => o.index),
+    creatorId: row.creatorId,
+  };
+}
+
+export type PollVoteOutcome =
+  | { ok: true; poll: PollView }
+  | { ok: false; reason: "not-found" | "closed" | "invalid" };
+
+/**
+ * Replace this viewer's ballot with `options`. An empty array retracts it.
+ *
+ * Why replace rather than add: "did I vote" is a property of the person, not of
+ * the tap. A multi-select poll lets somebody pick two boxes and then change their
+ * mind about one, and every client that has to diff that itself will eventually
+ * get it wrong — so the write is always "here is my ballot now".
+ *
+ * The delete-then-insert is two statements (no transactions, see the file header).
+ * A crash between them leaves the voter with no ballot rather than a duplicated
+ * one: the unique (poll, user, option) index makes a duplicate impossible anyway,
+ * but a half-written ballot is a state the next read corrects, while a stale vote
+ * the user believes they removed is a lie. The indexes are validated against the
+ * stored options on the way in, so a ballot can never name option 7 of a 3-option
+ * poll — that would be a vote that shows up in no tally.
+ */
+export async function setPollVotes(
+  db: Db,
+  pollId: string,
+  viewerId: string,
+  options: number[]
+): Promise<PollVoteOutcome> {
+  const [row] = await db
+    .select({
+      id: polls.id,
+      options: polls.options,
+      allowMultiple: polls.allowMultiple,
+      closedAt: polls.closedAt,
+      chatId: messages.chatId,
+    })
+    .from(polls)
+    .innerJoin(messages, eq(messages.id, polls.messageId))
+    .where(eq(polls.id, pollId))
+    .limit(1);
+  if (!row) return { ok: false, reason: "not-found" };
+  if (!(await isParticipant(db, row.chatId, viewerId))) return { ok: false, reason: "not-found" };
+  if (row.closedAt) return { ok: false, reason: "closed" };
+
+  const stored = parseStoredOptions(row.options);
+  const ballot = Array.from(new Set(options));
+  if (ballot.some((index) => !stored.some((option) => option.index === index))) {
+    return { ok: false, reason: "invalid" };
+  }
+  // The multi-select rule is enforced where the write happens, not in whatever
+  // the composer happened to render: a single-choice poll that accepts two
+  // options because the client said so is a poll whose tally is wrong forever.
+  if (!row.allowMultiple && ballot.length > 1) return { ok: false, reason: "invalid" };
+
+  await db.delete(pollVotes).where(and(eq(pollVotes.pollId, pollId), eq(pollVotes.userId, viewerId)));
+  if (ballot.length > 0) {
+    await db
+      .insert(pollVotes)
+      .values(ballot.map((optionIndex) => ({ pollId, userId: viewerId, optionIndex })))
+      .onConflictDoNothing();
+  }
+
+  const poll = await pollViewForUser(db, pollId, viewerId);
+  if (!poll) return { ok: false, reason: "not-found" };
+  return { ok: true, poll };
+}
+
+/**
+ * Close a poll early. Only the account that created it may do so.
+ *
+ * Idempotent: closing an already-closed poll answers with the same view instead
+ * of an error, because the second tap of a button whose first response was lost
+ * is not a mistake the user made. A non-participant gets "not-found" and a
+ * participant who did not create it gets "forbidden" — the distinction is
+ * deliberate, unlike the read path: they can already see the poll, so telling
+ * them "that is the creator's call" leaks nothing they did not know.
+ */
+export async function closePoll(
+  db: Db,
+  pollId: string,
+  viewerId: string
+): Promise<{ ok: true; poll: PollView } | { ok: false; reason: "not-found" | "forbidden" }> {
+  const [row] = await db
+    .select({
+      id: polls.id,
+      closedAt: polls.closedAt,
+      chatId: messages.chatId,
+      creatorId: messages.senderId,
+    })
+    .from(polls)
+    .innerJoin(messages, eq(messages.id, polls.messageId))
+    .where(eq(polls.id, pollId))
+    .limit(1);
+  if (!row) return { ok: false, reason: "not-found" };
+  if (!(await isParticipant(db, row.chatId, viewerId))) return { ok: false, reason: "not-found" };
+  if (row.creatorId !== viewerId) return { ok: false, reason: "forbidden" };
+
+  if (!row.closedAt) {
+    await db.update(polls).set({ closedAt: new Date() }).where(eq(polls.id, pollId));
+  }
+  const poll = await pollViewForUser(db, pollId, viewerId);
+  if (!poll) return { ok: false, reason: "not-found" };
+  return { ok: true, poll };
+}

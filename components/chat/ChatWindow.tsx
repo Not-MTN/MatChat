@@ -51,6 +51,8 @@ import { useComposerMediaSend } from "./use-composer-media-send";
 import { useMessageSelection } from "./use-message-selection";
 import { useChatPopovers } from "./use-chat-popovers";
 import { AttachmentComposer } from "./AttachmentComposer";
+import { CreatePollModal } from "./CreatePollModal";
+import { AttachMenu } from "./AttachMenu";
 import {
   MenuGroup,
   MenuItem,
@@ -64,12 +66,9 @@ import {
   Dots,
   Down,
   EditIcon,
-  FileBoxIcon,
   ForwardIcon,
   Mic,
-  MusicIcon,
   Paperclip,
-  PhotoIcon,
   PinIcon,
   ReplyIcon,
   Send,
@@ -78,7 +77,6 @@ import {
   TimerIcon,
   TrashIcon,
   Video,
-  VideoIcon,
   XMini,
   } from "./icons";
 
@@ -274,6 +272,8 @@ export function ChatWindow({
     toggleMoreFor,
   } = useChatPopovers();
   const [musicShareOpen, setMusicShareOpen] = useState(false);
+  /** The poll composer. A poll is a message, so it is composed here, not on a page. */
+  const [pollOpen, setPollOpen] = useState(false);
 
   const title = chat ? chatTitle(chat) : "Chat";
   const baseSubtitle = headerSubtitle(chat);
@@ -1505,6 +1505,23 @@ export function ChatWindow({
         />
       ) : null}
 
+      {/*
+        A poll is created in its own sheet rather than inline in the composer:
+        a question and up to ten options do not fit in a one-line box, and the
+        draft textarea is for a message, not for a form. On success the new
+        bubble is scrolled to and highlighted — the poll was just sent, so it
+        should be the thing on screen.
+      */}
+      <CreatePollModal
+        open={pollOpen}
+        chatId={chatId}
+        onClose={() => setPollOpen(false)}
+        onCreated={(result) => {
+          setPollOpen(false);
+          void jumpToMessage(result.messageId);
+        }}
+      />
+
       <ForwardModal
         open={!!forwarding && forwarding.length > 0}
         onClose={() => setForwarding(null)}
@@ -1726,51 +1743,20 @@ export function ChatWindow({
           }}
         />
 
-        {/* Attach menu */}
-        <Popover
-          open={attachOpen && !!attachAnchor}
+        <AttachMenu
+          open={attachOpen}
           anchor={attachAnchor}
-          onClose={() => {
-            closeAllPopovers();
-          }}
           triggerRef={attachBtnRef}
-          alignX="start"
-          preferY="above"
-          width={240}
-          zIndex={66}
-        >
-          <div className="overflow-hidden rounded-2xl border border-line bg-pop/95 p-1 shadow-pop backdrop-blur-xl">
-            <MenuGroup>
-              <MenuItem icon={<PhotoIcon />} onClick={() => { closeAllPopovers(); pickImages(); }}>
-                Photo or video
-              </MenuItem>
-              <MenuItem
-                icon={<VideoIcon />}
-                onClick={() => {
-                  closeAllPopovers();
-                  // Switches the composer's record button into video mode; the
-                  // actual capture is a hold on that button (or the mic), so a
-                  // menu tap can never start recording by accident.
-                  setRecordMode("video_message");
-                }}
-              >
-                Record video message
-              </MenuItem>
-              <MenuItem icon={<FileBoxIcon />} onClick={() => { closeAllPopovers(); pickDocument(); }}>
-                Document / file
-              </MenuItem>
-              <MenuItem
-                icon={<MusicIcon />}
-                onClick={() => {
-                  closeAllPopovers();
-                  setMusicShareOpen(true);
-                }}
-              >
-                Music / audio
-              </MenuItem>
-            </MenuGroup>
-          </div>
-        </Popover>
+          onClose={closeAllPopovers}
+          onPhoto={pickImages}
+          onRecordVideo={() => setRecordMode("video_message")}
+          onDocument={pickDocument}
+          onMusic={() => setMusicShareOpen(true)}
+          // Absent in a secret chat: the server refuses polls there (the
+          // question and every option would be plaintext), and a menu item that
+          // always fails is worse than no item.
+          onPoll={isSecret ? undefined : () => setPollOpen(true)}
+        />
 
         <div className="flex items-center gap-1.5 rounded-[24px] border border-line bg-panel-2 px-2 py-1.5 shadow-composer transition-all focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/25">
           {/*

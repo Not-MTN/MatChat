@@ -154,6 +154,13 @@ export const LIMITS = {
   pollCreate: { windowSeconds: 10 * 60, max: 30 },
   /** Ballots cast. Re-voting is a write, and "30 a minute" is not a real need. */
   pollVote: { windowSeconds: 60, max: 30 },
+  /**
+   * Closing a poll, per user. A person closes each poll once, so this is not a
+   * spam bound — it is a bound on the retry loop: every close publishes a
+   * `message-update` frame to the whole room, and a client stuck retrying would
+   * otherwise make everyone else's tally refetch on its schedule.
+   */
+  pollClose: { windowSeconds: 60, max: 10 },
   /** Pins dropped. Low because a device can only be in one place. */
   locationSend: { windowSeconds: 60, max: 20 },
   /** Abuse reports filed. The queue is a person's working time. */

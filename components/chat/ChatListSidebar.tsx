@@ -451,7 +451,7 @@ export function ChatListSidebar({
 
         {tab === "contacts" ? (
           !contacts ? (
-            <div className="px-4 py-10 text-center text-sm text-fog">Loading contacts…</div>
+            <ChatListSkeleton label="Loading contacts" />
           ) : contactList.length === 0 ? (
             <div className="px-4 py-10 text-center text-sm text-fog">
               {q ? `No contacts match “${query}”.` : "No saved contacts yet. Add some from the menu → Contacts."}
@@ -487,17 +487,18 @@ export function ChatListSidebar({
             </ul>
           )
         ) : loading && chats.length === 0 ? (
-          <div className="space-y-2 p-2">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="flex items-center gap-3 rounded-xl p-2">
-                <div className="h-[52px] w-[52px] animate-pulse rounded-full bg-elev" />
-                <div className="flex-1 space-y-2">
-                  <div className="h-3.5 w-1/3 animate-pulse rounded-full bg-elev" />
-                  <div className="h-3 w-2/3 animate-pulse rounded-full bg-elev/70" />
-                </div>
-              </div>
-            ))}
-          </div>
+          <ChatListSkeleton label="Loading chats" />
+        ) : /*
+             A brand-new account, which is also every account's first screen
+             after signing up. Only the inbox with no filter: searching says
+             "nothing matched", and the archive saying "start a chat" would be
+             instructions for the wrong screen.
+           */
+          chats.length === 0 && folder === "inbox" && !query ? (
+          <ChatListEmptyState
+            onNewChat={onNewChat}
+            onFindPeople={() => setTab("contacts")}
+          />
         ) : (
           <>
             {filtered.length === 0 && query ? (
@@ -506,6 +507,12 @@ export function ChatListSidebar({
                   No chats match “{query}”.
                 </div>
               )
+            ) : filtered.length === 0 ? (
+              <div className="px-4 py-8 text-center text-sm leading-relaxed text-fog">
+                {folder === "archive"
+                  ? "Nothing archived yet — archiving keeps a chat out of your inbox without deleting it."
+                  : "No chats in this folder yet."}
+              </div>
             ) : (
               <ChatList
                 chats={filtered}
@@ -578,6 +585,86 @@ export function ChatListSidebar({
         <SettingsIcon className="mr-1 h-[18px] w-[18px] text-fog" />
       </button>
     </div>
+  );
+}
+
+/**
+ * The loading shape of the list: four rows with the same rhythm as real ones, so
+ * the column does not jump when the data lands.
+ *
+ * `role="status"` and the label are the part that is not decoration. This is the
+ * only thing on screen while the list loads, and four pulsing boxes announce
+ * nothing to a screen reader — the column reads as EMPTY, which is the opposite
+ * of "not known yet". The rows themselves are `aria-hidden`: a label plus four
+ * nameless skeletons is the honest description.
+ */
+function ChatListSkeleton({ label }: { label: string }) {
+  return (
+    <div role="status" aria-label={label} aria-busy="true" className="space-y-2 p-2">
+      {[0, 1, 2, 3].map((i) => (
+        <div key={i} aria-hidden className="flex items-center gap-3 rounded-xl p-2">
+          <div className="h-[52px] w-[52px] animate-pulse rounded-full bg-elev" />
+          <div className="flex-1 space-y-2">
+            <div className="h-3.5 w-1/3 animate-pulse rounded-full bg-elev" />
+            <div className="h-3 w-2/3 animate-pulse rounded-full bg-elev/70" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * What the chat column shows before the account has a single conversation.
+ *
+ * Until now it showed nothing: an empty rectangle under a search box and a
+ * pencil, with the Saved Messages row drifting above it. That blank column is
+ * the first thing a person sees after signing up, and "there is nothing here"
+ * and "there is nothing to do here" look identical.
+ *
+ * The two actions are the two ways out of an empty list, and they are already
+ * reachable from the header — repeated here so the empty state teaches them
+ * instead of relying on the person noticing a pencil icon.
+ */
+function ChatListEmptyState({
+  onNewChat,
+  onFindPeople,
+}: {
+  onNewChat: () => void;
+  onFindPeople: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-center px-6 py-10 text-center">
+      <span className="flex h-16 w-16 items-center justify-center rounded-full bg-elev text-mist">
+        <ChatBubbleGlyph />
+      </span>
+      <p className="mt-3 text-[15px] font-semibold text-ink">No chats yet</p>
+      <p className="mt-1 text-[13px] leading-relaxed text-fog">
+        Start a conversation with the pencil, or save notes to yourself in
+        {" "}Saved Messages above.
+      </p>
+      <button
+        onClick={onNewChat}
+        className="mt-4 rounded-full bg-accent px-5 py-2 text-[13px] font-semibold text-white transition-opacity hover:opacity-90"
+      >
+        New chat
+      </button>
+      <button
+        onClick={onFindPeople}
+        className="mt-2 rounded-full px-4 py-1.5 text-[13px] font-semibold text-accent transition-colors hover:bg-accent/10"
+      >
+        Find people in Contacts
+      </button>
+    </div>
+  );
+}
+
+/** A rounded chat bubble, for the empty state's badge. */
+function ChatBubbleGlyph() {
+  return (
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 11.5a8.38 8.38 0 0 1-9 8.4 9 9 0 0 1-3.6-.7L3 21l1.8-5.1a8.5 8.5 0 0 1-.8-3.7 8.38 8.38 0 0 1 8.4-9 8.38 8.38 0 0 1 8.6 8.3Z" />
+    </svg>
   );
 }
 

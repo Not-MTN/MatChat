@@ -283,6 +283,21 @@ export function MusicIcon() {
   );
 }
 
+/**
+ * Three bars of unequal height — the glyph for "results", which is what a poll
+ * is. Drawn as three separate lines rather than an image so it inherits the menu
+ * item's colour.
+ */
+export function PollIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 20V10" />
+      <path d="M12 20V4" />
+      <path d="M18 20v-7" />
+    </svg>
+  );
+}
+
 export function Spinner({ className = "" }: { className?: string }) {
   return (
     <svg className={`animate-spin ${className}`} viewBox="0 0 24 24" fill="none">

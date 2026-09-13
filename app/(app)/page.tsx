@@ -599,10 +599,20 @@ function EmptyState({ hasError }: { hasError?: boolean }) {
         Better chats. Closer people. Pick a conversation and keep messaging.
       </p>
 
+      {/*
+        This pill used to read "Everything is end-to-end between your accounts",
+        which is not true of this app and is the worst place to be wrong: only
+        secret chats are end-to-end encrypted (X25519 → HKDF → AES-256-GCM, see
+        README), while ordinary chats are stored server-side so they can be
+        searched, synced and exported. The welcome screen is where a new account
+        decides what this product protects, so it now claims exactly the thing
+        that is true and names the feature that does it — a claim the person can
+        check in two taps, rather than a blanket promise nobody can verify.
+      */}
       {!hasError && (
         <div className="mt-8 flex items-center gap-2 rounded-full border border-line bg-panel px-4 py-2 text-sm text-fog">
           <span className="h-2 w-2 rounded-full bg-online" />
-          Everything is end-to-end between your accounts
+          Secret chats are end-to-end encrypted — start one from a contact&apos;s profile
         </div>
       )}
     </div>

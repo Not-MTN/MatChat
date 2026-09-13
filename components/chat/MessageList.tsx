@@ -22,7 +22,8 @@ import { Avatar } from "@/components/ui/Avatar";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { MessageAttachments } from "./MessageMedia";
 import { MusicCard } from "@/components/music/MusicCard";
-import { musicFromMessage, musicLabel } from "@/lib/chat-format";
+import { musicFromMessage, musicLabel, pollRefFromMessage } from "@/lib/chat-format";
+import { PollBubble } from "./PollBubble";
 import {
   Check,
   CheckMini,
@@ -517,6 +518,17 @@ export const Bubble = React.memo(function Bubble({
     (message.attachments.length === 0 ||
       (message.attachments.length === 1 && message.attachments[0].type === "audio"));
 
+  /**
+   * A poll draws its own bubble: bars, tallies and a ballot.
+   *
+   * The question is `messages.content`, so the poll branch has to come BEFORE the
+   * text branches — otherwise every poll would render its question twice, once as
+   * a paragraph and once inside the card. `pollRefFromMessage` returns null for a
+   * row whose metadata is malformed (or for a poll whose message was deleted),
+   * and the row then falls through to the ordinary text branch.
+   */
+  const poll = !deleted ? pollRefFromMessage(message) : null;
+
   // Timed/self-destructing media. Before anybody opens it the server sends the
   // row with the content withheld (locked tile); after a recipient opens it the
   // same row carries the real attachment plus the one shared countdown.
@@ -634,6 +646,21 @@ export const Bubble = React.memo(function Bubble({
       {musicOnly ? (
         <div className="flex flex-col">
           <MusicCard message={message} mine={mine} />
+          <div className="mt-1 flex justify-end">
+            <TimeRow
+              mine={mine}
+              createdAt={createdAt}
+              editedAt={editedAt}
+              status={status}
+              onRetry={handleRetry}
+              onTap={readByTap}
+              viewCount={message.viewCount ?? null}
+            />
+          </div>
+        </div>
+      ) : poll ? (
+        <div className="flex flex-col">
+          <PollBubble message={message} mine={mine} />
           <div className="mt-1 flex justify-end">
             <TimeRow
               mine={mine}
@@ -1069,6 +1096,9 @@ export function previewText(message: {
 } | null): string {
   if (!message) return "";
   if (message.deletedAt) return "Message";
+  // A poll's text IS its question, so the meaningful preview is the question with
+  // a marker saying what kind of row it came from.
+  if (message.type === "poll" && message.content) return `📊 ${message.content}`;
   if (message.content) return message.content;
   if (message.type === "music") {
     if (message.musicLabel) return `🎵 ${message.musicLabel}`;

@@ -11,6 +11,7 @@
  * the actual components — not a copy of their logic.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { JSDOM } from "jsdom";
 /*
  * Static, deliberately. tsx resolves a dynamic `await import()` of
@@ -8957,6 +8958,554 @@ async function main() {
     await act(async () => {
       root.unmount();
     });
+  }
+
+  section("55. Poll bubble: draw from the row, count from the server, vote with a ballot");
+  {
+    const { MessageGroup } = await import("../components/chat/MessageList");
+    const { Providers } = await import("../components/providers");
+    const noop = () => {};
+    type Row = Parameters<typeof MessageGroup>[0]["messages"][number];
+
+    const QUESTION = "Which day works for the review?";
+    /**
+     * A poll message row, shaped the way lib/queries.ts writes one: the question
+     * in `content`, the labels and the rule in `metadata.poll`. The bubble must be
+     * complete from THIS alone — the tally is a separate, stubbable request.
+     */
+    const pollRow = (over: Record<string, unknown> = {}): Row =>
+      ({
+        id: "pm1",
+        chatId: "c1",
+        senderId: "u1",
+        senderUsername: "me",
+        senderName: "Me",
+        senderDisplayName: null,
+        senderImage: null,
+        content: QUESTION,
+        type: "poll",
+        createdAt: "2026-01-01T10:00:00.000Z",
+        editedAt: null,
+        deletedAt: null,
+        replyToId: null,
+        replyTo: null,
+        status: "sent",
+        isOwn: false,
+        attachments: [],
+        reactions: [],
+        viewCount: null,
+        timedExpiresAt: null,
+        timedOpenedAt: null,
+        pinnedByMe: false,
+        metadata: {
+          poll: {
+            id: "poll-1",
+            allowMultiple: false,
+            options: [
+              { index: 0, label: "Monday" },
+              { index: 1, label: "Tuesday" },
+            ],
+          },
+        },
+        ...over,
+      }) as unknown as Row;
+
+    const props = (row: Row, currentUserId = "u1") =>
+      ({
+        messages: [row],
+        currentUserId,
+        memberUsernames: new Set<string>(),
+        onMention: noop,
+        onHashtag: noop,
+        selectable: false,
+        selectedIds: new Set<string>(),
+        onToggleSelect: noop,
+        onToggleReactionPicker: noop,
+        onToggleMoreMenu: noop,
+        onReact: noop,
+        onJumpToMessage: noop,
+        onRetryMessage: noop,
+        othersReadAt: null,
+        receiptsVisible: false,
+        reactionPickerFor: null,
+        moreMenuFor: null,
+        highlightedMessageId: null,
+      }) as unknown as Parameters<typeof MessageGroup>[0];
+
+    /** A server-side poll, as /api/polls/[id] answers it. */
+    const serverPoll = (over: Record<string, unknown> = {}) => ({
+      id: "poll-1",
+      chatId: "c1",
+      messageId: "pm1",
+      question: QUESTION,
+      options: [
+        { index: 0, label: "Monday", votes: 3 },
+        { index: 1, label: "Tuesday", votes: 1 },
+      ],
+      allowMultiple: false,
+      closedAt: null as string | null,
+      totalVoters: 4,
+      myVotes: [] as number[],
+      creatorId: "u1",
+      ...over,
+    });
+
+    const calls: { url: string; method: string; body: string }[] = [];
+    let tally: Record<string, unknown> = serverPoll();
+    const realFetch = g.fetch;
+    g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = String(init?.method ?? "GET");
+      calls.push({ url, method, body: String(init?.body ?? "") });
+      const json = (data: unknown, status = 200) =>
+        new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+      if (url.startsWith("/api/polls/poll-1/vote")) {
+        const ballot = JSON.parse(String(init?.body ?? "{}")).options as number[];
+        tally = serverPoll({
+          myVotes: ballot,
+          totalVoters: ballot.length ? 4 : 3,
+          options: [
+            { index: 0, label: "Monday", votes: ballot.includes(0) ? 4 : 3 },
+            { index: 1, label: "Tuesday", votes: ballot.includes(1) ? 2 : 1 },
+          ],
+        });
+        return json({ ok: true, poll: tally });
+      }
+      if (url.startsWith("/api/polls/poll-1/close")) {
+        tally = { ...tally, closedAt: "2026-01-02T09:00:00.000Z" };
+        return json({ ok: true, poll: tally });
+      }
+      if (url.startsWith("/api/polls/poll-1")) return json({ poll: tally });
+      return json({}, 404);
+    }) as unknown as typeof fetch;
+
+    const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+    const mount = async (row: Row, currentUserId = "u1") => {
+      calls.length = 0;
+      const { host, root } = await render(withProviders(React.createElement(MessageGroup, props(row, currentUserId))));
+      // The tally lands after the first paint; the bubble is readable before it.
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      return { host, root };
+    };
+    const optionButtons = (host: HTMLElement) => [...host.querySelectorAll("[data-poll] [role=radio], [data-poll] [role=checkbox]")] as HTMLElement[];
+
+    // ── drawing from the row, before the tally answers ──────────────────────────
+    {
+      tally = serverPoll({ options: [{ index: 0, label: "Monday", votes: 0 }, { index: 1, label: "Tuesday", votes: 0 }], totalVoters: 0 });
+      let releaseTally: (() => void) | null = null;
+      const gate = new Promise<void>((resolve) => (releaseTally = resolve));
+      const realInner = g.fetch;
+      g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).startsWith("/api/polls/poll-1")) await gate;
+        return (realInner as typeof fetch)(input as RequestInfo, init);
+      }) as unknown as typeof fetch;
+      const { host, root } = await render(withProviders(React.createElement(MessageGroup, props(pollRow()))));
+      check(host.textContent?.includes(QUESTION), "the question renders from the message row, before any tally request answers");
+      check(
+        host.textContent?.includes("Monday") && host.textContent?.includes("Tuesday"),
+        "…and both option labels do too, so a slow tally never shows an empty bubble"
+      );
+      check(
+        (host.textContent?.match(/Which day works for the review\?/g) ?? []).length === 1,
+        "the question is drawn ONCE — the poll branch owns it, not the text branch as well"
+      );
+      await act(async () => {
+        releaseTally?.();
+        await flush();
+      });
+      await act(async () => root.unmount());
+      g.fetch = realInner;
+    }
+
+    // ── a tally, drawn as counts ────────────────────────────────────────────────
+    {
+      tally = serverPoll();
+      const { host, root } = await mount(pollRow());
+      const options = optionButtons(host);
+      check(options.length === 2, "both options are votable once the tally lands", `n=${options.length}`);
+      check(/4 votes/.test(host.textContent ?? ""), "the voter count comes from the server, not from a local sum");
+      const counts = options.map((o) => o.textContent?.match(/\d+$/)?.[0]);
+      check(counts[0] === "3" && counts[1] === "1", "each option shows its own vote count", counts.join(","));
+      check(!/Closed/.test(host.textContent ?? ""), "an open poll is not labelled closed");
+      await act(async () => root.unmount());
+    }
+
+    // ── a single-choice tap is a whole ballot ───────────────────────────────────
+    {
+      tally = serverPoll();
+      const { host, root } = await mount(pollRow());
+      await act(async () => {
+        optionButtons(host)[0]!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+        await flush();
+      });
+      const voteCall = calls.find((c) => c.url.startsWith("/api/polls/poll-1/vote"));
+      check(!!voteCall && voteCall.method === "POST", "tapping an option posts a ballot");
+      check(voteCall?.body === JSON.stringify({ options: [0] }), "…and the body is the whole ballot, not a delta", voteCall?.body);
+      check(/4 votes/.test(host.textContent ?? ""), "the response's recounted tally is what is drawn next");
+
+      // Tapping the option I already chose retracts it: the only "undo" that needs
+      // no extra control, and it sends `[]` rather than a toggle instruction.
+      calls.length = 0;
+      await act(async () => {
+        optionButtons(host)[0]!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+        await flush();
+      });
+      const retract = calls.find((c) => c.url.startsWith("/api/polls/poll-1/vote"));
+      check(retract?.body === JSON.stringify({ options: [] }), "tapping the chosen option again retracts the vote", retract?.body);
+      await act(async () => root.unmount());
+    }
+
+    // ── multi-select accumulates, then sends one ballot ─────────────────────────
+    {
+      tally = serverPoll({
+        allowMultiple: true,
+        options: [{ index: 0, label: "Monday", votes: 0 }, { index: 1, label: "Tuesday", votes: 0 }],
+        totalVoters: 0,
+      });
+      const row = pollRow({
+        metadata: {
+          poll: {
+            id: "poll-1",
+            allowMultiple: true,
+            options: [{ index: 0, label: "Monday" }, { index: 1, label: "Tuesday" }],
+          },
+        },
+      });
+      const { host, root } = await mount(row);
+      const options = optionButtons(host);
+      check(options[0]?.getAttribute("role") === "checkbox", "a multi-select poll exposes checkboxes, not radios");
+      calls.length = 0;
+      await act(async () => {
+        options[0]!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        options[1]!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+      });
+      check(
+        !calls.some((c) => c.url.includes("/vote")),
+        "picking boxes on a multi-select poll sends nothing until the ballot is complete"
+      );
+      const voteButtons = [...host.querySelectorAll("button")].filter((b) => /^Vote$/.test(b.textContent ?? ""));
+      check(voteButtons.length === 1, "…and a Vote button appears to send it");
+      await act(async () => {
+        voteButtons[0]!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+        await flush();
+      });
+      const sent = calls.find((c) => c.url.includes("/vote"));
+      check(
+        sent?.body === JSON.stringify({ options: [0, 1] }),
+        "…as one ballot carrying both picks",
+        sent?.body
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── closed: readable, unvotable, and the creator's own control is gone ──────
+    {
+      tally = serverPoll({ closedAt: "2026-01-02T09:00:00.000Z" });
+      const { host, root } = await mount(pollRow());
+      check(/Closed/.test(host.textContent ?? ""), "a closed poll says so");
+      check(/3/.test(host.textContent ?? ""), "…and keeps showing the result, which is the point of a result");
+      const options = optionButtons(host);
+      check(
+        options.every((o) => (o as HTMLButtonElement).disabled),
+        "…but no option can be tapped any more"
+      );
+      check(!/Close poll/.test(host.textContent ?? ""), "…and there is no reopen: the creator's control is gone too");
+      await act(async () => root.unmount());
+    }
+
+    // ── the close control belongs to the creator, and only to them ──────────────
+    {
+      tally = serverPoll();
+      const { host, root } = await mount(pollRow(), "u1"); // my own message
+      const closeButton = [...host.querySelectorAll("button")].find((b) => /Close poll/.test(b.textContent ?? ""));
+      check(!!closeButton, "the creator gets a Close poll control");
+      await act(async () => {
+        closeButton!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+        await flush();
+      });
+      check(
+        calls.some((c) => c.url.startsWith("/api/polls/poll-1/close") && c.method === "POST"),
+        "…which posts to the close endpoint"
+      );
+      await act(async () => root.unmount());
+
+      // Someone else's poll: same tally, no control — the server refuses anyway,
+      // but the button would be a lie about who is allowed to end the vote.
+      const other = await mount(pollRow({ senderId: "u2", senderUsername: "mira", senderName: "Mira" }), "u1");
+      check(!/Close poll/.test(other.host.textContent ?? ""), "a non-creator is not offered the close control");
+      await act(async () => other.root.unmount());
+    }
+
+    // ── a malformed metadata object renders nothing rather than a broken bubble ─
+    {
+      const broken = pollRow({ metadata: { poll: { id: "poll-1", options: [{ index: 0, label: "only one" }] } } });
+      const { host, root } = await mount(broken);
+      check(host.querySelector("[data-poll]") === null, "a poll row with fewer than two options is not drawn as a poll");
+      await act(async () => root.unmount());
+    }
+
+    g.fetch = realFetch;
+    void Providers;
+  }
+
+  /* ══ 56. FIRST IMPRESSIONS ═══════════════════════════════════════════════════
+   *
+   * The sign-in screen was the first half of this pass; these are the two screens
+   * a person meets immediately after it, and both were blank in the same way.
+   *
+   * A brand-new account's chat column rendered nothing at all where the chats
+   * belong — which reads the same whether the list is loaded-and-empty or still
+   * loading, and gives no hint that the pencil in the header is how you start.
+   * The skeleton that stood in for "loading" was decorative boxes with nothing
+   * for a screen reader, i.e. it announced an empty account.
+   *
+   * And the in-thread placeholder told the reader of a CHANNEL to say hello,
+   * which in a broadcast most of them cannot do.
+   */
+  section("56. First impressions: the empty column, the loading shape, and a channel that cannot say hello");
+  {
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { ChatEmptyState } = await import("../components/chat/ChatEmptyState");
+
+    const realFetch = g.fetch;
+    // Everything the sidebar reads resolves to "nothing": no profile, no
+    // contacts, no hits. The empty account IS the subject here.
+    g.fetch = (async () => ({ ok: true, status: 200, json: async () => [] })) as unknown as typeof fetch;
+
+    const summary = (over: Record<string, unknown> = {}) => ({
+      id: "c1",
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: null,
+      isPinned: false,
+      pinnedOrder: null,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      othersReadAt: null,
+      receiptsVisible: true,
+      peer: null,
+      ...over,
+    });
+    const peer = {
+      id: "u2",
+      username: "ana",
+      name: "Ana",
+      displayName: "Ana",
+      image: null,
+      bio: null,
+      isOnline: true,
+      lastSeen: null,
+    };
+    const wire = (over: Record<string, unknown> = {}) => ({
+      chats: [],
+      onSelect: () => {},
+      onOpen: () => {},
+      onNewChat: () => {},
+      onMenu: () => {},
+      onMyProfile: () => {},
+      ...over,
+    });
+    const textOf = (host: HTMLElement) => host.textContent ?? "";
+
+    // ── the empty account: it says so, and it offers the way out ───────────────
+    {
+      let newChat = 0;
+      const { host, root } = await render(
+        withProviders(el(ChatListSidebar, wire({ onNewChat: () => { newChat++; } })))
+      );
+      check(
+        /No chats yet/.test(textOf(host)),
+        "a new account is told its column is empty, instead of being shown a blank column"
+      );
+      check(
+        !/No chats match/.test(textOf(host)),
+        "…and not with the message reserved for a search that found nothing"
+      );
+
+      const buttons = () => [...host.querySelectorAll("button")];
+      const newChatButton = buttons().find((b) => (b.textContent ?? "").trim() === "New chat");
+      check(!!newChatButton, "the empty state offers the action that ends it");
+      await act(async () => {
+        newChatButton!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+      check(newChat === 1, "…which runs the same new-chat flow as the header pencil");
+
+      const findPeople = buttons().find((b) => /Find people/.test(b.textContent ?? ""));
+      check(!!findPeople, "…and a way to the address book, which is where the people are");
+      await act(async () => {
+        findPeople!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+      });
+      check(
+        /No saved contacts yet/.test(textOf(host)),
+        "…which actually switches the column to Contacts rather than describing it"
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── loading: announced as loading, never mistaken for an empty account ─────
+    {
+      const { host, root } = await render(
+        withProviders(el(ChatListSidebar, wire({ loading: true })))
+      );
+      const status = host.querySelector("[role=status]");
+      check(!!status, "the loading column is a status region, not four silent boxes");
+      check(
+        status?.getAttribute("aria-busy") === "true" &&
+          (status?.getAttribute("aria-label") ?? "").includes("Loading chats"),
+        "…labelled, so \"not loaded yet\" is never read as \"nothing here\"",
+        status?.getAttribute("aria-label") ?? "no label"
+      );
+      check(
+        (status?.querySelectorAll("[aria-hidden=true]").length ?? 0) === 4,
+        "…and still the shape of the list it is standing in for"
+      );
+      check(
+        !/No chats yet/.test(textOf(host)),
+        "…and it does not claim the account is empty while the answer is still in flight"
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── a search owns the emptiness it created ─────────────────────────────────
+    {
+      const { host, root } = await render(
+        withProviders(el(ChatListSidebar, wire({ searchTerm: "zzz" })))
+      );
+      check(
+        /No chats match/.test(textOf(host)) && !/No chats yet/.test(textOf(host)),
+        "a search that finds nothing keeps its own message, and the first-run empty state stays out of it"
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── an account with a chat does not need the tour ──────────────────────────
+    {
+      const chat = summary({
+        peer,
+        lastMessageAt: "2026-01-01T12:00:00.000Z",
+        lastMessage: {
+          id: "m1",
+          senderId: "u2",
+          content: "ping",
+          type: "text",
+          createdAt: "2026-01-01T12:00:00.000Z",
+          deletedAt: null,
+          senderName: "Ana",
+          isMine: false,
+        },
+      });
+      const { host, root } = await render(
+        withProviders(el(ChatListSidebar, wire({ chats: [chat] })))
+      );
+      check(
+        !/No chats yet/.test(textOf(host)) && /Ana/.test(textOf(host)),
+        "an account with a chat sees the chat, not the empty state"
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── the archive view was blank too, and the archive is a filing cabinet ────
+    {
+      const { host, root } = await render(withProviders(el(ChatListSidebar, wire())));
+      const archiveRow = [...host.querySelectorAll("button")].find((b) =>
+        (b.getAttribute("aria-label") ?? "").startsWith("Archived chats")
+      );
+      check(!!archiveRow, "the archive row is reachable by keyboard, not only by pulling the list down");
+      await act(async () => {
+        // Focusing is the keyboard equivalent of the pull-down reveal; the row
+        // listens for it for exactly this reason.
+        archiveRow!.dispatchEvent(new dom.window.Event("focusin", { bubbles: true }));
+        archiveRow!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+      });
+      check(
+        /Nothing archived yet/.test(textOf(host)),
+        "…and an empty archive explains itself instead of showing a blank column",
+        textOf(host).slice(0, 60)
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── the in-thread placeholder, by kind ─────────────────────────────────────
+    {
+      const channel = await render(
+        el(ChatEmptyState, { chat: summary({ type: "channel", name: "Releases", memberCount: 1 }) })
+      );
+      const channelText = textOf(channel.host);
+      check(/1 subscriber[^s]/.test(channelText), "a channel's empty state counts its subscribers, singular");
+      check(
+        !/say hello/.test(channelText),
+        "…and does not invite its readers to say hello — in a broadcast most of them cannot post"
+      );
+      check(/No posts yet/.test(channelText), "…it says what is true from the outside: nothing posted yet");
+      await act(async () => channel.root.unmount());
+
+      const group = await render(
+        el(ChatEmptyState, { chat: summary({ type: "group", name: "Trip", memberCount: 4 }) })
+      );
+      const groupText = textOf(group.host);
+      check(/4 members[^a-z]/.test(groupText), "a group counts its members");
+      check(
+        !/say hello/.test(groupText),
+        "…and leaves the invitation to the composer, because a group can be set to admins-only"
+      );
+      await act(async () => group.root.unmount());
+
+      const dm = await render(
+        el(ChatEmptyState, { chat: summary({ peer: { ...peer, bio: "walks often" } }) })
+      );
+      const dmText = textOf(dm.host);
+      check(
+        /@ana/.test(dmText) && /walks often/.test(dmText),
+        "a direct chat's empty state says who it is and what they wrote about themselves"
+      );
+      check(/say hello/.test(dmText), "…and the greeting stays here, where saying it is always allowed");
+      await act(async () => dm.root.unmount());
+
+      const saved = await render(el(ChatEmptyState, { chat: summary({ type: "saved" }) }));
+      const savedText = textOf(saved.host);
+      check(
+        /your personal space/.test(savedText) && /Save notes/.test(savedText),
+        "Saved Messages reads as your own space, not as a conversation waiting for a reply"
+      );
+      await act(async () => saved.root.unmount());
+    }
+
+    // ── the welcome pane, and the one claim it must not make ───────────────────
+    {
+      const page = readFileSync(join(process.cwd(), "app", "(app)", "page.tsx"), "utf8");
+      // Comments are stripped first: the file is allowed to REMEMBER the claim it
+      // used to make (that is how the change survives the next reader), it is not
+      // allowed to render it.
+      const rendered = page.replace(/\/\*[\s\S]*?\*\//g, "");
+      check(
+        !/Everything is end-to-end/.test(rendered),
+        "the welcome pane does not promise that everything is end-to-end encrypted — only secret chats are"
+      );
+      check(
+        /Secret chats are end-to-end encrypted/.test(rendered),
+        "…and it names the feature that actually is, where the person can find it"
+      );
+    }
+
+    g.fetch = realFetch;
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

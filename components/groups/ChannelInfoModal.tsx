@@ -337,7 +337,7 @@ function Body({
                 </button>
                 {addOpen && (
                   <div className="border-t border-line/60 p-3">
-                    <input value={addQuery} onChange={(e) => setAddQuery(e.target.value)} placeholder="Search people to add" autoFocus className="mc-input mb-2" />
+                    <input value={addQuery} onChange={(e) => setAddQuery(e.target.value)} dir="auto" placeholder="Search people to add" autoFocus className="mc-input mb-2" />
                     {addQuery.trim().length > 0 && addQuery.trim().length < MIN_SEARCH_QUERY ? (
                       <p className="px-1 py-1 text-xs text-fog">Keep typing…</p>
                     ) : maxOthers <= 0 ? (

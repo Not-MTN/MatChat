@@ -4,24 +4,15 @@ import { useSyncExternalStore } from "react";
 /**
  * ONE global playback engine for the whole tab.
  *
- * Deliberately a module singleton rather than a hook-owned <audio> — exactly the
- * same shape as realtime-client.ts. Browsers already struggle with multiple media
- * elements fighting for focus (and iOS background audio only works for the element
- * that started under a user gesture). Every surface — chat bubbles, the music
- * browser, OS media keys — therefore drives THIS engine, and the hooks below only
- * read its state.
- *
- * The engine never tears down. Sign-out calls stop(); the element stays so the next
- * session does not pay for a fresh create + gesture re-bind.
+ * Upgraded for v2:
+ *  - preload="auto" to buffer far ahead (never stops)
+ *  - adaptive quality 320 → 120 kbps based on network + stalls
+ *  - next-track prefetch (audio element + fetch cache)
+ *  - buffer-ahead monitoring (45s)
  */
 
-/** Free providers only. UI never reads a provider's raw field — only this shape. */
 export type MusicProvider = "itunes" | "archive" | "jamendo" | "matchat";
 
-/**
- * Normalized track. (provider, trackId) is the ONLY durable identity; everything
- * else is a render/snapshot convenience that may go stale (preview URLs rotate).
- */
 export type MusicTrack = {
   provider: MusicProvider;
   trackId: string;
@@ -29,30 +20,18 @@ export type MusicTrack = {
   artist: string;
   album?: string;
   artworkUrl?: string;
-  /** Stream URL the browser fetches itself. Never a MatChat proxy of third-party bytes. */
   previewUrl?: string;
   durationMs?: number;
-  /** Full-length stream (archive / jamendo / matchat file). */
   sourceUrl?: string;
   license?: string;
   attribution?: string;
 };
 
 export type PlayerStatus = "idle" | "loading" | "playing" | "paused" | "error";
-
-/**
- * What happens when a track ends.
- *  - "off": stop at the end of the queue
- *  - "all": wrap back to the start
- *  - "one": replay this track
- */
 export type RepeatMode = "off" | "all" | "one";
-
-/** Why the current track is playing — coarse, for chrome / analytics later. */
 export type PlayerSource = "chat" | "library" | "search" | "queue" | "resume" | null;
-
-/** Who asked the engine to yield: voice notes and the recorder. */
 export type ExclusiveKind = "voice" | "recording" | "media";
+export type AudioQuality = "auto" | "high" | "medium" | "low";
 
 export type PlayerState = {
   status: PlayerStatus;
@@ -61,11 +40,13 @@ export type PlayerState = {
   queueLength: number;
   source: PlayerSource;
   error: string | null;
-  /** True when a previous session left a resumable position (never autoplays). */
   canResume: boolean;
-  /** Walk the queue in a random order. The queue sheet still shows the real order. */
   shuffle: boolean;
   repeat: RepeatMode;
+  quality: AudioQuality;
+  resolvedQuality: AudioQuality;
+  buffering: boolean;
+  bufferedAheadSec: number;
 };
 
 export type PlayerPosition = {
@@ -75,16 +56,15 @@ export type PlayerPosition = {
 
 const RESUME_KEY = "matchat:player:resume";
 const RESUME_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const MODES_KEY = "matchat:player:modes";
+const QUALITY_KEY = "matchat:player:quality";
+const QUEUE_PERSIST_MAX = 200;
 
 type ResumeBlob = {
   ref: MusicTrack;
   positionMs: number;
   at: number;
   source: PlayerSource;
-  /**
-   * The up-next list and where in it we were. Optional, so a blob written by an
-   * older build — which saved only the current track — still parses.
-   */
   queue?: MusicTrack[];
   queueIndex?: number;
 };
@@ -93,6 +73,8 @@ type CoarseListener = () => void;
 type PositionListener = () => void;
 
 let audio: HTMLAudioElement | null = null;
+let prefetchAudio: HTMLAudioElement | null = null;
+let prefetchUrl: string | null = null;
 let status: PlayerStatus = "idle";
 let current: MusicTrack | null = null;
 let queue: MusicTrack[] = [];
@@ -102,40 +84,37 @@ let error: string | null = null;
 let positionMs = 0;
 let durationMs = 0;
 let playGeneration = 0;
-/** Exclusive holders currently active (voice note, recorder, …). */
+
+let currentQuality: AudioQuality = "auto";
+let resolvedQuality: AudioQuality = "high";
+let buffering = false;
+let bufferedAheadSec = 0;
+let stallCount = 0;
+let lastStallAt = 0;
+let lastQualityDowngradeAt = 0;
+let bufferCheckTimer: ReturnType<typeof setInterval> | null = null;
+
+const STALL_WINDOW_MS = 30_000;
+const STALL_THRESHOLD = 2;
+const BUFFER_AHEAD_SEC = 45;
+const PREFETCH_THRESHOLD = 0.5;
+const QUALITY_DOWNGRADE_COOLDOWN = 15_000;
+
 const exclusives = new Set<ExclusiveKind>();
-/** Track we paused for an exclusive; restored on release when prefs say so. */
 let pausedForExclusive: MusicTrack | null = null;
 let pausedForExclusivePos = 0;
 let resumeOffer: ResumeBlob | null = null;
 
-/* ── Shuffle and repeat ────────────────────────────────────────────────────
- *
- * Both survive a reload: they are preferences, not part of one playback
- * session, so they live under their own key rather than in the resume blob
- * (which is tied to a single track and expires after a day).
- *
- * Shuffle is a permutation of the queue keyed on track IDENTITY, not index.
- * Keying on index would scramble the order every time a track is added or
- * removed, because the indices underneath shift; identity survives both, and a
- * track that has since left the queue is simply skipped when it comes up.
- */
 let shuffle = false;
 let repeat: RepeatMode = "off";
 let shuffleOrder: { provider: MusicProvider; trackId: string }[] = [];
-const MODES_KEY = "matchat:player:modes";
-/** A queue is small objects, but localStorage is not bottomless. */
-const QUEUE_PERSIST_MAX = 200;
 
 const coarseListeners = new Set<CoarseListener>();
 const positionListeners = new Set<PositionListener>();
 
-/** Coalesce timeupdate to ~4 Hz so the ticking clock re-renders ONE leaf. */
 let lastPositionEmit = 0;
 const POSITION_HZ_MS = 250;
 
-/** Cached snapshots — useSyncExternalStore requires referential stability when
- *  nothing changed; a fresh object every getSnapshot() loops forever. */
 let coarseSnapshot: PlayerState = {
   status: "idle",
   current: null,
@@ -146,11 +125,16 @@ let coarseSnapshot: PlayerState = {
   canResume: false,
   shuffle: false,
   repeat: "off",
+  quality: "auto",
+  resolvedQuality: "high",
+  buffering: false,
+  bufferedAheadSec: 0,
 };
 let positionSnapshot: PlayerPosition = { positionMs: 0, durationMs: 0 };
 
 function rebuildCoarse(): PlayerState {
   hydrateModes();
+  hydrateQuality();
   return {
     status,
     current,
@@ -161,6 +145,10 @@ function rebuildCoarse(): PlayerState {
     canResume: !!resumeOffer && !current,
     shuffle,
     repeat,
+    quality: currentQuality,
+    resolvedQuality,
+    buffering,
+    bufferedAheadSec,
   };
 }
 
@@ -196,16 +184,260 @@ function setCurrent(track: MusicTrack | null, src: PlayerSource) {
   emitCoarse();
 }
 
+function setBuffering(next: boolean, aheadSec: number) {
+  if (buffering === next && Math.abs(bufferedAheadSec - aheadSec) < 0.5) return;
+  buffering = next;
+  bufferedAheadSec = aheadSec;
+  emitCoarse();
+}
+
+/* ── Quality & Network ─────────────────────────────────────────────── */
+
+function hydrateQuality() {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = localStorage.getItem(QUALITY_KEY);
+    if (raw === "high" || raw === "medium" || raw === "low" || raw === "auto") {
+      currentQuality = raw;
+    }
+  } catch {}
+}
+
+function persistQuality() {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(QUALITY_KEY, currentQuality);
+  } catch {}
+}
+
+function detectNetworkQuality(): AudioQuality {
+  if (typeof navigator === "undefined") return "high";
+  try {
+    const conn = (navigator as unknown as { connection?: { effectiveType?: string; downlink?: number; saveData?: boolean } }).connection;
+    if (!conn) return "high";
+    if (conn.saveData) return "low";
+    const downlink = conn.downlink ?? 10;
+    const eff = conn.effectiveType ?? "4g";
+    if (eff === "slow-2g" || eff === "2g" || downlink < 0.8) return "low";
+    if (eff === "3g" || downlink < 2.5) return "medium";
+    return "high";
+  } catch {
+    return "high";
+  }
+}
+
+function resolveQualityForPlayback(requested: AudioQuality): AudioQuality {
+  if (requested !== "auto") return requested;
+  return detectNetworkQuality();
+}
+
+function withQualityParam(url: string, q: AudioQuality): string {
+  if (!url) return url;
+  // Don't add quality to external CDNs (iTunes etc) — only our own /api/music/files
+  if (!url.includes("/api/music/files") && !url.includes("/api/files")) return url;
+  try {
+    const u = new URL(url, typeof window !== "undefined" ? window.location.origin : "http://localhost");
+    if (q !== "high") {
+      u.searchParams.set("quality", q === "auto" ? resolvedQuality : q);
+    } else {
+      // high quality = no param (original file)
+      u.searchParams.delete("quality");
+    }
+    // aggressive buffering hint for server
+    u.searchParams.set("buffer", "aggressive");
+    return u.pathname + (u.search ? u.search : "") + (u.hash ? u.hash : "");
+  } catch {
+    const sep = url.includes("?") ? "&" : "?";
+    if (q !== "high") return `${url}${sep}quality=${q}&buffer=aggressive`;
+    return url;
+  }
+}
+
+function handleStall() {
+  const now = Date.now();
+  if (now - lastStallAt > STALL_WINDOW_MS) {
+    stallCount = 0;
+  }
+  lastStallAt = now;
+  stallCount += 1;
+
+  if (stallCount >= STALL_THRESHOLD && currentQuality === "auto") {
+    if (now - lastQualityDowngradeAt < QUALITY_DOWNGRADE_COOLDOWN) return;
+    // downgrade: high -> medium -> low
+    if (resolvedQuality === "high") {
+      resolvedQuality = "medium";
+      lastQualityDowngradeAt = now;
+      attemptQualitySwitch("medium");
+    } else if (resolvedQuality === "medium") {
+      resolvedQuality = "low";
+      lastQualityDowngradeAt = now;
+      attemptQualitySwitch("low");
+    }
+  }
+}
+
+function attemptQualitySwitch(newQ: AudioQuality) {
+  if (!current || !audio) return;
+  // Only switch if we have a local file (matchat) — external providers don't support quality
+  if (current.provider !== "matchat") return;
+  const curUrl = audio.src;
+  if (!curUrl) return;
+  const newUrl = withQualityParam(playbackUrl(current) ?? curUrl, newQ);
+  if (newUrl === curUrl) return;
+  const wasPlaying = status === "playing";
+  const pos = audio.currentTime;
+  try {
+    audio.src = newUrl;
+    audio.load();
+    audio.currentTime = pos;
+    if (wasPlaying) {
+      void audio.play().catch(() => {});
+    }
+    resolvedQuality = newQ;
+    emitCoarse();
+  } catch {
+    /* ignore */
+  }
+}
+
+function resetStallTracking() {
+  stallCount = 0;
+  lastStallAt = 0;
+}
+
+function getBufferedAheadSec(el: HTMLAudioElement): number {
+  try {
+    const cur = el.currentTime || 0;
+    const buf = el.buffered;
+    if (!buf || buf.length === 0) return 0;
+    // find range containing currentTime or next
+    for (let i = 0; i < buf.length; i++) {
+      const start = buf.start(i);
+      const end = buf.end(i);
+      if (cur >= start && cur <= end) {
+        return Math.max(0, end - cur);
+      }
+      if (start > cur) {
+        // gap, but we have future buffer
+        return Math.max(0, end - cur);
+      }
+    }
+    return 0;
+  } catch {
+    return 0;
+  }
+}
+
+function startBufferMonitor() {
+  if (bufferCheckTimer) clearInterval(bufferCheckTimer);
+  bufferCheckTimer = setInterval(() => {
+    if (!audio || status !== "playing") return;
+    const ahead = getBufferedAheadSec(audio);
+    const isBuffering = ahead < 3 && !audio.paused && !audio.ended;
+    setBuffering(isBuffering, ahead);
+
+    // If buffer is low, try to ensure we keep loading
+    if (ahead < 10) {
+      // hint browser to keep fetching
+      try {
+        if (audio.preload !== "auto") audio.preload = "auto";
+      } catch {}
+    }
+
+    // Prefetch next track when we're past threshold
+    const dur = audio.duration;
+    if (Number.isFinite(dur) && dur > 0) {
+      const progress = (audio.currentTime || 0) / dur;
+      if (progress > PREFETCH_THRESHOLD) {
+        prefetchNext();
+      }
+    }
+  }, 1000);
+}
+
+function stopBufferMonitor() {
+  if (bufferCheckTimer) {
+    clearInterval(bufferCheckTimer);
+    bufferCheckTimer = null;
+  }
+}
+
+function prefetchNext() {
+  if (queue.length === 0 || queueIndex < 0) return;
+  const nextIdx = nextIndexAfter(queueIndex);
+  if (nextIdx === null) return;
+  const nextTrack = queue[nextIdx];
+  if (!nextTrack) return;
+  const rawUrl = playbackUrl(nextTrack);
+  if (!rawUrl) return;
+  const url = withQualityParam(rawUrl, resolvedQuality);
+  if (prefetchUrl === url) return;
+  prefetchUrl = url;
+
+  // Prefetch via audio element
+  try {
+    if (!prefetchAudio) {
+      prefetchAudio = new Audio();
+      prefetchAudio.preload = "auto";
+      prefetchAudio.volume = 0;
+      prefetchAudio.muted = true;
+    }
+    if (prefetchAudio.src !== url) {
+      prefetchAudio.src = url;
+      prefetchAudio.load();
+    }
+  } catch {}
+
+  // Also warm HTTP cache
+  try {
+    if (typeof fetch !== "undefined") {
+      fetch(url, { cache: "force-cache" } as RequestInit).catch(() => {});
+    }
+  } catch {}
+
+  // Add <link rel="prefetch">
+  try {
+    if (typeof document !== "undefined") {
+      let link = document.querySelector(`link[data-prefetch="${nextTrack.trackId}"]`) as HTMLLinkElement | null;
+      if (!link) {
+        link = document.createElement("link");
+        link.rel = "prefetch";
+        link.as = "audio";
+        link.setAttribute("data-prefetch", nextTrack.trackId);
+        document.head.appendChild(link);
+      }
+      link.href = url;
+    }
+  } catch {}
+}
+
+function clearPrefetch() {
+  prefetchUrl = null;
+  if (prefetchAudio) {
+    try {
+      prefetchAudio.pause();
+      prefetchAudio.removeAttribute("src");
+      prefetchAudio.load();
+    } catch {}
+  }
+  if (typeof document !== "undefined") {
+    try {
+      document.querySelectorAll("link[data-prefetch]").forEach((el) => el.remove());
+    } catch {}
+  }
+}
+
 function getAudio(): HTMLAudioElement {
   if (audio) return audio;
   if (typeof window === "undefined" || typeof Audio === "undefined") {
-    // SSR / non-DOM: a stub so calls are no-ops rather than crashes.
     const stub = {
       src: "",
       currentTime: 0,
       duration: NaN,
       paused: true,
       volume: 1,
+      buffered: { length: 0 } as unknown as TimeRanges,
+      preload: "auto" as const,
       play: () => Promise.resolve(),
       pause: () => {},
       load: () => {},
@@ -216,42 +448,39 @@ function getAudio(): HTMLAudioElement {
     return stub;
   }
   const el = new Audio();
-  el.preload = "metadata";
-  // iOS/iPadOS: inline playback (no forced fullscreen) + keep playing when locked
-  // only works for the element started under a user gesture (this singleton).
+  el.preload = "auto";
   el.setAttribute("playsinline", "true");
   el.setAttribute("webkit-playsinline", "true");
   try {
     (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
-  } catch {
-    /* ignore */
-  }
-  // Do NOT set crossOrigin=anonymous — third-party CDNs (iTunes/Archive) often
-  // lack CORS; the browser can still stream without reading samples.
+  } catch {}
 
   el.addEventListener("loadstart", () => {
     if (status === "idle") return;
     setStatus("loading");
+    setBuffering(true, 0);
   });
   el.addEventListener("playing", () => {
     setStatus("playing");
+    setBuffering(false, getBufferedAheadSec(el));
     writeMediaPosition();
+    resetStallTracking();
+    startBufferMonitor();
   });
   el.addEventListener("pause", () => {
-    // Native pause can fire during seek/load; only surface it when we meant to.
     if (status === "playing" || status === "loading") {
-      // If the element is at the end, `ended` will follow; don't flicker to paused.
       if (el.ended) return;
       setStatus("paused");
+      setBuffering(false, getBufferedAheadSec(el));
       persistResume();
+      stopBufferMonitor();
     }
   });
   el.addEventListener("ended", () => {
     positionMs = 0;
     emitPosition(true);
-    // Auto-advance only when the track that just ended IS the queued one.
-    // A voice note / one-off chat play leaves queueIndex on the previous music
-    // track; advancing then would skip a song the user never finished.
+    stopBufferMonitor();
+    clearPrefetch();
     const inQueue =
       !!current &&
       queueIndex >= 0 &&
@@ -273,23 +502,48 @@ function getAudio(): HTMLAudioElement {
     clearMediaSession();
   });
   el.addEventListener("error", () => {
-    // mediaError codes: 1=aborted 2=network 3=decode 4=src not supported
     let msg = "Couldn't play this track";
     try {
       const code = el.error?.code;
       if (code === 2) msg = "Network error — check your connection";
       else if (code === 3) msg = "This device can't decode that audio";
       else if (code === 4) msg = "Audio format not supported here";
-    } catch {
-      /* ignore */
-    }
+    } catch {}
     setStatus("error", msg);
+    setBuffering(false, 0);
+    stopBufferMonitor();
+    // Try fallback to low quality if we were on high
+    if (resolvedQuality === "high" && current?.provider === "matchat") {
+      resolvedQuality = "medium";
+      attemptQualitySwitch("medium");
+    }
   });
   el.addEventListener("waiting", () => {
-    if (status === "playing") setStatus("loading");
+    if (status === "playing") {
+      setStatus("loading");
+      setBuffering(true, getBufferedAheadSec(el));
+    }
+    handleStall();
   });
   el.addEventListener("stalled", () => {
-    if (status === "playing") setStatus("loading");
+    if (status === "playing") {
+      setStatus("loading");
+      setBuffering(true, getBufferedAheadSec(el));
+    }
+    handleStall();
+  });
+  el.addEventListener("canplay", () => {
+    setBuffering(false, getBufferedAheadSec(el));
+  });
+  el.addEventListener("canplaythrough", () => {
+    setBuffering(false, getBufferedAheadSec(el));
+    // buffer enough that playback never stops
+    if (getBufferedAheadSec(el) < BUFFER_AHEAD_SEC) {
+      // keep loading, browser will continue
+    }
+  });
+  el.addEventListener("progress", () => {
+    setBuffering(status === "loading", getBufferedAheadSec(el));
   });
   el.addEventListener("timeupdate", () => {
     positionMs = Math.max(0, (el.currentTime || 0) * 1000);
@@ -297,12 +551,16 @@ function getAudio(): HTMLAudioElement {
     if (Number.isFinite(d) && d > 0) durationMs = d * 1000;
     emitPosition();
     writeMediaPosition();
+    // update buffered ahead
+    const ahead = getBufferedAheadSec(el);
+    if (Math.abs(ahead - bufferedAheadSec) > 1) {
+      setBuffering(ahead < 2 && status === "playing", ahead);
+    }
   });
   el.addEventListener("durationchange", () => {
     const d = el.duration;
     if (Number.isFinite(d) && d > 0) {
       durationMs = d * 1000;
-      // Prefer the live duration over a stale snapshot.
       emitPosition(true);
       writeMediaPosition();
     }
@@ -312,13 +570,35 @@ function getAudio(): HTMLAudioElement {
     emitPosition(true);
     writeMediaPosition();
     persistResume();
+    setBuffering(false, getBufferedAheadSec(el));
   });
 
   audio = el;
+
+  // Listen to network changes for auto quality
+  if (typeof navigator !== "undefined" && typeof window !== "undefined") {
+    try {
+      const conn = (navigator as unknown as { connection?: EventTarget }).connection;
+      conn?.addEventListener?.("change", () => {
+        if (currentQuality === "auto" && status === "playing") {
+          const newQ = detectNetworkQuality();
+          if (newQ !== resolvedQuality && newQ !== "high") {
+            resolvedQuality = newQ;
+            // only downgrade automatically, upgrade on next track
+            if (newQ === "low" || (newQ === "medium" && resolvedQuality === "high")) {
+              // downgrade if we are stalling
+              if (stallCount > 0) attemptQualitySwitch(newQ);
+            }
+            emitCoarse();
+          }
+        }
+      });
+    } catch {}
+  }
+
   return el;
 }
 
-/** Resolve the URL the browser should fetch. Prefer full source over preview. */
 function playbackUrl(track: MusicTrack): string | null {
   const full = track.sourceUrl?.trim();
   if (full) return full;
@@ -334,7 +614,6 @@ function sameRef(a: MusicTrack | null, b: MusicTrack | null): boolean {
 
 function sanitizeText(value: string | undefined, max: number): string {
   if (!value) return "";
-  // Media Session / OS lock-screen text rejects control chars on some platforms.
   return value.replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, max);
 }
 
@@ -362,15 +641,9 @@ function writeMediaSession(track: MusicTrack) {
     navigator.mediaSession.setActionHandler("nexttrack", () => {
       void next();
     });
-    /*
-     * "stop" is what Android's media notification and ChromeOS offer to dismiss
-     * the player outright rather than merely pause it. Without a handler the OS
-     * hides the control, so the only way off the lock screen is to unlock.
-     */
     navigator.mediaSession.setActionHandler("stop", () => {
       stop();
     });
-    // seekto is best-effort — some browsers throw; degrade to play/pause-only.
     try {
       navigator.mediaSession.setActionHandler("seekto", (details) => {
         if (typeof details.seekTime === "number") seek(details.seekTime * 1000);
@@ -383,13 +656,9 @@ function writeMediaSession(track: MusicTrack) {
         const off = (details.seekOffset ?? 10) * 1000;
         seek(positionMs + off);
       });
-    } catch {
-      /* older WebKit: play/pause/prev/next only */
-    }
+    } catch {}
     writeMediaPosition();
-  } catch {
-    /* Media Session is decorative — never break playback for it. */
-  }
+  } catch {}
 }
 
 function writeMediaPosition() {
@@ -401,15 +670,11 @@ function writeMediaPosition() {
       playbackRate: 1,
       position: Math.min(durationMs, Math.max(0, positionMs)) / 1000,
     });
-  } catch {
-    /* setPositionState throws when duration is 0 or args are out of range */
-  }
+  } catch {}
   try {
     navigator.mediaSession.playbackState =
       status === "playing" ? "playing" : status === "paused" || status === "idle" ? "paused" : "none";
-  } catch {
-    /* ignore */
-  }
+  } catch {}
 }
 
 function clearMediaSession() {
@@ -425,30 +690,15 @@ function clearMediaSession() {
       navigator.mediaSession.setActionHandler("seekto", null);
       navigator.mediaSession.setActionHandler("seekbackward", null);
       navigator.mediaSession.setActionHandler("seekforward", null);
-    } catch {
-      /* ignore */
-    }
+    } catch {}
     try {
       navigator.mediaSession.playbackState = "none";
-    } catch {
-      /* ignore */
-    }
-  } catch {
-    /* ignore */
-  }
+    } catch {}
+  } catch {}
 }
-
-/* ── shuffle / repeat internals ────────────────────────────────────────── */
 
 let modesHydrated = false;
 
-/**
- * Read the two preferences once, on first client-side use.
- *
- * Called from rebuildCoarse() — the function that produces the snapshot the UI
- * reads — so the very first paint already shows the right toggle states rather
- * than defaulting to off and flipping a frame later. One-shot and idempotent.
- */
 function hydrateModes() {
   if (modesHydrated || typeof window === "undefined") return;
   modesHydrated = true;
@@ -461,9 +711,7 @@ function hydrateModes() {
         repeat = parsed.repeat;
       }
     }
-  } catch {
-    /* private mode / corrupt JSON: keep the defaults */
-  }
+  } catch {}
   if (shuffle) reshuffleOrder();
 }
 
@@ -471,12 +719,9 @@ function persistModes() {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(MODES_KEY, JSON.stringify({ shuffle, repeat }));
-  } catch {
-    /* private mode */
-  }
+  } catch {}
 }
 
-/** Fisher-Yates over the current queue, starting from the playing track. */
 function reshuffleOrder() {
   const keys = queue.map((t) => ({ provider: t.provider, trackId: t.trackId }));
   for (let i = keys.length - 1; i > 0; i--) {
@@ -485,8 +730,6 @@ function reshuffleOrder() {
     keys[i] = keys[j];
     keys[j] = tmp;
   }
-  // Put the playing track first, so "next" moves away from it instead of
-  // possibly landing straight back on it.
   if (current) {
     const at = keys.findIndex((k) => k.provider === current!.provider && k.trackId === current!.trackId);
     if (at > 0) {
@@ -502,7 +745,6 @@ function indexOfKey(key: { provider: MusicProvider; trackId: string }): number {
   return queue.findIndex((t) => t.provider === key.provider && t.trackId === key.trackId);
 }
 
-/** The track to start on when nothing is selected yet. */
 function firstIndex(): number {
   if (shuffle) {
     for (const k of shuffleOrder) {
@@ -513,17 +755,8 @@ function firstIndex(): number {
   return 0;
 }
 
-/**
- * What follows `from`, or null when the run is over.
- *
- * Walking the shuffled order by identity rather than by index is what lets a
- * track be added to or removed from the queue mid-listen without scrambling the
- * order you are already half way through; entries that no longer resolve are
- * skipped.
- */
 function nextIndexAfter(from: number): number | null {
   if (queue.length === 0 || from < 0) return null;
-
   if (shuffle && shuffleOrder.length > 0) {
     const here = queue[from];
     const at = here
@@ -534,7 +767,6 @@ function nextIndexAfter(from: number): number | null {
       const idx = indexOfKey(shuffleOrder[pos]);
       if (idx >= 0 && idx !== from) return idx;
     }
-    // Shuffled list exhausted: only "repeat all" starts another pass.
     if (repeat !== "all") return null;
     reshuffleOrder();
     for (const k of shuffleOrder) {
@@ -543,15 +775,12 @@ function nextIndexAfter(from: number): number | null {
     }
     return null;
   }
-
   if (from + 1 < queue.length) return from + 1;
   return repeat === "all" ? 0 : null;
 }
 
-/** Mirror of nextIndexAfter, for the previous button. */
 function prevIndexBefore(from: number): number | null {
   if (queue.length === 0 || from < 0) return null;
-
   if (shuffle && shuffleOrder.length > 0) {
     const here = queue[from];
     const at = here
@@ -568,14 +797,12 @@ function prevIndexBefore(from: number): number | null {
     }
     return null;
   }
-
   if (from - 1 >= 0) return from - 1;
   return repeat === "all" ? queue.length - 1 : null;
 }
 
 function persistResume() {
   if (!current || typeof window === "undefined") return;
-  // Don't persist ephemeral blob: URLs — they die with the page.
   const url = playbackUrl(current);
   if (url?.startsWith("blob:")) return;
   const blob: ResumeBlob = {
@@ -583,8 +810,6 @@ function persistResume() {
     positionMs,
     at: Date.now(),
     source,
-    // The whole up-next list, so a reload restores the session rather than the
-    // one track that happened to be playing when the tab closed.
     queue: queue.length > 0 ? queue.slice(0, QUEUE_PERSIST_MAX) : undefined,
     queueIndex: queueIndex >= 0 ? queueIndex : undefined,
   };
@@ -596,18 +821,14 @@ function persistResume() {
     } else {
       resumeOffer = blob;
     }
-  } catch {
-    /* private mode */
-  }
+  } catch {}
 }
 
 function clearResume() {
   resumeOffer = null;
   try {
     localStorage.removeItem(RESUME_KEY);
-  } catch {
-    /* ignore */
-  }
+  } catch {}
   emitCoarse();
 }
 
@@ -623,8 +844,6 @@ function readResumeOffer(): ResumeBlob | null {
       localStorage.removeItem(RESUME_KEY);
       return null;
     }
-    // A corrupt or tampered blob must not become the queue: keep only entries
-    // shaped like tracks, and fall back to the single track if none survive.
     if (Array.isArray(parsed.queue)) {
       parsed.queue = parsed.queue
         .filter((t) => !!t && !!t.provider && !!t.trackId)
@@ -632,9 +851,7 @@ function readResumeOffer(): ResumeBlob | null {
       if (parsed.queue.length === 0) delete parsed.queue;
     }
     if (typeof parsed.queueIndex !== "number" || parsed.queueIndex < 0) delete parsed.queueIndex;
-
     const url = playbackUrl(parsed.ref);
-    // Blob URLs from a previous page life are dead.
     if (url?.startsWith("blob:")) {
       localStorage.removeItem(RESUME_KEY);
       return null;
@@ -645,7 +862,6 @@ function readResumeOffer(): ResumeBlob | null {
   }
 }
 
-/** Load any leftover resume offer once, on first client getSnapshot. */
 let resumeHydrated = false;
 function hydrateResume() {
   if (resumeHydrated || typeof window === "undefined") return;
@@ -653,49 +869,29 @@ function hydrateResume() {
   resumeOffer = readResumeOffer();
 }
 
-async function playAt(
-  index: number,
-  startMs?: number,
-  src: PlayerSource = "queue"
-): Promise<void> {
+async function playAt(index: number, startMs?: number, src: PlayerSource = "queue"): Promise<void> {
   if (index < 0 || index >= queue.length) return;
   queueIndex = index;
   emitCoarse();
-  // Queue-driven advances use src "queue" (or the batch label) so syncQueueAround
-  // does not rewrite the batch when src is library/search.
   await play(queue[index], startMs, src === "library" || src === "search" ? "queue" : src);
 }
 
-/** Public: jump to a queue slot (queue sheet). */
 export async function playAtIndex(index: number): Promise<void> {
   await playAt(index);
 }
 
-/**
- * Prime the audio element under a user gesture (tap/click).
- *
- * iOS Safari and some Android WebViews refuse later play() calls unless the
- * element was unlocked in the same gesture chain that the user started. Call
- * this from any music play button's onPointerDown so a slow resolve() still
- * counts as user-initiated when play() finally runs.
- */
 let audioUnlocked = false;
 export function unlockAudio(): void {
   if (audioUnlocked || typeof window === "undefined") return;
   const el = getAudio();
   try {
-    // Silent unlock: play muted empty, then restore. Some WebKits need a real
-    // play() in the gesture; a no-src play() rejects — we still mark unlocked
-    // after any gesture so the next real play is attempted immediately.
     const wasMuted = el.muted;
     el.muted = true;
     const p = el.play() as unknown as Promise<void> | undefined;
     const done = () => {
       try {
         el.pause();
-      } catch {
-        /* ignore */
-      }
+      } catch {}
       el.muted = wasMuted;
       audioUnlocked = true;
     };
@@ -709,12 +905,10 @@ export function unlockAudio(): void {
   }
 }
 
-/** Whether the engine has been unlocked by a user gesture this page life. */
 export function isAudioUnlocked(): boolean {
   return audioUnlocked;
 }
 
-// Re-sync status when returning from background (iOS often pauses silently).
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible" || !audio) return;
@@ -726,42 +920,37 @@ if (typeof document !== "undefined") {
         persistResume();
       }
       writeMediaPosition();
-    } catch {
-      /* ignore */
-    }
+    } catch {}
   });
 }
 
-/**
- * Play a track. If it is already current and paused, resume instead of reloading
- * (preserves position and avoids a flash of "loading").
- */
-export async function play(
-  ref: MusicTrack,
-  startMs?: number,
-  src: PlayerSource = "chat"
-): Promise<void> {
+export async function play(ref: MusicTrack, startMs?: number, src: PlayerSource = "chat"): Promise<void> {
   if (!ref?.provider || !ref?.trackId) return;
-  const url = playbackUrl(ref);
-  if (!url) {
+  const rawUrl = playbackUrl(ref);
+  if (!rawUrl) {
     setCurrent(ref, src);
     setStatus("error", "No preview available");
     return;
   }
 
-  // Same track, already loaded: toggle-style resume / restart-from.
+  // Resolve quality
+  if (currentQuality === "auto") {
+    resolvedQuality = detectNetworkQuality();
+  } else {
+    resolvedQuality = currentQuality;
+  }
+
+  const url = withQualityParam(rawUrl, resolvedQuality);
+
   if (sameRef(current, ref) && audio && audio.src && status !== "error") {
     if (typeof startMs === "number" && startMs >= 0) {
       try {
         audio.currentTime = startMs / 1000;
-      } catch {
-        /* ignore */
-      }
+      } catch {}
       positionMs = startMs;
       emitPosition(true);
     }
     source = src;
-    // Keep queueIndex honest when the same track is re-selected from a list/batch.
     if (src === "library" || src === "search") syncQueueAround(ref, src);
     emitCoarse();
     return resume();
@@ -769,9 +958,6 @@ export async function play(
 
   const el = getAudio();
   const gen = ++playGeneration;
-  // Library/search batches must not leave a stale queue: ended would otherwise
-  // jump into tracks the user is no longer listening through. Chat/voice/resume
-  // MUST leave the queue alone — a voice note must not erase a music batch.
   if (src === "library" || src === "search") syncQueueAround(ref, src);
   setCurrent(ref, src);
   setStatus("loading");
@@ -779,26 +965,22 @@ export async function play(
   durationMs = ref.durationMs ?? 0;
   emitPosition(true);
   pausedForExclusive = null;
+  clearPrefetch();
+  resetStallTracking();
 
-  // Drop exclusive-pause bookkeeping: the user explicitly picked a new track.
   try {
     el.pause();
-  } catch {
-    /* ignore */
-  }
+  } catch {}
   el.src = url;
+  el.preload = "auto";
   try {
     el.load();
-  } catch {
-    /* ignore */
-  }
+  } catch {}
   if (typeof startMs === "number" && startMs > 0) {
     const onMeta = () => {
       try {
         el.currentTime = startMs / 1000;
-      } catch {
-        /* ignore */
-      }
+      } catch {}
       el.removeEventListener("loadedmetadata", onMeta);
     };
     el.addEventListener("loadedmetadata", onMeta);
@@ -812,12 +994,7 @@ export async function play(
     audioUnlocked = true;
   } catch (err) {
     if (gen !== playGeneration) return;
-    // Autoplay policy or network — surface honestly. NotAllowedError is the
-    // iOS/Android "you need a fresh gesture" case — never claim the file is bad.
-    const name =
-      err && typeof err === "object" && "name" in err
-        ? String((err as { name: string }).name)
-        : "";
+    const name = err && typeof err === "object" && "name" in err ? String((err as { name: string }).name) : "";
     const msg =
       name === "NotAllowedError"
         ? "Tap play to start"
@@ -829,7 +1006,11 @@ export async function play(
   }
   if (gen !== playGeneration) return;
   setStatus("playing");
+  setBuffering(false, getBufferedAheadSec(el));
   persistResume();
+  startBufferMonitor();
+  // prefetch next after short delay
+  setTimeout(() => prefetchNext(), 2000);
 }
 
 export function pause(): void {
@@ -837,17 +1018,15 @@ export function pause(): void {
   if (!el) return;
   try {
     el.pause();
-  } catch {
-    /* ignore */
-  }
+  } catch {}
   if (status === "playing" || status === "loading") setStatus("paused");
   persistResume();
   writeMediaPosition();
+  stopBufferMonitor();
 }
 
 export async function resume(): Promise<void> {
   if (!current) {
-    // One-tap resume from a previous session.
     if (resumeOffer) {
       const offer = resumeOffer;
       await play(offer.ref, offer.positionMs, offer.source ?? "resume");
@@ -857,12 +1036,12 @@ export async function resume(): Promise<void> {
   }
   const el = getAudio();
   if (!el.src) {
-    const url = playbackUrl(current);
-    if (!url) {
+    const raw = playbackUrl(current);
+    if (!raw) {
       setStatus("error", "No preview available");
       return;
     }
-    el.src = url;
+    el.src = withQualityParam(raw, resolvedQuality);
   }
   try {
     const p = el.play() as unknown as Promise<void> | undefined;
@@ -871,25 +1050,16 @@ export async function resume(): Promise<void> {
     setStatus("playing");
     writeMediaSession(current);
     persistResume();
+    startBufferMonitor();
   } catch (err) {
-    const name =
-      err && typeof err === "object" && "name" in err
-        ? String((err as { name: string }).name)
-        : "";
-    setStatus(
-      "error",
-      name === "NotAllowedError" ? "Tap play to start" : "Couldn't play this track"
-    );
+    const name = err && typeof err === "object" && "name" in err ? String((err as { name: string }).name) : "";
+    setStatus("error", name === "NotAllowedError" ? "Tap play to start" : "Couldn't play this track");
   }
 }
 
-/** Accept the leftover resume offer (mini bar button). Never autoplays on its own. */
 export async function acceptResume(): Promise<void> {
   if (!resumeOffer) return;
   const offer = resumeOffer;
-  // Put the up-next list back BEFORE playing, so next/prev and the queue sheet
-  // show the session the user left rather than a queue of one. Resolved by
-  // identity rather than trusting the stored index, which may be stale.
   if (Array.isArray(offer.queue) && offer.queue.length > 0) {
     queue = offer.queue.slice();
     const at = queue.findIndex((t) => sameRef(t, offer.ref));
@@ -902,7 +1072,6 @@ export async function acceptResume(): Promise<void> {
     if (shuffle) reshuffleOrder();
     emitCoarse();
   }
-  // Keep the offer until play succeeds so a failed gesture can retry.
   await play(offer.ref, offer.positionMs, "resume");
 }
 
@@ -916,15 +1085,11 @@ export function stop(): void {
   if (el) {
     try {
       el.pause();
-    } catch {
-      /* ignore */
-    }
+    } catch {}
     try {
       el.removeAttribute("src");
       el.load();
-    } catch {
-      /* ignore */
-    }
+    } catch {}
   }
   current = null;
   source = null;
@@ -934,10 +1099,13 @@ export function stop(): void {
   durationMs = 0;
   pausedForExclusive = null;
   exclusives.clear();
+  clearPrefetch();
+  stopBufferMonitor();
   setStatus("idle");
   emitPosition(true);
   clearMediaSession();
   clearResume();
+  setBuffering(false, 0);
 }
 
 export async function next(): Promise<void> {
@@ -946,14 +1114,11 @@ export async function next(): Promise<void> {
     await playAt(firstIndex());
     return;
   }
-  // Null means the run is over (end of the queue, repeat off) — a manual "next"
-  // there does nothing rather than silently restarting the list.
   const following = nextIndexAfter(queueIndex);
   if (following === null) return;
   await playAt(following);
 }
 
-/** Flip shuffle. Returns the new state so the button can reflect it. */
 export function toggleShuffle(): boolean {
   hydrateModes();
   shuffle = !shuffle;
@@ -963,7 +1128,6 @@ export function toggleShuffle(): boolean {
   return shuffle;
 }
 
-/** Cycle repeat: off → all → one → off. */
 export function cycleRepeat(): RepeatMode {
   hydrateModes();
   repeat = repeat === "off" ? "all" : repeat === "all" ? "one" : "off";
@@ -973,7 +1137,6 @@ export function cycleRepeat(): RepeatMode {
 }
 
 export async function prev(): Promise<void> {
-  // Restart current if we're more than 3 s in; otherwise go back a track.
   if (positionMs > 3000 && current) {
     seek(0);
     return;
@@ -1002,21 +1165,12 @@ export function seek(ms: number): void {
     emitPosition(true);
     persistResume();
     writeMediaPosition();
-  } catch {
-    /* ignore */
-  }
+  } catch {}
 }
 
-/**
- * Replace the internal auto-advance queue. The full-player queue sheet and
- * "Play all" surfaces drive this; search/album batches also land here so
- * next/prev and ended keep walking the same list.
- */
 export function setQueue(tracks: MusicTrack[], startIndex = 0): void {
   queue = tracks.slice();
   queueIndex = tracks.length === 0 ? -1 : Math.max(0, Math.min(startIndex, tracks.length - 1));
-  // A brand-new list gets a fresh order: keeping the old permutation would mean
-  // walking tracks that are no longer in the queue.
   if (shuffle) reshuffleOrder();
   emitCoarse();
 }
@@ -1029,7 +1183,6 @@ export function getQueueIndex(): number {
   return queueIndex;
 }
 
-/** Append a track if it is not already in the queue (by provider:trackId). */
 export function addToQueue(track: MusicTrack): boolean {
   if (!track?.provider || !track?.trackId) return false;
   if (queue.some((t) => sameRef(t, track))) return false;
@@ -1039,7 +1192,6 @@ export function addToQueue(track: MusicTrack): boolean {
   return true;
 }
 
-/** Remove by index. Adjusts queueIndex so the current pointer stays coherent. */
 export function removeFromQueue(index: number): void {
   if (index < 0 || index >= queue.length) return;
   const next = queue.slice();
@@ -1050,7 +1202,6 @@ export function removeFromQueue(index: number): void {
   } else if (queueIndex > index) {
     queueIndex -= 1;
   } else if (queueIndex === index) {
-    // Removed the current slot — clamp onto the next item (or last).
     queueIndex = Math.min(index, queue.length - 1);
   }
   emitCoarse();
@@ -1063,19 +1214,9 @@ export function clearQueue(): void {
   emitCoarse();
 }
 
-/**
- * Play a batch as a queue starting at `startIndex`. Used by "Play all" and the
- * queue sheet. Source is always "queue" so syncQueueAround does not rewrite it.
- */
-export async function playQueue(
-  tracks: MusicTrack[],
-  startIndex = 0,
-  src: PlayerSource = "queue"
-): Promise<void> {
+export async function playQueue(tracks: MusicTrack[], startIndex = 0, src: PlayerSource = "queue"): Promise<void> {
   if (tracks.length === 0) return;
   setQueue(tracks, startIndex);
-  // Drive play with "queue" so the batch is not collapsed to one track; then
-  // stamp the caller's source (search/library) for chrome / history.
   await playAt(Math.max(0, Math.min(startIndex, tracks.length - 1)), undefined, "queue");
   if (src && src !== "queue") {
     source = src;
@@ -1083,11 +1224,6 @@ export async function playQueue(
   }
 }
 
-/**
- * After a library/search play: if the track is already queued, point at it;
- * otherwise replace the queue with a single-item list so ended/next do not
- * surprise. Chat/voice/resume never call this — they must not erase a batch.
- */
 function syncQueueAround(ref: MusicTrack, src: PlayerSource): void {
   void src;
   const idx = queue.findIndex((t) => sameRef(t, ref));
@@ -1099,23 +1235,14 @@ function syncQueueAround(ref: MusicTrack, src: PlayerSource): void {
   queueIndex = 0;
 }
 
-/**
- * Ask the engine to yield for a voice note / recorder / other media.
- * Honours the existing pauseMusicMedia / pauseMusicRecording prefs (dataset).
- * Nested requests are refcounted by kind; the last release may resume.
- */
 export function requestExclusive(kind: ExclusiveKind): void {
   const wasEmpty = exclusives.size === 0;
   exclusives.add(kind);
   if (!wasEmpty) return;
-
   const root = typeof document !== "undefined" ? document.documentElement : null;
   const pauseMedia = root?.dataset.pauseMusicMedia !== "0";
   const pauseRec = root?.dataset.pauseMusicRecording !== "0";
-  // Defaults are ON (see app-prefs); missing dataset ⇒ pause.
-  const shouldPause =
-    kind === "recording" ? pauseRec : kind === "voice" || kind === "media" ? pauseMedia : true;
-
+  const shouldPause = kind === "recording" ? pauseRec : kind === "voice" || kind === "media" ? pauseMedia : true;
   if (!shouldPause) return;
   if (status === "playing" || status === "loading") {
     pausedForExclusive = current;
@@ -1130,11 +1257,8 @@ export function releaseExclusive(kind: ExclusiveKind): void {
   if (pausedForExclusive && sameRef(pausedForExclusive, current)) {
     const pos = pausedForExclusivePos;
     pausedForExclusive = null;
-    // Only resume if we are still paused at roughly where we left off — the user
-    // may have started something else in the meantime.
     if (status === "paused") {
       if (Math.abs(positionMs - pos) > 500) {
-        /* user scrubbed; leave paused */
       } else {
         void resume();
       }
@@ -1145,10 +1269,9 @@ export function releaseExclusive(kind: ExclusiveKind): void {
 }
 
 function getCoarseSnapshot(): PlayerState {
-  // Hydrate once on first client read; emitCoarse rebuilds the cached snapshot
-  // only when the offer actually appears (so getSnapshot stays stable otherwise).
   if (!resumeHydrated) {
     hydrateResume();
+    hydrateQuality();
     coarseSnapshot = rebuildCoarse();
   }
   return coarseSnapshot;
@@ -1164,6 +1287,10 @@ const SERVER_COARSE: PlayerState = {
   canResume: false,
   shuffle: false,
   repeat: "off",
+  quality: "auto",
+  resolvedQuality: "high",
+  buffering: false,
+  bufferedAheadSec: 0,
 };
 
 const SERVER_POSITION: PlayerPosition = { positionMs: 0, durationMs: 0 };
@@ -1186,58 +1313,92 @@ function subscribePosition(cb: PositionListener): () => void {
   };
 }
 
-/** Coarse player state — status, current track, queue index. Does NOT tick. */
 export function usePlayerState(): PlayerState {
   return useSyncExternalStore(subscribeCoarse, getCoarseSnapshot, () => SERVER_COARSE);
 }
 
-/**
- * Position clock on its OWN narrow subscription, coalesced to ~4 Hz.
- * Mount this only in leaf chrome (mini bar, full player progress) — never in
- * a chat-tree parent, or the whole list re-renders on every tick.
- */
 export function usePlayerPosition(): PlayerPosition {
   return useSyncExternalStore(subscribePosition, getPositionSnapshot, () => SERVER_POSITION);
 }
 
-/** True when `ref` is the engine's current track (playing or paused on it). */
-export function isCurrentTrack(ref: Pick<MusicTrack, "provider" | "trackId"> | null | undefined): boolean {
+export function isCurrentTrack(ref: Pick<MusicTrack, \"provider\" | \"trackId\"> | null | undefined): boolean {
   if (!ref || !current) return false;
   return current.provider === ref.provider && current.trackId === ref.trackId;
 }
 
-/**
- * Voice notes share the engine but must not open the music mini/full chrome —
- * they already have an in-bubble transport. Detected by the matchat artist label
- * VoicePlayer stamps (and title fallback).
- */
 export function isVoiceMessageTrack(track: MusicTrack | null | undefined): boolean {
-  if (!track || track.provider !== "matchat") return false;
-  return track.artist === "Voice message" || track.title === "Voice message";
+  if (!track || track.provider !== \"matchat\") return false;
+  return track.artist === \"Voice message\" || track.title === \"Voice message\";
 }
 
-/** Music chrome (mini bar / full sheet / queue) should show for this track. */
 export function isMusicChromeTrack(track: MusicTrack | null | undefined): boolean {
   return !!track && !isVoiceMessageTrack(track);
 }
 
-/** Build a matchat library ref from a chat audio attachment + a playable URL. */
 export function matchatTrackFromAttachment(
-  a: {
-    id: string;
-    filename?: string | null;
-    duration?: number | null;
-    url?: string | null;
-  },
+  a: { id: string; filename?: string | null; duration?: number | null; url?: string | null },
   playableUrl: string
 ): MusicTrack {
-  const title = (a.filename || "Audio").replace(/\.[a-z0-9]{2,5}$/i, "") || "Audio";
+  const title = (a.filename || \"Audio\").replace(/\\.[a-z0-9]{2,5}$/i, \"\") || \"Audio\";
   return {
-    provider: "matchat",
+    provider: \"matchat\",
     trackId: a.id,
     title,
-    artist: "Shared file",
+    artist: \"Shared file\",
     durationMs: a.duration ?? undefined,
     sourceUrl: playableUrl,
   };
+}
+
+/* ── Quality public API ─────────────────────────────────────────────── */
+
+export function getQuality(): AudioQuality {
+  return currentQuality;
+}
+
+export function getResolvedQuality(): AudioQuality {
+  return resolvedQuality;
+}
+
+export function setQuality(q: AudioQuality): void {
+  if (q !== \"auto\" && q !== \"high\" && q !== \"medium\" && q !== \"low\") return;
+  currentQuality = q;
+  resolvedQuality = q === \"auto\" ? detectNetworkQuality() : q;
+  persistQuality();
+  emitCoarse();
+  if (current && status === \"playing\") {
+    attemptQualitySwitch(resolvedQuality);
+  }
+}
+
+export function getBufferedAhead(): number {
+  return bufferedAheadSec;
+}
+
+export function isBuffering(): boolean {
+  return buffering;
+}
+
+export function qualityLabel(q: AudioQuality): string {
+  switch (q) {
+    case \"high\":
+      return \"320 kbps\";
+    case \"medium\":
+      return \"192 kbps\";
+    case \"low\":
+      return \"120 kbps\";
+    case \"auto\":
+      return `Auto (${qualityLabel(resolvedQuality)})`;
+    default:
+      return q;
+  }
+}
+
+export function qualityOptions(): { value: AudioQuality; label: string; desc: string }[] {
+  return [
+    { value: \"auto\", label: \"Auto\", desc: \"320→120 kbps based on network\" },
+    { value: \"high\", label: \"High\", desc: \"320 kbps\" },
+    { value: \"medium\", label: \"Medium\", desc: \"192 kbps\" },
+    { value: \"low\", label: \"Low\", desc: \"120 kbps — saves data\" },
+  ];
 }

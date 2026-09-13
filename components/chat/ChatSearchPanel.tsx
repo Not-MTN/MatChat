@@ -123,7 +123,7 @@ export function ChatSearchPanel({
             ref={inputRef}
             value={term}
             onChange={(e) => setTerm(e.target.value)}
-            placeholder="Search in this chat"
+            dir="auto" placeholder="Search in this chat"
             aria-label="Search in this chat"
             className="w-full bg-transparent text-[14px] text-ink placeholder:text-fog"
           />

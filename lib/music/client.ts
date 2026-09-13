@@ -84,7 +84,7 @@ export function usePlayHistory() {
     staleTime: 0,
     queryFn: () =>
       json<{ items: Array<{ id: string; track: MusicTrack; playedAt: string }> }>(
-        "/api/music/history?limit=40"
+        "/api/music/history?limit=100"
       ),
   });
 }
@@ -152,7 +152,7 @@ export function useCatalogBrowse(enabled = true) {
     queryKey: musicKeys.catalog(""),
     enabled,
     staleTime: 60 * 1000,
-    queryFn: () => json<{ items: CatalogSong[] }>("/api/music/songs?limit=60"),
+    queryFn: () => json<{ items: CatalogSong[] }>("/api/music/songs?limit=200"),
   });
 }
 
@@ -206,6 +206,18 @@ export function useCreateSong() {
       json<{ song: CatalogSong }>("/api/music/songs", {
         method: "POST",
         body: JSON.stringify(input),
+      }),
+    onSuccess: () => invalidateCatalog(qc),
+  });
+}
+
+export function useCreateSongsBatch() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (inputs: Record<string, unknown>[]) =>
+      json<{ songs: CatalogSong[]; errors: { index: number; error: string }[] }>("/api/music/songs/batch", {
+        method: "POST",
+        body: JSON.stringify({ songs: inputs }),
       }),
     onSuccess: () => invalidateCatalog(qc),
   });

@@ -260,7 +260,7 @@ export function AttachmentComposer({
           maxLength={MAX_MESSAGE_LENGTH}
           aria-label="Caption"
           autoFocus
-          className="mc-chat-text min-w-0 flex-1 rounded-2xl bg-panel-2 px-3.5 py-2.5 text-ink placeholder:text-fog focus:outline-none focus:ring-2 focus:ring-accent/60"
+          dir="auto" className="mc-chat-text min-w-0 flex-1 rounded-2xl bg-panel-2 px-3.5 py-2.5 text-ink placeholder:text-fog focus:outline-none focus:ring-2 focus:ring-accent/60"
         />
         <button
           onClick={onSend}

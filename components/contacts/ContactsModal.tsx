@@ -346,7 +346,7 @@ function FindPeople({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by name or @username"
+            dir="auto" placeholder="Search by name or @username"
             autoFocus
             className="w-full bg-transparent text-[15px] text-ink placeholder:text-fog"
             aria-label="Search people to add"

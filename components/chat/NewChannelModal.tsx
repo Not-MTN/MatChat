@@ -93,11 +93,11 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
       <div className="flex-1 overflow-y-auto p-4">
         <label className="mb-3 block">
           <span className="mb-1.5 block text-xs font-medium text-mist">Channel name</span>
-          <input value={name} onChange={(e) => setName(e.target.value.slice(0, MAX_GROUP_NAME))} placeholder="e.g. Daily tech digest" autoFocus className="mc-input" />
+          <input value={name} onChange={(e) => setName(e.target.value.slice(0, MAX_GROUP_NAME))} dir="auto" placeholder="e.g. Daily tech digest" autoFocus className="mc-input" />
         </label>
         <label className="mb-4 block">
           <span className="mb-1.5 block text-xs font-medium text-mist">Description (optional)</span>
-          <textarea value={description} onChange={(e) => setDescription(e.target.value.slice(0, 200))} rows={2} placeholder="What's this channel about?" className="mc-textarea resize-none" />
+          <textarea value={description} onChange={(e) => setDescription(e.target.value.slice(0, 200))} rows={2} dir="auto" placeholder="What's this channel about?" className="mc-textarea resize-none" />
         </label>
 
         <div className="mb-1 px-1 text-[11px] font-medium uppercase tracking-wide text-fog">Broadcasts — only you can post</div>

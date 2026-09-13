@@ -173,7 +173,7 @@ export function ShareTrackToChat({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search chats…"
+              dir="auto" placeholder="Search chats…"
               aria-label="Search chats"
               className="mc-input w-full"
               autoFocus

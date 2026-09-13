@@ -11,24 +11,17 @@ import {
   usePlayerState,
   acceptResume,
   dismissResume,
+  qualityLabel,
   type MusicTrack,
 } from "@/lib/player";
 import { formatDuration } from "@/components/chat/uploads";
 
-/**
- * Bottom strip of the main pane (desktop) / above the composer (mobile).
- *
- * Subscribes to BOTH the coarse state and the position clock — it is a leaf, so
- * the 4 Hz tick stops here and never walks the chat tree. Tapping the body opens
- * the full player; the play/pause button drives the singleton directly.
- */
 export function MiniPlayerBar({
   onOpenFull,
   onShare,
   onOpenQueue,
 }: {
   onOpenFull: () => void;
-  /** Opens "Share track to…" for the current track (Phase 4 polish). */
   onShare?: (track: MusicTrack) => void;
   onOpenQueue?: () => void;
 }) {
@@ -38,7 +31,7 @@ export function MiniPlayerBar({
   const scrubbing = useRef(false);
 
   const track = state.current;
-  const dur = (durationMs || track?.durationMs || 0);
+  const dur = durationMs || track?.durationMs || 0;
   const scrubTo = useCallback(
     (clientX: number) => {
       const el = barRef.current;
@@ -50,7 +43,6 @@ export function MiniPlayerBar({
     [dur]
   );
 
-  // Resume affordance after a reload — NEVER autoplays (browser policy + honesty).
   if (state.canResume && !state.current) {
     return <ResumeStrip />;
   }
@@ -64,10 +56,8 @@ export function MiniPlayerBar({
     <div
       className="pointer-events-auto relative z-30 border-t border-line/60 bg-panel/80 backdrop-blur-2xl"
       data-mini-player=""
-      // Larger hit area on phones; safe-area is applied by the bridge wrapper.
       style={{ minHeight: 56 }}
     >
-      {/* Scrubbable progress — taller hit target on touch devices. */}
       <div
         ref={barRef}
         role="slider"
@@ -83,9 +73,7 @@ export function MiniPlayerBar({
           scrubbing.current = true;
           try {
             (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-          } catch {
-            /* older browsers */
-          }
+          } catch {}
           scrubTo(e.clientX);
         }}
         onPointerMove={(e) => {
@@ -129,12 +117,10 @@ export function MiniPlayerBar({
             <span className="block truncate text-[13px] font-semibold text-ink">{track.title}</span>
             <span className="block truncate text-[11px] text-mist">
               {track.artist}
-              {dur > 0
-                ? ` · ${formatDuration(positionMs)} / ${formatDuration(dur)}`
-                : positionMs > 0
-                  ? ` · ${formatDuration(positionMs)}`
-                  : ""}
+              {dur > 0 ? ` · ${formatDuration(positionMs)} / ${formatDuration(dur)}` : positionMs > 0 ? ` · ${formatDuration(positionMs)}` : ""}
               {state.error ? " · can't play" : ""}
+              {state.buffering ? " · buffering…" : state.bufferedAheadSec > 1 ? ` · ${Math.round(state.bufferedAheadSec)}s ahead` : ""}
+              {state.resolvedQuality ? ` · ${qualityLabel(state.resolvedQuality)}` : ""}
             </span>
           </span>
         </button>
@@ -180,16 +166,13 @@ export function MiniPlayerBar({
             else void resume();
           }}
           onContextMenu={(e) => {
-            // Long-press / right-click stops and clears the strip.
             e.preventDefault();
             stop();
           }}
           aria-label={playing ? "Pause" : "Play"}
           title="Right-click or long-press to stop"
           onPointerDown={() => unlockAudio()}
-          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md transition-all hover:scale-105 active:scale-95 sm:h-9 sm:w-9 ${
-            playing ? "glow-accent" : ""
-          }`}
+          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md transition-all hover:scale-105 active:scale-95 sm:h-9 sm:w-9 ${playing ? "glow-accent" : ""}`}
         >
           {state.status === "loading" ? <SpinnerGlyph /> : playing ? <PauseGlyph /> : <PlayGlyph />}
         </button>
@@ -200,7 +183,6 @@ export function MiniPlayerBar({
 
 function ResumeStrip() {
   const state = usePlayerState();
-  // Re-read via state so dismiss/accept re-render; the offer lives on the engine.
   if (!state.canResume) return null;
   return (
     <div
@@ -236,9 +218,6 @@ export function Artwork({
   size: number;
   className?: string;
 }) {
-  // Provider CDNs can be unreachable (offline dev, blocked egress) — fall back
-  // to a glyph tile instead of a broken-image icon. Broken-URL state resets via
-  // the img key when the track (or URL) changes; onError is the only setter.
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
   const url = track.artworkUrl;
   const broken = !!url && brokenUrl === url;

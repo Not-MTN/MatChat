@@ -110,7 +110,7 @@ export function ForwardModal({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search chats"
+            dir="auto" placeholder="Search chats"
             aria-label="Search chats to forward to"
             className="w-full rounded-xl bg-panel-2 px-3.5 py-2.5 text-[15px] text-ink placeholder:text-fog transition-shadow focus:outline-none focus:ring-2 focus:ring-accent/40 focus:shadow-sm"
           />

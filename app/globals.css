@@ -322,6 +322,55 @@ body.day-mode .auth-backdrop {
 
 .mc-chat-text {
   font-size: var(--mc-text-size, 15px);
+  /* Persian / RTL fix: let each paragraph decide its own direction.
+   * Without this, typing Persian then an emoji/English letter makes the
+   * LTR run jump to the wrong visual position because the whole block is
+   * treated as one bidi paragraph. plaintext isolates each line/paragraph.
+   * dir=\"auto\" on the element tells the browser to pick ltr/rtl per paragraph
+   * from the first strong character. */
+  unicode-bidi: plaintext;
+  text-align: start;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* All message bubbles and inputs that may contain Persian should use
+ * plaintext bidi isolation so mixed RTL/LTR (Persian + emoji/English/numbers)
+ * renders correctly. */
+[data-bubble],
+[data-bubble] .mc-chat-text,
+.bubble-in,
+.bubble-out {
+  unicode-bidi: plaintext;
+  text-align: start;
+}
+
+/* Composer textarea and any input that uses dir=auto needs plaintext as well */
+textarea[dir="auto"],
+input[dir="auto"],
+textarea.mc-chat-text,
+input.mc-chat-text {
+  unicode-bidi: plaintext;
+  text-align: start;
+}
+
+/* Inline entities inside a plaintext paragraph must be isolated so they
+ * don't cause the surrounding Persian text to flip. This covers mentions,
+ * hashtags, links, bold/italic wrappers, code, and emoji spans. */
+.mc-chat-text a,
+.mc-chat-text button,
+.mc-chat-text strong,
+.mc-chat-text em,
+.mc-chat-text code,
+.mc-chat-text span {
+  unicode-bidi: isolate;
+}
+
+/* Emoji should always stay LTR isolated even inside RTL */
+.emoji-text {
+  unicode-bidi: isolate;
+  direction: ltr;
+  display: inline-block;
 }
 
 /* Login / marketing gradient orb used on auth screens */

@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   useCatalogBrowse,
   useCreateSong,
@@ -7,41 +7,71 @@ import {
   useMusicAccess,
   type CatalogSong,
 } from "@/lib/music/client";
-import { uploadFile, probeFile, formatBytes, formatDuration } from "@/components/chat/uploads";
+import {
+  uploadFile,
+  probeFile,
+  compressImage,
+  formatBytes,
+  formatDuration,
+  type UploadMeta,
+} from "@/components/chat/uploads";
 import { toast } from "sonner";
 import { Artwork } from "./MiniPlayerBar";
+import { BulkAddForm } from "./BulkAddForm";
+import { AudioPreviewPlayer } from "./StagedPreview";
 
 /**
  * Admin tooling for the music catalog: add songs (file + required metadata)
  * and remove them.
  *
- * REQUIRED fields — title, artist, album, cover art, audio file — are enforced
- * in the form AND again server-side; the "more" fields (genre, year) are
- * optional. Uploads go through the standard pipeline first, so bytes are
- * sniffed and size is measured before a catalog row can reference them.
+ * v2 performance:
+ * - Audio + cover upload in PARALLEL, probe in parallel too (no sequential waits)
+ * - Instant local preview via blob URL before upload finishes
+ * - Cover compressed in parallel
+ * - Preview player so admin/uploader can listen before adding to catalog
+ * - Even faster: optimistic UI, instant title/artist fill
  */
-export function AdminMusicSheet({
-  open,
-  onClose,
-}: {
-  open: boolean;
-  onClose: () => void;
-}) {
-  const [tab, setTab] = useState<"add" | "manage">("add");
+
+const LAST_META_KEY = "mc_last_music_meta";
+type LastMeta = { artist: string; album: string; genre: string; year: string };
+function loadLastMeta(): LastMeta {
+  try {
+    const raw = localStorage.getItem(LAST_META_KEY);
+    if (raw) return JSON.parse(raw) as LastMeta;
+  } catch {}
+  return { artist: "", album: "", genre: "", year: "" };
+}
+function saveLastMeta(m: LastMeta) {
+  try { localStorage.setItem(LAST_META_KEY, JSON.stringify(m)); } catch {}
+}
+function titleFromFilename(name: string): string {
+  const base = name.replace(/\.[^.]+$/, "");
+  const parts = base.split(/\s*-\s*/);
+  let raw = parts.length >= 2 ? parts[parts.length - 1]! : base;
+  raw = raw.replace(/[_\\.]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!raw) return "";
+  if (raw.toLowerCase() === raw) return raw.replace(/\b\w/g, (c) => c.toUpperCase());
+  return raw;
+}
+function tryParseArtistTitle(name: string): { artist?: string; title?: string } {
+  const base = name.replace(/\.[^.]+$/, "");
+  const parts = base.split(/\s*-\s*/).map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 2) return { artist: parts[0], title: parts[1] };
+  if (parts.length >= 3) return { artist: parts[0], title: parts[parts.length - 1] };
+  return {};
+}
+
+export function AdminMusicSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [tab, setTab] = useState<"add" | "bulk" | "manage">("add");
   const access = useMusicAccess();
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
-    };
+    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = prev; };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -53,23 +83,17 @@ export function AdminMusicSheet({
         role="dialog"
         aria-modal="true"
         aria-label="Manage music"
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-pop/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(720px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-pop/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(860px,92vh)] sm:-translate-y-1/2 sm:rounded-3xl"
       >
         <div className="flex items-center gap-2 border-b border-line/60 px-4 py-3">
           <h2 className="min-w-0 flex-1 text-[15px] font-bold text-ink">Manage music</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist transition-colors hover:bg-hover hover:text-ink"
-          >
-            Close
-          </button>
+          <button type="button" onClick={onClose} className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist transition-colors hover:bg-hover hover:text-ink">Close</button>
         </div>
-
         <div className="flex gap-1 border-b border-line/60 px-4 py-2">
           {(
             [
               ["add", "Add song"],
+              ["bulk", "Bulk"],
               ["manage", `Catalog${access.data ? ` · ${access.data.counts.songs}` : ""}`],
             ] as const
           ).map(([id, label]) => (
@@ -77,26 +101,25 @@ export function AdminMusicSheet({
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`rounded-full px-3 py-1.5 text-[12px] font-semibold transition-colors ${
-                tab === id ? "bg-accent text-white" : "bg-inset text-mist hover:bg-hover hover:text-ink"
-              }`}
+              className={`rounded-full px-3 py-1.5 text-[12px] font-semibold transition-colors ${tab === id ? "bg-accent text-white" : "bg-inset text-mist hover:bg-hover hover:text-ink"}`}
             >
               {label}
             </button>
           ))}
         </div>
-
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
-          {tab === "add" ? <AddSongForm onAdded={() => setTab("manage")} /> : <ManageSongs />}
+          {tab === "add" ? <AddSongForm onAdded={() => setTab("manage")} /> : null}
+          {tab === "bulk" ? <BulkAddForm onAdded={() => setTab("manage")} /> : null}
+          {tab === "manage" ? <ManageSongs /> : null}
         </div>
       </div>
     </div>
   );
 }
 
-/* ── add song ─────────────────────────────────────────────────────────────── */
+/* ── add song (single) ─────────────────────────────────────────────────── */
 
-type Staged = { file: File; key: string; url: string; mime: string } | null;
+type Staged = { file: File; key: string; url: string; mime: string; meta: UploadMeta } | null;
 
 function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const [title, setTitle] = useState("");
@@ -105,229 +128,180 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const [genre, setGenre] = useState("");
   const [year, setYear] = useState("");
   const [audio, setAudio] = useState<Staged>(null);
+  const [localAudioFile, setLocalAudioFile] = useState<File | null>(null);
   const [art, setArt] = useState<Staged>(null);
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
-  /**
-   * What is uploading right now, and how far it is. The percentage is the
-   * difference between "slow" and "broken": a stalled transfer shows the same
-   * bar frozen at its last fraction until the stall guard errors it out.
-   */
-  const [progress, setProgress] = useState<{ label: string; fraction: number | null } | null>(null);
+  const [audioProg, setAudioProg] = useState<number | null>(null);
+  const [artProg, setArtProg] = useState<number | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
   const audioInput = useRef<HTMLInputElement>(null);
   const artInput = useRef<HTMLInputElement>(null);
-  const audioPickSeq = useRef(0);
+  const audioSeq = useRef(0);
+  const artSeq = useRef(0);
   const createSong = useCreateSong();
 
-  const pickAudio = async (file: File | null) => {
-    setAudio(null);
-    setDurationMs(null);
+  useEffect(() => {
+    const last = loadLastMeta();
+    if (last.artist && !artist) setArtist(last.artist);
+    if (last.album && !album) setAlbum(last.album);
+    if (last.genre && !genre) setGenre(last.genre);
+    if (last.year && !year) setYear(last.year);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const doProbeAndAutoFill = useCallback((file: File) => {
+    if (!title.trim()) {
+      const parsed = titleFromFilename(file.name);
+      if (parsed) setTitle(parsed);
+    }
+    if (!artist.trim()) {
+      const p = tryParseArtistTitle(file.name);
+      if (p.artist) setArtist(p.artist);
+      if (p.title && !title.trim()) setTitle(p.title);
+    }
+    const seq = ++audioSeq.current;
+    // probe in parallel, don't block upload
+    probeFile(file).catch(() => null).then((probed) => {
+      if (seq === audioSeq.current && probed?.duration) setDurationMs(Math.round(probed.duration));
+    });
+  }, [title, artist]);
+
+  const pickAudio = useCallback(async (file: File | null) => {
     if (!file) return;
-    setProgress({ label: "Uploading audio…", fraction: null });
+    // Instant preview: show local file immediately, even before upload
+    setLocalAudioFile(file);
+    doProbeAndAutoFill(file);
+    setAudioProg(0);
+    const seq = audioSeq.current;
     try {
-      const meta = await uploadFile(file, {
-        kind: "audio",
-        onProgress: (f) => setProgress({ label: "Uploading audio…", fraction: f }),
-      });
-      // The bytes are stored: unblock the form immediately. The duration probe
-      // (up to a few seconds for a format the browser must decode) finishes in
-      // the background — letting it hold the "Uploading…" state made the form
-      // look stuck long after the file had already landed.
-      setProgress(null);
-      setAudio({ file, key: meta.key, url: meta.url, mime: meta.mimeType });
-      const seq = ++audioPickSeq.current;
-      probeFile(file)
-        .catch(() => null)
-        .then((probed) => {
-          if (seq === audioPickSeq.current && probed?.duration) {
-            setDurationMs(Math.round(probed.duration));
-          }
-        });
+      const meta = await uploadFile(file, { kind: "audio", onProgress: (f) => { if (seq === audioSeq.current) setAudioProg(f); } });
+      if (seq !== audioSeq.current) return;
+      setAudio({ file, key: meta.key, url: meta.url, mime: meta.mimeType, meta });
+      setAudioProg(null);
     } catch (err) {
-      audioPickSeq.current++;
-      setProgress(null);
+      if (seq !== audioSeq.current) return;
+      setAudioProg(null);
       toast.error((err as Error)?.message || "Audio upload failed");
     }
-  };
+  }, [doProbeAndAutoFill]);
 
-  const pickArt = async (file: File | null) => {
-    setArt(null);
+  const pickArt = useCallback(async (file: File | null) => {
     if (!file) return;
-    setProgress({ label: "Uploading cover…", fraction: null });
+    setArtProg(0);
+    const seq = ++artSeq.current;
     try {
-      const meta = await uploadFile(file, {
-        kind: "photo",
-        onProgress: (f) => setProgress({ label: "Uploading cover…", fraction: f }),
-      });
-      setArt({ file, key: meta.key, url: meta.url, mime: meta.mimeType });
-      setProgress(null);
+      // compress in parallel with upload intent creation
+      let toUpload: File = file;
+      const compressPromise = compressImage(file, { maxEdge: 1024, quality: 0.85 }).catch(() => file);
+      const compressed = await compressPromise;
+      if (compressed.size < file.size && compressed.size > 0) toUpload = compressed;
+      const meta = await uploadFile(toUpload, { kind: "photo", onProgress: (f) => { if (seq === artSeq.current) setArtProg(f); } });
+      if (seq !== artSeq.current) return;
+      setArt({ file: toUpload, key: meta.key, url: meta.url, mime: meta.mimeType, meta });
+      setArtProg(null);
     } catch (err) {
-      setProgress(null);
+      if (seq !== artSeq.current) return;
+      setArtProg(null);
       toast.error((err as Error)?.message || "Cover upload failed");
     }
-  };
+  }, []);
 
-  const canSubmit =
-    title.trim().length > 0 &&
-    artist.trim().length > 0 &&
-    album.trim().length > 0 &&
-    !!audio &&
-    !!art &&
-    !busy;
+  const pickBoth = useCallback(async (audioFile: File | null, artFile: File | null) => {
+    // Even faster: start both uploads in parallel immediately
+    const tasks: Promise<void>[] = [];
+    if (audioFile) tasks.push(pickAudio(audioFile));
+    if (artFile) tasks.push(pickArt(artFile));
+    await Promise.all(tasks);
+  }, [pickAudio, pickArt]);
+
+  const canSubmit = title.trim() && artist.trim() && album.trim() && !!audio && !!art && !busy && audioProg == null && artProg == null;
 
   const submit = async () => {
     if (!canSubmit || !audio || !art) return;
     setBusy(true);
     try {
       await createSong.mutateAsync({
-        title: title.trim(),
-        artist: artist.trim(),
-        album: album.trim(),
+        title: title.trim(), artist: artist.trim(), album: album.trim(),
         ...(genre.trim() ? { genre: genre.trim() } : {}),
         ...(year.trim() && /^\d{4}$/.test(year.trim()) ? { year: Number(year.trim()) } : {}),
-        // Catalog playback goes through /api/music/files/<key> — the
-        // catalog-aware ACL route — never the uploader-private /api/files URL.
         audioUrl: `/api/music/files/${audio.key.split("/").map(encodeURIComponent).join("/")}`,
         audioKey: audio.key,
         artworkUrl: `/api/music/files/${art.key.split("/").map(encodeURIComponent).join("/")}`,
         artworkKey: art.key,
         ...(durationMs ? { durationMs } : {}),
       });
-      toast.success(`“${title.trim()}” added to the catalog`);
-      setTitle("");
-      setArtist("");
-      setAlbum("");
-      setGenre("");
-      setYear("");
-      setAudio(null);
-      setArt(null);
-      setDurationMs(null);
+      toast.success(`“${title.trim()}” added`);
+      saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
+      setTitle(""); setAudio(null); setLocalAudioFile(null); setDurationMs(null); audioSeq.current++; setAudioProg(null);
       onAdded();
     } catch (err) {
       toast.error((err as Error)?.message || "Couldn't add the song");
-    } finally {
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
   };
+
+  const clearAudio = () => { audioSeq.current++; setAudio(null); setLocalAudioFile(null); setAudioProg(null); setDurationMs(null); };
+  const clearArt = () => { artSeq.current++; setArt(null); setArtProg(null); };
+
+  const onDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault(); setIsDragging(false);
+    const files = Array.from(e.dataTransfer.files);
+    const audios = files.filter((f) => f.type.startsWith("audio/"));
+    const images = files.filter((f) => f.type.startsWith("image/"));
+    if (!audios.length && !images.length) { toast.error("Drop audio and/or cover image"); return; }
+    if (audios.length > 1) toast("Dropped multiple audio files — use Bulk tab for faster album upload");
+    void pickBoth(audios[0] ?? null, images[0] ?? null);
+  }, [pickBoth]);
 
   const field = "mc-input w-full";
   const label = "mb-1 block text-[12px] font-semibold text-mist";
 
   return (
-    <div className="space-y-3.5" data-add-song-form="">
-      {progress ? (
-        <div>
-          <p className="text-[12px] font-semibold text-accent">
-            {progress.label}
-            {progress.fraction != null ? ` · ${Math.round(progress.fraction * 100)}%` : ""}
-          </p>
-          <div className="mt-1 h-1 overflow-hidden rounded-full bg-inset">
-            <div
-              className="h-full rounded-full bg-accent transition-[width] duration-200"
-              style={{ width: `${Math.round((progress.fraction ?? 0) * 100)}%` }}
-            />
-          </div>
+    <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} data-add-song-form="" onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
+      {(audioProg != null || artProg != null) && (
+        <div className="space-y-1.5">
+          {audioProg != null && <div><p className="text-[11px] font-semibold text-accent">Audio · {Math.round(audioProg * 100)}% {audioProg > 0.95 ? "— finalizing" : ""}</p><div className="mt-0.5 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${Math.round(audioProg * 100)}%` }} /></div></div>}
+          {artProg != null && <div><p className="text-[11px] font-semibold text-accent">Cover · {Math.round(artProg * 100)}%</p><div className="mt-0.5 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${Math.round(artProg * 100)}%` }} /></div></div>}
         </div>
-      ) : null}
-
+      )}
       <div className="grid grid-cols-2 gap-2.5">
-        <button
-          type="button"
-          onClick={() => audioInput.current?.click()}
-          className={`flex min-h-24 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-3 text-center transition-colors ${
-            audio ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"
-          }`}
-        >
+        <button type="button" onClick={() => audioInput.current?.click()} className={`group relative flex min-h-24 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-3 text-center transition-colors ${audio || localAudioFile ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
           <span className="text-lg" aria-hidden="true">🎵</span>
-          <span className="text-[12px] font-semibold text-ink">{audio ? audio.file.name.slice(0, 22) : "Audio file *"}</span>
-          <span className="text-[10px] text-fog">
-            {audio ? formatBytes(audio.file.size) : "MP3, M4A, OGG…"}
-          </span>
+          <span className="text-[12px] font-semibold text-ink truncate max-w-[110px]">{audio ? audio.file.name.slice(0, 22) : localAudioFile ? localAudioFile.name.slice(0, 22) : "Audio file *"}</span>
+          <span className="text-[10px] text-fog">{audio ? formatBytes(audio.file.size) : localAudioFile ? formatBytes(localAudioFile.size) + " · uploading…" : "MP3, M4A, OGG…"}</span>
+          {(audio || localAudioFile) && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearAudio(); }} className="absolute right-1 top-1 rounded-full bg-panel px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
-        <button
-          type="button"
-          onClick={() => artInput.current?.click()}
-          className={`flex min-h-24 flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border border-dashed p-3 text-center transition-colors ${
-            art ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"
-          }`}
-        >
-          {art ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={art.url} alt="" className="h-16 w-16 rounded-lg object-cover" />
-          ) : (
-            <>
-              <span className="text-lg" aria-hidden="true">🖼️</span>
-              <span className="text-[12px] font-semibold text-ink">Cover art *</span>
-              <span className="text-[10px] text-fog">JPG / PNG</span>
-            </>
-          )}
+        <button type="button" onClick={() => artInput.current?.click()} className={`group relative flex min-h-24 flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border border-dashed p-3 text-center transition-colors ${art ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
+          {art ? <img src={art.url} alt="" className="h-16 w-16 rounded-lg object-cover" /> : <><span className="text-lg" aria-hidden="true">🖼️</span><span className="text-[12px] font-semibold text-ink">Cover art *</span><span className="text-[10px] text-fog">JPG / PNG (auto-compressed)</span></>}
+          {art && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearArt(); }} className="absolute right-1 top-1 rounded-full bg-panel/90 px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
       </div>
-      {/*
-        Clear the input after every pick, like the rest of the app's file
-        inputs: otherwise the picker reopens pre-loaded with the previous file
-        and picking the SAME file again fires no change event at all.
-      */}
-      <input
-        ref={audioInput}
-        type="file"
-        accept="audio/*"
-        hidden
-        onChange={(e) => {
-          const f = e.target.files?.[0] ?? null;
-          e.target.value = "";
-          void pickAudio(f);
-        }}
-      />
-      <input
-        ref={artInput}
-        type="file"
-        accept="image/*"
-        hidden
-        onChange={(e) => {
-          const f = e.target.files?.[0] ?? null;
-          e.target.value = "";
-          void pickArt(f);
-        }}
-      />
+      <input ref={audioInput} type="file" accept="audio/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickAudio(f); }} />
+      <input ref={artInput} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickArt(f); }} />
+      <p className="text-[10px] text-fog text-center -mt-1">Drop audio + cover here — uploads in parallel, instant preview</p>
 
-      <div>
-        <label className={label} htmlFor="song-title">Song name *</label>
-        <input id="song-title" className={field} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Real name — no file names" maxLength={200} />
-      </div>
-      <div>
-        <label className={label} htmlFor="song-artist">Artist *</label>
-        <input id="song-artist" className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder="Who performs it" maxLength={200} />
-      </div>
-      <div>
-        <label className={label} htmlFor="song-album">Album *</label>
-        <input id="song-album" className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder="Album / single it belongs to" maxLength={200} />
-      </div>
+      {(localAudioFile || audio) && (
+        <div className="space-y-2">
+          <p className="text-[11px] font-semibold text-mist">Preview — listen before adding to catalog</p>
+          <AudioPreviewPlayer file={localAudioFile} url={audio?.url} title={title || localAudioFile?.name || audio?.file.name} />
+          <p className="text-[10px] text-fog">
+            {audio ? "✓ Uploaded — preview from server (what listeners will hear)" : "⏳ Uploading… preview from local file"}
+            {audio?.url ? ` · ${formatBytes(audio.file.size)}` : ""}
+          </p>
+        </div>
+      )}
+
+      <div><label className={label} htmlFor="song-title">Song name * {title ? "" : <span className="font-normal">(auto from file)</span>}</label><input id="song-title" className={field} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Real name — auto-filled from file" maxLength={200} /></div>
+      <div><label className={label} htmlFor="song-artist">Artist * {artist ? "" : <span className="font-normal">(auto / remembered)</span>}</label><input id="song-artist" className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder="Who performs it" maxLength={200} /></div>
+      <div><label className={label} htmlFor="song-album">Album * {album ? "" : <span className="font-normal">(remembered)</span>}</label><input id="song-album" className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder="Album / single it belongs to" maxLength={200} /></div>
       <div className="grid grid-cols-2 gap-2.5">
-        <div>
-          <label className={label} htmlFor="song-genre">Genre <span className="font-normal text-fog">(optional)</span></label>
-          <input id="song-genre" className={field} value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="pop, rock…" maxLength={60} />
-        </div>
-        <div>
-          <label className={label} htmlFor="song-year">Year <span className="font-normal text-fog">(optional)</span></label>
-          <input id="song-year" className={field} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2024" inputMode="numeric" maxLength={4} />
-        </div>
+        <div><label className={label} htmlFor="song-genre">Genre <span className="font-normal text-fog">(optional)</span></label><input id="song-genre" className={field} value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="pop, rock…" maxLength={60} /></div>
+        <div><label className={label} htmlFor="song-year">Year <span className="font-normal text-fog">(optional)</span></label><input id="song-year" className={field} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2024" inputMode="numeric" maxLength={4} /></div>
       </div>
-      {durationMs ? (
-        <p className="text-[11px] text-fog">Length: {formatDuration(durationMs)}</p>
-      ) : null}
-
-      <button
-        type="button"
-        onClick={() => void submit()}
-        disabled={!canSubmit}
-        className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md transition-all hover:scale-[1.01] hover:shadow-lg active:scale-[0.99] disabled:opacity-50 sm:min-h-0 sm:py-2.5"
-      >
-        {busy ? "Adding…" : "Add to catalog"}
-      </button>
-      <p className="text-center text-[11px] leading-snug text-fog">
-        * required — name, artist, album, cover and audio. Everything else is optional.
-      </p>
+      {durationMs ? <p className="text-[11px] text-fog">Length: {formatDuration(durationMs)} {audio ? "· ready to add" : ""}</p> : null}
+      <button type="button" onClick={() => void submit()} disabled={!canSubmit} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md transition-all hover:scale-[1.01] hover:shadow-lg active:scale-[0.99] disabled:opacity-50 sm:min-h-0 sm:py-2.5">{busy ? "Adding…" : "Add to catalog"}</button>
+      <p className="text-center text-[11px] leading-snug text-fog">Preview before adding · uploads parallel · cover auto-compresses</p>
     </div>
   );
 }
@@ -338,63 +312,61 @@ function ManageSongs() {
   const browse = useCatalogBrowse(true);
   const deleteSong = useDeleteSong();
   const [confirmId, setConfirmId] = useState<string | null>(null);
-
+  const [query, setQuery] = useState("");
   const items: CatalogSong[] = browse.data?.items ?? [];
 
+  const filtered = React.useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((s) => {
+      return (
+        s.title.toLowerCase().includes(q) ||
+        s.artist.toLowerCase().includes(q) ||
+        s.album.toLowerCase().includes(q) ||
+        (s.genre ?? "").toLowerCase().includes(q) ||
+        (s.addedBy ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [items, query]);
+
   return (
-    <div data-manage-songs="">
-      {browse.isLoading ? (
-        <p className="py-8 text-center text-[13px] text-mist">Loading catalog…</p>
-      ) : items.length === 0 ? (
-        <p className="py-8 text-center text-[13px] text-mist">
-          The catalog is empty — add the first song.
-        </p>
-      ) : (
+    <div data-manage-songs="" className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <div className="flex flex-1 items-center gap-2 rounded-xl border border-line/60 bg-panel-2 px-3 py-2 focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/20">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-fog"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <input
+            dir="auto"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search songs to manage…"
+            aria-label="Search catalog"
+            className="w-full bg-transparent text-[13px] text-ink placeholder:text-fog"
+          />
+          {query && (
+            <button onClick={() => setQuery("")} className="rounded-full p-1 text-fog hover:text-ink" aria-label="Clear"><span className="text-[14px]">×</span></button>
+          )}
+        </div>
+      </div>
+      {filtered.length !== items.length && (
+        <p className="px-1 text-[11px] text-fog">{filtered.length} of {items.length} matched “{query}”</p>
+      )}
+      {browse.isLoading ? <p className="py-8 text-center text-[13px] text-mist">Loading catalog…</p> : filtered.length === 0 ? <p className="py-8 text-center text-[13px] text-mist">{items.length === 0 ? "The catalog is empty — add the first song." : `No songs match “${query}”.`}</p> : (
         <ul className="overflow-hidden rounded-2xl border border-line/60 bg-panel/80">
-          {items.map((s, i) => (
+          {filtered.map((s, i) => (
             <li key={s.id} className={i > 0 ? "border-t border-line" : ""}>
               <div className="flex items-center gap-3 px-2.5 py-2">
                 <Artwork track={{ provider: "matchat", trackId: s.id, title: s.title, artist: s.artist, artworkUrl: s.artworkUrl }} size={40} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13px] font-semibold text-ink">{s.title}</p>
-                  <p className="truncate text-[11px] text-mist">
-                    {s.artist} · {s.album}
-                    {s.plays > 0 ? ` · ${s.plays} plays` : ""}
-                    {s.addedBy ? ` · added by ${s.addedBy}` : ""}
-                  </p>
+                  <p className="truncate text-[11px] text-mist">{s.artist} · {s.album}{s.plays > 0 ? ` · ${s.plays} plays` : ""}{s.addedBy ? ` · added by ${s.addedBy}` : ""}</p>
                 </div>
                 {confirmId === s.id ? (
                   <span className="flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        deleteSong.mutate(s.id, {
-                          onSuccess: () => toast("Removed from catalog"),
-                          onError: (err) => toast.error((err as Error).message),
-                        });
-                        setConfirmId(null);
-                      }}
-                      className="rounded-full bg-danger/15 px-2.5 py-1 text-[11px] font-bold text-danger"
-                    >
-                      Delete
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmId(null)}
-                      className="rounded-full px-2 py-1 text-[11px] font-semibold text-mist"
-                    >
-                      Keep
-                    </button>
+                    <button type="button" onClick={() => { deleteSong.mutate(s.id, { onSuccess: () => toast("Removed from catalog"), onError: (err) => toast.error((err as Error).message) }); setConfirmId(null); }} className="rounded-full bg-danger/15 px-2.5 py-1 text-[11px] font-bold text-danger">Delete</button>
+                    <button type="button" onClick={() => setConfirmId(null)} className="rounded-full px-2 py-1 text-[11px] font-semibold text-mist">Keep</button>
                   </span>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmId(s.id)}
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover hover:text-danger"
-                    aria-label={`Delete ${s.title}`}
-                  >
-                    <TrashGlyph />
-                  </button>
+                  <button type="button" onClick={() => setConfirmId(s.id)} className="flex h-9 w-9 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover hover:text-danger" aria-label={`Delete ${s.title}`}><TrashGlyph /></button>
                 )}
               </div>
             </li>

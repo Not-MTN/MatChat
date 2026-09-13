@@ -46,7 +46,7 @@ export type PlaylistSummary = {
 
 export type PlaylistDetail = PlaylistSummary & { songs: CatalogSong[] };
 
-const MAX_CATALOG_PAGE = 100;
+const MAX_CATALOG_PAGE = 1000;
 
 function clean(value: string, max: number): string {
   return value.replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, max);

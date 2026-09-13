@@ -1882,6 +1882,7 @@ export function ChatWindow({
 
           <textarea
             ref={inputRef}
+            dir="auto"
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value);

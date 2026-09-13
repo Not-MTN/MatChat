@@ -727,32 +727,90 @@ function LibraryTab({
   const allSongs: CatalogSong[] = browse.data?.items ?? [];
   const pls = playlists.data?.items ?? [];
 
+  // --- caps & view-all toggles ---
+  const [showAllSongs, setShowAllSongs] = useState(false);
+  const [showAllAlbums, setShowAllAlbums] = useState(false);
+  const [showAllRecent, setShowAllRecent] = useState(false);
+  const [showAllPlaylists, setShowAllPlaylists] = useState(false);
+  const [showAllLiked, setShowAllLiked] = useState(false);
+
+  // Albums derived from allSongs
+  const albums = useMemo(() => {
+    const map = new Map<string, { name: string; artist: string; songs: CatalogSong[]; coverUrl: string | null; latestAt: number }>();
+    for (const s of allSongs) {
+      const key = s.album.trim().toLowerCase();
+      if (!key) continue;
+      const existing = map.get(key);
+      const ts = new Date(s.createdAt).getTime();
+      if (!existing) {
+        map.set(key, { name: s.album.trim(), artist: s.artist.trim(), songs: [s], coverUrl: s.artworkUrl ?? null, latestAt: ts });
+      } else {
+        existing.songs.push(s);
+        if (ts > existing.latestAt) {
+          existing.latestAt = ts;
+          existing.coverUrl = s.artworkUrl ?? existing.coverUrl;
+        }
+      }
+    }
+    const list = Array.from(map.values()).map((a) => ({
+      ...a,
+      songs: a.songs.sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime()),
+      count: a.songs.length,
+    }));
+    list.sort((a, b) => b.latestAt - a.latestAt);
+    return list;
+  }, [allSongs]);
+
+  const SONGS_CAP = 20;
+  const ALBUMS_CAP = 5;
+  const RECENT_CAP = 10;
+  const PLAYLISTS_CAP = 5;
+  const LIKED_CAP = 20;
+
+  const visibleSongs = showAllSongs ? allSongs : allSongs.slice(0, SONGS_CAP);
+  const visibleAlbums = showAllAlbums ? albums : albums.slice(0, ALBUMS_CAP);
+  const visiblePlaylists = showAllPlaylists ? pls : pls.slice(0, PLAYLISTS_CAP);
+  const historyItems = history.data?.items ?? [];
+  const visibleHistory = showAllRecent ? historyItems : historyItems.slice(0, RECENT_CAP);
+  const visibleLiked = showAllLiked ? liked : liked.slice(0, LIKED_CAP);
+
   return (
     <div
       className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
-      style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
+      style={{ paddingTop: 'var(--mc-mini-player-h, 0px)', paddingBottom: '6rem' } as React.CSSProperties}
     >
       {/* Playlists */}
       <div className="mb-2 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">Playlists</h3>
-        {isAdmin ? (
-          <button
-            type="button"
-            onClick={onNewPlaylist}
-            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
-          >
-            + New
-          </button>
-        ) : null}
+        <h3 className="text-[15px] font-bold text-ink">Playlists {pls.length > 0 ? <span className="ml-1 text-[12px] font-medium text-fog">({pls.length})</span> : null}</h3>
+        <div className="flex items-center gap-1">
+          {pls.length > PLAYLISTS_CAP && (
+            <button
+              type="button"
+              onClick={() => setShowAllPlaylists((v) => !v)}
+              className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+            >
+              {showAllPlaylists ? 'Show less' : `View all (${pls.length})`}
+            </button>
+          )}
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={onNewPlaylist}
+              className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+            >
+              + New
+            </button>
+          ) : null}
+        </div>
       </div>
       {playlists.isLoading ? (
         <Quiet>Loading…</Quiet>
       ) : pls.length === 0 ? (
-        <EmptyHint icon={<ListGlyph />} text="No playlists yet." action={isAdmin ? { label: "Create one", onClick: onNewPlaylist } : undefined} />
+        <EmptyHint icon={<ListGlyph />} text="No playlists yet." action={isAdmin ? { label: 'Create one', onClick: onNewPlaylist } : undefined} />
       ) : (
         <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
-          {pls.map((p, i) => (
-            <li key={p.id} className={i > 0 ? "border-t border-line" : ""}>
+          {visiblePlaylists.map((p, i) => (
+            <li key={p.id} className={i > 0 ? 'border-t border-line' : ''}>
               <button
                 type="button"
                 onClick={() => onOpenPlaylist(p.id)}
@@ -769,8 +827,8 @@ function LibraryTab({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14px] font-semibold text-ink">{p.title}</span>
                   <span className="block truncate text-[11px] text-mist">
-                    {p.songCount} song{p.songCount === 1 ? "" : "s"}{p.origin === "ai" ? " · AI" : ""}
-                    {p.createdByLabel ? ` · by ${p.createdByLabel}` : ""}
+                    {p.songCount} song{p.songCount === 1 ? '' : 's'}{p.origin === 'ai' ? ' · AI' : ''}
+                    {p.createdByLabel ? ` · by ${p.createdByLabel}` : ''}
                   </span>
                 </span>
                 <ChevronGlyph />
@@ -780,92 +838,183 @@ function LibraryTab({
         </ul>
       )}
 
-      {/* All songs */}
+      {/* Albums */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">All songs</h3>
-        {allSongs.length > 1 ? (
-          <button
-            type="button"
-            onClick={() => {
-              unlockAudio();
-              void playMusicBatch(allSongs.map(songToTrack), 0, "library");
-            }}
-            data-play-all=""
-            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
-          >
-            Play all
-          </button>
-        ) : null}
+        <h3 className="text-[15px] font-bold text-ink">Albums {albums.length > 0 ? <span className="ml-1 text-[12px] font-medium text-fog">({albums.length})</span> : null}</h3>
+        <div className="flex items-center gap-1">
+          {albums.length > ALBUMS_CAP && (
+            <button
+              type="button"
+              onClick={() => setShowAllAlbums((v) => !v)}
+              className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+            >
+              {showAllAlbums ? 'Show less' : `View all (${albums.length})`}
+            </button>
+          )}
+        </div>
+      </div>
+      {browse.isLoading ? (
+        <Quiet>Loading…</Quiet>
+      ) : albums.length === 0 ? (
+        <EmptyHint icon={<MusicGlyph size={22} />} text="No albums yet — albums are grouped from song metadata." />
+      ) : (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {visibleAlbums.map((al) => (
+            <button
+              key={al.name.toLowerCase()}
+              type="button"
+              onClick={() => {
+                unlockAudio();
+                void playMusicBatch(al.songs.map((s) => songToTrack(s)), 0, 'library');
+              }}
+              className="music-tile-hover group flex flex-col overflow-hidden rounded-2xl border border-line bg-panel text-left"
+            >
+              <span className="relative block aspect-square w-full overflow-hidden bg-panel-2">
+                {al.coverUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={al.coverUrl} alt="" className="h-full w-full object-cover" />
+                ) : (
+                  <span className="flex h-full w-full items-center justify-center text-accent/40"><MusicGlyph size={32} /></span>
+                )}
+                <span className="absolute bottom-1.5 right-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                  {al.count} {al.count === 1 ? 'song' : 'songs'}
+                </span>
+              </span>
+              <span className="p-2.5">
+                <span className="block truncate text-[13px] font-semibold text-ink">{al.name}</span>
+                <span className="block truncate text-[11px] text-mist">{al.artist}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* All songs - capped to 20 */}
+      <div className="mb-2 mt-7 flex items-center justify-between px-1">
+        <h3 className="text-[15px] font-bold text-ink">All songs {allSongs.length > 0 ? <span className="ml-1 text-[12px] font-medium text-fog">({allSongs.length})</span> : null}</h3>
+        <div className="flex items-center gap-1">
+          {allSongs.length > SONGS_CAP && (
+            <button
+              type="button"
+              onClick={() => setShowAllSongs((v) => !v)}
+              className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+            >
+              {showAllSongs ? 'Show less' : `View all (${allSongs.length})`}
+            </button>
+          )}
+          {allSongs.length > 1 ? (
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudio();
+                void playMusicBatch(allSongs.map((s) => songToTrack(s)), 0, 'library');
+              }}
+              data-play-all=""
+              className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+            >
+              Play all
+            </button>
+          ) : null}
+        </div>
       </div>
       {browse.isLoading ? (
         <Quiet>Loading…</Quiet>
       ) : allSongs.length === 0 ? (
         <EmptyHint
           icon={<MusicGlyph size={22} />}
-          text={isAdmin ? "The catalog is empty — add the first song from Manage." : "No songs yet — ask an admin to add some."}
+          text={isAdmin ? 'The catalog is empty — add the first song from Manage.' : 'No songs yet — ask an admin to add some.'}
         />
       ) : (
-        <SongList items={allSongs} onShare={onShare} />
+        <>
+          <SongList items={visibleSongs} onShare={onShare} />
+          {!showAllSongs && allSongs.length > SONGS_CAP && (
+            <p className="mt-2 px-1 text-[11px] text-fog">Showing {SONGS_CAP} latest of {allSongs.length} songs. Tap View all to see everything.</p>
+          )}
+        </>
       )}
 
-      {/* Liked songs */}
+      {/* Liked songs - capped */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">Liked Songs</h3>
-        {liked.length > 1 ? (
-          <button
-            type="button"
-            onClick={() => {
-              unlockAudio();
-              void playMusicBatch(liked, 0, "library");
-            }}
-            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
-          >
-            Play all
-          </button>
-        ) : null}
+        <h3 className="text-[15px] font-bold text-ink">Liked Songs {liked.length > 0 ? <span className="ml-1 text-[12px] font-medium text-fog">({liked.length})</span> : null}</h3>
+        <div className="flex items-center gap-1">
+          {liked.length > LIKED_CAP && (
+            <button type="button" onClick={() => setShowAllLiked((v) => !v)} className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10">
+              {showAllLiked ? 'Show less' : `View all (${liked.length})`}
+            </button>
+          )}
+          {visibleLiked.length > 1 ? (
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudio();
+                void playMusicBatch(visibleLiked, 0, 'library');
+              }}
+              className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+            >
+              Play all
+            </button>
+          ) : null}
+        </div>
       </div>
       {saved.isLoading ? (
         <Quiet>Loading…</Quiet>
       ) : liked.length === 0 ? (
         <EmptyHint icon={<Heart size={22} />} text="Songs you heart live here — on every device." />
       ) : (
-        <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
-          {liked.map((t, i) => (
-            <li key={`${t.provider}:${t.trackId}`} className={i > 0 ? "border-t border-line" : ""}>
-              <TrackRow track={t} source="library" queue={liked} index={i} onShare={onShare} />
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
+            {visibleLiked.map((t, i) => (
+              <li key={`${t.provider}:${t.trackId}`} className={i > 0 ? 'border-t border-line' : ''}>
+                <TrackRow track={t} source="library" queue={visibleLiked} index={i} onShare={onShare} />
+              </li>
+            ))}
+          </ul>
+          {!showAllLiked && liked.length > LIKED_CAP && (
+            <p className="mt-2 px-1 text-[11px] text-fog">Showing {LIKED_CAP} of {liked.length} liked songs.</p>
+          )}
+        </>
       )}
 
-      {/* Recently played */}
+      {/* Recently played - capped to 10 */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">Recently played</h3>
-        {(history.data?.items.length ?? 0) > 1 ? (
-          <button
-            type="button"
-            onClick={() => {
-              const items = dedupe((history.data?.items ?? []).map((r) => r.track));
-              if (items.length) void playMusicBatch(items, 0, "library");
-            }}
-            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
-          >
-            Play all
-          </button>
-        ) : null}
+        <h3 className="text-[15px] font-bold text-ink">Recently played {historyItems.length > 0 ? <span className="ml-1 text-[12px] font-medium text-fog">({historyItems.length})</span> : null}</h3>
+        <div className="flex items-center gap-1">
+          {historyItems.length > RECENT_CAP && (
+            <button type="button" onClick={() => setShowAllRecent((v) => !v)} className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10">
+              {showAllRecent ? 'Show less' : `View all (${historyItems.length})`}
+            </button>
+          )}
+          {visibleHistory.length > 1 ? (
+            <button
+              type="button"
+              onClick={() => {
+                const items = dedupe((visibleHistory ?? []).map((r) => r.track));
+                if (items.length) void playMusicBatch(items, 0, 'library');
+              }}
+              className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+            >
+              Play all
+            </button>
+          ) : null}
+        </div>
       </div>
       {history.isLoading ? (
         <Quiet>Loading…</Quiet>
-      ) : (history.data?.items.length ?? 0) === 0 ? (
+      ) : historyItems.length === 0 ? (
         <EmptyHint icon={<ClockGlyph />} text="Play anything and it shows up here — your history, only yours." />
       ) : (
-        <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
-          {(history.data?.items ?? []).map((r, i) => (
-            <li key={r.id} className={i > 0 ? "border-t border-line" : ""}>
-              <TrackRow track={r.track} source="library" onShare={onShare} meta={timeAgo(r.playedAt)} />
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
+            {visibleHistory.map((r, i) => (
+              <li key={r.id} className={i > 0 ? 'border-t border-line' : ''}>
+                <TrackRow track={r.track} source="library" onShare={onShare} meta={timeAgo(r.playedAt)} />
+              </li>
+            ))}
+          </ul>
+          {!showAllRecent && historyItems.length > RECENT_CAP && (
+            <p className="mt-2 px-1 text-[11px] text-fog">Showing {RECENT_CAP} latest of {historyItems.length}.</p>
+          )}
+        </>
       )}
     </div>
   );

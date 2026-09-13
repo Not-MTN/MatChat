@@ -55,7 +55,7 @@ export function DiscoverChannelsModal({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search channels"
+            dir="auto" placeholder="Search channels"
             aria-label="Search channels"
             className="mc-input w-full"
           />

@@ -41,7 +41,7 @@ export function MusicPicker({
           type="search"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="Search songs to share…"
+          dir="auto" placeholder="Search songs to share…"
           aria-label="Search songs to share"
           className="mc-input min-w-0 flex-1"
           autoFocus

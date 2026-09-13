@@ -371,7 +371,7 @@ function Body({
                     <input
                       value={addQuery}
                       onChange={(e) => setAddQuery(e.target.value)}
-                      placeholder="Search people to add"
+                      dir="auto" placeholder="Search people to add"
                       autoFocus
                       className="mc-input mb-2"
                     />

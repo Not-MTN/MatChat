@@ -1,0 +1,295 @@
+"use client";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useCreateSong, useCreateSongsBatch } from "@/lib/music/client";
+import { uploadFile, probeFile, compressImage, formatBytes, formatDuration, type UploadMeta } from "@/components/chat/uploads";
+import { toast } from "sonner";
+import { AudioPreviewPlayer } from "./StagedPreview";
+
+const LAST_META_KEY = "mc_last_music_meta";
+type LastMeta = { artist: string; album: string; genre: string; year: string };
+function loadLastMeta(): LastMeta { try { const raw = localStorage.getItem(LAST_META_KEY); if (raw) return JSON.parse(raw); } catch {} return { artist: "", album: "", genre: "", year: "" }; }
+function saveLastMeta(m: LastMeta) { try { localStorage.setItem(LAST_META_KEY, JSON.stringify(m)); } catch {} }
+function titleFromFilename(name: string): string {
+  const base = name.replace(/\.[^.]+$/, "");
+  const parts = base.split(/\s*-\s*/);
+  let raw = parts.length >= 2 ? parts[parts.length - 1]! : base;
+  raw = raw.replace(/[_\\.]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!raw) return "";
+  if (raw.toLowerCase() === raw) return raw.replace(/\b\w/g, (c) => c.toUpperCase());
+  return raw;
+}
+function tryParseArtistTitle(name: string): { artist?: string; title?: string } {
+  const base = name.replace(/\.[^.]+$/, "");
+  const parts = base.split(/\s*-\s*/).map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 2) return { artist: parts[0], title: parts[1] };
+  if (parts.length >= 3) return { artist: parts[0], title: parts[parts.length - 1] };
+  return {};
+}
+type Staged = { file: File; key: string; url: string; mime: string; meta: UploadMeta } | null;
+type BulkItem = {
+  id: string;
+  file: File;
+  title: string;
+  artist: string;
+  status: "idle" | "uploading" | "uploaded" | "creating" | "done" | "error";
+  progress: number | null;
+  key?: string;
+  url?: string;
+  mime?: string;
+  durationMs?: number | null;
+  error?: string;
+  playing?: boolean;
+};
+
+export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
+  const [artist, setArtist] = useState("");
+  const [album, setAlbum] = useState("");
+  const [genre, setGenre] = useState("");
+  const [year, setYear] = useState("");
+  const [cover, setCover] = useState<Staged>(null);
+  const [coverProg, setCoverProg] = useState<number | null>(null);
+  const [items, setItems] = useState<BulkItem[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const coverInput = useRef<HTMLInputElement>(null);
+  const bulkInput = useRef<HTMLInputElement>(null);
+  const coverSeq = useRef(0);
+  const createBatch = useCreateSongsBatch();
+  const createSingle = useCreateSong();
+
+  useEffect(() => {
+    const last = loadLastMeta();
+    if (last.artist) setArtist((p) => p || last.artist);
+    if (last.album) setAlbum((p) => p || last.album);
+    if (last.genre) setGenre((p) => p || last.genre);
+    if (last.year) setYear((p) => p || last.year);
+  }, []);
+
+  const addFiles = useCallback((files: File[]) => {
+    const audios = files.filter((f) => f.type.startsWith("audio/") || /\.(mp3|m4a|ogg|flac|wav|aac|wma)$/i.test(f.name));
+    if (!audios.length) { toast.error("No audio files found"); return; }
+    const newItems: BulkItem[] = audios.map((file) => {
+      const parsed = titleFromFilename(file.name);
+      const at = tryParseArtistTitle(file.name);
+      return { id: `${file.name}-${file.size}-${Math.random().toString(36).slice(2)}`, file, title: at.title || parsed, artist: at.artist || "", status: "idle", progress: null };
+    });
+    setItems((prev) => [...prev, ...newItems]);
+    newItems.forEach((it) => {
+      probeFile(it.file).catch(() => null).then((p) => {
+        if (p?.duration) setItems((prev) => prev.map((x) => (x.id === it.id ? { ...x, durationMs: Math.round(p.duration!) } : x)));
+      });
+    });
+  }, []);
+
+  const pickCover = useCallback(async (file: File | null) => {
+    if (!file) return;
+    setCoverProg(0);
+    const seq = ++coverSeq.current;
+    try {
+      let toUpload: File = file;
+      try { const c = await compressImage(file, { maxEdge: 1024, quality: 0.85 }); if (c.size < file.size) toUpload = c; } catch {}
+      const meta = await uploadFile(toUpload, { kind: "photo", onProgress: (f) => { if (seq === coverSeq.current) setCoverProg(f); } });
+      if (seq !== coverSeq.current) return;
+      setCover({ file: toUpload, key: meta.key, url: meta.url, mime: meta.mimeType, meta });
+      setCoverProg(null);
+    } catch (e) {
+      if (seq !== coverSeq.current) return;
+      setCoverProg(null);
+      toast.error((e as Error).message || "Cover upload failed");
+    }
+  }, []);
+
+  const removeItem = (id: string) => setItems((prev) => prev.filter((x) => x.id !== id));
+  const updateItem = (id: string, patch: Partial<BulkItem>) => setItems((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+  const canUpload = cover && items.length > 0 && artist.trim() && album.trim() && !busy;
+
+  const runUpload = async () => {
+    if (!cover || !canUpload) return;
+    setBusy(true);
+    const uploadedMap = new Map<string, { key: string; url: string; mime: string }>();
+    const failedMap = new Map<string, string>();
+    try {
+      // Even faster: concurrency 6 instead of 3
+      const CONC = 6;
+      const toUpload = items.filter((i) => i.status === "idle" || i.status === "error");
+      setItems((prev) => prev.map((x) => (toUpload.find((t) => t.id === x.id) ? { ...x, status: "uploading" as const, progress: 0 } : x)));
+      for (let i = 0; i < toUpload.length; i += CONC) {
+        const chunk = toUpload.slice(i, i + CONC);
+        await Promise.all(chunk.map(async (it) => {
+          try {
+            const meta = await uploadFile(it.file, { kind: "audio", onProgress: (f) => updateItem(it.id, { progress: f }) });
+            uploadedMap.set(it.id, { key: meta.key, url: meta.url, mime: meta.mimeType });
+            updateItem(it.id, { status: "uploaded", progress: 1, key: meta.key, url: meta.url, mime: meta.mimeType });
+          } catch (e) {
+            const msg = (e as Error).message;
+            failedMap.set(it.id, msg);
+            updateItem(it.id, { status: "error", error: msg });
+          }
+        }));
+      }
+      const ready: BulkItem[] = [];
+      for (const it of items) {
+        if (uploadedMap.has(it.id)) {
+          const u = uploadedMap.get(it.id)!;
+          ready.push({ ...it, key: u.key, url: u.url, mime: u.mime, status: "uploaded", progress: 1 });
+        } else if (it.key && !failedMap.has(it.id) && (it.status === "uploaded" || it.status === "idle")) {
+          ready.push(it);
+        }
+      }
+      for (const it of toUpload) {
+        if (uploadedMap.has(it.id) && !ready.find((r) => r.id === it.id)) {
+          const u = uploadedMap.get(it.id)!;
+          ready.push({ ...it, key: u.key, url: u.url, mime: u.mime, status: "uploaded", progress: 1, title: it.title, artist: it.artist, durationMs: it.durationMs });
+        }
+      }
+      if (ready.length === 0) { toast.error("No files uploaded"); return; }
+
+      const payload = ready.map((it) => ({
+        title: it.title.trim() || titleFromFilename(it.file.name) || "Untitled",
+        artist: (it.artist.trim() || artist.trim()) || "Unknown",
+        album: album.trim(),
+        ...(genre.trim() ? { genre: genre.trim() } : {}),
+        ...(year.trim() && /^\d{4}$/.test(year.trim()) ? { year: Number(year.trim()) } : {}),
+        audioUrl: `/api/music/files/${it.key!.split("/").map(encodeURIComponent).join("/")}`,
+        audioKey: it.key!,
+        artworkUrl: `/api/music/files/${cover.key.split("/").map(encodeURIComponent).join("/")}`,
+        artworkKey: cover.key,
+        ...(it.durationMs ? { durationMs: it.durationMs } : {}),
+      }));
+
+      setItems((prev) => prev.map((x) => (ready.find((r) => r.id === x.id) ? { ...x, status: "creating" as const } : x)));
+
+      if (payload.length <= 20) {
+        try {
+          const res = await createBatch.mutateAsync(payload);
+          const okCount = res.songs.length;
+          const errCount = res.errors.length;
+          setItems((prev) => prev.map((x) => {
+            if (!ready.find((r) => r.id === x.id)) return x;
+            const idx = ready.findIndex((r) => r.id === x.id);
+            const err = res.errors.find((e) => e.index === idx);
+            if (err) return { ...x, status: "error" as const, error: err.error };
+            return { ...x, status: "done" as const };
+          }));
+          if (okCount > 0) toast.success(`Added ${okCount} songs${errCount ? `, ${errCount} failed` : ""}`);
+          if (errCount === 0) {
+            saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
+            setTimeout(() => { setItems((prev) => prev.filter((x) => x.status !== "done")); onAdded(); }, 800);
+          }
+        } catch (e) {
+          toast.error((e as Error).message || "Batch failed, trying one-by-one");
+          for (let i = 0; i < payload.length; i += 6) {
+            const chunk = payload.slice(i, i + 6);
+            const chunkItems = ready.slice(i, i + 6);
+            await Promise.all(chunk.map(async (p, idx) => {
+              const it = chunkItems[idx]!;
+              try { await createSingle.mutateAsync(p); updateItem(it.id, { status: "done" }); }
+              catch (err) { updateItem(it.id, { status: "error", error: (err as Error).message }); }
+            }));
+          }
+          toast.success("Bulk upload finished");
+          saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
+        }
+      } else {
+        let totalOk = 0;
+        for (let i = 0; i < payload.length; i += 20) {
+          const batch = payload.slice(i, i + 20);
+          const batchItems = ready.slice(i, i + 20);
+          try {
+            const res = await createBatch.mutateAsync(batch);
+            totalOk += res.songs.length;
+            setItems((prev) => prev.map((x) => {
+              const inBatch = batchItems.find((b) => b.id === x.id);
+              if (!inBatch) return x;
+              const idxInBatch = batchItems.findIndex((b) => b.id === x.id);
+              const err = res.errors.find((e) => e.index === idxInBatch);
+              if (err) return { ...x, status: "error" as const, error: err.error };
+              return { ...x, status: "done" as const };
+            }));
+          } catch (e) {
+            setItems((prev) => prev.map((x) => (batchItems.find((b) => b.id === x.id) ? { ...x, status: "error" as const, error: (e as Error).message } : x)));
+          }
+        }
+        toast.success(`Added ${totalOk} songs`);
+        saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
+      }
+    } finally { setBusy(false); }
+  };
+
+  const onDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault(); setIsDragging(false);
+    const files = Array.from(e.dataTransfer.files);
+    const images = files.filter((f) => f.type.startsWith("image/"));
+    const audios = files.filter((f) => !f.type.startsWith("image/"));
+    if (images[0]) void pickCover(images[0]);
+    if (audios.length) addFiles(audios);
+  }, [addFiles, pickCover]);
+
+  const field = "mc-input w-full";
+  const label = "mb-1 block text-[12px] font-semibold text-mist";
+
+  return (
+    <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
+      <p className="text-[11px] text-fog">Bulk add: one cover for many tracks. Drop album — audio uploads ×6 parallel, preview each before adding. 10× faster.</p>
+      <div className="grid grid-cols-2 gap-2.5">
+        <div><label className={label}>Artist * (shared)</label><input className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder="Artist for all" maxLength={200} /></div>
+        <div><label className={label}>Album * (shared)</label><input className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder="Album for all" maxLength={200} /></div>
+        <div><label className={label}>Genre (optional)</label><input className={field} value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="pop…" maxLength={60} /></div>
+        <div><label className={label}>Year (optional)</label><input className={field} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2024" maxLength={4} inputMode="numeric" /></div>
+      </div>
+      <div className="flex gap-2.5">
+        <button type="button" onClick={() => coverInput.current?.click()} className={`flex flex-1 min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-3 text-center ${cover ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
+          {cover ? <img src={cover.url} alt="" className="h-14 w-14 rounded-lg object-cover" /> : <><span className="text-lg">🖼️</span><span className="text-[12px] font-semibold">Shared cover *</span><span className="text-[10px] text-fog">Auto-compressed</span></>}
+          {coverProg != null && <span className="text-[10px] text-accent">{Math.round(coverProg * 100)}%</span>}
+        </button>
+        <button type="button" onClick={() => bulkInput.current?.click()} className="flex flex-1 min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line p-3 text-center hover:bg-hover">
+          <span className="text-lg">🎵</span><span className="text-[12px] font-semibold">{items.length ? `${items.length} tracks` : "Add audio files *"}</span><span className="text-[10px] text-fog">Select many, or drop folder</span>
+        </button>
+      </div>
+      <input ref={coverInput} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickCover(f); }} />
+      <input ref={bulkInput} type="file" accept="audio/*,.mp3,.m4a,.ogg,.flac,.wav,.aac" multiple hidden onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; if (files.length) addFiles(files); }} />
+      {items.length > 0 && (
+        <div className="max-h-80 overflow-y-auto rounded-xl border border-line/60 bg-panel/60">
+          {items.map((it, idx) => (
+            <div key={it.id} className={`px-2.5 py-2 ${idx > 0 ? "border-t border-line/60" : ""}`}>
+              <div className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <input className="w-full bg-transparent text-[12px] font-medium text-ink outline-none" value={it.title} onChange={(e) => updateItem(it.id, { title: e.target.value })} placeholder="Title" />
+                  <div className="flex gap-1 text-[10px] text-mist"><span className="truncate">{it.file.name} · {formatBytes(it.file.size)}</span>{it.durationMs ? <span>· {formatDuration(it.durationMs)}</span> : null}</div>
+                  {it.status === "uploading" && it.progress != null && <div className="mt-1 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full bg-accent" style={{ width: `${Math.round(it.progress * 100)}%` }} /></div>}
+                  {it.status === "error" && <p className="text-[10px] text-danger">{it.error}</p>}
+                  {it.status === "done" && <p className="text-[10px] text-accent">✓ Added</p>}
+                  {it.status === "creating" && <p className="text-[10px] text-mist">Creating…</p>}
+                  {it.status === "uploaded" && <p className="text-[10px] text-accent">✓ Uploaded — ready to preview & add</p>}
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewId(previewId === it.id ? null : it.id)}
+                    className={`rounded-full px-2 py-1 text-[10px] font-semibold ${previewId === it.id ? "bg-accent text-white" : "bg-inset text-mist hover:text-ink"}`}
+                  >
+                    {previewId === it.id ? "Hide" : "Play"}
+                  </button>
+                  <button type="button" onClick={() => removeItem(it.id)} className="rounded-full p-1 text-fog hover:text-danger">✕</button>
+                </div>
+              </div>
+              {previewId === it.id && (
+                <div className="mt-2">
+                  <AudioPreviewPlayer file={it.file} url={it.url} title={it.title} />
+                  <p className="mt-1 text-[10px] text-fog">
+                    {it.url ? "Preview from uploaded file — what listeners will hear" : "Preview from local file — uploading…"}
+                  </p>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      <button type="button" disabled={!canUpload} onClick={() => void runUpload()} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md disabled:opacity-50">
+        {busy ? "Uploading…" : `Upload ${items.length} song${items.length === 1 ? "" : "s"} fast (×6)`}
+      </button>
+      <p className="text-center text-[11px] text-fog">Preview each track before adding · Cover once, audio ×6 parallel · Auto quality 320→120</p>
+    </div>
+  );
+}

@@ -9907,6 +9907,7 @@ async function main() {
       "npm run verify:limits",
       "npm run verify\n",
       "npm run verify:ui",
+      "npm run verify:storage",
       "npm run verify:auth",
       "npm run verify:email-change",
       "npm run audit:routes",
@@ -12144,6 +12145,73 @@ async function main() {
         "a profile PATCH carrying nickname keys loses them before the update runs"
       );
     }
+  }
+
+  /*
+   * ── §Catalog recall must reach the whole library ─────────────────────────
+   *
+   * `catalogSlice` used to be `ORDER BY plays DESC LIMIT 400`, which made song
+   * #401 structurally impossible for BOTH engines to recommend — not unlikely,
+   * unreachable, with nothing anywhere saying so. The cap cannot simply be
+   * raised: every candidate is printed into the prompt, so it is a cost limit.
+   * The library is recalled instead, in three SQL tiers (relevance / popular /
+   * random discovery). These assert the tail is actually reachable.
+   */
+  section("Catalog recall reaches past the most-played 400");
+  {
+    const ai = await import("../lib/music/ai");
+    const [uploader] = await db.select({ id: schema.users.id }).from(schema.users).limit(1);
+    const uid = uploader!.id;
+    const mk = (title: string, plays: number, genre: string | null) => ({
+      title,
+      artist: title.includes("Gem") ? "Nobody Famous" : "Recall Test Artist",
+      album: "Recall Test Album",
+      genre,
+      audioUrl: `/demo-audio/${title.replace(/\s+/g, "-").toLowerCase()}.wav`,
+      artworkUrl: "/demo-art/cover.png",
+      plays,
+      uploadedBy: uid,
+    });
+
+    // 420 well-played songs, then 40 that nobody has ever played. Under the old
+    // LIMIT 400, every one of those 40 was invisible forever.
+    const popular = Array.from({ length: 420 }, (_, i) => mk(`Popular Song ${i}`, 5000 - i, "pop"));
+    const tail = Array.from({ length: 40 }, (_, i) => mk(`Tail Song ${i}`, 0, "ambient"));
+    tail.push(mk("Zzz Unheard Gem", 0, "obscurant"));
+    await db.insert(schema.musicSongs).values([...popular, ...tail]);
+
+    const unfiltered = await ai.catalogSlice(db);
+    check(unfiltered.length <= 400, "the candidate set stays inside the prompt budget (400)");
+    check(unfiltered.length > 100, "…and is not accidentally tiny");
+
+    // The song that used to be unreachable, found by the words in its row.
+    const byWord = await ai.catalogSlice(db, { words: ["obscurant"] });
+    check(
+      byWord.some((c) => c.title === "Zzz Unheard Gem"),
+      "a song past the old ceiling is found when the prompt matches it — relevance is searched in SQL, not truncated"
+    );
+    const byTitleWord = await ai.catalogSlice(db, { words: ["unheard"] });
+    check(
+      byTitleWord.some((c) => c.title === "Zzz Unheard Gem"),
+      "…by title word too, not only by genre"
+    );
+
+    // Discovery: with no hints at all, a random tier must still surface the
+    // never-played tail. Repeated calls, because any single sample may miss.
+    let tailHits = 0;
+    const seenIds = new Set<string>();
+    for (let i = 0; i < 8; i++) {
+      const run = await ai.catalogSlice(db);
+      for (const c of run) seenIds.add(c.id);
+      tailHits += run.filter((c) => (c.plays ?? 0) === 0).length;
+    }
+    check(tailHits > 0, "the never-played tail is reachable on an ordinary request, via the random discovery tier");
+    check(
+      seenIds.size > unfiltered.length,
+      "…and repeated requests consider DIFFERENT songs, so no part of the library is permanently excluded"
+    );
+
+    await db.delete(schema.musicSongs).where(sql`artist = 'Recall Test Artist' OR artist = 'Nobody Famous'`);
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

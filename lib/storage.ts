@@ -406,6 +406,178 @@ export async function getObject(key: string): Promise<StoredObject | null> {
   return null;
 }
 
+export type ObjectSlice = {
+  /** Total stored length, so the caller can build a correct Content-Range. */
+  total: number;
+  contentType: string;
+  /** The requested bytes — and ONLY the requested bytes. */
+  body: Uint8Array;
+};
+
+/**
+ * Read a byte range of a stored object WITHOUT transferring the whole object.
+ *
+ * This exists because of what it costs, not because it is tidier. Audio players
+ * do not fetch a track once: they open it, ask for the head, then issue a fresh
+ * byte-range request every time the listener seeks. `getObject` answers each of
+ * those by pulling the ENTIRE row out of the database and slicing it in memory,
+ * so a 2 MB song that is played once and seeked five times moves about 12 MB
+ * across the wire to deliver 2 MB of audio. On a hosted Postgres that bills
+ * public network transfer, that is the difference between a library that costs
+ * nothing and one that exhausts its monthly allowance and switches the database
+ * off.
+ *
+ * So the range is pushed down to the backend instead:
+ *   • Postgres — `substring(data from … for …)`, which makes the server hand
+ *     back just that slice. `octet_length(data)` gives the total for the
+ *     Content-Range without ever moving the bytes.
+ *   • local disk — a positioned read of `length` bytes, not a whole-file read.
+ *   • S3-compatible — the same range the browser asked for, forwarded upstream.
+ *   • Vercel Blob — the SDK's `get` has no range form, so this one backend falls
+ *     back to a full read. It is not the metered path; correctness wins.
+ *
+ * `length === null` means "to the end of the object".
+ */
+export async function getObjectSlice(
+  key: string,
+  start: number,
+  length: number | null
+): Promise<ObjectSlice | null> {
+  if (!isValidObjectKey(key)) return null;
+  if (!Number.isFinite(start) || start < 0) return null;
+
+  const forced = readForcedBackend();
+  for (const backend of readBackends()) {
+    try {
+      const found = await getSliceFromBackend(backend, key, start, length);
+      if (found) return found;
+    } catch (err) {
+      if (forced) {
+        logger.error("storage slice read failed", err, { code: "storage_slice_failed", key });
+        return null;
+      }
+      logger.warn(`${backend} slice read failed — trying the next backend`, {
+        code: "storage_slice_fallback",
+        error: err,
+      });
+    }
+  }
+  return null;
+}
+
+/**
+ * drizzle/pg and pglite disagree on whether execute() hands back a result
+ * object or a bare array (the same liberal read lib/music/queries.ts uses).
+ */
+function rowsOf(res: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(res)) return res as Array<Record<string, unknown>>;
+  const maybe = (res as { rows?: unknown })?.rows;
+  return Array.isArray(maybe) ? (maybe as Array<Record<string, unknown>>) : [];
+}
+
+async function getSliceFromBackend(
+  keyBackend: StorageBackend,
+  key: string,
+  start: number,
+  length: number | null
+): Promise<ObjectSlice | null> {
+  switch (keyBackend) {
+    case "db": {
+      try {
+        const { db } = await import("./db");
+        const { sql } = await import("drizzle-orm");
+        // Postgres `substring` is 1-based, hence start + 1. A start past the end
+        // yields an empty string rather than an error, which is exactly the
+        // signal the caller needs in order to answer 416.
+        const forLen = length === null ? sql`octet_length("data")` : sql`${length}`;
+        const rows = rowsOf(
+          await db.execute(sql`
+            SELECT "content_type" AS content_type,
+                   octet_length("data") AS total,
+                   substring("data" FROM ${start + 1} FOR ${forLen}) AS chunk
+            FROM "file_objects"
+            WHERE "key" = ${key}
+            LIMIT 1
+          `)
+        );
+        const row = rows[0];
+        if (!row) return null;
+        const chunk = row.chunk;
+        const body = chunk instanceof Uint8Array ? chunk : new Uint8Array(0);
+        return {
+          total: Number(row.total) || 0,
+          contentType: String(row.content_type ?? contentTypeForKey(key)),
+          body,
+        };
+      } catch (err) {
+        if (isMissingFileObjectsTableError(err)) return null;
+        throw err;
+      }
+    }
+    case "local": {
+      const fs = await import("node:fs/promises");
+      const abs = localPathOf(key);
+      if (!abs.startsWith(localRoot() + "/")) return null;
+      let fh: import("node:fs/promises").FileHandle | null = null;
+      try {
+        fh = await fs.open(abs, "r");
+        const stat = await fh.stat();
+        const total = stat.size;
+        const avail = Math.max(0, total - start);
+        const want = length === null ? avail : Math.max(0, Math.min(length, avail));
+        const buf = Buffer.alloc(want);
+        if (want > 0) await fh.read(buf, 0, want, start);
+        return { total, contentType: contentTypeForKey(key), body: new Uint8Array(buf) };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/ENOENT|no such file/i.test(msg)) return null;
+        throw err;
+      } finally {
+        await fh?.close();
+      }
+    }
+    case "s3": {
+      const cfg = readS3Config();
+      if (!cfg) throw new Error("S3 storage is not configured");
+      const { HeadObjectCommand, GetObjectCommand, S3Client } = await import("@aws-sdk/client-s3");
+      const client = new S3Client(s3ClientArgs(cfg));
+      const bucket = cfg.bucket;
+      let total: number;
+      try {
+        const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+        total = head.ContentLength ?? 0;
+      } catch {
+        return null;
+      }
+      const end = length === null ? Math.max(0, total - 1) : Math.min(total - 1, start + length - 1);
+      if (end < start) {
+        return { total, contentType: contentTypeForKey(key), body: new Uint8Array(0) };
+      }
+      const got = await client.send(
+        new GetObjectCommand({ Bucket: bucket, Key: key, Range: `bytes=${start}-${end}` })
+      );
+      const stream = got.Body;
+      if (!stream) return { total, contentType: contentTypeForKey(key), body: new Uint8Array(0) };
+      const bytes = await stream.transformToByteArray();
+      return { total, contentType: contentTypeForKey(key), body: bytes };
+    }
+    case "blob": {
+      // No range form on the SDK's get(): full read, then slice. See the note
+      // on getObjectSlice — this is the one backend that cannot push down.
+      const found = await getBlob(key);
+      if (!found) return null;
+      const total = found.body.byteLength;
+      const avail = Math.max(0, total - start);
+      const want = length === null ? avail : Math.max(0, Math.min(length, avail));
+      return {
+        total,
+        contentType: found.contentType,
+        body: found.body.subarray(start, start + want),
+      };
+    }
+  }
+}
+
 /**
  * Resolve a browser-loadable URL for a stored key. Remote backends get an
  * absolute URL; local and database objects are streamed back through the

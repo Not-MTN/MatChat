@@ -47,7 +47,7 @@ export function Modal({
 
   return (
     <div
-      className="mc-backdrop fade-in fixed inset-0 z-50 flex flex-col overflow-y-auto p-4 backdrop-blur-[2px]"
+      className="mc-backdrop fade-in fixed inset-0 z-50 flex flex-col overflow-y-auto p-4 backdrop-blur-[3px]"
       onClick={onClose}
       role="presentation"
     >
@@ -55,7 +55,7 @@ export function Modal({
           viewport (items-center in an overflow container would clip the top). */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`modal-in relative m-auto w-full ${width} rounded-2xl border border-line bg-panel shadow-modal`}
+        className={`modal-in relative m-auto w-full ${width} rounded-2xl border border-line/60 bg-panel/95 shadow-modal backdrop-blur-xl`}
         role="dialog"
         aria-modal="true"
       >

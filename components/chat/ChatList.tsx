@@ -181,9 +181,14 @@ export function ChatList({
 
   if (chats.length === 0) {
     return (
-      <div className="flex flex-col items-center gap-2 px-6 py-14 text-center">
-        <p className="mt-1 text-sm font-medium text-ink">No conversations yet</p>
-        <p className="text-sm text-fog">Tap the pencil above to message someone.</p>
+      <div className="flex flex-col items-center gap-3 px-6 py-14 text-center">
+        <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-elev text-mist">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21 11.5a8.38 8.38 0 0 1-9 8.4 9 9 0 0 1-3.6-.7L3 21l1.8-5.1a8.5 8.5 0 0 1-.8-3.7 8.38 8.38 0 0 1 8.4-9 8.38 8.38 0 0 1 8.6 8.3Z" />
+          </svg>
+        </span>
+        <p className="text-sm font-medium text-ink">No conversations yet</p>
+        <p className="text-[13px] text-fog">Tap the pencil above to message someone.</p>
       </div>
     );
   }
@@ -573,8 +578,8 @@ const ChatRow = React.memo(function ChatRow({
             e.preventDefault();
             onMenu(c, e.currentTarget.getBoundingClientRect(), e.currentTarget);
           }}
-          className={`group flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5 text-left transition-colors ${
-            active ? "chat-row-active" : "hover:bg-hover active:bg-hover-2"
+          className={`group flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5 text-left transition-all ${
+            active ? "chat-row-active" : "hover:bg-hover active:bg-hover-2 hover:shadow-sm"
           }`}
           aria-pressed={active}
         >

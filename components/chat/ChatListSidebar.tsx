@@ -617,13 +617,13 @@ function ChatListSkeleton({ label }: { label: string }) {
 /**
  * What the chat column shows before the account has a single conversation.
  *
- * Until now it showed nothing: an empty rectangle under a search box and a
- * pencil, with the Saved Messages row drifting above it. That blank column is
- * the first thing a person sees after signing up, and "there is nothing here"
- * and "there is nothing to do here" look identical.
+ * The column was not silent before this: `ChatList` renders "No conversations
+ * yet — tap the pencil above to message someone" when it is handed nothing. What
+ * it lacked was the two things a person needs at that moment — a button, and the
+ * fact that their contacts are one tab away — and the same line was wrong in the
+ * archive, where "tap the pencil to message someone" is advice for the inbox.
  *
- * The two actions are the two ways out of an empty list, and they are already
- * reachable from the header — repeated here so the empty state teaches them
+ * The actions mirror the header's, repeated here so the empty state teaches them
  * instead of relying on the person noticing a pencil icon.
  */
 function ChatListEmptyState({

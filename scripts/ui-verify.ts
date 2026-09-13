@@ -9331,7 +9331,7 @@ async function main() {
       );
       check(
         /No chats yet/.test(textOf(host)),
-        "a new account is told its column is empty, instead of being shown a blank column"
+        "a new account's empty column says so, and offers the two things the old one-liner did not"
       );
       check(
         !/No chats match/.test(textOf(host)),
@@ -9437,7 +9437,7 @@ async function main() {
       });
       check(
         /Nothing archived yet/.test(textOf(host)),
-        "…and an empty archive explains itself instead of showing a blank column",
+        "…and an empty archive does not repeat the inbox's advice to start a new chat",
         textOf(host).slice(0, 60)
       );
       await act(async () => root.unmount());

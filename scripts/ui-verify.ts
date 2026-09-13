@@ -9339,6 +9339,20 @@ async function main() {
       );
 
       const buttons = () => [...host.querySelectorAll("button")];
+
+      // The Chats/Contacts chips carried their state in a fill colour only.
+      const tabs = buttons().filter((b) => (b.textContent ?? "").trim().startsWith("Chats"));
+      check(
+        tabs.length === 1 && tabs[0].getAttribute("aria-pressed") === "true",
+        "the active view chip says it is active, instead of only being a different colour",
+        `aria-pressed=${tabs[0]?.getAttribute("aria-pressed")}`
+      );
+      const contactsTab = buttons().find((b) => (b.textContent ?? "").trim().startsWith("Contacts"));
+      check(
+        contactsTab?.getAttribute("aria-pressed") === "false",
+        "…and the other one says it is not"
+      );
+
       const newChatButton = buttons().find((b) => (b.textContent ?? "").trim() === "New chat");
       check(!!newChatButton, "the empty state offers the action that ends it");
       await act(async () => {
@@ -9502,6 +9516,19 @@ async function main() {
       check(
         /Secret chats are end-to-end encrypted/.test(rendered),
         "…and it names the feature that actually is, where the person can find it"
+      );
+    }
+
+    // ── focus is visible in the column, and the outline kill has a replacement ──
+    {
+      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      check(
+        /button:focus-visible[^{]*\{[^}]*outline:\s*2px solid/.test(css),
+        "the buttons in the column draw a keyboard focus ring — the outline removal has a replacement"
+      );
+      check(
+        !/^\s*:focus-visible\s*\{/m.test(css),
+        "…scoped to buttons and links, so text fields keep the border treatment they already have"
       );
     }
 

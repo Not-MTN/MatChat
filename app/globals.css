@@ -119,6 +119,32 @@ button {
   outline: none;
 }
 
+/*
+ * …but "we style focus ourselves" was only true for inputs and for the four
+ * components that happened to add a ring. Nothing else replaced the outline this
+ * rule removes, so every button in the app — the chat column's rows, tabs,
+ * folder chips, the empty-state actions — was focused invisibly for anyone
+ * navigating by keyboard. Measured, not guessed: the only focus-visible styles
+ * in the tree were in AuthField, AttachmentComposer, MessageMedia and
+ * MusicSurface.
+ *
+ * Scoped to buttons and links, deliberately. A text field matches
+ * :focus-visible the moment you click into it (it accepts typing, so the browser
+ * treats it as keyboard-capable), and this app gives fields their own border +
+ * ring treatment — a blanket rule would put a second ring on the composer and
+ * the search box every time somebody tapped them. Buttons do not match on a
+ * mouse click, so a pointer user never sees this and a keyboard user always does.
+ *
+ * Components that want their own indicator opt out the usual way, with a
+ * `focus:outline-none` utility (which, being a class, outranks these).
+ */
+button:focus-visible,
+[role="button"]:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
 ::selection {
   background: rgba(16, 185, 129, 0.35);
 }

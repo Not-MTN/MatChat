@@ -763,6 +763,18 @@ function MessageSearchFiltersBar({
   );
 }
 
+/**
+ * A chip that is one of a mutually exclusive set (Chats/Contacts, inbox/folder).
+ *
+ * `aria-pressed` is what makes the difference legible to a screen reader: the
+ * fill colour was the only signal, so "Chats · Contacts" announced as two
+ * identical buttons and the person had no way to know which view they were in.
+ *
+ * Not `role="tab"`: a tab needs a `tabpanel` to point at with `aria-controls`,
+ * and these switch the whole column rather than a labelled region, so the
+ * simpler pressed-button semantics say the true thing without inventing a
+ * relationship the DOM does not have.
+ */
 function TabButton({
   active,
   onClick,
@@ -775,6 +787,7 @@ function TabButton({
   return (
     <button
       onClick={onClick}
+      aria-pressed={active}
       className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
         active ? "bg-accent text-white" : "text-mist hover:text-ink"
       }`}

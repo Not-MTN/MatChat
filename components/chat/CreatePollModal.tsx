@@ -104,7 +104,7 @@ function Body({
           maxLength={200}
           dir="auto" placeholder="What should we do on Friday?"
           autoFocus
-          dir="auto" className="mc-input"
+          className="mc-input"
         />
 
         <label className="mb-1.5 mt-4 block text-xs font-medium text-mist">Options</label>

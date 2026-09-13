@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { maxBytesFor } from "@/lib/constants";
 import { establishSecretSession, sealSecretFileForUpload } from "@/lib/secret-chat";
@@ -40,6 +40,23 @@ export interface MediaProgress {
   fraction: number;
 }
 
+/**
+ * The chat an upload belongs to.
+ *
+ * Captured when the upload is STARTED, not read when it finishes. The composer
+ * stays mounted as the user moves between chats (the page swaps the `chatId`
+ * prop rather than remounting), so every callback below would otherwise read the
+ * conversation that is on screen at the moment the bytes land — which is how a
+ * file picked in one chat ended up sent to the next one.
+ *
+ * `replyToId` rides along for the same reason: a reply target belongs to the
+ * conversation it was chosen in.
+ */
+export interface UploadBatch {
+  chatId: string;
+  replyToId: string | null;
+}
+
 export function useChatUploads({
   chatId,
   secret,
@@ -49,15 +66,26 @@ export function useChatUploads({
   chatId: string;
   /** A secret chat seals every file before it is uploaded. */
   secret: boolean;
-  /** Timed media and voice notes go straight out: (attachments, caption, timer). */
-  onSendMedia: (attachments: UploadMeta[], caption: string, timedSeconds: number | null) => void;
-  /** Everything else is parked in the composer for a caption: (attachments, caption). */
-  onStaged: (attachments: UploadMeta[], caption: string) => void;
+  /**
+   * Timed media and voice notes go straight out:
+   * (attachments, caption, timer, the batch they belong to).
+   */
+  onSendMedia: (
+    attachments: UploadMeta[],
+    caption: string,
+    timedSeconds: number | null,
+    batch: UploadBatch
+  ) => void;
+  /**
+   * Everything else is parked for a caption:
+   * (attachments, caption, the batch they belong to).
+   */
+  onStaged: (attachments: UploadMeta[], caption: string, batch: UploadBatch) => void;
 }) {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
-  const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
+  const [mediaProgress, setMediaProgress] = useState<(MediaProgress & { chatId: string }) | null>(null);
   /** Files picked but not yet sent, awaiting an optional caption. */
   const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
   const [pendingKind, setPendingKind] = useState<UploadKind | undefined>(undefined);
@@ -125,6 +153,41 @@ export function useChatUploads({
     setPendingFiles(list);
   };
 
+  /*
+   * The newest callbacks, read when an upload finishes.
+   *
+   * An upload runs for as long as it runs, and the render that started it may be
+   * long gone by the time the last byte lands. Calling the callback captured back
+   * then would hand the finished file to a closure that still believes its chat
+   * is on screen — which is the exact confusion this section exists to prevent.
+   * Whether a file is still the current chat's business is a question about the
+   * chat on screen NOW, so the owner that answers it must be the newest function,
+   * not the one the upload began with.
+   */
+  const owners = useRef({ onStaged, onSendMedia });
+  useEffect(() => {
+    owners.current = { onStaged, onSendMedia };
+  }, [onStaged, onSendMedia]);
+
+  /*
+   * The confirm sheet belongs to the chat it was opened in.
+   *
+   * Nothing has been uploaded at this point — the files are still on the device,
+   * waiting for a caption — so leaving the chat means dropping them rather than
+   * carrying them into the next conversation, where their Send button would have
+   * uploaded them under the WRONG chat's id. Re-picking a file costs nothing;
+   * a file that arrives in the wrong conversation cannot be un-sent.
+   */
+  const pendingChatRef = useRef(chatId);
+  useEffect(() => {
+    if (pendingChatRef.current === chatId) return;
+    pendingChatRef.current = chatId;
+    setPendingFiles(null);
+    setPendingKind(undefined);
+    setPendingCaption("");
+    setPendingTimed(null);
+  }, [chatId]);
+
   const cancelPending = useCallback(() => {
     setPendingFiles(null);
     setPendingKind(undefined);
@@ -144,7 +207,13 @@ export function useChatUploads({
    * a self-destruct timer is a property of the send, not of a draft that might
    * sit for a week.
    */
-  const sendFiles = async (files: File[], kind?: UploadKind, caption = "", timedSeconds: number | null = null) => {
+  const sendFiles = async (
+    files: File[],
+    kind?: UploadKind,
+    caption = "",
+    timedSeconds: number | null = null,
+    batch: UploadBatch = { chatId, replyToId: null }
+  ) => {
     const list = (await checkSizes(Array.from(files), kind)).filter((f) => f.size > 0);
     if (!list.length) return;
     try {
@@ -156,7 +225,7 @@ export function useChatUploads({
         const f = original.type.startsWith("image/")
           ? await compressImage(original, { maxEdge: 1920, quality: 0.85 })
           : original;
-        setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction: 0 });
+        setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction: 0, chatId: batch.chatId });
         const probe =
           f.type.startsWith("image/") || f.type.startsWith("video/")
             ? await probeFile(f)
@@ -167,8 +236,15 @@ export function useChatUploads({
           // The destination chat travels with the upload so the server can
           // authorize the key against it (only members may park bytes for a
           // chat) and so the cleanup job knows what the object was for.
-          chatId,
-          onProgress: (fraction) => setMediaProgress({ label: f.name || "file", index: i, total: list.length, fraction }),
+          chatId: batch.chatId,
+          onProgress: (fraction) =>
+            setMediaProgress({
+              label: f.name || "file",
+              index: i,
+              total: list.length,
+              fraction,
+              chatId: batch.chatId,
+            }),
         };
         // A secret chat seals the bytes on the way out; every other chat uploads
         // the file the user picked.
@@ -176,9 +252,9 @@ export function useChatUploads({
       }
       setMediaProgress(null);
       if (timedSeconds != null) {
-        onSendMedia(metas, caption, timedSeconds);
+        owners.current.onSendMedia(metas, caption, timedSeconds, batch);
       } else {
-        onStaged(metas, caption);
+        owners.current.onStaged(metas, caption, batch);
       }
     } catch (err) {
       console.error(err);
@@ -194,7 +270,12 @@ export function useChatUploads({
 
   /** Pure upload/send logic for a finished clip; the gesture state around it
    *  (lock included) is reset by useRecorderHold's finishRecording. */
-  const uploadRecording = async (mode: RecordingMode, blob: Blob, durationMs: number) => {
+  const uploadRecording = async (
+    mode: RecordingMode,
+    blob: Blob,
+    durationMs: number,
+    batch: UploadBatch = { chatId, replyToId: null }
+  ) => {
     try {
       const kind: UploadKind = mode;
       const type = blob.type || (kind === "voice" ? "audio/webm" : "video/webm");
@@ -209,17 +290,29 @@ export function useChatUploads({
         await stageFiles([file], "video_message");
         return;
       }
-      setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction: 0 });
+      setMediaProgress({
+        label: kind === "voice" ? "Voice message" : "Video message",
+        index: 0,
+        total: 1,
+        fraction: 0,
+        chatId: batch.chatId,
+      });
       const recordOpts: UploadOptions = {
         kind,
-        chatId,
+        chatId: batch.chatId,
         duration: durationMs,
         onProgress: (fraction) =>
-          setMediaProgress({ label: kind === "voice" ? "Voice message" : "Video message", index: 0, total: 1, fraction }),
+          setMediaProgress({
+            label: kind === "voice" ? "Voice message" : "Video message",
+            index: 0,
+            total: 1,
+            fraction,
+            chatId: batch.chatId,
+          }),
       };
       const meta = secret ? await uploadSecretFile(file, recordOpts) : await uploadFile(file, recordOpts);
       setMediaProgress(null);
-      onSendMedia([meta], "", null);
+      owners.current.onSendMedia([meta], "", null, batch);
     } catch (err) {
       console.error(err);
       toast("Couldn't send your recording", { description: (err as Error)?.message });
@@ -248,15 +341,25 @@ export function useChatUploads({
     setPendingTimed(null);
   }, []);
 
+  /*
+   * Progress and "busy" are reported only for the chat on screen.
+   *
+   * An upload for another chat keeps running (that is the whole point — leaving
+   * the chat must not cancel it), but it must not disable the composer the user
+   * is actually typing in, show another conversation's filename above it, or
+   * make the send button a spinner. Come back and the strip is there again.
+   */
+  const mine = mediaProgress?.chatId === chatId ? mediaProgress : null;
+
   return {
     removePendingFile,
     replacePendingFile,
     imageInputRef,
     docInputRef,
     musicInputRef,
-    mediaProgress,
-    /** True while an upload is in flight — the composer disables itself. */
-    sendingMedia: mediaProgress !== null,
+    mediaProgress: mine,
+    /** True while an upload for THIS chat is in flight — the composer disables itself. */
+    sendingMedia: mine !== null,
     pendingFiles,
     pendingKind,
     pendingCaption,

@@ -15,7 +15,19 @@
 
   --color-ink: #f0f2f5; /* primary text                          */
   --color-mist: #a6b0c4; /* secondary text                        */
-  --color-fog: #6e7b8d; /* tertiary text / meta                  */
+  /*
+   * Tertiary text / meta. Was #6e7b8d, which measured below the 4.5:1 WCAG AA
+   * floor on every surface it is actually used on — 4.27 on the sidebar, 3.99 on
+   * the search field, 3.65 on raised cards, and 3.59 once a row's hover tint is
+   * under it. It looked fine to a designer on a good screen and was effectively
+   * unreadable on a bad one, which is the whole reason the ratio exists.
+   *
+   * The value is set by the worst surface it lands on (a pressed row), not by the
+   * best: 5.64 on the sidebar, 5.26 on the search field, 4.82 on raised cards,
+   * 5.16 and 4.73 once the hover and pressed tints are composited underneath.
+   * ui §56 recomputes all of those from this file, so it cannot drift back down.
+   */
+  --color-fog: #82909f; /* meta, hints, icons — ≥4.5:1 on every surface */
 
   --color-line: rgba(166, 176, 192, 0.12); /* hairline borders   */
   --color-line-strong: rgba(166, 176, 192, 0.2);
@@ -119,6 +131,32 @@ button {
   outline: none;
 }
 
+/*
+ * …but "we style focus ourselves" was only true for inputs and for the four
+ * components that happened to add a ring. Nothing else replaced the outline this
+ * rule removes, so every button in the app — the chat column's rows, tabs,
+ * folder chips, the empty-state actions — was focused invisibly for anyone
+ * navigating by keyboard. Measured, not guessed: the only focus-visible styles
+ * in the tree were in AuthField, AttachmentComposer, MessageMedia and
+ * MusicSurface.
+ *
+ * Scoped to buttons and links, deliberately. A text field matches
+ * :focus-visible the moment you click into it (it accepts typing, so the browser
+ * treats it as keyboard-capable), and this app gives fields their own border +
+ * ring treatment — a blanket rule would put a second ring on the composer and
+ * the search box every time somebody tapped them. Buttons do not match on a
+ * mouse click, so a pointer user never sees this and a keyboard user always does.
+ *
+ * Components that want their own indicator opt out the usual way, with a
+ * `focus:outline-none` utility (which, being a class, outranks these).
+ */
+button:focus-visible,
+[role="button"]:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
 ::selection {
   background: rgba(16, 185, 129, 0.35);
 }
@@ -161,7 +199,7 @@ html.dark {
 
 /* ── Day mode — Telegram's classic light palette ────────────────────────────
    Telegram blue (#3390ec) for everything interactive, white panels, a pale
-   grey-blue chat backdrop, near-black text with #707579 secondary text, and
+   grey-blue chat backdrop, near-black text with #5b6166 secondary text, and
    the signature pale-green outgoing bubble (#effdde) with dark text and green
    ticks. The day surfaces are flat and bright: no gradients, hairline borders
    and soft shadows instead of luminous glows.
@@ -177,8 +215,14 @@ body.day-mode {
   --color-bubble-in-2: #ffffff;
 
   --color-ink: #000000; /* primary text                            */
-  --color-mist: #707579; /* secondary text                          */
-  --color-fog: #8c9196; /* meta, hints, icons                      */
+  /* Day mode was worse than dark: fog measured 3.18:1 on white and 2.89:1 on the
+     search field, and mist 4.24:1 on the same field. Both move darker, keeping a
+     visible step between them (6.28 / 5.38 on white) the way the dark palette has
+     one. The binding surface is not white but the grey a row becomes when it is
+     hovered or pressed — a tinted row is where the tiers were failing, and it is
+     the state the chat list is in whenever a pointer is over it. */
+  --color-mist: #5b6166; /* secondary text — 6.28 on white, 5.71 on the field */
+  --color-fog: #666b70; /* meta, hints, icons — 5.38 / 4.90, 4.51 on pressed cards */
 
   --color-line: #dadce0; /* hairline borders                        */
   --color-line-strong: #c8c6cc;

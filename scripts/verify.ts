@@ -4637,6 +4637,53 @@ async function main() {
     );
 
     /*
+     * ── The two ways a request came back "invalid" ────────────────────────────
+     * What the person saw was a toast reading "Invalid request body" with no
+     * reason on it, for two unrelated causes: a time less than thirty seconds
+     * away (the picker offered the minute that was already running), and an
+     * ISO-8601 timestamp written with an offset instead of a `Z`, which the
+     * schema refused outright. Both are pinned here, at the layer that decides.
+     */
+    const { scheduleMessageSchema } = await import("../lib/validation");
+    const ninetySeconds = new Date(Date.now() + 90_000);
+    const asZ = scheduleMessageSchema.safeParse({
+      chatId,
+      content: "later",
+      scheduledAt: ninetySeconds.toISOString(),
+      replyToId: null,
+    });
+    check(asZ.success, "a scheduled send accepts the `Z` form the composer sends");
+
+    // The same instant, written as local time plus its offset — what a hand-made
+    // request (or any other client) sends. The offset, not the wall-clock text, is
+    // what the instant is.
+    const asOffset = scheduleMessageSchema.safeParse({
+      chatId,
+      content: "later",
+      scheduledAt: new Date(ninetySeconds.getTime() + 5 * 3_600_000)
+        .toISOString()
+        .replace("Z", "+05:00"),
+      replyToId: null,
+    });
+    check(
+      asOffset.success,
+      "…and one written with a UTC offset, which is the same moment written differently"
+    );
+
+    const tooSoon = scheduleMessageSchema.safeParse({
+      chatId,
+      content: "now",
+      scheduledAt: new Date(Date.now() + 5_000).toISOString(),
+      replyToId: null,
+    });
+    const reason = tooSoon.success ? "" : tooSoon.error.issues.map((i) => i.message).join("; ");
+    check(
+      !tooSoon.success && /30 seconds ahead/.test(reason),
+      "a time five seconds away is refused with a sentence that says what to do about it",
+      reason || "accepted"
+    );
+
+    /*
      * ── SOMETHING ACTUALLY HAS TO RUN THE QUEUE ──────────────────────────────
      * Everything above drives `sendDueScheduledMessages` by hand, which is what
      * made the feature look finished while it was not: queueing worked, and
@@ -12212,6 +12259,384 @@ async function main() {
     );
 
     await db.delete(schema.musicSongs).where(sql`artist = 'Recall Test Artist' OR artist = 'Nobody Famous'`);
+  }
+
+  /* ══ POLLS ══════════════════════════════════════════════════════════════════
+   *
+   * A poll is the first feature in this tree whose write path is not "one row,
+   * one sender": the option list is written once, the ballots are written by
+   * everybody, and the tally is a count over OTHER people's rows. That is the
+   * shape of bug this section exists to catch — a tally that counts something
+   * subtly wrong is invisible until a real group disagrees about a result, and
+   * then nobody can tell which client is lying.
+   *
+   * The rules asserted here are the ones the routes refuse on: 2–10 distinct
+   * options, one ballot per voter (whole-ballot replace, not a delta), no ballot
+   * on a closed poll, and only the creator may close. Plus the two facts the
+   * bubble depends on: the message row's metadata parses back into the same
+   * options, and the question has exactly one home.
+   */
+  section("45 · polls: ballots are rows, a tally is a count, closing is the creator's");
+  {
+    const { createPollSchema, pollVoteSchema } = await import("../lib/validation");
+    const { pollRefFromMessage, lastMessagePreview } = await import("../lib/chat-format");
+    const {
+      createPollMessage,
+      pollIdForMessage,
+      pollViewForUser,
+      setPollVotes,
+      closePoll,
+    } = await import("../lib/queries");
+
+    // The HTTP layer exists. A client calling a route that is not there gets a
+    // 404 at runtime and nothing at build time — which is exactly how polls and
+    // reports sat "two-thirds built" with no endpoint behind them.
+    const appRoot = join(process.cwd(), "app");
+    for (const [rel, method] of [
+      ["api/chats/[chatId]/polls/route", "POST"],
+      ["api/polls/[pollId]/route", "GET"],
+      ["api/polls/[pollId]/vote/route", "POST"],
+      ["api/polls/[pollId]/close/route", "POST"],
+    ] as const) {
+      const file = join(appRoot, rel + ".ts");
+      const src = existsSync(file) ? readFileSync(file, "utf8") : "";
+      check(
+        existsSync(file) && new RegExp(`export (async function ${method}|const ${method})`).test(src),
+        `${rel} exists and answers ${method}`,
+        "a route the client calls that does not exist is a 404 in a browser and silence in CI"
+      );
+    }
+    check(!!LIMITS.pollCreate && LIMITS.pollCreate.max === 30, "pollCreate is bounded at 30 per 10 minutes");
+    check(!!LIMITS.pollVote && LIMITS.pollVote.max === 30, "pollVote is bounded at 30 per minute");
+    check(
+      !!LIMITS.pollClose && LIMITS.pollClose.max === 10,
+      "pollClose is bounded too — every close publishes a realtime frame to the whole chat"
+    );
+    // The bucket only counts if the route actually consults it: a limit defined
+    // and never called is the shape that let the missing routes go unnoticed.
+    const closeSrc = readFileSync(join(process.cwd(), "app", "api", "polls", "[pollId]", "close", "route.ts"), "utf8");
+    check(
+      /enforceLimit\(db, "pollClose"/.test(closeSrc),
+      "…and the close route enforces that bucket rather than merely declaring it"
+    );
+
+    // Schema rules, before any row exists: the same limits the route enforces.
+    const oneOption = createPollSchema.safeParse({ question: "Which one?", options: ["only"] });
+    check(!oneOption.success, "a one-option poll is refused by the schema");
+    const tooMany = createPollSchema.safeParse({
+      question: "Which one?",
+      options: Array.from({ length: 11 }, (_, i) => `Option ${i}`),
+    });
+    check(!tooMany.success, "an eleven-option poll is refused — the option count is bounded both ways");
+    const dupes = createPollSchema.safeParse({ question: "Which one?", options: ["Tea", "tea"] });
+    check(!dupes.success, "options that differ only in case are the same option");
+    const shortQuestion = createPollSchema.safeParse({ question: "hi", options: ["a", "b"] });
+    check(!shortQuestion.success, "a two-character question is not a question");
+    check(
+      pollVoteSchema.safeParse({ options: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }).success,
+      "a full ten-option ballot is accepted"
+    );
+
+    const pollQuestion = "Which day works for the review?";
+    const created = await createPollMessage(db, {
+      chatId: chatAB,
+      creatorId: aliceId,
+      question: pollQuestion,
+      options: ["Monday", "Tuesday", "Wednesday"],
+    });
+    check(created.message.type === "poll", "the message carries type=poll", created.message.type);
+    check(
+      created.message.content === pollQuestion,
+      "the question lives in messages.content, which is what every reader path already carries"
+    );
+
+    // The bubble's own parser is the client's copy of this contract: if the two
+    // disagree, the poll renders as an empty bubble in a browser and nowhere else.
+    const ref = pollRefFromMessage({
+      type: created.message.type,
+      metadata: created.message.metadata,
+      content: created.message.content,
+    });
+    check(!!ref && ref.pollId === created.pollId, "pollRefFromMessage recovers the poll id from the row");
+    check(
+      JSON.stringify(ref?.options.map((o) => o.label)) === JSON.stringify(["Monday", "Tuesday", "Wednesday"]),
+      "…and the same option labels the server stored",
+      ref?.options.map((o) => o.label).join(",")
+    );
+    check(ref?.allowMultiple === false, "…and the single-choice rule");
+    check(
+      await pollIdForMessage(db, created.message.id) === created.pollId,
+      "pollIdForMessage resolves the poll behind the message (the replay path)"
+    );
+
+    // Read path: a fresh poll is empty, and the question is the message's.
+    const empty = await pollViewForUser(db, created.pollId, aliceId);
+    check(!!empty, "the creator can read their own poll");
+    check(empty!.totalVoters === 0 && empty!.options.every((o) => o.votes === 0), "a new poll has no votes");
+    check(empty!.question === pollQuestion, "the view reports the question");
+    check(empty!.closedAt === null, "…and is open");
+    check(empty!.myVotes.length === 0, "…with no ballot of mine recorded");
+
+    // Non-participants get the SAME answer as a poll that does not exist, so the
+    // endpoint cannot be walked as an id oracle.
+    const [outsider] = await db
+      .insert(schema.users)
+      .values({ email: "poll-outsider@example.com", username: "polloutsider" } as any)
+      .returning({ id: schema.users.id });
+    check(
+      (await pollViewForUser(db, created.pollId, outsider.id)) === null,
+      "a non-participant cannot read the tally — and cannot tell it apart from a missing poll"
+    );
+    check(
+      (await pollViewForUser(db, crypto.randomUUID(), aliceId)) === null,
+      "an unknown poll id reads as null rather than as an empty poll"
+    );
+
+    // Voting: whole-ballot replace, tallies per option, distinct voter count.
+    const aliceVote = await setPollVotes(db, created.pollId, aliceId, [1]);
+    check(aliceVote.ok, "alice can vote");
+    check(
+      aliceVote.ok && aliceVote.poll.options.find((o) => o.index === 1)?.votes === 1,
+      "her ballot counts once on option 1"
+    );
+    check(aliceVote.ok && aliceVote.poll.totalVoters === 1, "…and one person has voted");
+    check(aliceVote.ok && JSON.stringify(aliceVote.poll.myVotes) === "[1]", "…and the view reports her own ballot");
+
+    const switchVote = await setPollVotes(db, created.pollId, aliceId, [2]);
+    check(
+      switchVote.ok &&
+        switchVote.poll.options.find((o) => o.index === 1)?.votes === 0 &&
+        switchVote.poll.options.find((o) => o.index === 2)?.votes === 1,
+      "changing her mind MOVES the vote — a ballot is a ballot, not an added vote"
+    );
+    check(switchVote.ok && switchVote.poll.totalVoters === 1, "…and does not double-count the voter");
+
+    const bobVote = await setPollVotes(db, created.pollId, bob.id, [0]);
+    check(bobVote.ok && bobVote.poll.totalVoters === 2, "bob's vote is the second voter");
+    const aliceSees = await pollViewForUser(db, created.pollId, aliceId);
+    check(
+      aliceSees?.options.find((o) => o.index === 0)?.votes === 1 &&
+        aliceSees?.options.find((o) => o.index === 2)?.votes === 1,
+      "the tally shows both voters' choices to everyone"
+    );
+    check(
+      JSON.stringify(aliceSees?.myVotes) === "[2]",
+      "…but only MY ballot is reported as mine",
+      JSON.stringify(aliceSees?.myVotes)
+    );
+
+    // Retracting is a ballot of zero, and it also removes the voter from the count.
+    const retract = await setPollVotes(db, created.pollId, bob.id, []);
+    check(retract.ok && retract.poll.totalVoters === 1, "retracting a ballot removes the voter, not just the mark");
+
+    // Out-of-range and multi-select-on-single-choice are the same refusal.
+    check(
+      (await setPollVotes(db, created.pollId, bob.id, [7])).ok === false,
+      "a ballot naming an option the poll does not have is refused"
+    );
+    check(
+      (await setPollVotes(db, created.pollId, bob.id, [0, 1])).ok === false,
+      "two options on a single-choice poll are refused by the server, not by the composer"
+    );
+    const outsiderVote = await setPollVotes(db, created.pollId, outsider.id, [0]);
+    check(
+      !outsiderVote.ok && outsiderVote.reason === "not-found",
+      "a non-participant cannot vote, and is told the same thing as for a missing poll"
+    );
+
+    // Multi-select: two picks, and a repeated index is still one ballot line.
+    const multi = await createPollMessage(db, {
+      chatId: chatAB,
+      creatorId: aliceId,
+      question: "Which toppings?",
+      options: ["Olives", "Mushrooms", "Pineapple"],
+      allowMultiple: true,
+    });
+    const twoPicks = await setPollVotes(db, multi.pollId, bob.id, [0, 2, 2]);
+    check(
+      twoPicks.ok && JSON.stringify(twoPicks.poll.myVotes.slice().sort()) === "[0,2]",
+      "a multi-select ballot keeps both picks and ignores the repeated index"
+    );
+    check(
+      twoPicks.ok && twoPicks.poll.options.find((o) => o.index === 0)?.votes === 1,
+      "…counted once per option"
+    );
+
+    // Closing: creator only, idempotent, and read-only afterwards.
+    const bobClose = await closePoll(db, multi.pollId, bob.id);
+    check(
+      !bobClose.ok && bobClose.reason === "forbidden",
+      "a participant who did not create the poll cannot close it"
+    );
+    const outsiderClose = await closePoll(db, created.pollId, outsider.id);
+    check(
+      !outsiderClose.ok && outsiderClose.reason === "not-found",
+      "a non-participant gets not-found rather than learning the poll's creator"
+    );
+
+    const closed = await closePoll(db, created.pollId, aliceId);
+    check(closed.ok && !!closed.poll.closedAt, "the creator can close their own poll");
+    const closedAt = closed.ok ? closed.poll.closedAt : null;
+    const closedAgain = await closePoll(db, created.pollId, aliceId);
+    check(
+      closedAgain.ok && closedAgain.poll.closedAt === closedAt,
+      "closing twice is a success with the same timestamp — the second tap of a lost response"
+    );
+    // Losing the race between two taps is the point: the loser must not be told
+    // "closed" and leave the UI showing an open poll.
+    const voteAfterClose = await setPollVotes(db, created.pollId, bob.id, [0]);
+    check(
+      !voteAfterClose.ok && voteAfterClose.reason === "closed",
+      "a closed poll refuses new ballots"
+    );
+    const stillReadable = await pollViewForUser(db, created.pollId, bob.id);
+    check(
+      !!stillReadable?.closedAt && stillReadable.options.some((o) => o.votes === 1),
+      "…but the result stays readable, which is the point of a result"
+    );
+
+    // The chat list has to say something about a poll. `content` is the question,
+    // so the preview is the question — not the word "Poll", which is only the
+    // label for a poll whose text was cleared.
+    check(
+      lastMessagePreview(
+        {
+          id: created.message.id,
+          senderId: aliceId,
+          content: pollQuestion,
+          type: "poll",
+          createdAt: new Date().toISOString(),
+          deletedAt: null,
+          senderName: "Alice",
+          isMine: false,
+        },
+        "group"
+      ) === `Alice: ${pollQuestion}`,
+      "the chat list previews a poll as its question, attributed in a group"
+    );
+    check(
+      lastMessagePreview(
+        {
+          id: created.message.id,
+          senderId: aliceId,
+          content: null,
+          type: "poll",
+          createdAt: new Date().toISOString(),
+          deletedAt: null,
+          senderName: "Alice",
+          isMine: false,
+        },
+        "direct"
+      ) === "Poll",
+      "…and falls back to the typed label when the question is gone"
+    );
+
+    // Deleting the message takes the poll and its ballots with it (cascade), which
+    // is what makes "delete for everyone" mean the poll is gone — not a question
+    // with a tally still being counted behind it.
+    await db.delete(schema.messages).where(eq(schema.messages.id, created.message.id));
+    check(
+      (await pollViewForUser(db, created.pollId, aliceId)) === null,
+      "deleting the message removes the poll"
+    );
+    const [orphanVotes] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(schema.pollVotes)
+      .where(eq(schema.pollVotes.pollId, created.pollId));
+    check(Number(orphanVotes?.n ?? -1) === 0, "…and its ballots, by cascade rather than by a sweep");
+    await db.delete(schema.messages).where(eq(schema.messages.id, multi.message.id));
+  }
+
+  /* ══ THE ROUTE AUDIT MUST BE ABLE TO FAIL ═══════════════════════════════════
+   *
+   * `audit:routes` phase 2 exists because a client hook called `/api/polls/…`
+   * for a route nobody had written, and nothing in the build could see it. A
+   * check for that is worth exactly as much as its ability to fire, and it is
+   * run against THIS tree (where it currently passes) — so the only way to prove
+   * it works is to hand it a tree where it must complain: a fixture with a real
+   * route, a client call to a missing one, a client call that uses the wrong
+   * method, and a client call that is fine.
+   *
+   * Driven through the actual script in a subprocess, not a copy of its logic:
+   * a fixture that a re-implementation passes proves nothing about the thing
+   * that runs in CI.
+   */
+  section("46 · route audit: it catches a client call with no route behind it");
+  {
+    const { mkdtempSync, writeFileSync, mkdirSync, rmSync } = await import("node:fs");
+    const { spawnSync } = await import("node:child_process");
+    const root = process.cwd();
+    const audit = join(root, "scripts", "audit-routes.ts");
+    const tsx = join(root, "node_modules", ".bin", process.platform === "win32" ? "tsx.cmd" : "tsx");
+    const runAudit = (files: Record<string, string>) => {
+      const dir = mkdtempSync(join(tmpdir(), "matchat-audit-"));
+      for (const [rel, src] of Object.entries(files)) {
+        const full = join(dir, rel);
+        mkdirSync(join(full, ".."), { recursive: true });
+        writeFileSync(full, src);
+      }
+      const res = spawnSync(tsx, [audit], { cwd: dir, encoding: "utf8", timeout: 60_000 });
+      rmSync(dir, { recursive: true, force: true });
+      return { status: res.status, out: `${res.stdout ?? ""}${res.stderr ?? ""}` };
+    };
+
+    // A route that exists and answers POST, plus a client that (a) posts to it
+    // correctly, (b) calls a path nobody wrote, and (c) gets one that only
+    // answers POST.
+    const bad = runAudit({
+      "app/api/messages/route.ts":
+        'export async function POST() { return new Response("{}"); }\n',
+      "lib/client.ts": [
+        'export const ok = () => postJson("/api/messages", {});',
+        'export const gone = () => getJson("/api/polls/abc");',
+        'export const wrongMethod = () => getJson("/api/messages");',
+        "",
+      ].join("\n"),
+    });
+    check(bad.status === 1, "the audit fails a tree that calls a route nobody wrote", `exit=${bad.status}`);
+    check(
+      bad.out.includes("missing-route") && bad.out.includes("/api/polls/abc"),
+      "…naming the path and the call that asks for it",
+      bad.out.split("\n").find((l) => l.includes("missing-route"))?.trim().slice(0, 90) ?? "no finding printed"
+    );
+    check(
+      bad.out.includes("missing-method") && bad.out.includes("/api/messages"),
+      "…and a GET of a route that only answers POST is a finding too, not a pass"
+    );
+
+    /*
+     * The same tree with the bad calls removed must produce no route finding, or
+     * the check is just an always-failing wall people learn to ignore.
+     *
+     * The assertion is on the FINDINGS rather than the exit code: this script
+     * carries the real tree's known-gap entries, and a fixture that calls none of
+     * them makes those entries read as stale — the audit's own rule, doing its job
+     * on a tree that is not this one.
+     */
+    const good = runAudit({
+      "app/api/messages/route.ts":
+        'export async function POST() { return new Response("{}"); }\n',
+      "lib/client.ts": 'export const ok = () => postJson("/api/messages", {});\n',
+    });
+    check(
+      !/missing-route|missing-method/.test(good.out),
+      "…and the same tree produces no route finding once the client only calls routes that exist",
+      good.out.split("\n").find((l) => /missing-route|missing-method/.test(l))?.trim().slice(0, 80) ?? ""
+    );
+
+    // The URL-building shapes the audit refuses to guess at are reported by name
+    // rather than silently skipped — a "checked" count that quietly dropped them
+    // would be the same lie as no check at all.
+    const assembled = runAudit({
+      "app/api/messages/route.ts":
+        'export async function GET() { return new Response("[]"); }\n',
+      "lib/client.ts": 'export const x = (kind: string) => getJson(`/api/${kind}s/x`);\n',
+    });
+    check(
+      /unresolvable/.test(assembled.out) && !/missing-route/.test(assembled.out),
+      "a URL assembled from a variable is counted as unresolvable and named, not guessed at",
+      assembled.out.split("\n").find((l) => l.includes("unresolvable"))?.trim().slice(0, 70) ?? ""
+    );
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

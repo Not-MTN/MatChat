@@ -51,10 +51,22 @@ export function ChatEmptyState({ chat }: { chat: ChatSummary | null }) {
           </>
         )}
       </div>
+      {/*
+        The closing line is the one place this component can lie. "Say hello" is
+        true in a direct chat, and in a group it is at best a guess: a group can
+        be set to admins-only, and a channel is broadcast by definition, so the
+        invite would be aimed at people who cannot take it. Those two kinds say
+        what is true from the outside — there is nothing here yet — and leave the
+        composer to say the rest.
+      */}
       <span className="mt-1 rounded-full border border-line bg-panel px-4 py-1.5 text-sm text-fog">
         {saved
           ? "Save notes, links and media here — they stay with you"
-          : "No messages here yet — say hello 👋"}
+          : chat?.type === "channel"
+            ? "No posts yet"
+            : chat?.type === "group"
+              ? "No messages yet — this is where the conversation starts"
+              : "No messages here yet — say hello 👋"}
       </span>
     </div>
   );

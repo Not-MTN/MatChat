@@ -3,6 +3,23 @@
 Who can be told about a message, what an operator can then do, and — the part that
 matters most for trust — what neither of them can see.
 
+> **Status: designed, and only half-built.** The rest of this document describes the
+> feature in the present tense, as a specification; this table is what actually
+> exists in the tree today, so a reader is not left to find out from a 404.
+>
+> | Piece | State |
+> | --- | --- |
+> | `reports` table, `platform_role`, the open-report dedupe index | **exists** (`db/schema.ts`) |
+> | `createReportSchema`, `resolveReportSchema` | **exists** (`lib/validation.ts`) |
+> | client hooks (`useFileReport`, `useAdminReports`, `useAdminReportDetail`, `useResolveReport`) | **exist, unused** — no component calls them yet |
+> | query layer (`lib/reports.ts`: `fileReport`, `resolveReport`, `requireAdmin`) | **missing** — `scripts/audit-routes.ts` still names it as where `requireAdmin` lives |
+> | routes (`POST /api/reports`, `GET|POST /api/admin/reports`, `GET|POST /api/admin/reports/[id]`) | **missing** — recorded in `audit:routes`, which fails if a client call loses its route *or* its recorded gap |
+> | report sheet, Moderation panel | **missing** |
+> | `verify.ts` §37, `verify:ui` §32 | **do not exist** — the section numbers in this tree end at 46 (verify) and 56 (ui); polls, which are finished, are §45 and ui §55 |
+>
+> Nothing below is wrong as a design; it is simply not yet a description of this
+> repository. Finishing it means writing the missing three rows in that order.
+
 ## For a user: reporting
 
 Every report is filed from the thing it is about: a message's ⋯ menu ("Report
@@ -132,18 +149,24 @@ normal account-deletion path, which does work and does cascade).
 
 ## Where this is verified
 
-- `verify.ts` §37 — against real Postgres: dedupe refreshes the open row instead of
-  stacking tickets; queue `openCount` and reporter label; snapshot bounds, including
-  a scan that the keys it returns contain no storage key, no signed URL and no file
-  path; a missing target degrades to `{ exists: false }`; single-flight
-  disposition; re-report after close; the profile schema dropping role keys. The
-  `platform_role` writer scan lives in §43 now, next to the ladder that made a
-  second (guarded) write path exist.
-- `verify:ui` §32 — in a DOM, driving the real components: the fixed reason list,
-  nothing pre-selected and Send inert until something is; the note trimmed and the
-  exact target id filed; the sheet closing on success and showing no outcome; for a
-  member the moderation panel renders *nothing* and does not even issue the request;
-  for an admin the row expands into the snapshot; the only two disposition buttons
-  exist and no button matching /suspend|delete|mute|block/ does.
-- `audit:routes` counts `requireAdmin` as a session gate and flags an admin route
-  that forgot it.
+Not yet, because it is not yet written. The sections referenced by earlier drafts of
+this document (`verify.ts` §37, `verify:ui` §32) do not exist in this tree; the two
+suites end at §46 and §56. The one piece of it that is enforced today is structural:
+`audit:routes` counts `requireAdmin` as a session gate, so an admin route that
+forgets it fails the build the day it is added — and, until then, it fails the build
+if the client hooks calling those routes lose their recorded gaps, which is the check
+that would have caught this feature sitting two-thirds built.
+
+When the routes land, the checks each row of the status table needs are:
+
+- `lib/reports.ts` — against real Postgres: dedupe refreshes the open row instead of
+  stacking tickets; queue `openCount` and reporter label; snapshot bounds, including a
+  scan that the keys it returns contain no storage key, no signed URL and no file path;
+  a missing target degrades to `{ exists: false }`; single-flight disposition;
+  re-report after close; the profile schema dropping role keys.
+- the report sheet and the Moderation panel — in a DOM: the fixed reason list, nothing
+  pre-selected and Send inert until something is; the note trimmed and the exact target
+  id filed; the sheet closing on success and showing no outcome; for a member the
+  moderation panel renders *nothing* and does not even issue the request; for an admin
+  the row expands into the snapshot; the only two disposition buttons exist and no
+  button matching /suspend|delete|mute|block/ does.

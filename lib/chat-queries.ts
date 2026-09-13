@@ -241,7 +241,7 @@ async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+    throw new ApiError(res.status, apiErrorMessage(res.status, body));
   }
   return body as T;
 }
@@ -254,9 +254,33 @@ async function patchJson<T>(url: string, payload: unknown): Promise<T> {
   });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+    throw new ApiError(res.status, apiErrorMessage(res.status, body));
   }
   return body as T;
+}
+
+/**
+ * The message a person should see for a rejected request.
+ *
+ * Every route that validates a body answers `{ error, details }`: a stable
+ * sentence ("Invalid request body") plus the schema's own per-field messages,
+ * which are written for a human ("Schedule at least 30 seconds ahead", "Please
+ * keep the details under 500 characters"). Only `error` used to survive, so
+ * every validation failure in the app read as the same opaque phrase — which is
+ * how a too-soon schedule turned into a bug report that said, exactly, "it says
+ * invalid".
+ *
+ * The first detail wins rather than all of them: the fields are independent, one
+ * is normally the problem, and a toast is not the place for a list.
+ */
+export function apiErrorMessage(
+  status: number,
+  body: { error?: string; details?: Record<string, string[]> } | null
+): string {
+  const base = body?.error ?? `Request failed (${status})`;
+  const detail = body?.details ? Object.values(body.details).flat()[0] : undefined;
+  if (!detail || base.includes(detail)) return base;
+  return `${base} — ${detail}`;
 }
 
 async function putJson<T>(url: string, payload: unknown): Promise<T> {
@@ -267,7 +291,7 @@ async function putJson<T>(url: string, payload: unknown): Promise<T> {
   });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+    throw new ApiError(res.status, apiErrorMessage(res.status, body));
   }
   return body as T;
 }
@@ -280,7 +304,7 @@ async function postJson<T>(url: string, payload: unknown): Promise<T> {
   });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+    throw new ApiError(res.status, apiErrorMessage(res.status, body));
   }
   return body as T;
 }
@@ -289,7 +313,7 @@ async function deleteJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { method: "DELETE" });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+    throw new ApiError(res.status, apiErrorMessage(res.status, body));
   }
   return body as T;
 }
@@ -1574,8 +1598,14 @@ export function usePollVote() {
       }),
     // Write the returned tally straight into the cache: the server counted the
     // ballots already, and refetching would ask the same question again.
+    //
+    // The cached value is the PollView ITSELF, because that is what the query
+    // below unwraps `{ poll }` into. Writing the envelope here instead would leave
+    // the cache holding a shape no reader of this key expects — the bubble would
+    // read `poll.options` off `{ poll: … }`, find undefined, and fall back to the
+    // stale counts, which looks exactly like a vote that did not register.
     onSuccess: (result, variables) => {
-      queryClient.setQueryData(chatKeys.poll(variables.pollId), { poll: result.poll });
+      queryClient.setQueryData(chatKeys.poll(variables.pollId), result.poll);
     },
   });
 }
@@ -1585,8 +1615,9 @@ export function usePollClose() {
   return useMutation({
     mutationFn: (pollId: string) =>
       postJson<{ ok: boolean; poll: PollView }>(`/api/polls/${encodeURIComponent(pollId)}/close`, {}),
+    // Same unwrapped shape as the vote above: one key, one cached value.
     onSuccess: (result, pollId) => {
-      queryClient.setQueryData(chatKeys.poll(pollId), { poll: result.poll });
+      queryClient.setQueryData(chatKeys.poll(pollId), result.poll);
     },
   });
 }
@@ -2929,6 +2960,70 @@ function flushDraft(chatId: string, snapshot: DraftSnapshot, keepalive = false):
     keepalive,
   }).catch(() => {
     // A draft save that fails is corrected by the next autosave or reload.
+  });
+}
+
+/**
+ * Send a message into a chat that is not necessarily the one on screen.
+ *
+ * The composer's own send is `useSendMessage(chatId)`, bound to the chat it was
+ * rendered for — which is the right thing for a keystroke and the wrong thing for
+ * an upload that began in one conversation and finished after the user moved to
+ * another. The batch carries its chat id, so the send names it explicitly instead
+ * of asking whatever is on screen.
+ *
+ * The caches are refreshed for the destination chat, not the current one: the
+ * message is real, and the person will see it the next time they are there.
+ */
+export function usePostMessageToChat() {
+  const queryClient = useQueryClient();
+  return useCallback(
+    async (chatId: string, input: SendMessageInput) => {
+      const row = await postJson<MessageRow>("/api/messages", sendPayload(chatId, input));
+      queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+        prev ? replaceMessage(prev, row) : prev
+      );
+      void queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
+      void queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      return row;
+    },
+    [queryClient]
+  );
+}
+
+/**
+ * Add finished uploads to a chat's draft — the chat they were uploaded FOR.
+ *
+ * This is the other half of "an upload belongs to the conversation it started
+ * in". A file picked in one chat and finished after the user moved to another is
+ * not the second chat's attachment, and it is no longer the composer's either
+ * (that composer is showing a different conversation), so it is written where it
+ * would have been had the user stayed: the draft, which the composer restores.
+ *
+ * Read-then-write rather than a blind PUT, because the destination chat usually
+ * has a draft of its own by then — its text, its reply quote, its other staged
+ * files — and a PUT built from only the new attachments would delete all of it.
+ * The two requests happen while the user is in another chat, which is exactly
+ * when nobody is racing them for that row.
+ */
+export async function appendDraftAttachments(
+  chatId: string,
+  attachments: DraftAttachmentMeta[],
+  caption = ""
+): Promise<void> {
+  if (!attachments.length) return;
+  const current = await getJson<{
+    content: string | null;
+    replyToId: string | null;
+    attachments: DraftAttachmentMeta[] | null;
+  }>(`/api/drafts/${encodeURIComponent(chatId)}`);
+
+  const text = current.content ?? "";
+  const words = caption.trim();
+  await putJson(`/api/drafts/${encodeURIComponent(chatId)}`, {
+    content: !words ? text : text.trim() ? `${text}\n${words}` : words,
+    replyToId: current.replyToId ?? null,
+    attachments: [...(current.attachments ?? []), ...attachments],
   });
 }
 

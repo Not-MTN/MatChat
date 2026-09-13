@@ -5,6 +5,56 @@ import { useCancelScheduled, useScheduleMessage, useScheduledMessages } from "@/
 import { TimerIcon, XMini } from "./icons";
 
 /**
+ * How much lead time the server insists on before a scheduled send (`> 30s`, see
+ * `scheduleMessageSchema`). Mirrored here so the picker cannot offer a time that
+ * is going to be refused, and so a refusal tells the person the same rule the
+ * server applies instead of a round trip that comes back "Invalid request body".
+ */
+const MIN_LEAD_MS = 30_000;
+
+/**
+ * A `datetime-local` value as a real instant, in the person's own timezone.
+ *
+ * Parsed by hand rather than with `new Date(value)`. That value has no timezone
+ * and no seconds ("2026-09-15T09:00"), and it is exactly the shape whose parsing
+ * has differed between engines — older Safari returns an Invalid Date for it,
+ * which surfaced as "Could not schedule that — Invalid time value" with nothing
+ * on screen to fix. Splitting the string gives one behaviour everywhere.
+ *
+ * Returns null for anything that is not that shape, so the caller can say "pick a
+ * time" rather than sending NaN to the server.
+ */
+export function localDateTimeToDate(value: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim());
+  if (!m) return null;
+  const [, y, mo, d, h, mi, sec] = m;
+  const date = new Date(
+    Number(y),
+    Number(mo) - 1,
+    Number(d),
+    Number(h),
+    Number(mi),
+    Number(sec ?? 0)
+  );
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/**
+ * The earliest time the picker should accept, as a `datetime-local` value.
+ *
+ * A whole minute at least MIN_LEAD_MS away, rounded up: the field only holds
+ * minutes, so the honest floor is "the first minute that is not going to be
+ * refused". Without this the picker happily offered the minute that was already
+ * running, and picking the next minute failed half the time depending on how far
+ * into the current one the person was.
+ */
+export function earliestSchedulableMinute(now = Date.now()): string {
+  const earliest = new Date(Math.ceil((now + MIN_LEAD_MS) / 60_000) * 60_000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${earliest.getFullYear()}-${pad(earliest.getMonth() + 1)}-${pad(earliest.getDate())}T${pad(earliest.getHours())}:${pad(earliest.getMinutes())}`;
+}
+
+/**
  * "Send this later", from the composer.
  *
  * Lives in its own file for two reasons: ChatWindow is at its line budget, and
@@ -63,9 +113,23 @@ export function ScheduledSend({
       inputRef.current?.focus();
       return;
     }
+    const at = localDateTimeToDate(when);
+    if (!at) {
+      toast("That time could not be read — pick it again");
+      inputRef.current?.focus();
+      return;
+    }
+    // Refused here, in the same words the server uses, rather than posted and
+    // bounced back as "Invalid request body": the rule is about the time the
+    // person just picked, so it belongs next to the field they picked it in.
+    if (at.getTime() - Date.now() < MIN_LEAD_MS) {
+      toast(`Pick a time at least ${MIN_LEAD_MS / 1000} seconds from now`);
+      inputRef.current?.focus();
+      return;
+    }
     setConfirming(true);
     try {
-      await schedule.mutateAsync({ content, scheduledAt: new Date(when).toISOString(), replyToId: replyToId ?? null });
+      await schedule.mutateAsync({ content, scheduledAt: at.toISOString(), replyToId: replyToId ?? null });
       setWhen("");
       setOpen(false);
       onScheduled();
@@ -118,6 +182,13 @@ export function ScheduledSend({
             ref={inputRef}
             type="datetime-local"
             value={when}
+            /*
+              `min` is recomputed on every render — cheap, and it is the only way
+              this can be right for a sheet that stays open while the clock moves
+              past the minute it was opened in. It only constrains the picker; the
+              check in queue() is what actually refuses a time.
+            */
+            min={earliestSchedulableMinute()}
             onChange={(e) => setWhen(e.target.value)}
             className="mb-2 w-full rounded-lg border border-line bg-panel-2 px-2 py-1.5 text-[13px] text-ink outline-none focus:border-accent"
           />

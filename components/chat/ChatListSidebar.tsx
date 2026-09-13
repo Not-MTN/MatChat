@@ -27,6 +27,18 @@ import { ARCHIVE_ROW_HEIGHT, useArchiveReveal } from "@/components/chat/use-arch
  * A Chats / Contacts toggle lets you switch the column to your saved contacts
  * (your address book) without opening the full Contacts modal.
  */
+/**
+ * The height of the column's small pill controls (Chats/Contacts, folders, the
+ * archive's back control).
+ *
+ * 36px, up from the 24px the chips were. 24 is exactly WCAG 2.2's floor for a
+ * target and is not a size anyone wants to hit with a thumb: these were the
+ * smallest controls in a column whose rows are 68px and whose header buttons are
+ * 44px. This is exported — like ARCHIVE_ROW_HEIGHT — so the DOM carries the real
+ * number and a test can read it instead of pattern-matching a utility class.
+ */
+export const CHIP_MIN_HEIGHT = 36;
+
 export function ChatListSidebar({
   chats,
   activeId,
@@ -326,7 +338,8 @@ export function ChatListSidebar({
         <div className="flex items-center gap-2 px-3 pb-2">
           <button
             onClick={leaveArchive}
-            className="flex items-center gap-1.5 rounded-full px-2 py-1 text-[13px] font-semibold text-mist transition-colors hover:text-ink"
+            style={{ minHeight: CHIP_MIN_HEIGHT }}
+            className="flex items-center gap-1.5 rounded-full px-2.5 text-[13px] font-semibold text-mist transition-colors hover:text-ink"
           >
             <BackChevron />
             Chats
@@ -349,7 +362,13 @@ export function ChatListSidebar({
             aria-label={tab === "contacts" ? "Search contacts" : "Search conversations"}
           />
           {query && (
-            <button onClick={() => setQuery("")} aria-label="Clear search" className="text-fog hover:text-ink">
+            <button
+              onClick={() => setQuery("")}
+              aria-label="Clear search"
+              // A 16px glyph was the whole target. -my-1 keeps the field's height
+              // unchanged now that the button has padding of its own.
+              className="-my-1 shrink-0 rounded-full p-2 text-fog hover:bg-hover-2 hover:text-ink"
+            >
               <X />
             </button>
           )}
@@ -451,7 +470,7 @@ export function ChatListSidebar({
 
         {tab === "contacts" ? (
           !contacts ? (
-            <div className="px-4 py-10 text-center text-sm text-fog">Loading contacts…</div>
+            <ChatListSkeleton label="Loading contacts" />
           ) : contactList.length === 0 ? (
             <div className="px-4 py-10 text-center text-sm text-fog">
               {q ? `No contacts match “${query}”.` : "No saved contacts yet. Add some from the menu → Contacts."}
@@ -487,17 +506,18 @@ export function ChatListSidebar({
             </ul>
           )
         ) : loading && chats.length === 0 ? (
-          <div className="space-y-2 p-2">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="flex items-center gap-3 rounded-xl p-2">
-                <div className="h-[52px] w-[52px] animate-pulse rounded-full bg-elev" />
-                <div className="flex-1 space-y-2">
-                  <div className="h-3.5 w-1/3 animate-pulse rounded-full bg-elev" />
-                  <div className="h-3 w-2/3 animate-pulse rounded-full bg-elev/70" />
-                </div>
-              </div>
-            ))}
-          </div>
+          <ChatListSkeleton label="Loading chats" />
+        ) : /*
+             A brand-new account, which is also every account's first screen
+             after signing up. Only the inbox with no filter: searching says
+             "nothing matched", and the archive saying "start a chat" would be
+             instructions for the wrong screen.
+           */
+          chats.length === 0 && folder === "inbox" && !query ? (
+          <ChatListEmptyState
+            onNewChat={onNewChat}
+            onFindPeople={() => setTab("contacts")}
+          />
         ) : (
           <>
             {filtered.length === 0 && query ? (
@@ -506,6 +526,12 @@ export function ChatListSidebar({
                   No chats match “{query}”.
                 </div>
               )
+            ) : filtered.length === 0 ? (
+              <div className="px-4 py-8 text-center text-sm leading-relaxed text-fog">
+                {folder === "archive"
+                  ? "Nothing archived yet — archiving keeps a chat out of your inbox without deleting it."
+                  : "No chats in this folder yet."}
+              </div>
             ) : (
               <ChatList
                 chats={filtered}
@@ -578,6 +604,86 @@ export function ChatListSidebar({
         <SettingsIcon className="mr-1 h-[18px] w-[18px] text-fog" />
       </button>
     </div>
+  );
+}
+
+/**
+ * The loading shape of the list: four rows with the same rhythm as real ones, so
+ * the column does not jump when the data lands.
+ *
+ * `role="status"` and the label are the part that is not decoration. This is the
+ * only thing on screen while the list loads, and four pulsing boxes announce
+ * nothing to a screen reader — the column reads as EMPTY, which is the opposite
+ * of "not known yet". The rows themselves are `aria-hidden`: a label plus four
+ * nameless skeletons is the honest description.
+ */
+function ChatListSkeleton({ label }: { label: string }) {
+  return (
+    <div role="status" aria-label={label} aria-busy="true" className="space-y-2 p-2">
+      {[0, 1, 2, 3].map((i) => (
+        <div key={i} aria-hidden className="flex items-center gap-3 rounded-xl p-2">
+          <div className="h-[52px] w-[52px] animate-pulse rounded-full bg-elev" />
+          <div className="flex-1 space-y-2">
+            <div className="h-3.5 w-1/3 animate-pulse rounded-full bg-elev" />
+            <div className="h-3 w-2/3 animate-pulse rounded-full bg-elev/70" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * What the chat column shows before the account has a single conversation.
+ *
+ * The column was not silent before this: `ChatList` renders "No conversations
+ * yet — tap the pencil above to message someone" when it is handed nothing. What
+ * it lacked was the two things a person needs at that moment — a button, and the
+ * fact that their contacts are one tab away — and the same line was wrong in the
+ * archive, where "tap the pencil to message someone" is advice for the inbox.
+ *
+ * The actions mirror the header's, repeated here so the empty state teaches them
+ * instead of relying on the person noticing a pencil icon.
+ */
+function ChatListEmptyState({
+  onNewChat,
+  onFindPeople,
+}: {
+  onNewChat: () => void;
+  onFindPeople: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-center px-6 py-10 text-center">
+      <span className="flex h-16 w-16 items-center justify-center rounded-full bg-elev text-mist">
+        <ChatBubbleGlyph />
+      </span>
+      <p className="mt-3 text-[15px] font-semibold text-ink">No chats yet</p>
+      <p className="mt-1 text-[13px] leading-relaxed text-fog">
+        Start a conversation with the pencil, or save notes to yourself in
+        {" "}Saved Messages above.
+      </p>
+      <button
+        onClick={onNewChat}
+        className="mt-4 rounded-full bg-accent px-5 py-2 text-[13px] font-semibold text-white transition-opacity hover:opacity-90"
+      >
+        New chat
+      </button>
+      <button
+        onClick={onFindPeople}
+        className="mt-2 rounded-full px-4 py-1.5 text-[13px] font-semibold text-accent transition-colors hover:bg-accent/10"
+      >
+        Find people in Contacts
+      </button>
+    </div>
+  );
+}
+
+/** A rounded chat bubble, for the empty state's badge. */
+function ChatBubbleGlyph() {
+  return (
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 11.5a8.38 8.38 0 0 1-9 8.4 9 9 0 0 1-3.6-.7L3 21l1.8-5.1a8.5 8.5 0 0 1-.8-3.7 8.38 8.38 0 0 1 8.4-9 8.38 8.38 0 0 1 8.6 8.3Z" />
+    </svg>
   );
 }
 
@@ -676,6 +782,18 @@ function MessageSearchFiltersBar({
   );
 }
 
+/**
+ * A chip that is one of a mutually exclusive set (Chats/Contacts, inbox/folder).
+ *
+ * `aria-pressed` is what makes the difference legible to a screen reader: the
+ * fill colour was the only signal, so "Chats · Contacts" announced as two
+ * identical buttons and the person had no way to know which view they were in.
+ *
+ * Not `role="tab"`: a tab needs a `tabpanel` to point at with `aria-controls`,
+ * and these switch the whole column rather than a labelled region, so the
+ * simpler pressed-button semantics say the true thing without inventing a
+ * relationship the DOM does not have.
+ */
 function TabButton({
   active,
   onClick,
@@ -688,7 +806,9 @@ function TabButton({
   return (
     <button
       onClick={onClick}
-      className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
+      aria-pressed={active}
+      style={{ minHeight: CHIP_MIN_HEIGHT }}
+      className={`inline-flex items-center rounded-full px-3.5 text-xs font-semibold transition-colors ${
         active ? "bg-accent text-white" : "text-mist hover:text-ink"
       }`}
     >

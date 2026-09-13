@@ -11,6 +11,7 @@
  * the actual components — not a copy of their logic.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { JSDOM } from "jsdom";
 /*
  * Static, deliberately. tsx resolves a dynamic `await import()` of
@@ -3731,13 +3732,24 @@ async function main() {
       "voice and video messages share the same 60s cap",
       `voice ${MAX_VOICE_SECONDS}s, video ${MAX_VIDEO_MESSAGE_SECONDS}s`
     );
+    /*
+     * The three buttons live in ComposerActions.tsx now (the emoji button has to
+     * sit outside the send/record either-or), so the button-level wiring is read
+     * there and the composer is read for what it hands them.
+     */
+    const actionsSrc = readFileSync(
+      new URL("../components/chat/ComposerActions.tsx", import.meta.url),
+      "utf8"
+    );
     check(
       windowSrc.includes("ref={recorderBarRef}") &&
         windowSrc.includes("cancelArmed={cancelArmed}") &&
-        windowSrc.includes("onPointerDown={holdStart}") &&
-        windowSrc.includes("onPointerUp={holdEnd}") &&
-        windowSrc.includes("onLostPointerCapture={holdEnd}"),
-      "ChatWindow drives the recorder bar from a press-and-hold gesture",
+        windowSrc.includes("onHoldStart={holdStart}") &&
+        windowSrc.includes("onHoldEnd={holdEnd}") &&
+        actionsSrc.includes("onPointerDown={onHoldStart}") &&
+        actionsSrc.includes("onPointerUp={onHoldEnd}") &&
+        actionsSrc.includes("onLostPointerCapture={onHoldEnd}"),
+      "the composer drives the recorder bar from a press-and-hold gesture",
       "ref + cancelArmed + pointer capture are wired"
     );
     check(
@@ -6494,6 +6506,135 @@ async function main() {
       "the action is worded as queueing, not as sending — the message has not gone anywhere yet"
     );
 
+    /*
+     * ── THE TIME THE PICKER OFFERS ───────────────────────────────────────────
+     * The bug: every scheduled message came back "invalid". Two things were
+     * wrong, and only one of them was the server's. The schema refuses a time
+     * less than thirty seconds away, and the field happily offered the minute
+     * that was already running — so picking "the next minute" failed or not
+     * depending on how far into the current one the person happened to be.
+     */
+    const { earliestSchedulableMinute, localDateTimeToDate } = await import(
+      "../components/chat/ScheduledSend"
+    );
+    const { scheduleMessageSchema } = await import("../lib/validation");
+
+    const floor = view.host.querySelector("#scheduled-at") as HTMLInputElement | null;
+    const min = floor?.getAttribute("min") ?? "";
+    const minDate = localDateTimeToDate(min);
+    check(
+      !!minDate && minDate.getTime() - Date.now() >= 30_000,
+      "the field refuses to offer a time the server would reject (its `min` is at least 30s out)",
+      min
+    );
+    check(
+      !!minDate && minDate.getTime() - Date.now() < 120_000,
+      "…and it is not needlessly far out either, so 'the next minute' is still pickable",
+      min
+    );
+
+    // The client's own guard, in the same words the schema uses.
+    const tooSoon = new Date(Date.now() + 5_000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const asLocal = (d: Date) =>
+      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const posts: unknown[] = [];
+    g2.fetch = (async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/api/messages/scheduled") && (init?.method ?? "GET").toUpperCase() === "POST") {
+        posts.push(JSON.parse(String(init?.body)));
+      }
+      return new Response(JSON.stringify({ scheduled: [], ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const field = view.host.querySelector("#scheduled-at") as HTMLInputElement;
+    const setField = (value: string) => {
+      // React tracks the last value it wrote; setting .value directly is ignored
+      // unless the change goes through the native setter first.
+      const setter = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        "value"
+      )?.set;
+      setter?.call(field, value);
+      field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      field.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    };
+    const queueButton = () =>
+      Array.from(view.host.querySelectorAll("button")).find((b) =>
+        (b.textContent ?? "").includes("Queue this message")
+      ) as HTMLButtonElement | undefined;
+
+    await act(async () => {
+      setField(asLocal(tooSoon));
+      await flush();
+    });
+    await act(async () => {
+      queueButton()?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+      await flush();
+    });
+    check(
+      posts.length === 0,
+      "a time five seconds away is refused on the device, without a round trip that would answer 'invalid'",
+      JSON.stringify(posts[0] ?? null)
+    );
+
+    // …and a time it does accept is sent as the shape the schema wants.
+    await act(async () => {
+      setField(earliestSchedulableMinute());
+      await flush();
+    });
+    await act(async () => {
+      queueButton()?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+      await flush();
+    });
+    const sent = posts[posts.length - 1] as { scheduledAt?: string } | undefined;
+    const parsed = sent?.scheduledAt
+      ? scheduleMessageSchema.safeParse({
+          chatId,
+          content: "read this tomorrow",
+          scheduledAt: sent.scheduledAt,
+          replyToId: null,
+        })
+      : null;
+    check(
+      !!sent?.scheduledAt && /Z$/.test(sent.scheduledAt),
+      "the accepted time goes out as UTC (`…Z`), the one form the schema has always taken",
+      String(sent?.scheduledAt)
+    );
+    check(
+      !!parsed?.success,
+      "…and what the picker sends is accepted by the same schema the server validates with",
+      parsed && !parsed.success ? JSON.stringify(parsed.error.issues) : ""
+    );
+
+    /*
+     * The other half of "invalid": the server refused an ISO-8601 timestamp that
+     * carried an offset (+02:00, which is what most of the world writes by hand),
+     * and the composer's toast showed only the generic `{error}` — "Invalid
+     * request body" — never the schema's sentence explaining what to fix.
+     */
+    const later = new Date(Date.now() + 600_000);
+    // The same instant as `later`, written the way a hand-written request would:
+    // local time plus the offset that gets you back to UTC.
+    const withOffset = new Date(later.getTime() + 3 * 3_600_000)
+      .toISOString()
+      .replace("Z", "+03:00");
+    const offsetAccepted = scheduleMessageSchema.safeParse({
+      chatId,
+      content: "read this tomorrow",
+      scheduledAt: withOffset,
+      replyToId: null,
+    });
+    check(
+      offsetAccepted.success,
+      "an ISO-8601 timestamp WITH an offset is a valid timestamp, not 'invalid'",
+      `${withOffset} = ${later.toISOString()}`
+    );
+
     await act(async () => {
       view.root.unmount();
     });
@@ -7567,58 +7708,710 @@ async function main() {
     }
   }
 
-  // ══ BACK BUTTON ACROSS FORM FACTORS ═════════════════════════════════════════
+  // ══ THE COMPOSER'S ACTION BUTTONS ══════════════════════════════════════════
+  /*
+   * The reported bug: "after you start typing you can't type emojis".
+   *
+   * It was a shape, not a handler. The right-hand end of the composer was either
+   * the emoji button and the record button, OR the send button — so the first
+   * character typed unmounted the smiley, and the picker (which anchors to its
+   * trigger, and renders nothing without one) became unreachable for that
+   * message. Every messenger draws it the other way round: the mic is what makes
+   * way for send, and the emoji button never moves.
+   *
+   * These render the real component and look at it, so the rule cannot be undone
+   * by an edit that reads plausibly. The second half is where the picked emoji
+   * ends up: at the caret, with the caret after it.
+   */
+  section("The emoji button survives typing, and picked text lands at the caret");
+  {
+    const { ComposerActions } = await import("../components/chat/ComposerActions");
+    const { useComposerCaret, insertAtCaret } = await import("../components/chat/use-composer-caret");
+
+    /*
+     * insertAtCaret is the arithmetic, on its own: the composer's value, the
+     * selection the browser reports, and what comes back. Small claims, but they
+     * are the ones a keystroke-by-keystroke insert lives or dies on.
+     */
+    const mid = insertAtCaret("hello world", { start: 5, end: 5 }, "\u{1F600}");
+    check(
+      mid.value === "hello\u{1F600} world" && mid.caret === 7,
+      "text picked with the caret inside a sentence goes in AT the caret",
+      JSON.stringify({ value: mid.value, caret: mid.caret })
+    );
+    const replacing = insertAtCaret("hello world", { start: 0, end: 5 }, "bye");
+    check(
+      replacing.value === "bye world" && replacing.caret === 3,
+      "…replacing the selection it was typed over, the way typing would"
+    );
+    const unfocused = insertAtCaret("", { start: 0, end: 0 }, "\u{1F600}");
+    check(
+      unfocused.value === "\u{1F600}" && unfocused.caret === 2,
+      "…and in an empty, never-focused box it simply becomes the value",
+      JSON.stringify(unfocused)
+    );
+    const clamped = insertAtCaret("ab", { start: 99, end: 120 }, "!");
+    check(
+      clamped.value === "ab!" && clamped.caret === 3,
+      "a selection past the end of a field that shrank is clamped, not spliced away"
+    );
+
+    const noop = () => {};
+    const emojiRef = { current: null as HTMLButtonElement | null };
+    const baseProps = {
+      emojiBtnRef: emojiRef,
+      emojiOpen: false,
+      onToggleEmoji: noop,
+      emojiDisabled: false,
+      onSend: noop,
+      sendDisabled: false,
+      editing: false,
+      recording: false,
+      recordMode: "voice" as const,
+      lockArmed: false,
+      cancelArmed: false,
+      recorderDisabled: false,
+      onHoldStart: noop,
+      onHoldMove: noop,
+      onHoldEnd: noop,
+    };
+    const emojiButton = (host: HTMLElement) =>
+      host.querySelector('button[aria-label="Emoji"]') as HTMLButtonElement | null;
+    const sendButton = (host: HTMLElement) =>
+      host.querySelector('button[aria-label="Send message"]') as HTMLButtonElement | null;
+    const recordButton = (host: HTMLElement) =>
+      host.querySelector('button[aria-label^="Record a"]') as HTMLButtonElement | null;
+
+    const empty = await render(el(ComposerActions, { ...baseProps, hasContent: false }));
+    check(
+      !!emojiButton(empty.host) && !!recordButton(empty.host) && !sendButton(empty.host),
+      "an empty composer offers emoji and record, and no send"
+    );
+    check(
+      emojiRef.current === emojiButton(empty.host),
+      "…and the emoji button hands its element to the popover — the anchor the picker needs to open at all"
+    );
+    await act(async () => {
+      empty.root.unmount();
+    });
+
+    let toggles = 0;
+    const typed = await render(
+      el(ComposerActions, {
+        ...baseProps,
+        hasContent: true,
+        onToggleEmoji: () => {
+          toggles++;
+        },
+      })
+    );
+    check(
+      !!emojiButton(typed.host),
+      "once there is text, the emoji button is STILL THERE — the first character no longer takes it away"
+    );
+    check(
+      !!sendButton(typed.host) && !recordButton(typed.host),
+      "…and it is the record button that makes way for send, not the other way round"
+    );
+    check(
+      emojiRef.current === emojiButton(typed.host),
+      "…with the anchor still attached, so the picker can be opened mid-sentence"
+    );
+    await act(async () => {
+      emojiButton(typed.host)?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(toggles === 1, "clicking it with text in the box opens the picker", `toggles=${toggles}`);
+    await act(async () => {
+      typed.root.unmount();
+    });
+
+    const busy = await render(
+      el(ComposerActions, { ...baseProps, hasContent: true, emojiDisabled: true })
+    );
+    check(
+      emojiButton(busy.host)?.disabled === true,
+      "while an upload for this chat is in flight the button is disabled rather than gone"
+    );
+    await act(async () => {
+      busy.root.unmount();
+    });
+
+    /*
+     * The caret itself, against a real textarea. The value is React's, the
+     * selection is the browser's, and the hook has to hand both back in the right
+     * order — which is why this is a render and not a unit test of a string.
+     */
+    const CaretHarness = () => {
+      const field = React.useRef<HTMLTextAreaElement>(null);
+      const [value, setValue] = React.useState("hello world");
+      const insert = useComposerCaret(field, value, setValue);
+      return el(
+        "div",
+        null,
+        el("textarea", { ref: field, value, onChange: (e: { target: { value: string } }) => setValue(e.target.value), "aria-label": "Message" }),
+        el("button", { onClick: () => insert("\u{1F600}"), "aria-label": "pick" }, "pick")
+      );
+    };
+    const caret = await render(el(CaretHarness, {}));
+    const field = caret.host.querySelector("textarea") as HTMLTextAreaElement;
+    const pick = caret.host.querySelector('button[aria-label="pick"]') as HTMLButtonElement;
+    await act(async () => {
+      field.focus();
+      field.setSelectionRange(5, 5);
+    });
+    await act(async () => {
+      pick.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await flush();
+    });
+    check(
+      field.value === "hello\u{1F600} world",
+      "picking from the panel writes the emoji into the message at the caret",
+      JSON.stringify(field.value)
+    );
+    check(
+      field.selectionStart === 7 && field.selectionEnd === 7,
+      "…and leaves the caret after it, so typing continues where the person was",
+      `caret=${field.selectionStart}`
+    );
+    check(
+      dom.window.document.activeElement === field,
+      "…with focus back in the box, not left on the emoji button"
+    );
+    await act(async () => {
+      caret.root.unmount();
+    });
+
+    const composer = readFileSync(join(process.cwd(), "components/chat/ChatWindow.tsx"), "utf8");
+    check(
+      composer.includes("const insertIntoDraft = useComposerCaret(inputRef, draft, setDraft)") &&
+        composer.includes("onPick={(char) => insertIntoDraft(char)}"),
+      "the composer's picker inserts through it, rather than appending to the end of the box"
+    );
+    check(
+      !/setDraft\(\(d\) => d \+ char\)/.test(composer),
+      "…and the old append-at-the-end path is gone for good"
+    );
+  }
+
+  // ══ ERRORS THAT SAY WHAT TO FIX ═════════════════════════════════════════════
+  /*
+   * The other half of "scheduled messages say invalid": the server's answer was
+   * `{error: "Invalid request body", details: {…}}` and the client kept only the
+   * first word of it. The sentence that says what to do — "Schedule at least 30
+   * seconds ahead" — was in the response the whole time and never reached a
+   * toast, so the person saw a refusal with no reason.
+   */
+  section("A refusal carries the reason the server gave");
+  {
+    const { apiErrorMessage } = await import("../lib/chat-queries");
+
+    const withDetail = apiErrorMessage(400, {
+      error: "Invalid request body",
+      details: { scheduledAt: ["Schedule at least 30 seconds ahead"] },
+    });
+    check(
+      withDetail.includes("Schedule at least 30 seconds ahead"),
+      "the schema's own sentence survives the trip to the toast",
+      withDetail
+    );
+    check(
+      withDetail.startsWith("Invalid request body"),
+      "…without losing the server's summary in front of it",
+      withDetail
+    );
+    check(
+      apiErrorMessage(404, { error: "Not found" }) === "Not found",
+      "a response with no details reads exactly as before"
+    );
+    check(
+      apiErrorMessage(500, null) === "Request failed (500)",
+      "…and a response with no body still says something a person can act on"
+    );
+    check(
+      apiErrorMessage(400, {
+        error: "Invalid request body — Schedule at least 30 seconds ahead",
+        details: { scheduledAt: ["Schedule at least 30 seconds ahead"] },
+      }).split("Schedule at least 30 seconds ahead").length === 2,
+      "a detail already in the message is not repeated after it"
+    );
+
+    const queries = readFileSync(join(process.cwd(), "lib/chat-queries.ts"), "utf8");
+    const helpers = ["getJson", "postJson", "putJson", "patchJson", "deleteJson"];
+    const missing = helpers.filter((name) => {
+      const body = queries.slice(queries.indexOf(`async function ${name}`));
+      const next = body.indexOf("\nasync function", 10);
+      const window = next === -1 ? body.slice(0, 900) : body.slice(0, next);
+      return !window.includes("apiErrorMessage(");
+    });
+    check(
+      missing.length === 0,
+      "every JSON helper reports the reason, not just the status",
+      missing.length ? `still generic: ${missing.join(", ")}` : ""
+    );
+  }
+
+  // ══ AN UPLOAD BELONGS TO THE CHAT IT STARTED IN ════════════════════════════
+  /*
+   * The reported bug: pick a file in chat A, switch to chat B while it uploads,
+   * and the finished file is sent to B.
+   *
+   * It is a history problem, not an upload problem. The bytes were always
+   * addressed correctly — the upload client was handed A's id — but the composer
+   * that receives the result is one component instance that the page reuses for
+   * every conversation, so the completion ran into whatever chat was on screen by
+   * then. Two things have to hold for the file to land where it was picked:
+   *
+   *   1. the completion is delivered to the NEWEST owner, so the decision about
+   *      where it goes is made against the chat on screen now (the callbacks the
+   *      upload started with are stale, and in the stale closure every chat looks
+   *      like the current one)
+   *   2. it carries the batch it was started with — the chat and the reply target
+   *      from before the switch, which is what tells those two apart
+   *
+   * and, because "leave the chat" must not mean "cancel my upload", the transfer
+   * keeps running while the composer stops pretending to be busy: progress for
+   * another chat is not shown, does not disable the input, and comes back when the
+   * user does.
+   */
+  section("An upload belongs to the chat it started in");
+  {
+    const { useChatUploads } = await import("../components/chat/use-chat-uploads");
+    const { appendDraftAttachments } = await import("../lib/chat-queries");
+
+    const realFetch = g.fetch;
+    const realXHR = g.XMLHttpRequest;
+
+    type Event = {
+      kind: "staged" | "send";
+      /** The chat the callback that ran was rendered for. */
+      ownerChatId: string;
+      batch: { chatId: string; replyToId: string | null };
+      captions: string;
+      files: number;
+    };
+    const events: Event[] = [];
+
+    // A PUT the test drives by hand, so "the user switched chats" is guaranteed
+    // to happen while the bytes are still in flight.
+    type FakeXHR = {
+      method?: string;
+      url?: string;
+      sent: boolean;
+      status: number;
+      response: unknown;
+      upload: {
+        onprogress: ((e: { loaded: number; total: number; lengthComputable: boolean }) => void) | null;
+        listeners: Array<(e: { loaded: number; total: number; lengthComputable: boolean }) => void>;
+        addEventListener: (type: string, fn: (e: { loaded: number; total: number; lengthComputable: boolean }) => void) => void;
+      };
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+      open: (method: string, url: string) => void;
+      setRequestHeader: () => void;
+      send: () => void;
+      abort: () => void;
+      fireProgress: (fraction: number) => void;
+      fireLoad: (status: number, response: unknown) => void;
+    };
+    const puts: FakeXHR[] = [];
+    class HandDrivenXHR {
+      method?: string;
+      url?: string;
+      sent = false;
+      status = 0;
+      response: unknown = "";
+      upload: FakeXHR["upload"];
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        this.upload = {
+          onprogress: null,
+          listeners: [],
+          addEventListener: (_type: string, fn: (e: { loaded: number; total: number; lengthComputable: boolean }) => void) => {
+            this.upload.listeners.push(fn);
+          },
+        };
+        puts.push(this as unknown as FakeXHR);
+      }
+      open(method: string, url: string) {
+        this.method = method;
+        this.url = url;
+      }
+      setRequestHeader() {}
+      send() {
+        this.sent = true;
+      }
+      abort() {}
+      fireProgress(fraction: number) {
+        const e = { loaded: fraction, total: 1, lengthComputable: true };
+        this.upload.listeners.forEach((l) => l(e));
+        this.upload.onprogress?.(e);
+      }
+      fireLoad(status: number, response: unknown) {
+        this.status = status;
+        this.response = response;
+        this.onload?.();
+      }
+    }
+    g.XMLHttpRequest = HandDrivenXHR as unknown as typeof XMLHttpRequest;
+    g.FormData = dom.window.FormData;
+
+    // Every upload in this section runs the direct/presigned route, so the ONE
+    // request that carries the bytes is the XHR below and the test decides when,
+    // exactly, it finishes — which is what makes "the user switched chats while it
+    // was uploading" a fact rather than a race.
+    g.fetch = (async (url: string) => {
+      const u = String(url);
+      if (u.endsWith("/api/uploads/init")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            intentId: "33333333-3333-4333-8333-333333333333",
+            objectKey: "attachments/document/notes.txt",
+            mode: "presigned",
+            maxBytes: 10_000_000,
+            url: "https://bucket.test/attachments/document/notes.txt",
+            method: "PUT",
+          }),
+        } as never;
+      }
+      if (u.endsWith("/api/uploads/complete")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            key: "attachments/document/notes.txt",
+            url: "/api/files/attachments%2Fdocument%2Fnotes.txt",
+            type: "document",
+            filename: "notes.txt",
+            size: 4,
+            mimeType: "text/plain",
+            backend: "local",
+          }),
+        } as never;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as never;
+    }) as unknown as typeof fetch;
+
+    /*
+     * A text file on purpose. Probing an image waits on a decode (or the five
+     * second timeout), and the only thing this section is waiting for is the PUT
+     * it drives by hand.
+     */
+    const file = new dom.window.File([new Uint8Array([1, 2, 3, 4])], "notes.txt", {
+      type: "text/plain",
+    });
+
+    const host = dom.window.document.createElement("div");
+    dom.window.document.body.appendChild(host);
+    const root = createRoot(host);
+
+    let chatId = "chat-a";
+    reference: {
+      let uploadsRef: {
+        sendFiles: (
+          files: File[],
+          kind?: string,
+          caption?: string,
+          timedSeconds?: number | null,
+          batch?: { chatId: string; replyToId: string | null }
+        ) => Promise<void>;
+        stageFiles: (files: File[], kind?: string) => Promise<void>;
+        mediaProgress: { label: string; chatId: string } | null;
+        sendingMedia: boolean;
+        pendingFiles: File[] | null;
+      } | null = null;
+      const Harness = () => {
+        const uploads = useChatUploads({
+          chatId,
+          secret: false,
+          onSendMedia: (metas: Array<{ filename?: string }>, caption: string, _timed: number | null, batch) =>
+            events.push({ kind: "send", ownerChatId: chatId, batch, captions: caption, files: metas.length }),
+          onStaged: (metas: Array<{ filename?: string }>, caption: string, batch) =>
+            events.push({ kind: "staged", ownerChatId: chatId, batch, captions: caption, files: metas.length }),
+        });
+        uploadsRef = uploads as never;
+        return null;
+      };
+      const draw = async () => {
+        await act(async () => {
+          root.render(el(Harness, {}));
+        });
+      };
+
+      try {
+        await draw();
+        /** The hook's state as of the render that last committed. */
+        const now = () => uploadsRef!;
+        check(
+          now().sendingMedia === false && now().mediaProgress === null,
+          "an idle composer says it is idle"
+        );
+
+        // (a) The switch happens mid-flight, through the real code path: the
+        //     batch is what the upload was pinned to when it started.
+        const inFlight = now().sendFiles([file], "document", "look at this", null, {
+          chatId: "chat-a",
+          replyToId: "reply-in-a",
+        });
+        await act(async () => {
+          await flush();
+        });
+        const put = puts.filter((x) => x.method === "PUT").pop();
+        check(
+          !!put && !!put.url && /notes\.txt/.test(put.url),
+          "the bytes went to the object the upload was opened for",
+          put?.url
+        );
+        await act(async () => {
+          put?.fireProgress(0.5);
+        });
+        check(
+          now().mediaProgress?.label === "notes.txt" && now().sendingMedia === true,
+          "while it is this chat's upload, the composer shows it and is busy",
+          `${now().mediaProgress?.label} busy=${now().sendingMedia}`
+        );
+
+        // ── the user leaves for chat B ──
+        chatId = "chat-b";
+        await draw();
+        check(
+          now().mediaProgress === null && now().sendingMedia === false,
+          "in another chat the composer is usable — no leftover progress strip, no disabled input"
+        );
+        check(events.length === 0, "…and nothing has been delivered anywhere yet", JSON.stringify(events));
+
+        // ── the upload finishes while B is on screen ──
+        await act(async () => {
+          put?.fireLoad(200, "");
+          await inFlight;
+          await flush();
+        });
+        const done = events[events.length - 1];
+        check(!!done, "the finished upload is delivered even though its chat was left");
+        check(
+          done?.batch.chatId === "chat-a" && done?.batch.replyToId === "reply-in-a",
+          "…carrying the chat it STARTED in, and that chat's reply target — not the one on screen",
+          JSON.stringify(done?.batch)
+        );
+        check(
+          done?.ownerChatId === "chat-b",
+          "…to the newest owner, so the decision is made against the chat on screen now",
+          `owner=${done?.ownerChatId}`
+        );
+
+        // (b) Progress comes back with the user.
+        const second = now().sendFiles([file], "document", "", null, {
+          chatId: "chat-b",
+          replyToId: null,
+        });
+        await act(async () => {
+          await flush();
+        });
+        const putB = puts.filter((x) => x.method === "PUT").pop();
+        await act(async () => {
+          putB?.fireProgress(0.25);
+        });
+        check(
+          now().mediaProgress?.chatId === "chat-b" && now().sendingMedia === true,
+          "an upload started here is the one the composer reports",
+          `${now().mediaProgress?.chatId} busy=${now().sendingMedia}`
+        );
+        chatId = "chat-a";
+        await draw();
+        check(
+          now().mediaProgress === null,
+          "…and walking away from it hides the strip rather than showing B's file name in A"
+        );
+        chatId = "chat-b";
+        await draw();
+        check(
+          now().mediaProgress?.label === "notes.txt",
+          "…while coming back finds it still running",
+          String(now().mediaProgress?.label)
+        );
+        await act(async () => {
+          putB?.fireLoad(200, "");
+          await second;
+          await flush();
+        });
+
+        // (c) An unconfirmed sheet is dropped, not carried into the next chat:
+        //     nothing has been uploaded yet, and its Send button would upload
+        //     under whichever chat was on screen when it was pressed.
+        await act(async () => {
+          await now().stageFiles([file], "document");
+          await flush();
+        });
+        check(
+          (now().pendingFiles?.length ?? 0) === 1,
+          "picking a file stages it for the chat it was picked in",
+          `${now().pendingFiles?.length ?? 0} staged`
+        );
+        const deliveredBefore = events.length;
+        chatId = "chat-a";
+        await draw();
+        await act(async () => {
+          await flush();
+        });
+        check(
+          now().pendingFiles === null,
+          "leaving the chat closes the confirm sheet instead of carrying the file across"
+        );
+        check(
+          events.length === deliveredBefore,
+          "…and a file that was never confirmed is delivered to nobody, rather than becoming the next chat's attachment",
+          `${events.length - deliveredBefore} deliveries`
+        );
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        g.XMLHttpRequest = realXHR;
+      }
+    }
+
+    // (d) Where a delivery that is no longer the current chat's business goes:
+    //     the destination chat's draft, merged with whatever is already in it.
+    {
+      const calls: Array<{ url: string; method: string; body: unknown }> = [];
+      g.fetch = (async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        const method = (init?.method ?? "GET").toUpperCase();
+        calls.push({ url: u, method, body: init?.body ? JSON.parse(String(init.body)) : null });
+        if (method === "GET") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              content: "existing words",
+              replyToId: "reply-existing",
+              attachments: [
+                {
+                  key: "attachments/image/already.png",
+                  url: "/api/files/attachments%2Fimage%2Falready.png",
+                  type: "image",
+                  filename: "already.png",
+                  size: 4,
+                  mimeType: "image/png",
+                },
+              ],
+            }),
+          } as never;
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) } as never;
+      }) as unknown as typeof fetch;
+
+      await appendDraftAttachments(
+        "chat-a",
+        [
+          {
+            key: "attachments/image/photo.png",
+            url: "/api/files/attachments%2Fdocument%2Fnotes.txt",
+            type: "document",
+            filename: "notes.txt",
+            size: 4,
+            mimeType: "image/png",
+          },
+        ],
+        "look at this"
+      );
+
+      const get = calls.find((c) => c.method === "GET");
+      const put = calls.find((c) => c.method === "PUT");
+      check(
+        get?.url === "/api/drafts/chat-a" && put?.url === "/api/drafts/chat-a",
+        "a background upload is parked in the draft of the chat it was started in",
+        `${get?.method} ${get?.url} → ${put?.method} ${put?.url}`
+      );
+      const body = (put?.body ?? {}) as {
+        content?: string;
+        replyToId?: string | null;
+        attachments?: Array<{ filename?: string }>;
+      };
+      check(
+        (body.attachments?.length ?? 0) === 2 && body.attachments?.[1]?.filename === "notes.txt",
+        "…appended to the attachments already waiting there, not over them",
+        JSON.stringify(body.attachments?.map((a) => a.filename))
+      );
+      check(
+        body.content === "existing words\nlook at this" && body.replyToId === "reply-existing",
+        "…with its caption added and the draft's own text and reply target left alone",
+        JSON.stringify({ content: body.content, replyToId: body.replyToId })
+      );
+
+      g.fetch = realFetch;
+    }
+
+    // (e) The routing rule itself, and what the composer hands it.
+    {
+      const { uploadDestination } = await import("../components/chat/deliver-upload");
+      const batchA = { chatId: "chat-a", replyToId: "reply-in-a" };
+      check(
+        uploadDestination(batchA, "chat-a", null) === "composer" &&
+          uploadDestination(batchA, "chat-a", 30) === "composer",
+        "an upload for the chat on screen goes to that composer, timer or not"
+      );
+      check(
+        uploadDestination(batchA, "chat-b", null) === "draft",
+        "…and one for another chat becomes that chat's draft instead of landing in the wrong composer"
+      );
+      check(
+        uploadDestination(batchA, "chat-b", 30) === "send",
+        "…or is posted into its own chat when it carries a self-destruct timer, which a draft would quietly strip"
+      );
+
+      const win = readFileSync(join(process.cwd(), "components/chat/ChatWindow.tsx"), "utf8");
+      check(
+        win.includes("void sendFiles(files, kind, caption, timed, batch)") &&
+          win.includes("void uploadRecording(mode, blob, durationMs, { chatId, replyToId:") &&
+          win.includes("const batch = { chatId, replyToId: replyTo?.id ?? null };"),
+        "both the confirm sheet and the recorder pin the batch when the user commits, not when the bytes land"
+      );
+    }
+  }
+
+  // ══ BACK BUTTON ═════════════════════════════════════════════════════════════
   /*
    * A phone's back button used to leave the app entirely. Opening a chat was
-   * React state and nothing else, so the browser history never grew an entry
-   * for the button to pop — and "back" exited MatChat.
+   * React state and nothing else, so the browser history never grew an entry for
+   * the button to pop — and "back" exited MatChat.
    *
-   * These drive the real hook against a real jsdom history, and cover the form
-   * factors that behave differently:
+   * The first fix claimed an entry only below `md`, which made the button mean
+   * two different things depending on window width: on a desktop, back left the
+   * site while a chat was open, and the report that came back was "when you back
+   * it still quits the whole site instead of just leaving the chat". The rule is
+   * now the same at every width — an open conversation is a history step — and
+   * these checks are the ones that matter for it:
    *
-   *   • phone (narrow)          — the thread covers the list, so back must
-   *                               close it rather than leave the app
-   *   • tablet/desktop (wide)   — sidebar and thread are on screen together and
-   *                               there is no back arrow, so the hook must NOT
-   *                               claim history; otherwise the browser's back
-   *                               button closes the user's open chat
-   *   • rotation mid-session    — an iPad crossing the breakpoint either way
-   *                               must gain or release the entry
-   *   • the on-screen arrow     — must retire the same entry it pushed, without
-   *                               the resulting popstate reading as a user press
+   *   • one entry per open pane, at ANY viewport (the viewport is not consulted
+   *     at all any more, and a matchMedia stub that claims "wide" must not change
+   *     the outcome)
+   *   • chat → chat does not stack entries, so back returns to the list once
+   *   • a system back press closes the pane exactly once
+   *   • the on-screen arrow retires the same entry it pushed, and the pop that
+   *     follows is not read as a second user press
+   *   • a stray popstate is ignored, including one that arrives while the pane is
+   *     open and the entry is still ours
    */
   {
-    section("Back button: phone, tablet, desktop and rotation");
+    section("Back button: one entry, one close, at every width");
     const { useMainPaneBack } = await import("../components/use-back-navigation");
 
     /*
-     * jsdom's matchMedia never evaluates a real query, so drive the breakpoint
-     * by hand. This is the layout's own question — "is the thread covering the
-     * list?" — asked through the same API the hook uses.
+     * A stub that answers "the pane does NOT cover the list" — the desktop case.
+     * Nothing in the hook may read it; if any of these checks change behaviour
+     * when this flips, the viewport gate has come back.
      */
     const realMatchMedia = dom.window.matchMedia;
-    const mediaListeners = new Set<(e: { matches: boolean }) => void>();
-    let narrowNow = true;
-    type MQL = {
-      matches: boolean;
-      media: string;
-      addEventListener: (t: string, l: (e: { matches: boolean }) => void) => void;
-      removeEventListener: (t: string, l: (e: { matches: boolean }) => void) => void;
-    };
-    dom.window.matchMedia = ((query: string): MQL => ({
-      get matches() {
-        return narrowNow;
-      },
+    let claimsToBeWide = true;
+    dom.window.matchMedia = ((query: string) => ({
+      matches: claimsToBeWide,
       media: query,
-      addEventListener: (_t, l) => void mediaListeners.add(l),
-      removeEventListener: (_t, l) => void mediaListeners.delete(l),
+      addEventListener: () => {},
+      removeEventListener: () => {},
     })) as unknown as typeof dom.window.matchMedia;
-    const setViewport = async (narrow: boolean) => {
-      narrowNow = narrow;
-      await act(async () => {
-        for (const l of [...mediaListeners]) l({ matches: narrow });
-      });
-    };
 
     const Harness = ({ open, onClose }: { open: boolean; onClose: () => void }) => {
       useMainPaneBack(open, onClose);
@@ -7659,78 +8452,77 @@ async function main() {
     };
 
     try {
-      /* ── PHONE: the thread covers the list ───────────────────────────────── */
       const baseline = dom.window.history.length;
       await draw();
-      check(dom.window.history.length === baseline, "phone: nothing is pushed while the pane is closed");
+      check(dom.window.history.length === baseline, "nothing is pushed while no pane is open");
 
       open = true;
       await draw();
       check(
         dom.window.history.length === baseline + 1,
-        "phone: opening a thread pushes one history entry",
+        "opening a chat pushes exactly one history entry",
         `${dom.window.history.length} vs baseline ${baseline}`
       );
-      check(flagged(), "phone: …and marks that entry as the app's, not a router entry");
+      check(flagged(), "…and marks that entry as the app's, not a router entry");
+      check(
+        claimsToBeWide,
+        "…with the viewport stubbed as WIDE, which is the case this used to skip — a desktop window is not a reason for back to mean something else"
+      );
 
       await draw();
       await draw();
       check(
         dom.window.history.length === baseline + 1,
-        "phone: switching chat → chat does not stack entries — back lands on the list, not the previous chat"
+        "switching chat → chat does not stack entries — back lands on the list, not the previous chat"
       );
 
       // Android's key and iOS's edge-swipe both arrive as a history pop.
       dom.window.history.back();
       await settle();
-      check(closes === 1, "phone: a system back press closes the pane instead of leaving the app", `closes=${closes}`);
-      check(!flagged(), "phone: …and the entry is gone, so a second press leaves normally");
+      check(closes === 1, "a system back press closes the pane instead of leaving the site", `closes=${closes}`);
+      check(!flagged(), "…and the entry is gone, so a second press leaves normally");
 
-      // (draw() first: the pop handler above flipped `open` behind React's back,
-      // and re-rendering is what tells the hook the pane really is closed.)
+      // A press that arrives after the pane already closed is not ours.
       await draw();
+      await strayPop();
+      await settle();
+      check(closes === 1, "a further press is ignored rather than closing something that is already closed", `closes=${closes}`);
+
       open = true;
       await draw();
-      check(flagged(), "phone: re-opening pushes a fresh entry");
+      check(flagged(), "re-opening pushes a fresh entry");
+
+      // While the pane is open and the entry is still the current one, a
+      // popstate that did not actually pop anything must not close the pane.
+      await strayPop();
+      check(
+        closes === 1,
+        "a stray popstate with the entry still current does not close the pane",
+        `closes=${closes}`
+      );
 
       // The on-screen arrow: state closes first, then the hook retires the
       // entry. The popstate that follows must NOT be read as a user press.
       open = false;
       await draw();
       await settle();
-      check(closes === 1, "phone: the header's back arrow does not double-fire the close handler", `closes=${closes}`);
-      check(!flagged(), "phone: …and it retires the entry it pushed, keeping history in step with the screen");
+      check(closes === 1, "the header's back arrow does not double-fire the close handler", `closes=${closes}`);
+      check(!flagged(), "…and it retires the entry it pushed, keeping history in step with the screen");
 
-      await strayPop();
-      check(closes === 1, "phone: a stray popstate with no pane open is ignored, not turned into a close", `closes=${closes}`);
-
-      /* ── TABLET / DESKTOP: sidebar and thread side by side ───────────────── */
-      await setViewport(false);
-      const wideBaseline = dom.window.history.length;
+      // Flipping the (unread) viewport stub must not gain or lose an entry.
+      claimsToBeWide = false;
       open = true;
       await draw();
-      check(
-        dom.window.history.length === wideBaseline,
-        "tablet/desktop: opening a chat does NOT claim history — the browser back button must still leave the site",
-        `${dom.window.history.length} vs ${wideBaseline}`
-      );
-      check(!flagged(), "tablet/desktop: …and no entry is marked as ours");
-
-      await strayPop();
-      check(closes === 1, "tablet/desktop: a popstate does not close the always-visible thread", `closes=${closes}`);
-
-      /* ── ROTATION MID-SESSION (the iPad case) ────────────────────────────── */
-      // Landscape → portrait: the thread now covers the list, so a back button
-      // suddenly means something and the entry has to appear.
-      await setViewport(true);
-      check(flagged(), "rotation: landscape → portrait claims the entry for the now-covered list");
-
-      // Portrait → landscape: nothing is covered any more, so the entry must go
-      // — leaving it would eat the user's next back press.
-      await setViewport(false);
+      const beforeFlip = dom.window.history.length;
+      claimsToBeWide = true;
+      await draw();
       await settle();
-      check(!flagged(), "rotation: portrait → landscape releases the entry so back is not hijacked");
-      check(closes === 1, "rotation: releasing on rotate does not fire the close handler", `closes=${closes}`);
+      check(
+        flagged() && dom.window.history.length === beforeFlip,
+        "the viewport does not enter into it: flipping the breakpoint changes neither the entry nor the pane",
+        `flagged=${flagged()} length=${dom.window.history.length}`
+      );
+      check(closes === 1, "…and rotating never closes the pane", `closes=${closes}`);
 
       await act(async () => {
         root.unmount();
@@ -7738,6 +8530,23 @@ async function main() {
     } finally {
       dom.window.matchMedia = realMatchMedia;
     }
+
+    /*
+     * The app shell's own history write, and the one way this could still be undone:
+     * stripping the `?chat=` a notification deep link arrives with must not throw
+     * away the entry's state — including the pane's flag — or the very next back
+     * press would find a decapitated entry and leave the site.
+     */
+    const shell = readFileSync(join(process.cwd(), "app/(app)/page.tsx"), "utf8");
+    check(
+      !/replaceState\(\{\}/.test(shell) &&
+        shell.includes('window.history.replaceState(window.history.state, "", window.location.pathname)'),
+      "the deep-link cleanup replaces the URL but keeps the history entry's state"
+    );
+    check(
+      /useMainPaneBack\(showMain, /.test(shell),
+      "…and the pane still claims its entry at whatever width the window happens to be"
+    );
   }
 
   // ══ SWIPE TO REPLY ══════════════════════════════════════════════════════════
@@ -8957,6 +9766,685 @@ async function main() {
     await act(async () => {
       root.unmount();
     });
+  }
+
+  section("55. Poll bubble: draw from the row, count from the server, vote with a ballot");
+  {
+    const { MessageGroup } = await import("../components/chat/MessageList");
+    const { Providers } = await import("../components/providers");
+    const noop = () => {};
+    type Row = Parameters<typeof MessageGroup>[0]["messages"][number];
+
+    const QUESTION = "Which day works for the review?";
+    /**
+     * A poll message row, shaped the way lib/queries.ts writes one: the question
+     * in `content`, the labels and the rule in `metadata.poll`. The bubble must be
+     * complete from THIS alone — the tally is a separate, stubbable request.
+     */
+    const pollRow = (over: Record<string, unknown> = {}): Row =>
+      ({
+        id: "pm1",
+        chatId: "c1",
+        senderId: "u1",
+        senderUsername: "me",
+        senderName: "Me",
+        senderDisplayName: null,
+        senderImage: null,
+        content: QUESTION,
+        type: "poll",
+        createdAt: "2026-01-01T10:00:00.000Z",
+        editedAt: null,
+        deletedAt: null,
+        replyToId: null,
+        replyTo: null,
+        status: "sent",
+        isOwn: false,
+        attachments: [],
+        reactions: [],
+        viewCount: null,
+        timedExpiresAt: null,
+        timedOpenedAt: null,
+        pinnedByMe: false,
+        metadata: {
+          poll: {
+            id: "poll-1",
+            allowMultiple: false,
+            options: [
+              { index: 0, label: "Monday" },
+              { index: 1, label: "Tuesday" },
+            ],
+          },
+        },
+        ...over,
+      }) as unknown as Row;
+
+    const props = (row: Row, currentUserId = "u1") =>
+      ({
+        messages: [row],
+        currentUserId,
+        memberUsernames: new Set<string>(),
+        onMention: noop,
+        onHashtag: noop,
+        selectable: false,
+        selectedIds: new Set<string>(),
+        onToggleSelect: noop,
+        onToggleReactionPicker: noop,
+        onToggleMoreMenu: noop,
+        onReact: noop,
+        onJumpToMessage: noop,
+        onRetryMessage: noop,
+        othersReadAt: null,
+        receiptsVisible: false,
+        reactionPickerFor: null,
+        moreMenuFor: null,
+        highlightedMessageId: null,
+      }) as unknown as Parameters<typeof MessageGroup>[0];
+
+    /** A server-side poll, as /api/polls/[id] answers it. */
+    const serverPoll = (over: Record<string, unknown> = {}) => ({
+      id: "poll-1",
+      chatId: "c1",
+      messageId: "pm1",
+      question: QUESTION,
+      options: [
+        { index: 0, label: "Monday", votes: 3 },
+        { index: 1, label: "Tuesday", votes: 1 },
+      ],
+      allowMultiple: false,
+      closedAt: null as string | null,
+      totalVoters: 4,
+      myVotes: [] as number[],
+      creatorId: "u1",
+      ...over,
+    });
+
+    const calls: { url: string; method: string; body: string }[] = [];
+    let tally: Record<string, unknown> = serverPoll();
+    const realFetch = g.fetch;
+    g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = String(init?.method ?? "GET");
+      calls.push({ url, method, body: String(init?.body ?? "") });
+      const json = (data: unknown, status = 200) =>
+        new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+      if (url.startsWith("/api/polls/poll-1/vote")) {
+        const ballot = JSON.parse(String(init?.body ?? "{}")).options as number[];
+        tally = serverPoll({
+          myVotes: ballot,
+          totalVoters: ballot.length ? 4 : 3,
+          options: [
+            { index: 0, label: "Monday", votes: ballot.includes(0) ? 4 : 3 },
+            { index: 1, label: "Tuesday", votes: ballot.includes(1) ? 2 : 1 },
+          ],
+        });
+        return json({ ok: true, poll: tally });
+      }
+      if (url.startsWith("/api/polls/poll-1/close")) {
+        tally = { ...tally, closedAt: "2026-01-02T09:00:00.000Z" };
+        return json({ ok: true, poll: tally });
+      }
+      if (url.startsWith("/api/polls/poll-1")) return json({ poll: tally });
+      return json({}, 404);
+    }) as unknown as typeof fetch;
+
+    const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+    const mount = async (row: Row, currentUserId = "u1") => {
+      calls.length = 0;
+      const { host, root } = await render(withProviders(React.createElement(MessageGroup, props(row, currentUserId))));
+      // The tally lands after the first paint; the bubble is readable before it.
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      return { host, root };
+    };
+    const optionButtons = (host: HTMLElement) => [...host.querySelectorAll("[data-poll] [role=radio], [data-poll] [role=checkbox]")] as HTMLElement[];
+
+    // ── drawing from the row, before the tally answers ──────────────────────────
+    {
+      tally = serverPoll({ options: [{ index: 0, label: "Monday", votes: 0 }, { index: 1, label: "Tuesday", votes: 0 }], totalVoters: 0 });
+      let releaseTally: (() => void) | null = null;
+      const gate = new Promise<void>((resolve) => (releaseTally = resolve));
+      const realInner = g.fetch;
+      g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).startsWith("/api/polls/poll-1")) await gate;
+        return (realInner as typeof fetch)(input as RequestInfo, init);
+      }) as unknown as typeof fetch;
+      const { host, root } = await render(withProviders(React.createElement(MessageGroup, props(pollRow()))));
+      check(host.textContent?.includes(QUESTION), "the question renders from the message row, before any tally request answers");
+      check(
+        host.textContent?.includes("Monday") && host.textContent?.includes("Tuesday"),
+        "…and both option labels do too, so a slow tally never shows an empty bubble"
+      );
+      check(
+        (host.textContent?.match(/Which day works for the review\?/g) ?? []).length === 1,
+        "the question is drawn ONCE — the poll branch owns it, not the text branch as well"
+      );
+      await act(async () => {
+        releaseTally?.();
+        await flush();
+      });
+      await act(async () => root.unmount());
+      g.fetch = realInner;
+    }
+
+    // ── a tally, drawn as counts ────────────────────────────────────────────────
+    {
+      tally = serverPoll();
+      const { host, root } = await mount(pollRow());
+      const options = optionButtons(host);
+      check(options.length === 2, "both options are votable once the tally lands", `n=${options.length}`);
+      check(/4 votes/.test(host.textContent ?? ""), "the voter count comes from the server, not from a local sum");
+      const counts = options.map((o) => o.textContent?.match(/\d+$/)?.[0]);
+      check(counts[0] === "3" && counts[1] === "1", "each option shows its own vote count", counts.join(","));
+      check(!/Closed/.test(host.textContent ?? ""), "an open poll is not labelled closed");
+      await act(async () => root.unmount());
+    }
+
+    // ── a single-choice tap is a whole ballot ───────────────────────────────────
+    {
+      tally = serverPoll();
+      const { host, root } = await mount(pollRow());
+      await act(async () => {
+        optionButtons(host)[0]!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+        await flush();
+      });
+      const voteCall = calls.find((c) => c.url.startsWith("/api/polls/poll-1/vote"));
+      check(!!voteCall && voteCall.method === "POST", "tapping an option posts a ballot");
+      check(voteCall?.body === JSON.stringify({ options: [0] }), "…and the body is the whole ballot, not a delta", voteCall?.body);
+      check(/4 votes/.test(host.textContent ?? ""), "the response's recounted tally is what is drawn next");
+
+      // Tapping the option I already chose retracts it: the only "undo" that needs
+      // no extra control, and it sends `[]` rather than a toggle instruction.
+      calls.length = 0;
+      await act(async () => {
+        optionButtons(host)[0]!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+        await flush();
+      });
+      const retract = calls.find((c) => c.url.startsWith("/api/polls/poll-1/vote"));
+      check(retract?.body === JSON.stringify({ options: [] }), "tapping the chosen option again retracts the vote", retract?.body);
+      await act(async () => root.unmount());
+    }
+
+    // ── multi-select accumulates, then sends one ballot ─────────────────────────
+    {
+      tally = serverPoll({
+        allowMultiple: true,
+        options: [{ index: 0, label: "Monday", votes: 0 }, { index: 1, label: "Tuesday", votes: 0 }],
+        totalVoters: 0,
+      });
+      const row = pollRow({
+        metadata: {
+          poll: {
+            id: "poll-1",
+            allowMultiple: true,
+            options: [{ index: 0, label: "Monday" }, { index: 1, label: "Tuesday" }],
+          },
+        },
+      });
+      const { host, root } = await mount(row);
+      const options = optionButtons(host);
+      check(options[0]?.getAttribute("role") === "checkbox", "a multi-select poll exposes checkboxes, not radios");
+      calls.length = 0;
+      await act(async () => {
+        options[0]!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        options[1]!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+      });
+      check(
+        !calls.some((c) => c.url.includes("/vote")),
+        "picking boxes on a multi-select poll sends nothing until the ballot is complete"
+      );
+      const voteButtons = [...host.querySelectorAll("button")].filter((b) => /^Vote$/.test(b.textContent ?? ""));
+      check(voteButtons.length === 1, "…and a Vote button appears to send it");
+      await act(async () => {
+        voteButtons[0]!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+        await flush();
+      });
+      const sent = calls.find((c) => c.url.includes("/vote"));
+      check(
+        sent?.body === JSON.stringify({ options: [0, 1] }),
+        "…as one ballot carrying both picks",
+        sent?.body
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── closed: readable, unvotable, and the creator's own control is gone ──────
+    {
+      tally = serverPoll({ closedAt: "2026-01-02T09:00:00.000Z" });
+      const { host, root } = await mount(pollRow());
+      check(/Closed/.test(host.textContent ?? ""), "a closed poll says so");
+      check(/3/.test(host.textContent ?? ""), "…and keeps showing the result, which is the point of a result");
+      const options = optionButtons(host);
+      check(
+        options.every((o) => (o as HTMLButtonElement).disabled),
+        "…but no option can be tapped any more"
+      );
+      check(!/Close poll/.test(host.textContent ?? ""), "…and there is no reopen: the creator's control is gone too");
+      await act(async () => root.unmount());
+    }
+
+    // ── the close control belongs to the creator, and only to them ──────────────
+    {
+      tally = serverPoll();
+      const { host, root } = await mount(pollRow(), "u1"); // my own message
+      const closeButton = [...host.querySelectorAll("button")].find((b) => /Close poll/.test(b.textContent ?? ""));
+      check(!!closeButton, "the creator gets a Close poll control");
+      await act(async () => {
+        closeButton!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+        await flush();
+      });
+      check(
+        calls.some((c) => c.url.startsWith("/api/polls/poll-1/close") && c.method === "POST"),
+        "…which posts to the close endpoint"
+      );
+      await act(async () => root.unmount());
+
+      // Someone else's poll: same tally, no control — the server refuses anyway,
+      // but the button would be a lie about who is allowed to end the vote.
+      const other = await mount(pollRow({ senderId: "u2", senderUsername: "mira", senderName: "Mira" }), "u1");
+      check(!/Close poll/.test(other.host.textContent ?? ""), "a non-creator is not offered the close control");
+      await act(async () => other.root.unmount());
+    }
+
+    // ── a malformed metadata object renders nothing rather than a broken bubble ─
+    {
+      const broken = pollRow({ metadata: { poll: { id: "poll-1", options: [{ index: 0, label: "only one" }] } } });
+      const { host, root } = await mount(broken);
+      check(host.querySelector("[data-poll]") === null, "a poll row with fewer than two options is not drawn as a poll");
+      await act(async () => root.unmount());
+    }
+
+    g.fetch = realFetch;
+    void Providers;
+  }
+
+  /* ══ 56. FIRST IMPRESSIONS ═══════════════════════════════════════════════════
+   *
+   * The sign-in screen was the first half of this pass; these are the two screens
+   * a person meets immediately after it, and both were blank in the same way.
+   *
+   * A brand-new account's chat column rendered nothing at all where the chats
+   * belong — which reads the same whether the list is loaded-and-empty or still
+   * loading, and gives no hint that the pencil in the header is how you start.
+   * The skeleton that stood in for "loading" was decorative boxes with nothing
+   * for a screen reader, i.e. it announced an empty account.
+   *
+   * And the in-thread placeholder told the reader of a CHANNEL to say hello,
+   * which in a broadcast most of them cannot do.
+   */
+  section("56. First impressions: the empty column, the loading shape, and a channel that cannot say hello");
+  {
+    const { ChatListSidebar } = await import("../components/chat/ChatListSidebar");
+    const { ChatEmptyState } = await import("../components/chat/ChatEmptyState");
+
+    const realFetch = g.fetch;
+    // Everything the sidebar reads resolves to "nothing": no profile, no
+    // contacts, no hits. The empty account IS the subject here.
+    g.fetch = (async () => ({ ok: true, status: 200, json: async () => [] })) as unknown as typeof fetch;
+
+    const summary = (over: Record<string, unknown> = {}) => ({
+      id: "c1",
+      type: "direct",
+      name: null,
+      image: null,
+      createdAt: "2026-01-01T10:00:00.000Z",
+      lastMessageAt: null,
+      isPinned: false,
+      pinnedOrder: null,
+      isMuted: false,
+      isArchived: false,
+      folder: null,
+      memberCount: null,
+      createdBy: null,
+      unreadCount: 0,
+      lastReadAt: null,
+      lastMessage: null,
+      othersReadAt: null,
+      receiptsVisible: true,
+      peer: null,
+      ...over,
+    });
+    const peer = {
+      id: "u2",
+      username: "ana",
+      name: "Ana",
+      displayName: "Ana",
+      image: null,
+      bio: null,
+      isOnline: true,
+      lastSeen: null,
+    };
+    const wire = (over: Record<string, unknown> = {}) => ({
+      chats: [],
+      onSelect: () => {},
+      onOpen: () => {},
+      onNewChat: () => {},
+      onMenu: () => {},
+      onMyProfile: () => {},
+      ...over,
+    });
+    const textOf = (host: HTMLElement) => host.textContent ?? "";
+
+    // ── the empty account: it says so, and it offers the way out ───────────────
+    {
+      let newChat = 0;
+      const { host, root } = await render(
+        withProviders(el(ChatListSidebar, wire({ onNewChat: () => { newChat++; } })))
+      );
+      check(
+        /No chats yet/.test(textOf(host)),
+        "a new account's empty column says so, and offers the two things the old one-liner did not"
+      );
+      check(
+        !/No chats match/.test(textOf(host)),
+        "…and not with the message reserved for a search that found nothing"
+      );
+
+      const buttons = () => [...host.querySelectorAll("button")];
+
+      // The Chats/Contacts chips carried their state in a fill colour only.
+      const tabs = buttons().filter((b) => (b.textContent ?? "").trim().startsWith("Chats"));
+      check(
+        tabs.length === 1 && tabs[0].getAttribute("aria-pressed") === "true",
+        "the active view chip says it is active, instead of only being a different colour",
+        `aria-pressed=${tabs[0]?.getAttribute("aria-pressed")}`
+      );
+      const contactsTab = buttons().find((b) => (b.textContent ?? "").trim().startsWith("Contacts"));
+      check(
+        contactsTab?.getAttribute("aria-pressed") === "false",
+        "…and the other one says it is not"
+      );
+
+      const newChatButton = buttons().find((b) => (b.textContent ?? "").trim() === "New chat");
+      check(!!newChatButton, "the empty state offers the action that ends it");
+      await act(async () => {
+        newChatButton!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+      check(newChat === 1, "…which runs the same new-chat flow as the header pencil");
+
+      const findPeople = buttons().find((b) => /Find people/.test(b.textContent ?? ""));
+      check(!!findPeople, "…and a way to the address book, which is where the people are");
+      await act(async () => {
+        findPeople!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+      });
+      check(
+        /No saved contacts yet/.test(textOf(host)),
+        "…which actually switches the column to Contacts rather than describing it"
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── loading: announced as loading, never mistaken for an empty account ─────
+    {
+      const { host, root } = await render(
+        withProviders(el(ChatListSidebar, wire({ loading: true })))
+      );
+      const status = host.querySelector("[role=status]");
+      check(!!status, "the loading column is a status region, not four silent boxes");
+      check(
+        status?.getAttribute("aria-busy") === "true" &&
+          (status?.getAttribute("aria-label") ?? "").includes("Loading chats"),
+        "…labelled, so \"not loaded yet\" is never read as \"nothing here\"",
+        status?.getAttribute("aria-label") ?? "no label"
+      );
+      check(
+        (status?.querySelectorAll("[aria-hidden=true]").length ?? 0) === 4,
+        "…and still the shape of the list it is standing in for"
+      );
+      check(
+        !/No chats yet/.test(textOf(host)),
+        "…and it does not claim the account is empty while the answer is still in flight"
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── a search owns the emptiness it created ─────────────────────────────────
+    {
+      const { host, root } = await render(
+        withProviders(el(ChatListSidebar, wire({ searchTerm: "zzz" })))
+      );
+      check(
+        /No chats match/.test(textOf(host)) && !/No chats yet/.test(textOf(host)),
+        "a search that finds nothing keeps its own message, and the first-run empty state stays out of it"
+      );
+
+      // The smallest controls in the column, measured rather than eyeballed: jsdom
+      // has no layout, so the number has to be in the DOM (an inline style from the
+      // exported constant) for this to mean anything.
+      const chips = [...host.querySelectorAll("button")].filter((b) =>
+        /^(Chats|Contacts)/.test((b.textContent ?? "").trim())
+      );
+      const chipHeight = chips
+        .map((c) => parseInt((c as HTMLElement).style.minHeight || "0", 10))
+        .sort((a, b) => a - b)[0];
+      check(
+        chips.length >= 2 && (chipHeight ?? 0) >= 32,
+        "the column's chips are at least 32px tall, not sitting on the 24px legal floor",
+        `min-height=${chipHeight}px on ${chips.length} chips`
+      );
+      const clearSearch = host.querySelector('[aria-label="Clear search"]');
+      check(
+        !!clearSearch && /\bp-2\b/.test(clearSearch.className),
+        "…and the clear button has a target around its 16px glyph instead of being the glyph",
+        clearSearch?.className ?? "no clear button"
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── an account with a chat does not need the tour ──────────────────────────
+    {
+      const chat = summary({
+        peer,
+        lastMessageAt: "2026-01-01T12:00:00.000Z",
+        lastMessage: {
+          id: "m1",
+          senderId: "u2",
+          content: "ping",
+          type: "text",
+          createdAt: "2026-01-01T12:00:00.000Z",
+          deletedAt: null,
+          senderName: "Ana",
+          isMine: false,
+        },
+      });
+      const { host, root } = await render(
+        withProviders(el(ChatListSidebar, wire({ chats: [chat] })))
+      );
+      check(
+        !/No chats yet/.test(textOf(host)) && /Ana/.test(textOf(host)),
+        "an account with a chat sees the chat, not the empty state"
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── the archive view was blank too, and the archive is a filing cabinet ────
+    {
+      const { host, root } = await render(withProviders(el(ChatListSidebar, wire())));
+      const archiveRow = [...host.querySelectorAll("button")].find((b) =>
+        (b.getAttribute("aria-label") ?? "").startsWith("Archived chats")
+      );
+      check(!!archiveRow, "the archive row is reachable by keyboard, not only by pulling the list down");
+      await act(async () => {
+        // Focusing is the keyboard equivalent of the pull-down reveal; the row
+        // listens for it for exactly this reason.
+        archiveRow!.dispatchEvent(new dom.window.Event("focusin", { bubbles: true }));
+        archiveRow!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await flush();
+      });
+      check(
+        /Nothing archived yet/.test(textOf(host)),
+        "…and an empty archive does not repeat the inbox's advice to start a new chat",
+        textOf(host).slice(0, 60)
+      );
+      await act(async () => root.unmount());
+    }
+
+    // ── the in-thread placeholder, by kind ─────────────────────────────────────
+    {
+      const channel = await render(
+        el(ChatEmptyState, { chat: summary({ type: "channel", name: "Releases", memberCount: 1 }) })
+      );
+      const channelText = textOf(channel.host);
+      check(/1 subscriber[^s]/.test(channelText), "a channel's empty state counts its subscribers, singular");
+      check(
+        !/say hello/.test(channelText),
+        "…and does not invite its readers to say hello — in a broadcast most of them cannot post"
+      );
+      check(/No posts yet/.test(channelText), "…it says what is true from the outside: nothing posted yet");
+      await act(async () => channel.root.unmount());
+
+      const group = await render(
+        el(ChatEmptyState, { chat: summary({ type: "group", name: "Trip", memberCount: 4 }) })
+      );
+      const groupText = textOf(group.host);
+      check(/4 members[^a-z]/.test(groupText), "a group counts its members");
+      check(
+        !/say hello/.test(groupText),
+        "…and leaves the invitation to the composer, because a group can be set to admins-only"
+      );
+      await act(async () => group.root.unmount());
+
+      const dm = await render(
+        el(ChatEmptyState, { chat: summary({ peer: { ...peer, bio: "walks often" } }) })
+      );
+      const dmText = textOf(dm.host);
+      check(
+        /@ana/.test(dmText) && /walks often/.test(dmText),
+        "a direct chat's empty state says who it is and what they wrote about themselves"
+      );
+      check(/say hello/.test(dmText), "…and the greeting stays here, where saying it is always allowed");
+      await act(async () => dm.root.unmount());
+
+      const saved = await render(el(ChatEmptyState, { chat: summary({ type: "saved" }) }));
+      const savedText = textOf(saved.host);
+      check(
+        /your personal space/.test(savedText) && /Save notes/.test(savedText),
+        "Saved Messages reads as your own space, not as a conversation waiting for a reply"
+      );
+      await act(async () => saved.root.unmount());
+    }
+
+    // ── the welcome pane, and the one claim it must not make ───────────────────
+    {
+      const page = readFileSync(join(process.cwd(), "app", "(app)", "page.tsx"), "utf8");
+      // Comments are stripped first: the file is allowed to REMEMBER the claim it
+      // used to make (that is how the change survives the next reader), it is not
+      // allowed to render it.
+      const rendered = page.replace(/\/\*[\s\S]*?\*\//g, "");
+      check(
+        !/Everything is end-to-end/.test(rendered),
+        "the welcome pane does not promise that everything is end-to-end encrypted — only secret chats are"
+      );
+      check(
+        /Secret chats are end-to-end encrypted/.test(rendered),
+        "…and it names the feature that actually is, where the person can find it"
+      );
+    }
+
+    // ── the palette's text contrast, recomputed from the stylesheet ─────────────
+    /*
+     * The chat column is mostly text at the small end of the scale, so its
+     * readability is a property of two hex values in globals.css — and a hex
+     * value has no way to complain. This recomputes the WCAG ratio for the two
+     * secondary/tertiary text tokens against every surface they are painted on,
+     * INCLUDING the translucent hover and pressed tints composited over the
+     * panel: lightening a dark surface lowers the ratio, which makes a hovered row
+     * the worst case rather than the best, and the tier that failed before this
+     * existed failed exactly there.
+     */
+    {
+      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const block = (re: RegExp) => re.exec(css)?.[1] ?? "";
+      const dark = block(/@theme\s*\{([\s\S]*?)\n\}/);
+      const day = block(/html\.day,\s*\nbody\.day-mode\s*\{([\s\S]*?)\n\}/);
+      const token = (src: string, name: string) =>
+        new RegExp(`--color-${name}:\\s*([^;]+);`).exec(src)?.[1]?.trim() ?? "";
+
+      const rgb = (value: string): [number, number, number, number] => {
+        const hex = /^#([0-9a-f]{6})$/i.exec(value);
+        if (hex) {
+          const parts = hex[1]!.match(/../g)!.map((h) => parseInt(h, 16));
+          return [parts[0]!, parts[1]!, parts[2]!, 1];
+        }
+        const rgba = /rgba\(\s*([\d.]+),\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)\s*\)/.exec(value);
+        if (rgba) return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), Number(rgba[4])];
+        throw new Error(`not a colour this check can read: ${value}`);
+      };
+      /** Paint a translucent tint over an opaque surface, the way a browser does. */
+      const over = (top: string, base: string): [number, number, number] => {
+        const [tr, tg, tb, ta] = rgb(top);
+        const [br, bg, bb] = rgb(base);
+        return [
+          tr * ta + br * (1 - ta),
+          tg * ta + bg * (1 - ta),
+          tb * ta + bb * (1 - ta),
+        ];
+      };
+      const luminance = ([r, g, b]: number[]) => {
+        const channel = (c: number) => {
+          const c8 = c / 255;
+          return c8 <= 0.04045 ? c8 / 12.92 : Math.pow((c8 + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+      };
+      const ratio = (a: number[], b: number[]) => {
+        const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+        return (hi! + 0.05) / (lo! + 0.05);
+      };
+
+      try {
+        for (const [name, src] of [
+          ["dark mode", dark],
+          ["day mode", day],
+        ] as const) {
+          const panel = token(src, "panel");
+          const surfaces: Array<[string, number[]]> = [
+            ["the sidebar", rgb(panel)],
+            ["the search field", rgb(token(src, "panel-2"))],
+            ["raised cards", rgb(token(src, "elev"))],
+            ["a hovered row", over(token(src, "hover"), panel)],
+            ["a pressed row", over(token(src, "hover-2"), panel)],
+          ];
+          for (const text of ["mist", "fog"]) {
+            const colour = rgb(token(src, text));
+            const under = surfaces
+              .filter(([, background]) => ratio(colour, background) < 4.5)
+              .map(([label, background]) => `${label} ${ratio(colour, background).toFixed(2)}:1`);
+            check(
+              under.length === 0,
+              `${name} ${text} text clears the 4.5:1 floor on every surface it lands on`,
+              under.join(", ")
+            );
+          }
+        }
+      } catch (err) {
+        // A stylesheet this check cannot parse is a check that would otherwise
+        // pass by doing nothing, which is worse than no check at all.
+        check(false, "the colours in globals.css are values the contrast check can read", (err as Error).message);
+      }
+    }
+
+    // ── focus is visible in the column, and the outline kill has a replacement ──
+    {
+      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      check(
+        /button:focus-visible[^{]*\{[^}]*outline:\s*2px solid/.test(css),
+        "the buttons in the column draw a keyboard focus ring — the outline removal has a replacement"
+      );
+      check(
+        !/^\s*:focus-visible\s*\{/m.test(css),
+        "…scoped to buttons and links, so text fields keep the border treatment they already have"
+      );
+    }
+
+    g.fetch = realFetch;
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

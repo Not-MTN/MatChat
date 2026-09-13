@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useId, useRef, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef } from "react";
 
 /**
  * Phone back-button support for the app's main pane.
@@ -11,18 +11,22 @@ import { useEffect, useId, useRef, useSyncExternalStore } from "react";
  * "the app closed on me", and getting back in means relaunching and waiting for
  * the chat list again.
  *
- * ── Only where the pane actually covers the list ────────────────────────────
- * The claim is gated on the same breakpoint the layout uses. At `md` and above
- * (landscape iPad, desktop) the sidebar and the thread are on screen at the
- * same time and there is no back arrow — nothing is being covered, so there is
- * nothing to go back *from*. Claiming an entry there would hijack the browser's
- * back button: the user's first press would close their open chat and show an
- * empty pane instead of leaving the site. An iPad rotated from portrait to
- * landscape crosses that line mid-session, which is why the breakpoint is
- * watched rather than read once.
+ * ── At every width, not only where the pane covers the list ─────────────────
+ * This used to claim an entry only below `md`: the reasoning was that on a wide
+ * screen the list and the thread are side by side, nothing is covered, and back
+ * should therefore leave the site. In practice that made the browser's back
+ * button mean two different things depending on window width, and on a desktop
+ * the one thing a person wanted from it — come back out of this conversation —
+ * was the one thing it did not do. The report was blunt: "when you back it still
+ * quits the whole site instead of just leaving the chat".
+ *
+ * So the rule is now the same everywhere, and it is the rule the native apps use:
+ * an open conversation is a step, and back takes that step. Whatever the viewport
+ * is doing is the layout's business, not the history's. Leaving the site is still
+ * one more press — from the list, which is where back has always left from.
  *
  * ── How the entry is managed ────────────────────────────────────────────────
- * Exactly ONE entry, meaning "a main pane is covering the list":
+ * Exactly ONE entry, meaning "the chat list is covered by a pane":
  *
  *   • opening a thread (or Music) pushes it
  *   • the system back button pops it, and we close the pane
@@ -41,44 +45,6 @@ import { useEffect, useId, useRef, useSyncExternalStore } from "react";
  */
 const FLAG = "matchatMainPaneOpen";
 
-/**
- * The width below which the thread covers the chat list. Kept in step with the
- * `md:` classes in app/(app)/page.tsx and the `md:hidden` back arrow in
- * ChatHeader — if one moves, all three must.
- */
-const COVER_QUERY = "(max-width: 767px)";
-
-function hasMatchMedia(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function";
-}
-
-/**
- * Whether the layout is currently in "thread covers the list" mode.
- *
- * Unknown environments default to true: on a phone the failure mode of
- * guessing wrong is "back leaves the app", which is the bug being fixed,
- * whereas guessing wide only costs a redundant history entry.
- */
-function paneCoversList(): boolean {
-  return hasMatchMedia() ? window.matchMedia(COVER_QUERY).matches : true;
-}
-
-/**
- * A server render has no viewport to measure. Answering narrow means the hook
- * is inert until hydration replaces this with the real reading — the hook
- * renders nothing, so there is no markup for the two answers to disagree over.
- */
-function paneCoversListOnServer(): boolean {
-  return true;
-}
-
-function subscribeToViewport(onStoreChange: () => void): () => void {
-  if (!hasMatchMedia()) return () => {};
-  const mq = window.matchMedia(COVER_QUERY);
-  mq.addEventListener("change", onStoreChange);
-  return () => mq.removeEventListener("change", onStoreChange);
-}
-
 /** Whether the current history entry is one this hook owns. */
 function ownsCurrentEntry(): boolean {
   if (typeof window === "undefined") return false;
@@ -96,16 +62,6 @@ function ownsCurrentEntry(): boolean {
  * the kind that only shows up on a phone.
  */
 export function useMainPaneBack(open: boolean, onClose: () => void): void {
-  // Follow the breakpoint rather than reading it once: rotating an iPad between
-  // portrait and landscape changes whether a "back" means anything at all.
-  // useSyncExternalStore is the primitive for exactly this — an external,
-  // subscription-driven value — and keeps the read out of an effect body.
-  const narrow = useSyncExternalStore(
-    subscribeToViewport,
-    paneCoversList,
-    paneCoversListOnServer
-  );
-
   const closeRef = useRef(onClose);
   const claimRef = useRef(false);
 
@@ -119,9 +75,9 @@ export function useMainPaneBack(open: boolean, onClose: () => void): void {
   const selfPop = useRef(false);
 
   // Mirrored into refs in effects, never during render: the popstate listener
-  // is registered once and must still see the current state and handler
-  // without being re-subscribed on every render.
-  const claim = open && narrow;
+  // is registered once and must still see the current handler without being
+  // re-subscribed on every render.
+  const claim = open;
   useEffect(() => {
     closeRef.current = onClose;
   }, [onClose]);
@@ -134,10 +90,9 @@ export function useMainPaneBack(open: boolean, onClose: () => void): void {
     if (claim && !ownsCurrentEntry()) {
       window.history.pushState({ ...window.history.state, [FLAG]: true }, "");
     } else if (!claim && ownsCurrentEntry()) {
-      // Closed from inside the app (header arrow, "back to chats"), or the pane
-      // stopped covering the list because the window grew past the breakpoint:
-      // retire the entry we pushed, so the next system back does not land on a
-      // phantom and eat a press the user meant for something else.
+      // Closed from inside the app (the header arrow, "back to chats"): retire
+      // the entry we pushed, so the next system back does not land on a phantom
+      // and eat a press the user meant for something else.
       selfPop.current = true;
       window.history.back();
     }
@@ -150,10 +105,15 @@ export function useMainPaneBack(open: boolean, onClose: () => void): void {
         selfPop.current = false;
         return;
       }
-      // Answer only when we are actually holding the pane open. A pop that
-      // arrives otherwise belonged to someone else (Next's router, a
-      // browser-level navigation) and silently ignoring it is correct.
-      if (claimRef.current) closeRef.current();
+      /*
+       * Answer only when we are actually holding the pane open AND the entry we
+       * hold is no longer the current one. The second half is what makes this
+       * idempotent: a stray `popstate` (a router navigation, a second event from
+       * a gesture that already closed the pane) arrives with the pane still
+       * claimed for one render, and closing on it would fire the handler twice
+       * for one press.
+       */
+      if (claimRef.current && !ownsCurrentEntry()) closeRef.current();
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);

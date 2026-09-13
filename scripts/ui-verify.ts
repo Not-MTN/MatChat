@@ -9406,6 +9406,27 @@ async function main() {
         /No chats match/.test(textOf(host)) && !/No chats yet/.test(textOf(host)),
         "a search that finds nothing keeps its own message, and the first-run empty state stays out of it"
       );
+
+      // The smallest controls in the column, measured rather than eyeballed: jsdom
+      // has no layout, so the number has to be in the DOM (an inline style from the
+      // exported constant) for this to mean anything.
+      const chips = [...host.querySelectorAll("button")].filter((b) =>
+        /^(Chats|Contacts)/.test((b.textContent ?? "").trim())
+      );
+      const chipHeight = chips
+        .map((c) => parseInt((c as HTMLElement).style.minHeight || "0", 10))
+        .sort((a, b) => a - b)[0];
+      check(
+        chips.length >= 2 && (chipHeight ?? 0) >= 32,
+        "the column's chips are at least 32px tall, not sitting on the 24px legal floor",
+        `min-height=${chipHeight}px on ${chips.length} chips`
+      );
+      const clearSearch = host.querySelector('[aria-label="Clear search"]');
+      check(
+        !!clearSearch && /\bp-2\b/.test(clearSearch.className),
+        "…and the clear button has a target around its 16px glyph instead of being the glyph",
+        clearSearch?.className ?? "no clear button"
+      );
       await act(async () => root.unmount());
     }
 
@@ -9517,6 +9538,89 @@ async function main() {
         /Secret chats are end-to-end encrypted/.test(rendered),
         "…and it names the feature that actually is, where the person can find it"
       );
+    }
+
+    // ── the palette's text contrast, recomputed from the stylesheet ─────────────
+    /*
+     * The chat column is mostly text at the small end of the scale, so its
+     * readability is a property of two hex values in globals.css — and a hex
+     * value has no way to complain. This recomputes the WCAG ratio for the two
+     * secondary/tertiary text tokens against every surface they are painted on,
+     * INCLUDING the translucent hover and pressed tints composited over the
+     * panel: lightening a dark surface lowers the ratio, which makes a hovered row
+     * the worst case rather than the best, and the tier that failed before this
+     * existed failed exactly there.
+     */
+    {
+      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const block = (re: RegExp) => re.exec(css)?.[1] ?? "";
+      const dark = block(/@theme\s*\{([\s\S]*?)\n\}/);
+      const day = block(/html\.day,\s*\nbody\.day-mode\s*\{([\s\S]*?)\n\}/);
+      const token = (src: string, name: string) =>
+        new RegExp(`--color-${name}:\\s*([^;]+);`).exec(src)?.[1]?.trim() ?? "";
+
+      const rgb = (value: string): [number, number, number, number] => {
+        const hex = /^#([0-9a-f]{6})$/i.exec(value);
+        if (hex) {
+          const parts = hex[1]!.match(/../g)!.map((h) => parseInt(h, 16));
+          return [parts[0]!, parts[1]!, parts[2]!, 1];
+        }
+        const rgba = /rgba\(\s*([\d.]+),\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)\s*\)/.exec(value);
+        if (rgba) return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), Number(rgba[4])];
+        throw new Error(`not a colour this check can read: ${value}`);
+      };
+      /** Paint a translucent tint over an opaque surface, the way a browser does. */
+      const over = (top: string, base: string): [number, number, number] => {
+        const [tr, tg, tb, ta] = rgb(top);
+        const [br, bg, bb] = rgb(base);
+        return [
+          tr * ta + br * (1 - ta),
+          tg * ta + bg * (1 - ta),
+          tb * ta + bb * (1 - ta),
+        ];
+      };
+      const luminance = ([r, g, b]: number[]) => {
+        const channel = (c: number) => {
+          const c8 = c / 255;
+          return c8 <= 0.04045 ? c8 / 12.92 : Math.pow((c8 + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+      };
+      const ratio = (a: number[], b: number[]) => {
+        const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+        return (hi! + 0.05) / (lo! + 0.05);
+      };
+
+      try {
+        for (const [name, src] of [
+          ["dark mode", dark],
+          ["day mode", day],
+        ] as const) {
+          const panel = token(src, "panel");
+          const surfaces: Array<[string, number[]]> = [
+            ["the sidebar", rgb(panel)],
+            ["the search field", rgb(token(src, "panel-2"))],
+            ["raised cards", rgb(token(src, "elev"))],
+            ["a hovered row", over(token(src, "hover"), panel)],
+            ["a pressed row", over(token(src, "hover-2"), panel)],
+          ];
+          for (const text of ["mist", "fog"]) {
+            const colour = rgb(token(src, text));
+            const under = surfaces
+              .filter(([, background]) => ratio(colour, background) < 4.5)
+              .map(([label, background]) => `${label} ${ratio(colour, background).toFixed(2)}:1`);
+            check(
+              under.length === 0,
+              `${name} ${text} text clears the 4.5:1 floor on every surface it lands on`,
+              under.join(", ")
+            );
+          }
+        }
+      } catch (err) {
+        // A stylesheet this check cannot parse is a check that would otherwise
+        // pass by doing nothing, which is worse than no check at all.
+        check(false, "the colours in globals.css are values the contrast check can read", (err as Error).message);
+      }
     }
 
     // ── focus is visible in the column, and the outline kill has a replacement ──

@@ -27,6 +27,18 @@ import { ARCHIVE_ROW_HEIGHT, useArchiveReveal } from "@/components/chat/use-arch
  * A Chats / Contacts toggle lets you switch the column to your saved contacts
  * (your address book) without opening the full Contacts modal.
  */
+/**
+ * The height of the column's small pill controls (Chats/Contacts, folders, the
+ * archive's back control).
+ *
+ * 36px, up from the 24px the chips were. 24 is exactly WCAG 2.2's floor for a
+ * target and is not a size anyone wants to hit with a thumb: these were the
+ * smallest controls in a column whose rows are 68px and whose header buttons are
+ * 44px. This is exported — like ARCHIVE_ROW_HEIGHT — so the DOM carries the real
+ * number and a test can read it instead of pattern-matching a utility class.
+ */
+export const CHIP_MIN_HEIGHT = 36;
+
 export function ChatListSidebar({
   chats,
   activeId,
@@ -326,7 +338,8 @@ export function ChatListSidebar({
         <div className="flex items-center gap-2 px-3 pb-2">
           <button
             onClick={leaveArchive}
-            className="flex items-center gap-1.5 rounded-full px-2 py-1 text-[13px] font-semibold text-mist transition-colors hover:text-ink"
+            style={{ minHeight: CHIP_MIN_HEIGHT }}
+            className="flex items-center gap-1.5 rounded-full px-2.5 text-[13px] font-semibold text-mist transition-colors hover:text-ink"
           >
             <BackChevron />
             Chats
@@ -349,7 +362,13 @@ export function ChatListSidebar({
             aria-label={tab === "contacts" ? "Search contacts" : "Search conversations"}
           />
           {query && (
-            <button onClick={() => setQuery("")} aria-label="Clear search" className="text-fog hover:text-ink">
+            <button
+              onClick={() => setQuery("")}
+              aria-label="Clear search"
+              // A 16px glyph was the whole target. -my-1 keeps the field's height
+              // unchanged now that the button has padding of its own.
+              className="-my-1 shrink-0 rounded-full p-2 text-fog hover:bg-hover-2 hover:text-ink"
+            >
               <X />
             </button>
           )}
@@ -788,7 +807,8 @@ function TabButton({
     <button
       onClick={onClick}
       aria-pressed={active}
-      className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
+      style={{ minHeight: CHIP_MIN_HEIGHT }}
+      className={`inline-flex items-center rounded-full px-3.5 text-xs font-semibold transition-colors ${
         active ? "bg-accent text-white" : "text-mist hover:text-ink"
       }`}
     >

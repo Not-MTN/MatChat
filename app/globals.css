@@ -1094,7 +1094,233 @@ input[type="range"] {
   opacity: 1;
 }
 
-/* ── Timed (self-destructing) media protection ──────────────────────────────
+/* ── Music UI — Immersive, Unique Design ────────────────────────────────────
+   Dedicated styles that give the music surface its own visual identity,
+   distinct from the chat UI. Animated vinyl, pulsing glows, waveform bars,
+   and gradient progress that respond to playback state.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+/* Music surface: ambient gradient background */
+.music-surface-bg {
+  background:
+    radial-gradient(ellipse 120% 60% at 20% 0%, rgba(16, 185, 129, 0.06), transparent 50%),
+    radial-gradient(ellipse 80% 80% at 100% 100%, rgba(139, 92, 246, 0.05), transparent 50%),
+    radial-gradient(ellipse 60% 40% at 60% 50%, rgba(20, 184, 166, 0.04), transparent 50%),
+    var(--color-canvas);
+}
+
+/* Vinyl disc spin — continuous rotation while playing */
+@keyframes vinylSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.vinyl-spin {
+  animation: vinylSpin 3s linear infinite;
+}
+.vinyl-spin-slow {
+  animation: vinylSpin 8s linear infinite;
+}
+
+/* Audio waveform bars — the "now playing" indicator */
+@keyframes waveBar {
+  0%, 100% { transform: scaleY(0.3); }
+  50% { transform: scaleY(1); }
+}
+.wave-bar {
+  transform-origin: bottom;
+  animation: waveBar 0.8s ease-in-out infinite;
+}
+.wave-bar:nth-child(2) { animation-delay: 0.1s; }
+.wave-bar:nth-child(3) { animation-delay: 0.2s; }
+.wave-bar:nth-child(4) { animation-delay: 0.3s; }
+.wave-bar:nth-child(5) { animation-delay: 0.15s; }
+
+/* 5-bar waveform (used inline where the old 3-bar equalizer was) */
+.waveform-5 {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 16px;
+}
+.waveform-5 > span {
+  width: 3px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  transform-origin: bottom;
+  animation: waveBar 0.8s ease-in-out infinite;
+}
+.waveform-5 > span:nth-child(1) { animation-delay: 0s; height: 40%; }
+.waveform-5 > span:nth-child(2) { animation-delay: 0.12s; height: 70%; }
+.waveform-5 > span:nth-child(3) { animation-delay: 0.06s; height: 100%; }
+.waveform-5 > span:nth-child(4) { animation-delay: 0.18s; height: 55%; }
+.waveform-5 > span:nth-child(5) { animation-delay: 0.09s; height: 80%; }
+
+/* Pulsing glow ring around the currently-playing artwork */
+@keyframes artGlow {
+  0%, 100% { box-shadow: 0 0 12px rgba(16, 185, 129, 0.25), 0 0 24px rgba(16, 185, 129, 0.1); }
+  50% { box-shadow: 0 0 20px rgba(16, 185, 129, 0.4), 0 0 40px rgba(16, 185, 129, 0.15); }
+}
+.art-glow {
+  animation: artGlow 2.5s ease-in-out infinite;
+}
+
+/* Gradient progress bar for the player seek */
+.music-progress-track {
+  background: linear-gradient(
+    90deg,
+    var(--color-accent) 0%,
+    color-mix(in srgb, var(--color-accent) 70%, #a855f7) 50%,
+    color-mix(in srgb, var(--color-accent) 80%, #06b6d4) 100%
+  );
+}
+
+/* Music card tile hover lift */
+.music-tile-hover {
+  transition: all 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.music-tile-hover:hover {
+  transform: translateY(-4px) scale(1.02);
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(16, 185, 129, 0.15);
+}
+.music-tile-hover:active {
+  transform: translateY(0) scale(0.98);
+}
+
+/* Now-playing card ring glow */
+.now-playing-ring {
+  box-shadow:
+    0 0 0 2px rgba(16, 185, 129, 0.5),
+    0 0 16px rgba(16, 185, 129, 0.2);
+}
+
+/* Music shelf section divider */
+.music-shelf-accent {
+  position: relative;
+}
+.music-shelf-accent::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--color-accent), color-mix(in srgb, var(--color-accent) 50%, #a855f7));
+}
+
+/* Tab indicator slide animation */
+@keyframes tabSlide {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+.tab-indicator-anim {
+  animation: tabSlide 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Music search input focus glow */
+.music-search-glow:focus-within {
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.3), 0 4px 16px -4px rgba(16, 185, 129, 0.15);
+}
+
+/* Liked hero: floating heart animation */
+@keyframes heartFloat {
+  0%, 100% { transform: translateY(0) rotate(-5deg); opacity: 0.15; }
+  50% { transform: translateY(-8px) rotate(5deg); opacity: 0.25; }
+}
+.heart-float {
+  animation: heartFloat 4s ease-in-out infinite;
+}
+
+/* Music note float animation */
+@keyframes noteFloat {
+  0% { transform: translateY(0) rotate(0deg); opacity: 0.6; }
+  50% { transform: translateY(-12px) rotate(15deg); opacity: 1; }
+  100% { transform: translateY(0) rotate(0deg); opacity: 0.6; }
+}
+.note-float {
+  animation: noteFloat 3s ease-in-out infinite;
+}
+.note-float-delayed {
+  animation: noteFloat 3.5s ease-in-out 0.8s infinite;
+}
+
+/* Full player artwork glow (large, dramatic) */
+@keyframes playerArtGlow {
+  0%, 100% {
+    filter: blur(60px) brightness(0.6);
+    transform: scale(1.1);
+  }
+  50% {
+    filter: blur(80px) brightness(0.8);
+    transform: scale(1.15);
+  }
+}
+.player-art-glow {
+  animation: playerArtGlow 6s ease-in-out infinite;
+}
+
+/* Transport button hover glow */
+.transport-btn {
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.transport-btn:hover {
+  background: var(--color-hover-2);
+  transform: scale(1.08);
+}
+.transport-btn:active {
+  transform: scale(0.95);
+}
+
+/* Music in-chat card: subtle gradient border */
+.music-card-glow {
+  position: relative;
+}
+.music-card-glow::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.3), rgba(139, 92, 246, 0.15), rgba(20, 184, 166, 0.2));
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+.music-card-glow:hover::before {
+  opacity: 1;
+}
+
+/* Day mode music overrides */
+html.day .music-surface-bg,
+body.day-mode .music-surface-bg {
+  background:
+    radial-gradient(ellipse 120% 60% at 20% 0%, rgba(51, 144, 236, 0.05), transparent 50%),
+    radial-gradient(ellipse 80% 80% at 100% 100%, rgba(133, 68, 214, 0.04), transparent 50%),
+    var(--color-canvas);
+}
+html.day .now-playing-ring,
+body.day-mode .now-playing-ring {
+  box-shadow:
+    0 0 0 2px rgba(51, 144, 236, 0.5),
+    0 0 16px rgba(51, 144, 236, 0.15);
+}
+html.day .art-glow,
+body.day-mode .art-glow {
+  animation-name: artGlowDay;
+}
+@keyframes artGlowDay {
+  0%, 100% { box-shadow: 0 0 12px rgba(51, 144, 236, 0.2), 0 0 24px rgba(51, 144, 236, 0.08); }
+  50% { box-shadow: 0 0 20px rgba(51, 144, 236, 0.35), 0 0 40px rgba(51, 144, 236, 0.12); }
+}
+html.day .music-card-glow::before,
+body.day-mode .music-card-glow::before {
+  background: linear-gradient(135deg, rgba(51, 144, 236, 0.25), rgba(133, 68, 214, 0.12), rgba(79, 174, 78, 0.2));
+}
    The JS guard (screenshot-guard.ts) conceals protected media when a print is
    requested, the window loses focus, or PrintScreen is pressed. This rule is
    the printer-level backstop: anything carrying .no-print (timed photos,

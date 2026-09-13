@@ -95,22 +95,24 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col bg-canvas" data-music-surface="">
+    <div className="music-surface-bg flex h-full min-h-0 flex-1 flex-col" data-music-surface="">
       <header
         ref={topbarRef}
-        className="shrink-0 border-b border-line bg-panel px-3 pb-0 pt-2.5"
+        className="shrink-0 border-b border-line/60 bg-panel/70 px-3 pb-0 pt-2.5 backdrop-blur-2xl"
       >
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onBack}
             aria-label="Back"
-            className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink"
+            className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-all hover:bg-hover hover:text-ink active:scale-95"
           >
             <ArrowBack />
           </button>
           <div className="min-w-0 flex-1">
-            <h1 className="text-[16px] font-bold leading-tight text-ink">Music</h1>
+            <h1 className="flex items-center gap-2 text-[16px] font-bold leading-tight">
+              <span className="bg-gradient-to-r from-accent to-[#a855f7] bg-clip-text text-transparent">Music</span>
+            </h1>
             <p className="truncate text-[11px] text-fog">
               {access.data
                 ? `${access.data.counts.songs} song${access.data.counts.songs === 1 ? "" : "s"} · ${access.data.counts.playlists} playlist${access.data.counts.playlists === 1 ? "" : "s"}${access.data.ai.configured ? " · AI on" : ""}`
@@ -122,7 +124,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
               type="button"
               onClick={() => setStaffOpen(true)}
               data-music-staff-button=""
-              className="flex h-8 items-center gap-1 rounded-full bg-inset px-3 text-[12px] font-bold text-mist transition-colors hover:bg-hover hover:text-ink"
+              className="flex h-8 items-center gap-1 rounded-full bg-inset px-3 text-[12px] font-bold text-mist transition-all hover:bg-hover hover:text-ink active:scale-95"
             >
               <ShieldGlyph />
               Team
@@ -133,7 +135,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
               type="button"
               onClick={() => setAdminOpen(true)}
               data-admin-music-button=""
-              className="flex h-8 items-center gap-1 rounded-full bg-accent px-3 text-[12px] font-bold text-white transition-transform hover:scale-105 active:scale-95"
+              className="flex h-8 items-center gap-1 rounded-full bg-gradient-to-r from-accent to-accent-strong px-3 text-[12px] font-bold text-white shadow-md transition-all hover:shadow-lg hover:scale-105 active:scale-95"
             >
               <PlusGlyph />
               Manage
@@ -186,35 +188,57 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
 /* ── tabs ─────────────────────────────────────────────────────────────────── */
 
 function TabBar({ tab, onChange }: { tab: Tab; onChange: (t: Tab) => void }) {
-  const tabs: [Tab, string][] = [
-    ["home", "Home"],
-    ["search", "Search"],
-    ["library", "Library"],
+  const tabs: [Tab, string, React.ReactNode][] = [
+    ["home", "Home", <HomeIcon key="h" />],
+    ["search", "Search", <SearchIcon key="s" />],
+    ["library", "Library", <LibraryIcon key="l" />]
   ];
   return (
-    <div className="mt-2 flex gap-1" role="tablist" aria-label="Music sections">
-      {tabs.map(([id, label]) => (
+    <div className="mt-2 flex gap-1 rounded-xl bg-inset/50 p-1" role="tablist" aria-label="Music sections">
+      {tabs.map(([id, label, icon]) => (
         <button
           key={id}
           type="button"
           role="tab"
           aria-selected={tab === id}
           onClick={() => onChange(id)}
-          className={`relative min-h-9 flex-1 rounded-t-lg px-3 text-[13px] font-semibold transition-colors touch-manipulation ${
-            tab === id ? "text-ink" : "text-mist hover:text-ink"
+          className={`relative flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-[12px] font-semibold transition-all touch-manipulation ${
+            tab === id
+              ? "bg-panel text-ink shadow-sm"
+              : "text-mist hover:text-ink"
           }`}
           data-music-tab={id}
         >
+          <span className={`transition-colors ${tab === id ? "text-accent" : ""}`}>{icon}</span>
           {label}
-          <span
-            aria-hidden="true"
-            className={`absolute inset-x-3 bottom-0 h-0.5 rounded-full transition-opacity ${
-              tab === id ? "bg-accent opacity-100" : "opacity-0"
-            }`}
-          />
         </button>
       ))}
     </div>
+  );
+}
+
+function HomeIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      <polyline points="9 22 9 12 15 12 15 22" />
+    </svg>
+  );
+}
+function SearchIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="11" cy="11" r="8" />
+      <path d="M21 21l-4.35-4.35" />
+    </svg>
+  );
+}
+function LibraryIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+      <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+    </svg>
   );
 }
 
@@ -341,17 +365,21 @@ function LikedHero({ liked, loading }: { liked: MusicTrack[]; loading: boolean }
       onPointerDown={() => unlockAudio()}
       disabled={liked.length === 0}
       data-liked-hero=""
-      className="group relative flex min-h-28 flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-accent to-accent-strong p-3 text-left shadow-lg transition-transform hover:scale-[1.02] active:scale-[0.98] disabled:opacity-60 disabled:hover:scale-100 touch-manipulation"
+      className="group music-tile-hover relative flex min-h-32 flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-accent via-accent-strong to-[#0d9488] p-4 text-left shadow-lg disabled:opacity-60 disabled:hover:scale-100 touch-manipulation"
     >
-      <span className="pointer-events-none absolute -right-4 -top-6 text-white/15" aria-hidden="true">
-        <Heart size={92} filled />
+      {/* Floating decorative hearts */}
+      <span className="pointer-events-none absolute -right-2 -top-4 text-white/10 heart-float" aria-hidden="true">
+        <Heart size={80} filled />
       </span>
-      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 text-white">
-        <Heart size={16} filled />
+      <span className="pointer-events-none absolute right-8 top-2 text-white/[0.07] note-float" aria-hidden="true">
+        <Heart size={40} filled />
+      </span>
+      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/20 text-white shadow-sm backdrop-blur-sm">
+        <Heart size={18} filled />
       </span>
       <span className="relative">
-        <span className="block text-[14px] font-bold text-white">Liked Songs</span>
-        <span className="block text-[11px] text-white/85">
+        <span className="block text-[15px] font-bold text-white">Liked Songs</span>
+        <span className="mt-0.5 block text-[11px] text-white/80">
           {loading ? "Loading…" : liked.length === 0 ? "Tap a heart to fill this" : `${liked.length} song${liked.length === 1 ? "" : "s"} · tap to play`}
         </span>
       </span>
@@ -376,14 +404,14 @@ function RecentHero({
       type="button"
       onClick={recent.length ? play : onSearch}
       onPointerDown={() => unlockAudio()}
-      className="flex min-h-28 flex-col justify-between rounded-2xl border border-line bg-panel p-3 text-left transition-colors hover:bg-hover touch-manipulation"
+      className="music-tile-hover flex min-h-32 flex-col justify-between rounded-2xl border border-line/60 bg-panel/80 p-4 text-left backdrop-blur-sm touch-manipulation"
     >
-      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-inset text-accent">
+      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-accent/15 to-[#a855f7]/10 text-accent">
         <ClockGlyph />
       </span>
       <span>
-        <span className="block text-[14px] font-bold text-ink">Recently played</span>
-        <span className="block text-[11px] text-mist">
+        <span className="block text-[15px] font-bold text-ink">Recently played</span>
+        <span className="mt-0.5 block text-[11px] text-mist">
           {loading ? "Loading…" : recent.length === 0 ? "Start listening" : `${recent.length} track${recent.length === 1 ? "" : "s"} · resume`}
         </span>
       </span>
@@ -415,10 +443,10 @@ function Shelf({
   const kids = React.Children.toArray(children);
   return (
     <section className="mt-6" data-shelf={title}>
-      <div className="flex items-center gap-2 px-4">
+      <div className="music-shelf-accent flex items-center gap-2 pl-5 pr-4">
         <h3 className="text-[15px] font-bold text-ink">{title}</h3>
         {badge ? (
-          <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-accent">
+          <span className="rounded-full bg-gradient-to-r from-accent/20 to-[#a855f7]/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-accent">
             {badge}
           </span>
         ) : null}
@@ -430,7 +458,7 @@ function Shelf({
               unlockAudio();
               onPlayAll();
             }}
-            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
+            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent transition-all hover:bg-accent/10 hover:scale-105 active:scale-95"
           >
             Play all
           </button>
@@ -439,7 +467,7 @@ function Shelf({
           <button
             type="button"
             onClick={action.onClick}
-            className="rounded-full bg-inset px-3 py-1 text-[12px] font-semibold text-ink hover:bg-hover"
+            className="rounded-full bg-inset px-3 py-1 text-[12px] font-semibold text-ink transition-all hover:bg-hover active:scale-95"
           >
             {action.label}
           </button>
@@ -504,8 +532,8 @@ function CardTile({
         onClick={() => void onPlay()}
         onPointerDown={() => unlockAudio()}
         aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
-        className={`group relative block aspect-square w-full overflow-hidden rounded-xl border bg-panel-2 transition-all touch-manipulation ${
-          isCurrent ? "border-accent/60 shadow-[0_0_0_1px_rgba(16,185,129,0.35)]" : "border-line hover:border-line-strong"
+        className={`music-tile-hover group relative block aspect-square w-full overflow-hidden rounded-xl border bg-panel-2 touch-manipulation ${
+          isCurrent ? "now-playing-ring border-accent/50" : "border-line/60 hover:border-line-strong"
         }`}
       >
         {track.artworkUrl ? (
@@ -519,19 +547,21 @@ function CardTile({
             className="h-full w-full object-cover"
           />
         ) : (
-          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-panel-2 to-elev text-accent/60">
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/10 to-[#a855f7]/10 text-accent/50">
             <MusicGlyph size={34} />
           </span>
         )}
         <span
-          className={`absolute inset-0 flex items-end justify-between bg-gradient-to-t from-black/55 via-transparent to-transparent p-2 transition-opacity ${
+          className={`absolute inset-0 flex items-end justify-between bg-gradient-to-t from-black/60 via-black/10 to-transparent p-2.5 transition-opacity ${
             isCurrent ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
           }`}
         >
-          <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white shadow-lg">
+          <span className={`flex h-10 w-10 items-center justify-center rounded-full text-white shadow-lg transition-all ${
+            playing ? "bg-accent art-glow" : "bg-accent"
+          }`}>
             {playing ? <PauseMini /> : <PlayMini />}
           </span>
-          {caption ? null : playing ? <Equalizer /> : null}
+          {caption ? null : playing ? <Waveform5 /> : null}
         </span>
       </button>
       <p className={`mt-1.5 truncate text-[13px] font-semibold ${isCurrent ? "text-accent" : "text-ink"}`}>
@@ -548,24 +578,24 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
     <button
       type="button"
       onClick={onOpen}
-      className="w-36 shrink-0 text-left sm:w-40"
+      className="music-tile-hover w-36 shrink-0 text-left sm:w-40"
       data-playlist-tile=""
     >
-      <span className="relative block aspect-square w-full overflow-hidden rounded-xl border border-line bg-panel-2 transition-colors hover:border-line-strong">
+      <span className="relative block aspect-square w-full overflow-hidden rounded-xl border border-line/60 bg-panel-2">
         {playlist.coverUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={playlist.coverUrl} alt="" loading="lazy" className="h-full w-full object-cover" />
         ) : (
-          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-panel-2 to-elev text-accent/60">
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/10 to-[#a855f7]/10 text-accent/50">
             <ListGlyph />
           </span>
         )}
         {playlist.origin === "ai" ? (
-          <span className="absolute left-2 top-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white backdrop-blur-sm">
+          <span className="absolute left-2 top-2 rounded-full bg-gradient-to-r from-accent to-[#a855f7] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-sm">
             AI
           </span>
         ) : null}
-        <span className="absolute bottom-2 right-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+        <span className="absolute bottom-2 right-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
           {playlist.songCount}
         </span>
       </span>
@@ -603,17 +633,19 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
       className="min-h-0 flex-1 overflow-y-auto"
       style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
     >
-      <div className="sticky top-0 z-10 border-b border-line bg-canvas/95 px-4 py-3 backdrop-blur-md">
-        <input
-          ref={inputRef}
-          type="search"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Songs, artists, albums, genres…"
-          aria-label="Search the catalog"
-          className="mc-input w-full"
-          autoFocus
-        />
+      <div className="sticky top-0 z-10 border-b border-line/60 bg-canvas/80 px-4 py-3 backdrop-blur-xl">
+        <div className="music-search-glow rounded-xl transition-shadow">
+          <input
+            ref={inputRef}
+            type="search"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Songs, artists, albums, genres…"
+            aria-label="Search the catalog"
+            className="mc-input w-full border-line/50"
+            autoFocus
+          />
+        </div>
         {!searching ? (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {SUGGESTION_CHIPS.map((s) => (
@@ -928,7 +960,7 @@ function TrackRow({
   };
 
   return (
-    <div className="group flex items-center gap-3 px-2.5 py-2 transition-colors hover:bg-hover">
+    <div className={`group flex items-center gap-3 px-2.5 py-2 transition-all hover:bg-hover/80 ${isCurrent ? "bg-accent/[0.04]" : ""}`}>
       <button
         type="button"
         onClick={() => void onPlay()}
@@ -936,7 +968,7 @@ function TrackRow({
         aria-label={playing ? "Pause" : `Play ${track.title}`}
         className="relative shrink-0 touch-manipulation"
       >
-        <Artwork track={track} size={48} className={isCurrent ? "ring-1 ring-accent/60" : ""} />
+        <Artwork track={track} size={48} className={`${isCurrent ? "now-playing-ring rounded-md" : ""}`} />
         <span
           className={`absolute inset-0 flex items-center justify-center rounded-md bg-black/40 text-white transition-opacity ${
             playing ? "opacity-100" : "opacity-0 group-hover:opacity-100"
@@ -959,7 +991,7 @@ function TrackRow({
           </span>
         ) : null}
       </button>
-      {playing ? <Equalizer /> : null}
+      {playing ? <Waveform5 /> : null}
       <button
         type="button"
         onClick={onAddQueue}
@@ -1012,14 +1044,14 @@ function EmptyHint({
   action?: { label: string; onClick: () => void };
 }) {
   return (
-    <div className="flex flex-col items-center rounded-2xl border border-dashed border-line bg-panel/50 px-6 py-7 text-center">
-      <span className="text-accent/70">{icon}</span>
+    <div className="flex flex-col items-center rounded-2xl border border-dashed border-line/60 bg-panel/30 px-6 py-7 text-center backdrop-blur-sm">
+      <span className="text-accent/60">{icon}</span>
       <p className="mt-2 max-w-56 text-[13px] leading-snug text-mist">{text}</p>
       {action ? (
         <button
           type="button"
           onClick={action.onClick}
-          className="mt-3 rounded-full bg-accent px-4 py-1.5 text-[12px] font-semibold text-white transition-transform hover:scale-105 active:scale-95"
+          className="mt-3 rounded-full bg-gradient-to-r from-accent to-accent-strong px-4 py-1.5 text-[12px] font-semibold text-white shadow-md transition-all hover:shadow-lg hover:scale-105 active:scale-95"
         >
           {action.label}
         </button>
@@ -1032,16 +1064,24 @@ function Quiet({ children }: { children: React.ReactNode }) {
   return <p className="px-1 py-6 text-center text-[13px] text-mist">{children}</p>;
 }
 
-/** Tiny 3-bar equalizer for "this is the playing track". */
+/** 5-bar waveform indicator for "this is the playing track". */
+function Waveform5() {
+  return (
+    <span className="waveform-5" aria-hidden="true">
+      <span /><span /><span /><span /><span />
+    </span>
+  );
+}
+
+/** Kept for PlaylistSheet compatibility — same visual, 3-bar version. */
 function Equalizer() {
   return (
     <span className="flex h-3.5 items-end gap-[2px]" aria-hidden="true">
-      <style>{`@keyframes mc-eq{0%,100%{height:30%}50%{height:100%}}`}</style>
       {[0, 1, 2].map((i) => (
         <span
           key={i}
-          className="w-[3px] rounded-full bg-accent"
-          style={{ animation: `mc-eq ${0.7 + i * 0.18}s ease-in-out ${i * 0.12}s infinite`, height: "60%" }}
+          className="wave-bar w-[3px] rounded-full bg-accent"
+          style={{ height: "60%", animationDelay: `${i * 0.12}s` }}
         />
       ))}
     </span>

@@ -101,8 +101,8 @@ function MusicCardInner({ share, mine }: { share: MusicShare; mine: boolean }) {
     <div
       data-music-card=""
       data-listen-invite={share.listenInvite ? "1" : undefined}
-      className={`media-well mt-1.5 flex w-[min(300px,100%)] flex-col gap-1.5 rounded-xl border px-2.5 py-2 ${
-        mine ? "border-white/15 bg-black/10" : "border-line bg-black/10"
+      className={`music-card-glow media-well mt-1.5 flex w-[min(300px,100%)] flex-col gap-1.5 rounded-xl border px-2.5 py-2 transition-all ${
+        mine ? "border-white/15 bg-black/10" : "border-line/60 bg-black/[0.06]"
       }`}
     >
       {share.listenInvite ? (
@@ -119,7 +119,9 @@ function MusicCardInner({ share, mine }: { share: MusicShare; mine: boolean }) {
         aria-label={
           playing ? "Pause" : noPreview ? "No preview available" : `Play ${share.title}`
         }
-        className="relative h-[56px] w-[56px] shrink-0 overflow-hidden rounded-lg bg-inset touch-manipulation"
+        className={`relative h-[56px] w-[56px] shrink-0 overflow-hidden rounded-lg bg-inset touch-manipulation transition-shadow ${
+          playing ? "now-playing-ring" : ""
+        }`}
       >
         {art ? (
           // eslint-disable-next-line @next/next/no-img-element

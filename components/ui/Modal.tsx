@@ -1,9 +1,16 @@
 "use client";
 import React, { useEffect } from "react";
+import { useOverlayBack } from "@/components/use-back-navigation";
 
 /**
  * Centered modal with a dimmed backdrop. Renders only when `open`. Locks body
  * scroll while open and closes on Escape or backdrop click.
+ *
+ * Also claims one history entry while open, so the system back button closes
+ * the modal instead of leaving the app. That belongs HERE rather than at each
+ * of the sixteen call sites: every one of them had the same bug, a seventeenth
+ * would be born with it, and "remember to call the hook" is not a rule anybody
+ * follows twice. Anything rendering a <Modal> now gets it for free.
  */
 export function Modal({
   open,
@@ -16,6 +23,10 @@ export function Modal({
   children: React.ReactNode;
   size?: "sm" | "md" | "lg";
 }) {
+  // Must be called unconditionally, above the `if (!open) return null` below —
+  // the hook manages its own open/closed transitions.
+  useOverlayBack(open, onClose);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {

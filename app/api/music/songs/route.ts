@@ -22,7 +22,7 @@ export const dynamic = "force-dynamic";
 
 const getQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
+  limit: z.coerce.number().int().min(1).max(1000).optional(),
 });
 
 const createSchema = z.object({
@@ -48,7 +48,7 @@ export async function GET(req: NextRequest) {
   const parsed = readQuery(req, getQuerySchema);
   if (!parsed.ok) return parsed.response;
 
-  const songs = await searchSongs(db, parsed.data.q ?? "", parsed.data.limit ?? 40);
+  const songs = await searchSongs(db, parsed.data.q ?? "", parsed.data.limit ?? 200);
   return NextResponse.json({ items: songs });
 }
 

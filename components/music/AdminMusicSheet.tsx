@@ -312,12 +312,47 @@ function ManageSongs() {
   const browse = useCatalogBrowse(true);
   const deleteSong = useDeleteSong();
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   const items: CatalogSong[] = browse.data?.items ?? [];
+
+  const filtered = React.useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((s) => {
+      return (
+        s.title.toLowerCase().includes(q) ||
+        s.artist.toLowerCase().includes(q) ||
+        s.album.toLowerCase().includes(q) ||
+        (s.genre ?? "").toLowerCase().includes(q) ||
+        (s.addedBy ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [items, query]);
+
   return (
-    <div data-manage-songs="">
-      {browse.isLoading ? <p className="py-8 text-center text-[13px] text-mist">Loading catalog…</p> : items.length === 0 ? <p className="py-8 text-center text-[13px] text-mist">The catalog is empty — add the first song.</p> : (
+    <div data-manage-songs="" className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <div className="flex flex-1 items-center gap-2 rounded-xl border border-line/60 bg-panel-2 px-3 py-2 focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/20">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-fog"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <input
+            dir="auto"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search songs to manage…"
+            aria-label="Search catalog"
+            className="w-full bg-transparent text-[13px] text-ink placeholder:text-fog"
+          />
+          {query && (
+            <button onClick={() => setQuery("")} className="rounded-full p-1 text-fog hover:text-ink" aria-label="Clear"><span className="text-[14px]">×</span></button>
+          )}
+        </div>
+      </div>
+      {filtered.length !== items.length && (
+        <p className="px-1 text-[11px] text-fog">{filtered.length} of {items.length} matched “{query}”</p>
+      )}
+      {browse.isLoading ? <p className="py-8 text-center text-[13px] text-mist">Loading catalog…</p> : filtered.length === 0 ? <p className="py-8 text-center text-[13px] text-mist">{items.length === 0 ? "The catalog is empty — add the first song." : `No songs match “${query}”.`}</p> : (
         <ul className="overflow-hidden rounded-2xl border border-line/60 bg-panel/80">
-          {items.map((s, i) => (
+          {filtered.map((s, i) => (
             <li key={s.id} className={i > 0 ? "border-t border-line" : ""}>
               <div className="flex items-center gap-3 px-2.5 py-2">
                 <Artwork track={{ provider: "matchat", trackId: s.id, title: s.title, artist: s.artist, artworkUrl: s.artworkUrl }} size={40} />

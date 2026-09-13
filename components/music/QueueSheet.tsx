@@ -34,15 +34,15 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
 
   return (
     <div className="fixed inset-0 z-[65]" data-queue-sheet="" role="presentation">
-      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[1px]" onClick={onClose} />
+      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Play queue"
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[min(520px,80vh)] w-full max-w-lg flex-col rounded-t-3xl border border-line bg-panel shadow-modal sm:bottom-auto sm:top-1/2 sm:max-h-[min(560px,85vh)] sm:-translate-y-1/2 sm:rounded-3xl"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[min(520px,80vh)] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-panel/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(560px,85vh)] sm:-translate-y-1/2 sm:rounded-3xl"
       >
-        <div className="flex items-center justify-between border-b border-line px-4 py-3">
+        <div className="flex items-center justify-between border-b border-line/60 px-4 py-3">
           <div>
             <h2 className="text-[15px] font-bold text-ink">Queue</h2>
             <p className="text-[11px] text-fog">
@@ -110,8 +110,8 @@ function QueueRow({
 }) {
   return (
     <li
-      className={`flex items-center gap-2 rounded-xl px-2 py-1.5 ${
-        active ? "bg-accent/12" : "hover:bg-hover"
+      className={`flex items-center gap-2 rounded-xl px-2 py-1.5 transition-all ${
+        active ? "bg-accent/[0.08] now-playing-ring" : "hover:bg-hover"
       }`}
     >
       <span

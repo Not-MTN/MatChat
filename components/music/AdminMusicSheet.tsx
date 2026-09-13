@@ -53,9 +53,9 @@ export function AdminMusicSheet({
         role="dialog"
         aria-modal="true"
         aria-label="Manage music"
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line bg-pop shadow-modal sm:bottom-auto sm:top-1/2 sm:max-h-[min(720px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-pop/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(720px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
       >
-        <div className="flex items-center gap-2 border-b border-line px-4 py-3">
+        <div className="flex items-center gap-2 border-b border-line/60 px-4 py-3">
           <h2 className="min-w-0 flex-1 text-[15px] font-bold text-ink">Manage music</h2>
           <button
             type="button"
@@ -66,7 +66,7 @@ export function AdminMusicSheet({
           </button>
         </div>
 
-        <div className="flex gap-1 border-b border-line px-4 py-2">
+        <div className="flex gap-1 border-b border-line/60 px-4 py-2">
           {(
             [
               ["add", "Add song"],
@@ -321,7 +321,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
         type="button"
         onClick={() => void submit()}
         disabled={!canSubmit}
-        className="min-h-11 w-full rounded-full bg-accent text-[13px] font-bold text-white transition-transform hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50 sm:min-h-0 sm:py-2.5"
+        className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md transition-all hover:scale-[1.01] hover:shadow-lg active:scale-[0.99] disabled:opacity-50 sm:min-h-0 sm:py-2.5"
       >
         {busy ? "Adding…" : "Add to catalog"}
       </button>
@@ -350,7 +350,7 @@ function ManageSongs() {
           The catalog is empty — add the first song.
         </p>
       ) : (
-        <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
+        <ul className="overflow-hidden rounded-2xl border border-line/60 bg-panel/80">
           {items.map((s, i) => (
             <li key={s.id} className={i > 0 ? "border-t border-line" : ""}>
               <div className="flex items-center gap-3 px-2.5 py-2">

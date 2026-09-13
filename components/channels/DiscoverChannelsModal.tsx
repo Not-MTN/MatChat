@@ -37,7 +37,7 @@ export function DiscoverChannelsModal({
   return (
     <Modal open={open} onClose={onClose} size="md">
       <div className="flex max-h-[84vh] flex-col overflow-hidden rounded-2xl">
-        <div className="flex items-center justify-between border-b border-line px-4 py-3">
+        <div className="flex items-center justify-between border-b border-line/60 px-4 py-3">
           <div>
             <h2 className="text-[16px] font-bold text-ink">Discover channels</h2>
             <p className="text-xs text-fog">Public broadcasts you can follow</p>
@@ -51,7 +51,7 @@ export function DiscoverChannelsModal({
           </button>
         </div>
 
-        <div className="border-b border-line px-3 py-2.5">
+        <div className="border-b border-line/60 px-3 py-2.5">
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -95,7 +95,7 @@ export function DiscoverChannelsModal({
                   <button
                     onClick={() => doJoin(c.id)}
                     disabled={join.isPending}
-                    className="shrink-0 rounded-full bg-accent px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
+                    className="press-scale shrink-0 rounded-full bg-gradient-to-r from-accent to-accent-strong px-4 py-1.5 text-sm font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
                   >
                     Join
                   </button>

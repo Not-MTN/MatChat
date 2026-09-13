@@ -65,7 +65,7 @@ export function AttachMenu({
       width={240}
       zIndex={66}
     >
-      <div className="overflow-hidden rounded-2xl border border-line bg-pop/95 p-1 shadow-pop backdrop-blur-xl">
+      <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-2xl">
         <MenuGroup>
           <MenuItem icon={<PhotoIcon />} onClick={run(onPhoto)}>
             Photo or video

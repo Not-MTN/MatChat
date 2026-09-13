@@ -92,7 +92,7 @@ function Body({
 
   return (
     <div className="flex max-h-[84vh] flex-col overflow-hidden rounded-2xl">
-      <div className="flex items-center gap-2 border-b border-line px-4 py-3">
+      <div className="flex items-center gap-2 border-b border-line/60 px-4 py-3">
         <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent/15 text-accent">
           <GroupGlyph />
         </span>
@@ -129,7 +129,7 @@ function Body({
                 <button
                   key={u.id}
                   onClick={() => toggle(u)}
-                  className="flex items-center gap-1.5 rounded-full border border-line bg-panel-2 py-1 pl-1 pr-2.5 text-sm transition-colors hover:border-danger/50"
+                  className="flex items-center gap-1.5 rounded-full border border-line/60 bg-panel-2/80 py-1 pl-1 pr-2.5 text-sm transition-colors hover:border-danger/50"
                   title={`Remove ${userLabel(u)}`}
                 >
                   <Avatar label={userLabel(u)} src={u.image} size={24} />
@@ -200,7 +200,7 @@ function Body({
         </div>
       </div>
 
-      <div className="border-t border-line px-4 py-3">
+      <div className="border-t border-line/60 px-4 py-3">
         {/*
           Off by default, and the costs are spelled out rather than hidden behind a
           lock icon: a secret group cannot be searched by the server, cannot be
@@ -209,7 +209,7 @@ function Body({
           and newcomers are not handed the old ones. Those are the right properties,
           but they are surprises if nobody says so up front.
         */}
-        <label className="mb-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-line bg-panel-2 p-3">
+        <label className="mb-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-line/60 bg-panel-2/70 p-3">
           <input
             type="checkbox"
             checked={secret}
@@ -231,7 +231,7 @@ function Body({
         <button
           onClick={submit}
           disabled={!canCreate}
-          className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-50"
+          className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-3 text-[15px] font-semibold text-white shadow-md transition-all hover:shadow-lg active:scale-[0.99] disabled:opacity-50"
         >
           {create.isPending ? "Creating…" : `Create group${selected.size > 0 ? ` (${selected.size + 1} people)` : ""}`}
         </button>

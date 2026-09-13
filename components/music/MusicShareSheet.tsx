@@ -35,11 +35,11 @@ export function MusicShareSheet({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center" role="presentation">
-      <div className="mc-backdrop absolute inset-0 backdrop-blur-[1px]" onClick={close} />
+      <div className="mc-backdrop absolute inset-0 backdrop-blur-[2px]" onClick={close} />
       <div className="relative z-10 mb-4 w-full max-w-sm px-3 sm:mb-0">
         {submenu === "choose" ? (
-          <div className="overflow-hidden rounded-2xl border border-line bg-pop shadow-pop">
-            <div className="border-b border-line px-4 py-3">
+          <div className="modal-in overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-xl">
+            <div className="border-b border-line/60 px-4 py-3">
               <p className="text-[15px] font-semibold text-ink">Share music</p>
               <p className="text-[12px] text-mist">Send a file, or find a track to share</p>
             </div>
@@ -62,9 +62,9 @@ export function MusicShareSheet({
             <button
               type="button"
               onClick={() => setSubmenu("search")}
-              className="flex w-full items-center gap-3 border-t border-line px-4 py-3 text-left transition-colors hover:bg-hover"
+              className="flex w-full items-center gap-3 border-t border-line/60 px-4 py-3 text-left transition-colors hover:bg-hover"
             >
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/12 text-accent">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-accent/15 to-[#a855f7]/10 text-accent">
                 <MusicIcon />
               </span>
               <span>
@@ -75,7 +75,7 @@ export function MusicShareSheet({
             <button
               type="button"
               onClick={close}
-              className="w-full border-t border-line px-4 py-2.5 text-center text-[13px] font-semibold text-mist hover:bg-hover hover:text-ink"
+              className="w-full border-t border-line/60 px-4 py-2.5 text-center text-[13px] font-semibold text-mist hover:bg-hover hover:text-ink"
             >
               Cancel
             </button>

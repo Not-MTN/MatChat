@@ -104,7 +104,7 @@ export function SecretVerifySheet({
           this chat between you.
         </p>
 
-            <div className="mb-3 rounded-xl border border-line bg-pop/60 p-3">
+            <div className="mb-3 rounded-xl border border-line/60 bg-pop/80 p-3">
               <div className="flex items-center gap-2">
                 <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
                   <span className="text-mist">This device is called </span>
@@ -168,7 +168,7 @@ export function SecretVerifySheet({
             <Spinner />
           </div>
         ) : !mine || !relayed ? (
-          <p className="rounded-xl border border-line bg-pop/60 p-3 text-[13px] text-mist">
+          <p className="rounded-xl border border-line/60 bg-pop/80 p-3 text-[13px] text-mist">
             A safety number needs both keys. {peerName} has not shared theirs on this
             device yet — this screen fills in as soon as they do.
           </p>
@@ -194,7 +194,7 @@ export function SecretVerifySheet({
               is exactly the one that should still be asking.
             */}
             {(data.devices ?? []).length > 1 ? (
-              <section className="mt-3 rounded-xl border border-line bg-pop/60 p-3">
+              <section className="mt-3 rounded-xl border border-line/60 bg-pop/80 p-3">
                 <h3 className="text-[12px] font-semibold text-ink">
                   {peerName}&apos;s devices
                 </h3>
@@ -285,7 +285,7 @@ export function SecretVerifySheet({
                   type="button"
                   disabled={trust.isPending || mismatch}
                   onClick={() => trust.mutate(undefined)}
-                  className="flex-1 rounded-full bg-accent px-4 py-2 text-[13px] font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+                  className="flex-1 rounded-full bg-gradient-to-r from-accent to-accent-strong px-4 py-2 text-[13px] font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
                 >
                   {trust.isPending ? "Trusting…" : "We compared them — trust this number"}
                 </button>
@@ -308,7 +308,7 @@ export function SecretVerifySheet({
 /** One half of the comparison: a label, and the 12 groups as a readable grid. */
 function NumberHalf({ label, hint, groups }: { label: string; hint: string; groups: string[] }) {
   return (
-    <section className="rounded-xl border border-line bg-pop/60 p-3">
+    <section className="rounded-xl border border-line/60 bg-pop/80 p-3">
       <h3 className="text-[12px] font-semibold text-ink">{label}</h3>
       <p className="mb-2 text-[11px] text-mist">{hint}</p>
       <p className="font-mono text-[13px] leading-relaxed tracking-[0.14em] text-ink">

@@ -31,12 +31,12 @@ export function MusicPicker({
 
   return (
     <div
-      className="flex max-h-[min(420px,70vh)] w-[min(360px,92vw)] flex-col overflow-hidden rounded-2xl border border-line bg-pop shadow-pop"
+      className="flex max-h-[min(420px,70vh)] w-[min(360px,92vw)] flex-col overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-xl"
       data-music-picker=""
       role="dialog"
       aria-label="Search music to share"
     >
-      <div className="flex items-center gap-2 border-b border-line px-3 py-2">
+      <div className="flex items-center gap-2 border-b border-line/60 px-3 py-2">
         <input
           type="search"
           value={q}
@@ -90,7 +90,7 @@ export function MusicPicker({
           </ul>
         )}
       </div>
-      <p className="border-t border-line px-3 py-1.5 text-[10px] text-fog">
+      <p className="border-t border-line/60 px-3 py-1.5 text-[10px] text-fog">
         From your library — curated by your admins
       </p>
     </div>

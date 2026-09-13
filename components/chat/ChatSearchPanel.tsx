@@ -109,7 +109,7 @@ export function ChatSearchPanel({
 
   return (
     <div
-      className="z-10 flex max-h-[60%] shrink-0 flex-col border-b border-line bg-panel"
+      className="z-10 flex max-h-[60%] shrink-0 flex-col border-b border-line/60 bg-panel/80 backdrop-blur-2xl"
       role="search"
       aria-label="Search in this chat"
     >
@@ -117,7 +117,7 @@ export function ChatSearchPanel({
         <IconButton label="Close search" onClick={onClose}>
           <BackChevron />
         </IconButton>
-        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-2xl bg-panel-2 px-3 py-2 focus-within:ring-2 focus-within:ring-accent/60">
+        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-2xl bg-panel-2 px-3 py-2 transition-shadow focus-within:ring-2 focus-within:ring-accent/40 focus-within:shadow-sm">
           <SearchGlyph className="h-4 w-4 shrink-0 text-fog" />
           <input
             ref={inputRef}

@@ -86,7 +86,7 @@ function Body({
 
   return (
     <div className="flex flex-col">
-      <div className="border-b border-line px-4 py-3">
+      <div className="border-b border-line/60 px-4 py-3">
         <h2 className="text-[15px] font-semibold text-ink">New poll</h2>
         <p className="mt-0.5 text-xs text-mist">
           Everyone in this chat can vote once. The result stays visible after it closes.
@@ -150,7 +150,7 @@ function Body({
           + Add option
         </button>
 
-        <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-xl border border-line bg-panel-2 p-3">
+        <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-xl border border-line/60 bg-panel-2/70 p-3 transition-colors hover:bg-panel-2">
           <input
             type="checkbox"
             checked={allowMultiple}
@@ -166,11 +166,11 @@ function Body({
         </label>
       </div>
 
-      <div className="border-t border-line px-4 py-3">
+      <div className="border-t border-line/60 px-4 py-3">
         <button
           onClick={submit}
           disabled={!canSend}
-          className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-50"
+          className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-3 text-[15px] font-semibold text-white shadow-md transition-all hover:shadow-lg active:scale-[0.99] disabled:opacity-50"
         >
           {create.isPending ? "Creating…" : "Create poll"}
         </button>

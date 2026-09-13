@@ -161,7 +161,7 @@ export function ScheduledSend({
       </button>
 
       {open ? (
-        <div className="absolute bottom-11 left-0 z-30 w-72 rounded-2xl border border-line bg-panel p-3 shadow-pop">
+        <div className="absolute bottom-11 left-0 z-30 w-72 rounded-2xl border border-line/60 bg-panel/95 p-3 shadow-pop backdrop-blur-xl">
           <div className="mb-2 flex items-center justify-between">
             <h3 className="text-[13px] font-semibold text-ink">Send later</h3>
             <button

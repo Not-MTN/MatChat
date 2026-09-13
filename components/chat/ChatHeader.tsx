@@ -69,7 +69,7 @@ export function ChatHeader({
   return (
     <header
       ref={headerRef}
-      className="z-10 flex h-16 shrink-0 items-center gap-1 border-b border-line bg-panel/80 px-2 backdrop-blur-xl"
+      className="z-10 flex h-16 shrink-0 items-center gap-1 border-b border-line bg-panel/70 px-2 backdrop-blur-2xl"
     >
       {onBack && (
         <IconButton label="Back to chats" onClick={onBack} className="md:hidden">

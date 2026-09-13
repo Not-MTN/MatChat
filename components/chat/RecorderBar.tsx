@@ -477,8 +477,8 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
         data-recorder-mode={mode}
         data-cancel-armed={armed ? "true" : "false"}
         data-locked={locked ? "true" : "false"}
-        className={`modal-in relative flex items-center gap-3 rounded-3xl border bg-pop/95 px-3 py-2 shadow-lg backdrop-blur-xl transition-colors ${
-          armed ? "border-danger/60 bg-danger/10" : "border-line"
+        className={`modal-in relative flex items-center gap-3 rounded-3xl border bg-pop/90 px-3 py-2 shadow-lg backdrop-blur-xl transition-colors ${
+          armed ? "border-danger/60 bg-danger/10" : "border-line/60"
         }`}
       >
         {isVideo ? (

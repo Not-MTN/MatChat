@@ -195,7 +195,7 @@ function Body({
             <p className="px-3 py-10 text-center text-sm text-fog">Loading contacts…</p>
           ) : list.length === 0 ? (
             <div className="flex flex-col items-center px-6 py-10 text-center">
-              <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-accent/10 text-accent">
+              <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-accent/15 to-accent/5 text-accent">
                 <UserPlusGlyph />
               </div>
               <p className="text-[15px] font-medium text-ink">No saved contacts yet</p>
@@ -204,7 +204,7 @@ function Body({
               </p>
               <button
                 onClick={() => setView("find")}
-                className="mt-4 rounded-full bg-accent px-5 py-2 text-sm font-semibold text-white"
+                className="press-scale mt-4 rounded-full bg-gradient-to-r from-accent to-accent-strong px-5 py-2 text-sm font-semibold text-white shadow-md transition-all hover:shadow-lg"
               >
                 Add contacts
               </button>
@@ -305,7 +305,7 @@ function Body({
         </div>
       )}
 
-      <p className="border-t border-line px-4 py-2 text-center text-[11px] text-fog">
+      <p className="border-t border-line/60 px-4 py-2 text-center text-[11px] text-fog">
         Saved contacts are just your bookmarks — they don&apos;t change who can see your last-seen.
       </p>
     </div>
@@ -374,7 +374,7 @@ function FindPeople({
                     </span>
                     <span className="block truncate text-xs text-mist">@{u.username}</span>
                   </span>
-                  <span className="rounded-full bg-accent px-3 py-1 text-xs font-semibold text-white">
+                  <span className="rounded-full bg-accent px-3 py-1 text-xs font-semibold text-white shadow-sm transition-transform hover:scale-105">
                     Add
                   </span>
                 </button>
@@ -438,8 +438,8 @@ function TabButton({
   return (
     <button
       onClick={onClick}
-      className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-        active ? "bg-accent text-white" : "text-mist hover:text-ink"
+      className={`rounded-full px-3 py-1 text-xs font-semibold transition-all ${
+        active ? "bg-accent text-white shadow-sm" : "text-mist hover:text-ink hover:bg-hover"
       }`}
     >
       {children}

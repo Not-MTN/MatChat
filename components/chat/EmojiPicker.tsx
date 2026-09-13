@@ -243,7 +243,7 @@ export function EmojiPickerPanel({
   };
 
   return (
-    <div className="w-full select-none overflow-hidden rounded-2xl border border-line bg-pop/95 shadow-pop backdrop-blur-xl">
+    <div className="w-full select-none overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-xl">
       {/* Emoji / Stickers / GIFs switcher */}
       {hasTabs && (
         <div className="flex gap-1 px-2 pt-2" role="tablist" aria-label="Picker sections">

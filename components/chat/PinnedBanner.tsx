@@ -29,7 +29,7 @@ export function PinnedBanner({
   onUnpin: () => void;
 }) {
   return (
-    <div className="flex items-center gap-2 border-b border-line bg-panel/80 px-3 py-1.5 backdrop-blur sm:px-6">
+    <div className="flex items-center gap-2 border-b border-line/60 bg-panel/70 px-3 py-1.5 backdrop-blur-2xl sm:px-6">
       <span className="text-accent">
         <PinMini />
       </span>

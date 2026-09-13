@@ -346,7 +346,7 @@ export function TypingIndicator({
 export function SystemNotice({ text }: { text: string }) {
   return (
     <div className="my-2 flex justify-center px-6">
-      <span className="rounded-full bg-panel/70 px-3 py-1 text-center text-[12px] leading-snug text-mist ring-1 ring-line">
+      <span className="rounded-full bg-panel/60 px-3 py-1 text-center text-[12px] leading-snug text-mist ring-1 ring-line/50 backdrop-blur-sm">
         {text}
       </span>
     </div>
@@ -363,7 +363,7 @@ export function formatViews(n: number): string {
 function DayPill({ iso }: { iso: string }) {
   return (
     <div className="my-3 flex justify-center">
-      <span className="rounded-full bg-panel/90 px-3.5 py-1 text-[11px] font-medium uppercase tracking-wide text-mist shadow-sm ring-1 ring-line">
+      <span className="rounded-full bg-panel/80 px-3.5 py-1 text-[11px] font-medium uppercase tracking-wide text-mist shadow-sm ring-1 ring-line/60 backdrop-blur-sm">
         {dayLabel(iso)}
       </span>
     </div>

@@ -29,7 +29,7 @@ export function SecurityModal({ open, onClose }: { open: boolean; onClose: () =>
   return (
     <Modal open={open} onClose={onClose} size="sm">
       <div className="flex max-h-[84vh] flex-col overflow-hidden rounded-2xl">
-        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-line/60 px-5 py-3.5">
           <h2 className="text-[16px] font-bold text-ink">Security</h2>
           <button
             onClick={onClose}
@@ -96,7 +96,7 @@ function ChangePasswordSection() {
       <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
         Change password
       </h3>
-      <div className="rounded-2xl border border-line bg-panel-2 p-4">
+      <div className="rounded-2xl border border-line/60 bg-panel-2/80 p-4">
         <div className="space-y-3">
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-mist">Current password</span>
@@ -211,7 +211,7 @@ function ActiveSessionsSection() {
         Active sessions
       </h3>
 
-      <div className="overflow-hidden rounded-2xl border border-line bg-panel-2">
+      <div className="overflow-hidden rounded-2xl border border-line/60 bg-panel-2/80">
         {isLoading ? (
           <div className="px-4 py-6 text-center text-sm text-fog">Loading sessions…</div>
         ) : isError ? (
@@ -345,7 +345,7 @@ function LoginHistorySection() {
       <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
         Login history
       </h3>
-      <div className="overflow-hidden rounded-2xl border border-line bg-panel-2">
+      <div className="overflow-hidden rounded-2xl border border-line/60 bg-panel-2/80">
         {isLoading ? (
           <div className="px-4 py-6 text-center text-sm text-fog">Loading history…</div>
         ) : isError ? (

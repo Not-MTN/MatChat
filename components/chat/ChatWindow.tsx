@@ -1269,7 +1269,7 @@ export function ChatWindow({
 
       {/* Bulk-selection bar, replacing the pinned banner while it is active. */}
       {selectable && (
-        <div className="flex items-center gap-2 border-b border-line bg-panel/90 px-3 py-1.5 backdrop-blur sm:px-6">
+        <div className="flex items-center gap-2 border-b border-line/60 bg-panel/80 px-3 py-1.5 backdrop-blur-2xl sm:px-6">
           <IconButton label="Cancel selection" onClick={clearSelection}>
             <XMini />
           </IconButton>
@@ -1429,7 +1429,7 @@ export function ChatWindow({
         width={200}
         zIndex={70}
       >
-        <div className="overflow-hidden rounded-2xl border border-line bg-pop/95 p-1 shadow-pop backdrop-blur-xl">
+        <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-2xl">
           {moreMessage && (
             <MenuGroup>
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
@@ -1511,8 +1511,8 @@ export function ChatWindow({
 
       {/* Drag-and-drop target hint */}
       {dragging && !readOnlyChannel && (
-        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-sm">
-          <span className="rounded-full bg-panel px-4 py-2 text-[14px] font-semibold text-ink shadow-lg">
+        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-md">
+          <span className="rounded-full bg-panel/90 px-5 py-2.5 text-[14px] font-semibold text-ink shadow-modal backdrop-blur-xl">
             Drop files to attach
           </span>
         </div>
@@ -1597,7 +1597,7 @@ export function ChatWindow({
         <button
           onClick={stickToBottom}
           aria-label="Jump to latest message"
-          className="absolute left-1/2 z-10 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-panel/95 text-mist shadow-lg backdrop-blur transition-all hover:text-ink"
+          className="absolute left-1/2 z-10 flex h-10 w-10 -translate-x-1/2 items-center justify-center rounded-full border border-line/60 bg-panel/90 text-mist shadow-lg backdrop-blur-xl transition-all hover:text-ink hover:shadow-xl hover:scale-105 active:scale-95"
           style={{ bottom: "96px" }}
         >
           <Down />
@@ -1630,7 +1630,7 @@ export function ChatWindow({
           <ul
             role="listbox"
             aria-label="Mention someone"
-            className="mb-1 overflow-hidden rounded-2xl border border-line bg-pop/95 shadow-pop backdrop-blur-xl"
+            className="mb-1 overflow-hidden rounded-2xl border border-line/60 bg-pop/90 shadow-pop backdrop-blur-2xl"
           >
             {mentionSuggestions.map((m, i) => (
               <li key={m.userId}>
@@ -1661,7 +1661,7 @@ export function ChatWindow({
         }`}
       >
         {mediaProgress && (
-          <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line bg-pop/95 px-3 py-2 shadow-sm">
+          <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line/60 bg-pop/90 px-3 py-2 shadow-sm backdrop-blur-xl">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
               <Spinner className="h-4 w-4" />
             </span>
@@ -1813,7 +1813,7 @@ export function ChatWindow({
           onPoll={isSecret ? undefined : () => setPollOpen(true)}
         />
 
-        <div className="flex items-center gap-1.5 rounded-[24px] border border-line bg-panel-2 px-2 py-1.5 shadow-composer transition-all focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/25">
+        <div className="flex items-center gap-1.5 rounded-[24px] border border-line/80 bg-panel-2/90 px-2 py-1.5 shadow-composer backdrop-blur-sm transition-all focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20 focus-within:shadow-lg">
           {/*
             Offered in a secret chat too: the bytes are sealed on the device
             before they are uploaded (uploadSecretFile), so the server stores

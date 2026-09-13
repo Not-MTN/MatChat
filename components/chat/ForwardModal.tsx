@@ -99,7 +99,7 @@ export function ForwardModal({
   return (
     <Modal open={open} onClose={close}>
       <div className="flex max-h-[80vh] flex-col">
-        <div className="border-b border-line px-4 py-3">
+        <div className="border-b border-line/60 px-4 py-3">
           <h2 className="text-[17px] font-bold text-ink">
             Forward {messages.length > 1 ? `${messages.length} messages` : "message"}
           </h2>
@@ -112,7 +112,7 @@ export function ForwardModal({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search chats"
             aria-label="Search chats to forward to"
-            className="w-full rounded-xl bg-panel-2 px-3.5 py-2.5 text-[15px] text-ink placeholder:text-fog focus:outline-none focus:ring-2 focus:ring-accent/60"
+            className="w-full rounded-xl bg-panel-2 px-3.5 py-2.5 text-[15px] text-ink placeholder:text-fog transition-shadow focus:outline-none focus:ring-2 focus:ring-accent/40 focus:shadow-sm"
           />
         </div>
 
@@ -156,7 +156,7 @@ export function ForwardModal({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-line/60 px-4 py-3">
           <button
             onClick={close}
             className="rounded-xl px-3.5 py-2 text-sm font-semibold text-mist transition hover:text-ink"
@@ -166,7 +166,7 @@ export function ForwardModal({
           <button
             onClick={submit}
             disabled={selected.size === 0 || forward.isPending}
-            className="rounded-xl bg-accent px-3.5 py-2 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+            className="rounded-xl bg-gradient-to-r from-accent to-accent-strong px-3.5 py-2 text-sm font-semibold text-white shadow-md transition hover:shadow-lg hover:brightness-110 disabled:opacity-50"
           >
             {forward.isPending
               ? "Sending…"

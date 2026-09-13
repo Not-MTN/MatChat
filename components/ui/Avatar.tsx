@@ -55,10 +55,18 @@ export function Avatar({
     >
       <span
         className="absolute inset-0 flex items-center justify-center font-semibold text-white/95"
-        style={{ backgroundImage: `linear-gradient(135deg, ${a}, ${b})`, fontSize: font }}
+        style={{ backgroundImage: `linear-gradient(145deg, ${a}, ${b})`, fontSize: font }}
       >
         {initials(label)}
       </span>
+      {/* Subtle shine overlay for depth */}
+      <span
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background: "linear-gradient(135deg, rgba(255,255,255,0.15) 0%, transparent 50%)",
+          borderRadius: "inherit",
+        }}
+      />
 
       {src && !broken && (
         // eslint-disable-next-line @next/next/no-img-element -- dynamic remote avatars aren't optimized through next/image

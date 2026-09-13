@@ -74,10 +74,10 @@ export function PlaylistSheet({
   const topbarRef = useTopbarHeight();
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col bg-canvas" data-playlist-sheet="">
+    <div className="music-surface-bg flex h-full min-h-0 flex-1 flex-col" data-playlist-sheet="">
       <header
         ref={topbarRef}
-        className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-3 py-2.5"
+        className="flex shrink-0 items-center gap-2 border-b border-line/60 bg-panel/70 px-3 py-2.5 backdrop-blur-2xl"
       >
         <button
           type="button"
@@ -174,7 +174,7 @@ export function PlaylistSheet({
       >
         {/* Cover header */}
         <div className="mb-4 flex items-center gap-4 px-1">
-          <span className="relative h-28 w-28 shrink-0 overflow-hidden rounded-2xl border border-line bg-panel-2 shadow-lg">
+          <span className="relative h-28 w-28 shrink-0 overflow-hidden rounded-2xl border border-line/60 bg-panel-2 shadow-lg">
             {detail?.coverUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={detail.coverUrl} alt="" className="h-full w-full object-cover" />
@@ -202,7 +202,7 @@ export function PlaylistSheet({
                 }}
                 onPointerDown={() => unlockAudio()}
                 data-play-all=""
-                className="mt-3 flex min-h-11 items-center gap-2 rounded-full bg-accent px-5 text-[13px] font-bold text-white shadow-lg transition-transform hover:scale-105 active:scale-95 sm:min-h-0 sm:py-2"
+                className="mt-3 flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-accent to-accent-strong px-5 text-[13px] font-bold text-white shadow-lg transition-all hover:scale-105 hover:shadow-xl active:scale-95 sm:min-h-0 sm:py-2"
               >
                 {shelfPlaying ? (
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>

@@ -62,7 +62,7 @@ export function ReadByPanel({
         role="dialog"
         aria-modal="true"
         aria-label="Who has seen this message"
-        className="mc-modal mx-auto my-auto w-full max-w-sm overflow-hidden rounded-2xl border border-line bg-pop shadow-pop"
+        className="mc-modal mx-auto my-auto w-full max-w-sm overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="p-4">
@@ -121,7 +121,7 @@ export function ReadByPanel({
         <button
           type="button"
           onClick={onClose}
-          className="w-full border-t border-line px-4 py-3 text-center text-xs font-medium text-accent transition-colors hover:bg-hover-2"
+          className="w-full border-t border-line/60 px-4 py-3 text-center text-xs font-medium text-accent transition-colors hover:bg-hover-2"
         >
           Close
         </button>

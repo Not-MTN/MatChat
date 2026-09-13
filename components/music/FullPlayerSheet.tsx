@@ -102,7 +102,7 @@ export function FullPlayerSheet({
 
   return (
     <div className="fixed inset-0 z-[60]" data-full-player="" role="presentation">
-      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[3px]" onClick={onClose} />
 
       {/* Mobile: bottom sheet. Desktop: centered card. */}
       <div
@@ -110,10 +110,10 @@ export function FullPlayerSheet({
         aria-modal="true"
         aria-label="Now playing"
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line bg-panel shadow-modal sm:bottom-auto sm:top-1/2 sm:max-h-[min(720px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
-        style={{ animation: "playerSheetIn 0.28s cubic-bezier(0.32,0.72,0,1)" }}
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-panel/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(720px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
+        style={{ animation: "playerSheetIn 0.3s cubic-bezier(0.22,1,0.36,1)" }}
       >
-        <style>{`@keyframes playerSheetIn{from{transform:translateY(24px);opacity:0}to{transform:translateY(0);opacity:1}}@media(min-width:640px){@keyframes playerSheetIn{from{transform:translateY(calc(-50% + 16px));opacity:0}to{transform:translateY(-50%);opacity:1}}}`}</style>
+        <style>{`@keyframes playerSheetIn{from{transform:translateY(32px);opacity:0}to{transform:translateY(0);opacity:1}}@media(min-width:640px){@keyframes playerSheetIn{from{transform:translateY(calc(-50% + 20px));opacity:0}to{transform:translateY(-50%);opacity:1}}}`}</style>
 
         {/* Grab handle (mobile). */}
         <div className="flex justify-center pt-3 sm:hidden" aria-hidden="true">
@@ -145,25 +145,36 @@ export function FullPlayerSheet({
         </div>
 
         <div className="flex flex-1 flex-col items-center overflow-y-auto px-6 pb-8 pt-2">
-          {/* Artwork with a blurred self-glow behind it — cheap, no scripts. */}
+          {/* Artwork with animated blurred glow behind it */}
           <div className="relative w-full max-w-[280px]">
             {track.artworkUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={track.artworkUrl}
-                alt=""
-                aria-hidden="true"
-                className="absolute inset-0 h-full w-full scale-110 rounded-3xl object-cover opacity-45 blur-2xl"
-              />
+              <>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={track.artworkUrl}
+                  alt=""
+                  aria-hidden="true"
+                  className={`absolute inset-0 h-full w-full scale-110 rounded-3xl object-cover opacity-50 ${playing ? "player-art-glow" : "blur-2xl"}`}
+                />
+                {/* Second layer: static soft glow always */}
+                <img
+                  src={track.artworkUrl}
+                  alt=""
+                  aria-hidden="true"
+                  className="absolute inset-0 h-full w-full scale-125 rounded-3xl object-cover opacity-20 blur-3xl"
+                />
+              </>
             ) : (
-              <span className="absolute inset-0 rounded-3xl bg-accent/20 opacity-60 blur-2xl" aria-hidden="true" />
+              <span className="absolute inset-0 rounded-3xl bg-gradient-to-br from-accent/25 to-[#a855f7]/15 opacity-60 blur-2xl" aria-hidden="true" />
             )}
             <Artwork
               track={track}
               size={260}
-              className="relative !h-[min(64vw,260px)] !w-[min(64vw,260px)] shadow-2xl ring-1 ring-line sm:!h-[280px] sm:!w-[280px]"
+              className={`relative !h-[min(64vw,260px)] !w-[min(64vw,260px)] shadow-2xl sm:!h-[280px] sm:!w-[280px] ${
+                playing ? "now-playing-ring" : "ring-1 ring-line/60"
+              }`}
             />
-            <span className="absolute left-2 top-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm">
+            <span className="absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm">
               {track.provider === "itunes" ? "Preview" : track.provider === "archive" || track.provider === "jamendo" ? "Full track" : "File"}
             </span>
           </div>
@@ -200,10 +211,10 @@ export function FullPlayerSheet({
               onTouchEnd={() => {
                 scrubbing.current = false;
               }}
-              className="player-seek h-2 w-full cursor-pointer appearance-none rounded-full bg-inset accent-[var(--color-accent,#10B981)] touch-manipulation sm:h-1.5"
+              className="player-seek h-2 w-full cursor-pointer appearance-none rounded-full touch-manipulation sm:h-1.5"
               onPointerDown={() => unlockAudio()}
               style={{
-                background: `linear-gradient(to right, var(--color-accent, #10B981) ${pct}%, var(--color-inset, #2a2f3a) ${pct}%)`,
+                background: `linear-gradient(to right, var(--color-accent, #10B981) 0%, color-mix(in srgb, var(--color-accent) 70%, #a855f7) ${pct}%, var(--color-inset, #2a2f3a) ${pct}%)`,
               }}
             />
             <div className="mt-1.5 flex justify-between text-[11px] tabular-nums text-fog">
@@ -220,7 +231,7 @@ export function FullPlayerSheet({
               aria-label={state.shuffle ? "Shuffle: on" : "Shuffle: off"}
               aria-pressed={state.shuffle}
               title={state.shuffle ? "Shuffle on" : "Shuffle off"}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover ${
+              className={`transport-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
                 state.shuffle ? "text-accent" : "text-fog"
               }`}
             >
@@ -232,7 +243,7 @@ export function FullPlayerSheet({
               onClick={() => void prev()}
               aria-label="Previous"
               disabled={state.queueLength <= 1 && positionMs < 3000}
-              className="flex h-11 w-11 items-center justify-center rounded-full text-ink transition-colors hover:bg-hover disabled:opacity-30"
+              className="transport-btn flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
             >
               <PrevGlyph />
             </button>
@@ -244,7 +255,9 @@ export function FullPlayerSheet({
                 else void resume();
               }}
               aria-label={playing ? "Pause" : "Play"}
-              className="flex h-16 w-16 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-transform hover:scale-105 active:scale-95 touch-manipulation"
+              className={`flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-accent to-accent-strong text-white shadow-lg transition-all hover:scale-105 active:scale-95 touch-manipulation ${
+                playing ? "glow-accent-lg" : ""
+              }`}
             >
               {state.status === "loading" ? (
                 <SpinnerGlyph large />
@@ -261,18 +274,12 @@ export function FullPlayerSheet({
               aria-label="Next"
               disabled={
                 state.queueLength <= 1 ||
-                /*
-                 * With repeat or shuffle on, the last track is not the end of
-                 * the run, so the button stays live. Without either, there is
-                 * genuinely nothing next and a button that does nothing is
-                 * worse than one that is visibly unavailable.
-                 */
                 (state.repeat === "off" &&
                   !state.shuffle &&
                   state.queueIndex >= 0 &&
                   state.queueIndex >= state.queueLength - 1)
               }
-              className="flex h-11 w-11 items-center justify-center rounded-full text-ink transition-colors hover:bg-hover disabled:opacity-30"
+              className="transport-btn flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
             >
               <NextGlyph />
             </button>
@@ -289,7 +296,7 @@ export function FullPlayerSheet({
                     ? "Repeat all"
                     : "Repeat this track"
               }
-              className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover ${
+              className={`transport-btn relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
                 state.repeat === "off" ? "text-fog" : "text-accent"
               }`}
             >

@@ -302,8 +302,9 @@ export function ChatListSidebar({
         <IconButton label="New chat" onClick={onNewChat}>
           <SquarePen />
         </IconButton>
-        <span className="ml-auto px-2 text-[13px] font-semibold tracking-tight text-mist">
-          MatChat
+        <span className="ml-auto flex items-center gap-1.5 px-2 text-[14px] font-bold tracking-tight">
+          <span className="bg-gradient-to-r from-accent to-[#14B8A6] bg-clip-text text-transparent">Mat</span>
+          <span className="text-ink">Chat</span>
         </span>
       </div>
 
@@ -352,8 +353,8 @@ export function ChatListSidebar({
 
       {/* Search */}
       <div className="px-3 pb-2 pt-0">
-        <label className="flex items-center gap-2.5 rounded-2xl bg-panel-2 px-3.5 py-2.5 transition focus-within:ring-2 focus-within:ring-accent/60">
-          <SearchIcon className="h-[18px] w-[18px] shrink-0 text-fog" />
+        <label className="flex items-center gap-2.5 rounded-2xl bg-panel-2 px-3.5 py-2.5 transition-all focus-within:bg-panel-2/80 focus-within:ring-2 focus-within:ring-accent/40 focus-within:shadow-sm">
+          <SearchIcon className="h-[18px] w-[18px] shrink-0 text-fog transition-colors focus-within:text-accent" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -365,9 +366,7 @@ export function ChatListSidebar({
             <button
               onClick={() => setQuery("")}
               aria-label="Clear search"
-              // A 16px glyph was the whole target. -my-1 keeps the field's height
-              // unchanged now that the button has padding of its own.
-              className="-my-1 shrink-0 rounded-full p-2 text-fog hover:bg-hover-2 hover:text-ink"
+              className="-my-1 shrink-0 rounded-full p-2 text-fog transition-colors hover:bg-hover-2 hover:text-ink"
             >
               <X />
             </button>
@@ -590,7 +589,7 @@ export function ChatListSidebar({
       {/* Footer: my profile */}
       <button
         onClick={onMyProfile}
-        className="mx-2 mb-2 flex items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-hover active:bg-hover-2"
+        className="mx-2 mb-2 flex items-center gap-3 rounded-xl px-2 py-2 text-left transition-all hover:bg-hover hover:shadow-sm active:bg-hover-2"
       >
         <Avatar label={meName || "me"} src={me?.image} size={42} online={meOnline} />
         <span className="min-w-0 flex-1">
@@ -601,7 +600,7 @@ export function ChatListSidebar({
             {me ? (me.bio ? me.bio : `@${me.username}`) : "tap to view your profile"}
           </span>
         </span>
-        <SettingsIcon className="mr-1 h-[18px] w-[18px] text-fog" />
+        <SettingsIcon className="mr-1 h-[18px] w-[18px] text-fog transition-transform group-hover:rotate-45" />
       </button>
     </div>
   );
@@ -654,23 +653,23 @@ function ChatListEmptyState({
 }) {
   return (
     <div className="flex flex-col items-center px-6 py-10 text-center">
-      <span className="flex h-16 w-16 items-center justify-center rounded-full bg-elev text-mist">
+      <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-accent/15 to-accent/5 text-accent">
         <ChatBubbleGlyph />
       </span>
-      <p className="mt-3 text-[15px] font-semibold text-ink">No chats yet</p>
-      <p className="mt-1 text-[13px] leading-relaxed text-fog">
+      <p className="mt-4 text-[15px] font-semibold text-ink">No chats yet</p>
+      <p className="mt-1 max-w-[220px] text-[13px] leading-relaxed text-fog">
         Start a conversation with the pencil, or save notes to yourself in
         {" "}Saved Messages above.
       </p>
       <button
         onClick={onNewChat}
-        className="mt-4 rounded-full bg-accent px-5 py-2 text-[13px] font-semibold text-white transition-opacity hover:opacity-90"
+        className="press-scale mt-5 rounded-full bg-gradient-to-r from-accent to-accent-strong px-6 py-2.5 text-[13px] font-semibold text-white shadow-md transition-all hover:shadow-lg glow-accent"
       >
         New chat
       </button>
       <button
         onClick={onFindPeople}
-        className="mt-2 rounded-full px-4 py-1.5 text-[13px] font-semibold text-accent transition-colors hover:bg-accent/10"
+        className="mt-2.5 rounded-full px-4 py-1.5 text-[13px] font-semibold text-accent transition-colors hover:bg-accent/10"
       >
         Find people in Contacts
       </button>
@@ -808,8 +807,8 @@ function TabButton({
       onClick={onClick}
       aria-pressed={active}
       style={{ minHeight: CHIP_MIN_HEIGHT }}
-      className={`inline-flex items-center rounded-full px-3.5 text-xs font-semibold transition-colors ${
-        active ? "bg-accent text-white" : "text-mist hover:text-ink"
+      className={`inline-flex items-center rounded-full px-3.5 text-xs font-semibold transition-all ${
+        active ? "bg-accent text-white shadow-sm" : "text-mist hover:text-ink hover:bg-hover"
       }`}
     >
       {children}

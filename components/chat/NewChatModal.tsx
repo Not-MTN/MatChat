@@ -42,7 +42,7 @@ export function NewChatModal({
   return (
     <Modal open={open} onClose={onClose}>
       <div className="flex flex-col overflow-hidden rounded-2xl">
-        <div className="flex items-center gap-2 border-b border-line px-4 py-3">
+        <div className="flex items-center gap-2 border-b border-line/60 px-4 py-3">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-accent">
             <circle cx="11" cy="11" r="7" />
             <path d="m21 21-4.3-4.3" />
@@ -106,7 +106,7 @@ export function NewChatModal({
                         {u.bio ? <span className="text-fog"> · {u.bio}</span> : null}
                       </span>
                     </span>
-                    <span className="rounded-full bg-accent/15 p-1.5 text-accent">
+                    <span className="rounded-full bg-accent/15 p-1.5 text-accent transition-transform group-hover:scale-110">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z" /></svg>
                     </span>
                   </button>

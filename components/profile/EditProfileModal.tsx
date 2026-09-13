@@ -29,7 +29,7 @@ export function EditProfileModal({ open, onClose }: { open: boolean; onClose: ()
   return (
     <Modal open={open} onClose={onClose} size="sm">
       <div className="flex flex-col overflow-hidden rounded-2xl">
-        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-line/60 px-5 py-3.5">
           <h2 className="text-[16px] font-bold text-ink">Edit profile</h2>
           <button
             onClick={onClose}
@@ -198,7 +198,7 @@ function Editor({
       <button
         onClick={save}
         disabled={saving || !hasChanges}
-        className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
+        className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-3 text-[15px] font-semibold text-white shadow-md transition-all hover:shadow-lg active:scale-[0.99] disabled:opacity-60"
       >
         {saving ? "Saving…" : hasChanges ? "Save changes" : "No changes to save"}
       </button>

@@ -80,7 +80,7 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
 
   return (
     <div className="flex max-h-[84vh] flex-col overflow-hidden rounded-2xl">
-      <div className="flex items-center gap-2 border-b border-line px-4 py-3">
+      <div className="flex items-center gap-2 border-b border-line/60 px-4 py-3">
         <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent/15 text-accent">
           <ChannelGlyph />
         </span>
@@ -114,7 +114,7 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
         {selected.size > 0 && (
           <div className="mb-2 flex flex-wrap gap-2">
             {Array.from(selected.values()).map((u) => (
-              <button key={u.id} onClick={() => toggle(u)} className="flex items-center gap-1.5 rounded-full border border-line bg-panel-2 py-1 pl-1 pr-2.5 text-sm hover:border-danger/50" title={`Remove ${userLabel(u)}`}>
+              <button key={u.id} onClick={() => toggle(u)} className="flex items-center gap-1.5 rounded-full border border-line/60 bg-panel-2/80 py-1 pl-1 pr-2.5 text-sm hover:border-danger/50" title={`Remove ${userLabel(u)}`}>
                 <Avatar label={userLabel(u)} src={u.image} size={22} />
                 <span className="max-w-[140px] truncate text-ink">{userLabel(u)}</span>
                 <span className="text-fog">×</span>
@@ -158,8 +158,8 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
         </div>
       </div>
 
-      <div className="border-t border-line px-4 py-3">
-        <button onClick={submit} disabled={!canCreate} className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-50">
+      <div className="border-t border-line/60 px-4 py-3">
+        <button onClick={submit} disabled={!canCreate} className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-3 text-[15px] font-semibold text-white shadow-md transition-all hover:shadow-lg active:scale-[0.99] disabled:opacity-50">
           {create.isPending ? "Creating…" : "Create channel"}
         </button>
       </div>

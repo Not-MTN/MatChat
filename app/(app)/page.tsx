@@ -452,8 +452,8 @@ function TwoStepGate({ enabled }: { enabled: boolean }) {
   }, [enabled]);
   if (!enabled || !needed) return null;
   return (
-    <div className="fixed inset-0 z-[85] flex items-center justify-center bg-canvas/95 p-6">
-      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5">
+    <div className="fixed inset-0 z-[85] flex items-center justify-center bg-canvas/95 p-6 backdrop-blur-sm">
+      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel/90 p-5 shadow-modal backdrop-blur-xl">
         <h2 className="text-lg font-bold text-ink">Two-step verification</h2>
         <p className="mt-1 text-sm text-mist">Enter your extra password to unlock MatChat on this device.</p>
         {error && <p className="mt-2 text-sm text-danger">{error}</p>}
@@ -500,7 +500,7 @@ function TwoStepGate({ enabled }: { enabled: boolean }) {
           <button
             type="submit"
             disabled={busy || !password}
-            className="mt-3 w-full rounded-xl bg-accent py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+            className="press-scale mt-3 w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-2.5 text-sm font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
           >
             {busy ? "Checking…" : "Unlock"}
           </button>
@@ -596,33 +596,88 @@ function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
 /** The friendly branded state shown before any chat is opened (desktop). */
 function EmptyState({ hasError }: { hasError?: boolean }) {
   return (
-    <div className="chat-backdrop flex h-full flex-1 flex-col items-center justify-center px-8 text-center">
-      <div className="flex h-20 w-20 items-center justify-center rounded-[26px] bg-accent text-white glow-accent-xl">
-        <svg width="40" height="40" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M12 1 3 6v6c0 5 3.8 9.3 9 11 5.2-1.7 9-6 9-11V6L12 1z" opacity="0.95" />
-        </svg>
+    <div className="chat-backdrop mesh-bg relative flex h-full flex-1 flex-col items-center justify-center overflow-hidden px-8 text-center">
+      {/* Decorative floating orbs */}
+      <div
+        className="pointer-events-none absolute -top-24 -right-16 h-72 w-72 rounded-full opacity-30 blur-3xl float-slow"
+        style={{ background: "radial-gradient(circle, rgba(16,185,129,0.25), transparent 70%)" }}
+      />
+      <div
+        className="pointer-events-none absolute -bottom-20 -left-20 h-64 w-64 rounded-full opacity-25 blur-3xl float-delayed"
+        style={{ background: "radial-gradient(circle, rgba(139,92,246,0.2), transparent 70%)" }}
+      />
+
+      {/* Logo */}
+      <div className="fade-up relative">
+        <div className="flex h-24 w-24 items-center justify-center rounded-[28px] bg-gradient-to-br from-accent to-accent-strong text-white shadow-lg glow-accent-xl pulse-glow">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 1 3 6v6c0 5 3.8 9.3 9 11 5.2-1.7 9-6 9-11V6L12 1z" opacity="0.95" />
+          </svg>
+        </div>
+        {/* Glow ring behind the logo */}
+        <div className="absolute inset-0 -z-10 scale-150 rounded-[32px] bg-accent/10 blur-2xl" />
       </div>
-      <h2 className="mt-6 text-2xl font-bold text-ink">Welcome to MatChat</h2>
-      <p className="mt-2 max-w-sm text-[15px] leading-relaxed text-mist">
-        Better chats. Closer people. Pick a conversation and keep messaging.
+
+      {/* Title */}
+      <h2 className="fade-up mt-8 text-3xl font-black tracking-tight text-ink" style={{ animationDelay: "80ms" }}>
+        Welcome to <span className="bg-gradient-to-r from-accent to-[#14B8A6] bg-clip-text text-transparent">MatChat</span>
+      </h2>
+      <p className="fade-up mt-3 max-w-sm text-[15px] leading-relaxed text-mist" style={{ animationDelay: "160ms" }}>
+        Better chats. Closer people. Pick a conversation from the sidebar and start messaging.
       </p>
 
-      {/*
-        This pill used to read "Everything is end-to-end between your accounts",
-        which is not true of this app and is the worst place to be wrong: only
-        secret chats are end-to-end encrypted (X25519 → HKDF → AES-256-GCM, see
-        README), while ordinary chats are stored server-side so they can be
-        searched, synced and exported. The welcome screen is where a new account
-        decides what this product protects, so it now claims exactly the thing
-        that is true and names the feature that does it — a claim the person can
-        check in two taps, rather than a blanket promise nobody can verify.
-      */}
+      {/* Feature pills */}
       {!hasError && (
-        <div className="mt-8 flex items-center gap-2 rounded-full border border-line bg-panel px-4 py-2 text-sm text-fog">
-          <span className="h-2 w-2 rounded-full bg-online" />
-          Secret chats are end-to-end encrypted — start one from a contact&apos;s profile
+        <div className="fade-up mt-10 flex flex-col items-center gap-3" style={{ animationDelay: "240ms" }}>
+          <div className="flex items-center gap-2.5 rounded-full border border-line bg-panel/80 px-5 py-2.5 text-sm text-mist backdrop-blur-sm hover-lift">
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-online opacity-60" />
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-online" />
+            </span>
+            <span>Secret chats are <span className="font-semibold text-ink">end-to-end encrypted</span></span>
+          </div>
+          <div className="flex items-center gap-6 text-[13px] text-fog">
+            <span className="flex items-center gap-1.5">
+              <ShieldIcon />
+              <span>Encrypted</span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <ZapIcon />
+              <span>Real-time</span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <GlobeIcon />
+              <span>Multi-device</span>
+            </span>
+          </div>
         </div>
       )}
     </div>
+  );
+}
+
+function ShieldIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+    </svg>
+  );
+}
+
+function ZapIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+    </svg>
+  );
+}
+
+function GlobeIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="10" />
+      <line x1="2" y1="12" x2="22" y2="12" />
+      <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+    </svg>
   );
 }

@@ -105,7 +105,7 @@ function SettingsPanel({
   return (
     <>
       <div className="flex max-h-[86vh] flex-col overflow-hidden rounded-2xl">
-        <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
+        <div className="flex items-center justify-between border-b border-line/60 px-4 py-3.5">
           <div className="flex items-center gap-2">
             {page !== "home" && (
               <button
@@ -173,7 +173,7 @@ function HomePage({
     <div className="space-y-3">
       <button
         onClick={onOpenEditProfile}
-        className="flex w-full items-center gap-3 rounded-2xl border border-line bg-panel-2 px-3 py-3 text-left hover:bg-hover"
+        className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-3 py-3 text-left transition-all hover:bg-hover hover:shadow-sm"
       >
         <Avatar label={me ? userLabel(me) : "me"} src={me?.image} size={52} online={me?.isOnline} />
         <span className="min-w-0 flex-1">
@@ -379,7 +379,7 @@ function AccountForm({
           <button
             onClick={saveProfile}
             disabled={update.isPending}
-            className="w-full rounded-xl bg-accent py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+            className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-2.5 text-sm font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
           >
             {update.isPending ? "Saving…" : "Save profile"}
           </button>
@@ -1280,7 +1280,7 @@ function DevicesPage() {
 
 function NavRow({ label, hint, onClick }: { label: string; hint: string; onClick: () => void }) {
   return (
-    <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line bg-panel-2 px-4 py-3 text-left hover:bg-hover">
+    <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-4 py-3 text-left transition-all hover:bg-hover hover:shadow-sm">
       <span className="min-w-0 flex-1">
         <span className="block text-[15px] font-medium text-ink">{label}</span>
         <span className="block text-xs text-fog">{hint}</span>

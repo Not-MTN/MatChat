@@ -45,7 +45,7 @@ export function EditHistoryModal({
             {rows.map((row) => (
               <li
                 key={row.id}
-                className="rounded-xl border border-line bg-pop/60 p-3"
+                className="rounded-xl border border-line/60 bg-pop/80 p-3"
               >
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium uppercase tracking-wide text-mist">

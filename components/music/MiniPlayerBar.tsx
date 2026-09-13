@@ -62,7 +62,7 @@ export function MiniPlayerBar({
 
   return (
     <div
-      className="pointer-events-auto relative z-30 border-t border-line bg-panel/95 backdrop-blur-md"
+      className="pointer-events-auto relative z-30 border-t border-line/60 bg-panel/80 backdrop-blur-2xl"
       data-mini-player=""
       // Larger hit area on phones; safe-area is applied by the bridge wrapper.
       style={{ minHeight: 56 }}
@@ -109,9 +109,9 @@ export function MiniPlayerBar({
           }
         }}
       >
-        <div className="pointer-events-none absolute inset-x-0 top-1.5 h-0.5 bg-inset">
+        <div className="pointer-events-none absolute inset-x-0 top-1.5 h-1 rounded-full bg-inset">
           <div
-            className="h-full bg-accent transition-[width] duration-75 ease-linear"
+            className="music-progress-track h-full rounded-full transition-[width] duration-75 ease-linear"
             style={{ width: `${pct}%` }}
           />
         </div>
@@ -124,7 +124,7 @@ export function MiniPlayerBar({
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left transition-opacity hover:opacity-90 sm:gap-3"
           aria-label="Open full player"
         >
-          <Artwork track={track} size={40} />
+          <Artwork track={track} size={40} className={playing ? "now-playing-ring rounded-md" : "rounded-md"} />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[13px] font-semibold text-ink">{track.title}</span>
             <span className="block truncate text-[11px] text-mist">
@@ -187,7 +187,9 @@ export function MiniPlayerBar({
           aria-label={playing ? "Pause" : "Play"}
           title="Right-click or long-press to stop"
           onPointerDown={() => unlockAudio()}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-transform hover:scale-105 active:scale-95 sm:h-9 sm:w-9"
+          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md transition-all hover:scale-105 active:scale-95 sm:h-9 sm:w-9 ${
+            playing ? "glow-accent" : ""
+          }`}
         >
           {state.status === "loading" ? <SpinnerGlyph /> : playing ? <PauseGlyph /> : <PlayGlyph />}
         </button>
@@ -202,7 +204,7 @@ function ResumeStrip() {
   if (!state.canResume) return null;
   return (
     <div
-      className="pointer-events-auto relative z-30 flex items-center gap-3 border-t border-line bg-panel/95 px-3 py-2 backdrop-blur-md"
+      className="pointer-events-auto relative z-30 flex items-center gap-3 border-t border-line/60 bg-panel/80 px-3 py-2 backdrop-blur-2xl"
       data-mini-player-resume=""
     >
       <span className="min-w-0 flex-1 text-[13px] text-mist">Continue where you left off?</span>

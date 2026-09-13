@@ -91,6 +91,7 @@ import type {
   UserPrivacy,
 } from "@/lib/chat-format";
 import { DEFAULT_PRIVACY } from "@/lib/chat-format";
+import type { ReadByPerson, ReadByResult } from "@/lib/chat-format";
 import { normalizeRole } from "@/lib/platform-roles";
 import { plainTextOf } from "@/lib/message-entities";
 import {
@@ -595,6 +596,112 @@ async function othersReadStateFor(
     final.set(id, { othersReadAt: v.blocked ? null : v.othersReadAt, visible: v.visible });
   }
   return final;
+}
+
+/* ── Who has read a message ──────────────────────────────────────────────────
+ *
+ * The double tick already answers "has everybody seen this?". This answers the
+ * follow-up a group actually needs: *who*.
+ *
+ * Three rules, all inherited from the tick rather than invented here:
+ *
+ *   • MUTUALITY. A viewer who turned their own receipts off does not get to
+ *     read anybody else's. Same gate `readMarkersFor` applies, so the panel can
+ *     never be more revealing than the tick it explains.
+ *   • ONLY YOUR OWN MESSAGES. Read state is offered on messages the viewer
+ *     sent, which is the question they are actually asking ("did they see
+ *     mine?"). Reading the audience of somebody else's message is a different
+ *     and more intrusive thing, so it is simply not on offer.
+ *   • AN OPT-OUT IS NOT AN UNREAD. A member hiding their receipts is simply
+ *     absent from the list. Naming them anywhere — even in a "not yet" column
+ *     — would publish that they had NOT read it, which is precisely what they
+ *     asked not to share. Absence leaks nothing.
+ */
+
+export async function readByForMessage(
+  db: Db,
+  chatId: string,
+  messageId: string,
+  viewerId: string
+): Promise<ReadByResult | null> {
+  const [msg] = await db
+    .select({ id: messages.id, createdAt: messages.createdAt, senderId: messages.senderId })
+    .from(messages)
+    .where(and(eq(messages.id, messageId), eq(messages.chatId, chatId)))
+    .limit(1);
+  // Not your message, not your receipt to read.
+  if (!msg || msg.senderId !== viewerId) return null;
+
+  // The viewer's own setting decides whether the panel exists at all.
+  const [me] = await db
+    .select({ privacySettings: users.privacySettings })
+    .from(users)
+    .where(eq(users.id, viewerId))
+    .limit(1);
+  const visible = parsePrivacySettings(me?.privacySettings ?? null).readReceipts !== false;
+  /*
+   * Answer with nothing at all, rather than with a flag the caller has to
+   * remember to honour. The panel already refuses to render these names, but
+   * an opt-out that lives only in the UI is one curl away from leaking —
+   * mutuality has to hold in the payload or it does not hold. Short-circuiting
+   * here also skips the roster query for a viewer who cannot see the result.
+   */
+  if (!visible) {
+    return { visible: false, read: [], totalOthers: 0 };
+  }
+
+  /*
+   * Only the readers come back.
+   *
+   * A "not yet" list sounds helpful and is not: in a 200-member group it is
+   * 197 rows telling you nothing, and it drags the entire roster across the
+   * wire to render three names. So the filter happens in SQL — a member with no
+   * marker, or a marker older than the message, never leaves the database — and
+   * the roster itself is a COUNT rather than rows.
+   */
+  const [tally] = await db
+    .select({ others: sql<number>`count(*)::int` })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.chatId, chatId), ne(chatParticipants.userId, viewerId)));
+  const totalOthers = tally?.others ?? 0;
+
+  const rows = await db
+    .select({
+      id: users.id,
+      name: users.name,
+      displayName: users.displayName,
+      username: users.username,
+      image: users.image,
+      lastReadAt: chatParticipants.lastReadAt,
+      privacySettings: users.privacySettings,
+    })
+    .from(chatParticipants)
+    .innerJoin(users, eq(users.id, chatParticipants.userId))
+    .where(
+      and(
+        eq(chatParticipants.chatId, chatId),
+        ne(chatParticipants.userId, viewerId),
+        // A null marker (never opened) fails the comparison, which is right.
+        gte(chatParticipants.lastReadAt, msg.createdAt)
+      )
+    )
+    .orderBy(desc(chatParticipants.lastReadAt));
+
+  const read: ReadByPerson[] = [];
+  for (const r of rows) {
+    // Somebody who hid their receipts is simply absent. They are not listed as
+    // unread either — that would publish the opposite of what they asked for.
+    if (parsePrivacySettings(r.privacySettings).readReceipts === false) continue;
+    read.push({
+      id: r.id,
+      name: r.displayName || r.name || `@${r.username}`,
+      username: r.username,
+      image: r.image,
+      readAt: r.lastReadAt ? r.lastReadAt.toISOString() : null,
+    });
+  }
+
+  return { visible, read, totalOthers };
 }
 
 /**

@@ -16,6 +16,7 @@ import {
   type PlatformRole,
 } from "@/lib/platform-roles";
 import { VerifiedTick } from "@/components/ui/VerifiedTick";
+import { useOverlayBack } from "@/components/use-back-navigation";
 
 /**
  * Who holds platform power, and the only UI for changing it.
@@ -58,6 +59,16 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
   const [handle, setHandle] = useState("");
   const [role, setRole] = useState<PlatformRole>("curator");
   const [note, setNote] = useState("");
+
+  /*
+   * One history entry while the panel is actually on screen, so the system back
+   * button closes it instead of leaving the app. This is the one full-screen
+   * overlay in the app that does not render a <Modal> (it has its own backdrop
+   * and a higher z-index), so it claims its own entry rather than inheriting
+   * one. Gated on `canRead` to match the early return below: an entry claimed
+   * for a panel that never rendered is a press the user has to spend twice.
+   */
+  useOverlayBack(open && canRead, onClose);
 
   if (!open || !canRead) return null;
 

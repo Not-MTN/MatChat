@@ -25,6 +25,8 @@ export interface MessageSelection {
   clearSelection: () => void;
   /** Begin a selection with exactly this message (the "Select" menu action). */
   selectOnly: (messageId: string) => void;
+  /** The same, from a long press on the message itself. */
+  selectFromHold: (messageId: string) => void;
 }
 
 export function useMessageSelection(
@@ -55,6 +57,21 @@ export function useMessageSelection(
     setSelectedIds(new Set([messageId]));
   }, []);
 
+  /**
+   * Long-press entry point: identical destination to the menu's "Select",
+   * minus three taps.
+   *
+   * It buzzes where the platform allows it, because a hold is otherwise
+   * silent — and a gesture that worked must not feel the same as one that did
+   * nothing. Guarded because iOS Safari has no vibrate.
+   */
+  const selectFromHold = useCallback((messageId: string) => {
+    setSelectedIds(new Set([messageId]));
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate(12);
+    }
+  }, []);
+
   // Leaving the conversation must not carry a selection into the next one —
   // otherwise ids from the previous chat stay ticked and a bulk delete would
   // act on messages the user can no longer see. Done as a render-phase reset
@@ -73,5 +90,6 @@ export function useMessageSelection(
     toggleSelect,
     clearSelection,
     selectOnly,
+    selectFromHold,
   };
 }

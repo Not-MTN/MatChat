@@ -16,7 +16,7 @@
  * coincidence of keyword matching would be exactly the kind of dishonesty this
  * app refuses elsewhere.
  */
-import { desc, eq, inArray, sql } from "drizzle-orm";
+import { desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { musicSongs } from "@/db/schema";
 import { listPlayHistory, listSavedTracks } from "@/lib/music/queries";
@@ -42,7 +42,26 @@ export type Suggestion = {
 };
 
 const AI_TIMEOUT_MS = 15_000;
-const CATALOG_SLICE = 400;
+
+/*
+ * How much of the library either engine gets to look at, in three tiers.
+ *
+ * This used to be a single number: `ORDER BY plays DESC LIMIT 400`. That made
+ * song #401 permanently invisible to BOTH engines — not unlikely to be picked,
+ * structurally impossible. A library of ten thousand songs would recommend from
+ * the same four hundred forever, quietly, with nothing anywhere to say so.
+ *
+ * Raising the number is not the fix. Every candidate is printed into the prompt
+ * sent to the model, so the cap is a cost and context-window limit rather than
+ * a laziness limit — 400 lines is already several thousand tokens per request.
+ * The fix is to RECALL rather than truncate: the filter moves into SQL, which
+ * can search all of the library cheaply, and only the survivors are handed to
+ * an engine. The tiers sum to CATALOG_MAX so the prompt budget is unchanged.
+ */
+const RECALL_RELEVANT = 200;
+const RECALL_POPULAR = 120;
+const RECALL_DISCOVERY = 80;
+const CATALOG_MAX = 400;
 
 export function aiConfig(): { configured: boolean; baseUrl: string; model: string } {
   const configured = !!process.env.OPENAI_API_KEY?.trim();
@@ -107,20 +126,108 @@ const playlistReplySchema = z.object({
 
 type Candidate = Suggestion["song"];
 
-async function catalogSlice(db: Db): Promise<Candidate[]> {
-  return (await db
-    .select({
-      id: musicSongs.id,
-      title: musicSongs.title,
-      artist: musicSongs.artist,
-      album: musicSongs.album,
-      genre: musicSongs.genre,
-      year: musicSongs.year,
-      plays: musicSongs.plays,
-    })
-    .from(musicSongs)
-    .orderBy(desc(musicSongs.plays), desc(musicSongs.createdAt))
-    .limit(CATALOG_SLICE)) as Candidate[];
+/** What a particular request already knows about the listener or the prompt. */
+export type RecallHints = {
+  /** Prompt words, matched against title / artist / album / genre. */
+  words?: string[];
+  /** Artists this user already plays or likes. */
+  artists?: string[];
+  /** Genres this user already plays or likes. */
+  genres?: string[];
+};
+
+const CANDIDATE_COLS = {
+  id: musicSongs.id,
+  title: musicSongs.title,
+  artist: musicSongs.artist,
+  album: musicSongs.album,
+  genre: musicSongs.genre,
+  year: musicSongs.year,
+  plays: musicSongs.plays,
+};
+
+/**
+ * `%` and `_` are ILIKE wildcards, and these patterns are built from text a
+ * person typed. `tokens()` already strips anything that is not a letter or a
+ * digit, so in practice none survive — but a pattern that quietly matches the
+ * whole table is a slow query and a wrong answer, and this runs on user input.
+ */
+function likePattern(word: string): string {
+  return `%${word.replace(/[%_\\]/g, "")}%`;
+}
+
+function relevanceFilter(hints: RecallHints) {
+  const clauses = [];
+  for (const word of hints.words ?? []) {
+    const pat = likePattern(word);
+    clauses.push(
+      ilike(musicSongs.title, pat),
+      ilike(musicSongs.artist, pat),
+      ilike(musicSongs.album, pat),
+      ilike(musicSongs.genre, pat)
+    );
+  }
+  for (const artist of hints.artists ?? []) {
+    if (artist) clauses.push(ilike(musicSongs.artist, artist.slice(0, 200)));
+  }
+  for (const genre of hints.genres ?? []) {
+    if (genre) clauses.push(ilike(musicSongs.genre, genre.slice(0, 200)));
+  }
+  return clauses.length ? or(...clauses) : undefined;
+}
+
+/**
+ * Choose the candidates worth considering, out of the WHOLE library.
+ *
+ * Three recalls, kept separate because "which songs are relevant" and "how many
+ * can be considered at all" are different questions:
+ *
+ *   1. relevance — matches the prompt or the listener's own taste, by
+ *      popularity. This is the tier that makes a search-style request able to
+ *      find a song nobody has played yet.
+ *   2. popular — the most-played overall, so a prompt that matches nothing
+ *      still gets a sensible deterministic answer rather than a random one.
+ *   3. discovery — a RANDOM sample of everything else. This is the tier that
+ *      makes song #401 reachable at all. Without it the long tail is excluded
+ *      by construction, no matter how the other two tiers are tuned.
+ *
+ * Tiers 2 and 3 overlap by design, so results are deduped by identity in tier
+ * order: relevance first, then popular, then discovery.
+ */
+export async function catalogSlice(db: Db, hints: RecallHints = {}): Promise<Candidate[]> {
+  const relevant = relevanceFilter(hints);
+
+  const tiers: Candidate[][] = [];
+  if (relevant) {
+    tiers.push(
+      (await db
+        .select(CANDIDATE_COLS)
+        .from(musicSongs)
+        .where(relevant)
+        .orderBy(desc(musicSongs.plays), desc(musicSongs.createdAt))
+        .limit(RECALL_RELEVANT)) as Candidate[]
+    );
+  }
+  tiers.push(
+    (await db
+      .select(CANDIDATE_COLS)
+      .from(musicSongs)
+      .orderBy(desc(musicSongs.plays), desc(musicSongs.createdAt))
+      .limit(RECALL_POPULAR)) as Candidate[]
+  );
+  tiers.push(
+    (await db
+      .select(CANDIDATE_COLS)
+      .from(musicSongs)
+      .orderBy(sql`random()`)
+      .limit(RECALL_DISCOVERY)) as Candidate[]
+  );
+
+  const byId = new Map<string, Candidate>();
+  for (const tier of tiers) {
+    for (const c of tier) if (!byId.has(c.id)) byId.set(c.id, c);
+  }
+  return [...byId.values()].slice(0, CATALOG_MAX);
 }
 
 /* ── smart (offline) engine ───────────────────────────────────────────────── */
@@ -201,13 +308,16 @@ export async function planPlaylist(
   userId: string,
   prompt: string
 ): Promise<PlaylistPlan> {
-  const catalog = await catalogSlice(db);
+  const liked = await listSavedTracks(db, userId, 100);
+  const likedArtists = [...new Set(liked.map((r) => r.track.artist))];
+
+  // Recall against the whole library: the prompt's own words plus the artists
+  // this person already likes. See catalogSlice for why this is a filter and
+  // not a LIMIT — a bare LIMIT hid everything past the most-played 400.
+  const catalog = await catalogSlice(db, { words: tokens(prompt), artists: likedArtists });
   if (catalog.length === 0) {
     return { title: "Empty catalog", description: "Upload some songs first.", songIds: [], mode: "smart" };
   }
-
-  const liked = await listSavedTracks(db, userId, 100);
-  const likedArtists = [...new Set(liked.map((r) => r.track.artist))];
 
   const { configured } = aiConfig();
   if (configured) {
@@ -272,7 +382,12 @@ export async function suggestSongs(
       .map((g) => g.toLowerCase())
   );
 
-  const catalog = await catalogSlice(db);
+  // Recall on taste: the artists and genres this person actually listens to,
+  // plus a random slice so unfamiliar corners of the library stay reachable.
+  const catalog = await catalogSlice(db, {
+    artists: [...seedArtists],
+    genres: [...seedGenres],
+  });
   // Full rows for the final picks are hydrated by hydrateSuggestions.
   const candidates = catalog.filter((s) => !known.has(s.id));
   if (candidates.length === 0) return { items: [], mode: "smart" };

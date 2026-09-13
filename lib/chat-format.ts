@@ -641,6 +641,31 @@ export function userLabel(user: Pick<UserSummary, "name" | "displayName" | "user
   return user.displayName || user.name || `@${user.username}`;
 }
 
+/**
+ * One member of a group, as seen from the "who has read this" panel.
+ *
+ * Lives here rather than beside the query so the client can type the API
+ * response without importing the server module that produces it.
+ */
+export type ReadByPerson = {
+  id: string;
+  /** Display label, already resolved through the same precedence as everywhere else. */
+  name: string;
+  username: string | null;
+  image: string | null;
+  /** Their read marker as ISO, or null when it is unknown or has not happened. */
+  readAt: string | null;
+};
+
+export type ReadByResult = {
+  /** False when the viewer has receipts off — mutuality, as with the tick. */
+  visible: boolean;
+  /** Only the people who have actually seen it, most recent first. */
+  read: ReadByPerson[];
+  /** Every other member, so the header can say "3 of 12" without a roster. */
+  totalOthers: number;
+};
+
 /** Initials for an avatar fallback, from a display name or @username. */
 export function initials(label: string): string {
   const cleaned = label.replace(/^@/, "").trim();

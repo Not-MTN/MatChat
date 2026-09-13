@@ -26,6 +26,7 @@ import {
 import { toast } from "sonner";
 import { syncPushRegistration } from "@/lib/notifications";
 import { useCurrentUserId } from "@/lib/current-user";
+import { useMainPaneBack } from "@/components/use-back-navigation";
 import { usePrefs } from "@/components/providers";
 import { DEFAULT_CHAT_PREFS, type ChatPrefs } from "@/lib/app-prefs";
 import {
@@ -185,6 +186,18 @@ export default function ChatApp() {
   // Music is a main-pane mode, same as a chat — back returns instantly, playback continues.
   const showList = !activeChatId && !musicOpen;
   const showMain = !!activeChatId || musicOpen;
+
+  /**
+   * Give that main pane a real history entry, so a phone's back button closes
+   * the thread instead of leaving the app. Without this the pane was React
+   * state only: the browser had nothing to pop, and back exited MatChat.
+   * Switching chat → chat keeps the single entry, so back always lands on the
+   * chat list rather than replaying every conversation opened since launch.
+   */
+  useMainPaneBack(showMain, () => {
+    setActiveChatId(null);
+    setMusicOpen(false);
+  });
 
   return (
     <>

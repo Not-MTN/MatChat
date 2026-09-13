@@ -1,5 +1,6 @@
 "use client";
 import React, { useRef, useState } from "react";
+import { useTopbarHeight } from "@/components/use-topbar-height";
 import {
   playMusicBatch,
   playMusicTrack,
@@ -68,9 +69,16 @@ export function PlaylistSheet({
     if (tracks.length) void playMusicBatch(tracks, start, "library");
   };
 
+  // An in-place pane, not a modal — the docked mini player overlays it, so it
+  // publishes its own bar height and pads its list down out from under it.
+  const topbarRef = useTopbarHeight();
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-canvas" data-playlist-sheet="">
-      <header className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-3 py-2.5">
+      <header
+        ref={topbarRef}
+        className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-3 py-2.5"
+      >
         <button
           type="button"
           onClick={onBack}
@@ -162,7 +170,7 @@ export function PlaylistSheet({
 
       <div
         className="min-h-0 flex-1 overflow-y-auto px-3 py-4"
-        style={{ paddingBottom: "calc(6rem + var(--mc-mini-player-h, 0px))" }}
+        style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
       >
         {/* Cover header */}
         <div className="mb-4 flex items-center gap-4 px-1">

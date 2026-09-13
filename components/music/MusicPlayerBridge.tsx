@@ -10,14 +10,19 @@ import { FullPlayerSheet } from "./FullPlayerSheet";
 import { ShareTrackToChat } from "./ShareTrackToChat";
 import { QueueSheet } from "./QueueSheet";
 import { useCurrentUserId } from "@/lib/current-user";
+import { useOverlayBack } from "@/components/use-back-navigation";
 
 /**
  * Global player chrome for the tab.
  *
  * Cross-device notes (honest, not aspirational):
  *  - One <audio> singleton unlocked under user gesture (iOS/Android requirement).
- *  - Mini strip height is measured and published as --mc-mini-player-h so chat
- *    composers and the Music surface clear it on phones, tablets, and desktop.
+ *  - The strip docks at the TOP, under whichever surface's bar is showing
+ *    (--mc-topbar-h, published by that surface). It used to sit on the bottom
+ *    edge, which is exactly where the composer and the keyboard are — playing
+ *    a song pushed the input up and got in the way of typing.
+ *  - Mini strip height is measured and published as --mc-mini-player-h so the
+ *    surfaces can pad their content down out from under it.
  *  - Voice notes use the same engine but never open this chrome.
  *  - Background lock-screen controls need Media Session (desktop/Android) or an
  *    installed PWA on iOS — Safari tabs often pause when the phone locks.
@@ -48,7 +53,6 @@ export function MusicPlayerBridge() {
 
     const publish = () => {
       const h = Math.ceil(el.getBoundingClientRect().height);
-      // Include safe-area so fixed bottom + padding match on notched phones.
       root.style.setProperty("--mc-mini-player-h", `${h}px`);
       root.dataset.miniPlayer = "1";
     };
@@ -84,6 +88,19 @@ export function MusicPlayerBridge() {
     setShareTrack(null);
     setShareInvite(false);
   }, []);
+  const closeQueue = useCallback(() => setQueueOpen(false), []);
+
+  /*
+   * The system back button closes these, innermost first — the same precedence
+   * the Escape handler just below already uses. Before this, a sheet was React
+   * state and nothing else, so on a phone the back button had no history entry
+   * to pop and left the app: from inside the full-screen player, which is
+   * exactly where you reach for it.
+   */
+  // The share sheet renders a <Modal>, which claims its own history entry —
+  // claiming it here as well would need two back presses to close one sheet.
+  useOverlayBack(queueOpen, closeQueue);
+  useOverlayBack(fullOpen, closeFull);
 
   // Escape closes queue/share when full player is not the top sheet.
   useEffect(() => {
@@ -91,11 +108,11 @@ export function MusicPlayerBridge() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (shareTrack) closeShare();
-      else if (queueOpen) setQueueOpen(false);
+      else if (queueOpen) closeQueue();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [queueOpen, shareTrack, closeShare]);
+  }, [queueOpen, shareTrack, closeShare, closeQueue]);
 
   if (!showMini && !fullOpen && !shareTrack && !queueOpen) return null;
 
@@ -103,14 +120,22 @@ export function MusicPlayerBridge() {
     <>
       {showMini ? (
         <div
-          ref={stripRef}
-          className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center pb-[env(safe-area-inset-bottom,0px)]"
+          className="pointer-events-none fixed inset-x-0 top-0 z-40 flex justify-center"
+          style={{
+            // Clear the surface's own top bar, then the notch above it.
+            paddingTop: "calc(var(--mc-topbar-h, 64px) + env(safe-area-inset-top, 0px))",
+          }}
         >
           {/*
             max-w-3xl on phones is full width; on tablets/desktop the strip stays
-            readable without spanning an ultrawide monitor.
+            readable without spanning an ultrawide monitor. stripRef measures
+            the bar itself, not this offset wrapper — otherwise the published
+            clearance would include the header it is sitting below.
           */}
-          <div className="pointer-events-auto w-full max-w-3xl md:max-w-2xl lg:max-w-3xl">
+          <div
+            ref={stripRef}
+            className="pointer-events-auto w-full max-w-3xl md:max-w-2xl lg:max-w-3xl"
+          >
             <MiniPlayerBar
               onOpenFull={openFull}
               onShare={chromeTrack ? openShare : undefined}
@@ -126,7 +151,7 @@ export function MusicPlayerBridge() {
         onInvite={openInvite}
         onOpenQueue={() => setQueueOpen(true)}
       />
-      <QueueSheet open={queueOpen} onClose={() => setQueueOpen(false)} />
+      <QueueSheet open={queueOpen} onClose={closeQueue} />
       <ShareTrackToChat
         open={!!shareTrack}
         track={shareTrack}

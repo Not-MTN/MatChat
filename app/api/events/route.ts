@@ -141,6 +141,20 @@ export async function GET(req: Request) {
         // replay it is almost always a lie — so a reconnect (and only a reconnect)
         // drops those rows and waits for the live ones.
         if (opts.skipTyping && row.type === "typing") return;
+        /*
+         * Never echo a typist their own signal.
+         *
+         * A durable typing row is written so the indicator survives across
+         * instances, and this stream fans it out to every participant of the
+         * chat — which includes the person who wrote it. The live in-memory
+         * fan-out builds an `audience` that excludes the actor; this path had
+         * no such check, so your own keystrokes came back at you and, in a
+         * direct chat, rendered as a nameless "is typing…" that looked exactly
+         * like somebody else typing while they were offline. The client filters
+         * self as well (lib/use-typing.ts); not sending the frame at all is the
+         * cheaper half of the same guarantee.
+         */
+        if (row.type === "typing" && String(row.payload.actorId ?? "") === userId) return;
         const event: RealtimeEvent = {
           type: row.type,
           chatId: row.chatId,

@@ -68,6 +68,8 @@ jobs:
         run: npm run verify
       - name: UI assertions (jsdom)
         run: npm run verify:ui
+      - name: Storage range reads (in-memory Postgres)
+        run: npm run verify:storage
       - name: Auth and session assertions
         run: npm run verify:auth
       - name: Login-email change assertions

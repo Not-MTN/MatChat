@@ -16,6 +16,8 @@ import type { MessageRow } from "@/lib/chat-format";
 import { attachmentLabel } from "@/lib/chat-format";
 import { tokenizeMessage } from "@/lib/message-entities";
 import { LinkPreviewCards } from "./LinkPreview";
+import { SwipeReplyRow } from "./SwipeReplyRow";
+import { ReadByPanel } from "./ReadByPanel";
 import { Avatar } from "@/components/ui/Avatar";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { MessageAttachments } from "./MessageMedia";
@@ -68,6 +70,8 @@ export const MessageGroup = React.memo(function MessageGroup({
   othersReadAt,
   receiptsVisible,
   secret,
+  onStartReply,
+  onLongPressSelect,
 }: {
   messages: MessageRow[];
   currentUserId?: string;
@@ -113,8 +117,27 @@ export const MessageGroup = React.memo(function MessageGroup({
    * time): its locked tile turns into a live progress indicator.
    */
   timedOpening?: { messageId: string; loaded: number; total: number | null } | null;
+  /**
+   * Swipe a message left to reply to it. Optional: a caller that does not
+   * supply it gets rows that simply do not swipe — the search panel shows the
+   * same message twice, and answering the gesture in both copies at once would
+   * be ambiguous.
+   */
+  onStartReply?: (message: MessageRow) => void;
+  /**
+   * Hold a message to enter multi-select on it. Optional for the same reason
+   * as onStartReply: a caller with no selection to enter gets rows that do not
+   * respond to a hold.
+   */
+  onLongPressSelect?: (message: MessageRow) => void;
 }) {
   const avatarSize = 30;
+
+  // Which message's read list is on screen, if any. Every row in the cluster
+  // belongs to the same chat, so the chat id comes off the first one rather
+  // than being threaded down as another prop.
+  const [readByMessageId, setReadByMessageId] = useState<string | null>(null);
+  const readByChatId = messages[0]?.chatId ?? null;
 
   const visibleMessages = messages.filter((message) => !message.deletedAt);
 
@@ -169,10 +192,21 @@ export const MessageGroup = React.memo(function MessageGroup({
             {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
             <div
               data-message-id={m.id}
-              className={`message-enter flex w-full transition-all ${mine ? "justify-end" : "justify-start"} ${
+              className={`message-enter w-full transition-all ${
                 isBurst ? "mt-2.5" : "mt-[3px]"
               } ${highlightedMessageId === m.id ? "rounded-2xl bg-accent/10 py-1 ring-1 ring-accent/40" : ""}`}
             >
+              {/*
+               * Swipe left → reply, instantly. Off while multi-select is open
+               * (a drag there means "select", not "reply") and when the caller
+               * supplied no reply handler at all.
+               */}
+              <SwipeReplyRow
+                enabled={!!onStartReply && !selectable}
+                onReply={() => onStartReply?.(m)}
+                onLongPress={onLongPressSelect ? () => onLongPressSelect(m) : undefined}
+              >
+              <div className={`flex w-full ${mine ? "justify-end" : "justify-start"}`}>
               {!mine && (
                 <span className="mr-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
                   {showAvatar ? (
@@ -220,11 +254,26 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onTimedExpired={onTimedExpired}
                 onStartTimed={onStartTimed}
                 timedOpening={timedOpening}
+                onShowReadBy={group ? () => setReadByMessageId(m.id) : undefined}
               />
+              </div>
+              </SwipeReplyRow>
             </div>
           </React.Fragment>
         );
       })}
+
+      {/* Mounted only while open: the panel runs a query, and mounting it on
+          every cluster would make a QueryClient a requirement of rendering a
+          message list at all. */}
+      {readByMessageId && (
+        <ReadByPanel
+          open
+          onClose={() => setReadByMessageId(null)}
+          chatId={readByChatId}
+          messageId={readByMessageId}
+        />
+      )}
     </div>
   );
 });
@@ -350,6 +399,7 @@ export const Bubble = React.memo(function Bubble({
   onStartTimed,
   timedOpening,
   secret,
+  onShowReadBy,
 }: {
   message: MessageRow;
   mine: boolean;
@@ -390,11 +440,16 @@ export const Bubble = React.memo(function Bubble({
   onStartTimed?: (messageId: string) => void;
   /** Download progress while this timed tile's open flow runs (one at a time). */
   timedOpening?: { messageId: string; loaded: number; total: number | null } | null;
+  /** Group chats only: opens the "who has seen this" panel for this message. */
+  onShowReadBy?: () => void;
 }) {
   const OUTER = "var(--radius-bubble, 16px)";
   const ATTACHED = "7px";
   const deleted = !!message.deletedAt;
   // "read" only ever applies to a message that actually reached the server.
+  // Only your own messages in a group have an audience worth listing.
+  const readByTap = mine && group ? onShowReadBy : undefined;
+
   const status: DeliveryStatus = message.pending
     ? "pending"
     : message.failed
@@ -586,6 +641,7 @@ export const Bubble = React.memo(function Bubble({
               editedAt={editedAt}
               status={status}
               onRetry={handleRetry}
+              onTap={readByTap}
               viewCount={message.viewCount ?? null}
             />
           </div>
@@ -595,7 +651,7 @@ export const Bubble = React.memo(function Bubble({
           <MessageAttachments attachments={message.attachments} mine={mine} caption={null} />
           <span className="sticker-time pointer-events-none absolute -bottom-0.5 right-0 inline-flex select-none items-center gap-1 rounded-full bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-none tracking-wide text-white/90 backdrop-blur-sm">
             {formatTime(createdAt)}
-            {mine && <DeliveryMark status={status} onRetry={handleRetry} />}
+            {mine && <DeliveryMark status={status} onRetry={handleRetry} onTap={readByTap} />}
           </span>
         </div>
       ) : timedLocked ? (
@@ -645,7 +701,7 @@ export const Bubble = React.memo(function Bubble({
               >
                 <TimerIcon />
                 {formatTime(createdAt)}
-                {mine && <DeliveryMark status={status} onRetry={handleRetry} />}
+                {mine && <DeliveryMark status={status} onRetry={handleRetry} onTap={readByTap} />}
               </span>
             )}
           </button>
@@ -693,6 +749,7 @@ export const Bubble = React.memo(function Bubble({
               editedAt={editedAt}
               status={status}
               onRetry={handleRetry}
+              onTap={readByTap}
               viewCount={message.viewCount ?? null}
             />
           </div>
@@ -734,7 +791,7 @@ export const Bubble = React.memo(function Bubble({
             }`}
           >
             {formatTime(createdAt)}
-            {mine && !deleted && <DeliveryMark status={status} onRetry={handleRetry} />}
+            {mine && !deleted && <DeliveryMark status={status} onRetry={handleRetry} onTap={readByTap} />}
             {editedAt && !deleted ? <em className="not-italic opacity-70">· edited</em> : null}
           </span>
         </>
@@ -1060,6 +1117,7 @@ export function TimeRow({
   editedAt,
   status = "sent",
   onRetry,
+  onTap,
   viewCount = null,
 }: {
   mine: boolean;
@@ -1067,6 +1125,8 @@ export function TimeRow({
   editedAt: string | null;
   status?: DeliveryStatus;
   onRetry?: () => void;
+  /** Opens "who has seen this"; group chats, own messages only. */
+  onTap?: () => void;
   /** Channel posts only; null elsewhere. */
   viewCount?: number | null;
 }) {
@@ -1083,7 +1143,7 @@ export function TimeRow({
         </span>
       ) : null}
       {formatTime(createdAt)}
-      {mine && <DeliveryMark status={status} onRetry={onRetry} />}
+      {mine && <DeliveryMark status={status} onRetry={onRetry} onTap={onTap} />}
       {editedAt ? <em className="not-italic opacity-70">· edited</em> : null}
     </span>
   );
@@ -1094,7 +1154,7 @@ export function TimeRow({
  * (optimistic rows appear instantly), a tappable warning if it failed, and the
  * usual check once the server has the message.
  */
-export function DeliveryMark({ status, onRetry }: { status: DeliveryStatus; onRetry?: () => void }) {
+export function DeliveryMark({ status, onRetry, onTap }: { status: DeliveryStatus; onRetry?: () => void; onTap?: () => void }) {
   if (status === "pending") {
     return (
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" className="animate-pulse opacity-70">
@@ -1121,17 +1181,34 @@ export function DeliveryMark({ status, onRetry }: { status: DeliveryStatus; onRe
   }
   // Ticks are the only indication of delivery state, so they must be readable
   // by a screen reader rather than being purely decorative glyphs.
-  if (status === "read") {
-    return (
+  const glyph =
+    status === "read" ? (
       <span role="img" aria-label="Seen">
         <DoubleCheck />
       </span>
+    ) : (
+      <span role="img" aria-label="Sent">
+        <Check />
+      </span>
     );
-  }
+
+  /* In a group the tick on your own message doubles as the door to "who has
+     seen this". The tick is already where people look for that answer, so
+     that is where the answer lives — no extra chrome on every bubble. onTap
+     is only ever passed in that one case, so DMs and other people's messages
+     get the plain, untappable glyph they had before. */
+  if (!onTap) return glyph;
+
   return (
-    <span role="img" aria-label="Sent">
-      <Check />
-    </span>
+    <button
+      type="button"
+      onClick={onTap}
+      title="Who has seen this"
+      aria-label="Who has seen this"
+      className="-m-1 rounded-md p-1 text-current transition-colors hover:text-accent active:text-accent"
+    >
+      {glyph}
+    </button>
   );
 }
 

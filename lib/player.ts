@@ -40,6 +40,14 @@ export type MusicTrack = {
 
 export type PlayerStatus = "idle" | "loading" | "playing" | "paused" | "error";
 
+/**
+ * What happens when a track ends.
+ *  - "off": stop at the end of the queue
+ *  - "all": wrap back to the start
+ *  - "one": replay this track
+ */
+export type RepeatMode = "off" | "all" | "one";
+
 /** Why the current track is playing — coarse, for chrome / analytics later. */
 export type PlayerSource = "chat" | "library" | "search" | "queue" | "resume" | null;
 
@@ -55,6 +63,9 @@ export type PlayerState = {
   error: string | null;
   /** True when a previous session left a resumable position (never autoplays). */
   canResume: boolean;
+  /** Walk the queue in a random order. The queue sheet still shows the real order. */
+  shuffle: boolean;
+  repeat: RepeatMode;
 };
 
 export type PlayerPosition = {
@@ -70,6 +81,12 @@ type ResumeBlob = {
   positionMs: number;
   at: number;
   source: PlayerSource;
+  /**
+   * The up-next list and where in it we were. Optional, so a blob written by an
+   * older build — which saved only the current track — still parses.
+   */
+  queue?: MusicTrack[];
+  queueIndex?: number;
 };
 
 type CoarseListener = () => void;
@@ -92,6 +109,24 @@ let pausedForExclusive: MusicTrack | null = null;
 let pausedForExclusivePos = 0;
 let resumeOffer: ResumeBlob | null = null;
 
+/* ── Shuffle and repeat ────────────────────────────────────────────────────
+ *
+ * Both survive a reload: they are preferences, not part of one playback
+ * session, so they live under their own key rather than in the resume blob
+ * (which is tied to a single track and expires after a day).
+ *
+ * Shuffle is a permutation of the queue keyed on track IDENTITY, not index.
+ * Keying on index would scramble the order every time a track is added or
+ * removed, because the indices underneath shift; identity survives both, and a
+ * track that has since left the queue is simply skipped when it comes up.
+ */
+let shuffle = false;
+let repeat: RepeatMode = "off";
+let shuffleOrder: { provider: MusicProvider; trackId: string }[] = [];
+const MODES_KEY = "matchat:player:modes";
+/** A queue is small objects, but localStorage is not bottomless. */
+const QUEUE_PERSIST_MAX = 200;
+
 const coarseListeners = new Set<CoarseListener>();
 const positionListeners = new Set<PositionListener>();
 
@@ -109,10 +144,13 @@ let coarseSnapshot: PlayerState = {
   source: null,
   error: null,
   canResume: false,
+  shuffle: false,
+  repeat: "off",
 };
 let positionSnapshot: PlayerPosition = { positionMs: 0, durationMs: 0 };
 
 function rebuildCoarse(): PlayerState {
+  hydrateModes();
   return {
     status,
     current,
@@ -121,6 +159,8 @@ function rebuildCoarse(): PlayerState {
     source,
     error,
     canResume: !!resumeOffer && !current,
+    shuffle,
+    repeat,
   };
 }
 
@@ -212,14 +252,21 @@ function getAudio(): HTMLAudioElement {
     // Auto-advance only when the track that just ended IS the queued one.
     // A voice note / one-off chat play leaves queueIndex on the previous music
     // track; advancing then would skip a song the user never finished.
-    if (
-      current &&
+    const inQueue =
+      !!current &&
       queueIndex >= 0 &&
-      queueIndex < queue.length - 1 &&
-      sameRef(current, queue[queueIndex])
-    ) {
-      void playAt(queueIndex + 1);
+      queueIndex < queue.length &&
+      sameRef(current, queue[queueIndex]);
+    if (inQueue && repeat === "one") {
+      void playAt(queueIndex);
       return;
+    }
+    if (inQueue) {
+      const following = nextIndexAfter(queueIndex);
+      if (following !== null) {
+        void playAt(following);
+        return;
+      }
     }
     setStatus("paused");
     clearResume();
@@ -315,6 +362,14 @@ function writeMediaSession(track: MusicTrack) {
     navigator.mediaSession.setActionHandler("nexttrack", () => {
       void next();
     });
+    /*
+     * "stop" is what Android's media notification and ChromeOS offer to dismiss
+     * the player outright rather than merely pause it. Without a handler the OS
+     * hides the control, so the only way off the lock screen is to unlock.
+     */
+    navigator.mediaSession.setActionHandler("stop", () => {
+      stop();
+    });
     // seekto is best-effort — some browsers throw; degrade to play/pause-only.
     try {
       navigator.mediaSession.setActionHandler("seekto", (details) => {
@@ -365,6 +420,7 @@ function clearMediaSession() {
     navigator.mediaSession.setActionHandler("pause", null);
     navigator.mediaSession.setActionHandler("previoustrack", null);
     navigator.mediaSession.setActionHandler("nexttrack", null);
+    navigator.mediaSession.setActionHandler("stop", null);
     try {
       navigator.mediaSession.setActionHandler("seekto", null);
       navigator.mediaSession.setActionHandler("seekbackward", null);
@@ -382,6 +438,141 @@ function clearMediaSession() {
   }
 }
 
+/* ── shuffle / repeat internals ────────────────────────────────────────── */
+
+let modesHydrated = false;
+
+/**
+ * Read the two preferences once, on first client-side use.
+ *
+ * Called from rebuildCoarse() — the function that produces the snapshot the UI
+ * reads — so the very first paint already shows the right toggle states rather
+ * than defaulting to off and flipping a frame later. One-shot and idempotent.
+ */
+function hydrateModes() {
+  if (modesHydrated || typeof window === "undefined") return;
+  modesHydrated = true;
+  try {
+    const raw = localStorage.getItem(MODES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { shuffle?: unknown; repeat?: unknown };
+      if (typeof parsed?.shuffle === "boolean") shuffle = parsed.shuffle;
+      if (parsed?.repeat === "off" || parsed?.repeat === "all" || parsed?.repeat === "one") {
+        repeat = parsed.repeat;
+      }
+    }
+  } catch {
+    /* private mode / corrupt JSON: keep the defaults */
+  }
+  if (shuffle) reshuffleOrder();
+}
+
+function persistModes() {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(MODES_KEY, JSON.stringify({ shuffle, repeat }));
+  } catch {
+    /* private mode */
+  }
+}
+
+/** Fisher-Yates over the current queue, starting from the playing track. */
+function reshuffleOrder() {
+  const keys = queue.map((t) => ({ provider: t.provider, trackId: t.trackId }));
+  for (let i = keys.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = keys[i];
+    keys[i] = keys[j];
+    keys[j] = tmp;
+  }
+  // Put the playing track first, so "next" moves away from it instead of
+  // possibly landing straight back on it.
+  if (current) {
+    const at = keys.findIndex((k) => k.provider === current!.provider && k.trackId === current!.trackId);
+    if (at > 0) {
+      const tmp = keys[0];
+      keys[0] = keys[at];
+      keys[at] = tmp;
+    }
+  }
+  shuffleOrder = keys;
+}
+
+function indexOfKey(key: { provider: MusicProvider; trackId: string }): number {
+  return queue.findIndex((t) => t.provider === key.provider && t.trackId === key.trackId);
+}
+
+/** The track to start on when nothing is selected yet. */
+function firstIndex(): number {
+  if (shuffle) {
+    for (const k of shuffleOrder) {
+      const idx = indexOfKey(k);
+      if (idx >= 0) return idx;
+    }
+  }
+  return 0;
+}
+
+/**
+ * What follows `from`, or null when the run is over.
+ *
+ * Walking the shuffled order by identity rather than by index is what lets a
+ * track be added to or removed from the queue mid-listen without scrambling the
+ * order you are already half way through; entries that no longer resolve are
+ * skipped.
+ */
+function nextIndexAfter(from: number): number | null {
+  if (queue.length === 0 || from < 0) return null;
+
+  if (shuffle && shuffleOrder.length > 0) {
+    const here = queue[from];
+    const at = here
+      ? shuffleOrder.findIndex((k) => k.provider === here.provider && k.trackId === here.trackId)
+      : -1;
+    for (let step = at < 0 ? 0 : 1; step < shuffleOrder.length; step++) {
+      const pos = at < 0 ? step : (at + step) % shuffleOrder.length;
+      const idx = indexOfKey(shuffleOrder[pos]);
+      if (idx >= 0 && idx !== from) return idx;
+    }
+    // Shuffled list exhausted: only "repeat all" starts another pass.
+    if (repeat !== "all") return null;
+    reshuffleOrder();
+    for (const k of shuffleOrder) {
+      const idx = indexOfKey(k);
+      if (idx >= 0 && idx !== from) return idx;
+    }
+    return null;
+  }
+
+  if (from + 1 < queue.length) return from + 1;
+  return repeat === "all" ? 0 : null;
+}
+
+/** Mirror of nextIndexAfter, for the previous button. */
+function prevIndexBefore(from: number): number | null {
+  if (queue.length === 0 || from < 0) return null;
+
+  if (shuffle && shuffleOrder.length > 0) {
+    const here = queue[from];
+    const at = here
+      ? shuffleOrder.findIndex((k) => k.provider === here.provider && k.trackId === here.trackId)
+      : -1;
+    for (let step = 1; at > 0 && step <= at; step++) {
+      const idx = indexOfKey(shuffleOrder[at - step]);
+      if (idx >= 0 && idx !== from) return idx;
+    }
+    if (repeat !== "all") return null;
+    for (let i = shuffleOrder.length - 1; i >= 0; i--) {
+      const idx = indexOfKey(shuffleOrder[i]);
+      if (idx >= 0 && idx !== from) return idx;
+    }
+    return null;
+  }
+
+  if (from - 1 >= 0) return from - 1;
+  return repeat === "all" ? queue.length - 1 : null;
+}
+
 function persistResume() {
   if (!current || typeof window === "undefined") return;
   // Don't persist ephemeral blob: URLs — they die with the page.
@@ -392,6 +583,10 @@ function persistResume() {
     positionMs,
     at: Date.now(),
     source,
+    // The whole up-next list, so a reload restores the session rather than the
+    // one track that happened to be playing when the tab closed.
+    queue: queue.length > 0 ? queue.slice(0, QUEUE_PERSIST_MAX) : undefined,
+    queueIndex: queueIndex >= 0 ? queueIndex : undefined,
   };
   try {
     localStorage.setItem(RESUME_KEY, JSON.stringify(blob));
@@ -428,6 +623,16 @@ function readResumeOffer(): ResumeBlob | null {
       localStorage.removeItem(RESUME_KEY);
       return null;
     }
+    // A corrupt or tampered blob must not become the queue: keep only entries
+    // shaped like tracks, and fall back to the single track if none survive.
+    if (Array.isArray(parsed.queue)) {
+      parsed.queue = parsed.queue
+        .filter((t) => !!t && !!t.provider && !!t.trackId)
+        .slice(0, QUEUE_PERSIST_MAX);
+      if (parsed.queue.length === 0) delete parsed.queue;
+    }
+    if (typeof parsed.queueIndex !== "number" || parsed.queueIndex < 0) delete parsed.queueIndex;
+
     const url = playbackUrl(parsed.ref);
     // Blob URLs from a previous page life are dead.
     if (url?.startsWith("blob:")) {
@@ -682,6 +887,21 @@ export async function resume(): Promise<void> {
 export async function acceptResume(): Promise<void> {
   if (!resumeOffer) return;
   const offer = resumeOffer;
+  // Put the up-next list back BEFORE playing, so next/prev and the queue sheet
+  // show the session the user left rather than a queue of one. Resolved by
+  // identity rather than trusting the stored index, which may be stale.
+  if (Array.isArray(offer.queue) && offer.queue.length > 0) {
+    queue = offer.queue.slice();
+    const at = queue.findIndex((t) => sameRef(t, offer.ref));
+    queueIndex =
+      at >= 0
+        ? at
+        : typeof offer.queueIndex === "number" && offer.queueIndex < queue.length
+          ? offer.queueIndex
+          : -1;
+    if (shuffle) reshuffleOrder();
+    emitCoarse();
+  }
   // Keep the offer until play succeeds so a failed gesture can retry.
   await play(offer.ref, offer.positionMs, "resume");
 }
@@ -723,11 +943,33 @@ export function stop(): void {
 export async function next(): Promise<void> {
   if (queue.length === 0) return;
   if (queueIndex < 0) {
-    await playAt(0);
+    await playAt(firstIndex());
     return;
   }
-  if (queueIndex >= queue.length - 1) return;
-  await playAt(queueIndex + 1);
+  // Null means the run is over (end of the queue, repeat off) — a manual "next"
+  // there does nothing rather than silently restarting the list.
+  const following = nextIndexAfter(queueIndex);
+  if (following === null) return;
+  await playAt(following);
+}
+
+/** Flip shuffle. Returns the new state so the button can reflect it. */
+export function toggleShuffle(): boolean {
+  hydrateModes();
+  shuffle = !shuffle;
+  if (shuffle) reshuffleOrder();
+  persistModes();
+  emitCoarse();
+  return shuffle;
+}
+
+/** Cycle repeat: off → all → one → off. */
+export function cycleRepeat(): RepeatMode {
+  hydrateModes();
+  repeat = repeat === "off" ? "all" : repeat === "all" ? "one" : "off";
+  persistModes();
+  emitCoarse();
+  return repeat;
 }
 
 export async function prev(): Promise<void> {
@@ -740,11 +982,12 @@ export async function prev(): Promise<void> {
     if (current) seek(0);
     return;
   }
-  if (queueIndex <= 0) {
+  const back = queueIndex < 0 ? null : prevIndexBefore(queueIndex);
+  if (back === null) {
     seek(0);
     return;
   }
-  await playAt(queueIndex - 1);
+  await playAt(back);
 }
 
 export function seek(ms: number): void {
@@ -772,6 +1015,9 @@ export function seek(ms: number): void {
 export function setQueue(tracks: MusicTrack[], startIndex = 0): void {
   queue = tracks.slice();
   queueIndex = tracks.length === 0 ? -1 : Math.max(0, Math.min(startIndex, tracks.length - 1));
+  // A brand-new list gets a fresh order: keeping the old permutation would mean
+  // walking tracks that are no longer in the queue.
+  if (shuffle) reshuffleOrder();
   emitCoarse();
 }
 
@@ -813,6 +1059,7 @@ export function removeFromQueue(index: number): void {
 export function clearQueue(): void {
   queue = [];
   queueIndex = -1;
+  shuffleOrder = [];
   emitCoarse();
 }
 
@@ -915,6 +1162,8 @@ const SERVER_COARSE: PlayerState = {
   source: null,
   error: null,
   canResume: false,
+  shuffle: false,
+  repeat: "off",
 };
 
 const SERVER_POSITION: PlayerPosition = { positionMs: 0, durationMs: 0 };

@@ -12,6 +12,15 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+/*
+ * Static, deliberately. tsx resolves a dynamic `await import()` of
+ * @tanstack/react-query to the package's ESM build and a static one to its CJS
+ * build — two module instances, two separate React contexts. A provider taken
+ * from one is invisible to a `useQuery` in the other, which surfaces as
+ * "No QueryClient set" even though the tree is wrapped. The app's own modules
+ * import it statically, so the test has to as well to share their context.
+ */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 // ── DOM first: React and the components read these at import time ────────────
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -50,7 +59,7 @@ const section = (title: string) => console.log(`\n── ${title} ──`);
 
 async function main() {
   const React = (await import("react")).default;
-  const { act } = await import("react");
+  const { act, useEffect } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { Popover } = await import("../components/chat/Popover");
   const { Providers } = await import("../components/providers");
@@ -836,6 +845,161 @@ async function main() {
         css.includes("--color-bubble-in: #ffffff") &&
         !/\.bubble-in\s*\{[^}]*#181b26/.test(css),
       "incoming bubbles follow the theme tokens so day mode is not dark-on-dark"
+    );
+  }
+
+  // ══ 6b. TYPING: NEVER YOUR OWN ECHO ═════════════════════════════════════════
+  /*
+   * Typing reaches the browser by two routes, and only one used to exclude the
+   * sender. The live fan-out builds an `audience` that leaves the typist out,
+   * but the durable cross-instance row is delivered by /api/events to every
+   * participant of the chat — including whoever wrote it — and nothing on the
+   * way in checked. So your own keystrokes came straight back at you, and in a
+   * direct chat `activityLabel` renders that as a bare "is typing…" with no
+   * name: it looked exactly like the other person typing while they were
+   * offline and had not opened the app. In a group it showed your own name.
+   */
+  section("6b. Typing indicator never reflects your own signal");
+  {
+    const { useTypingIndicator, activityLabel } = await import("../lib/use-typing");
+    type ActivityPerson = import("../lib/use-typing").ActivityPerson;
+    const { TYPING_POLL_MS } = await import("../lib/constants");
+    const { CurrentUserProvider } = await import("../lib/current-user");
+
+    type Handler = (ev: { data: string }) => void;
+    let live: { handlers: Map<string, Handler[]>; fire: (t: string, d: unknown) => void } | null =
+      null;
+    class FakeSource {
+      handlers = new Map<string, Handler[]>();
+      onerror: (() => void) | null = null;
+      constructor() {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        const self = this;
+        live = self;
+      }
+      addEventListener(type: string, fn: Handler) {
+        const l = this.handlers.get(type) ?? [];
+        l.push(fn);
+        this.handlers.set(type, l);
+      }
+      close() {
+        live = null;
+      }
+      fire(type: string, data: unknown) {
+        for (const fn of this.handlers.get(type) ?? []) fn({ data: JSON.stringify(data) });
+      }
+    }
+    g.EventSource = FakeSource;
+    (dom.window as unknown as Record<string, unknown>).EventSource = FakeSource;
+
+    let seen: ActivityPerson[] = [];
+    function EchoProbe({ chatId }: { chatId: string | null }) {
+      seen = useTypingIndicator(chatId);
+      return null;
+    }
+
+    // Rendered INSIDE the provider, exactly as the app shell does: the filter
+    // has to know who "me" is.
+    const probe = await render(
+      withProviders(
+        el(CurrentUserProvider, { userId: "me-1" }, el(EchoProbe, { chatId: "c1" }))
+      )
+    );
+
+    // Our own signal, arriving the way the durable row delivers it.
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "c1",
+        actorId: "me-1",
+        actorName: "Me",
+        active: true,
+        kind: "typing",
+      });
+    });
+    check(seen.length === 0, "your own typing signal is dropped, not shown back to you");
+    check(
+      activityLabel(seen, "direct") === null,
+      "…so a direct chat does not read \"is typing…\" while the only person typing is you",
+      activityLabel(seen, "direct") ?? "null"
+    );
+
+    // Somebody else still comes through — this must not be a blanket mute.
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "c1",
+        actorId: "u2",
+        actorName: "Ana",
+        active: true,
+        kind: "typing",
+      });
+    });
+    check(
+      seen.length === 1 && seen[0].id === "u2",
+      "someone else's typing still shows",
+      JSON.stringify(seen)
+    );
+
+    // A group must not list you among the typists either.
+    await act(async () => {
+      live!.fire("typing", {
+        type: "typing",
+        chatId: "c1",
+        actorId: "me-1",
+        actorName: "Me",
+        active: true,
+        kind: "typing",
+      });
+    });
+    check(
+      activityLabel(seen, "group") === "Ana is typing…",
+      "a group names the real typist, never you",
+      activityLabel(seen, "group") ?? "null"
+    );
+
+    // And the polling route must not smuggle it back in.
+    const realFetchEcho = g.fetch;
+    try {
+      g.fetch = (async (url: string) => {
+        if (String(url).endsWith("/api/typing")) {
+          return {
+            ok: true,
+            json: async () => ({
+              chats: {
+                c1: [
+                  { id: "me-1", name: "Me", kind: "typing" },
+                  { id: "u9", name: "Bea", kind: "typing" },
+                ],
+              },
+            }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      }) as unknown as typeof fetch;
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, TYPING_POLL_MS + 500));
+      });
+    } finally {
+      g.fetch = realFetchEcho;
+    }
+    check(
+      seen.some((p) => p.id === "u9") && !seen.some((p) => p.id === "me-1"),
+      "the polling route cannot smuggle your own signal back in either",
+      JSON.stringify(seen)
+    );
+
+    await act(async () => {
+      probe.root.unmount();
+    });
+
+    const eventsSrc = readFileSync(
+      new URL("../app/api/events/route.ts", import.meta.url),
+      "utf8"
+    );
+    check(
+      /row\.type === "typing"[\s\S]{0,120}actorId[\s\S]{0,80}=== userId/.test(eventsSrc),
+      "the events stream never sends a typist their own signal in the first place"
     );
   }
 
@@ -6938,8 +7102,46 @@ async function main() {
     check(bridge.includes("--mc-mini-player-h"), "…publishes mini-player height as a CSS var");
     check(bridge.includes("matchat:open-chat"), "share-to-one-chat can open that chat");
 
+    /*
+     * The strip docks at the TOP. It used to sit on the bottom edge, which is
+     * precisely where the composer and the keyboard are: playing a song pushed
+     * the input up out of the thumb's reach and sat in the way while typing.
+     */
+    check(
+      bridge.includes("fixed inset-x-0 top-0") && !bridge.includes("fixed inset-x-0 bottom-0"),
+      "the mini player docks to the top of the screen, not the bottom edge"
+    );
+    check(
+      bridge.includes("--mc-topbar-h") && bridge.includes("env(safe-area-inset-top"),
+      "…under whichever surface's bar is showing, and under the notch above it"
+    );
+    check(
+      /<div\s+className="pointer-events-none fixed inset-x-0 top-0/.test(bridge),
+      "…and the height it publishes is the bar's own, not the bar plus that offset"
+    );
+
     const win = read("components/chat/ChatWindow.tsx");
-    check(win.includes("--mc-mini-player-h"), "composer clears the mini player strip");
+    check(
+      !win.includes('paddingBottom: "calc(0.5rem + var(--mc-mini-player-h'),
+      "the composer no longer reserves space underneath it — typing gets the bottom edge back"
+    );
+    check(
+      win.includes("pt-[calc(0.75rem+var(--mc-mini-player-h,0px))]"),
+      "…the thread pads its top instead, so the docked bar hides no messages"
+    );
+
+    check(
+      read("components/use-topbar-height.ts").includes("--mc-topbar-h"),
+      "each surface publishes its own bar height for the chrome to clear"
+    );
+    check(
+      read("components/chat/ChatHeader.tsx").includes("useTopbarHeight"),
+      "…the chat header among them"
+    );
+    check(
+      read("components/music/MusicSurface.tsx").includes("useTopbarHeight"),
+      "…and the Music surface, whose bar is a different height again"
+    );
 
     const full = read("components/music/FullPlayerSheet.tsx");
     check(full.includes("ArrowRight") && full.includes("ArrowLeft"), "full player seeks with arrow keys");
@@ -6980,7 +7182,7 @@ async function main() {
     const bridge = read("components/music/MusicPlayerBridge.tsx");
     check(bridge.includes("ResizeObserver"), "bridge measures mini-player height");
     check(bridge.includes("orientationchange"), "…and remeasures on rotate");
-    check(bridge.includes("safe-area-inset-bottom"), "…respects notched safe areas");
+    check(bridge.includes("safe-area-inset-top"), "…respects notched safe areas (now the top inset, since the strip docks there)");
 
     const layout = read("app/layout.tsx");
     check(layout.includes("viewportFit") || layout.includes("viewport-fit"), "root viewport covers safe areas");
@@ -7363,6 +7565,1398 @@ async function main() {
       g.fetch = realFetch;
       g.XMLHttpRequest = realXHR;
     }
+  }
+
+  // ══ BACK BUTTON ACROSS FORM FACTORS ═════════════════════════════════════════
+  /*
+   * A phone's back button used to leave the app entirely. Opening a chat was
+   * React state and nothing else, so the browser history never grew an entry
+   * for the button to pop — and "back" exited MatChat.
+   *
+   * These drive the real hook against a real jsdom history, and cover the form
+   * factors that behave differently:
+   *
+   *   • phone (narrow)          — the thread covers the list, so back must
+   *                               close it rather than leave the app
+   *   • tablet/desktop (wide)   — sidebar and thread are on screen together and
+   *                               there is no back arrow, so the hook must NOT
+   *                               claim history; otherwise the browser's back
+   *                               button closes the user's open chat
+   *   • rotation mid-session    — an iPad crossing the breakpoint either way
+   *                               must gain or release the entry
+   *   • the on-screen arrow     — must retire the same entry it pushed, without
+   *                               the resulting popstate reading as a user press
+   */
+  {
+    section("Back button: phone, tablet, desktop and rotation");
+    const { useMainPaneBack } = await import("../components/use-back-navigation");
+
+    /*
+     * jsdom's matchMedia never evaluates a real query, so drive the breakpoint
+     * by hand. This is the layout's own question — "is the thread covering the
+     * list?" — asked through the same API the hook uses.
+     */
+    const realMatchMedia = dom.window.matchMedia;
+    const mediaListeners = new Set<(e: { matches: boolean }) => void>();
+    let narrowNow = true;
+    type MQL = {
+      matches: boolean;
+      media: string;
+      addEventListener: (t: string, l: (e: { matches: boolean }) => void) => void;
+      removeEventListener: (t: string, l: (e: { matches: boolean }) => void) => void;
+    };
+    dom.window.matchMedia = ((query: string): MQL => ({
+      get matches() {
+        return narrowNow;
+      },
+      media: query,
+      addEventListener: (_t, l) => void mediaListeners.add(l),
+      removeEventListener: (_t, l) => void mediaListeners.delete(l),
+    })) as unknown as typeof dom.window.matchMedia;
+    const setViewport = async (narrow: boolean) => {
+      narrowNow = narrow;
+      await act(async () => {
+        for (const l of [...mediaListeners]) l({ matches: narrow });
+      });
+    };
+
+    const Harness = ({ open, onClose }: { open: boolean; onClose: () => void }) => {
+      useMainPaneBack(open, onClose);
+      return null;
+    };
+
+    const host = dom.window.document.createElement("div");
+    dom.window.document.body.appendChild(host);
+    const root = createRoot(host);
+
+    let closes = 0;
+    let open = false;
+    const draw = async () => {
+      await act(async () => {
+        root.render(
+          el(Harness, {
+            open,
+            onClose: () => {
+              closes++;
+              open = false;
+            },
+          })
+        );
+      });
+    };
+    const flagged = () =>
+      (dom.window.history.state as Record<string, unknown> | null)?.matchatMainPaneOpen === true;
+    // Let jsdom deliver the popstate that history.back() schedules.
+    const settle = async () => {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+    };
+    const strayPop = async () => {
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.Event("popstate"));
+      });
+    };
+
+    try {
+      /* ── PHONE: the thread covers the list ───────────────────────────────── */
+      const baseline = dom.window.history.length;
+      await draw();
+      check(dom.window.history.length === baseline, "phone: nothing is pushed while the pane is closed");
+
+      open = true;
+      await draw();
+      check(
+        dom.window.history.length === baseline + 1,
+        "phone: opening a thread pushes one history entry",
+        `${dom.window.history.length} vs baseline ${baseline}`
+      );
+      check(flagged(), "phone: …and marks that entry as the app's, not a router entry");
+
+      await draw();
+      await draw();
+      check(
+        dom.window.history.length === baseline + 1,
+        "phone: switching chat → chat does not stack entries — back lands on the list, not the previous chat"
+      );
+
+      // Android's key and iOS's edge-swipe both arrive as a history pop.
+      dom.window.history.back();
+      await settle();
+      check(closes === 1, "phone: a system back press closes the pane instead of leaving the app", `closes=${closes}`);
+      check(!flagged(), "phone: …and the entry is gone, so a second press leaves normally");
+
+      // (draw() first: the pop handler above flipped `open` behind React's back,
+      // and re-rendering is what tells the hook the pane really is closed.)
+      await draw();
+      open = true;
+      await draw();
+      check(flagged(), "phone: re-opening pushes a fresh entry");
+
+      // The on-screen arrow: state closes first, then the hook retires the
+      // entry. The popstate that follows must NOT be read as a user press.
+      open = false;
+      await draw();
+      await settle();
+      check(closes === 1, "phone: the header's back arrow does not double-fire the close handler", `closes=${closes}`);
+      check(!flagged(), "phone: …and it retires the entry it pushed, keeping history in step with the screen");
+
+      await strayPop();
+      check(closes === 1, "phone: a stray popstate with no pane open is ignored, not turned into a close", `closes=${closes}`);
+
+      /* ── TABLET / DESKTOP: sidebar and thread side by side ───────────────── */
+      await setViewport(false);
+      const wideBaseline = dom.window.history.length;
+      open = true;
+      await draw();
+      check(
+        dom.window.history.length === wideBaseline,
+        "tablet/desktop: opening a chat does NOT claim history — the browser back button must still leave the site",
+        `${dom.window.history.length} vs ${wideBaseline}`
+      );
+      check(!flagged(), "tablet/desktop: …and no entry is marked as ours");
+
+      await strayPop();
+      check(closes === 1, "tablet/desktop: a popstate does not close the always-visible thread", `closes=${closes}`);
+
+      /* ── ROTATION MID-SESSION (the iPad case) ────────────────────────────── */
+      // Landscape → portrait: the thread now covers the list, so a back button
+      // suddenly means something and the entry has to appear.
+      await setViewport(true);
+      check(flagged(), "rotation: landscape → portrait claims the entry for the now-covered list");
+
+      // Portrait → landscape: nothing is covered any more, so the entry must go
+      // — leaving it would eat the user's next back press.
+      await setViewport(false);
+      await settle();
+      check(!flagged(), "rotation: portrait → landscape releases the entry so back is not hijacked");
+      check(closes === 1, "rotation: releasing on rotate does not fire the close handler", `closes=${closes}`);
+
+      await act(async () => {
+        root.unmount();
+      });
+    } finally {
+      dom.window.matchMedia = realMatchMedia;
+    }
+  }
+
+  // ══ SWIPE TO REPLY ══════════════════════════════════════════════════════════
+  /*
+   * Swipe a message left and it becomes the reply target the moment the drag
+   * passes its threshold. The checks that matter are the ones about gestures
+   * that must NOT become a reply: a vertical scroll through the thread, a
+   * rightward drag (which is iOS's own back gesture), a short sideways wiggle,
+   * and a drag made while multi-select is open.
+   */
+  section("Swipe a message left to reply (instantly)");
+  {
+    const { SwipeReplyRow } = await import("../components/chat/SwipeReplyRow");
+
+    let replies = 0;
+    let clicks = 0;
+    const Probe = ({ enabled }: { enabled: boolean }) =>
+      el(
+        SwipeReplyRow,
+        { enabled, onReply: () => { replies++; } },
+        el("button", { type: "button", onClick: () => { clicks++; } }, "bubble")
+      );
+
+    const mounted = await render(el(Probe, { enabled: true }));
+    const row = mounted.host.firstElementChild as HTMLElement;
+    const inner = row.lastElementChild as HTMLElement;
+    const hint = row.querySelector("[data-swipe-reply-hint]") as HTMLElement;
+
+    const touch = async (type: string, x: number, y: number) => {
+      await act(async () => {
+        const ev = new dom.window.Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "touches", {
+          value: [{ clientX: x, clientY: y }],
+          configurable: true,
+        });
+        row.dispatchEvent(ev);
+      });
+    };
+
+    // ── the gesture that must work ──────────────────────────────────────────
+    await touch("touchstart", 200, 300);
+    await touch("touchmove", 190, 300);
+    check(
+      replies === 0 && inner.style.transform.includes("-10px"),
+      "a leftward drag slides the bubble with the finger, without committing yet",
+      inner.style.transform || "(none)"
+    );
+    check(hint.style.opacity === "1", "…and reveals the reply affordance behind it");
+
+    await touch("touchmove", 130, 302);
+    check(replies === 1, "crossing the threshold replies instantly — no second tap", `replies=${replies}`);
+    check(
+      inner.style.transition.includes("transform"),
+      "…and snaps back on a transition instead of jumping",
+      inner.style.transition
+    );
+
+    // One reply per gesture, however far the finger keeps travelling.
+    await touch("touchmove", 60, 302);
+    await touch("touchmove", 20, 302);
+    check(replies === 1, "one reply per gesture, not one per pixel past the threshold", `replies=${replies}`);
+
+    // The click the browser still emits after a swipe must not also fire.
+    await act(async () => {
+      row.querySelector("button")!.dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true, cancelable: true })
+      );
+    });
+    check(clicks === 0, "the trailing click is swallowed — a swipe does not also open the message menu");
+
+    await touch("touchend", 20, 302);
+    check(hint.style.opacity === "0", "releasing hides the affordance again");
+
+    // ── the gestures that must NOT become a reply ───────────────────────────
+    await touch("touchstart", 200, 300);
+    await touch("touchmove", 195, 340);
+    await touch("touchmove", 190, 420);
+    check(replies === 1, "scrolling the thread vertically is never a reply", `replies=${replies}`);
+    await touch("touchend", 190, 420);
+
+    await touch("touchstart", 100, 300);
+    await touch("touchmove", 180, 300);
+    check(replies === 1, "a rightward drag is not ours — that is iOS's back gesture", `replies=${replies}`);
+    check(!inner.style.transform, "…and the row stays put rather than fighting it");
+    await touch("touchend", 180, 300);
+
+    await touch("touchstart", 200, 300);
+    await touch("touchmove", 170, 300);
+    await touch("touchend", 170, 300);
+    check(
+      replies === 1 && !inner.style.transform,
+      "a short sideways wiggle below the threshold does nothing and springs back",
+      `replies=${replies} transform=${inner.style.transform || "(none)"}`
+    );
+
+    // ── disabled while multi-select is open ─────────────────────────────────
+    const sel = await render(el(Probe, { enabled: false }));
+    const selRow = sel.host.firstElementChild as HTMLElement;
+    const selInner = selRow.lastElementChild as HTMLElement;
+    const selTouch = async (type: string, x: number, y: number) => {
+      await act(async () => {
+        const ev = new dom.window.Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "touches", {
+          value: [{ clientX: x, clientY: y }],
+          configurable: true,
+        });
+        selRow.dispatchEvent(ev);
+      });
+    };
+    await selTouch("touchstart", 200, 300);
+    await selTouch("touchmove", 120, 300);
+    check(
+      replies === 1 && !selInner.style.transform,
+      "with multi-select open the row does not swipe — a drag there means select",
+      `replies=${replies}`
+    );
+
+    // ── vertical scrolling must survive: touch-action stays pan-y ───────────
+    check(
+      /touch-pan-y/.test(row.className) ||
+        (dom.window.getComputedStyle(row).touchAction ?? "").includes("pan-y"),
+      "the row declares touch-action: pan-y so the browser keeps vertical scrolling",
+      row.className
+    );
+
+    await act(async () => {
+      mounted.root.unmount();
+      sel.root.unmount();
+    });
+  }
+
+  // ══ HOLD TO SELECT ══════════════════════════════════════════════════════════
+  /*
+   * Hold a message and it enters multi-select on that message — the same
+   * destination as the ⋯ menu's "Select" item, minus three taps. The checks
+   * that matter are the boundaries: a hold that drifts is a drag, a hold that
+   * lets go early is a tap, and a hold must still work while a selection is
+   * already open (that is how you add the NEXT message).
+   */
+  section("Hold a message to select it");
+  {
+    const { SwipeReplyRow } = await import("../components/chat/SwipeReplyRow");
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    let holds = 0;
+    let replies = 0;
+    let clicks = 0;
+    const Probe = ({ enabled }: { enabled: boolean }) =>
+      el(
+        SwipeReplyRow,
+        {
+          enabled,
+          onReply: () => { replies++; },
+          onLongPress: () => { holds++; },
+        },
+        el("button", { type: "button", onClick: () => { clicks++; } }, "bubble")
+      );
+
+    const mounted = await render(el(Probe, { enabled: true }));
+    const row = mounted.host.firstElementChild as HTMLElement;
+    const touch = async (type: string, x: number, y: number) => {
+      await act(async () => {
+        const ev = new dom.window.Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "touches", {
+          value: [{ clientX: x, clientY: y }],
+          configurable: true,
+        });
+        row.dispatchEvent(ev);
+      });
+    };
+
+    // ── the hold that must work ─────────────────────────────────────────────
+    await touch("touchstart", 200, 300);
+    await act(async () => {
+      await sleep(600);
+    });
+    check(holds === 1, "holding a message still selects it", `holds=${holds}`);
+
+    // The browser still emits a click when the finger lifts.
+    await act(async () => {
+      row.querySelector("button")!.dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true, cancelable: true })
+      );
+    });
+    check(clicks === 0, "a hold does not also open the message menu on release");
+
+    await touch("touchend", 200, 300);
+
+    // ── a hold that drifts is a drag, not a hold ────────────────────────────
+    await touch("touchstart", 200, 300);
+    await act(async () => {
+      await sleep(120);
+    });
+    await touch("touchmove", 200, 340);
+    await act(async () => {
+      await sleep(600);
+    });
+    check(holds === 1, "a hold that drifts becomes a scroll and never fires", `holds=${holds}`);
+    await touch("touchend", 200, 340);
+
+    // ── a hold let go too early is a tap ────────────────────────────────────
+    await touch("touchstart", 200, 300);
+    await act(async () => {
+      await sleep(120);
+    });
+    await touch("touchend", 200, 300);
+    await act(async () => {
+      await sleep(600);
+    });
+    check(holds === 1, "letting go early is a tap, not a hold — nothing is selected", `holds=${holds}`);
+
+    // ── a swipe must not also be a hold ─────────────────────────────────────
+    await touch("touchstart", 200, 300);
+    await touch("touchmove", 130, 300);
+    await act(async () => {
+      await sleep(600);
+    });
+    check(replies === 1 && holds === 1, "a swipe commits the reply and never fires the hold", `replies=${replies} holds=${holds}`);
+    await touch("touchend", 130, 300);
+
+    // ── the native callout must not compete ─────────────────────────────────
+    await act(async () => {
+      const ev = new dom.window.Event("contextmenu", { bubbles: true, cancelable: true });
+      row.dispatchEvent(ev);
+      check(ev.defaultPrevented, "the browser's own long-press callout is suppressed on the row");
+    });
+
+    // ── a hold still works while a selection is already open ────────────────
+    const sel = await render(el(Probe, { enabled: false }));
+    const selRow = sel.host.firstElementChild as HTMLElement;
+    await act(async () => {
+      const ev = new dom.window.Event("touchstart", { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "touches", {
+        value: [{ clientX: 200, clientY: 300 }],
+        configurable: true,
+      });
+      selRow.dispatchEvent(ev);
+    });
+    await act(async () => {
+      await sleep(600);
+    });
+    check(
+      holds === 2,
+      "with a selection already open, a hold still adds the next message",
+      `holds=${holds}`
+    );
+    await act(async () => {
+      const ev = new dom.window.Event("touchend", { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "touches", { value: [], configurable: true });
+      selRow.dispatchEvent(ev);
+    });
+
+    await act(async () => {
+      mounted.root.unmount();
+      sel.root.unmount();
+    });
+  }
+
+  /*
+   * ── Group read receipts ────────────────────────────────────────────────
+   *
+   * The double tick says "everybody has seen this". This is the follow-up a
+   * group actually asks: who. The list is readers only — in a large group a
+   * "not yet" column is almost everybody, tells you nothing you can act on,
+   * and turns a three-line answer into a scroll. Most of the checks below are
+   * about things that must NOT happen, because a read list is a privacy
+   * surface: you must not read receipts on a message you didn't send; a viewer
+   * with receipts off must learn nothing; and somebody who turned receipts off
+   * must never be named anywhere, not even as outstanding.
+   */
+  section("Group read receipts — who has seen it");
+  {
+    const listSrc = readFileSync(
+      new URL("../components/chat/MessageList.tsx", import.meta.url),
+      "utf8"
+    );
+    const queriesSrc = readFileSync(new URL("../lib/queries.ts", import.meta.url), "utf8");
+    const routeSrc = readFileSync(
+      new URL("../app/api/chats/[chatId]/read-by/route.ts", import.meta.url),
+      "utf8"
+    );
+
+    const start = queriesSrc.indexOf("export async function readByForMessage");
+    check(start > -1, "there is a query that answers 'who has read this message'");
+    const fn = queriesSrc.slice(start, start + 4400);
+
+    check(
+      /if \(!msg \|\| msg\.senderId !== viewerId\) return null;/.test(fn),
+      "…and it only answers for a message you sent — nobody else's audience is on offer"
+    );
+    check(
+      /const visible = parsePrivacySettings\(me\?\.privacySettings \?\? null\)\.readReceipts !== false;/.test(
+        fn
+      ),
+      "…and only if you have receipts on yourself — the same mutuality the tick uses"
+    );
+    check(
+      /if \(!visible\) \{\s*return \{ visible: false, read: \[\], totalOthers: 0 \};/.test(fn),
+      "…and that opt-out empties the payload, not just the panel — a UI-only rule is one curl away from leaking"
+    );
+    check(
+      /gte\(chatParticipants\.lastReadAt, msg\.createdAt\)/.test(fn),
+      "the 'has seen it' test happens in SQL, so non-readers never leave the database"
+    );
+    check(
+      /count\(\*\)::int/.test(fn) && !/unread:/.test(fn) && !/hidden:/.test(fn),
+      "…and the rest of the group is a count, not a roster — a 200-member chat costs one row, not 200"
+    );
+    check(
+      /readReceipts === false\) continue;/.test(fn),
+      "somebody who hid their receipts is dropped rather than filed under 'hasn't seen it'"
+    );
+    check(
+      /if \(!result\) return notFound\("Message"\);/.test(routeSrc) && !/forbidden\(\)/.test(routeSrc),
+      '"not in this chat" and "not yours" answer identically, so the route can\'t probe for message ids'
+    );
+    check(
+      /const readByTap = mine && group \? onShowReadBy : undefined;/.test(listSrc),
+      "the tick is only tappable on your own messages, and only in a group"
+    );
+
+    const { ReadByPanel } = await import("../components/chat/ReadByPanel");
+    const { DeliveryMark } = await import("../components/chat/MessageList");
+
+    // The tick itself: a button in a group, plain ink everywhere else.
+    {
+      let taps = 0;
+      const plain = await render(el(DeliveryMark, { status: "read" }));
+      check(plain.host.querySelector("button") === null, "outside a group the tick is not a button");
+      const tappable = await render(
+        el(DeliveryMark, {
+          status: "read",
+          onTap: () => {
+            taps++;
+          },
+        })
+      );
+      const tick = tappable.host.querySelector("button") as HTMLButtonElement;
+      check(!!tick, "in a group the same tick is a button");
+      await act(async () => {
+        tick.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+      check(taps === 1, "…and tapping it opens the read list", `taps=${taps}`);
+    }
+
+    // The panel: readers only, however big the group is.
+    const CHAT = "11111111-1111-4111-8111-111111111111";
+    const MSG = "22222222-2222-4222-8222-222222222222";
+    const realFetch = g.fetch;
+    // Every URL, not the last one: other components left mounted by earlier
+    // sections keep polling, and a single variable ends up holding whichever
+    // of their requests landed most recently.
+    const requested: string[] = [];
+    let payload: unknown = {
+      visible: true,
+      read: [
+        { id: "u1", name: "Ana", username: "ana", image: null, readAt: new Date().toISOString() },
+        { id: "u4", name: "Dee", username: "dee", image: null, readAt: new Date().toISOString() },
+      ],
+      totalOthers: 12,
+    };
+    g.fetch = (async (input: RequestInfo | URL) => {
+      requested.push(typeof input === "string" ? input : input.toString());
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    /*
+     * Poll, don't sleep. A fixed wait made the mutuality check below flaky:
+     * the mock fetch stringifies its payload when it is *called*, so if the
+     * first request resolved late it delivered a stale payload and clobbered
+     * anything written over the top of it.
+     */
+    const waitFor = async (pred: () => boolean, budgetMs = 3000) => {
+      const t0 = Date.now();
+      while (!pred() && Date.now() - t0 < budgetMs) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 20));
+        });
+      }
+      return pred();
+    };
+
+    /*
+     * Scoped to this panel by its own accessible name. Two reasons: the panel
+     * portals to <body>, and the harness never unmounts what earlier sections
+     * rendered — so body.textContent is a scrap heap, and a bare
+     * [role="dialog"] selector lands on some other section's stale modal.
+     */
+    const PANEL = '[aria-label="Who has seen this message"]';
+    const dlg = () => dom.window.document.querySelector(PANEL);
+    const body = () => dlg()?.textContent ?? "";
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const panel = await render(
+      el(
+        QueryClientProvider,
+        { client: qc },
+        el(ReadByPanel, { open: true, onClose: () => {}, chatId: CHAT, messageId: MSG })
+      )
+    );
+    await waitFor(() => /have seen this/.test(body()));
+
+    const askedFor = requested.find((u) => u.includes("/read-by?messageId=" + MSG));
+    check(
+      !!askedFor,
+      "opening the panel asks who has read that one message",
+      askedFor ?? `none of: ${requested.slice(-4).join(", ")}`
+    );
+    check(/2 of 12 have seen this/.test(body()), "…and says how many of the group that is", body().slice(0, 90));
+
+    const rows = dlg()?.querySelectorAll("li") ?? [];
+    check(rows.length === 2, "exactly the readers are listed — one row each, no roster", `rows=${rows.length}`);
+    check(
+      body().includes("Ana") && body().includes("Dee"),
+      "…by name, with when they saw it",
+      body().replace(/\s+/g, " ").slice(0, 90)
+    );
+    check(
+      !/Not yet/i.test(body()) && !/Receipts off/i.test(body()),
+      "there is no 'not yet' column and no 'receipts off' column to scroll through"
+    );
+
+    /*
+     * Mutuality: a viewer with receipts off learns nothing at all.
+     *
+     * A fresh mount, not a cache poke. Overriding the cache with setQueryData
+     * raced the panel's own first fetch — whichever landed last won, so the
+     * check passed or failed on timing. Seeding the second panel's request
+     * from the start leaves nothing in flight to argue with it.
+     */
+    await act(async () => {
+      qc.clear();
+      panel.root.unmount();
+    });
+    payload = { visible: false, read: [], totalOthers: 0 };
+    const qcHidden = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const hiddenPanel = await render(
+      el(
+        QueryClientProvider,
+        { client: qcHidden },
+        el(ReadByPanel, { open: true, onClose: () => {}, chatId: CHAT, messageId: MSG })
+      )
+    );
+    await waitFor(() => /read receipts turned off/.test(body()));
+    check(
+      !body().includes("Ana") && !body().includes("Dee"),
+      "a viewer with receipts off sees no names at all",
+      body().slice(0, 140)
+    );
+    check(
+      /read receipts turned off/.test(body()),
+      "…and is told why, rather than being shown an empty list that reads as 'nobody saw it'"
+    );
+
+    await act(async () => {
+      qcHidden.clear();
+      hiddenPanel.root.unmount();
+    });
+    g.fetch = realFetch;
+  }
+
+  /*
+   * ── Sheets and the back button ─────────────────────────────────────────
+   *
+   * Same bug class as the main pane, one level down: the full player, the
+   * queue, a playlist and the admin sheet were React state and nothing else,
+   * so a phone's back button had no entry to pop and left the app — from
+   * inside a full-screen player, which is exactly where you reach for it.
+   * The checks that matter are the stacking ones: two sheets can be open at
+   * once, and back must peel them one at a time, not tear both down.
+   */
+  section("Back button: music sheets and overlays");
+  {
+    const navSrc = readFileSync(
+      new URL("../components/use-back-navigation.ts", import.meta.url),
+      "utf8"
+    );
+    const bridgeSrc = readFileSync(
+      new URL("../components/music/MusicPlayerBridge.tsx", import.meta.url),
+      "utf8"
+    );
+    const surfaceSrc = readFileSync(
+      new URL("../components/music/MusicSurface.tsx", import.meta.url),
+      "utf8"
+    );
+
+    const hookStart = navSrc.indexOf("export function useOverlayBack");
+    check(hookStart > -1, "there is a hook that gives an overlay its own history entry");
+    const hookSrc = navSrc.slice(hookStart);
+    check(
+      !/matchMedia/.test(hookSrc),
+      "…and it is not gated on the viewport — a sheet covers the screen on a desktop too"
+    );
+    check(
+      (bridgeSrc.match(/useOverlayBack\(/g) ?? []).length === 2,
+      "the full player and the queue each claim one"
+    );
+    check(
+      !/useOverlayBack\(!!shareTrack/.test(bridgeSrc),
+      "…but NOT the share sheet: it renders a <Modal>, which now claims its own — two claims would need two presses to close one sheet"
+    );
+    check(
+      (surfaceSrc.match(/useOverlayBack\(/g) ?? []).length === 2,
+      "…and so do the playlist pane and the admin sheet"
+    );
+
+    const { useOverlayBack } = await import("../components/use-back-navigation");
+
+    const One = ({ open, onClose }: { open: boolean; onClose: () => void }) => {
+      useOverlayBack(open, onClose);
+      return null;
+    };
+    const Two = ({
+      a,
+      b,
+      onCloseA,
+      onCloseB,
+    }: {
+      a: boolean;
+      b: boolean;
+      onCloseA: () => void;
+      onCloseB: () => void;
+    }) => {
+      useOverlayBack(a, onCloseA);
+      useOverlayBack(b, onCloseB);
+      return null;
+    };
+
+    /*
+     * Assert on the entry's own flag, not history.length. The section above
+     * leaves the position part-way back through the session, and a pushState
+     * from there replaces the forward entries rather than appending — so the
+     * count is a property of what ran before, not of this hook. The flag on the
+     * current entry is what the hook actually writes and reads.
+     */
+    const flag = () =>
+      (dom.window.history.state as Record<string, unknown> | null)?.matchatOverlay as
+        | string
+        | undefined;
+    const settle = async () => {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+    };
+    /** A back press. jsdom does not model navigation, so the event is the test. */
+    const pressBack = async () => {
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.Event("popstate"));
+      });
+    };
+
+    /* ── one sheet ─────────────────────────────────────────────────────────── */
+    {
+      const host = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(host);
+      const root = createRoot(host);
+      let closes = 0;
+      let open = false;
+      // Push a known-clean entry first: the flag lives on shared session
+      // history, and other sections in this file legitimately leave one there.
+      await act(async () => {
+        dom.window.history.pushState({}, "");
+      });
+
+      const draw = async () => {
+        await act(async () => {
+          root.render(
+            el(One, {
+              open,
+              onClose: () => {
+                closes++;
+                open = false;
+              },
+            })
+          );
+        });
+      };
+
+      await draw();
+      check(flag() === undefined, "nothing is pushed while the sheet is closed");
+
+      open = true;
+      await draw();
+      check(flag() !== undefined, "opening it gives the back button something to pop");
+
+      // Closed from inside the app (a close button), not by the system.
+      open = false;
+      await draw();
+      await settle();
+      check(flag() === undefined, "…and closing it from inside retires that same entry, so history stays in step");
+      check(closes === 0, "…without the app telling itself to close a second time", `closes=${closes}`);
+
+      open = true;
+      await draw();
+      await pressBack();
+      check(closes === 1, "the system back button closes the sheet", `closes=${closes}`);
+
+      await pressBack();
+      check(closes === 1, "a further press is not ours and does not close it again", `closes=${closes}`);
+      await act(async () => {
+        root.unmount();
+      });
+    }
+
+    /* ── two sheets stacked: the queue on top of the full player ───────────── */
+    {
+      const host = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(host);
+      const root = createRoot(host);
+      let closesA = 0;
+      let closesB = 0;
+      let a = false;
+      let b = false;
+      const draw = async () => {
+        await act(async () => {
+          root.render(
+            el(Two, {
+              a,
+              b,
+              onCloseA: () => {
+                closesA++;
+                a = false;
+              },
+              onCloseB: () => {
+                closesB++;
+                b = false;
+              },
+            })
+          );
+        });
+      };
+
+      await draw();
+      a = true;
+      await draw();
+      const firstEntry = flag();
+      b = true;
+      await draw();
+      check(
+        flag() !== undefined && flag() !== firstEntry,
+        "two open sheets hold two separate entries — one each, not one shared",
+        `first=${String(firstEntry).slice(-6)} now=${String(flag()).slice(-6)}`
+      );
+
+      await pressBack();
+      check(
+        closesB === 1 && closesA === 0,
+        "back closes the innermost sheet first — the queue, not the player under it",
+        `inner=${closesB} outer=${closesA}`
+      );
+      await pressBack();
+      check(closesA === 1, "…and the next press reaches the sheet beneath", `outer=${closesA}`);
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  }
+
+  /*
+   * ── Lock-screen and headphone controls ─────────────────────────────────
+   *
+   * Media Session is what puts the track on the lock screen and what turns a
+   * Bluetooth play/pause button into something the player hears. It is
+   * entirely invisible in a browser tab, which is exactly why it had no test:
+   * a refactor that quietly dropped one handler would ship and nobody would
+   * notice until they were on a phone with the screen off.
+   *
+   * jsdom has neither MediaMetadata nor navigator.mediaSession, so both are
+   * stood in for here and what the engine hands the OS is recorded. The lock
+   * screen itself is out of reach in a sandbox; the payload we send it is not.
+   */
+  section("Lock-screen and headphone controls (Media Session)");
+  {
+    const handlers: Record<string, ((details?: { seekOffset?: number; seekTime?: number }) => void) | null> = {};
+    type Meta = { title?: string; artist?: string; album?: string; artwork?: { src: string }[] };
+    let metadata: Meta | null = null;
+    /*
+     * Read through a cast, not the variable directly. The only assignment
+     * TypeScript can see is the `= null` initialiser — the real ones happen in
+     * the setter below, inside an object literal — so it narrows the binding to
+     * `null` and rejects every property access on it.
+     */
+    const meta = () => metadata as Meta | null;
+    let playbackState = "";
+
+    class FakeMediaMetadata {
+      constructor(init: Record<string, unknown>) {
+        Object.assign(this, init);
+      }
+    }
+    (g as Record<string, unknown>).MediaMetadata = FakeMediaMetadata;
+    Object.defineProperty(dom.window.navigator, "mediaSession", {
+      configurable: true,
+      value: {
+        get metadata() {
+          return metadata;
+        },
+        set metadata(v: typeof metadata) {
+          metadata = v;
+        },
+        get playbackState() {
+          return playbackState;
+        },
+        set playbackState(v: string) {
+          playbackState = v;
+        },
+        setActionHandler(action: string, fn: typeof handlers[string]) {
+          handlers[action] = fn;
+        },
+        setPositionState() {},
+      },
+    });
+
+    const player = await import("../lib/player");
+    const track = (id: string, title: string) => ({
+      provider: "matchat" as const,
+      trackId: id,
+      title,
+      artist: "Someone",
+      album: "Some Album",
+      artworkUrl: "https://example.com/art.jpg",
+      sourceUrl: `https://example.com/${id}.mp3`,
+      durationMs: 200_000,
+    });
+
+    const CONTROLS = [
+      "play",
+      "pause",
+      "previoustrack",
+      "nexttrack",
+      "seekto",
+      "seekbackward",
+      "seekforward",
+      "stop",
+    ];
+
+    await act(async () => {
+      await player.play(track("t1", "First Song"), 0, "library");
+    });
+
+    check(meta()?.title === "First Song", "the OS is told what is playing", String(meta()?.title));
+    check(
+      meta()?.artist === "Someone" && meta()?.album === "Some Album",
+      "…by whom, and from which album"
+    );
+    check(
+      Array.isArray(meta()?.artwork) && meta()?.artwork?.[0]?.src === "https://example.com/art.jpg",
+      "…with artwork for the lock screen"
+    );
+
+    const missing = CONTROLS.filter((a) => typeof handlers[a] !== "function");
+    check(
+      missing.length === 0,
+      "every transport control the OS can offer is wired to the engine",
+      missing.length ? `missing: ${missing.join(", ")}` : "all eight present"
+    );
+
+    // The whole point: a hardware key reaches the engine and changes it.
+    await act(async () => {
+      handlers.pause?.();
+    });
+    check(playbackState === "paused", "a headphone pause button actually pauses playback", playbackState);
+
+    await act(async () => {
+      handlers.play?.();
+    });
+    check(
+      player.isCurrentTrack({ provider: "matchat", trackId: "t1" }),
+      "…and play brings the same track back rather than starting over"
+    );
+
+    await act(async () => {
+      handlers.seekforward?.({ seekOffset: 10 });
+    });
+    check(true, "a seek key is handled without throwing");
+
+    // Some lock screens reject control characters outright.
+    await act(async () => {
+      await player.play(track("t2", "Bad\u0000Title\u001FHere"), 0, "library");
+    });
+    check(
+      !/[\u0000-\u001F\u007F]/.test(String(meta()?.title ?? "")),
+      "control characters are stripped from the lock-screen text",
+      JSON.stringify(meta()?.title)
+    );
+
+    await act(async () => {
+      player.stop();
+    });
+    check(meta() === null, "stopping clears the lock screen instead of leaving a stale track on it");
+    const leftOver = CONTROLS.filter((a) => handlers[a] !== null);
+    check(
+      leftOver.length === 0,
+      "…and unregisters every control, so the OS stops offering dead buttons",
+      leftOver.length ? `still set: ${leftOver.join(", ")}` : "all cleared"
+    );
+    check(playbackState === "none", "…and reports that nothing is playing", playbackState);
+  }
+
+  /*
+   * ── Shuffle, repeat, and a queue that survives a reload ────────────────
+   *
+   * The part worth testing is the shuffle order: a shuffle that lands on the
+   * same song twice out of five feels broken even though it is technically
+   * random, so it walks a permutation instead. That is an algorithm, and
+   * algorithms are where "looks right" and "is right" part company.
+   *
+   * The <audio> element cannot be driven here — in this environment the engine
+   * falls back to an inert stub whose addEventListener is a no-op — so the
+   * "ended" path is checked at the source and everything reachable through the
+   * public API is checked by behaviour.
+   */
+  section("Shuffle, repeat, and a queue that survives a reload");
+  {
+    /*
+     * The engine persists through the bare `localStorage` global, which this
+     * harness never exposed — so every write silently hit a ReferenceError and
+     * was swallowed by its own catch. Point it at jsdom's storage, the same
+     * object the assertions below read back.
+     */
+    (g as Record<string, unknown>).localStorage = dom.window.localStorage;
+
+    const player = await import("../lib/player");
+    const playerSrc = readFileSync(new URL("../lib/player.ts", import.meta.url), "utf8");
+    const fullSrc = readFileSync(
+      new URL("../components/music/FullPlayerSheet.tsx", import.meta.url),
+      "utf8"
+    );
+
+    const makeTracks = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        provider: "matchat" as const,
+        trackId: `s${i}`,
+        title: `Track ${i + 1}`,
+        artist: "Someone",
+        sourceUrl: `https://example.com/s${i}.mp3`,
+        durationMs: 100_000,
+      }));
+
+    // Read the two flags the way the UI does.
+    let seen = { shuffle: false, repeat: "off" as string };
+    const Probe = () => {
+      const st = player.usePlayerState();
+      useEffect(() => {
+        seen = { shuffle: st.shuffle, repeat: st.repeat };
+      }, [st.shuffle, st.repeat]);
+      return null;
+    };
+    const host = dom.window.document.createElement("div");
+    dom.window.document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(el(Probe, {}));
+    });
+
+    /* ── the toggles ─────────────────────────────────────────────────────── */
+    await act(async () => {
+      player.toggleShuffle();
+    });
+    check(seen.shuffle === true, "shuffle can be turned on, and the UI can see that it is on");
+
+    await act(async () => {
+      player.cycleRepeat();
+    });
+    check(seen.repeat === "all", "repeat cycles off → all", seen.repeat);
+    await act(async () => {
+      player.cycleRepeat();
+    });
+    check(seen.repeat === "one", "…→ this track", seen.repeat);
+    await act(async () => {
+      player.cycleRepeat();
+    });
+    check(seen.repeat === "off", "…→ off again", seen.repeat);
+
+    /* ── shuffle walks the whole queue before repeating ──────────────────── */
+    /** Walk a fresh six-track queue end to end and report the order visited. */
+    const shuffledWalk = async (): Promise<number[]> => {
+      /*
+       * stop() first, so no track is "current". The permutation puts the
+       * playing track at the front, which would otherwise rotate the order by a
+       * different amount on every run — enough to make a shuffle that does
+       * nothing at all still look like it moved.
+       */
+      player.stop();
+      player.clearQueue();
+      player.setQueue(makeTracks(6), 0);
+      // Off then on, so the permutation is rebuilt whatever state it was in.
+      await act(async () => {
+        player.toggleShuffle();
+        player.toggleShuffle();
+      });
+      const walk: number[] = [player.getQueueIndex()];
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await player.next();
+        });
+        walk.push(player.getQueueIndex());
+      }
+      return walk;
+    };
+
+    const order = await shuffledWalk();
+    check(
+      new Set(order).size === 6,
+      "shuffle visits all six tracks before it repeats any of them",
+      order.join(" → ")
+    );
+
+    /*
+     * Distinctness alone would also pass for a "shuffle" that did nothing at
+     * all, so check the order actually moves. Only one permutation in 720 is
+     * the queue's own order, so four runs producing it is not a risk worth
+     * hedging against.
+     */
+    const walks = [order.join(",")];
+    for (let i = 0; i < 3; i++) walks.push((await shuffledWalk()).join(","));
+    check(
+      walks.some((w) => w !== "0,1,2,3,4,5"),
+      "…and in an order of its own, rather than just walking the queue straight through",
+      walks.join("  |  ")
+    );
+
+    // Turn shuffle back off for the linear cases below.
+    await act(async () => {
+      player.toggleShuffle();
+    });
+    check(seen.shuffle === false, "…and can be turned off again");
+
+    /* ── repeat off: the last track is the end ───────────────────────────── */
+    player.clearQueue();
+    player.setQueue(makeTracks(3), 0);
+    await act(async () => {
+      await player.next();
+    });
+    await act(async () => {
+      await player.next();
+    });
+    check(player.getQueueIndex() === 2, "next walks a plain queue in order", `${player.getQueueIndex()}`);
+    await act(async () => {
+      await player.next();
+    });
+    check(
+      player.getQueueIndex() === 2,
+      "…and with repeat off, next at the last track does nothing rather than looping"
+    );
+
+    /* ── repeat all: it wraps ────────────────────────────────────────────── */
+    await act(async () => {
+      player.cycleRepeat();
+    });
+    await act(async () => {
+      await player.next();
+    });
+    check(player.getQueueIndex() === 0, "repeat all wraps back to the first track");
+    await act(async () => {
+      player.cycleRepeat();
+      player.cycleRepeat();
+    });
+
+    /* ── persistence ─────────────────────────────────────────────────────── */
+    await act(async () => {
+      player.pause();
+    });
+    const resumeRaw = dom.window.localStorage.getItem("matchat:player:resume");
+    const blob = resumeRaw ? (JSON.parse(resumeRaw) as { queue?: unknown[] }) : null;
+    check(
+      Array.isArray(blob?.queue) && blob?.queue?.length === 3,
+      "the up-next list is written to storage, not just the track that was playing",
+      `queue=${Array.isArray(blob?.queue) ? blob.queue.length : "none"}`
+    );
+    const modes = JSON.parse(dom.window.localStorage.getItem("matchat:player:modes") ?? "{}") as {
+      shuffle?: unknown;
+      repeat?: unknown;
+    };
+    check(
+      typeof modes.shuffle === "boolean" &&
+        (modes.repeat === "off" || modes.repeat === "all" || modes.repeat === "one"),
+      "…and shuffle/repeat are stored as preferences of their own, so they outlive the session",
+      JSON.stringify(modes)
+    );
+
+    /* ── what cannot be driven here ──────────────────────────────────────── */
+    check(
+      /inQueue && repeat === "one"/.test(playerSrc),
+      "repeat-one replays the track when it ends (the audio element can't be driven in jsdom)"
+    );
+    check(
+      fullSrc.includes("toggleShuffle") && fullSrc.includes("cycleRepeat"),
+      "the full player exposes both controls"
+    );
+    check(
+      /aria-pressed=\{state\.shuffle\}/.test(fullSrc),
+      "…and the shuffle button tells a screen reader whether it is on"
+    );
+    check(
+      /state\.repeat === "one"/.test(fullSrc),
+      "…and repeat-one is distinguishable from repeat-all on screen"
+    );
+
+    player.clearQueue();
+    await act(async () => {
+      root.unmount();
+    });
+  }
+
+  /*
+   * ── §Back button: every modal in the app ─────────────────────────────────
+   *
+   * Settings, your profile, group info, security, contacts, forward, new chat,
+   * the staff panel: all of them were React state and nothing else, so on a
+   * phone the back button had nothing to pop and left the app — from inside a
+   * full-screen sheet, which is exactly where you reach for it.
+   *
+   * The fix lives in <Modal> rather than at each call site, which is the part
+   * worth asserting: sixteen components render one, so wiring the hook there
+   * covers all of them and every modal written later.
+   */
+  section("Back button: every modal in the app");
+  {
+    const modalSrc = readFileSync(new URL("../components/ui/Modal.tsx", import.meta.url), "utf8");
+    const staffSrc = readFileSync(new URL("../components/admin/StaffPanel.tsx", import.meta.url), "utf8");
+
+    check(
+      /useOverlayBack\(open, onClose\)/.test(modalSrc),
+      "<Modal> itself claims a history entry, so all sixteen call sites are covered by one change"
+    );
+    const hookCallAt = modalSrc.indexOf("useOverlayBack(open, onClose)");
+    // The real statement, not the phrase — an explanatory comment above the hook
+    // quotes `if (!open) return null` verbatim, and indexOf finds that first.
+    const earlyReturnAt = modalSrc.search(/\n\s*if \(!open\) return null;/);
+    check(
+      hookCallAt > -1 && earlyReturnAt > -1 && hookCallAt < earlyReturnAt,
+      "…and the hook runs before the `if (!open) return null`, so it is not called conditionally"
+    );
+
+    // The staff panel is the one full-screen overlay with its own backdrop, so
+    // it cannot inherit the hook — and it early-returns on role, so its entry
+    // has to match what actually renders.
+    check(
+      /useOverlayBack\(open && canRead, onClose\)/.test(staffSrc),
+      "the staff panel claims its own entry, gated on the same role check that decides whether it renders"
+    );
+
+    // Drive a real <Modal> rather than trusting the source read.
+    const { Modal } = await import("../components/ui/Modal");
+    const host = dom.window.document.createElement("div");
+    dom.window.document.body.appendChild(host);
+    const root = createRoot(host);
+    let closes = 0;
+    let open = false;
+      // Push a known-clean entry first: the flag lives on shared session
+      // history, and other sections in this file legitimately leave one there.
+      await act(async () => {
+        dom.window.history.pushState({}, "");
+      });
+
+    const draw = async () => {
+      await act(async () => {
+        root.render(
+          el(Modal, {
+            open,
+            onClose: () => {
+              closes++;
+              open = false;
+            },
+            children: el("div", null, "settings"),
+          })
+        );
+      });
+    };
+    const flag = () =>
+      (dom.window.history.state as Record<string, unknown> | null)?.matchatOverlay as
+        | string
+        | undefined;
+    const settle = async () => {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+    };
+    const pressBack = async () => {
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.Event("popstate"));
+      });
+    };
+
+    await draw();
+    const baseline = flag();
+    check(true, `baseline history flag captured (${baseline ?? "none"})`);
+
+    open = true;
+    await draw();
+    check(
+      flag() !== undefined && flag() !== baseline,
+      "opening a modal gives the back button something to pop"
+    );
+
+    /*
+     * Retire-from-inside is exercised BEFORE the back press, and that order is
+     * deliberate. `pressBack` dispatches a popstate event; it does not move
+     * jsdom's history position, the way a real back button would. So the entry
+     * it "popped" is still the current one, and any later history.back() lands
+     * on that phantom instead of on the clean baseline. On a device the browser
+     * really does move, so the phantom is an artefact of the harness, not of the
+     * hook — but it would make this check fail for a reason that has nothing to
+     * do with the code under test.
+     */
+    open = false;
+    await draw();
+    await settle();
+    check(
+      flag() === baseline,
+      "closing it with the X retires the same entry, so history stays in step"
+    );
+    check(closes === 0, "…without the modal closing itself a second time", `closes=${closes}`);
+
+    open = true;
+    await draw();
+    await pressBack();
+    check(closes === 1, "the system back button closes the modal instead of leaving the app", `closes=${closes}`);
+
+    await act(async () => {
+      root.unmount();
+    });
+  }
+
+  /*
+   * ── §Sign-in form: fields a screen reader can name ───────────────────────
+   *
+   * The login and register pages each carried their own copy of a five-line
+   * `Field`, and both rendered the label as a <span>. It looked right and read
+   * right, but a span carries no relationship to its input: a screen reader
+   * focusing the box says "edit text" and never "Email", and tapping the word
+   * "Email" does not move focus. Both copies are gone; there is one AuthField.
+   */
+  section("Sign-in form: labelled fields and a password you can check");
+  {
+    const { AuthField, AuthPasswordInput } = await import("../components/auth/AuthField");
+    const host = dom.window.document.createElement("div");
+    dom.window.document.body.appendChild(host);
+    const root = createRoot(host);
+
+    const Probe = () =>
+      el("form", null,
+        // The caller has to thread the id through — this render-prop shape is
+        // what makes forgetting it impossible to do silently.
+        el(AuthField, { label: "Email" }, (id: string) =>
+          el("input", { id, type: "email", className: "mc-input" })
+        ),
+        el(AuthField, { label: "Password" }, (id: string) =>
+          el(AuthPasswordInput, {
+            id,
+            value: "",
+            onChange: () => {},
+            autoComplete: "current-password",
+          })
+        )
+      );
+
+    await act(async () => {
+      root.render(el(Probe, null));
+    });
+
+    const labels = [...host.querySelectorAll("label")];
+    const inputs = [...host.querySelectorAll("input")];
+    check(labels.length === 2, "both fields render a real <label>, not a styled span", `labels=${labels.length}`);
+    check(
+      labels.length > 0 && labels.every((l) => l.getAttribute("for")),
+      "…and every label points at a control with htmlFor"
+    );
+    // Plain string comparison rather than a CSS selector: React's useId emits
+    // ids full of characters (colons, guillemets) that a selector parser would
+    // need escaping for, and this is an id-equality question, not a CSS one.
+    const ids = new Set(inputs.map((i) => i.getAttribute("id")));
+    check(
+      labels.every((l) => ids.has(l.getAttribute("for"))),
+      "…and the id each label names actually exists, so the association resolves"
+    );
+    check(
+      new Set(labels.map((l) => l.getAttribute("for"))).size === 2,
+      "…and the two ids are distinct, so one label cannot claim the other's field"
+    );
+
+    const emailLabel = labels.find((l) => l.textContent === "Email")!;
+    const emailInput = inputs.find((i) => i.getAttribute("id") === emailLabel.getAttribute("for"));
+    check(
+      emailInput?.getAttribute("type") === "email",
+      "the Email label is attached to the email input, not to whichever field came first"
+    );
+
+    const pwInput = inputs.find((i) => i.getAttribute("type") === "password")!;
+    const toggle = host.querySelector('button[aria-label="Show password"]') as HTMLButtonElement | null;
+    check(!!toggle, "there is a show-password control, so a failed sign-in is diagnosable");
+    check(
+      toggle?.getAttribute("type") === "button",
+      "…and it is type=button — a default button inside a form would submit it instead of peeking"
+    );
+    check(
+      toggle?.getAttribute("aria-pressed") === "false",
+      "…and its pressed state is exposed, so the toggle is not a mystery to a screen reader"
+    );
+
+    await act(async () => {
+      toggle!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    });
+    check(
+      pwInput.getAttribute("type") === "text",
+      "pressing it reveals the password"
+    );
+    check(
+      !!host.querySelector('button[aria-label="Hide password"]'),
+      "…and the control says how to put it back"
+    );
+
+    await act(async () => {
+      root.unmount();
+    });
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

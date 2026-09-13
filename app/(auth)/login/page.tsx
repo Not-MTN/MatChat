@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { signIn } from "@/lib/auth-client";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
 import { AuthShell } from "@/components/auth/AuthShell";
+import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
 
 // Build-time opt-in (npm run dev:demo), OR the server's own answer: with no
 // DATABASE_URL the app now auto-boots the seeded in-memory database in
@@ -55,9 +56,9 @@ export default function LoginPage({
       <h2 className="text-xl font-bold text-ink">Welcome back</h2>
       <p className="mt-0.5 text-sm text-mist">Sign in to keep the conversation going.</p>
 
-      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+      <form onSubmit={handleSubmit} aria-busy={loading} className="mt-6 space-y-4">
         {error && (
-          <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
+          <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
             {error}
           </div>
         )}
@@ -67,29 +68,32 @@ export default function LoginPage({
           </div>
         )}
 
-        <Field label="Email">
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-            autoComplete="email"
-            className="mc-input"
-            placeholder="you@example.com"
-          />
-        </Field>
+        <AuthField label="Email">
+          {(id) => (
+            <input
+              id={id}
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              autoComplete="email"
+              className="mc-input"
+              placeholder="you@example.com"
+            />
+          )}
+        </AuthField>
 
-        <Field label="Password">
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-            autoComplete="current-password"
-            className="mc-input"
-            placeholder="••••••••"
-          />
-        </Field>
+        <AuthField label="Password">
+          {(id) => (
+            <AuthPasswordInput
+              id={id}
+              value={password}
+              onChange={setPassword}
+              autoComplete="current-password"
+              placeholder="••••••••"
+            />
+          )}
+        </AuthField>
 
         {demo && (
           <button
@@ -126,15 +130,6 @@ export default function LoginPage({
         </Link>
       </p>
     </AuthShell>
-  );
-}
-
-export function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <span className="mb-1.5 block text-[13px] font-medium text-mist">{label}</span>
-      {children}
-    </div>
   );
 }
 

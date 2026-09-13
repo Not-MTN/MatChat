@@ -202,6 +202,17 @@ export const LIMITS = {
   /** "Viewed once" receipts: batched per viewport, idempotent, scroll-driven. */
   messageViews: { windowSeconds: 60, max: 240 },
   /**
+   * Media streaming — the byte-serving routes behind playback and image loads.
+   *
+   * The loosest bucket in the table, and it has to be. HTML5 audio does not
+   * fetch a track once: it opens a byte range, then re-opens one per seek, so a
+   * single listen is around six requests and iOS issues more than that. 600 per
+   * ten minutes is roughly 5x a heavy listener (20 track changes, each seeked,
+   * plus cover art), while still turning a runaway retry loop or a scripted
+   * drain into a 429 instead of an open tap on the storage meter.
+   */
+  mediaStream: { windowSeconds: 10 * 60, max: 600 },
+  /**
    * Presence heartbeat. Derived, not guessed: PRESENCE_HEARTBEAT_MS is 25s, so
    * one tab is 144/hour and the ceiling is ~4× that — enough for several open
    * tabs, low enough that a wedged interval loop still gets cut off. A limit

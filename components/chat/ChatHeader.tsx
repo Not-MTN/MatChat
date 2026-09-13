@@ -5,6 +5,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { IconButton } from "@/components/ui/IconButton";
 import { ArrowBack, BookmarkIcon, MoreVert, Phone, Video } from "./icons";
+import { useTopbarHeight } from "@/components/use-topbar-height";
 
 /**
  * The chat header: back button, title with avatar, presence/member subtitle,
@@ -61,8 +62,15 @@ export function ChatHeader({
   /** True while that panel is open, so the button reads as active. */
   searching?: boolean;
 }) {
+  // The mini player docks under this bar and lives outside the chat, so it
+  // reads the height from here rather than guessing at it.
+  const headerRef = useTopbarHeight();
+
   return (
-    <header className="z-10 flex h-16 shrink-0 items-center gap-1 border-b border-line bg-panel/80 px-2 backdrop-blur-xl">
+    <header
+      ref={headerRef}
+      className="z-10 flex h-16 shrink-0 items-center gap-1 border-b border-line bg-panel/80 px-2 backdrop-blur-xl"
+    >
       {onBack && (
         <IconButton label="Back to chats" onClick={onBack} className="md:hidden">
           <ArrowBack />

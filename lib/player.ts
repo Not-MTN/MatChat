@@ -583,9 +583,10 @@ function getAudio(): HTMLAudioElement {
         if (currentQuality === "auto" && status === "playing") {
           const newQ = detectNetworkQuality();
           if (newQ !== resolvedQuality && newQ !== "high") {
-            resolvedQuality = newQ;
             // only downgrade automatically, upgrade on next track
-            if (newQ === "low" || (newQ === "medium" && resolvedQuality === "high")) {
+            const wasHigh = resolvedQuality === "high";
+            resolvedQuality = newQ;
+            if (newQ === "low" || (newQ === "medium" && wasHigh)) {
               // downgrade if we are stalling
               if (stallCount > 0) attemptQualitySwitch(newQ);
             }
@@ -1321,14 +1322,14 @@ export function usePlayerPosition(): PlayerPosition {
   return useSyncExternalStore(subscribePosition, getPositionSnapshot, () => SERVER_POSITION);
 }
 
-export function isCurrentTrack(ref: Pick<MusicTrack, \"provider\" | \"trackId\"> | null | undefined): boolean {
+export function isCurrentTrack(ref: Pick<MusicTrack, "provider" | "trackId"> | null | undefined): boolean {
   if (!ref || !current) return false;
   return current.provider === ref.provider && current.trackId === ref.trackId;
 }
 
 export function isVoiceMessageTrack(track: MusicTrack | null | undefined): boolean {
-  if (!track || track.provider !== \"matchat\") return false;
-  return track.artist === \"Voice message\" || track.title === \"Voice message\";
+  if (!track || track.provider !== "matchat") return false;
+  return track.artist === "Voice message" || track.title === "Voice message";
 }
 
 export function isMusicChromeTrack(track: MusicTrack | null | undefined): boolean {
@@ -1339,12 +1340,12 @@ export function matchatTrackFromAttachment(
   a: { id: string; filename?: string | null; duration?: number | null; url?: string | null },
   playableUrl: string
 ): MusicTrack {
-  const title = (a.filename || \"Audio\").replace(/\\.[a-z0-9]{2,5}$/i, \"\") || \"Audio\";
+  const title = (a.filename || "Audio").replace(/\.[a-z0-9]{2,5}$/i, "") || "Audio";
   return {
-    provider: \"matchat\",
+    provider: "matchat",
     trackId: a.id,
     title,
-    artist: \"Shared file\",
+    artist: "Shared file",
     durationMs: a.duration ?? undefined,
     sourceUrl: playableUrl,
   };
@@ -1361,12 +1362,12 @@ export function getResolvedQuality(): AudioQuality {
 }
 
 export function setQuality(q: AudioQuality): void {
-  if (q !== \"auto\" && q !== \"high\" && q !== \"medium\" && q !== \"low\") return;
+  if (q !== "auto" && q !== "high" && q !== "medium" && q !== "low") return;
   currentQuality = q;
-  resolvedQuality = q === \"auto\" ? detectNetworkQuality() : q;
+  resolvedQuality = q === "auto" ? detectNetworkQuality() : q;
   persistQuality();
   emitCoarse();
-  if (current && status === \"playing\") {
+  if (current && status === "playing") {
     attemptQualitySwitch(resolvedQuality);
   }
 }
@@ -1381,13 +1382,13 @@ export function isBuffering(): boolean {
 
 export function qualityLabel(q: AudioQuality): string {
   switch (q) {
-    case \"high\":
-      return \"320 kbps\";
-    case \"medium\":
-      return \"192 kbps\";
-    case \"low\":
-      return \"120 kbps\";
-    case \"auto\":
+    case "high":
+      return "320 kbps";
+    case "medium":
+      return "192 kbps";
+    case "low":
+      return "120 kbps";
+    case "auto":
       return `Auto (${qualityLabel(resolvedQuality)})`;
     default:
       return q;
@@ -1396,9 +1397,9 @@ export function qualityLabel(q: AudioQuality): string {
 
 export function qualityOptions(): { value: AudioQuality; label: string; desc: string }[] {
   return [
-    { value: \"auto\", label: \"Auto\", desc: \"320→120 kbps based on network\" },
-    { value: \"high\", label: \"High\", desc: \"320 kbps\" },
-    { value: \"medium\", label: \"Medium\", desc: \"192 kbps\" },
-    { value: \"low\", label: \"Low\", desc: \"120 kbps — saves data\" },
+    { value: "auto", label: "Auto", desc: "320→120 kbps based on network" },
+    { value: "high", label: "High", desc: "320 kbps" },
+    { value: "medium", label: "Medium", desc: "192 kbps" },
+    { value: "low", label: "Low", desc: "120 kbps — saves data" },
   ];
 }

@@ -147,10 +147,19 @@ function kindAcceptsType(kind: AttachmentKind, type: string): boolean {
   }
 }
 
+let ceilingCache = new Map<string, { v: number; at: number }>();
+const CEILING_CACHE_MS = 60_000;
+
 /** Ceiling that applies to this upload: the smaller of the product limit and the
- *  backend's own cap, so a 200 MB intent is never minted against a 4 MB store. */
+ *  backend's own cap, so a 200 MB intent is never minted against a 4 MB store.
+ *  Cached for 60s to avoid repeated backend probes on bulk uploads. */
 export async function ceilingFor(kind: AttachmentKind): Promise<number> {
-  return maxObjectBytes(maxBytesFor(kind));
+  const now = Date.now();
+  const cached = ceilingCache.get(kind);
+  if (cached && now - cached.at < CEILING_CACHE_MS) return cached.v;
+  const v = await maxObjectBytes(maxBytesFor(kind));
+  ceilingCache.set(kind, { v, at: now });
+  return v;
 }
 
 /**

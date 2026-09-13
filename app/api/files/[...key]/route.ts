@@ -49,5 +49,7 @@ export async function GET(
     return forbidden();
   }
 
-  return streamObject(req, joined);
+  return streamObject(req, joined, {
+    aggressive: req.nextUrl.searchParams.get("buffer") === "aggressive",
+  });
 }

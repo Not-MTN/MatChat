@@ -43,5 +43,28 @@ export async function GET(
     return forbidden();
   }
 
-  return streamObject(req, joined);
+  // Adaptive quality: ?quality=low|medium|high|auto
+  // For now the same bytes are served (no server transcode yet), but the
+  // param is honoured for cache variation and for future low-bitrate
+  // derivatives (e.g. audioKey_low). Client also uses it to pick cache bucket.
+  const quality = req.nextUrl.searchParams.get("quality");
+  const buffer = req.nextUrl.searchParams.get("buffer");
+
+  // If a low/medium derivative exists (audioKey with _<quality> suffix before ext),
+  // prefer it when requested. Falls back to original if not found.
+  let keyToStream = joined;
+  if (quality === "low" || quality === "medium") {
+    const dot = joined.lastIndexOf(".");
+    const base = dot > 0 ? joined.slice(0, dot) : joined;
+    const ext = dot > 0 ? joined.slice(dot) : "";
+    const candidate = `${base}_${quality}${ext}`;
+    if ((await catalogKeysExist(db, [candidate])).has(candidate)) {
+      keyToStream = candidate;
+    }
+  }
+
+  return streamObject(req, keyToStream, {
+    quality: quality ?? undefined,
+    aggressive: buffer === "aggressive",
+  });
 }

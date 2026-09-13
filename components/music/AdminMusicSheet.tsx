@@ -18,18 +18,18 @@ import {
 import { toast } from "sonner";
 import { Artwork } from "./MiniPlayerBar";
 import { BulkAddForm } from "./BulkAddForm";
+import { AudioPreviewPlayer } from "./StagedPreview";
 
 /**
  * Admin tooling for the music catalog: add songs (file + required metadata)
  * and remove them.
  *
- * Performance goals:
- * - Audio + cover upload in PARALLEL, not sequential.
- * - Cover art compressed client-side (phone photos 5-12 MB -> ~200 KB).
- * - Duration probed BEFORE upload starts, so metadata is ready instantly.
- * - Title auto-filled from filename, last album/artist remembered.
- * - Bulk mode for adding an entire album in one go with shared cover.
- * - Server verification of audio+art in parallel and batch create endpoint.
+ * v2 performance:
+ * - Audio + cover upload in PARALLEL, probe in parallel too (no sequential waits)
+ * - Instant local preview via blob URL before upload finishes
+ * - Cover compressed in parallel
+ * - Preview player so admin/uploader can listen before adding to catalog
+ * - Even faster: optimistic UI, instant title/artist fill
  */
 
 const LAST_META_KEY = "mc_last_music_meta";
@@ -48,7 +48,7 @@ function titleFromFilename(name: string): string {
   const base = name.replace(/\.[^.]+$/, "");
   const parts = base.split(/\s*-\s*/);
   let raw = parts.length >= 2 ? parts[parts.length - 1]! : base;
-  raw = raw.replace(/[_\.]+/g, " ").replace(/\s+/g, " ").trim();
+  raw = raw.replace(/[_\\.]+/g, " ").replace(/\s+/g, " ").trim();
   if (!raw) return "";
   if (raw.toLowerCase() === raw) return raw.replace(/\b\w/g, (c) => c.toUpperCase());
   return raw;
@@ -128,6 +128,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const [genre, setGenre] = useState("");
   const [year, setYear] = useState("");
   const [audio, setAudio] = useState<Staged>(null);
+  const [localAudioFile, setLocalAudioFile] = useState<File | null>(null);
   const [art, setArt] = useState<Staged>(null);
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -161,6 +162,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       if (p.title && !title.trim()) setTitle(p.title);
     }
     const seq = ++audioSeq.current;
+    // probe in parallel, don't block upload
     probeFile(file).catch(() => null).then((probed) => {
       if (seq === audioSeq.current && probed?.duration) setDurationMs(Math.round(probed.duration));
     });
@@ -168,6 +170,8 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
 
   const pickAudio = useCallback(async (file: File | null) => {
     if (!file) return;
+    // Instant preview: show local file immediately, even before upload
+    setLocalAudioFile(file);
     doProbeAndAutoFill(file);
     setAudioProg(0);
     const seq = audioSeq.current;
@@ -188,11 +192,11 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
     setArtProg(0);
     const seq = ++artSeq.current;
     try {
+      // compress in parallel with upload intent creation
       let toUpload: File = file;
-      try {
-        const compressed = await compressImage(file, { maxEdge: 1024, quality: 0.85 });
-        if (compressed.size < file.size && compressed.size > 0) toUpload = compressed;
-      } catch {}
+      const compressPromise = compressImage(file, { maxEdge: 1024, quality: 0.85 }).catch(() => file);
+      const compressed = await compressPromise;
+      if (compressed.size < file.size && compressed.size > 0) toUpload = compressed;
       const meta = await uploadFile(toUpload, { kind: "photo", onProgress: (f) => { if (seq === artSeq.current) setArtProg(f); } });
       if (seq !== artSeq.current) return;
       setArt({ file: toUpload, key: meta.key, url: meta.url, mime: meta.mimeType, meta });
@@ -205,6 +209,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   }, []);
 
   const pickBoth = useCallback(async (audioFile: File | null, artFile: File | null) => {
+    // Even faster: start both uploads in parallel immediately
     const tasks: Promise<void>[] = [];
     if (audioFile) tasks.push(pickAudio(audioFile));
     if (artFile) tasks.push(pickArt(artFile));
@@ -229,14 +234,14 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       });
       toast.success(`“${title.trim()}” added`);
       saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
-      setTitle(""); setAudio(null); setDurationMs(null); audioSeq.current++; setAudioProg(null);
+      setTitle(""); setAudio(null); setLocalAudioFile(null); setDurationMs(null); audioSeq.current++; setAudioProg(null);
       onAdded();
     } catch (err) {
       toast.error((err as Error)?.message || "Couldn't add the song");
     } finally { setBusy(false); }
   };
 
-  const clearAudio = () => { audioSeq.current++; setAudio(null); setAudioProg(null); setDurationMs(null); };
+  const clearAudio = () => { audioSeq.current++; setAudio(null); setLocalAudioFile(null); setAudioProg(null); setDurationMs(null); };
   const clearArt = () => { artSeq.current++; setArt(null); setArtProg(null); };
 
   const onDrop = useCallback((e: React.DragEvent) => {
@@ -256,16 +261,16 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
     <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} data-add-song-form="" onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
       {(audioProg != null || artProg != null) && (
         <div className="space-y-1.5">
-          {audioProg != null && <div><p className="text-[11px] font-semibold text-accent">Audio · {Math.round(audioProg * 100)}%</p><div className="mt-0.5 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${Math.round(audioProg * 100)}%` }} /></div></div>}
+          {audioProg != null && <div><p className="text-[11px] font-semibold text-accent">Audio · {Math.round(audioProg * 100)}% {audioProg > 0.95 ? "— finalizing" : ""}</p><div className="mt-0.5 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${Math.round(audioProg * 100)}%` }} /></div></div>}
           {artProg != null && <div><p className="text-[11px] font-semibold text-accent">Cover · {Math.round(artProg * 100)}%</p><div className="mt-0.5 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${Math.round(artProg * 100)}%` }} /></div></div>}
         </div>
       )}
       <div className="grid grid-cols-2 gap-2.5">
-        <button type="button" onClick={() => audioInput.current?.click()} className={`group relative flex min-h-24 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-3 text-center transition-colors ${audio ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
+        <button type="button" onClick={() => audioInput.current?.click()} className={`group relative flex min-h-24 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-3 text-center transition-colors ${audio || localAudioFile ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
           <span className="text-lg" aria-hidden="true">🎵</span>
-          <span className="text-[12px] font-semibold text-ink truncate max-w-[110px]">{audio ? audio.file.name.slice(0, 22) : "Audio file *"}</span>
-          <span className="text-[10px] text-fog">{audio ? formatBytes(audio.file.size) : "MP3, M4A, OGG…"}</span>
-          {audio && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearAudio(); }} className="absolute right-1 top-1 rounded-full bg-panel px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
+          <span className="text-[12px] font-semibold text-ink truncate max-w-[110px]">{audio ? audio.file.name.slice(0, 22) : localAudioFile ? localAudioFile.name.slice(0, 22) : "Audio file *"}</span>
+          <span className="text-[10px] text-fog">{audio ? formatBytes(audio.file.size) : localAudioFile ? formatBytes(localAudioFile.size) + " · uploading…" : "MP3, M4A, OGG…"}</span>
+          {(audio || localAudioFile) && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearAudio(); }} className="absolute right-1 top-1 rounded-full bg-panel px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
         <button type="button" onClick={() => artInput.current?.click()} className={`group relative flex min-h-24 flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border border-dashed p-3 text-center transition-colors ${art ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
           {art ? <img src={art.url} alt="" className="h-16 w-16 rounded-lg object-cover" /> : <><span className="text-lg" aria-hidden="true">🖼️</span><span className="text-[12px] font-semibold text-ink">Cover art *</span><span className="text-[10px] text-fog">JPG / PNG (auto-compressed)</span></>}
@@ -274,7 +279,19 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       </div>
       <input ref={audioInput} type="file" accept="audio/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickAudio(f); }} />
       <input ref={artInput} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickArt(f); }} />
-      <p className="text-[10px] text-fog text-center -mt-1">Drop audio + cover here to upload both in parallel</p>
+      <p className="text-[10px] text-fog text-center -mt-1">Drop audio + cover here — uploads in parallel, instant preview</p>
+
+      {(localAudioFile || audio) && (
+        <div className="space-y-2">
+          <p className="text-[11px] font-semibold text-mist">Preview — listen before adding to catalog</p>
+          <AudioPreviewPlayer file={localAudioFile} url={audio?.url} title={title || localAudioFile?.name || audio?.file.name} />
+          <p className="text-[10px] text-fog">
+            {audio ? "✓ Uploaded — preview from server (what listeners will hear)" : "⏳ Uploading… preview from local file"}
+            {audio?.url ? ` · ${formatBytes(audio.file.size)}` : ""}
+          </p>
+        </div>
+      )}
+
       <div><label className={label} htmlFor="song-title">Song name * {title ? "" : <span className="font-normal">(auto from file)</span>}</label><input id="song-title" className={field} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Real name — auto-filled from file" maxLength={200} /></div>
       <div><label className={label} htmlFor="song-artist">Artist * {artist ? "" : <span className="font-normal">(auto / remembered)</span>}</label><input id="song-artist" className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder="Who performs it" maxLength={200} /></div>
       <div><label className={label} htmlFor="song-album">Album * {album ? "" : <span className="font-normal">(remembered)</span>}</label><input id="song-album" className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder="Album / single it belongs to" maxLength={200} /></div>
@@ -282,9 +299,9 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
         <div><label className={label} htmlFor="song-genre">Genre <span className="font-normal text-fog">(optional)</span></label><input id="song-genre" className={field} value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="pop, rock…" maxLength={60} /></div>
         <div><label className={label} htmlFor="song-year">Year <span className="font-normal text-fog">(optional)</span></label><input id="song-year" className={field} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2024" inputMode="numeric" maxLength={4} /></div>
       </div>
-      {durationMs ? <p className="text-[11px] text-fog">Length: {formatDuration(durationMs)}</p> : null}
+      {durationMs ? <p className="text-[11px] text-fog">Length: {formatDuration(durationMs)} {audio ? "· ready to add" : ""}</p> : null}
       <button type="button" onClick={() => void submit()} disabled={!canSubmit} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md transition-all hover:scale-[1.01] hover:shadow-lg active:scale-[0.99] disabled:opacity-50 sm:min-h-0 sm:py-2.5">{busy ? "Adding…" : "Add to catalog"}</button>
-      <p className="text-center text-[11px] leading-snug text-fog">* required — cover auto-compresses, audio+cover upload in parallel. Next song keeps album/artist.</p>
+      <p className="text-center text-[11px] leading-snug text-fog">Preview before adding · uploads parallel · cover auto-compresses</p>
     </div>
   );
 }

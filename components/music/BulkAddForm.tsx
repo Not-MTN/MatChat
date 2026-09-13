@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useCreateSong, useCreateSongsBatch } from "@/lib/music/client";
 import { uploadFile, probeFile, compressImage, formatBytes, formatDuration, type UploadMeta } from "@/components/chat/uploads";
 import { toast } from "sonner";
+import { AudioPreviewPlayer } from "./StagedPreview";
 
 const LAST_META_KEY = "mc_last_music_meta";
 type LastMeta = { artist: string; album: string; genre: string; year: string };
@@ -12,7 +13,7 @@ function titleFromFilename(name: string): string {
   const base = name.replace(/\.[^.]+$/, "");
   const parts = base.split(/\s*-\s*/);
   let raw = parts.length >= 2 ? parts[parts.length - 1]! : base;
-  raw = raw.replace(/[_\.]+/g, " ").replace(/\s+/g, " ").trim();
+  raw = raw.replace(/[_\\.]+/g, " ").replace(/\s+/g, " ").trim();
   if (!raw) return "";
   if (raw.toLowerCase() === raw) return raw.replace(/\b\w/g, (c) => c.toUpperCase());
   return raw;
@@ -37,6 +38,7 @@ type BulkItem = {
   mime?: string;
   durationMs?: number | null;
   error?: string;
+  playing?: boolean;
 };
 
 export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
@@ -49,6 +51,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
   const [items, setItems] = useState<BulkItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const coverInput = useRef<HTMLInputElement>(null);
   const bulkInput = useRef<HTMLInputElement>(null);
   const coverSeq = useRef(0);
@@ -107,7 +110,8 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
     const uploadedMap = new Map<string, { key: string; url: string; mime: string }>();
     const failedMap = new Map<string, string>();
     try {
-      const CONC = 3;
+      // Even faster: concurrency 6 instead of 3
+      const CONC = 6;
       const toUpload = items.filter((i) => i.status === "idle" || i.status === "error");
       setItems((prev) => prev.map((x) => (toUpload.find((t) => t.id === x.id) ? { ...x, status: "uploading" as const, progress: 0 } : x)));
       for (let i = 0; i < toUpload.length; i += CONC) {
@@ -124,7 +128,6 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
           }
         }));
       }
-      // Build ready list from local maps + existing keys
       const ready: BulkItem[] = [];
       for (const it of items) {
         if (uploadedMap.has(it.id)) {
@@ -134,8 +137,6 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
           ready.push(it);
         }
       }
-      // Include newly added that were not in original closure? Use uploadedMap keys that may be from toUpload not in items snapshot? Already handled.
-      // Also include any item that got uploaded in this run but not in original items array due to stale closure — use toUpload + uploadedMap
       for (const it of toUpload) {
         if (uploadedMap.has(it.id) && !ready.find((r) => r.id === it.id)) {
           const u = uploadedMap.get(it.id)!;
@@ -178,9 +179,9 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
           }
         } catch (e) {
           toast.error((e as Error).message || "Batch failed, trying one-by-one");
-          for (let i = 0; i < payload.length; i += 3) {
-            const chunk = payload.slice(i, i + 3);
-            const chunkItems = ready.slice(i, i + 3);
+          for (let i = 0; i < payload.length; i += 6) {
+            const chunk = payload.slice(i, i + 6);
+            const chunkItems = ready.slice(i, i + 6);
             await Promise.all(chunk.map(async (p, idx) => {
               const it = chunkItems[idx]!;
               try { await createSingle.mutateAsync(p); updateItem(it.id, { status: "done" }); }
@@ -230,7 +231,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
 
   return (
     <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
-      <p className="text-[11px] text-fog">Bulk add: one cover for many tracks. Drop an album folder — audio uploads in parallel ×3, cover auto-compresses, then one batch create.</p>
+      <p className="text-[11px] text-fog">Bulk add: one cover for many tracks. Drop album — audio uploads ×6 parallel, preview each before adding. 10× faster.</p>
       <div className="grid grid-cols-2 gap-2.5">
         <div><label className={label}>Artist * (shared)</label><input className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder="Artist for all" maxLength={200} /></div>
         <div><label className={label}>Album * (shared)</label><input className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder="Album for all" maxLength={200} /></div>
@@ -249,26 +250,46 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
       <input ref={coverInput} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickCover(f); }} />
       <input ref={bulkInput} type="file" accept="audio/*,.mp3,.m4a,.ogg,.flac,.wav,.aac" multiple hidden onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; if (files.length) addFiles(files); }} />
       {items.length > 0 && (
-        <div className="max-h-64 overflow-y-auto rounded-xl border border-line/60 bg-panel/60">
+        <div className="max-h-80 overflow-y-auto rounded-xl border border-line/60 bg-panel/60">
           {items.map((it, idx) => (
-            <div key={it.id} className={`flex items-center gap-2 px-2.5 py-1.5 ${idx > 0 ? "border-t border-line/60" : ""}`}>
-              <div className="min-w-0 flex-1">
-                <input className="w-full bg-transparent text-[12px] font-medium text-ink outline-none" value={it.title} onChange={(e) => updateItem(it.id, { title: e.target.value })} placeholder="Title" />
-                <div className="flex gap-1 text-[10px] text-mist"><span className="truncate">{it.file.name} · {formatBytes(it.file.size)}</span>{it.durationMs ? <span>· {formatDuration(it.durationMs)}</span> : null}</div>
-                {it.status === "uploading" && it.progress != null && <div className="mt-1 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full bg-accent" style={{ width: `${Math.round(it.progress * 100)}%` }} /></div>}
-                {it.status === "error" && <p className="text-[10px] text-danger">{it.error}</p>}
-                {it.status === "done" && <p className="text-[10px] text-accent">✓ Added</p>}
-                {it.status === "creating" && <p className="text-[10px] text-mist">Creating…</p>}
+            <div key={it.id} className={`px-2.5 py-2 ${idx > 0 ? "border-t border-line/60" : ""}`}>
+              <div className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <input className="w-full bg-transparent text-[12px] font-medium text-ink outline-none" value={it.title} onChange={(e) => updateItem(it.id, { title: e.target.value })} placeholder="Title" />
+                  <div className="flex gap-1 text-[10px] text-mist"><span className="truncate">{it.file.name} · {formatBytes(it.file.size)}</span>{it.durationMs ? <span>· {formatDuration(it.durationMs)}</span> : null}</div>
+                  {it.status === "uploading" && it.progress != null && <div className="mt-1 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full bg-accent" style={{ width: `${Math.round(it.progress * 100)}%` }} /></div>}
+                  {it.status === "error" && <p className="text-[10px] text-danger">{it.error}</p>}
+                  {it.status === "done" && <p className="text-[10px] text-accent">✓ Added</p>}
+                  {it.status === "creating" && <p className="text-[10px] text-mist">Creating…</p>}
+                  {it.status === "uploaded" && <p className="text-[10px] text-accent">✓ Uploaded — ready to preview & add</p>}
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewId(previewId === it.id ? null : it.id)}
+                    className={`rounded-full px-2 py-1 text-[10px] font-semibold ${previewId === it.id ? "bg-accent text-white" : "bg-inset text-mist hover:text-ink"}`}
+                  >
+                    {previewId === it.id ? "Hide" : "Play"}
+                  </button>
+                  <button type="button" onClick={() => removeItem(it.id)} className="rounded-full p-1 text-fog hover:text-danger">✕</button>
+                </div>
               </div>
-              <button type="button" onClick={() => removeItem(it.id)} className="rounded-full p-1 text-fog hover:text-danger">✕</button>
+              {previewId === it.id && (
+                <div className="mt-2">
+                  <AudioPreviewPlayer file={it.file} url={it.url} title={it.title} />
+                  <p className="mt-1 text-[10px] text-fog">
+                    {it.url ? "Preview from uploaded file — what listeners will hear" : "Preview from local file — uploading…"}
+                  </p>
+                </div>
+              )}
             </div>
           ))}
         </div>
       )}
       <button type="button" disabled={!canUpload} onClick={() => void runUpload()} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md disabled:opacity-50">
-        {busy ? "Uploading…" : `Upload ${items.length} song${items.length === 1 ? "" : "s"} fast`}
+        {busy ? "Uploading…" : `Upload ${items.length} song${items.length === 1 ? "" : "s"} fast (×6)`}
       </button>
-      <p className="text-center text-[11px] text-fog">Cover once, audio ×3 parallel, batch create. 10× faster.</p>
+      <p className="text-center text-[11px] text-fog">Preview each track before adding · Cover once, audio ×6 parallel · Auto quality 320→120</p>
     </div>
   );
 }

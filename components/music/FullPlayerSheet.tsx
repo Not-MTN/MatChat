@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   pause,
   resume,
@@ -12,19 +12,16 @@ import {
   unlockAudio,
   usePlayerPosition,
   usePlayerState,
+  setQuality,
+  qualityLabel,
+  qualityOptions,
+  type AudioQuality,
   type MusicTrack,
 } from "@/lib/player";
 import { formatDuration } from "@/components/chat/uploads";
 import { Artwork } from "./MiniPlayerBar";
 import { useIsTrackSaved, useToggleSave } from "@/lib/music/client";
 
-/**
- * Full player: bottom sheet on mobile, centered modal on desktop.
- * Dismiss returns the user to exactly what they were doing; playback continues
- * because the engine lives above every surface.
- *
- * Position ticks stay inside this leaf — the chat tree never re-renders for them.
- */
 export function FullPlayerSheet({
   open,
   onClose,
@@ -34,9 +31,7 @@ export function FullPlayerSheet({
 }: {
   open: boolean;
   onClose: () => void;
-  /** Opens "Share track to…" without stopping playback. */
   onShare?: (track: MusicTrack) => void;
-  /** Soft "now playing" invite — same wire as share, labelled for local play. */
   onInvite?: (track: MusicTrack) => void;
   onOpenQueue?: () => void;
 }) {
@@ -46,6 +41,7 @@ export function FullPlayerSheet({
   const savedQ = useIsTrackSaved(state.current);
   const toggleSave = useToggleSave();
   const saved = !!savedQ.data?.saved;
+  const [showQuality, setShowQuality] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -104,18 +100,16 @@ export function FullPlayerSheet({
     <div className="fixed inset-0 z-[60]" data-full-player="" role="presentation">
       <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[3px]" onClick={onClose} />
 
-      {/* Mobile: bottom sheet. Desktop: centered card. */}
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Now playing"
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-panel/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(720px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-panel/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(760px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
         style={{ animation: "playerSheetIn 0.3s cubic-bezier(0.22,1,0.36,1)" }}
       >
         <style>{`@keyframes playerSheetIn{from{transform:translateY(32px);opacity:0}to{transform:translateY(0);opacity:1}}@media(min-width:640px){@keyframes playerSheetIn{from{transform:translateY(calc(-50% + 20px));opacity:0}to{transform:translateY(-50%);opacity:1}}}`}</style>
 
-        {/* Grab handle (mobile). */}
         <div className="flex justify-center pt-3 sm:hidden" aria-hidden="true">
           <span className="h-1 w-10 rounded-full bg-line" />
         </div>
@@ -145,7 +139,6 @@ export function FullPlayerSheet({
         </div>
 
         <div className="flex flex-1 flex-col items-center overflow-y-auto px-6 pb-8 pt-2">
-          {/* Artwork with animated blurred glow behind it */}
           <div className="relative w-full max-w-[280px]">
             {track.artworkUrl ? (
               <>
@@ -156,7 +149,6 @@ export function FullPlayerSheet({
                   aria-hidden="true"
                   className={`absolute inset-0 h-full w-full scale-110 rounded-3xl object-cover opacity-50 ${playing ? "player-art-glow" : "blur-2xl"}`}
                 />
-                {/* Second layer: static soft glow always */}
                 <img
                   src={track.artworkUrl}
                   alt=""
@@ -170,13 +162,22 @@ export function FullPlayerSheet({
             <Artwork
               track={track}
               size={260}
-              className={`relative !h-[min(64vw,260px)] !w-[min(64vw,260px)] shadow-2xl sm:!h-[280px] sm:!w-[280px] ${
-                playing ? "now-playing-ring" : "ring-1 ring-line/60"
-              }`}
+              className={`relative !h-[min(64vw,260px)] !w-[min(64vw,260px)] shadow-2xl sm:!h-[280px] sm:!w-[280px] ${playing ? "now-playing-ring" : "ring-1 ring-line/60"}`}
             />
             <span className="absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm">
               {track.provider === "itunes" ? "Preview" : track.provider === "archive" || track.provider === "jamendo" ? "Full track" : "File"}
             </span>
+            {state.buffering && (
+              <span className="absolute right-2 top-2 rounded-full bg-amber-500/90 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
+                Buffering…
+              </span>
+            )}
+            {state.resolvedQuality && track.provider === "matchat" && (
+              <span className="absolute right-2 bottom-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                {qualityLabel(state.resolvedQuality)}
+                {state.bufferedAheadSec > 1 ? ` · ${Math.round(state.bufferedAheadSec)}s ahead` : ""}
+              </span>
+            )}
           </div>
 
           <div className="mt-6 w-full text-center">
@@ -185,7 +186,6 @@ export function FullPlayerSheet({
             {track.album ? <p className="mt-0.5 truncate text-[13px] text-fog">{track.album}</p> : null}
           </div>
 
-          {/* Seek */}
           <div className="mt-6 w-full">
             <input
               type="range"
@@ -202,7 +202,6 @@ export function FullPlayerSheet({
               }}
               onChange={(e) => {
                 const v = Number(e.target.value);
-                // Live-scrub the displayed position via the engine so the leaf stays in sync.
                 seek(v);
               }}
               onMouseUp={() => {
@@ -221,9 +220,9 @@ export function FullPlayerSheet({
               <span>{formatDuration(positionMs)}</span>
               <span>{dur > 0 ? formatDuration(dur) : "—"}</span>
             </div>
+            {state.buffering && <p className="mt-1 text-center text-[10px] text-amber-500">Buffering further ahead so playback never stops…</p>}
           </div>
 
-          {/* Transport */}
           <div className="mt-4 flex items-center justify-center gap-3 sm:gap-4">
             <button
               type="button"
@@ -231,9 +230,7 @@ export function FullPlayerSheet({
               aria-label={state.shuffle ? "Shuffle: on" : "Shuffle: off"}
               aria-pressed={state.shuffle}
               title={state.shuffle ? "Shuffle on" : "Shuffle off"}
-              className={`transport-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
-                state.shuffle ? "text-accent" : "text-fog"
-              }`}
+              className={`transport-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.shuffle ? "text-accent" : "text-fog"}`}
             >
               <ShuffleGlyph />
             </button>
@@ -255,17 +252,9 @@ export function FullPlayerSheet({
                 else void resume();
               }}
               aria-label={playing ? "Pause" : "Play"}
-              className={`flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-accent to-accent-strong text-white shadow-lg transition-all hover:scale-105 active:scale-95 touch-manipulation ${
-                playing ? "glow-accent-lg" : ""
-              }`}
+              className={`flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-accent to-accent-strong text-white shadow-lg transition-all hover:scale-105 active:scale-95 touch-manipulation ${playing ? "glow-accent-lg" : ""}`}
             >
-              {state.status === "loading" ? (
-                <SpinnerGlyph large />
-              ) : playing ? (
-                <PauseGlyph large />
-              ) : (
-                <PlayGlyph large />
-              )}
+              {state.status === "loading" ? <SpinnerGlyph large /> : playing ? <PauseGlyph large /> : <PlayGlyph large />}
             </button>
             <button
               type="button"
@@ -274,10 +263,7 @@ export function FullPlayerSheet({
               aria-label="Next"
               disabled={
                 state.queueLength <= 1 ||
-                (state.repeat === "off" &&
-                  !state.shuffle &&
-                  state.queueIndex >= 0 &&
-                  state.queueIndex >= state.queueLength - 1)
+                (state.repeat === "off" && !state.shuffle && state.queueIndex >= 0 && state.queueIndex >= state.queueLength - 1)
               }
               className="transport-btn flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
             >
@@ -286,38 +272,56 @@ export function FullPlayerSheet({
             <button
               type="button"
               onClick={() => cycleRepeat()}
-              aria-label={`Repeat: ${
-                state.repeat === "off" ? "off" : state.repeat === "all" ? "all" : "this track"
-              }`}
-              title={
-                state.repeat === "off"
-                  ? "Repeat off"
-                  : state.repeat === "all"
-                    ? "Repeat all"
-                    : "Repeat this track"
-              }
-              className={`transport-btn relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
-                state.repeat === "off" ? "text-fog" : "text-accent"
-              }`}
+              aria-label={`Repeat: ${state.repeat === "off" ? "off" : state.repeat === "all" ? "all" : "this track"}`}
+              title={state.repeat === "off" ? "Repeat off" : state.repeat === "all" ? "Repeat all" : "Repeat this track"}
+              className={`transport-btn relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.repeat === "off" ? "text-fog" : "text-accent"}`}
             >
               <RepeatGlyph />
-              {state.repeat === "one" && (
-                <span className="absolute bottom-0.5 right-1 text-[9px] font-bold leading-none">
-                  1
-                </span>
-              )}
+              {state.repeat === "one" && <span className="absolute bottom-0.5 right-1 text-[9px] font-bold leading-none">1</span>}
             </button>
           </div>
+
+          <div className="mt-4 flex w-full flex-col items-center gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowQuality((v) => !v)}
+                className="rounded-full border border-line px-3 py-1.5 text-[11px] font-semibold text-mist hover:bg-hover hover:text-ink"
+              >
+                Quality: {qualityLabel(state.quality)} {state.quality === "auto" ? `→ ${qualityLabel(state.resolvedQuality)}` : ""} {showQuality ? "▲" : "▼"}
+              </button>
+              <span className="text-[10px] text-fog">{state.bufferedAheadSec > 0 ? `${Math.round(state.bufferedAheadSec)}s buffered` : ""}</span>
+            </div>
+            {showQuality && (
+              <div className="w-full rounded-xl border border-line/60 bg-panel/80 p-2">
+                <p className="mb-1.5 text-[11px] font-semibold text-mist">Adaptive quality — 320→120 kbps on bad network</p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {qualityOptions().map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => {
+                        setQuality(opt.value as AudioQuality);
+                        setShowQuality(false);
+                      }}
+                      className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${state.quality === opt.value ? "border-accent bg-accent/10 text-accent" : "border-line bg-inset text-mist hover:bg-hover hover:text-ink"}`}
+                    >
+                      <span className="block text-[12px] font-bold">{opt.label}</span>
+                      <span className="block text-[10px]">{opt.desc}</span>
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1.5 text-[10px] text-fog">Auto switches down when stalls detected, preloads next track, buffers 45s ahead.</p>
+              </div>
+            )}
+          </div>
+
           <div className="mt-3 flex items-center justify-center gap-2">
             <button
               type="button"
               onClick={() => void toggleSave(track, saved)}
               aria-label={saved ? "Remove from library" : "Save to library"}
-              className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-colors ${
-                saved
-                  ? "border-accent/40 bg-accent/10 text-accent"
-                  : "border-line text-ink hover:bg-hover"
-              }`}
+              className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-colors ${saved ? "border-accent/40 bg-accent/10 text-accent" : "border-line text-ink hover:bg-hover"}`}
               data-save-from-full=""
             >
               {saved ? "Saved" : "Save"}
@@ -335,27 +339,16 @@ export function FullPlayerSheet({
               Stop
             </button>
           </div>
-          <p className="mt-2 text-center text-[10px] text-fog">
-            Space pause · ←/→ seek 10s · Esc close
-          </p>
+          <p className="mt-2 text-center text-[10px] text-fog">Space pause · ←/→ seek 10s · Esc close</p>
 
-          {state.error ? (
-            <p className="mt-4 text-center text-[12px] font-semibold text-danger">{state.error}</p>
-          ) : null}
+          {state.error ? <p className="mt-4 text-center text-[12px] font-semibold text-danger">{state.error}</p> : null}
 
           <p className="mt-6 max-w-sm text-center text-[11px] leading-snug text-fog">
             {kindLabel}
-            {track.provider !== "matchat" ? (
-              <>
-                {" · "}
-                Streamed from the provider — MatChat never rehosts the audio.
-              </>
-            ) : null}
+            {track.provider !== "matchat" ? <> {" · "} Streamed from the provider — MatChat never rehosts the audio.</> : null}
           </p>
           <p className="mt-2 max-w-sm text-center text-[10px] leading-snug text-fog/80">
-            Background playback works best from the installed app (Add to Home Screen on
-            iPhone/iPad; Install on Android/desktop). Browser tabs may pause when locked.
-            Streamed from the provider — MatChat never rehosts the audio.
+            Buffering 45s ahead · next-track prefetch · adaptive 320→120 kbps. Background playback works best from installed app.
           </p>
 
           <div className="mt-5 flex w-full flex-wrap items-center justify-center gap-2">
@@ -436,17 +429,7 @@ function NextGlyph() {
 }
 function ShuffleGlyph() {
   return (
-    <svg
-      width="19"
-      height="19"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M16 3h5v5" />
       <path d="M4 20 21 3" />
       <path d="M21 16v5h-5" />
@@ -457,17 +440,7 @@ function ShuffleGlyph() {
 }
 function RepeatGlyph() {
   return (
-    <svg
-      width="19"
-      height="19"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="m17 2 4 4-4 4" />
       <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
       <path d="m7 22-4-4 4-4" />

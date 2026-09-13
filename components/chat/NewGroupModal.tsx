@@ -105,7 +105,7 @@ function Body({
       <div className="flex-1 overflow-y-auto p-4">
         <label className="mb-4 block">
           <span className="mb-1.5 block text-xs font-medium text-mist">Group name</span>
-          <input
+          <input dir="auto" 
             value={name}
             onChange={(e) => setName(e.target.value.slice(0, MAX_GROUP_NAME))}
             placeholder="e.g. Weekend hiking crew"

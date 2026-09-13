@@ -585,6 +585,7 @@ export const Bubble = React.memo(function Bubble({
   const bubble = (
     <div
       data-bubble={message.id}
+      dir="auto"
       className={
         stickerOnly
           ? "sticker-bubble relative min-w-0 px-0 py-0"
@@ -758,7 +759,7 @@ export const Bubble = React.memo(function Bubble({
           />
           {message.content ? (
             <>
-              <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
+              <p dir="auto" className="mc-chat-text mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
                 <MessageText
                   text={message.content}
                   memberUsernames={memberUsernames}
@@ -801,7 +802,7 @@ export const Bubble = React.memo(function Bubble({
               )}
             </span>
           ) : null}
-          <p className={`mc-chat-text whitespace-pre-wrap break-words leading-snug ${deleted ? "italic opacity-70" : ""}`}>
+          <p dir="auto" className={`mc-chat-text whitespace-pre-wrap break-words leading-snug ${deleted ? "italic opacity-70" : ""}`}>
             {deleted ? "" : message.content ? (
               <MessageText
                 text={message.content}

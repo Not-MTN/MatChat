@@ -102,9 +102,9 @@ function Body({
           value={question}
           onChange={(e) => setQuestion(e.target.value.slice(0, 200))}
           maxLength={200}
-          placeholder="What should we do on Friday?"
+          dir="auto" placeholder="What should we do on Friday?"
           autoFocus
-          className="mc-input"
+          dir="auto" className="mc-input"
         />
 
         <label className="mb-1.5 mt-4 block text-xs font-medium text-mist">Options</label>
@@ -124,7 +124,7 @@ function Body({
                   if (index === options.length - 1 && options.length < MAX_OPTIONS) addOption();
                   else listRef.current?.querySelectorAll("input")[index + 1]?.focus();
                 }}
-                className="mc-input"
+                dir="auto" className="mc-input"
               />
               {/* The first two rows have no remove button: a poll needs both. */}
               {options.length > 2 && (

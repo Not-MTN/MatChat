@@ -247,7 +247,7 @@ export function PlaylistSheet({
               type="search"
               value={addQ}
               onChange={(e) => setAddQ(e.target.value)}
-              placeholder="Search the catalog…"
+              dir="auto" placeholder="Search the catalog…"
               className="mc-input w-full"
             />
             {addQ.trim().length >= 2 && (

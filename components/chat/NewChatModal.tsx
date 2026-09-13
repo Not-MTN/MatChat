@@ -50,7 +50,7 @@ export function NewChatModal({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search people by name or @username"
+            dir="auto" placeholder="Search people by name or @username"
             autoFocus
             aria-label="Search people"
             className="w-full bg-transparent text-[15px] text-ink placeholder:text-fog"

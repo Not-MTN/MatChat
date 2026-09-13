@@ -358,7 +358,7 @@ export function ChatListSidebar({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={tab === "contacts" ? "Search contacts" : "Search"}
+            dir="auto" placeholder={tab === "contacts" ? "Search contacts" : "Search"}
             className="w-full bg-transparent text-[15px] text-ink placeholder:text-fog"
             aria-label={tab === "contacts" ? "Search contacts" : "Search conversations"}
           />
@@ -749,7 +749,7 @@ function MessageSearchFiltersBar({
         <input
           value={from}
           onChange={(e) => onFrom(e.target.value)}
-          placeholder="From user…"
+          dir="auto" placeholder="From user…"
           aria-label="Filter by sender"
           className="min-w-0 flex-1 rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-[13px] text-ink placeholder:text-fog focus:border-accent/60 focus:outline-none"
         />

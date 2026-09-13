@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signUp } from "@/lib/auth-client";
 import { AuthShell } from "@/components/auth/AuthShell";
+import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
 
 export default function RegisterPage() {
   const [email, setEmail] = useState("");
@@ -59,69 +60,81 @@ export default function RegisterPage() {
       <h2 className="text-xl font-bold text-ink">Create your account</h2>
       <p className="mt-0.5 text-sm text-mist">Just a few details to get you chatting.</p>
 
-      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+      <form onSubmit={handleSubmit} aria-busy={loading} className="mt-6 space-y-4">
         {error && (
-          <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
+          <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
             {error}
           </div>
         )}
 
-        <Field label="Display name">
-          <input
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            className="mc-input"
-            placeholder="e.g. Ada Lovelace"
-          />
-        </Field>
-
-        <Field label="Username">
-          <div className="relative">
-            <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-mist">@</span>
+        <AuthField label="Display name">
+          {(id) => (
             <input
-              value={username}
-              onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase())}
-              required
-              className="mc-input pl-7"
-              placeholder="yourname"
+              id={id}
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              className="mc-input"
+              placeholder="e.g. Ada Lovelace"
             />
-          </div>
-        </Field>
+          )}
+        </AuthField>
 
-        <Field label="Email">
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-            autoComplete="email"
-            className="mc-input"
-            placeholder="you@example.com"
-          />
-        </Field>
+        <AuthField label="Username">
+          {(id) => (
+            <div className="relative">
+              <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-mist">@</span>
+              <input
+                id={id}
+                value={username}
+                onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase())}
+                required
+                className="mc-input pl-7"
+                placeholder="yourname"
+              />
+            </div>
+          )}
+        </AuthField>
 
-        <Field label="Bio (optional)">
-          <textarea
-            value={bio}
-            onChange={(e) => setBio(e.target.value.slice(0, 200))}
-            rows={2}
-            className="mc-textarea resize-none"
-            placeholder="A little about yourself…"
-          />
-        </Field>
+        <AuthField label="Email">
+          {(id) => (
+            <input
+              id={id}
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              autoComplete="email"
+              className="mc-input"
+              placeholder="you@example.com"
+            />
+          )}
+        </AuthField>
 
-        <Field label="Password">
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-            minLength={8}
-            autoComplete="new-password"
-            className="mc-input"
-            placeholder="8+ characters"
-          />
-        </Field>
+        <AuthField label="Bio (optional)">
+          {(id) => (
+            <textarea
+              id={id}
+              value={bio}
+              onChange={(e) => setBio(e.target.value.slice(0, 200))}
+              rows={2}
+              className="mc-textarea resize-none"
+              placeholder="A little about yourself…"
+            />
+          )}
+        </AuthField>
+
+        <AuthField label="Password">
+          {(id) => (
+            <AuthPasswordInput
+              id={id}
+              value={password}
+              onChange={setPassword}
+              autoComplete="new-password"
+              placeholder="8+ characters"
+              minLength={8}
+            />
+          )}
+        </AuthField>
 
         <button
           type="submit"
@@ -142,11 +155,4 @@ export default function RegisterPage() {
   );
 }
 
-export function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <span className="mb-1.5 block text-[13px] font-medium text-mist">{label}</span>
-      {children}
-    </div>
-  );
-}
+

@@ -266,14 +266,14 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
           <span className="text-lg" aria-hidden="true">🎵</span>
           <span className="text-[12px] font-semibold text-ink truncate max-w-[110px]">{audio ? audio.file.name.slice(0, 22) : localAudioFile ? localAudioFile.name.slice(0, 22) : "Audio file *"}</span>
           <span className="text-[10px] text-fog">{audio ? formatBytes(audio.file.size) : localAudioFile ? formatBytes(localAudioFile.size) + " · uploading…" : "MP3, M4A, OGG…"}</span>
-          {(audio || localAudioFile) && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearAudio(); }} className="absolute right-1 top-1 rounded-full bg-panel px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
+          {(audio || localAudioFile) && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearAudio(); }} className="absolute end-1 top-1 rounded-full bg-panel px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
         <button type="button" onClick={() => artInput.current?.click()} className={`group relative flex min-h-24 flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border border-dashed p-3 text-center transition-colors ${art ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
           {art ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={art.url} alt="" className="h-16 w-16 rounded-lg object-cover" />
           ) : <><span className="text-lg" aria-hidden="true">🖼️</span><span className="text-[12px] font-semibold text-ink">Cover art *</span><span className="text-[10px] text-fog">JPG / PNG (auto-compressed)</span></>}
-          {art && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearArt(); }} className="absolute right-1 top-1 rounded-full bg-panel/90 px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
+          {art && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearArt(); }} className="absolute end-1 top-1 rounded-full bg-panel/90 px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
       </div>
       <input ref={audioInput} type="file" accept="audio/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickAudio(f); }} />

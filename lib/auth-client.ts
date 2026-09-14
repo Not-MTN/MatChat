@@ -1,6 +1,7 @@
 "use client";
 
 import { createAuthClient } from "better-auth/react";
+import { passkeyClient } from "@better-auth/passkey/client";
 
 export const authClient = createAuthClient({
   // Same-origin on purpose: the browser reaches the auth API through whatever
@@ -11,6 +12,9 @@ export const authClient = createAuthClient({
   fetchOptions: {
     credentials: "include",
   },
+  plugins: [
+    passkeyClient(),
+  ],
 });
 
 export const { signIn, signUp, useSession } = authClient;

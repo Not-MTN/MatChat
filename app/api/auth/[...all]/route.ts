@@ -2,6 +2,7 @@ import { enterRequestScope, logger } from "@/lib/log";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { enforceAuthRateLimit, recordCredentialLogin } from "@/lib/auth-rate-limit";
+import { requireSession, twoStepLocked, twoStepRequired } from "@/lib/api";
 import { toNextJsHandler } from "better-auth/next-js";
 
 // Better Auth handles its own error logging (see `logger` in lib/auth.ts), so
@@ -14,6 +15,31 @@ const NO_STORE = {
   "cache-control": "private, no-cache, no-store, max-age=0, must-revalidate",
   pragma: "no-cache",
 };
+
+/**
+ * The passkey endpoints a locked session must not reach (see the POST handler
+ * and docs/PASSKEYS.md). Listing, adding, deleting and renaming passkeys is
+ * account-security management, so it is behind the same two-step gate as
+ * password change and session revocation. Challenge-generation for the
+ * sign-in ceremony is NOT here: signing in is how a locked session becomes an
+ * unlocked one.
+ */
+const PASSKEY_MANAGEMENT_PATHS = new Set([
+  "/api/auth/passkey/generate-register-options",
+  "/api/auth/passkey/register",
+  "/api/auth/passkey/verify-registration",
+  "/api/auth/passkey/list-user-passkeys",
+  "/api/auth/passkey/delete-passkey",
+  "/api/auth/passkey/update-passkey",
+]);
+
+/** 423 when the request targets passkey management with a two-step-locked session. */
+async function refuseLockedPasskeyManagement(req: NextRequest): Promise<NextResponse | null> {
+  if (!PASSKEY_MANAGEMENT_PATHS.has(new URL(req.url).pathname)) return null;
+  const { user, token } = await requireSession(req);
+  if (user && (await twoStepLocked(req, user.id, token))) return twoStepRequired();
+  return null;
+}
 
 /**
  * Stamp every authentication response as uncacheable.
@@ -46,6 +72,11 @@ export async function GET(req: NextRequest): Promise<NextResponse | Response> {
   // log line you want to be able to follow.
   enterRequestScope(req);
   try {
+    // GET /api/auth/passkey/list-user-passkeys reads account-security state; a
+    // two-step-locked session is refused the same way the POSTs are (see
+    // refuseLockedPasskeyManagement).
+    const lockedManagement = await refuseLockedPasskeyManagement(req);
+    if (lockedManagement) return uncacheable(lockedManagement);
     return uncacheable(await authGet(req));
   } catch (err) {
     logger.error("auth GET failed, answering 500", err, { code: "auth_get_failed" });
@@ -93,6 +124,14 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
         { status: 403, headers: NO_STORE }
       );
     }
+    // Same shape of guard for passkey management: a passkey outlives the
+    // session that made it, so planting one on an account is persistence —
+    // and a session that has not cleared two-step must not be able to. The
+    // sign-in ceremony itself (/passkey/generate-authenticate-options,
+    // /passkey/authenticate, /passkey/verify-authentication) is deliberately
+    // NOT gated: it is how a legitimate user gets back in.
+    const lockedManagement = await refuseLockedPasskeyManagement(req);
+    if (lockedManagement) return uncacheable(lockedManagement);
     const limited = await enforceAuthRateLimit(req);
     // Wrapped too: a 429 or a fail-closed 503 with no cache directive is a body a
     // shared proxy is free to store and then serve to everyone else on that route

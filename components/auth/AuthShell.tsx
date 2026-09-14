@@ -53,7 +53,7 @@ export function AuthShell({
             <span className="font-semibold text-ink">This is a demo build.</span>
             <br />
             Demo account:
-            <span className="ml-1.5 rounded-md bg-panel-2 px-1.5 py-0.5 font-mono text-[12px] text-accent">
+            <span className="ms-1.5 rounded-md bg-panel-2 px-1.5 py-0.5 font-mono text-[12px] text-accent">
               demo@matchat.app
             </span>
             <span className="mx-1">·</span>

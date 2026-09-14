@@ -159,7 +159,7 @@ export function SecretVerifySheet({
               <p className="mt-1.5 text-[11px] leading-snug text-mist">
                 {peerName} sees this name when deciding which of your devices to
                 verify. Saving an empty name goes back to guessing one.
-                {saveNote ? <span className="ml-1 text-ink">{saveNote}</span> : null}
+                {saveNote ? <span className="ms-1 text-ink">{saveNote}</span> : null}
               </p>
             </div>
 
@@ -207,7 +207,7 @@ export function SecretVerifySheet({
                       <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
                         {d.deviceLabel || "A device"}
                         {d.deviceId === data.peerDeviceId ? (
-                          <span className="ml-1 text-[11px] text-mist">· in use now</span>
+                          <span className="ms-1 text-[11px] text-mist">· in use now</span>
                         ) : null}
                       </span>
                       <span className="shrink-0 font-mono text-[10px] text-mist">

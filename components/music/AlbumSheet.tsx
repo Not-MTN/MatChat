@@ -216,7 +216,7 @@ function AlbumRow({
       <button
         type="button"
         onClick={() => void playMusicTrackRow(track, tracks, index)}
-        className="min-w-0 flex-1 text-left"
+        className="min-w-0 flex-1 text-start"
       >
         <span className={`block truncate text-[14px] font-semibold ${isCurrent ? "text-accent" : "text-ink"}`}>{song.title}</span>
         <span className="block truncate text-[12px] text-mist">

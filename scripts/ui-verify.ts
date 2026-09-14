@@ -10,7 +10,7 @@
  * they are checked here against real rendered React in a DOM (jsdom), driving
  * the actual components — not a copy of their logic.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { JSDOM } from "jsdom";
 /*
@@ -10558,6 +10558,471 @@ async function main() {
     }
 
     g.fetch = realFetch;
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════════
+     57. Keyboard contract: dialogs trap focus, restore it, and announce a name
+     ══════════════════════════════════════════════════════════════════════════
+     A modal that opens without taking focus leaves a screen reader in the page
+     behind it; a modal that never gives focus back strands a keyboard user at
+     the top of the document. Both are browser-level promises the jsdom checks
+     here can actually verify: focus() works, window-level key events dispatch,
+     and the same components the app renders are driven directly.
+  */
+  section("57. Keyboard contract: focus trap, restore, and dialog naming");
+  {
+    const { Modal } = await import("../components/ui/Modal");
+
+    // ── the Modal: focus in, trap, name, Escape out, focus back ──────────────
+    {
+      const host = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(host);
+      const root = createRoot(host);
+      await act(async () => {
+        dom.window.history.pushState({}, "");
+      });
+
+      let open = false;
+      let closes = 0;
+      const draw = async () => {
+        await act(async () => {
+          root.render(
+            el(Modal, { open, onClose: () => { closes += 1; } },
+              el("h2", null, "New chat"),
+              el("button", { className: "first-action" }, "Start"),
+              el("button", { className: "last-action" }, "Cancel")
+            )
+          );
+        });
+      };
+
+      const trigger = dom.window.document.createElement("button");
+      dom.window.document.body.appendChild(trigger);
+      trigger.focus();
+
+      await draw();
+      open = true;
+      await draw();
+
+      const dialog = host.querySelector('[role="dialog"]') as HTMLElement | null;
+      check(Boolean(dialog), "an open Modal renders a dialog");
+      check(
+        dialog?.getAttribute("aria-modal") === "true" && dialog?.getAttribute("tabindex") === "-1",
+        "…declared modal, and tabbable by script so focus can land on it"
+      );
+
+      const active = () => dom.window.document.activeElement;
+      check(active() === dialog, "opening the dialog moves focus into it", `active=${active()?.className ?? active()?.tagName ?? "none"}`);
+
+      // Auto-naming: the first heading becomes the accessible name.
+      const headingId = (host.querySelector("h2") as HTMLElement | null)?.id ?? "";
+      check(
+        dialog?.getAttribute("aria-labelledby") === headingId && headingId.length > 0,
+        "a Modal without an explicit label is named by its own heading",
+        `labelledby=${dialog?.getAttribute("aria-labelledby")}`
+      );
+
+      // Tab from the dialog body lands on the first control, not in the page.
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      });
+      check(active() === host.querySelector(".first-action"), "Tab from the dialog lands on the first control inside it");
+
+      // …and Shift+Tab from the first control wraps to the last one.
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
+      });
+      check(active() === host.querySelector(".last-action"), "Shift+Tab wraps to the last control — the trap is a loop, not a wall");
+
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      open = false;
+      await draw();
+      check(closes === 1, "Escape closes the dialog");
+      check(active() === trigger, "…and focus returns to what had it when the dialog opened");
+
+      host.remove();
+      trigger.remove();
+    }
+
+    // ── explicit label wins over the heading heuristic ───────────────────────
+    {
+      const host = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(host);
+      const root = createRoot(host);
+      await act(async () => {
+        root.render(
+          el(Modal, { open: true, onClose: () => {}, label: "Security settings" },
+            el("h2", null, "Security"),
+            el("button", null, "Done")
+          )
+        );
+      });
+      const dialog = host.querySelector('[role="dialog"]') as HTMLElement | null;
+      check(
+        dialog?.getAttribute("aria-label") === "Security settings" && !dialog?.getAttribute("aria-labelledby"),
+        "an explicit label becomes aria-label, and the heading heuristic steps aside"
+      );
+      host.remove();
+    }
+
+    // ── the MenuDrawer follows the same contract ─────────────────────────────
+    {
+      const { MenuDrawer } = await import("../components/chat/MenuDrawer");
+      // The drawer calls useRouter (sign-out navigates); the harness has no
+      // Next app router, so provide the context with a stub whose functions
+      // are never reached by this section.
+      const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
+      const stubRouter = {
+        push: () => {},
+        replace: () => {},
+        back: () => {},
+        refresh: () => {},
+        prefetch: () => {},
+      } as unknown as never;
+
+      const host = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(host);
+      const root = createRoot(host);
+
+      const trigger = dom.window.document.createElement("button");
+      dom.window.document.body.appendChild(trigger);
+      trigger.focus();
+
+      let open = false;
+      let closes = 0;
+      const draw = async () => {
+        await act(async () => {
+          root.render(
+            el(AppRouterContext.Provider, { value: stubRouter },
+              withProviders(
+                el(MenuDrawer, {
+                  open,
+                  onClose: () => { closes += 1; },
+                  onNewChat: () => {},
+                  onEditProfile: () => {},
+                })
+              )
+            )
+          );
+        });
+      };
+
+      await draw();
+      open = true;
+      await draw();
+
+      const aside = host.querySelector('[role="dialog"]') as HTMLElement | null;
+      check(aside?.getAttribute("aria-label") === "Menu" && aside?.getAttribute("tabindex") === "-1", "the menu drawer is a named, focusable dialog");
+      check(dom.window.document.activeElement === aside, "opening the drawer moves focus into it");
+
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      open = false;
+      await draw();
+      check(closes === 1 && dom.window.document.activeElement === trigger, "Escape closes the drawer and focus returns to its trigger");
+
+      host.remove();
+      trigger.remove();
+    }
+
+    // ── static: the reduced-motion contract and the skip lane ────────────────
+    {
+      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const block = css.split("@media (prefers-reduced-motion: reduce)")[1]?.split("}")[0] ?? "";
+      check(
+        block.includes("animation-duration: 0.01ms") &&
+          block.includes("animation-delay: 0ms") &&
+          block.includes("transition-duration: 0.01ms"),
+        "prefers-reduced-motion collapses every animation and transition to instant — with !important, so inline stagger delays cannot outlive it"
+      );
+      check(block.includes("animation-iteration-count: 1"), "…and runs each keyframe animation at most once, so the collapsed state is the final frame");
+
+      const layoutSrc = readFileSync(join(process.cwd(), "app", "layout.tsx"), "utf8");
+      check(
+        /href="#matchat-content"/.test(layoutSrc) && /sr-only/.test(layoutSrc) && /focus:not-sr-only/.test(layoutSrc),
+        "the root layout ships a skip-to-content link that is visually hidden until keyboard focus"
+      );
+      const appLayoutSrc = readFileSync(join(process.cwd(), "app", "(app)", "layout.tsx"), "utf8");
+      check(
+        /<main id="matchat-content"/.test(appLayoutSrc),
+        "the authenticated shell has a <main> landmark carrying the skip-link target"
+      );
+    }
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════════
+     58. Persian RTL: direction is applied, the chrome is logical, glyphs flip
+     ══════════════════════════════════════════════════════════════════════════
+     The interface language pref is real only if three things hold: the
+     document direction actually flips (and does not wait for hydration), the
+     layout properties follow it (logical CSS, not left/right), and the
+     direction-sensitive glyphs mirror. All three are asserted here — the
+     preference application against a live DOM, the source trees against a
+     physical-token audit with a two-entry allowlist (the decorative orbs),
+     and the key glyphs against the rtl-mirror class.
+  */
+  section("58. Persian RTL: direction applied, chrome logical, glyphs mirrored");
+  {
+    const { applyPrefsToDocument, loadLocalPrefs, DEFAULT_CHAT_PREFS } = await import("../lib/app-prefs");
+
+    // ── the preference flips the document, and back ──────────────────────────
+    applyPrefsToDocument({ ...DEFAULT_CHAT_PREFS, language: "fa" });
+    check(
+      dom.window.document.documentElement.dir === "rtl" &&
+        dom.window.document.documentElement.lang === "fa",
+      "Persian sets dir=rtl and lang=fa on the document element"
+    );
+    applyPrefsToDocument({ ...DEFAULT_CHAT_PREFS, language: "en" });
+    check(
+      dom.window.document.documentElement.dir === "ltr" &&
+        dom.window.document.documentElement.lang === "en",
+      "English sets them back — the preference round-trips both ways"
+    );
+
+    // ── a stored value the chrome never mirrored for cannot set direction ────
+    dom.window.localStorage.setItem(
+      "matchat.prefs.v1",
+      JSON.stringify({ language: "xx" })
+    );
+    check(loadLocalPrefs().language === "en", "an unknown stored language falls back to English, not to a half-mirrored layout");
+    dom.window.localStorage.setItem("matchat.prefs.v1", JSON.stringify({ language: "fa" }));
+    check(loadLocalPrefs().language === "fa", "a stored fa survives the load — the sanitizer only clamps the unknown");
+    dom.window.localStorage.removeItem("matchat.prefs.v1");
+
+    // ── direction is applied BEFORE the first paint, not after hydration ─────
+    const layoutSrc = readFileSync(join(process.cwd(), "app", "layout.tsx"), "utf8");
+    check(
+      /d\.dir=rtl\?"rtl":"ltr"/.test(layoutSrc) && /d\.lang=rtl\?"fa":"en"/.test(layoutSrc),
+      "the boot script mirrors dir and lang pre-hydration — a chrome that flips a second after paint is a flash, not a feature"
+    );
+
+    // ── the chrome is logical: a physical-token audit of every className ─────
+    {
+      const walk = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const entry of readdirSync(join(process.cwd(), dir), { withFileTypes: true })) {
+          if (entry.name === "node_modules") continue;
+          const rel = `${dir}/${entry.name}`;
+          if (entry.isDirectory()) out.push(...walk(rel));
+          else if (entry.name.endsWith(".tsx")) out.push(rel);
+        }
+        return out;
+      };
+      const ALLOWED = new Set(["components/auth/AuthShell.tsx"]);
+      const offenders: string[] = [];
+      for (const rel of [...walk("components"), ...walk("app")]) {
+        const src = readFileSync(join(process.cwd(), rel), "utf8");
+        for (const m of src.matchAll(/className=\{?`([^`]*)`\}?|className="([^"]*)"/g)) {
+          const cls = m[1] ?? m[2];
+          for (const token of cls.split(/\s+/)) {
+            if (/^(ml|mr|pl|pr)-/.test(token) || /^(left|right)-/.test(token)) {
+              if (!ALLOWED.has(rel)) offenders.push(`${rel}: ${token}`);
+            }
+          }
+        }
+      }
+      check(
+        offenders.length === 0,
+        "every directional layout token in the app is logical (ms/me/ps/pe/start/end) — only the auth orbs stay physical",
+        offenders.slice(0, 3).join(", ")
+      );
+
+      const authSrc = readFileSync(join(process.cwd(), "components/auth/AuthShell.tsx"), "utf8");
+      check(
+        /right-\[5%\]/.test(authSrc) && /left-\[8%\]/.test(authSrc),
+        "…and the allowlist is real: the two decorative orbs are symmetric and must NOT follow reading direction"
+      );
+
+      // Centering is the one place logical properties alone are not enough:
+      // transform is physical, so start-1/2 + -translate-x-1/2 would sit a
+      // full width off in RTL. The shared abs-center-x class flips the sign.
+      for (const rel of ["components/chat/EmojiPicker.tsx", "components/chat/StickerGifPanels.tsx", "components/chat/ChatWindow.tsx"]) {
+        const src = readFileSync(join(process.cwd(), rel), "utf8");
+        check(/abs-center-x/.test(src), `${rel} centers with the direction-aware abs-center-x, not a physical translate`);
+      }
+      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      check(
+        /\.abs-center-x/.test(css) && /\[dir="rtl"\] \.abs-center-x/.test(css) && /translateX\(50%\)/.test(css),
+        "abs-center-x is defined with an rtl sign flip — the transform half of logical centering"
+      );
+    }
+
+    // ── the glyphs that point somewhere mirror with the chrome ───────────────
+    {
+      const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+      const icons = read("components/chat/icons.tsx");
+      for (const glyph of ["ArrowBack", "Send", "ReplyIcon", "ForwardIcon", "ForwardMini"]) {
+        const block = icons.slice(icons.indexOf(`export function ${glyph}`));
+        check(
+          /rtl-mirror/.test(block.slice(0, block.indexOf("}\n") + 2)),
+          `the ${glyph} glyph carries rtl-mirror`
+        );
+      }
+      const player = read("components/music/FullPlayerSheet.tsx");
+      for (const glyph of ["PlayGlyph", "PrevGlyph", "NextGlyph"]) {
+        const block = player.slice(player.indexOf(`function ${glyph}`));
+        check(/rtl-mirror/.test(block.slice(0, block.indexOf("}\n") + 2)), `the music ${glyph} carries rtl-mirror`);
+      }
+
+      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      check(
+        /\[dir="rtl"\] \.rtl-mirror/.test(css) && /scaleX\(-1\)/.test(css),
+        "the mirror rule exists and is scoped to rtl, so LTR glyphs are untouched"
+      );
+      check(
+        /inset-inline-start: 0/.test(css) && /mcDrawerInRtl/.test(css),
+        "the two remaining physical spots in the stylesheet (shelf accent, drawer slide) have logical counterparts"
+      );
+    }
+
+    // ── the settings surface offers the switch ───────────────────────────────
+    {
+      const settings = readFileSync(join(process.cwd(), "components/settings/SettingsModal.tsx"), "utf8");
+      check(
+        /LanguageCard label="English"/.test(settings) &&
+          /LanguageCard label="فارسی"/.test(settings) &&
+          /prefs\.language === "fa"/.test(settings) &&
+          /setPrefs\(\{ language: "fa" \}\)/.test(settings),
+        "Settings offers English/فارسی as a radiogroup writing the language pref"
+      );
+    }
+  }
+
+  // ══ §59: motion — tokens, entrance hygiene, press feedback, RTL pairing ══
+  {
+    const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+
+    // ── one timing/easing vocabulary, and it stays inside the clamp ─────────
+    const tokens = new Map<string, number>();
+    for (const m of css.matchAll(/--mc-dur-([\w-]+):\s*([\d.]+)s/g)) {
+      tokens.set(m[1], parseFloat(m[2]));
+    }
+    check(
+      tokens.get("press") === 0.12 &&
+        tokens.get("fast") === 0.2 &&
+        tokens.get("med") === 0.28 &&
+        tokens.get("slow") === 0.3,
+      "motion tokens exist with the pinned values (press 0.12s, fast 0.2s, med 0.28s, slow 0.3s)"
+    );
+    check(
+      /--mc-ease-out:\s*cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\)/.test(css),
+      "every entrance shares one easing curve (cubic-bezier(0.22, 1, 0.36, 1))"
+    );
+    check(
+      [...tokens.values()].every((v) => v <= 0.3),
+      "every motion token is 0.3s or faster — motion signals, it does not stall"
+    );
+
+    // ── the live entrance set: class → keyframe → token, all coherent ──────
+    const entrances: Array<[string, string, string]> = [
+      ["message-enter", "messageSlideIn", "fast"],
+      ["modal-in", "modalIn", "slow"],
+      ["fade-in", "fadeIn", "fast"],
+      ["popover-in", "popoverIn", "fast"],
+      ["mc-drawer-in", "mcDrawerInLtr", "med"],
+      ["fade-up", "fadeUp", "slow"],
+      ["mc-pop", "mcPop", "fast"],
+      ["mc-toast-in", "mcToastIn", "med"],
+      ["tab-indicator-anim", "tabSlide", "med"],
+    ];
+    for (const [cls, kf, tok] of entrances) {
+      const rule = new RegExp(`\\.${cls}\\s*\\{([^}]*)\\}`, "g").exec(css);
+      check(
+        rule !== null &&
+          rule[1].includes(`animation: ${kf}`) &&
+          rule[1].includes(`var(--mc-dur-${tok})`),
+        `\`${cls}\` animates via \`${kf}\` at the \`--mc-dur-${tok}\` token`
+      );
+      const body = new RegExp(`@keyframes\\s+${kf}\\s*\\{([\\s\\S]*?)\\n\\}`, "g").exec(css);
+      const props = new Set<string>();
+      if (body) for (const pm of body[1].matchAll(/([a-z-]+)\s*:/g)) props.add(pm[1]);
+      check(
+        body !== null &&
+          props.size > 0 &&
+          [...props].every((p) => p === "opacity" || p === "transform"),
+        `…and its keyframe animates only opacity/transform, never layout (${kf}: ${[...props].join(", ") || "none"})`
+      );
+    }
+
+    // ── press feedback: one utility, applied to the real controls ───────────
+    check(
+      /\.mc-press:active\s*\{[^}]*transform:\s*scale\(0\.96\)/.test(css),
+      "mc-press gives every compact control the same press weight (scale 0.96)"
+    );
+    {
+      const walk = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const entry of readdirSync(join(process.cwd(), dir), { withFileTypes: true })) {
+          if (entry.name === "node_modules") continue;
+          const rel = `${dir}/${entry.name}`;
+          if (entry.isDirectory()) out.push(...walk(rel));
+          else if (entry.name.endsWith(".tsx")) out.push(rel);
+        }
+        return out;
+      };
+      const files: string[] = [];
+      for (const rel of [...walk("components"), ...walk("app")]) {
+        if (/mc-press/.test(readFileSync(join(process.cwd(), rel), "utf8"))) files.push(rel);
+      }
+      check(
+        files.length >= 8 &&
+          files.some((f) => f.endsWith("components/chat/ComposerActions.tsx")) &&
+          files.some((f) => f.endsWith("components/music/FullPlayerSheet.tsx")),
+        `mc-press is applied to the real controls (${files.length} files, incl. the composer and the player transport)`
+      );
+    }
+
+    // ── RTL pairing: any entrance that slides horizontally must flip ────────
+    {
+      const xkf = new Set<string>();
+      const kfRe = /@keyframes\s+(\w+)\s*\{([\s\S]*?)\n\}/g;
+      let m: RegExpExecArray | null;
+      while ((m = kfRe.exec(css)) !== null) {
+        const v = /translateX\((-?[\d.]+)px\)/.exec(m[2]);
+        if (v && parseFloat(v[1]) !== 0) xkf.add(m[1]);
+      }
+      const classes = new Set<string>();
+      for (const name of xkf) {
+        const classRe = new RegExp(`\\.([\\w-]+)\\s*\\{[^}]*animation(?:-name)?:[^;}]*\\b${name}\\b`, "g");
+        let cm: RegExpExecArray | null;
+        while ((cm = classRe.exec(css)) !== null) classes.add(cm[1]);
+      }
+      const unpaired: string[] = [];
+      for (const cls of classes) {
+        const rules: Array<{ rtl: boolean; name: string }> = [];
+        const ruleRe = new RegExp(
+          `(\\[dir="rtl"\\]\\s*)?\\.${cls}\\s*\\{[^}]*animation(?:-name)?:\\s*([a-zA-Z]+)`,
+          "g"
+        );
+        let rm: RegExpExecArray | null;
+        while ((rm = ruleRe.exec(css)) !== null) rules.push({ rtl: !!rm[1], name: rm[2] });
+        const base = rules.find((r) => !r.rtl);
+        const rtl = rules.find((r) => r.rtl);
+        if (!base || !rtl || base.name === rtl.name) unpaired.push(cls);
+      }
+      check(
+        unpaired.length === 0,
+        "every horizontal-slide animation has an [dir=rtl] counterpart so it enters from the correct edge",
+        unpaired.join(", ")
+      );
+    }
+
+    // ── reduced motion owns everything the motion layer does ────────────────
+    {
+      const rm = /@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/.exec(css);
+      check(
+        rm !== null &&
+          /animation-duration:\s*0\.01ms\s*!important/.test(rm[1]) &&
+          /animation-delay:\s*0ms\s*!important/.test(rm[1]) &&
+          /animation-iteration-count:\s*1\s*!important/.test(rm[1]) &&
+          /transition-duration:\s*0\.01ms\s*!important/.test(rm[1]) &&
+          /scroll-behavior:\s*auto\s*!important/.test(rm[1]),
+        "the reduced-motion block collapses every animation, transition and smooth scroll to its final state"
+      );
+    }
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

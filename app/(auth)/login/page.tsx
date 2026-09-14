@@ -51,6 +51,56 @@ export default function LoginPage({
     }
   };
 
+  /**
+   * Sign in with a passkey (WebAuthn). The ceremony itself lives in the
+   * @better-auth/passkey client; success is exactly one thing — the session
+   * cookie exists — so it ends in the same redirect the email path takes.
+   */
+  const handlePasskey = async () => {
+    setError("");
+    setLoading(true);
+    try {
+      const result = await signIn.passkey();
+      if (result.error) {
+        const message =
+          (result.error as { message?: string }).message ||
+          (result.error as { code?: string }).code ||
+          "Passkey sign-in failed";
+        setError(message);
+      } else {
+        router.push(target ?? "/");
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Passkey sign-in failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Conditional UI: when the browser supports passkey autofill, ask for the
+  // challenge once so the platform can offer the account's passkeys right in
+  // the form. Errors are the normal "the user did not pick one" path and are
+  // deliberately silent; an explicit button below covers the visible flow.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const pc = window.PublicKeyCredential as
+        | (typeof PublicKeyCredential & { isConditionalMediationAvailable?: () => boolean | Promise<boolean> })
+        | undefined;
+      if (!pc?.isConditionalMediationAvailable) return;
+      const available = await Promise.resolve(pc.isConditionalMediationAvailable());
+      if (!available || cancelled) return;
+      void signIn.passkey({ autoFill: true }).then((result) => {
+        if (!cancelled && !result.error) router.push(target ?? "/");
+      }).catch(() => {
+        // Aborted or unavailable — the email path is still right there.
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [router, target]);
+
   return (
     <AuthShell showDemo={demo}>
       <h2 className="text-xl font-bold text-ink">Welcome back</h2>
@@ -76,7 +126,9 @@ export default function LoginPage({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
-              autoComplete="email"
+              // `webauthn` last enables the browser's passkey autofill
+              // (conditional UI) on this field — see the effect above.
+              autoComplete="email webauthn"
               className="mc-input"
               placeholder="you@example.com"
             />
@@ -114,6 +166,15 @@ export default function LoginPage({
           className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-all hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
         >
           {loading ? "Signing in…" : "Sign in"}
+        </button>
+
+        <button
+          type="button"
+          onClick={handlePasskey}
+          disabled={loading}
+          className="w-full rounded-xl border border-line bg-panel-2 py-3 text-[15px] font-semibold text-ink transition-colors hover:bg-elev disabled:opacity-60"
+        >
+          Use a passkey
         </button>
       </form>
 

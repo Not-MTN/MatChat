@@ -41,7 +41,7 @@ export function EditHistoryModal({
             <Spinner />
           </div>
         ) : (
-          <ol className="max-h-[60vh] space-y-2 overflow-y-auto pr-1">
+          <ol className="max-h-[60vh] space-y-2 overflow-y-auto pe-1">
             {rows.map((row) => (
               <li
                 key={row.id}

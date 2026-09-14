@@ -122,7 +122,7 @@ export function Dots() {
 
 export function ArrowBack() {
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg className="rtl-mirror" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="m12 19-7-7 7-7M5 12h14" />
     </svg>
   );
@@ -157,7 +157,7 @@ export function MoreVert() {
 
 export function Send() {
   return (
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" className="ml-0.5">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" className="ms-0.5 rtl-mirror">
       <path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z" />
     </svg>
   );
@@ -240,7 +240,7 @@ export function SmileMini() {
 
 export function ReplyIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg className="rtl-mirror" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="m9 17-5-5 5-5" />
       <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
     </svg>
@@ -328,7 +328,7 @@ export function TrashIcon() {
 
 export function ForwardIcon() {
   return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    <svg className="rtl-mirror" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
       <path d="m15 17 5-5-5-5" />
       <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
     </svg>
@@ -362,7 +362,7 @@ export function CheckMini() {
 
 export function ForwardMini() {
   return (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <svg className="rtl-mirror" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
       <path d="m15 17 5-5-5-5" />
       <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
     </svg>

@@ -193,7 +193,7 @@ export function ShareTrackToChat({
                         onClick={() => toggle(c)}
                         disabled={secret}
                         title={secret ? SECRET_MUSIC_REFUSE : undefined}
-                        className={`flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors ${
+                        className={`flex w-full items-center gap-3 rounded-xl px-2 py-2 text-start transition-colors ${
                           secret
                             ? "cursor-not-allowed opacity-50"
                             : isOn

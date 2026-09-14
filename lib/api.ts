@@ -163,10 +163,27 @@ async function readCappedText(req: Request, limit: number): Promise<string | nul
 }
 
 /** Parse and validate a JSON request body. Malformed JSON becomes a 400, oversized 413. */
+/**
+ * The keys of a parsed object body that the zod schema does not define.
+ *
+ * zod strips unknown keys by default, so `parsed` here is the *surviving*
+ * object. A route that opts into `reportUnknownKeys` turns a stripped field
+ * from a silent no-op into a logged fact: `{"isPinned":true}` against a schema
+ * that only knows `pinned` answers 200 with nothing pinned, and the person
+ * debugging that client bug is owed a log line, not a shrug.
+ *
+ * Pure and exported so the verify harness can pin its behaviour without
+ * plumbing a whole HTTP request.
+ */
+export function unusedBodyKeys(raw: unknown, parsed: Record<string, unknown>): string[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  return Object.keys(raw as Record<string, unknown>).filter((k) => !(k in parsed));
+}
+
 export async function readBody<S extends z.ZodType>(
   req: Request,
   schema: S,
-  options?: { maxBytes?: number }
+  options?: { maxBytes?: number; reportUnknownKeys?: boolean }
 ): Promise<ParseResult<z.infer<S>>> {
   const limit = options?.maxBytes ?? MAX_JSON_BODY_BYTES;
   const declared = Number(req.headers.get("content-length"));
@@ -189,6 +206,18 @@ export async function readBody<S extends z.ZodType>(
       ok: false,
       response: badRequest("Invalid request body", flattenZod(parsed.error)),
     };
+  }
+  if (options?.reportUnknownKeys) {
+    // Warn, never reject: existing clients and the mobile path send extra
+    // fields, and tightening the schema into a hard 400 would break them for
+    // the sake of the log. The response stays compatible; the log gets honest.
+    const unknown = unusedBodyKeys(raw, parsed.data as Record<string, unknown>);
+    if (unknown.length > 0) {
+      logger.warn("request body contains keys this endpoint does not use — they were ignored", {
+        code: "unused_body_keys",
+        keys: unknown.slice(0, 10).join(","),
+      });
+    }
   }
   return { ok: true, data: parsed.data };
 }

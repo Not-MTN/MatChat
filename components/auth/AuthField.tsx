@@ -84,14 +84,14 @@ export function AuthPasswordInput({
         placeholder={placeholder}
         minLength={minLength}
         required
-        className="mc-input pr-11"
+        className="mc-input pe-11"
       />
       <button
         type="button"
         onClick={() => setShown((v) => !v)}
         aria-label={shown ? "Hide password" : "Show password"}
         aria-pressed={shown}
-        className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg p-2 text-mist transition-colors hover:bg-hover-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded-lg p-2 text-mist transition-colors hover:bg-hover-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
       >
         {shown ? <EyeOffGlyph /> : <EyeGlyph />}
       </button>

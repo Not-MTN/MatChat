@@ -129,7 +129,7 @@ function Body({
                 <button
                   key={u.id}
                   onClick={() => toggle(u)}
-                  className="flex items-center gap-1.5 rounded-full border border-line/60 bg-panel-2/80 py-1 pl-1 pr-2.5 text-sm transition-colors hover:border-danger/50"
+                  className="flex items-center gap-1.5 rounded-full border border-line/60 bg-panel-2/80 py-1 ps-1 pe-2.5 text-sm transition-colors hover:border-danger/50"
                   title={`Remove ${userLabel(u)}`}
                 >
                   <Avatar label={userLabel(u)} src={u.image} size={24} />
@@ -175,7 +175,7 @@ function Body({
                   <li key={u.id}>
                     <button
                       onClick={() => toggle(u)}
-                      className={`flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors ${
+                      className={`flex w-full items-center gap-3 rounded-xl px-2 py-2 text-start transition-colors ${
                         picked ? "bg-accent/12" : "hover:bg-hover-2"
                       }`}
                     >

@@ -23,6 +23,8 @@ import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { testUtils } from "better-auth/plugins";
+import { passkey } from "@better-auth/passkey";
 import * as schema from "../db/schema";
 import type { Db } from "../lib/db";
 import {
@@ -243,7 +245,9 @@ const CREDS = {
 async function main() {
   section("Building Postgres (PGlite) from drizzle-kit DDL");
   const { client, db, counter } = await buildDb();
-  console.log("  ✓ schema applied (14 tables)");
+  // The count is read from the schema module, not typed by hand — a hand-typed
+  // "14 tables" here was quietly wrong for most of the project's life.
+  console.log(`  ✓ schema applied (${Object.keys(schema).length} tables)`);
 
   // ══ 1. AUTH ════════════════════════════════════════════════════════════════
   section("1. Auth (Better Auth + Drizzle + Postgres)");
@@ -258,8 +262,14 @@ async function main() {
         session: schema.sessions,
         account: schema.accounts,
         verification: schema.verifications,
+        passkey: schema.passkeys,
       },
     }),
+    // testUtils is the supported way to mint a VALID signed session cookie for
+    // an in-process API call — the raw DB session token is not the cookie
+    // value in better-auth 1.6, and hand-rolling the signature would be
+    // re-implementing the library. Test-instance only; never in lib/auth.ts.
+    plugins: [passkey({ rpName: "MatChat (harness)", rpID: "localhost" }), testUtils()],
     emailAndPassword: { enabled: true, requireEmailVerification: false },
     session: {
       expiresIn: 60 * 60 * 24 * 30,
@@ -322,6 +332,21 @@ async function main() {
     console.log("\n❌ Cannot continue without a user — aborting.\n");
     await client.close();
     process.exit(1);
+  }
+
+  // ── passkey wiring: the plugin table exists and the session-gated list works ──
+  check((await count(client, "passkey")) === 0, "passkey table exists (replayed from the 0038 migration) and starts empty");
+  {
+    const ctx = await auth.$context;
+    const { headers } = await ctx.test.login({ userId: aliceId });
+    const listed = await auth.api.listPasskeys({ headers });
+    check(Array.isArray(listed) && listed.length === 0, "listPasskeys answers [] for a signed-in user with no passkeys", `got=${JSON.stringify(listed)}`);
+    try {
+      await auth.api.listPasskeys({ headers: new Headers() });
+      check(false, "listPasskeys without a session is refused", "unexpectedly succeeded");
+    } catch {
+      check(true, "listPasskeys without a session is refused");
+    }
   }
 
   // ══ 2. SEED ════════════════════════════════════════════════════════════════
@@ -10756,6 +10781,35 @@ async function main() {
       const empty = await api.readBody(fake({ "content-type": "application/json" }), schema);
       check(!empty.ok && empty.response.status === 400, "and an absent body is a 400, exactly as it was before the cap existed");
 
+      // ── unknown keys are stripped silently by zod — the report makes it loud ──
+      const unknown = api.unusedBodyKeys({ pinned: true, isPinned: true }, { pinned: true });
+      check(
+        JSON.stringify(unknown) === JSON.stringify(["isPinned"]),
+        "unusedBodyKeys names what a schema will silently strip — {\"isPinned\":true} against a {pinned} schema is the known chat-patch no-op"
+      );
+      check(
+        api.unusedBodyKeys(null, {})!.length === 0 &&
+          api.unusedBodyKeys([1], {})!.length === 0 &&
+          api.unusedBodyKeys("x", {})!.length === 0,
+        "…and non-object bodies (null, array, string) are not inspected, so the helper cannot throw on them"
+      );
+
+      const stripped = await api.readBody(
+        fake({ "content-type": "application/json" }, bodyOf(JSON.stringify({ note: "hi", extra: 1 }))),
+        schema,
+        { reportUnknownKeys: true }
+      );
+      check(
+        stripped.ok && stripped.data.note === "hi" && !("extra" in (stripped.data as Record<string, unknown>)),
+        "a body with an unknown key still parses with the key stripped — the report warns, it never refuses existing clients"
+      );
+
+      const chatRouteSrc = readFileSync(join(process.cwd(), "app/api/chats/[chatId]/route.ts"), "utf8");
+      check(
+        /reportUnknownKeys: true/.test(chatRouteSrc),
+        "PATCH /api/chats/[id] opts into the unknown-key report, so the isPinned-style no-op leaves a log line"
+      );
+
       // The funnel has to BE the funnel: a route reading req.json() itself escapes it.
       const offenders: string[] = [];
       const walkRoutes = (dir: string): void => {
@@ -12639,9 +12693,168 @@ async function main() {
     );
   }
 
+  /* ══════════════════════════════════════════════════════════════════════════
+     47 · shell CSP: nonce policy on pages, none on JSON/workers, dev vs prod
+     ══════════════════════════════════════════════════════════════════════════
+     The HTML shell ships a nonce-based CSP (lib/csp.ts, attached in proxy.ts).
+     A policy is a security promise, so the promise is tested: the exact shape
+     of both variants, the per-request freshness of the nonce, and which
+     responses must NOT carry the header (a CSP on the service worker script
+     would be its own outage).
+  */
+  section("47 · shell CSP: the policy ships, and only where a document is");
+  {
+    const { buildCspHeader, mintNonce } = await import("../lib/csp");
+    const { proxy } = await import("../proxy");
+    const { NextRequest } = await import("next/server");
+
+    const prod = buildCspHeader("n0nce", false);
+    const dev = buildCspHeader("n0nce", true);
+
+    check(
+      /script-src 'self' 'nonce-n0nce' 'strict-dynamic';/.test(prod),
+      "the production script-src is nonce + strict-dynamic — no 'unsafe-inline' ever",
+      prod
+    );
+    check(!/unsafe-inline|unsafe-eval/.test(prod.split("script-src")[1]?.split(";")[0] ?? "n/a"), "…and production script-src contains neither 'unsafe-inline' nor 'unsafe-eval'");
+    check(/object-src 'none'/.test(prod), "object-src is 'none' — no plugins");
+    check(/base-uri 'none'/.test(prod), "base-uri is 'none' — an injected <base> cannot rewrite URLs");
+    check(/form-action 'self'/.test(prod), "form-action is 'self'");
+    check(/frame-ancestors 'none'/.test(prod), "production frame-ancestors defaults to 'none' — the shell is not frameable by strangers");
+    check(/upgrade-insecure-requests/.test(prod), "production upgrades every subresource to https");
+    check(/worker-src 'self' blob:/.test(prod), "worker-src 'self' keeps the push service worker registering");
+
+    check(/unsafe-eval/.test(dev) && /ws: wss:/.test(dev), "development adds 'unsafe-eval' (React dev stacks) and ws:/wss: (HMR socket)");
+    check(!/frame-ancestors/.test(dev), "development omits frame-ancestors — the sandbox preview lives in a cross-origin iframe");
+    check(!/upgrade-insecure-requests/.test(dev), "development omits upgrade-insecure-requests — it would break the dev server's own http subresources");
+
+    const n1 = mintNonce();
+    const n2 = mintNonce();
+    check(n1 !== n2 && n1.length >= 20, "every request mints a fresh, long nonce", `${n1.slice(0, 6)}… vs ${n2.slice(0, 6)}…`);
+
+    const env = process.env as Record<string, string | undefined>;
+    env.MATCHAT_CSP_FRAME_ANCESTORS = "https://intranet.example";
+    const overridden = buildCspHeader("n0nce", false);
+    delete env.MATCHAT_CSP_FRAME_ANCESTORS;
+    const overriddenFrame = overridden.split("frame-ancestors")[1]?.split(";")[0]?.trim() ?? "";
+    check(
+      /frame-ancestors https:\/\/intranet\.example/.test(overridden) && !/'none'/.test(overriddenFrame),
+      "MATCHAT_CSP_FRAME_ANCESTORS replaces the production 'none' with the operator's sources",
+      overriddenFrame
+    );
+
+    // ── proxy behaviour: header on pages only, fresh nonce per request ────────
+    const login = proxy(new NextRequest("http://localhost:3000/login"));
+    const csp1 = login.headers.get("content-security-policy") ?? "";
+    const csp2 = proxy(new NextRequest("http://localhost:3000/login")).headers.get("content-security-policy") ?? "";
+    const nonceOf = (v: string) => (v.match(/'nonce-([^']+)'/) ?? [])[1];
+    check(
+      Boolean(nonceOf(csp1)) && csp1.includes("strict-dynamic"),
+      "a page answer carries the shell CSP with a nonce",
+      csp1.slice(0, 60)
+    );
+    check(nonceOf(csp1) !== nonceOf(csp2) && Boolean(nonceOf(csp2)), "two page loads get two different nonces — a replay of one response buys nothing");
+
+    const api = proxy(new NextRequest("http://localhost:3000/api/health"));
+    const sw = proxy(new NextRequest("http://localhost:3000/sw.js"));
+    const manifest = proxy(new NextRequest("http://localhost:3000/manifest.webmanifest"));
+    const demoAudio = proxy(new NextRequest("http://localhost:3000/demo-audio/track.mp3"));
+    check(
+      api.headers.get("content-security-policy") === null,
+      "/api answers carry no CSP — they are JSON, not documents"
+    );
+    check(
+      sw.headers.get("content-security-policy") === null,
+      "/sw.js carries no CSP — a policy on the worker script itself would break push registration"
+    );
+    check(
+      manifest.headers.get("content-security-policy") === null && demoAudio.headers.get("content-security-policy") === null,
+      "manifest and demo audio stay header-free too"
+    );
+
+    // ── the nonce contract's static-rendering trap is closed ──────────────────
+    const pageSrc = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    check(
+      /export const dynamic = "force-dynamic"/.test(pageSrc("app/(auth)/register/page.tsx")),
+      "register is force-dynamic — it takes no dynamic input, which is exactly why a static build would ship nonce-less scripts"
+    );
+    check(
+      /export const dynamic = "force-dynamic"/.test(pageSrc("app/(auth)/forgot-password/page.tsx")),
+      "forgot-password is force-dynamic for the same reason"
+    );
+
+    // ── the hand-written inline script carries the nonce itself ──────────────
+    // Next stamps its OWN scripts with the nonce; the theme bootstrap in the
+    // root layout is hand-written, and without an explicit nonce prop the
+    // policy this very layout ships would block it.
+    const layoutSrc = pageSrc("app/layout.tsx");
+    check(
+      /get\("x-nonce"\)/.test(layoutSrc) && /nonce=\{nonce\}/.test(layoutSrc),
+      "the root layout reads the proxy's x-nonce and hands it to the inline theme script",
+      /x-nonce/.test(layoutSrc) ? "reads x-nonce" : "does not read x-nonce"
+    );
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════════
+     48 · passkeys: the plugin is wired, and a locked session cannot plant one
+     ══════════════════════════════════════════════════════════════════════════
+     A passkey outlives the session that registered it — that is its point —
+     which makes the registration path a privilege, not a feature. These checks
+     pin the wiring (server plugin, adapter table, client plugin, login page)
+     and the one security property that must hold: every passkey-management
+     endpoint sits behind the two-step gate, while the sign-in ceremony itself
+     (how a legitimate user gets back in) does not.
+  */
+  section("48 · passkeys: wired end to end, and management is two-step gated");
+  {
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    const authSrc = read("lib/auth.ts");
+    const wrapperSrc = read("app/api/auth/[...all]/route.ts");
+    const clientSrc = read("lib/auth-client.ts");
+    const loginSrc = read("app/(auth)/login/page.tsx");
+
+    check(
+      /from "@better-auth\/passkey"/.test(authSrc) && /passkey\(\{/.test(authSrc) && /passkey: passkeys/.test(authSrc),
+      "lib/auth.ts registers the passkey plugin and maps its table into the drizzle adapter"
+    );
+    check(/rpID: passkeyRpId\(\)/.test(authSrc), "rpID is derived from baseURL — a passkey registered on a preview host binds to that host");
+    check(/passkeyClient\(\)/.test(clientSrc), "the browser client registers passkeyClient, so signIn.passkey and passkey.* exist in the app");
+
+    for (const managed of [
+      "generate-register-options",
+      "register",
+      "verify-registration",
+      "list-user-passkeys",
+      "delete-passkey",
+      "update-passkey",
+    ]) {
+      check(
+        wrapperSrc.includes(`"/api/auth/passkey/${managed}"`),
+        `passkey management endpoint ${managed} is in the two-step-gated set`
+      );
+    }
+    for (const signIn of ["generate-authenticate-options", "authenticate", "verify-authentication"]) {
+      check(
+        !wrapperSrc.includes(`"/api/auth/passkey/${signIn}"`),
+        `…and the sign-in ceremony endpoint ${signIn} is NOT gated — it is how a locked user gets back in`
+      );
+    }
+    check(
+      /refuseLockedPasskeyManagement\(req\)/.test(wrapperSrc) &&
+        wrapperSrc.match(/refuseLockedPasskeyManagement\(req\)/g)!.length >= 2,
+      "the gate runs in both the GET and the POST wrapper"
+    );
+    check(/twoStepRequired/.test(wrapperSrc), "…and the refusal is the same 423 TWO_STEP_REQUIRED shape as every other locked-surface refusal");
+
+    check(
+      /signIn\.passkey\(/.test(loginSrc) && /autoFill: true/.test(loginSrc) && /webauthn/.test(loginSrc),
+      "the login page offers signIn.passkey, conditional UI, and the webauthn autocomplete hint"
+    );
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
-  for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history"]) {
+  for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history"]) {
     console.log(`  ${t.padEnd(18)} ${await count(client, t)}`);
   }
 

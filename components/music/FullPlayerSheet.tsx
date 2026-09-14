@@ -167,16 +167,16 @@ export function FullPlayerSheet({
               size={260}
               className={`relative !h-[min(64vw,260px)] !w-[min(64vw,260px)] shadow-2xl sm:!h-[280px] sm:!w-[280px] ${playing ? "now-playing-ring" : "ring-1 ring-line/60"}`}
             />
-            <span className="absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm">
+            <span className="absolute start-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm">
               {track.provider === "itunes" ? "Preview" : track.provider === "archive" || track.provider === "jamendo" ? "Full track" : "File"}
             </span>
             {state.buffering && (
-              <span className="absolute right-2 top-2 rounded-full bg-amber-500/90 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
+              <span className="absolute end-2 top-2 rounded-full bg-amber-500/90 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
                 Buffering…
               </span>
             )}
             {state.resolvedQuality && track.provider === "matchat" && (
-              <span className="absolute right-2 bottom-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+              <span className="absolute end-2 bottom-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
                 {qualityLabel(state.resolvedQuality)}
                 {state.bufferedAheadSec > 1 ? ` · ${Math.round(state.bufferedAheadSec)}s ahead` : ""}
               </span>
@@ -233,7 +233,7 @@ export function FullPlayerSheet({
               aria-label={state.shuffle ? "Shuffle: on" : "Shuffle: off"}
               aria-pressed={state.shuffle}
               title={state.shuffle ? "Shuffle on" : "Shuffle off"}
-              className={`transport-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.shuffle ? "text-accent" : "text-fog"}`}
+              className={`transport-btn mc-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.shuffle ? "text-accent" : "text-fog"}`}
             >
               <ShuffleGlyph />
             </button>            <button
@@ -242,7 +242,7 @@ export function FullPlayerSheet({
               onClick={() => void prev()}
               aria-label="Previous"
               disabled={state.queueLength <= 1 && positionMs < 3000}
-              className="transport-btn flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
+              className="transport-btn mc-press flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
             >
               <PrevGlyph />
             </button>
@@ -267,7 +267,7 @@ export function FullPlayerSheet({
                 state.queueLength <= 1 ||
                 (state.repeat === "off" && !state.shuffle && state.queueIndex >= 0 && state.queueIndex >= state.queueLength - 1)
               }
-              className="transport-btn flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
+              className="transport-btn mc-press flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
             >
               <NextGlyph />
             </button>
@@ -276,10 +276,10 @@ export function FullPlayerSheet({
               onClick={() => cycleRepeat()}
               aria-label={`Repeat: ${state.repeat === "off" ? "off" : state.repeat === "all" ? "all" : "this track"}`}
               title={state.repeat === "off" ? "Repeat off" : state.repeat === "all" ? "Repeat all" : "Repeat this track"}
-              className={`transport-btn relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.repeat === "off" ? "text-fog" : "text-accent"}`}
+              className={`transport-btn mc-press relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.repeat === "off" ? "text-fog" : "text-accent"}`}
             >
               <RepeatGlyph />
-              {state.repeat === "one" && <span className="absolute bottom-0.5 right-1 text-[9px] font-bold leading-none">1</span>}
+              {state.repeat === "one" && <span className="absolute bottom-0.5 end-1 text-[9px] font-bold leading-none">1</span>}
             </button>
           </div>
 
@@ -308,7 +308,7 @@ export function FullPlayerSheet({
                 background: `linear-gradient(to right, var(--color-accent, #10B981) 0%, color-mix(in srgb, var(--color-accent) 70%, #a855f7) ${state.volume * 100}%, var(--color-inset, #2a2f3a) ${state.volume * 100}%)`,
               }}
             />
-            <span className="w-9 shrink-0 text-right text-[11px] tabular-nums text-fog">
+            <span className="w-9 shrink-0 text-end text-[11px] tabular-nums text-fog">
               {Math.round(state.volume * 100)}%
             </span>
           </div>
@@ -336,7 +336,7 @@ export function FullPlayerSheet({
                         setQuality(opt.value as AudioQuality);
                         setShowQuality(false);
                       }}
-                      className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${state.quality === opt.value ? "border-accent bg-accent/10 text-accent" : "border-line bg-inset text-mist hover:bg-hover hover:text-ink"}`}
+                      className={`rounded-lg border px-2.5 py-2 text-start transition-colors ${state.quality === opt.value ? "border-accent bg-accent/10 text-accent" : "border-line bg-inset text-mist hover:bg-hover hover:text-ink"}`}
                     >
                       <span className="block text-[12px] font-bold">{opt.label}</span>
                       <span className="block text-[10px]">{opt.desc}</span>
@@ -423,7 +423,7 @@ export function FullPlayerSheet({
 function PlayGlyph({ large }: { large?: boolean }) {
   const s = large ? 28 : 16;
   return (
-    <svg width={s} height={s} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <svg className="rtl-mirror" width={s} height={s} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M8 5v14l11-7z" />
     </svg>
   );
@@ -447,14 +447,14 @@ function SpinnerGlyph({ large }: { large?: boolean }) {
 }
 function PrevGlyph() {
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <svg className="rtl-mirror" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M6 6h2v12H6V6zm3.5 6 8.5 6V6l-8.5 6z" />
     </svg>
   );
 }
 function NextGlyph() {
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <svg className="rtl-mirror" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M16 6h2v12h-2V6zM5 18l8.5-6L5 6v12z" />
     </svg>
   );

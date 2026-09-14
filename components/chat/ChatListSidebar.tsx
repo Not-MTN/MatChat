@@ -302,7 +302,7 @@ export function ChatListSidebar({
         <IconButton label="New chat" onClick={onNewChat}>
           <SquarePen />
         </IconButton>
-        <span className="ml-auto flex items-center gap-1.5 px-2 text-[14px] font-bold tracking-tight">
+        <span className="ms-auto flex items-center gap-1.5 px-2 text-[14px] font-bold tracking-tight">
           <span className="bg-gradient-to-r from-accent to-[#14B8A6] bg-clip-text text-transparent">Mat</span>
           <span className="text-ink">Chat</span>
         </span>
@@ -406,7 +406,7 @@ export function ChatListSidebar({
           <button
             onClick={openSaved}
             aria-pressed={savedChat ? activeId === savedChat.id : false}
-            className={`mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors ${
+            className={`mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 py-2 text-start transition-colors ${
               savedChat && activeId === savedChat.id
                 ? "chat-row-active"
                 : "hover:bg-hover active:bg-hover-2"
@@ -450,7 +450,7 @@ export function ChatListSidebar({
                   : "Archived chats"
               }
               style={{ height: ARCHIVE_ROW_HEIGHT }}
-              className="mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 text-left transition-colors hover:bg-hover active:bg-hover-2"
+              className="mx-1 flex w-[calc(100%-8px)] items-center gap-3 rounded-xl px-2.5 text-start transition-colors hover:bg-hover active:bg-hover-2"
             >
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-elev text-mist">
                 <ArchiveGlyph />
@@ -484,7 +484,7 @@ export function ChatListSidebar({
                     <button
                       onClick={() => startChat(c)}
                       disabled={createChat.isPending}
-                      className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-hover active:bg-hover-2 disabled:opacity-60"
+                      className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-start transition-colors hover:bg-hover active:bg-hover-2 disabled:opacity-60"
                     >
                       <Avatar label={title} src={c.image} size={46} online={c.isOnline} />
                       <span className="min-w-0 flex-1">
@@ -589,7 +589,7 @@ export function ChatListSidebar({
       {/* Footer: my profile */}
       <button
         onClick={onMyProfile}
-        className="mx-2 mb-2 flex items-center gap-3 rounded-xl px-2 py-2 text-left transition-all hover:bg-hover hover:shadow-sm active:bg-hover-2"
+        className="mx-2 mb-2 flex items-center gap-3 rounded-xl px-2 py-2 text-start transition-all hover:bg-hover hover:shadow-sm active:bg-hover-2"
       >
         <Avatar label={meName || "me"} src={me?.image} size={42} online={meOnline} />
         <span className="min-w-0 flex-1">
@@ -600,7 +600,7 @@ export function ChatListSidebar({
             {me ? (me.bio ? me.bio : `@${me.username}`) : "tap to view your profile"}
           </span>
         </span>
-        <SettingsIcon className="mr-1 h-[18px] w-[18px] text-fog transition-transform group-hover:rotate-45" />
+        <SettingsIcon className="me-1 h-[18px] w-[18px] text-fog transition-transform group-hover:rotate-45" />
       </button>
     </div>
   );
@@ -663,7 +663,7 @@ function ChatListEmptyState({
       </p>
       <button
         onClick={onNewChat}
-        className="press-scale mt-5 rounded-full bg-gradient-to-r from-accent to-accent-strong px-6 py-2.5 text-[13px] font-semibold text-white shadow-md transition-all hover:shadow-lg glow-accent"
+        className="mc-press mt-5 rounded-full bg-gradient-to-r from-accent to-accent-strong px-6 py-2.5 text-[13px] font-semibold text-white shadow-md hover:shadow-lg glow-accent"
       >
         New chat
       </button>
@@ -828,7 +828,7 @@ function ArchiveGlyph() {
 
 function BackChevron() {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <svg className="rtl-mirror" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
       <path d="m15 18-6-6 6-6" />
     </svg>
   );

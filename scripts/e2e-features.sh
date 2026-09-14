@@ -367,16 +367,26 @@ expect_status "…including the DELETE-only sync marker" "${R%%$'\t'*}" 401
 
 section "Realtime: the same features still reach the stream"
 rm -f "$SSE"; : > "$SSE"
-curl -s -N -b "$OWNER" --max-time 4 "$BASE/api/events" > "$SSE" 2>/dev/null &
+curl -s -N -b "$OWNER" --max-time 15 "$BASE/api/events" > "$SSE" 2>/dev/null &
 ssepid=$!
-sleep 0.8
+# A cold dev server compiles the events route on first hit; do not send the
+# probe until the stream is actually established, or the message is lost.
+for _ in $(seq 1 20); do
+  grep -q 'event: ready' "$SSE" && break
+  sleep 0.5
+done
 PEER_TEXT="sse probe $RANDOM"
 # Sent by the other participant of this chat, not by the outsider: a stranger's message
 # must not appear on this stream, and would prove nothing if it did.
 signin "mira@example.com" "demo1234"
 curl -s -o /dev/null -b "$SESSION" -H 'Content-Type: application/json' \
   -d "{\"chatId\":\"$CHAT\",\"content\":\"$PEER_TEXT\"}" "$BASE/api/messages"
-sleep 1.4
+# Poll for the event instead of a fixed sleep: the send pipeline is also a
+# first-hit compile on a cold server, and a fixed window flakes there.
+for _ in $(seq 1 20); do
+  grep -q "$PEER_TEXT" "$SSE" && break
+  sleep 0.5
+done
 kill "$ssepid" 2>/dev/null; wait "$ssepid" 2>/dev/null
 ck "the stream is live: it writes the ready frame that stands client polling down" "$(grep -q 'event: ready' "$SSE" && echo 0 || echo 1)"
 ck "…and the other participant's message arrives on it" "$(grep -q "$PEER_TEXT" "$SSE" && echo 0 || echo 1)"

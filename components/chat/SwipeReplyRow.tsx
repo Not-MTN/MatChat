@@ -208,7 +208,7 @@ export function SwipeReplyRow({
       <div
         ref={hintRef}
         aria-hidden
-        className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-muted opacity-0"
+        className="pointer-events-none absolute inset-y-0 end-0 flex items-center pe-3 text-muted opacity-0"
         data-swipe-reply-hint
       >
         <ReplyIcon />

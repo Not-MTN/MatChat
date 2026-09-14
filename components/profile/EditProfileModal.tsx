@@ -281,7 +281,7 @@ function PhotoPicker({ image, onImage }: { image: string; onImage: (next: string
           <span className="block rounded-full ring-2 ring-line">
             <Avatar label="you" src={image || null} size={64} />
           </span>
-          <span className="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-panel bg-accent text-white">
+          <span className="absolute -bottom-0.5 -end-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-panel bg-accent text-white">
             {busy ? (
               <span className="h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white" />
             ) : (
@@ -401,7 +401,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 function Counter({ n, max }: { n: number; max: number }) {
   const near = n > max - 20;
   return (
-    <span className={`mt-1 block text-right text-[11px] ${near ? "text-amber-400/90" : "text-fog"}`}>
+    <span className={`mt-1 block text-end text-[11px] ${near ? "text-amber-400/90" : "text-fog"}`}>
       {n}/{max}
     </span>
   );

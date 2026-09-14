@@ -9,13 +9,15 @@ Why the rule exists: before it, 17 of 35 packages in `dependencies` were importe
 by nothing. That is not untidiness, it is attack surface that ships on every
 deploy, plus the install time of a chat app pretending to be a component library.
 
-## Production dependencies (19)
+## Production dependencies (21)
 
 | Package | Why it is here | Imported by |
 | --- | --- | --- |
 | `next` | The framework. Pinned to an exact version — a patch bump of the router is a deployment change, not a routine one. | everything |
 | `react`, `react-dom` | Pinned to the version Next 16.3 was built against. | components |
 | `better-auth` | Sessions, credentials, password reset, e-mail verification, account linking. See the pinning note below. | `lib/auth.ts`, `app/api/auth/[...all]` |
+| `@better-auth/passkey` | WebAuthn/passkey login and management (docs/PASSKEYS.md). Split out of `better-auth` core in 1.4.0, so it is pinned to the same 1.6.x family as `better-auth` — see the pinning note. Pulls in `@simplewebauthn/server` (verification) and `@simplewebauthn/browser` (ceremonies) transitively. | `lib/auth.ts` (server), `lib/auth-client.ts` (client) |
+| `@better-auth/core` | The shared endpoint-context types `@better-auth/passkey` builds on; pinned at the top level to 1.6.26 so npm cannot resolve its `^1.6.26` peer to the 1.7.x line and fight `better-auth` 1.6.26's `better-call` 1.3.7. | `lib/auth.ts` (type-only) |
 | `drizzle-orm` | Query builder + migrations runtime. | `lib/db.ts`, `lib/*` queries |
 | `@neondatabase/serverless` | The Postgres driver that works in a serverless function (no pooled TCP). | `lib/db.ts` |
 | `pg` | **Not redundant.** Used by the deploy-time migrator, which must run before the app's own driver is available: dynamic `await import("pg")` in `app/api/migrate/route.ts` and in `scripts/vercel-migrate.mjs`. | those two files |
@@ -139,7 +141,10 @@ vulnerabilities go to become permanent and invisible.
   attribute.
 
 When it is upgraded, do it alone, and re-run `npm run check` plus all three e2e
-suites.
+suites. The same discipline applies to `@better-auth/passkey` and
+`@better-auth/core`: they are versioned in lockstep with `better-auth` and are
+pinned to the matching 1.6.x release — a passkey upgrade alone would drag in a
+newer `better-call` peer and the same 1.7 chain this section refuses.
 
 ## Telemetry
 

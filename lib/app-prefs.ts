@@ -24,6 +24,15 @@ export type MessageCorners = "rounded" | "soft" | "sharp";
 export type ThemeMode = "dark" | "day";
 export type MicDevice = "default" | "communications";
 
+/**
+ * Interface language. The set is deliberately small: what a language switch
+ * actually controls today is text DIRECTION (the chrome mirrors, messages and
+ * the composer already adapt per-paragraph via dir="auto"), so only
+ * right-to-left languages need a row — Persian first, since the app's
+ * Persian-typing fix shipped without a Persian chrome.
+ */
+export type LanguageCode = "en" | "fa";
+
 export type PrivacyWho = "everyone" | "contacts" | "nobody";
 
 /**
@@ -74,6 +83,8 @@ export interface ChatPrefs {
   messageColor: MessageColorId;
   theme: ThemeMode;
   autoNight: boolean;
+  /** Interface language: English or Persian. Drives the whole chrome's direction. */
+  language: LanguageCode;
   messageCorners: MessageCorners;
   chatListView: ChatListView;
   appIcon: AppIconId;
@@ -128,6 +139,7 @@ export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   messageColor: "teal",
   theme: "dark",
   autoNight: false,
+  language: "en",
   messageCorners: "rounded",
   chatListView: "two",
   appIcon: "default",
@@ -188,6 +200,9 @@ export function loadLocalPrefs(): ChatPrefs {
     if (!(next.messageColor in MESSAGE_COLORS)) next.messageColor = DEFAULT_CHAT_PREFS.messageColor;
     // Same reasoning for the undo window: an unusable stored value is off, not 7.
     next.undoSendWindow = clampUndoWindow(next.undoSendWindow);
+    // …and for the language: an unknown code must not set dir to a value the
+    // chrome was never mirrored for. Only fa means RTL; everything else is en.
+    if (next.language !== "fa") next.language = "en";
     return next;
   } catch {
     return { ...DEFAULT_CHAT_PREFS };
@@ -335,6 +350,15 @@ export function applyPrefsToDocument(prefs: ChatPrefs) {
   root.dataset.tapNext = prefs.tapNextMedia ? "1" : "0";
   root.dataset.pauseMusicMedia = prefs.pauseMusicMedia ? "1" : "0";
   root.dataset.pauseMusicRecording = prefs.pauseMusicRecording ? "1" : "0";
+
+  // Direction is part of the same preference application: the chrome mirrors
+  // through logical CSS properties (ms-/me-/ps-/pe-/start-/end-), which only
+  // mirror when the document actually declares a direction. `lang` is set for
+  // the same reason a screen reader needs it: hyphenation, fonts and voices
+  // pick per-language behaviour from the attribute, not from the pixels.
+  const rtl = prefs.language === "fa";
+  root.dir = rtl ? "rtl" : "ltr";
+  root.lang = rtl ? "fa" : "en";
 }
 
 export function shouldUseNight(prefs: ChatPrefs): boolean {

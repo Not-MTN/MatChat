@@ -37,7 +37,7 @@ export function MessageHitRow({
   return (
     <button
       onClick={onOpen}
-      className="flex w-full items-start gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-hover active:bg-hover-2"
+      className="flex w-full items-start gap-3 rounded-xl px-2 py-2 text-start transition-colors hover:bg-hover active:bg-hover-2"
     >
       <Avatar label={title} src={hit.peerImage} size={40} />
       <span className="min-w-0 flex-1">

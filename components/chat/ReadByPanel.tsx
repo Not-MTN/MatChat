@@ -93,7 +93,7 @@ export function ReadByPanel({
                   {outstanding > 1 ? ` ${outstanding} people are still to see it.` : ""}
                 </p>
               ) : (
-                <ul className="max-h-[52vh] space-y-0.5 overflow-y-auto pr-1">
+                <ul className="max-h-[52vh] space-y-0.5 overflow-y-auto pe-1">
                   {read.map((person) => (
                     <li key={person.id} className="flex items-center gap-2.5 rounded-xl px-1 py-1.5">
                       <Avatar label={person.name} src={person.image} size={32} />

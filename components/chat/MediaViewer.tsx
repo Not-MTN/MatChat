@@ -166,7 +166,7 @@ export function MediaViewer({
       tabIndex={-1}
       onClick={onClose}
       onContextMenu={protectedView ? (e) => e.preventDefault() : undefined}
-      className="fixed inset-0 z-[100] flex flex-col bg-black/92 outline-none backdrop-blur-sm"
+      className="fade-in fixed inset-0 z-[100] flex flex-col bg-black/92 outline-none backdrop-blur-sm"
     >
       {/* Toolbar */}
       <div
@@ -176,7 +176,7 @@ export function MediaViewer({
         <span className="min-w-0 flex-1 truncate text-[13px]">
           {current.filename || (isVideo ? "Video" : "Photo")}
           {current.size ? (
-            <span className="ml-2 text-white/50">{formatBytes(current.size)}</span>
+            <span className="ms-2 text-white/50">{formatBytes(current.size)}</span>
           ) : null}
         </span>
         {count > 1 && (
@@ -222,7 +222,7 @@ export function MediaViewer({
               go(-1);
             }}
             aria-label="Previous"
-            className="absolute left-2 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-black/40 text-white/80 transition-colors hover:bg-black/60 hover:text-white"
+            className="absolute start-2 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-black/40 text-white/80 transition-colors hover:bg-black/60 hover:text-white"
           >
             <ChevronGlyph dir="left" />
           </button>
@@ -284,7 +284,7 @@ export function MediaViewer({
               go(1);
             }}
             aria-label="Next"
-            className="absolute right-2 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-black/40 text-white/80 transition-colors hover:bg-black/60 hover:text-white"
+            className="absolute end-2 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-black/40 text-white/80 transition-colors hover:bg-black/60 hover:text-white"
           >
             <ChevronGlyph dir="right" />
           </button>
@@ -410,7 +410,7 @@ function DownloadGlyph() {
 
 function ChevronGlyph({ dir }: { dir: "left" | "right" }) {
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+    <svg className="rtl-mirror" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
       <path d={dir === "left" ? "m15 18-6-6 6-6" : "m9 18 6-6-6-6"} />
     </svg>
   );

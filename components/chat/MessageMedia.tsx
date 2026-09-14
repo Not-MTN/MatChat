@@ -206,7 +206,7 @@ function AttachmentView({
               loading="lazy"
               className="h-full w-full object-cover"
             />
-            <span className="pointer-events-none absolute left-1.5 top-1.5 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-white">
+            <span className="pointer-events-none absolute start-1.5 top-1.5 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-white">
               GIF
             </span>
           </button>
@@ -604,7 +604,7 @@ function VideoBubble({
           type="button"
           onClick={() => onOpen(a)}
           aria-label="Open video full screen"
-          className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/50 text-white/85 transition-colors hover:bg-black/70 hover:text-white"
+          className="absolute end-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/50 text-white/85 transition-colors hover:bg-black/70 hover:text-white"
         >
           <ExpandGlyph />
         </button>
@@ -782,7 +782,7 @@ function VideoMessageCircle({
               onOpen(a);
             }}
             aria-label="Open video message full screen"
-            className="absolute -right-1.5 -top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-panel text-mist shadow-lg ring-1 ring-line transition-colors hover:text-ink"
+            className="absolute -end-1.5 -top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-panel text-mist shadow-lg ring-1 ring-line transition-colors hover:text-ink"
           >
             <ExpandGlyph />
           </button>
@@ -901,7 +901,7 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
         <div className="media-track relative h-1.5 flex-1 overflow-hidden rounded-full bg-black/20">
           {!blobUrl && !error ? (
             <div
-              className={`absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/50" : "bg-accent/60"}`}
+              className={`absolute inset-y-0 start-0 rounded-full ${mine ? "bg-white/50" : "bg-accent/60"}`}
               style={{ width: fraction === null ? "35%" : `${Math.max(6, fraction * 100)}%` }}
             />
           ) : !blobUrl && error ? (
@@ -929,7 +929,7 @@ function VoiceFill({ active, mine, duration }: { active: boolean; mine: boolean;
   const pct = duration ? Math.min(100, (t / duration) * 100) : 0;
   return (
     <div
-      className={`media-fill absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/70" : "bg-accent"}`}
+      className={`media-fill absolute inset-y-0 start-0 rounded-full ${mine ? "bg-white/70" : "bg-accent"}`}
       style={{ width: `${pct}%` }}
     />
   );
@@ -1108,7 +1108,7 @@ function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
       type="button"
       onClick={() => void open()}
       aria-label={`Download and open ${a.filename || "file"}`}
-      className={`media-well mt-1.5 flex w-[min(280px,100%)] items-center gap-3 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+      className={`media-well mt-1.5 flex w-[min(280px,100%)] items-center gap-3 rounded-xl border px-2.5 py-2 text-start transition-colors ${
         mine
           ? "border-white/15 bg-black/10 hover:bg-black/20"
           : "border-line bg-black/10 hover:bg-black/20"

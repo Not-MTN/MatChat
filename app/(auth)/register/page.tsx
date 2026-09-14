@@ -7,6 +7,15 @@ import { signUp } from "@/lib/auth-client";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
 
+/**
+ * The shell CSP mints a fresh nonce per request (proxy.ts → lib/csp.ts), and
+ * nonces only exist while a page is dynamically rendered. A statically
+ * prerendered page would ship scripts without the nonce its own CSP header
+ * forbids, so it would never hydrate. This page takes no dynamic input, which
+ * is exactly why it must say so explicitly.
+ */
+export const dynamic = "force-dynamic";
+
 export default function RegisterPage() {
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
@@ -82,13 +91,13 @@ export default function RegisterPage() {
         <AuthField label="Username">
           {(id) => (
             <div className="relative">
-              <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-mist">@</span>
+              <span className="pointer-events-none absolute inset-y-0 start-3 flex items-center text-mist">@</span>
               <input
                 id={id}
                 value={username}
                 onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase())}
                 required
-                className="mc-input pl-7"
+                className="mc-input ps-7"
                 placeholder="yourname"
               />
             </div>

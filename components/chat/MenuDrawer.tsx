@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { signOut } from "@/lib/auth-client";
 import { useMe } from "@/lib/chat-queries";
@@ -47,12 +47,29 @@ export function MenuDrawer({
   const myRole = normalizeRole(me?.role);
   const maySeeStaff = can(myRole, "staff.read");
 
+  const asideRef = useRef<HTMLElement>(null);
+  // Latest-close ref, written in an effect for the same reason as Modal:
+  // inline arrow props re-render parents constantly, and the Escape handler
+  // must keep working with whatever onClose is current without re-subscribing
+  // every render.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // Same keyboard contract as the Modal: the drawer takes focus when it
+    // opens (so the next Tab is inside it) and gives it back when it closes.
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    asideRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCloseRef.current();
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      previouslyFocused?.focus?.();
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -67,12 +84,12 @@ export function MenuDrawer({
       <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
 
       <aside
-        className="absolute inset-y-0 left-0 flex w-[min(340px,90vw)] flex-col border-r border-line/30 bg-panel shadow-elevated-3"
-        style={{ animation: "sheetInRight 0.28s cubic-bezier(0.22,1,0.36,1)" }}
+        ref={asideRef}
+        className="mc-drawer-in absolute inset-y-0 start-0 flex w-[min(340px,90vw)] flex-col border-e border-line/30 bg-panel shadow-elevated-3"
         role="dialog"
         aria-label="Menu"
+        tabIndex={-1}
       >
-        <style>{`@keyframes sheetInRight{from{transform:translateX(-32px);opacity:0}to{transform:translateX(0);opacity:1}}`}</style>
 
         {/* Account card */}
         <button
@@ -80,7 +97,7 @@ export function MenuDrawer({
             onEditProfile();
             onClose();
           }}
-          className="group flex items-center gap-3 border-b border-line/60 px-4 py-4 text-left transition-all hover:bg-hover"
+          className="group flex items-center gap-3 border-b border-line/60 px-4 py-4 text-start transition-all hover:bg-hover"
         >
           <Avatar label={me ? userLabel(me) : "me"} src={me?.image} size={56} online={me?.isOnline} />
           <div className="min-w-0 flex-1">
@@ -163,7 +180,7 @@ function MenuRow({
   return (
     <button
       onClick={onClick}
-      className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left transition-all hover:bg-hover active:bg-hover-2 active:scale-[0.98]"
+      className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-start transition-all hover:bg-hover active:bg-hover-2 active:scale-[0.98]"
     >
       <span
         className={`flex h-9 w-9 items-center justify-center rounded-xl ${
@@ -183,14 +200,14 @@ function MenuRow({
 
 function Chevron() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-fog">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-fog rtl-mirror">
       <path d="m9 18 6-6-6-6" />
     </svg>
   );
 }
 function ChevronRight() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-fog">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-fog rtl-mirror">
       <path d="m9 18 6-6-6-6" />
     </svg>
   );

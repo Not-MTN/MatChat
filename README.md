@@ -146,6 +146,11 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
 - **Notifications** preference and a lightweight presence heartbeat
 - **Settings → Security**: change your password (requires the current one) and
   manage **active sessions** — review/revoke devices and "log out everywhere else"
+- **Passkeys**: sign in with your face, fingerprint or a security key
+  (WebAuthn), with browser autofill (conditional UI) on the login page, and
+  register/remove passkeys in Settings → Security. Registration requires the
+  live session AND a cleared two-step gate, so a locked or stolen shell cannot
+  plant a credential on the account — see [`docs/PASSKEYS.md`](docs/PASSKEYS.md)
 - **Reporting**: "Report" on a message or a person files a fixed reason (spam,
   harassment, hate, violence, sexual content, something else) plus an optional note.
   An operator works the queue in **Settings → Privacy & security → Moderation**, sees
@@ -188,6 +193,11 @@ Everything an operator needs, in `docs/`:
 | [`MODERATION.md`](docs/MODERATION.md) | What a report contains, what an operator is shown and logged, and the enforcement MatChat deliberately does not fake |
 | [`ADMIN_ROLES.md`](docs/ADMIN_ROLES.md) | The owner / admin / curator ladder, how the first owner is bootstrapped, how roles are granted and audited, and what the official tick does and does not mean |
 | [`PUSH_NOTIFICATIONS_SETUP.md`](docs/PUSH_NOTIFICATIONS_SETUP.md) | VAPID keys and how delivery is tracked |
+| [`CSP.md`](docs/CSP.md) | The nonce-based shell Content-Security-Policy: what it allows, what it forbids, and how to verify it live |
+| [`PASSKEYS.md`](docs/PASSKEYS.md) | WebAuthn passkeys: the two-step-gated management model, how the RP id is derived, and the host-binding caveat |
+| [`ACCESSIBILITY.md`](docs/ACCESSIBILITY.md) | The dialog focus contract, the focus-visibility split, reduced-motion behaviour and the skip lane — and what the harness pins |
+| [`RTL.md`](docs/RTL.md) | Persian interface language: the logical-property mirroring contract, what stays physical on purpose, and what a full translation layer would still add |
+| [`MOTION.md`](docs/MOTION.md) | The motion token layer, the entrance set, press feedback (`mc-press`), reduced-motion interplay, and the dead-CSS policy — all pinned by ui §59 |
 | [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
 | [`MUSIC.md`](docs/MUSIC.md) | Free music player: providers, zero-cost rules, and what works on iOS / Android / desktop |
 | [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |

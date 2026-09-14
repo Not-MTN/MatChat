@@ -70,7 +70,7 @@ export function MusicPicker({
                 <button
                   type="button"
                   onClick={() => onPick(songToTrack(s))}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-hover"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-start transition-colors hover:bg-hover"
                 >
                   <Artwork
                     track={{ provider: "matchat", trackId: s.id, title: s.title, artist: s.artist, artworkUrl: s.artworkUrl }}

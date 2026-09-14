@@ -134,7 +134,7 @@ export function ForwardModal({
                       role="checkbox"
                       aria-checked={isOn}
                       onClick={() => toggle(chat.id)}
-                      className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-hover"
+                      className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-start transition-colors hover:bg-hover"
                     >
                       <Avatar label={title} src={chat.peer?.image ?? chat.image} size={40} />
                       <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">

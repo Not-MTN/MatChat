@@ -173,7 +173,7 @@ function HomePage({
     <div className="space-y-3">
       <button
         onClick={onOpenEditProfile}
-        className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-3 py-3 text-left transition-all hover:bg-hover hover:shadow-sm"
+        className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-3 py-3 text-start transition-all hover:bg-hover hover:shadow-sm"
       >
         <Avatar label={me ? userLabel(me) : "me"} src={me?.image} size={52} online={me?.isOnline} />
         <span className="min-w-0 flex-1">
@@ -491,6 +491,20 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
             </div>
           </div>
           <div>
+            <div className="mb-2 flex items-baseline justify-between">
+              <span className="text-sm font-medium text-ink">Language</span>
+            </div>
+            {/* Interface language. What it changes is DIRECTION: Persian mirrors
+                the whole chrome (docs/ACCESSIBILITY.md documents the logical-
+                property contract), while message text stays per-paragraph via
+                dir="auto". A two-option set is honest: only RTL languages need
+                a row today. */}
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Language">
+              <LanguageCard label="English" selected={prefs.language !== "fa"} onSelect={() => setPrefs({ language: "en" })} />
+              <LanguageCard label="فارسی" selected={prefs.language === "fa"} onSelect={() => setPrefs({ language: "fa" })} />
+            </div>
+          </div>
+          <div>
             <div className="mb-1 flex justify-between text-sm text-ink">
               <span>Text size</span>
               <span className="text-fog">{prefs.textSize}px</span>
@@ -575,7 +589,7 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
               Colour of your outgoing messages. Every choice keeps the text readable in Day and Night.
             </p>
           </div>
-          <button onClick={onThemes} className="w-full text-left text-sm text-accent">
+          <button onClick={onThemes} className="w-full text-start text-sm text-accent">
             Browse wallpapers
           </button>
           <SelectRow
@@ -745,21 +759,21 @@ function ThemeCard({
       aria-checked={selected}
       aria-label={`${label} theme`}
       onClick={onSelect}
-      className={`overflow-hidden rounded-2xl border text-left transition-shadow ${
+      className={`overflow-hidden rounded-2xl border text-start transition-shadow ${
         selected ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-line-strong"
       } ${disabled ? "opacity-60" : ""}`}
     >
       <div className="relative h-[84px] w-full p-2.5" style={{ background: palette.canvas }}>
         <span
-          className="absolute left-2.5 top-2.5 block h-5 w-[58%] rounded-[10px] rounded-bl-[4px]"
+          className="absolute start-2.5 top-2.5 block h-5 w-[58%] rounded-[10px] rounded-se-[4px]"
           style={{ background: palette.inBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
         />
         <span
-          className="absolute right-2.5 top-[34px] block h-5 w-[50%] rounded-[10px] rounded-br-[4px]"
+          className="absolute end-2.5 top-[34px] block h-5 w-[50%] rounded-[10px] rounded-ee-[4px]"
           style={{ background: palette.outBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
         />
         <span
-          className="absolute bottom-2 left-2.5 right-2.5 flex h-6 items-center justify-end rounded-full pr-1"
+          className="absolute bottom-2 start-2.5 end-2.5 flex h-6 items-center justify-end rounded-full pe-1"
           style={{ background: palette.panel, boxShadow: "0 1px 2px rgba(16,35,47,0.12)" }}
         >
           <span className="block h-4 w-4 rounded-full" style={{ background: palette.accent }} />
@@ -782,6 +796,42 @@ function ThemeCard({
   );
 }
 
+/** One language option. The selected card shows the native name next to it. */
+function LanguageCard({
+  label,
+  selected,
+  onSelect,
+}: {
+  label: string;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      aria-label={`${label} language`}
+      onClick={onSelect}
+      className={`flex items-center justify-between rounded-2xl border px-3.5 py-3 transition-shadow ${
+        selected ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-line-strong"
+      }`}
+    >
+      <span className="text-sm font-medium text-ink">{label}</span>
+      <span
+        aria-hidden
+        className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+          selected ? "border-accent bg-accent text-white" : "border-line-strong text-transparent"
+        }`}
+      >
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m5 12 5 5L20 7" />
+        </svg>
+      </span>
+    </button>
+  );
+}
+
 function ThemesPage() {
   const { prefs, setPrefs } = usePrefs();
   const night = shouldUseNight(prefs);
@@ -792,7 +842,7 @@ function ThemesPage() {
           key={w.id}
           onClick={() => setPrefs({ wallpaper: w.id })}
           aria-pressed={prefs.wallpaper === w.id}
-          className={`overflow-hidden rounded-2xl border p-2 text-left ${prefs.wallpaper === w.id ? "border-accent ring-2 ring-accent/40" : "border-line"}`}
+          className={`overflow-hidden rounded-2xl border p-2 text-start ${prefs.wallpaper === w.id ? "border-accent ring-2 ring-accent/40" : "border-line"}`}
         >
           <div
             className="mb-2 h-16 rounded-xl bg-canvas"
@@ -1101,14 +1151,14 @@ function PrivacyPage({
           <div className="border-t border-line/60 px-4 py-3">
             <LoginEmailSection email={me?.email ?? ""} />
           </div>
-          <button onClick={onBlocked} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-ink hover:bg-hover">
+          <button onClick={onBlocked} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-start text-sm text-ink hover:bg-hover">
             Blocked users <ChevronGlyph />
           </button>
-          <button onClick={onDevices} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-ink hover:bg-hover">
+          <button onClick={onDevices} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-start text-sm text-ink hover:bg-hover">
             Devices <ChevronGlyph />
           </button>
           {onOpenSecurity && (
-            <button onClick={onOpenSecurity} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-left text-sm text-accent hover:bg-hover">
+            <button onClick={onOpenSecurity} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-start text-sm text-accent hover:bg-hover">
               Password & sessions
               <ChevronGlyph />
             </button>
@@ -1280,7 +1330,7 @@ function DevicesPage() {
 
 function NavRow({ label, hint, onClick }: { label: string; hint: string; onClick: () => void }) {
   return (
-    <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-4 py-3 text-left transition-all hover:bg-hover hover:shadow-sm">
+    <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-4 py-3 text-start transition-all hover:bg-hover hover:shadow-sm">
       <span className="min-w-0 flex-1">
         <span className="block text-[15px] font-medium text-ink">{label}</span>
         <span className="block text-xs text-fog">{hint}</span>
@@ -1446,7 +1496,7 @@ function NotificationsPage() {
             >
               <span
                 className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
-                  subscribed ? "left-[22px]" : "left-0.5"
+                  subscribed ? "start-[22px]" : "start-0.5"
                 }`}
               />
             </button>
@@ -1481,7 +1531,7 @@ function ToggleRow({
         aria-label={title}
         className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-pressed"}`}
       >
-        <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? "left-[22px]" : "left-0.5"}`} />
+        <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? "start-[22px]" : "start-0.5"}`} />
       </button>
     </div>
   );
@@ -1528,7 +1578,7 @@ function ChevronGlyph() {
 }
 function BackGlyph() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+    <svg className="rtl-mirror" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
       <path d="m15 18-6-6 6-6" />
     </svg>
   );
@@ -1606,7 +1656,7 @@ function QuietHoursSection({
         onChange={(v) => setOverride({ ...draft, enabled: v })}
       />
       {draft.enabled && (
-        <div className="mt-2 space-y-2 pl-1">
+        <div className="mt-2 space-y-2 ps-1">
           <div className="flex items-center gap-2">
             <label className="text-[13px] text-mist">From</label>
             <input

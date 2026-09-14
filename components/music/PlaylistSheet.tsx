@@ -317,7 +317,7 @@ function AddResults({
             <button
               type="button"
               onClick={() => onAdd(s.id)}
-              className="flex w-full items-center gap-2.5 px-2.5 py-2 text-left transition-colors hover:bg-hover"
+              className="flex w-full items-center gap-2.5 px-2.5 py-2 text-start transition-colors hover:bg-hover"
             >
               <Artwork track={{ provider: "matchat", trackId: s.id, title: s.title, artist: s.artist, artworkUrl: s.artworkUrl }} size={40} />
               <span className="min-w-0 flex-1">
@@ -381,7 +381,7 @@ function PlaylistRow({
       <button
         type="button"
         onClick={() => void playMusicTrack(track, "library")}
-        className="min-w-0 flex-1 text-left"
+        className="min-w-0 flex-1 text-start"
       >
         <span className={`block truncate text-[14px] font-semibold ${isCurrent ? "text-accent" : "text-ink"}`}>{song.title}</span>
         <span className="block truncate text-[12px] text-mist">

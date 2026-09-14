@@ -131,7 +131,7 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
                 onClick={() => pick(option.index)}
                 aria-checked={selected}
                 role={ref.allowMultiple ? "checkbox" : "radio"}
-                className={`media-well relative flex w-full items-center gap-2 overflow-hidden rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                className={`media-well relative flex w-full items-center gap-2 overflow-hidden rounded-lg border px-2.5 py-2 text-start transition-colors ${
                   mine ? "border-white/15" : "border-line"
                 } ${canVote ? "bg-black/10 hover:bg-black/20" : "bg-black/10"} ${
                   selected ? "ring-1 ring-current" : ""
@@ -148,7 +148,7 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
                 {percent > 0 && (
                   <span
                     aria-hidden
-                    className={`media-fill absolute inset-y-0 left-0 ${mine ? "bg-white/20" : "bg-accent/25"}`}
+                    className={`media-fill absolute inset-y-0 start-0 ${mine ? "bg-white/20" : "bg-accent/25"}`}
                     style={{ width: `${percent}%`, borderRadius: "inherit" }}
                   />
                 )}
@@ -228,7 +228,7 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
               })
             }
             disabled={close.isPending}
-            className="ml-auto font-semibold text-accent transition-colors hover:underline disabled:opacity-50"
+            className="ms-auto font-semibold text-accent transition-colors hover:underline disabled:opacity-50"
           >
             {close.isPending ? "Closing…" : "Close poll"}
           </button>

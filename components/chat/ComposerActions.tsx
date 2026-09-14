@@ -73,7 +73,7 @@ export function ComposerActions({
     onClick={onToggleEmoji}
     disabled={emojiDisabled}
     aria-label="Emoji"
-    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 hover:bg-hover-2 ${
+    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full mc-press disabled:opacity-40 hover:bg-hover-2 ${
       emojiOpen ? "bg-hover-2 text-accent" : "text-mist hover:text-ink"
     }`}
   >
@@ -85,7 +85,7 @@ export function ComposerActions({
       onClick={onSend}
       disabled={sendDisabled}
       aria-label={editing ? "Save edit" : "Send message"}
-      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white glow-accent transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
+      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white glow-accent mc-press hover:scale-105 disabled:opacity-50"
     >
       <Send />
     </button>
@@ -114,7 +114,7 @@ export function ComposerActions({
         onLostPointerCapture={onHoldEnd}
         onContextMenu={(e) => e.preventDefault()}
         style={{ touchAction: "none" }}
-        className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 [-webkit-touch-callout:none] ${
+        className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full mc-press disabled:opacity-40 [-webkit-touch-callout:none] ${
           recording
             ? "bg-danger/15 text-danger"
             : lockArmed

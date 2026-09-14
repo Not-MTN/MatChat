@@ -1451,7 +1451,7 @@ export function ChatWindow({
                 </MenuItem>
               )}
               {!moreMsgDeleted && (moreMessage.timedSeconds || isSecret) && (
-                <div className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-mist">
+                <div className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-start text-xs text-mist">
                   <span className="shrink-0 opacity-70">
                     <ForwardIcon />
                   </span>
@@ -1597,7 +1597,7 @@ export function ChatWindow({
         <button
           onClick={stickToBottom}
           aria-label="Jump to latest message"
-          className="absolute left-1/2 z-10 flex h-10 w-10 -translate-x-1/2 items-center justify-center rounded-full border border-line/60 bg-panel/90 text-mist shadow-lg backdrop-blur-xl transition-all hover:text-ink hover:shadow-xl hover:scale-105 active:scale-95"
+          className="abs-center-x absolute z-10 flex h-10 w-10 items-center justify-center rounded-full border border-line/60 bg-panel/90 text-mist shadow-lg backdrop-blur-xl transition-all hover:text-ink hover:shadow-xl hover:scale-105 active:scale-95"
           style={{ bottom: "96px" }}
         >
           <Down />
@@ -1639,7 +1639,7 @@ export function ChatWindow({
                   aria-selected={i === mentionIndex}
                   onClick={() => applyMention(m.username)}
                   onMouseEnter={() => setMentionIndex(i)}
-                  className={`flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors ${
+                  className={`flex w-full items-center gap-2.5 px-3 py-2 text-start transition-colors ${
                     i === mentionIndex ? "bg-hover-2" : "hover:bg-hover"
                   }`}
                 >

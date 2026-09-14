@@ -317,10 +317,6 @@ const CLIENT_DIRS = [join("app", "(app)"), join("app", "(auth)"), "components", 
  */
 const KNOWN_GAPS = new Map<string, string>([
   [
-    "GET /api/messages/thread",
-    "Threads: listThread lives in lib/queries.ts and the client has useThread, but there is no route and no thread panel UI. Building one without the other is how this gap happened; the pair is recorded here until both land.",
-  ],
-  [
     "POST /api/messages/location",
     "Location pins: sendLocationSchema + createMessage(type=location) exist and lib/chat-format.ts can parse a pin, but nothing renders one and there is no route to write it.",
   ],

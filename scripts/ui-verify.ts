@@ -7197,10 +7197,29 @@ async function main() {
     check(queueSheet.includes("data-queue-sheet"), "QueueSheet is markable");
     check(queueSheet.includes("removeFromQueue"), "…can remove entries");
     check(queueSheet.includes("this device only"), "…states it is local-only");
+    check(
+      player.includes("export function moveInQueue") && queueSheet.includes("moveInQueue"),
+      "…and can reorder entries via moveInQueue"
+    );
+    check(
+      queueSheet.includes("data-queue-move-up") && queueSheet.includes("data-queue-move-down"),
+      "…with up/down controls on every row"
+    );
 
     const full = read("components/music/FullPlayerSheet.tsx");
     check(full.includes("data-open-queue"), "full player opens the queue");
     check(full.includes("data-listen-invite"), "full player offers Invite to listen");
+    check(
+      player.includes("export function setVolume") &&
+        player.includes("export function toggleMute") &&
+        full.includes("setVolume") &&
+        full.includes("toggleMute"),
+      "the player has a volume control the full sheet drives"
+    );
+    check(
+      full.includes("data-volume-row") && player.includes("volume: number"),
+      "…volume is part of the coarse player state, surfaced in the sheet"
+    );
 
     const bridge = read("components/music/MusicPlayerBridge.tsx");
     check(bridge.includes("QueueSheet"), "bridge mounts QueueSheet");
@@ -7511,6 +7530,8 @@ async function main() {
   // completes (a dropped CORS preflight, a blackholed route, a frozen
   // serverless function) fires neither onload nor onerror, so without a stall
   // guard the promise — and the spinner built on it — lives forever.
+  // Both transports carry the guard — the fetch fast path (small files) and
+  // XHR (large files + the proxied route) — so both are exercised below.
   section("54. Stalled uploads end in an error, not an infinite spinner");
   {
     const uploads = await import("../components/chat/uploads");
@@ -7580,7 +7601,13 @@ async function main() {
     };
     g.FormData = dom.window.FormData;
 
-    const file = new dom.window.File([new Uint8Array([1, 2, 3, 4])], "track.mp3", {
+    // Below the fetch fast-path threshold (10 MB) vs above it: the two sizes
+    // route the same upload through the two transports, and each transport's
+    // stall guard is exercised separately.
+    const smallFile = new dom.window.File([new Uint8Array([1, 2, 3, 4])], "track.mp3", {
+      type: "audio/mpeg",
+    });
+    const bigFile = new dom.window.File([new Uint8Array(10 * 1024 * 1024 + 1)], "big.mp3", {
       type: "audio/mpeg",
     });
     const initResponse = (mode: "presigned" | "proxy") => ({
@@ -7608,40 +7635,62 @@ async function main() {
       }
     };
 
+    // The harness's hanging PUT resolves only when the request's AbortSignal
+    // fires — which is exactly what "the dead request was aborted" means for
+    // fetch, where there is no XHR object to inspect.
+    let fetchPutsAborted = 0;
+    const hangingPut = (init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const fail = () => {
+          fetchPutsAborted += 1;
+          reject(new Error("Aborted"));
+        };
+        const signal = init?.signal;
+        if (signal) {
+          if (signal.aborted) {
+            fail();
+            return;
+          }
+          signal.addEventListener("abort", fail);
+        }
+        // Safety net: if the implementation's stall guard is broken and never
+        // aborts, fail the test loudly instead of hanging the suite.
+        setTimeout(() => reject(new Error("hanging PUT was never aborted")), 5000);
+      });
+
     try {
       __setStallTimeout(STALL_MS);
 
-      // (a) A presigned PUT that never answers must become an error.
-      g.fetch = (async (url: string) => {
+      // ── fetch fast path (small files) ──────────────────────────────────────
+
+      // (a) A small-file PUT that never answers must become a stall error.
+      g.fetch = (async (url: string, init?: RequestInit) => {
         const u = String(url);
         if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
-        return { ok: true, status: 200, json: async () => ({}) } as never;
+        return hangingPut(init) as never;
       }) as unknown as typeof fetch;
-      const hung = await rejectOf(uploadFile(file, { kind: "audio" }));
+      const hungFetch = await rejectOf(uploadFile(smallFile, { kind: "audio" }));
       check(
-        !!hung && /stalled/i.test(hung),
-        "a PUT to the bucket that never completes rejects with a stall error, after ~" + STALL_MS + "ms",
-        hung ?? "resolved"
+        !!hungFetch && /stalled/i.test(hungFetch),
+        "a small-file PUT that never answers rejects with a stall error, after ~" + STALL_MS + "ms",
+        hungFetch ?? "resolved"
       );
-      const putXhr = instances.find((x) => x.method === "PUT");
-      check(!!putXhr && putXhr.aborted, "…and the dead request is aborted, not left in the network panel forever");
+      check(fetchPutsAborted > 0, "…and the dead fetch is aborted via its AbortSignal, not left hanging forever");
 
-      // (b) Progress does not immunise the transfer: a file that moves once and
-      //     then dies must still time out (the guard re-arms on progress, it does
-      //     not switch off).
+      // (b) A small-file PUT that answers 403 still reports 403, not a stall.
       g.fetch = (async (url: string) => {
         const u = String(url);
         if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
-        return { ok: true, status: 200, json: async () => ({}) } as never;
+        return { ok: false, status: 403, json: async () => ({}) } as never;
       }) as unknown as typeof fetch;
-      const slowStart = uploadFile(file, { kind: "audio" });
-      await wait(20); // let the PUT start, then let it emit one progress event
-      const secondPut = instances[instances.length - 1];
-      secondPut.fireProgress(0.4);
-      const hung2 = await rejectOf(slowStart);
-      check(!!hung2 && /stalled/i.test(hung2), "…and a transfer that stops moving AFTER progress is cut off too", hung2 ?? "resolved");
+      const refusedFetch = await rejectOf(uploadFile(smallFile, { kind: "audio" }));
+      check(
+        !!refusedFetch && /403/.test(refusedFetch),
+        "a small-file PUT that answers 403 is reported as 403, not as a stall",
+        refusedFetch ?? "resolved"
+      );
 
-      // (c) A healthy transfer must NOT be cut off: progress flows, then 200.
+      // (c) A healthy small-file transfer must NOT be cut off.
       g.fetch = (async (url: string) => {
         const u = String(url);
         if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
@@ -7662,7 +7711,67 @@ async function main() {
         }
         return { ok: true, status: 200, json: async () => ({}) } as never;
       }) as unknown as typeof fetch;
-      const good = uploadFile(file, { kind: "audio" });
+      const goodSmall = (await uploadFile(smallFile, { kind: "audio" })) as { key: string; mimeType: string };
+      check(
+        goodSmall.key === "attachments/audio/t.mp3" && goodSmall.mimeType === "audio/mpeg",
+        "…while a small-file PUT that answers 200 completes normally, and completeUpload follows it",
+        JSON.stringify(goodSmall)
+      );
+
+      // ── XHR path (large files + proxy) ─────────────────────────────────────
+
+      // (d) A large-file PUT that never answers must become a stall error.
+      g.fetch = (async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
+        return { ok: true, status: 200, json: async () => ({}) } as never;
+      }) as unknown as typeof fetch;
+      const hung = await rejectOf(uploadFile(bigFile, { kind: "audio" }));
+      check(
+        !!hung && /stalled/i.test(hung),
+        "a large-file PUT that never answers rejects with a stall error, after ~" + STALL_MS + "ms",
+        hung ?? "resolved"
+      );
+      const putXhr = instances.find((x) => x.method === "PUT");
+      check(!!putXhr && putXhr.aborted, "…and the dead request is aborted, not left in the network panel forever");
+
+      // (e) Progress does not immunise the transfer: a file that moves once and
+      //     then dies must still time out (the guard re-arms on progress, it does
+      //     not switch off).
+      g.fetch = (async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
+        return { ok: true, status: 200, json: async () => ({}) } as never;
+      }) as unknown as typeof fetch;
+      const slowStart = uploadFile(bigFile, { kind: "audio" });
+      await wait(20); // let the PUT start, then let it emit one progress event
+      const secondPut = instances[instances.length - 1];
+      secondPut.fireProgress(0.4);
+      const hung2 = await rejectOf(slowStart);
+      check(!!hung2 && /stalled/i.test(hung2), "…and a transfer that stops moving AFTER progress is cut off too", hung2 ?? "resolved");
+
+      // (f) A healthy transfer must NOT be cut off: progress flows, then 200.
+      g.fetch = (async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
+        if (u.endsWith("/api/uploads/complete")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              key: "attachments/audio/t.mp3",
+              url: "/api/files/attachments%2Faudio%2Ft.mp3",
+              type: "audio",
+              filename: "track.mp3",
+              size: 4,
+              mimeType: "audio/mpeg",
+              backend: "s3",
+            }),
+          } as never;
+        }
+        return { ok: true, status: 200, json: async () => ({}) } as never;
+      }) as unknown as typeof fetch;
+      const good = uploadFile(bigFile, { kind: "audio" });
       await wait(20);
       const goodPut = instances[instances.length - 1];
       goodPut.fireProgress(0.5);
@@ -7674,14 +7783,14 @@ async function main() {
         JSON.stringify(goodMeta)
       );
 
-      // (d) The proxied path (local/Postgres backends) gets the same guarantee:
+      // (g) The proxied path (local/Postgres backends) gets the same guarantee:
       //     a frozen serverless function mid-upload is an error, not a hang.
       g.fetch = (async (url: string) => {
         const u = String(url);
         if (u.endsWith("/api/uploads/init")) return initResponse("proxy") as never;
         return { ok: true, status: 200, json: async () => ({}) } as never;
       }) as unknown as typeof fetch;
-      const hungProxy = await rejectOf(uploadFile(file, { kind: "audio" }));
+      const hungProxy = await rejectOf(uploadFile(smallFile, { kind: "audio" }));
       check(
         !!hungProxy && /timed out|progress/i.test(hungProxy),
         "a proxied POST that stops moving rejects too (serverless freeze case)",
@@ -7690,13 +7799,13 @@ async function main() {
       const postXhr = instances.find((x) => x.method === "POST" && x.url === "/api/uploads");
       check(!!postXhr && postXhr.aborted, "…and that request is aborted as well");
 
-      // (e) A real refusal still reports the refusal, not a stall.
+      // (h) A real refusal on the XHR path still reports the refusal, not a stall.
       g.fetch = (async (url: string) => {
         const u = String(url);
         if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
         return { ok: true, status: 200, json: async () => ({}) } as never;
       }) as unknown as typeof fetch;
-      const refused = uploadFile(file, { kind: "audio" });
+      const refused = uploadFile(bigFile, { kind: "audio" });
       await wait(20);
       instances[instances.length - 1].fireLoad(403, "");
       const refusedMsg = await rejectOf(refused);
@@ -8095,11 +8204,13 @@ async function main() {
     }) as unknown as typeof fetch;
 
     /*
-     * A text file on purpose. Probing an image waits on a decode (or the five
+     * A text file on purpose — probing an image waits on a decode (or the five
      * second timeout), and the only thing this section is waiting for is the PUT
-     * it drives by hand.
+     * it drives by hand. It is also over the fetch fast-path threshold: this
+     * section needs the bytes on the XHR path, where a fake XHR lets the test
+     * decide exactly when progress and completion arrive.
      */
-    const file = new dom.window.File([new Uint8Array([1, 2, 3, 4])], "notes.txt", {
+    const file = new dom.window.File([new Uint8Array(10 * 1024 * 1024 + 1)], "notes.txt", {
       type: "text/plain",
     });
 
@@ -9052,8 +9163,8 @@ async function main() {
       "…but NOT the share sheet: it renders a <Modal>, which now claims its own — two claims would need two presses to close one sheet"
     );
     check(
-      (surfaceSrc.match(/useOverlayBack\(/g) ?? []).length === 2,
-      "…and so do the playlist pane and the admin sheet"
+      (surfaceSrc.match(/useOverlayBack\(/g) ?? []).length === 3,
+      "…and so do the playlist pane, the album sheet and the admin sheet"
     );
 
     const { useOverlayBack } = await import("../components/use-back-navigation");
@@ -10336,8 +10447,10 @@ async function main() {
       const page = readFileSync(join(process.cwd(), "app", "(app)", "page.tsx"), "utf8");
       // Comments are stripped first: the file is allowed to REMEMBER the claim it
       // used to make (that is how the change survives the next reader), it is not
-      // allowed to render it.
-      const rendered = page.replace(/\/\*[\s\S]*?\*\//g, "");
+      // allowed to render it. Tags are stripped too, so inline styling around
+      // part of a phrase ("Secret chats are **end-to-end encrypted**") does not
+      // read as the phrase being absent.
+      const rendered = page.replace(/\/\*[\s\S]*?\*\//g, "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
       check(
         !/Everything is end-to-end/.test(rendered),
         "the welcome pane does not promise that everything is end-to-end encrypted — only secret chats are"

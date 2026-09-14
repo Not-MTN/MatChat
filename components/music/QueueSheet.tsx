@@ -3,6 +3,7 @@ import React, { useEffect } from "react";
 import {
   clearQueue,
   getQueue,
+  moveInQueue,
   playAtIndex,
   removeFromQueue,
   usePlayerState,
@@ -82,6 +83,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
                 key={`${t.provider}:${t.trackId}:${i}`}
                 track={t}
                 index={i}
+                count={tracks.length}
                 active={i === idx}
                 playing={
                   state.status === "playing" || state.status === "loading"
@@ -100,11 +102,13 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
 function QueueRow({
   track,
   index,
+  count,
   active,
   playing,
 }: {
   track: MusicTrack;
   index: number;
+  count: number;
   active: boolean;
   playing: boolean;
 }) {
@@ -139,6 +143,32 @@ function QueueRow({
           </span>
         </span>
       </button>
+      <span className="flex shrink-0 items-center gap-0.5">
+        <button
+          type="button"
+          onClick={() => moveInQueue(index, index - 1)}
+          disabled={index === 0}
+          aria-label={`Move ${track.title} up in queue`}
+          className="flex h-11 w-7 items-center justify-center rounded-full text-fog hover:bg-hover hover:text-ink disabled:opacity-25 touch-manipulation sm:h-8 sm:w-6"
+          data-queue-move-up=""
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 19V5M5 12l7-7 7 7" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          onClick={() => moveInQueue(index, index + 1)}
+          disabled={index === count - 1}
+          aria-label={`Move ${track.title} down in queue`}
+          className="flex h-11 w-7 items-center justify-center rounded-full text-fog hover:bg-hover hover:text-ink disabled:opacity-25 touch-manipulation sm:h-8 sm:w-6"
+          data-queue-move-down=""
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 5v14M19 12l-7 7-7-7" />
+          </svg>
+        </button>
+      </span>
       <button
         type="button"
         onClick={() => removeFromQueue(index)}

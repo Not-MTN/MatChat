@@ -2,7 +2,7 @@
  * Client-side helpers for uploading attachments and profile photos.
  *
  * v2 even faster:
- * - Small files (<10 MB) use fetch PUT with priority:high + keepalive (HTTP/2 faster than XHR)
+ * - Small files (<10 MB) use fetch PUT with priority:high (HTTP/2 faster than XHR)
  * - Large files keep XHR for progress
  * - Parallel stat+sniff on server, cached ceiling, concurrency 6 in bulk
  */
@@ -105,8 +105,11 @@ async function startUpload(file: File, opts: UploadOptions): Promise<InitRespons
 }
 
 /**
- * Even faster: small files use fetch PUT with high priority + keepalive,
- * large files use XHR for progress.
+ * Even faster: small files use fetch PUT with high priority, large files use
+ * XHR for progress. The fetch path carries its own stall guard (same
+ * configurable window as XHR): a PUT whose connection is accepted but never
+ * answers — a dropped CORS preflight, a blackholed route, a frozen function —
+ * is aborted and reported, not left spinning forever.
  */
 async function putToPresignedUrl(
   url: string,
@@ -117,20 +120,32 @@ async function putToPresignedUrl(
   const FAST_THRESHOLD = 10 * 1024 * 1024;
 
   if (file.size < FAST_THRESHOLD && typeof fetch !== "undefined") {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), stallTimeoutMs);
     try {
       onProgress?.(0.05);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-      const res = await fetch(url, {
-        method: "PUT",
-        body: file,
-        headers: headers as HeadersInit,
-        // @ts-ignore priority hint
-        priority: "high",
-        keepalive: true,
-        signal: controller.signal,
-      } as RequestInit & { priority?: string; keepalive?: boolean });
-      clearTimeout(timer);
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: "PUT",
+          body: file,
+          headers: headers as HeadersInit,
+          priority: "high",
+          // keepalive only where the browser permits it (64 KiB quota). An
+          // upload is not an unload-time signal — it must die with the page,
+          // and a body over the quota would throw and silently force the XHR
+          // fallback for every file in the 64 KB–10 MB band.
+          keepalive: file.size <= 64 * 1024,
+          signal: controller.signal,
+        } as RequestInit & { priority?: string; keepalive?: boolean });
+      } catch (err) {
+        // If our stall timer fired, the abort is the story — not a retryable
+        // network error, so do not fall through to a second (XHR) attempt.
+        if (controller.signal.aborted) {
+          throw new Error("The upload stalled (no response from storage). Check your connection.");
+        }
+        throw err;
+      }
       onProgress?.(1);
       if (res.ok) return;
       if (res.status >= 400 && res.status < 500) {
@@ -138,7 +153,13 @@ async function putToPresignedUrl(
       }
       // 5xx -> fallback to XHR retry
     } catch (err) {
-      if ((err as Error).message.includes("Storage refused")) throw err;
+      const message = (err as Error).message;
+      if (message.includes("Storage refused")) throw err;
+      if (message.includes("stalled")) throw err;
+      // A genuine network error (fetch threw before our timer): fall through to
+      // the XHR retry below, which has its own stall guard.
+    } finally {
+      clearTimeout(timer);
     }
   }
 

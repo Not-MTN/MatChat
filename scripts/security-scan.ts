@@ -184,7 +184,13 @@ const RULES: Rule[] = [
       // Music adapters talk only to fixed free hosts (itunes.apple.com,
       // archive.org, api.jamendo.com). The user's search term is a query
       // string, never the authority — same shape as the GIF proxy.
-      f.startsWith("lib/music/providers.ts"),
+      f.startsWith("lib/music/providers.ts") ||
+      // The upload PUT is a browser-side request to the presigned URL our own
+      // server minted (lib/storage.ts chose the backend and signed it). A
+      // client fetch has no server to forge — SSRF is a server-side failure —
+      // and the authority is the storage host the server picked, never an
+      // address a caller supplied.
+      f === "components/chat/uploads.ts",
     skipClientComponents: true,
   },
   {

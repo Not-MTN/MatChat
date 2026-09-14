@@ -147,7 +147,7 @@ function kindAcceptsType(kind: AttachmentKind, type: string): boolean {
   }
 }
 
-let ceilingCache = new Map<string, { v: number; at: number }>();
+const ceilingCache = new Map<string, { v: number; at: number }>();
 const CEILING_CACHE_MS = 60_000;
 
 /** Ceiling that applies to this upload: the smaller of the product limit and the

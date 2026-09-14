@@ -195,6 +195,7 @@ Everything an operator needs, in `docs/`:
 | [`PUSH_NOTIFICATIONS_SETUP.md`](docs/PUSH_NOTIFICATIONS_SETUP.md) | VAPID keys and how delivery is tracked |
 | [`CSP.md`](docs/CSP.md) | The nonce-based shell Content-Security-Policy: what it allows, what it forbids, and how to verify it live |
 | [`PASSKEYS.md`](docs/PASSKEYS.md) | WebAuthn passkeys: the two-step-gated management model, how the RP id is derived, and the host-binding caveat |
+| [`ACCESSIBILITY.md`](docs/ACCESSIBILITY.md) | The dialog focus contract, the focus-visibility split, reduced-motion behaviour and the skip lane — and what the harness pins |
 | [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
 | [`MUSIC.md`](docs/MUSIC.md) | Free music player: providers, zero-cost rules, and what works on iOS / Android / desktop |
 | [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |

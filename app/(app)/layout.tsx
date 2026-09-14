@@ -50,7 +50,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         {/* Unverified addresses are the reason a lost password stays lost, so the
             nudge lives above the app frame rather than inside a settings pane. */}
         <EmailVerificationNotice />
-        <div className="flex min-h-0 flex-1 overflow-hidden">{children}</div>
+        {/* The <main> landmark is where a screen reader's "main" shortcut lands,
+            and the id is the skip-link target from the root layout. */}
+        <main id="matchat-content" className="flex min-h-0 flex-1 overflow-hidden">
+          {children}
+        </main>
       </div>
     </CurrentUserProvider>
   );

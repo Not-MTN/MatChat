@@ -60,6 +60,17 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     // mismatch to repair.
     <html lang="en" className="dark" suppressHydrationWarning>
       <body className="font-sans antialiased bg-canvas text-ink">
+        {/* Keyboard fast lane: the very first Tab puts "skip to content" on
+            screen, so a keyboard user is not tabbing through the whole chat
+            list before they can reach the conversation. It is clipped out of
+            the pointer world, not hidden from screen readers (display:none
+            would remove it from the accessibility tree too). */}
+        <a
+          href="#matchat-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-xl focus:bg-accent focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-modal"
+        >
+          Skip to content
+        </a>
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
         <Providers>
           {children}

@@ -1380,3 +1380,34 @@ body.day-mode .music-card-glow::before {
     display: none !important;
   }
 }
+
+/*
+ * Reduced motion: the app animates entrance, presence and attention — and a
+ * user whose system says "no motion" must get the content without the motion.
+ * The standard pattern, applied globally rather than per animation:
+ *
+ *   • every keyframe animation collapses to its final state instantly
+ *     (0.01ms keeps the animation "finished", which matters for
+ *     `forwards`-fill animations like slideUpFade whose last frame is the
+ *     visible state — simply removing the animation would leave them at the
+ *     invisible `from` frame);
+ *   • stagger delays (the fade-up chain on the auth screens, the list stagger)
+ *     are flattened to zero, so content does not wait to appear;
+ *   • transitions become instant — hover colour changes still apply, they just
+ *     don't glide;
+ *   • smooth scrolling (anchors, "jump to message") becomes instant.
+ *
+ * The !important flags deliberately override the inline animationDelay styles
+ * in AuthShell and the utility classes, both of which would otherwise win.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

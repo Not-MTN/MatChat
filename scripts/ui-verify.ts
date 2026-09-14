@@ -10560,6 +10560,199 @@ async function main() {
     g.fetch = realFetch;
   }
 
+  /* ══════════════════════════════════════════════════════════════════════════
+     57. Keyboard contract: dialogs trap focus, restore it, and announce a name
+     ══════════════════════════════════════════════════════════════════════════
+     A modal that opens without taking focus leaves a screen reader in the page
+     behind it; a modal that never gives focus back strands a keyboard user at
+     the top of the document. Both are browser-level promises the jsdom checks
+     here can actually verify: focus() works, window-level key events dispatch,
+     and the same components the app renders are driven directly.
+  */
+  section("57. Keyboard contract: focus trap, restore, and dialog naming");
+  {
+    const { Modal } = await import("../components/ui/Modal");
+
+    // ── the Modal: focus in, trap, name, Escape out, focus back ──────────────
+    {
+      const host = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(host);
+      const root = createRoot(host);
+      await act(async () => {
+        dom.window.history.pushState({}, "");
+      });
+
+      let open = false;
+      let closes = 0;
+      const draw = async () => {
+        await act(async () => {
+          root.render(
+            el(Modal, { open, onClose: () => { closes += 1; } },
+              el("h2", null, "New chat"),
+              el("button", { className: "first-action" }, "Start"),
+              el("button", { className: "last-action" }, "Cancel")
+            )
+          );
+        });
+      };
+
+      const trigger = dom.window.document.createElement("button");
+      dom.window.document.body.appendChild(trigger);
+      trigger.focus();
+
+      await draw();
+      open = true;
+      await draw();
+
+      const dialog = host.querySelector('[role="dialog"]') as HTMLElement | null;
+      check(Boolean(dialog), "an open Modal renders a dialog");
+      check(
+        dialog?.getAttribute("aria-modal") === "true" && dialog?.getAttribute("tabindex") === "-1",
+        "…declared modal, and tabbable by script so focus can land on it"
+      );
+
+      const active = () => dom.window.document.activeElement;
+      check(active() === dialog, "opening the dialog moves focus into it", `active=${active()?.className ?? active()?.tagName ?? "none"}`);
+
+      // Auto-naming: the first heading becomes the accessible name.
+      const headingId = (host.querySelector("h2") as HTMLElement | null)?.id ?? "";
+      check(
+        dialog?.getAttribute("aria-labelledby") === headingId && headingId.length > 0,
+        "a Modal without an explicit label is named by its own heading",
+        `labelledby=${dialog?.getAttribute("aria-labelledby")}`
+      );
+
+      // Tab from the dialog body lands on the first control, not in the page.
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      });
+      check(active() === host.querySelector(".first-action"), "Tab from the dialog lands on the first control inside it");
+
+      // …and Shift+Tab from the first control wraps to the last one.
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
+      });
+      check(active() === host.querySelector(".last-action"), "Shift+Tab wraps to the last control — the trap is a loop, not a wall");
+
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      open = false;
+      await draw();
+      check(closes === 1, "Escape closes the dialog");
+      check(active() === trigger, "…and focus returns to what had it when the dialog opened");
+
+      host.remove();
+      trigger.remove();
+    }
+
+    // ── explicit label wins over the heading heuristic ───────────────────────
+    {
+      const host = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(host);
+      const root = createRoot(host);
+      await act(async () => {
+        root.render(
+          el(Modal, { open: true, onClose: () => {}, label: "Security settings" },
+            el("h2", null, "Security"),
+            el("button", null, "Done")
+          )
+        );
+      });
+      const dialog = host.querySelector('[role="dialog"]') as HTMLElement | null;
+      check(
+        dialog?.getAttribute("aria-label") === "Security settings" && !dialog?.getAttribute("aria-labelledby"),
+        "an explicit label becomes aria-label, and the heading heuristic steps aside"
+      );
+      host.remove();
+    }
+
+    // ── the MenuDrawer follows the same contract ─────────────────────────────
+    {
+      const { MenuDrawer } = await import("../components/chat/MenuDrawer");
+      // The drawer calls useRouter (sign-out navigates); the harness has no
+      // Next app router, so provide the context with a stub whose functions
+      // are never reached by this section.
+      const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
+      const stubRouter = {
+        push: () => {},
+        replace: () => {},
+        back: () => {},
+        refresh: () => {},
+        prefetch: () => {},
+      } as unknown as never;
+
+      const host = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(host);
+      const root = createRoot(host);
+
+      const trigger = dom.window.document.createElement("button");
+      dom.window.document.body.appendChild(trigger);
+      trigger.focus();
+
+      let open = false;
+      let closes = 0;
+      const draw = async () => {
+        await act(async () => {
+          root.render(
+            el(AppRouterContext.Provider, { value: stubRouter },
+              withProviders(
+                el(MenuDrawer, {
+                  open,
+                  onClose: () => { closes += 1; },
+                  onNewChat: () => {},
+                  onEditProfile: () => {},
+                })
+              )
+            )
+          );
+        });
+      };
+
+      await draw();
+      open = true;
+      await draw();
+
+      const aside = host.querySelector('[role="dialog"]') as HTMLElement | null;
+      check(aside?.getAttribute("aria-label") === "Menu" && aside?.getAttribute("tabindex") === "-1", "the menu drawer is a named, focusable dialog");
+      check(dom.window.document.activeElement === aside, "opening the drawer moves focus into it");
+
+      await act(async () => {
+        dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      open = false;
+      await draw();
+      check(closes === 1 && dom.window.document.activeElement === trigger, "Escape closes the drawer and focus returns to its trigger");
+
+      host.remove();
+      trigger.remove();
+    }
+
+    // ── static: the reduced-motion contract and the skip lane ────────────────
+    {
+      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const block = css.split("@media (prefers-reduced-motion: reduce)")[1]?.split("}")[0] ?? "";
+      check(
+        block.includes("animation-duration: 0.01ms") &&
+          block.includes("animation-delay: 0ms") &&
+          block.includes("transition-duration: 0.01ms"),
+        "prefers-reduced-motion collapses every animation and transition to instant — with !important, so inline stagger delays cannot outlive it"
+      );
+      check(block.includes("animation-iteration-count: 1"), "…and runs each keyframe animation at most once, so the collapsed state is the final frame");
+
+      const layoutSrc = readFileSync(join(process.cwd(), "app", "layout.tsx"), "utf8");
+      check(
+        /href="#matchat-content"/.test(layoutSrc) && /sr-only/.test(layoutSrc) && /focus:not-sr-only/.test(layoutSrc),
+        "the root layout ships a skip-to-content link that is visually hidden until keyboard focus"
+      );
+      const appLayoutSrc = readFileSync(join(process.cwd(), "app", "(app)", "layout.tsx"), "utf8");
+      check(
+        /<main id="matchat-content"/.test(appLayoutSrc),
+        "the authenticated shell has a <main> landmark carrying the skip-link target"
+      );
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

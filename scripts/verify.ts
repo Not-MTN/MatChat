@@ -10756,6 +10756,35 @@ async function main() {
       const empty = await api.readBody(fake({ "content-type": "application/json" }), schema);
       check(!empty.ok && empty.response.status === 400, "and an absent body is a 400, exactly as it was before the cap existed");
 
+      // ── unknown keys are stripped silently by zod — the report makes it loud ──
+      const unknown = api.unusedBodyKeys({ pinned: true, isPinned: true }, { pinned: true });
+      check(
+        JSON.stringify(unknown) === JSON.stringify(["isPinned"]),
+        "unusedBodyKeys names what a schema will silently strip — {\"isPinned\":true} against a {pinned} schema is the known chat-patch no-op"
+      );
+      check(
+        api.unusedBodyKeys(null, {})!.length === 0 &&
+          api.unusedBodyKeys([1], {})!.length === 0 &&
+          api.unusedBodyKeys("x", {})!.length === 0,
+        "…and non-object bodies (null, array, string) are not inspected, so the helper cannot throw on them"
+      );
+
+      const stripped = await api.readBody(
+        fake({ "content-type": "application/json" }, bodyOf(JSON.stringify({ note: "hi", extra: 1 }))),
+        schema,
+        { reportUnknownKeys: true }
+      );
+      check(
+        stripped.ok && stripped.data.note === "hi" && !("extra" in (stripped.data as Record<string, unknown>)),
+        "a body with an unknown key still parses with the key stripped — the report warns, it never refuses existing clients"
+      );
+
+      const chatRouteSrc = readFileSync(join(process.cwd(), "app/api/chats/[chatId]/route.ts"), "utf8");
+      check(
+        /reportUnknownKeys: true/.test(chatRouteSrc),
+        "PATCH /api/chats/[id] opts into the unknown-key report, so the isPinned-style no-op leaves a log line"
+      );
+
       // The funnel has to BE the funnel: a route reading req.json() itself escapes it.
       const offenders: string[] = [];
       const walkRoutes = (dir: string): void => {
@@ -12636,6 +12665,108 @@ async function main() {
       /unresolvable/.test(assembled.out) && !/missing-route/.test(assembled.out),
       "a URL assembled from a variable is counted as unresolvable and named, not guessed at",
       assembled.out.split("\n").find((l) => l.includes("unresolvable"))?.trim().slice(0, 70) ?? ""
+    );
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════════
+     40 · shell CSP: nonce policy on pages, none on JSON/workers, dev vs prod
+     ══════════════════════════════════════════════════════════════════════════
+     The HTML shell ships a nonce-based CSP (lib/csp.ts, attached in proxy.ts).
+     A policy is a security promise, so the promise is tested: the exact shape
+     of both variants, the per-request freshness of the nonce, and which
+     responses must NOT carry the header (a CSP on the service worker script
+     would be its own outage).
+  */
+  section("40 · shell CSP: the policy ships, and only where a document is");
+  {
+    const { buildCspHeader, mintNonce } = await import("../lib/csp");
+    const { proxy } = await import("../proxy");
+    const { NextRequest } = await import("next/server");
+
+    const prod = buildCspHeader("n0nce", false);
+    const dev = buildCspHeader("n0nce", true);
+
+    check(
+      /script-src 'self' 'nonce-n0nce' 'strict-dynamic';/.test(prod),
+      "the production script-src is nonce + strict-dynamic — no 'unsafe-inline' ever",
+      prod
+    );
+    check(!/unsafe-inline|unsafe-eval/.test(prod.split("script-src")[1]?.split(";")[0] ?? "n/a"), "…and production script-src contains neither 'unsafe-inline' nor 'unsafe-eval'");
+    check(/object-src 'none'/.test(prod), "object-src is 'none' — no plugins");
+    check(/base-uri 'none'/.test(prod), "base-uri is 'none' — an injected <base> cannot rewrite URLs");
+    check(/form-action 'self'/.test(prod), "form-action is 'self'");
+    check(/frame-ancestors 'none'/.test(prod), "production frame-ancestors defaults to 'none' — the shell is not frameable by strangers");
+    check(/upgrade-insecure-requests/.test(prod), "production upgrades every subresource to https");
+    check(/worker-src 'self' blob:/.test(prod), "worker-src 'self' keeps the push service worker registering");
+
+    check(/unsafe-eval/.test(dev) && /ws: wss:/.test(dev), "development adds 'unsafe-eval' (React dev stacks) and ws:/wss: (HMR socket)");
+    check(!/frame-ancestors/.test(dev), "development omits frame-ancestors — the sandbox preview lives in a cross-origin iframe");
+    check(!/upgrade-insecure-requests/.test(dev), "development omits upgrade-insecure-requests — it would break the dev server's own http subresources");
+
+    const n1 = mintNonce();
+    const n2 = mintNonce();
+    check(n1 !== n2 && n1.length >= 20, "every request mints a fresh, long nonce", `${n1.slice(0, 6)}… vs ${n2.slice(0, 6)}…`);
+
+    const env = process.env as Record<string, string | undefined>;
+    env.MATCHAT_CSP_FRAME_ANCESTORS = "https://intranet.example";
+    const overridden = buildCspHeader("n0nce", false);
+    delete env.MATCHAT_CSP_FRAME_ANCESTORS;
+    const overriddenFrame = overridden.split("frame-ancestors")[1]?.split(";")[0]?.trim() ?? "";
+    check(
+      /frame-ancestors https:\/\/intranet\.example/.test(overridden) && !/'none'/.test(overriddenFrame),
+      "MATCHAT_CSP_FRAME_ANCESTORS replaces the production 'none' with the operator's sources",
+      overriddenFrame
+    );
+
+    // ── proxy behaviour: header on pages only, fresh nonce per request ────────
+    const login = proxy(new NextRequest("http://localhost:3000/login"));
+    const csp1 = login.headers.get("content-security-policy") ?? "";
+    const csp2 = proxy(new NextRequest("http://localhost:3000/login")).headers.get("content-security-policy") ?? "";
+    const nonceOf = (v: string) => (v.match(/'nonce-([^']+)'/) ?? [])[1];
+    check(
+      Boolean(nonceOf(csp1)) && csp1.includes("strict-dynamic"),
+      "a page answer carries the shell CSP with a nonce",
+      csp1.slice(0, 60)
+    );
+    check(nonceOf(csp1) !== nonceOf(csp2) && Boolean(nonceOf(csp2)), "two page loads get two different nonces — a replay of one response buys nothing");
+
+    const api = proxy(new NextRequest("http://localhost:3000/api/health"));
+    const sw = proxy(new NextRequest("http://localhost:3000/sw.js"));
+    const manifest = proxy(new NextRequest("http://localhost:3000/manifest.webmanifest"));
+    const demoAudio = proxy(new NextRequest("http://localhost:3000/demo-audio/track.mp3"));
+    check(
+      api.headers.get("content-security-policy") === null,
+      "/api answers carry no CSP — they are JSON, not documents"
+    );
+    check(
+      sw.headers.get("content-security-policy") === null,
+      "/sw.js carries no CSP — a policy on the worker script itself would break push registration"
+    );
+    check(
+      manifest.headers.get("content-security-policy") === null && demoAudio.headers.get("content-security-policy") === null,
+      "manifest and demo audio stay header-free too"
+    );
+
+    // ── the nonce contract's static-rendering trap is closed ──────────────────
+    const pageSrc = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    check(
+      /export const dynamic = "force-dynamic"/.test(pageSrc("app/(auth)/register/page.tsx")),
+      "register is force-dynamic — it takes no dynamic input, which is exactly why a static build would ship nonce-less scripts"
+    );
+    check(
+      /export const dynamic = "force-dynamic"/.test(pageSrc("app/(auth)/forgot-password/page.tsx")),
+      "forgot-password is force-dynamic for the same reason"
+    );
+
+    // ── the hand-written inline script carries the nonce itself ──────────────
+    // Next stamps its OWN scripts with the nonce; the theme bootstrap in the
+    // root layout is hand-written, and without an explicit nonce prop the
+    // policy this very layout ships would block it.
+    const layoutSrc = pageSrc("app/layout.tsx");
+    check(
+      /get\("x-nonce"\)/.test(layoutSrc) && /nonce=\{nonce\}/.test(layoutSrc),
+      "the root layout reads the proxy's x-nonce and hands it to the inline theme script",
+      /x-nonce/.test(layoutSrc) ? "reads x-nonce" : "does not read x-nonce"
     );
   }
 

@@ -188,6 +188,7 @@ Everything an operator needs, in `docs/`:
 | [`MODERATION.md`](docs/MODERATION.md) | What a report contains, what an operator is shown and logged, and the enforcement MatChat deliberately does not fake |
 | [`ADMIN_ROLES.md`](docs/ADMIN_ROLES.md) | The owner / admin / curator ladder, how the first owner is bootstrapped, how roles are granted and audited, and what the official tick does and does not mean |
 | [`PUSH_NOTIFICATIONS_SETUP.md`](docs/PUSH_NOTIFICATIONS_SETUP.md) | VAPID keys and how delivery is tracked |
+| [`CSP.md`](docs/CSP.md) | The nonce-based shell Content-Security-Policy: what it allows, what it forbids, and how to verify it live |
 | [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
 | [`MUSIC.md`](docs/MUSIC.md) | Free music player: providers, zero-cost rules, and what works on iOS / Android / desktop |
 | [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |

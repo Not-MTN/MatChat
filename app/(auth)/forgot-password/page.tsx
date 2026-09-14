@@ -5,6 +5,15 @@ import { ForgotPasswordForm } from "@/components/auth/RecoveryForms";
 export const metadata: Metadata = { title: "Forgot password · MatChat" };
 
 /**
+ * The shell CSP mints a fresh nonce per request (proxy.ts → lib/csp.ts), and
+ * nonces only exist while a page is dynamically rendered. A statically
+ * prerendered page would ship scripts without the nonce its own CSP header
+ * forbids, so it would never hydrate. This page takes no dynamic input, which
+ * is exactly why it must say so explicitly.
+ */
+export const dynamic = "force-dynamic";
+
+/**
  * /forgot-password — requests a reset link.
  *
  * Reachable without a session (proxy.ts lists it alongside /login), and it says

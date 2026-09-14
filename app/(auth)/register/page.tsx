@@ -7,6 +7,15 @@ import { signUp } from "@/lib/auth-client";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
 
+/**
+ * The shell CSP mints a fresh nonce per request (proxy.ts → lib/csp.ts), and
+ * nonces only exist while a page is dynamically rendered. A statically
+ * prerendered page would ship scripts without the nonce its own CSP header
+ * forbids, so it would never hydrate. This page takes no dynamic input, which
+ * is exactly why it must say so explicitly.
+ */
+export const dynamic = "force-dynamic";
+
 export default function RegisterPage() {
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");

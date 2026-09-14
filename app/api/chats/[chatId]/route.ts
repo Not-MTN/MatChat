@@ -38,7 +38,10 @@ export async function PATCH(
   if (limited) return limited;
   const chatId = await readChatId(ctx);
   if (!chatId) return badRequest("Invalid chat id");
-  const parsed = await readBody(req, patchSchema);
+  // `reportUnknownKeys` exists because `{"isPinned":true}` (the field is
+  // `pinned`) used to answer a silent 200 with nothing pinned — a client bug
+  // that should be a log line. The response stays compatible (see readBody).
+  const parsed = await readBody(req, patchSchema, { reportUnknownKeys: true });
   if (!parsed.ok) return parsed.response;
   if (parsed.data.pinned !== undefined) {
     const result = await setChatPinned(db, chatId, user.id, parsed.data.pinned);

@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import "./globals.css";
 import { Providers } from "@/components/providers";
 import { ThemedToaster } from "@/components/ThemedToaster";
@@ -45,14 +46,21 @@ const THEME_BOOT_SCRIPT = `(function(){try{var p=JSON.parse(localStorage.getItem
   PREFS_STORAGE_KEY,
 )})||"{}");var n=p.autoNight?(function(){var h=new Date().getHours();return h<7||h>=19})():p.theme!=="day";var c=document.documentElement.classList;c.toggle("day",!n);c.toggle("dark",n);}catch(e){}})();`;
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // The shell CSP forbids inline scripts without a nonce (proxy.ts mints one
+  // per request and forwards it as x-nonce), and Next.js only stamps the nonce
+  // on scripts IT generates — a hand-written inline script must carry the
+  // nonce itself, or the policy this layout ships with would block its own
+  // theme bootstrap. Reading headers also keeps every page dynamically
+  // rendered, which the nonce contract requires anyway.
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     // suppressHydrationWarning: the boot script may legitimately change the
     // class on <html> before React hydrates; React must not treat that as a
     // mismatch to repair.
     <html lang="en" className="dark" suppressHydrationWarning>
       <body className="font-sans antialiased bg-canvas text-ink">
-        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
         <Providers>
           {children}
           <ThemedToaster />

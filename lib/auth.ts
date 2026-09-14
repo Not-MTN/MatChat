@@ -477,7 +477,16 @@ export const auth = betterAuth({
     // production deploy never should, and nothing breaks by leaving it out
     // there.
     if (process.env.NODE_ENV !== "production" || isBuildPhase()) {
-      urls.push("http://localhost:3000", "http://localhost:3001");
+      urls.push(
+        "http://localhost:3000",
+        "http://localhost:3001",
+        // The e2e suites drive the server as http://127.0.0.1:3000 (docs/ci.yml),
+        // and a request whose origin derives from the Host header rather than a
+        // browser Origin was refused as "invalid origin" — a dev-only loopback
+        // trust, same class as localhost above, and never present in production.
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:3001"
+      );
       // The Arena/preview host talks to the dev server across origins, and
       // MATCHAT_DEV_ORIGINS extends the same list for any other tunnel.
       for (const extra of (process.env.MATCHAT_DEV_ORIGINS ?? "").split(",")) {

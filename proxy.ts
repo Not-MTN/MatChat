@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { hasSessionCookie } from "@/lib/auth-proxy";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
+import { buildCspHeader, mintNonce } from "@/lib/csp";
 
 /**
  * Next.js 16 Proxy — the replacement for the deprecated `middleware.ts`
@@ -21,6 +22,24 @@ import { safeRedirectTarget } from "@/lib/safe-redirect";
  *
  * Never import @/lib/auth or @/lib/db here.
  */
+
+/**
+ * Every HTML page answer carries the shell CSP (lib/csp.ts) — and the request
+ * forwarded to the renderer carries the same header, so Next.js can extract
+ * the nonce and stamp it on the scripts it emits. Two headers, one purpose:
+ * the browser enforces the policy, the renderer honours the nonce.
+ */
+function withShellCsp(request: NextRequest): NextResponse {
+  const nonce = mintNonce();
+  const csp = buildCspHeader(nonce, process.env.NODE_ENV === "development");
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("Content-Security-Policy", csp);
+  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  response.headers.set("Content-Security-Policy", csp);
+  return response;
+}
+
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -80,7 +99,11 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  return NextResponse.next();
+  // A page the browser is about to render: attach the shell CSP (with a fresh
+  // nonce) to both the forwarded request and the response. API routes, the
+  // service worker, the manifest, demo audio and static assets all returned
+  // above, so anything reaching here is HTML.
+  return withShellCsp(request);
 }
 
 export const config = {

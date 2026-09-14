@@ -1,5 +1,5 @@
 "use client";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import { useCreateSong, useCreateSongsBatch } from "@/lib/music/client";
 import { uploadFile, probeFile, compressImage, formatBytes, formatDuration, type UploadMeta } from "@/components/chat/uploads";
 import { toast } from "sonner";
@@ -42,10 +42,14 @@ type BulkItem = {
 };
 
 export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
-  const [artist, setArtist] = useState("");
-  const [album, setAlbum] = useState("");
-  const [genre, setGenre] = useState("");
-  const [year, setYear] = useState("");
+  // Remembered metadata seeds the empty fields. The form only mounts when the
+  // sheet's bulk tab is open — never during SSR — so reading localStorage in
+  // the initializers cannot cause a hydration mismatch.
+  const [remembered] = useState(loadLastMeta);
+  const [artist, setArtist] = useState(remembered.artist);
+  const [album, setAlbum] = useState(remembered.album);
+  const [genre, setGenre] = useState(remembered.genre);
+  const [year, setYear] = useState(remembered.year);
   const [cover, setCover] = useState<Staged>(null);
   const [coverProg, setCoverProg] = useState<number | null>(null);
   const [items, setItems] = useState<BulkItem[]>([]);
@@ -57,14 +61,6 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
   const coverSeq = useRef(0);
   const createBatch = useCreateSongsBatch();
   const createSingle = useCreateSong();
-
-  useEffect(() => {
-    const last = loadLastMeta();
-    if (last.artist) setArtist((p) => p || last.artist);
-    if (last.album) setAlbum((p) => p || last.album);
-    if (last.genre) setGenre((p) => p || last.genre);
-    if (last.year) setYear((p) => p || last.year);
-  }, []);
 
   const addFiles = useCallback((files: File[]) => {
     const audios = files.filter((f) => f.type.startsWith("audio/") || /\.(mp3|m4a|ogg|flac|wav|aac|wma)$/i.test(f.name));
@@ -240,7 +236,10 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
       </div>
       <div className="flex gap-2.5">
         <button type="button" onClick={() => coverInput.current?.click()} className={`flex flex-1 min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-3 text-center ${cover ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
-          {cover ? <img src={cover.url} alt="" className="h-14 w-14 rounded-lg object-cover" /> : <><span className="text-lg">🖼️</span><span className="text-[12px] font-semibold">Shared cover *</span><span className="text-[10px] text-fog">Auto-compressed</span></>}
+          {cover ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={cover.url} alt="" className="h-14 w-14 rounded-lg object-cover" />
+          ) : <><span className="text-lg">🖼️</span><span className="text-[12px] font-semibold">Shared cover *</span><span className="text-[10px] text-fog">Auto-compressed</span></>}
           {coverProg != null && <span className="text-[10px] text-accent">{Math.round(coverProg * 100)}%</span>}
         </button>
         <button type="button" onClick={() => bulkInput.current?.click()} className="flex flex-1 min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line p-3 text-center hover:bg-hover">

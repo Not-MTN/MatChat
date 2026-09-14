@@ -1,5 +1,5 @@
 "use client";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { useOverlayBack } from "@/components/use-back-navigation";
 import {
@@ -35,6 +35,7 @@ import { ShareTrackToChat } from "./ShareTrackToChat";
 import { AdminMusicSheet } from "./AdminMusicSheet";
 import { StaffPanel } from "@/components/admin/StaffPanel";
 import { NewPlaylistDialog, PlaylistSheet } from "./PlaylistSheet";
+import { AlbumSheet, type AlbumView } from "./AlbumSheet";
 import { useCurrentUserId } from "@/lib/current-user";
 
 /**
@@ -51,13 +52,35 @@ import { useCurrentUserId } from "@/lib/current-user";
  */
 type Tab = "home" | "search" | "library";
 
+/**
+ * Whether the browser reports a connection. Backed by useSyncExternalStore so
+ * the window's `online`/`offline` events — not a poll — keep the value honest,
+ * with a stable server snapshot (`true`) that never disagrees with hydration.
+ */
+function useOnline(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      window.addEventListener("online", onChange);
+      window.addEventListener("offline", onChange);
+      return () => {
+        window.removeEventListener("online", onChange);
+        window.removeEventListener("offline", onChange);
+      };
+    },
+    () => navigator.onLine,
+    () => true
+  );
+}
+
 export function MusicSurface({ onBack }: { onBack: () => void }) {
   const [tab, setTab] = useState<Tab>("home");
   const [shareTrack, setShareTrack] = useState<MusicTrack | null>(null);
   const [openPlaylistId, setOpenPlaylistId] = useState<string | null>(null);
+  const [openAlbum, setOpenAlbum] = useState<AlbumView | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
   const [newPlOpen, setNewPlOpen] = useState(false);
   const currentUserId = useCurrentUserId();
+  const online = useOnline();
 
   useHistoryRecorder();
 
@@ -77,11 +100,13 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
   // with its tab row, so the docked mini player reads the real height.
   const topbarRef = useTopbarHeight();
 
-  // Back closes the playlist / admin sheet instead of leaving the app. Above
-  // the early return with the rest of the hooks — they cannot be conditional.
+  // Back closes the playlist / album / admin sheet instead of leaving the app.
+  // Above the early return with the rest of the hooks — they cannot be conditional.
   const closePlaylist = useCallback(() => setOpenPlaylistId(null), []);
+  const closeAlbum = useCallback(() => setOpenAlbum(null), []);
   const closeAdmin = useCallback(() => setAdminOpen(false), []);
   useOverlayBack(!!openPlaylistId, closePlaylist);
+  useOverlayBack(!!openAlbum, closeAlbum);
   useOverlayBack(adminOpen, closeAdmin);
 
   if (openPlaylistId) {
@@ -90,6 +115,16 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
         playlistId={openPlaylistId}
         onBack={() => setOpenPlaylistId(null)}
         isAdmin={isAdmin}
+      />
+    );
+  }
+
+  if (openAlbum) {
+    return (
+      <AlbumSheet
+        album={openAlbum}
+        onBack={() => setOpenAlbum(null)}
+        onShare={setShareTrack}
       />
     );
   }
@@ -145,6 +180,8 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
         <TabBar tab={tab} onChange={setTab} />
       </header>
 
+      <OfflineHint offline={!online} />
+
       {tab === "home" ? (
         <HomeTab
           isAdmin={isAdmin}
@@ -159,6 +196,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
           isAdmin={isAdmin}
           onShare={setShareTrack}
           onOpenPlaylist={(id) => setOpenPlaylistId(id)}
+          onOpenAlbum={(a) => setOpenAlbum(a)}
           onNewPlaylist={() => setNewPlOpen(true)}
         />
       )}
@@ -610,7 +648,12 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
 
 /* ── Search (the local catalog) ───────────────────────────────────────────── */
 
-const SUGGESTION_CHIPS = ["pop", "rock", "acoustic", "workout", "chill"];
+/**
+ * Shown only while the catalog has no genre tags to offer (empty or still
+ * loading) — the real chips are derived from the catalog's genres below, so a
+ * tap can only land on something the catalog actually has.
+ */
+const FALLBACK_CHIPS = ["pop", "rock", "acoustic", "workout", "chill"];
 
 function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
   const [q, setQ] = useState("");
@@ -627,6 +670,30 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
   const browse = useCatalogBrowse(!searching);
   const items: CatalogSong[] = searching ? (search.data?.items ?? []) : (browse.data?.items ?? []);
   const loading = searching ? search.isLoading : browse.isLoading;
+
+  // Suggestion chips are the catalog's own genres (deduped, capped), never a
+  // hardcoded list that can dead-end into "No matches" for a library that
+  // doesn't contain them.
+  const chips = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const s of browse.data?.items ?? []) {
+      const raw = (s.genre ?? "").trim();
+      if (!raw) continue;
+      for (const part of raw.split(/[\/,;|]+/)) {
+        const g = part.trim();
+        if (!g) continue;
+        const k = g.toLowerCase();
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push(g);
+        }
+      }
+      if (out.length >= 8) break;
+    }
+    return out;
+  }, [browse.data]);
+  const suggestionChips = chips.length > 0 ? chips : FALLBACK_CHIPS;
 
   return (
     <div
@@ -648,7 +715,7 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
         </div>
         {!searching ? (
           <div className="mt-2 flex flex-wrap gap-1.5">
-            {SUGGESTION_CHIPS.map((s) => (
+            {suggestionChips.map((s) => (
               <button
                 key={s}
                 type="button"
@@ -708,15 +775,25 @@ function timeAgo(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+type SortMode = "recent" | "az" | "artist";
+const SORT_ORDER: SortMode[] = ["recent", "az", "artist"];
+const SORT_LABEL: Record<SortMode, string> = {
+  recent: "Recent",
+  az: "A–Z",
+  artist: "Artist",
+};
+
 function LibraryTab({
   isAdmin,
   onShare,
   onOpenPlaylist,
+  onOpenAlbum,
   onNewPlaylist,
 }: {
   isAdmin: boolean;
   onShare: (t: MusicTrack) => void;
   onOpenPlaylist: (id: string) => void;
+  onOpenAlbum: (album: AlbumView) => void;
   onNewPlaylist: () => void;
 }) {
   const saved = useSavedTracks();
@@ -724,8 +801,29 @@ function LibraryTab({
   const browse = useCatalogBrowse(true);
   const playlists = usePlaylists(true);
   const liked = (saved.data?.items ?? []).map((r) => r.track);
-  const allSongs: CatalogSong[] = browse.data?.items ?? [];
+  // Stable reference: the browse result array is a fresh [] on every render
+  // while loading, which would otherwise invalidate the useMemos below (album
+  // grouping, sorting) each render.
+  const allSongs: CatalogSong[] = useMemo(() => browse.data?.items ?? [], [browse.data]);
   const pls = playlists.data?.items ?? [];
+
+  // --- sort order for All songs (client-side, over the browsed rows) ---
+  const [sortMode, setSortMode] = useState<SortMode>("recent");
+  const sortedSongs = useMemo(() => {
+    const arr = [...allSongs];
+    if (sortMode === "az") {
+      arr.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
+    } else if (sortMode === "artist") {
+      arr.sort(
+        (a, b) =>
+          a.artist.localeCompare(b.artist, undefined, { sensitivity: "base" }) ||
+          a.title.localeCompare(b.title, undefined, { sensitivity: "base" })
+      );
+    } else {
+      arr.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    }
+    return arr;
+  }, [allSongs, sortMode]);
 
   // --- caps & view-all toggles ---
   const [showAllSongs, setShowAllSongs] = useState(false);
@@ -767,7 +865,7 @@ function LibraryTab({
   const PLAYLISTS_CAP = 5;
   const LIKED_CAP = 20;
 
-  const visibleSongs = showAllSongs ? allSongs : allSongs.slice(0, SONGS_CAP);
+  const visibleSongs = showAllSongs ? sortedSongs : sortedSongs.slice(0, SONGS_CAP);
   const visibleAlbums = showAllAlbums ? albums : albums.slice(0, ALBUMS_CAP);
   const visiblePlaylists = showAllPlaylists ? pls : pls.slice(0, PLAYLISTS_CAP);
   const historyItems = history.data?.items ?? [];
@@ -863,10 +961,11 @@ function LibraryTab({
             <button
               key={al.name.toLowerCase()}
               type="button"
-              onClick={() => {
-                unlockAudio();
-                void playMusicBatch(al.songs.map((s) => songToTrack(s)), 0, 'library');
-              }}
+              onClick={() =>
+                onOpenAlbum({ name: al.name, artist: al.artist, coverUrl: al.coverUrl, songs: al.songs })
+              }
+              data-album-tile=""
+              aria-label={`Open album ${al.name} by ${al.artist}`}
               className="music-tile-hover group flex flex-col overflow-hidden rounded-2xl border border-line bg-panel text-left"
             >
               <span className="relative block aspect-square w-full overflow-hidden bg-panel-2">
@@ -906,8 +1005,23 @@ function LibraryTab({
             <button
               type="button"
               onClick={() => {
+                const i = SORT_ORDER.indexOf(sortMode);
+                setSortMode(SORT_ORDER[(i + 1) % SORT_ORDER.length]);
+              }}
+              className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist hover:bg-accent/10 hover:text-ink"
+              aria-label={`Sort songs: ${SORT_LABEL[sortMode]}`}
+              title="Sort order — tap to cycle"
+              data-sort-songs=""
+            >
+              Sort: {SORT_LABEL[sortMode]}
+            </button>
+          ) : null}
+          {allSongs.length > 1 ? (
+            <button
+              type="button"
+              onClick={() => {
                 unlockAudio();
-                void playMusicBatch(allSongs.map((s) => songToTrack(s)), 0, 'library');
+                void playMusicBatch(sortedSongs.map((s) => songToTrack(s)), 0, 'library');
               }}
               data-play-all=""
               className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
@@ -1179,8 +1293,23 @@ function TrackRow({
 
 /* ── honest states & glyphs ───────────────────────────────────────────────── */
 
-export function OfflineHint() {
-  return null;
+/**
+ * A slim, honest banner shown across the Music surface while the browser
+ * reports no connection — the one state a streaming library cannot fake its
+ * way out of. It is informational, not a block: whatever is already buffered
+ * keeps playing, and the banner leaves when the connection returns.
+ */
+export function OfflineHint({ offline }: { offline: boolean }) {
+  if (!offline) return null;
+  return (
+    <div
+      className="shrink-0 border-b border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-center text-[11px] font-medium text-amber-500"
+      data-music-offline=""
+      role="status"
+    >
+      You&apos;re offline — search and streaming need a connection.
+    </div>
+  );
 }
 
 function EmptyHint({
@@ -1218,21 +1347,6 @@ function Waveform5() {
   return (
     <span className="waveform-5" aria-hidden="true">
       <span /><span /><span /><span /><span />
-    </span>
-  );
-}
-
-/** Kept for PlaylistSheet compatibility — same visual, 3-bar version. */
-function Equalizer() {
-  return (
-    <span className="flex h-3.5 items-end gap-[2px]" aria-hidden="true">
-      {[0, 1, 2].map((i) => (
-        <span
-          key={i}
-          className="wave-bar w-[3px] rounded-full bg-accent"
-          style={{ height: "60%", animationDelay: `${i * 0.12}s` }}
-        />
-      ))}
     </span>
   );
 }

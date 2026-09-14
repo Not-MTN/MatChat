@@ -22,17 +22,18 @@ export function AudioPreviewPlayer({
 
   const src = url || blobUrl;
 
+  // A File has no URL until one is minted for it, and that URL must be revoked
+  // when the file leaves the preview. createObjectURL/revokeObjectURL are an
+  // external resource keyed to the `file` prop, so mirroring it into state is
+  // only possible here — not an accidental effect loop. A single setState keeps
+  // the resource and its revocation paired in one place.
   useEffect(() => {
-    if (file) {
-      const u = URL.createObjectURL(file);
-      setBlobUrl(u);
-      return () => {
-        URL.revokeObjectURL(u);
-        setBlobUrl(null);
-      };
-    } else {
-      setBlobUrl(null);
-    }
+    const u = file ? URL.createObjectURL(file) : null;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- see above
+    setBlobUrl(u);
+    return () => {
+      if (u) URL.revokeObjectURL(u);
+    };
   }, [file]);
 
   useEffect(() => {

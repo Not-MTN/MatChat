@@ -122,11 +122,16 @@ export function AdminMusicSheet({ open, onClose }: { open: boolean; onClose: () 
 type Staged = { file: File; key: string; url: string; mime: string; meta: UploadMeta } | null;
 
 function AddSongForm({ onAdded }: { onAdded: () => void }) {
+  // Remembered metadata (artist/album/genre/year from the previous upload)
+  // seeds the empty fields. This form only mounts once the sheet is open —
+  // never during SSR — so reading localStorage in the initializers cannot
+  // cause a hydration mismatch, and there is no effect to cascade renders.
+  const [remembered] = useState(loadLastMeta);
   const [title, setTitle] = useState("");
-  const [artist, setArtist] = useState("");
-  const [album, setAlbum] = useState("");
-  const [genre, setGenre] = useState("");
-  const [year, setYear] = useState("");
+  const [artist, setArtist] = useState(remembered.artist);
+  const [album, setAlbum] = useState(remembered.album);
+  const [genre, setGenre] = useState(remembered.genre);
+  const [year, setYear] = useState(remembered.year);
   const [audio, setAudio] = useState<Staged>(null);
   const [localAudioFile, setLocalAudioFile] = useState<File | null>(null);
   const [art, setArt] = useState<Staged>(null);
@@ -141,15 +146,6 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const audioSeq = useRef(0);
   const artSeq = useRef(0);
   const createSong = useCreateSong();
-
-  useEffect(() => {
-    const last = loadLastMeta();
-    if (last.artist && !artist) setArtist(last.artist);
-    if (last.album && !album) setAlbum(last.album);
-    if (last.genre && !genre) setGenre(last.genre);
-    if (last.year && !year) setYear(last.year);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const doProbeAndAutoFill = useCallback((file: File) => {
     if (!title.trim()) {
@@ -273,7 +269,10 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
           {(audio || localAudioFile) && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearAudio(); }} className="absolute right-1 top-1 rounded-full bg-panel px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
         <button type="button" onClick={() => artInput.current?.click()} className={`group relative flex min-h-24 flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border border-dashed p-3 text-center transition-colors ${art ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
-          {art ? <img src={art.url} alt="" className="h-16 w-16 rounded-lg object-cover" /> : <><span className="text-lg" aria-hidden="true">🖼️</span><span className="text-[12px] font-semibold text-ink">Cover art *</span><span className="text-[10px] text-fog">JPG / PNG (auto-compressed)</span></>}
+          {art ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={art.url} alt="" className="h-16 w-16 rounded-lg object-cover" />
+          ) : <><span className="text-lg" aria-hidden="true">🖼️</span><span className="text-[12px] font-semibold text-ink">Cover art *</span><span className="text-[10px] text-fog">JPG / PNG (auto-compressed)</span></>}
           {art && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearArt(); }} className="absolute right-1 top-1 rounded-full bg-panel/90 px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
       </div>
@@ -313,7 +312,9 @@ function ManageSongs() {
   const deleteSong = useDeleteSong();
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const items: CatalogSong[] = browse.data?.items ?? [];
+  // Stable reference while the browse query loads, so the filter below does
+  // not recompute on every render.
+  const items: CatalogSong[] = React.useMemo(() => browse.data?.items ?? [], [browse.data]);
 
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase();

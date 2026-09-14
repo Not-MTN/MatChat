@@ -13,6 +13,8 @@ import {
   usePlayerPosition,
   usePlayerState,
   setQuality,
+  setVolume,
+  toggleMute,
   qualityLabel,
   qualityOptions,
   type AudioQuality,
@@ -149,6 +151,7 @@ export function FullPlayerSheet({
                   aria-hidden="true"
                   className={`absolute inset-0 h-full w-full scale-110 rounded-3xl object-cover opacity-50 ${playing ? "player-art-glow" : "blur-2xl"}`}
                 />
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={track.artworkUrl}
                   alt=""
@@ -233,8 +236,7 @@ export function FullPlayerSheet({
               className={`transport-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.shuffle ? "text-accent" : "text-fog"}`}
             >
               <ShuffleGlyph />
-            </button>
-            <button
+            </button>            <button
               type="button"
               onPointerDown={() => unlockAudio()}
               onClick={() => void prev()}
@@ -279,6 +281,36 @@ export function FullPlayerSheet({
               <RepeatGlyph />
               {state.repeat === "one" && <span className="absolute bottom-0.5 right-1 text-[9px] font-bold leading-none">1</span>}
             </button>
+          </div>
+
+          <div className="mt-4 flex w-full items-center gap-2.5" data-volume-row="">
+            <button
+              type="button"
+              onClick={() => toggleMute()}
+              aria-label={state.volume === 0 ? "Unmute" : "Mute"}
+              aria-pressed={state.volume === 0}
+              title={state.volume === 0 ? "Unmute" : "Mute"}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink"
+            >
+              {state.volume === 0 ? <MutedGlyph /> : <VolumeGlyph />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={state.volume}
+              aria-label="Volume"
+              onPointerDown={() => unlockAudio()}
+              onChange={(e) => setVolume(Number(e.target.value))}
+              className="player-seek h-1.5 w-full cursor-pointer appearance-none rounded-full touch-manipulation"
+              style={{
+                background: `linear-gradient(to right, var(--color-accent, #10B981) 0%, color-mix(in srgb, var(--color-accent) 70%, #a855f7) ${state.volume * 100}%, var(--color-inset, #2a2f3a) ${state.volume * 100}%)`,
+              }}
+            />
+            <span className="w-9 shrink-0 text-right text-[11px] tabular-nums text-fog">
+              {Math.round(state.volume * 100)}%
+            </span>
           </div>
 
           <div className="mt-4 flex w-full flex-col items-center gap-2">
@@ -445,6 +477,23 @@ function RepeatGlyph() {
       <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
       <path d="m7 22-4-4 4-4" />
       <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+    </svg>
+  );
+}
+function VolumeGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M11 5 6 9H2v6h4l5 4V5z" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+      <path d="M18.5 5.5a9 9 0 0 1 0 13" />
+    </svg>
+  );
+}
+function MutedGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M11 5 6 9H2v6h4l5 4V5z" />
+      <path d="M22 9l-6 6M16 9l6 6" />
     </svg>
   );
 }

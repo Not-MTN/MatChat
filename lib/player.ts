@@ -45,6 +45,7 @@ export type PlayerState = {
   repeat: RepeatMode;
   quality: AudioQuality;
   resolvedQuality: AudioQuality;
+  volume: number;
   buffering: boolean;
   bufferedAheadSec: number;
 };
@@ -58,6 +59,7 @@ const RESUME_KEY = "matchat:player:resume";
 const RESUME_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MODES_KEY = "matchat:player:modes";
 const QUALITY_KEY = "matchat:player:quality";
+const VOLUME_KEY = "matchat:player:volume";
 const QUEUE_PERSIST_MAX = 200;
 
 type ResumeBlob = {
@@ -87,6 +89,9 @@ let playGeneration = 0;
 
 let currentQuality: AudioQuality = "auto";
 let resolvedQuality: AudioQuality = "high";
+let volume = 1;
+let lastAudibleVolume = 1;
+let volumeHydrated = false;
 let buffering = false;
 let bufferedAheadSec = 0;
 let stallCount = 0;
@@ -127,6 +132,7 @@ let coarseSnapshot: PlayerState = {
   repeat: "off",
   quality: "auto",
   resolvedQuality: "high",
+  volume: 1,
   buffering: false,
   bufferedAheadSec: 0,
 };
@@ -147,6 +153,7 @@ function rebuildCoarse(): PlayerState {
     repeat,
     quality: currentQuality,
     resolvedQuality,
+    volume,
     buffering,
     bufferedAheadSec,
   };
@@ -210,6 +217,28 @@ function persistQuality() {
   } catch {}
 }
 
+function hydrateVolume() {
+  if (volumeHydrated || typeof window === "undefined") return;
+  volumeHydrated = true;
+  try {
+    const raw = localStorage.getItem(VOLUME_KEY);
+    if (raw != null) {
+      const v = Number(raw);
+      if (Number.isFinite(v) && v >= 0 && v <= 1) {
+        volume = v;
+        if (v > 0) lastAudibleVolume = v;
+      }
+    }
+  } catch {}
+}
+
+function persistVolume() {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(VOLUME_KEY, String(volume));
+  } catch {}
+}
+
 function detectNetworkQuality(): AudioQuality {
   if (typeof navigator === "undefined") return "high";
   try {
@@ -224,11 +253,6 @@ function detectNetworkQuality(): AudioQuality {
   } catch {
     return "high";
   }
-}
-
-function resolveQualityForPlayback(requested: AudioQuality): AudioQuality {
-  if (requested !== "auto") return requested;
-  return detectNetworkQuality();
 }
 
 function withQualityParam(url: string, q: AudioQuality): string {
@@ -449,6 +473,7 @@ function getAudio(): HTMLAudioElement {
   }
   const el = new Audio();
   el.preload = "auto";
+  el.volume = volume;
   el.setAttribute("playsinline", "true");
   el.setAttribute("webkit-playsinline", "true");
   try {
@@ -1169,6 +1194,33 @@ export function seek(ms: number): void {
   } catch {}
 }
 
+export function setVolume(v: number): void {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 1));
+  volume = clamped;
+  if (clamped > 0) lastAudibleVolume = clamped;
+  if (audio) audio.volume = clamped;
+  persistVolume();
+  emitCoarse();
+}
+
+export function getVolume(): number {
+  return volume;
+}
+
+/** Toggle between muted (0) and the last audible level. Returns the new volume. */
+export function toggleMute(): number {
+  if (volume > 0) {
+    lastAudibleVolume = volume;
+    volume = 0;
+  } else {
+    volume = lastAudibleVolume > 0 ? lastAudibleVolume : 1;
+  }
+  if (audio) audio.volume = volume;
+  persistVolume();
+  emitCoarse();
+  return volume;
+}
+
 export function setQueue(tracks: MusicTrack[], startIndex = 0): void {
   queue = tracks.slice();
   queueIndex = tracks.length === 0 ? -1 : Math.max(0, Math.min(startIndex, tracks.length - 1));
@@ -1212,6 +1264,44 @@ export function clearQueue(): void {
   queue = [];
   queueIndex = -1;
   shuffleOrder = [];
+  emitCoarse();
+}
+
+/**
+ * Move a queue entry to another position, keeping `queueIndex` pointed at the
+ * same track and the shuffle order in step with the new layout. Used by the
+ * queue sheet's reorder controls.
+ */
+export function moveInQueue(fromIndex: number, toIndex: number): void {
+  if (fromIndex === toIndex) return;
+  if (fromIndex < 0 || fromIndex >= queue.length) return;
+  const to = Math.max(0, Math.min(toIndex, queue.length - 1));
+  if (fromIndex === to) return;
+
+  const moved = queue[fromIndex]!;
+  const next = queue.slice();
+  next.splice(fromIndex, 1);
+  next.splice(to, 0, moved);
+  queue = next;
+
+  if (queueIndex === fromIndex) {
+    queueIndex = to;
+  } else if (fromIndex < queueIndex && to >= queueIndex) {
+    queueIndex -= 1;
+  } else if (fromIndex > queueIndex && to <= queueIndex) {
+    queueIndex += 1;
+  }
+
+  // Shuffle order is a sequence of track refs; reflect the same reorder so a
+  // shuffled "next" still advances through the list the user just arranged.
+  if (shuffleOrder.length === queue.length) {
+    const order = shuffleOrder.slice();
+    const key = order[fromIndex]!;
+    order.splice(fromIndex, 1);
+    order.splice(to, 0, key);
+    shuffleOrder = order;
+  }
+
   emitCoarse();
 }
 
@@ -1273,6 +1363,7 @@ function getCoarseSnapshot(): PlayerState {
   if (!resumeHydrated) {
     hydrateResume();
     hydrateQuality();
+    hydrateVolume();
     coarseSnapshot = rebuildCoarse();
   }
   return coarseSnapshot;
@@ -1290,6 +1381,7 @@ const SERVER_COARSE: PlayerState = {
   repeat: "off",
   quality: "auto",
   resolvedQuality: "high",
+  volume: 1,
   buffering: false,
   bufferedAheadSec: 0,
 };

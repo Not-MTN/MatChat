@@ -10891,6 +10891,140 @@ async function main() {
     }
   }
 
+  // ══ §59: motion — tokens, entrance hygiene, press feedback, RTL pairing ══
+  {
+    const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+
+    // ── one timing/easing vocabulary, and it stays inside the clamp ─────────
+    const tokens = new Map<string, number>();
+    for (const m of css.matchAll(/--mc-dur-([\w-]+):\s*([\d.]+)s/g)) {
+      tokens.set(m[1], parseFloat(m[2]));
+    }
+    check(
+      tokens.get("press") === 0.12 &&
+        tokens.get("fast") === 0.2 &&
+        tokens.get("med") === 0.28 &&
+        tokens.get("slow") === 0.3,
+      "motion tokens exist with the pinned values (press 0.12s, fast 0.2s, med 0.28s, slow 0.3s)"
+    );
+    check(
+      /--mc-ease-out:\s*cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\)/.test(css),
+      "every entrance shares one easing curve (cubic-bezier(0.22, 1, 0.36, 1))"
+    );
+    check(
+      [...tokens.values()].every((v) => v <= 0.3),
+      "every motion token is 0.3s or faster — motion signals, it does not stall"
+    );
+
+    // ── the live entrance set: class → keyframe → token, all coherent ──────
+    const entrances: Array<[string, string, string]> = [
+      ["message-enter", "messageSlideIn", "fast"],
+      ["modal-in", "modalIn", "slow"],
+      ["fade-in", "fadeIn", "fast"],
+      ["popover-in", "popoverIn", "fast"],
+      ["mc-drawer-in", "mcDrawerInLtr", "med"],
+      ["fade-up", "fadeUp", "slow"],
+      ["mc-pop", "mcPop", "fast"],
+      ["mc-toast-in", "mcToastIn", "med"],
+      ["tab-indicator-anim", "tabSlide", "med"],
+    ];
+    for (const [cls, kf, tok] of entrances) {
+      const rule = new RegExp(`\\.${cls}\\s*\\{([^}]*)\\}`, "g").exec(css);
+      check(
+        rule !== null &&
+          rule[1].includes(`animation: ${kf}`) &&
+          rule[1].includes(`var(--mc-dur-${tok})`),
+        `\`${cls}\` animates via \`${kf}\` at the \`--mc-dur-${tok}\` token`
+      );
+      const body = new RegExp(`@keyframes\\s+${kf}\\s*\\{([\\s\\S]*?)\\n\\}`, "g").exec(css);
+      const props = new Set<string>();
+      if (body) for (const pm of body[1].matchAll(/([a-z-]+)\s*:/g)) props.add(pm[1]);
+      check(
+        body !== null &&
+          props.size > 0 &&
+          [...props].every((p) => p === "opacity" || p === "transform"),
+        `…and its keyframe animates only opacity/transform, never layout (${kf}: ${[...props].join(", ") || "none"})`
+      );
+    }
+
+    // ── press feedback: one utility, applied to the real controls ───────────
+    check(
+      /\.mc-press:active\s*\{[^}]*transform:\s*scale\(0\.96\)/.test(css),
+      "mc-press gives every compact control the same press weight (scale 0.96)"
+    );
+    {
+      const walk = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const entry of readdirSync(join(process.cwd(), dir), { withFileTypes: true })) {
+          if (entry.name === "node_modules") continue;
+          const rel = `${dir}/${entry.name}`;
+          if (entry.isDirectory()) out.push(...walk(rel));
+          else if (entry.name.endsWith(".tsx")) out.push(rel);
+        }
+        return out;
+      };
+      const files: string[] = [];
+      for (const rel of [...walk("components"), ...walk("app")]) {
+        if (/mc-press/.test(readFileSync(join(process.cwd(), rel), "utf8"))) files.push(rel);
+      }
+      check(
+        files.length >= 8 &&
+          files.some((f) => f.endsWith("components/chat/ComposerActions.tsx")) &&
+          files.some((f) => f.endsWith("components/music/FullPlayerSheet.tsx")),
+        `mc-press is applied to the real controls (${files.length} files, incl. the composer and the player transport)`
+      );
+    }
+
+    // ── RTL pairing: any entrance that slides horizontally must flip ────────
+    {
+      const xkf = new Set<string>();
+      const kfRe = /@keyframes\s+(\w+)\s*\{([\s\S]*?)\n\}/g;
+      let m: RegExpExecArray | null;
+      while ((m = kfRe.exec(css)) !== null) {
+        const v = /translateX\((-?[\d.]+)px\)/.exec(m[2]);
+        if (v && parseFloat(v[1]) !== 0) xkf.add(m[1]);
+      }
+      const classes = new Set<string>();
+      for (const name of xkf) {
+        const classRe = new RegExp(`\\.([\\w-]+)\\s*\\{[^}]*animation(?:-name)?:[^;}]*\\b${name}\\b`, "g");
+        let cm: RegExpExecArray | null;
+        while ((cm = classRe.exec(css)) !== null) classes.add(cm[1]);
+      }
+      const unpaired: string[] = [];
+      for (const cls of classes) {
+        const rules: Array<{ rtl: boolean; name: string }> = [];
+        const ruleRe = new RegExp(
+          `(\\[dir="rtl"\\]\\s*)?\\.${cls}\\s*\\{[^}]*animation(?:-name)?:\\s*([a-zA-Z]+)`,
+          "g"
+        );
+        let rm: RegExpExecArray | null;
+        while ((rm = ruleRe.exec(css)) !== null) rules.push({ rtl: !!rm[1], name: rm[2] });
+        const base = rules.find((r) => !r.rtl);
+        const rtl = rules.find((r) => r.rtl);
+        if (!base || !rtl || base.name === rtl.name) unpaired.push(cls);
+      }
+      check(
+        unpaired.length === 0,
+        "every horizontal-slide animation has an [dir=rtl] counterpart so it enters from the correct edge",
+        unpaired.join(", ")
+      );
+    }
+
+    // ── reduced motion owns everything the motion layer does ────────────────
+    {
+      const rm = /@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/.exec(css);
+      check(
+        rm !== null &&
+          /animation-duration:\s*0\.01ms\s*!important/.test(rm[1]) &&
+          /animation-delay:\s*0ms\s*!important/.test(rm[1]) &&
+          /animation-iteration-count:\s*1\s*!important/.test(rm[1]) &&
+          /transition-duration:\s*0\.01ms\s*!important/.test(rm[1]) &&
+          /scroll-behavior:\s*auto\s*!important/.test(rm[1]),
+        "the reduced-motion block collapses every animation, transition and smooth scroll to its final state"
+      );
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

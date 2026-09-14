@@ -197,6 +197,7 @@ Everything an operator needs, in `docs/`:
 | [`PASSKEYS.md`](docs/PASSKEYS.md) | WebAuthn passkeys: the two-step-gated management model, how the RP id is derived, and the host-binding caveat |
 | [`ACCESSIBILITY.md`](docs/ACCESSIBILITY.md) | The dialog focus contract, the focus-visibility split, reduced-motion behaviour and the skip lane — and what the harness pins |
 | [`RTL.md`](docs/RTL.md) | Persian interface language: the logical-property mirroring contract, what stays physical on purpose, and what a full translation layer would still add |
+| [`MOTION.md`](docs/MOTION.md) | The motion token layer, the entrance set, press feedback (`mc-press`), reduced-motion interplay, and the dead-CSS policy — all pinned by ui §59 |
 | [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
 | [`MUSIC.md`](docs/MUSIC.md) | Free music player: providers, zero-cost rules, and what works on iOS / Android / desktop |
 | [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |

@@ -181,7 +181,7 @@ export function StickerPanel({
               >
                 <span className="leading-none">{t.cover}</span>
                 {isActive && (
-                  <span className="abs-center-x absolute -bottom-[3px] h-[3px] w-5 rounded-full bg-accent" />
+                  <span className="abs-center-x tab-indicator-anim absolute -bottom-[3px] h-[3px] w-5 rounded-full bg-accent" />
                 )}
               </button>
             );
@@ -312,7 +312,7 @@ const GifTile = React.memo(function GifTile({
       onClick={() => onPick(g)}
       title={g.title}
       aria-label={`Send GIF: ${g.title}`}
-      className={`gif-tile mb-1 block w-full ${loaded ? "" : "tile-loading"}`}
+      className={`gif-tile mc-press mb-1 block w-full ${loaded ? "" : "tile-loading"}`}
       style={{ aspectRatio: String(ratio) }}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}

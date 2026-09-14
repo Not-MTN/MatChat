@@ -204,7 +204,7 @@ function Body({
               </p>
               <button
                 onClick={() => setView("find")}
-                className="press-scale mt-4 rounded-full bg-gradient-to-r from-accent to-accent-strong px-5 py-2 text-sm font-semibold text-white shadow-md transition-all hover:shadow-lg"
+                className="mc-press mt-4 rounded-full bg-gradient-to-r from-accent to-accent-strong px-5 py-2 text-sm font-semibold text-white shadow-md hover:shadow-lg"
               >
                 Add contacts
               </button>

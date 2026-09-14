@@ -663,7 +663,7 @@ function ChatListEmptyState({
       </p>
       <button
         onClick={onNewChat}
-        className="press-scale mt-5 rounded-full bg-gradient-to-r from-accent to-accent-strong px-6 py-2.5 text-[13px] font-semibold text-white shadow-md transition-all hover:shadow-lg glow-accent"
+        className="mc-press mt-5 rounded-full bg-gradient-to-r from-accent to-accent-strong px-6 py-2.5 text-[13px] font-semibold text-white shadow-md hover:shadow-lg glow-accent"
       >
         New chat
       </button>

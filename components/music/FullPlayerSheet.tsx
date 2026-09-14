@@ -233,7 +233,7 @@ export function FullPlayerSheet({
               aria-label={state.shuffle ? "Shuffle: on" : "Shuffle: off"}
               aria-pressed={state.shuffle}
               title={state.shuffle ? "Shuffle on" : "Shuffle off"}
-              className={`transport-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.shuffle ? "text-accent" : "text-fog"}`}
+              className={`transport-btn mc-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.shuffle ? "text-accent" : "text-fog"}`}
             >
               <ShuffleGlyph />
             </button>            <button
@@ -242,7 +242,7 @@ export function FullPlayerSheet({
               onClick={() => void prev()}
               aria-label="Previous"
               disabled={state.queueLength <= 1 && positionMs < 3000}
-              className="transport-btn flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
+              className="transport-btn mc-press flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
             >
               <PrevGlyph />
             </button>
@@ -267,7 +267,7 @@ export function FullPlayerSheet({
                 state.queueLength <= 1 ||
                 (state.repeat === "off" && !state.shuffle && state.queueIndex >= 0 && state.queueIndex >= state.queueLength - 1)
               }
-              className="transport-btn flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
+              className="transport-btn mc-press flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
             >
               <NextGlyph />
             </button>
@@ -276,7 +276,7 @@ export function FullPlayerSheet({
               onClick={() => cycleRepeat()}
               aria-label={`Repeat: ${state.repeat === "off" ? "off" : state.repeat === "all" ? "all" : "this track"}`}
               title={state.repeat === "off" ? "Repeat off" : state.repeat === "all" ? "Repeat all" : "Repeat this track"}
-              className={`transport-btn relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.repeat === "off" ? "text-fog" : "text-accent"}`}
+              className={`transport-btn mc-press relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.repeat === "off" ? "text-fog" : "text-accent"}`}
             >
               <RepeatGlyph />
               {state.repeat === "one" && <span className="absolute bottom-0.5 end-1 text-[9px] font-bold leading-none">1</span>}

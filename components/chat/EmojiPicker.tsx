@@ -307,7 +307,7 @@ export function EmojiPickerPanel({
                 >
                   <span className="leading-none">{CATEGORY_GLYPHS[cat.id] ?? cat.emojis[0]}</span>
                   {isActive && (
-                    <span className="abs-center-x absolute -bottom-[3px] h-[3px] w-5 rounded-full bg-accent" />
+                    <span className="abs-center-x tab-indicator-anim absolute -bottom-[3px] h-[3px] w-5 rounded-full bg-accent" />
                   )}
                 </button>
               );

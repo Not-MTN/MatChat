@@ -166,7 +166,7 @@ export function MediaViewer({
       tabIndex={-1}
       onClick={onClose}
       onContextMenu={protectedView ? (e) => e.preventDefault() : undefined}
-      className="fixed inset-0 z-[100] flex flex-col bg-black/92 outline-none backdrop-blur-sm"
+      className="fade-in fixed inset-0 z-[100] flex flex-col bg-black/92 outline-none backdrop-blur-sm"
     >
       {/* Toolbar */}
       <div

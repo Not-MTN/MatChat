@@ -26,7 +26,7 @@ export function UndoSendBar({
 }) {
   if (!pending) return null;
   return (
-    <div className="mb-1.5 flex items-center gap-2 rounded-2xl border border-line/60 bg-pop/90 px-3 py-2 text-start shadow-sm backdrop-blur-xl">
+    <div className="mc-toast-in mb-1.5 flex items-center gap-2 rounded-2xl border border-line/60 bg-pop/90 px-3 py-2 text-start shadow-sm backdrop-blur-xl">
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm text-mist">
           Sending “{pending.label}” in {pending.secondsLeft}s

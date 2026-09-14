@@ -500,7 +500,7 @@ function TwoStepGate({ enabled }: { enabled: boolean }) {
           <button
             type="submit"
             disabled={busy || !password}
-            className="press-scale mt-3 w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-2.5 text-sm font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
+            className="mc-press mt-3 w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-2.5 text-sm font-semibold text-white shadow-md hover:shadow-lg disabled:opacity-50"
           >
             {busy ? "Checking…" : "Unlock"}
           </button>

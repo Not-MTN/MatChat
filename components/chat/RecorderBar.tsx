@@ -578,7 +578,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
             onClick={() => onLock?.()}
             aria-label="Lock recording (hands free)"
             title="Lock recording"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist mc-press hover:bg-hover-2 hover:text-ink"
           >
             <LockGlyph />
           </button>
@@ -589,7 +589,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
             onClick={flipCamera}
             disabled={flipping}
             aria-label="Switch camera"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink disabled:opacity-50"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist mc-press hover:bg-hover-2 hover:text-ink disabled:opacity-50"
           >
             {flipping ? <FlipSpinner /> : <FlipGlyph />}
           </button>
@@ -619,7 +619,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
                 }
               }}
               aria-label="Send recording"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-transform hover:scale-105 active:scale-95 glow-accent"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white mc-press hover:scale-105 glow-accent"
             >
               <SendGlyph />
             </button>
@@ -638,7 +638,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
                 onCancel();
               }}
               aria-label="Discard recording"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-danger/15 text-danger transition-colors hover:bg-danger/25"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-danger/15 text-danger mc-press hover:bg-danger/25"
             >
               <TrashGlyph />
             </button>
@@ -659,7 +659,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
               onCancel();
             }}
             aria-label="Cancel recording"
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full mc-press ${
               armed ? "bg-danger text-white" : "text-mist hover:bg-hover-2 hover:text-ink"
             }`}
           >

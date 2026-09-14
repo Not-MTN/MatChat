@@ -831,7 +831,7 @@ export const Bubble = React.memo(function Bubble({
             <button
               key={r.emoji}
               onClick={() => onReact(message.id, r.emoji)}
-              className={`reaction-pill ${r.reactedByMe ? "mine" : ""}`}
+              className={`reaction-pill mc-pop mc-press ${r.reactedByMe ? "mine" : ""}`}
               aria-label={`React ${r.emoji}`}
             >
               <span className="emoji-text">{r.emoji}</span>

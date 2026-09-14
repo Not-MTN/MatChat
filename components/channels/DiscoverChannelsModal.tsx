@@ -95,7 +95,7 @@ export function DiscoverChannelsModal({
                   <button
                     onClick={() => doJoin(c.id)}
                     disabled={join.isPending}
-                    className="press-scale shrink-0 rounded-full bg-gradient-to-r from-accent to-accent-strong px-4 py-1.5 text-sm font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
+                    className="mc-press shrink-0 rounded-full bg-gradient-to-r from-accent to-accent-strong px-4 py-1.5 text-sm font-semibold text-white shadow-md hover:shadow-lg disabled:opacity-50"
                   >
                     Join
                   </button>

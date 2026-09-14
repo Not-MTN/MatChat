@@ -384,7 +384,7 @@ input.mc-chat-text {
  * translate is the one place direction cannot come from logical properties.
  */
 .mc-drawer-in {
-  animation: mcDrawerInLtr 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: mcDrawerInLtr var(--mc-dur-med) var(--mc-ease-out);
 }
 @keyframes mcDrawerInLtr {
   from { transform: translateX(-32px); opacity: 0; }
@@ -540,9 +540,23 @@ body.day-mode .media-ring {
   --tw-ring-color: rgba(0, 0, 0, 0.08);
 }
 
+/* ── Motion: token layer + entrances ──────────────────────────────────────
+   Every entrance and micro-interaction reads its timing and easing from
+   these tokens, so the whole app shares one motion feel. Entrances clamp
+   at 0.3s — motion must signal, not stall; press is faster so controls
+   feel mechanical rather than laggy. ui §59 pins these values.
+   ─────────────────────────────────────────────────────────────────────── */
+:root {
+  --mc-dur-press: 0.12s;
+  --mc-dur-fast: 0.2s;
+  --mc-dur-med: 0.28s;
+  --mc-dur-slow: 0.3s;
+  --mc-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 /* Drop-in fade for messages */
 .message-enter {
-  animation: messageSlideIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: messageSlideIn var(--mc-dur-fast) var(--mc-ease-out);
 }
 @keyframes messageSlideIn {
   from {
@@ -553,21 +567,6 @@ body.day-mode .media-ring {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
-}
-
-/* Panel that slides in from the right / sheet */
-@keyframes sheetIn {
-  from {
-    opacity: 0;
-    transform: translateX(32px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-.sheet-in {
-  animation: sheetIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes modalIn {
@@ -581,10 +580,10 @@ body.day-mode .media-ring {
   }
 }
 .modal-in {
-  animation: modalIn 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: modalIn var(--mc-dur-slow) var(--mc-ease-out);
 }
 .fade-in {
-  animation: fadeIn 0.2s ease;
+  animation: fadeIn var(--mc-dur-fast) ease;
 }
 @keyframes fadeIn {
   from {
@@ -626,7 +625,7 @@ body.day-mode .media-ring {
 
 /* Portal-rendered popovers start invisible and animate in after placement. */
 .popover-in {
-  animation: popoverIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: popoverIn var(--mc-dur-fast) var(--mc-ease-out);
 }
 @keyframes popoverIn {
   from {
@@ -636,6 +635,54 @@ body.day-mode .media-ring {
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+/*
+ * Press feedback for compact controls — one weight, one speed everywhere.
+ * The transition list deliberately covers the properties those controls
+ * already animate (scale on press, hover tints, glow), so adding mc-press
+ * never degrades an existing hover transition.
+ */
+.mc-press {
+  transition:
+    transform var(--mc-dur-press) var(--mc-ease-out),
+    background-color var(--mc-dur-fast) ease,
+    color var(--mc-dur-fast) ease,
+    box-shadow var(--mc-dur-fast) ease,
+    opacity var(--mc-dur-fast) ease;
+}
+.mc-press:active {
+  transform: scale(0.96);
+}
+
+/* Reaction pills pop into existence when a first reaction lands. */
+.mc-pop {
+  animation: mcPop var(--mc-dur-fast) var(--mc-ease-out);
+}
+@keyframes mcPop {
+  from {
+    opacity: 0.4;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Undo / status bars rise in from the bottom edge. */
+.mc-toast-in {
+  animation: mcToastIn var(--mc-dur-med) var(--mc-ease-out);
+}
+@keyframes mcToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
@@ -995,16 +1042,6 @@ input[type="range"] {
   box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.3), 0 4px 8px -2px rgba(0, 0, 0, 0.15);
 }
 
-/* Animated gradient background for premium surfaces */
-@keyframes gradientShift {
-  0%, 100% { background-position: 0% 50%; }
-  50% { background-position: 100% 50%; }
-}
-.gradient-animated {
-  background-size: 200% 200%;
-  animation: gradientShift 8s ease-in-out infinite;
-}
-
 /* Floating animation for decorative elements */
 @keyframes float {
   0%, 100% { transform: translateY(0px) rotate(0deg); }
@@ -1030,69 +1067,12 @@ input[type="range"] {
   animation: pulseGlow 3s ease-in-out infinite;
 }
 
-/* Shimmer / skeleton loading effect */
-@keyframes shimmer {
-  0% { background-position: -200% 0; }
-  100% { background-position: 200% 0; }
-}
-.shimmer {
-  background: linear-gradient(
-    90deg,
-    var(--color-elev) 0%,
-    var(--color-hover-2) 40%,
-    var(--color-elev) 80%
-  );
-  background-size: 200% 100%;
-  animation: shimmer 1.8s ease-in-out infinite;
-}
-
 /* Entrance animations */
-@keyframes slideUpFade {
-  from { opacity: 0; transform: translateY(16px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@keyframes slideDownFade {
-  from { opacity: 0; transform: translateY(-12px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@keyframes scaleIn {
-  from { opacity: 0; transform: scale(0.92); }
-  to { opacity: 1; transform: scale(1); }
-}
-@keyframes breathe {
-  0%, 100% { opacity: 0.6; }
-  50% { opacity: 1; }
-}
-
-.slide-up-fade {
-  animation: slideUpFade 0.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-.slide-down-fade {
-  animation: slideDownFade 0.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-.scale-in {
-  animation: scaleIn 0.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-/* Stagger children entrance */
-.stagger-children > :nth-child(1) { animation-delay: 0ms; }
-.stagger-children > :nth-child(2) { animation-delay: 60ms; }
-.stagger-children > :nth-child(3) { animation-delay: 120ms; }
-.stagger-children > :nth-child(4) { animation-delay: 180ms; }
-.stagger-children > :nth-child(5) { animation-delay: 240ms; }
-.stagger-children > :nth-child(6) { animation-delay: 300ms; }
-
-/* Smooth scale on interactive elements */
-.press-scale {
-  transition: transform 0.15s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.press-scale:active {
-  transform: scale(0.96);
-}
 
 /* Hover lift effect */
 .hover-lift {
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
+  transition: transform var(--mc-dur-fast) var(--mc-ease-out),
+    box-shadow var(--mc-dur-fast) ease;
 }
 .hover-lift:hover {
   transform: translateY(-2px);
@@ -1142,11 +1122,6 @@ input[type="range"] {
   border-radius: inherit;
 }
 
-/* Smooth scrollbar transitions */
-.smooth-scroll {
-  scroll-behavior: smooth;
-}
-
 /* Orchestrated fade for multiple items */
 @keyframes fadeUp {
   from { opacity: 0; transform: translateY(20px); }
@@ -1154,19 +1129,7 @@ input[type="range"] {
 }
 .fade-up {
   opacity: 0;
-  animation: fadeUp 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-/* Typewriter cursor blink */
-@keyframes cursorBlink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0; }
-}
-.cursor-blink::after {
-  content: '|';
-  animation: cursorBlink 1s step-end infinite;
-  color: var(--color-accent);
-  font-weight: 300;
+  animation: fadeUp var(--mc-dur-slow) var(--mc-ease-out) forwards;
 }
 
 /* Row hover state with smooth background transition */
@@ -1189,8 +1152,8 @@ input[type="range"] {
 
 /* ── Music UI — Immersive, Unique Design ────────────────────────────────────
    Dedicated styles that give the music surface its own visual identity,
-   distinct from the chat UI. Animated vinyl, pulsing glows, waveform bars,
-   and gradient progress that respond to playback state.
+   distinct from the chat UI. Pulsing glows, waveform bars, and gradient
+   progress that respond to playback state.
    ─────────────────────────────────────────────────────────────────────────── */
 
 /* Music surface: ambient gradient background */
@@ -1202,31 +1165,14 @@ input[type="range"] {
     var(--color-canvas);
 }
 
-/* Vinyl disc spin — continuous rotation while playing */
-@keyframes vinylSpin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-.vinyl-spin {
-  animation: vinylSpin 3s linear infinite;
-}
-.vinyl-spin-slow {
-  animation: vinylSpin 8s linear infinite;
-}
+/* Vinyl disc spin removed — the full player uses the album artwork itself,
+   so the CSS-only disc is dead weight (ui §59 keeps motion CSS honest). */
 
 /* Audio waveform bars — the "now playing" indicator */
 @keyframes waveBar {
   0%, 100% { transform: scaleY(0.3); }
   50% { transform: scaleY(1); }
 }
-.wave-bar {
-  transform-origin: bottom;
-  animation: waveBar 0.8s ease-in-out infinite;
-}
-.wave-bar:nth-child(2) { animation-delay: 0.1s; }
-.wave-bar:nth-child(3) { animation-delay: 0.2s; }
-.wave-bar:nth-child(4) { animation-delay: 0.3s; }
-.wave-bar:nth-child(5) { animation-delay: 0.15s; }
 
 /* 5-bar waveform (used inline where the old 3-bar equalizer was) */
 .waveform-5 {
@@ -1308,7 +1254,7 @@ input[type="range"] {
   to { transform: scaleX(1); }
 }
 .tab-indicator-anim {
-  animation: tabSlide 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: tabSlide var(--mc-dur-med) var(--mc-ease-out);
 }
 
 /* Music search input focus glow */

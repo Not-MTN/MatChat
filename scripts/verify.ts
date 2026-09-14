@@ -23,6 +23,8 @@ import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { testUtils } from "better-auth/plugins";
+import { passkey } from "@better-auth/passkey";
 import * as schema from "../db/schema";
 import type { Db } from "../lib/db";
 import {
@@ -243,7 +245,9 @@ const CREDS = {
 async function main() {
   section("Building Postgres (PGlite) from drizzle-kit DDL");
   const { client, db, counter } = await buildDb();
-  console.log("  ✓ schema applied (14 tables)");
+  // The count is read from the schema module, not typed by hand — a hand-typed
+  // "14 tables" here was quietly wrong for most of the project's life.
+  console.log(`  ✓ schema applied (${Object.keys(schema).length} tables)`);
 
   // ══ 1. AUTH ════════════════════════════════════════════════════════════════
   section("1. Auth (Better Auth + Drizzle + Postgres)");
@@ -258,8 +262,14 @@ async function main() {
         session: schema.sessions,
         account: schema.accounts,
         verification: schema.verifications,
+        passkey: schema.passkeys,
       },
     }),
+    // testUtils is the supported way to mint a VALID signed session cookie for
+    // an in-process API call — the raw DB session token is not the cookie
+    // value in better-auth 1.6, and hand-rolling the signature would be
+    // re-implementing the library. Test-instance only; never in lib/auth.ts.
+    plugins: [passkey({ rpName: "MatChat (harness)", rpID: "localhost" }), testUtils()],
     emailAndPassword: { enabled: true, requireEmailVerification: false },
     session: {
       expiresIn: 60 * 60 * 24 * 30,
@@ -322,6 +332,21 @@ async function main() {
     console.log("\n❌ Cannot continue without a user — aborting.\n");
     await client.close();
     process.exit(1);
+  }
+
+  // ── passkey wiring: the plugin table exists and the session-gated list works ──
+  check((await count(client, "passkey")) === 0, "passkey table exists (replayed from the 0038 migration) and starts empty");
+  {
+    const ctx = await auth.$context;
+    const { headers } = await ctx.test.login({ userId: aliceId });
+    const listed = await auth.api.listPasskeys({ headers });
+    check(Array.isArray(listed) && listed.length === 0, "listPasskeys answers [] for a signed-in user with no passkeys", `got=${JSON.stringify(listed)}`);
+    try {
+      await auth.api.listPasskeys({ headers: new Headers() });
+      check(false, "listPasskeys without a session is refused", "unexpectedly succeeded");
+    } catch {
+      check(true, "listPasskeys without a session is refused");
+    }
   }
 
   // ══ 2. SEED ════════════════════════════════════════════════════════════════
@@ -12669,7 +12694,7 @@ async function main() {
   }
 
   /* ══════════════════════════════════════════════════════════════════════════
-     40 · shell CSP: nonce policy on pages, none on JSON/workers, dev vs prod
+     47 · shell CSP: nonce policy on pages, none on JSON/workers, dev vs prod
      ══════════════════════════════════════════════════════════════════════════
      The HTML shell ships a nonce-based CSP (lib/csp.ts, attached in proxy.ts).
      A policy is a security promise, so the promise is tested: the exact shape
@@ -12677,7 +12702,7 @@ async function main() {
      responses must NOT carry the header (a CSP on the service worker script
      would be its own outage).
   */
-  section("40 · shell CSP: the policy ships, and only where a document is");
+  section("47 · shell CSP: the policy ships, and only where a document is");
   {
     const { buildCspHeader, mintNonce } = await import("../lib/csp");
     const { proxy } = await import("../proxy");
@@ -12770,9 +12795,66 @@ async function main() {
     );
   }
 
+  /* ══════════════════════════════════════════════════════════════════════════
+     48 · passkeys: the plugin is wired, and a locked session cannot plant one
+     ══════════════════════════════════════════════════════════════════════════
+     A passkey outlives the session that registered it — that is its point —
+     which makes the registration path a privilege, not a feature. These checks
+     pin the wiring (server plugin, adapter table, client plugin, login page)
+     and the one security property that must hold: every passkey-management
+     endpoint sits behind the two-step gate, while the sign-in ceremony itself
+     (how a legitimate user gets back in) does not.
+  */
+  section("48 · passkeys: wired end to end, and management is two-step gated");
+  {
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    const authSrc = read("lib/auth.ts");
+    const wrapperSrc = read("app/api/auth/[...all]/route.ts");
+    const clientSrc = read("lib/auth-client.ts");
+    const loginSrc = read("app/(auth)/login/page.tsx");
+
+    check(
+      /from "@better-auth\/passkey"/.test(authSrc) && /passkey\(\{/.test(authSrc) && /passkey: passkeys/.test(authSrc),
+      "lib/auth.ts registers the passkey plugin and maps its table into the drizzle adapter"
+    );
+    check(/rpID: passkeyRpId\(\)/.test(authSrc), "rpID is derived from baseURL — a passkey registered on a preview host binds to that host");
+    check(/passkeyClient\(\)/.test(clientSrc), "the browser client registers passkeyClient, so signIn.passkey and passkey.* exist in the app");
+
+    for (const managed of [
+      "generate-register-options",
+      "register",
+      "verify-registration",
+      "list-user-passkeys",
+      "delete-passkey",
+      "update-passkey",
+    ]) {
+      check(
+        wrapperSrc.includes(`"/api/auth/passkey/${managed}"`),
+        `passkey management endpoint ${managed} is in the two-step-gated set`
+      );
+    }
+    for (const signIn of ["generate-authenticate-options", "authenticate", "verify-authentication"]) {
+      check(
+        !wrapperSrc.includes(`"/api/auth/passkey/${signIn}"`),
+        `…and the sign-in ceremony endpoint ${signIn} is NOT gated — it is how a locked user gets back in`
+      );
+    }
+    check(
+      /refuseLockedPasskeyManagement\(req\)/.test(wrapperSrc) &&
+        wrapperSrc.match(/refuseLockedPasskeyManagement\(req\)/g)!.length >= 2,
+      "the gate runs in both the GET and the POST wrapper"
+    );
+    check(/twoStepRequired/.test(wrapperSrc), "…and the refusal is the same 423 TWO_STEP_REQUIRED shape as every other locked-surface refusal");
+
+    check(
+      /signIn\.passkey\(/.test(loginSrc) && /autoFill: true/.test(loginSrc) && /webauthn/.test(loginSrc),
+      "the login page offers signIn.passkey, conditional UI, and the webauthn autocomplete hint"
+    );
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
-  for (const t of ["users", "accounts", "sessions", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history"]) {
+  for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history"]) {
     console.log(`  ${t.padEnd(18)} ${await count(client, t)}`);
   }
 

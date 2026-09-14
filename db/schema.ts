@@ -212,6 +212,36 @@ export const verifications = pgTable("verifications", {
   expiryIdx: index("verifications_expires_at_idx").on(table.expiresAt),
 }));
 
+/**
+ * WebAuthn passkeys, written by the @better-auth/passkey plugin (see
+ * docs/PASSKEYS.md). Field names follow the plugin's model exactly — the
+ * drizzle adapter maps model fields to table columns by property name, so a
+ * renamed column here is a passkey the plugin can no longer read.
+ *
+ * `credential_id` is what the browser sends back on sign-in (base64url of the
+ * credential's raw id), so it carries an index: a sign-in with a passkey is
+ * one lookup by that id, not a scan of every passkey the account owns.
+ */
+export const passkeys = pgTable("passkey", {
+  // Plugin models get no generated id from Better Auth (same pg-adapter
+  // supportsUUIDs logic as sessions.id — see the note in lib/auth.ts), so the
+  // PK is supplied in JS like accounts/sessions/verifications.
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  name: text("name"),
+  publicKey: text("public_key").notNull(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  credentialID: text("credential_id").notNull(),
+  counter: integer("counter").notNull(),
+  deviceType: text("device_type").notNull(),
+  backedUp: boolean("backed_up").notNull(),
+  transports: text("transports"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  aaguid: text("aaguid"),
+}, (table) => ({
+  userIdIdx: index("passkey_user_id_idx").on(table.userId),
+  credentialIdx: index("passkey_credential_id_idx").on(table.credentialID),
+}));
+
 export const chats = pgTable("chats", {
   id: uuid("id").primaryKey().defaultRandom(),
   type: text("type").default("direct").notNull(),

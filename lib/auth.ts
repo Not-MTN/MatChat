@@ -1,8 +1,10 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
+import { passkey, getAuthenticatorName } from "@better-auth/passkey";
+import type { GenericEndpointContext } from "@better-auth/core";
 import { db } from "@/lib/db";
-import { users, sessions, accounts, verifications } from "@/db/schema";
+import { users, sessions, accounts, verifications, passkeys } from "@/db/schema";
 import { authSecret, isBuildPhase } from "@/lib/secrets";
 import { sendEmail } from "@/lib/email";
 import {
@@ -213,12 +215,48 @@ function changeEmailTarget(token: string): string | null {
   }
 }
 
+/**
+ * The WebAuthn Relying Party id: the registrable-domain suffix of baseURL.
+ * `localhost` is the one hostname WebAuthn special-cases for local
+ * development; everything else (production domain, Vercel preview host,
+ * sandbox tunnel) uses its own hostname, which is exactly the binding a
+ * passkey registered on that origin needs to work on it later.
+ */
+function passkeyRpId(): string {
+  try {
+    return new URL(baseURL).hostname;
+  } catch {
+    return "localhost";
+  }
+}
+
+/**
+ * Runs after a passkey registration is cryptographically verified.
+ *
+ * Two jobs: log the event (a passkey is a credential that outlives the
+ * session that made it — the audit trail is owed a line), and default the
+ * stored label to the authenticator's model name when the client did not
+ * supply one (a client-supplied name always wins, per the plugin).
+ */
+function onPasskeyRegistered(args: {
+  ctx: GenericEndpointContext;
+  verification: { registrationInfo?: { aaguid?: string } | null };
+}): { name?: string } {
+  const aaguid = args.verification.registrationInfo?.aaguid ?? null;
+  logger.info("passkey registered", {
+    code: "passkey_registered",
+    userId: args.ctx.context?.session?.user?.id ?? undefined,
+    aaguid,
+  });
+  return { name: getAuthenticatorName(aaguid ?? undefined) ?? undefined };
+}
+
 export const auth = betterAuth({
   baseURL,
   secret: BETTER_AUTH_SECRET,
   database: drizzleAdapter(db, {
     provider: "pg",
-    schema: { user: users, session: sessions, account: accounts, verification: verifications },
+    schema: { user: users, session: sessions, account: accounts, verification: verifications, passkey: passkeys },
   }),
   /**
    * Password + email identity.
@@ -381,7 +419,30 @@ export const auth = betterAuth({
     useSecureCookies: process.env.NODE_ENV === "production",
     defaultCookieAttributes: { sameSite: "lax", httpOnly: true },
   },
-  plugins: [nextCookies()],
+  plugins: [
+    nextCookies(),
+    /**
+     * WebAuthn passkeys — see docs/PASSKEYS.md.
+     *
+     * Registration always requires the live session (the plugin default), and
+     * the wrapper route in app/api/auth/[...all]/route.ts additionally refuses
+     * every passkey-management endpoint (list/add/delete/update) for a session
+     * that has not cleared two-step. A passkey therefore cannot be planted on
+     * an account by someone holding only a locked or stolen shell.
+     *
+     * `origin` is deliberately left unset: the plugin then verifies against the
+     * browser's own Origin header, which is the only value that stays true
+     * across localhost, Vercel previews and sandbox tunnels — same reasoning as
+     * `allowedDevOrigins`. The ceremony itself is still bound to `rpID`.
+     */
+    passkey({
+      rpName: "MatChat",
+      rpID: passkeyRpId(),
+      registration: {
+        afterVerification: onPasskeyRegistered,
+      },
+    }),
+  ],
   user: {
     /**
      * Email change, via Better Auth's verified flow — and ONLY via our wrapper.

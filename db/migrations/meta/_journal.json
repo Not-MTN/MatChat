@@ -267,6 +267,13 @@
       "when": 1789245619106,
       "tag": "0037_staff_nickname",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1789389815152,
+      "tag": "0038_passkeys",
+      "breakpoints": true
     }
   ]
 }

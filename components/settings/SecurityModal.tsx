@@ -1,5 +1,5 @@
 "use client";
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   useChangePassword,
@@ -11,7 +11,7 @@ import {
   useSessions,
 } from "@/lib/chat-queries";
 import { useRouter } from "next/navigation";
-import { signOut } from "@/lib/auth-client";
+import { signOut, authClient } from "@/lib/auth-client";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/validation";
 import type { ActiveSession } from "@/lib/chat-format";
 import { Modal } from "@/components/ui/Modal";
@@ -42,6 +42,7 @@ export function SecurityModal({ open, onClose }: { open: boolean; onClose: () =>
 
         <div className="flex-1 overflow-y-auto p-4">
           <ChangePasswordSection />
+          <PasskeysSection />
           <RecoveryCodesSection />
           <SecretKeyBackupSection />
           <ActiveSessionsSection />
@@ -164,6 +165,144 @@ function ChangePasswordSection() {
 }
 
 // ── Active sessions ─────────────────────────────────────────────────────────
+// ── Passkeys ─────────────────────────────────────────────────────────────────
+type PasskeyRow = {
+  id: string;
+  name?: string | null;
+  deviceType?: string | null;
+  createdAt?: string | Date | null;
+};
+
+/**
+ * WebAuthn passkeys — list, add, delete (docs/PASSKEYS.md).
+ *
+ * All three go through the @better-auth/passkey client, which talks to the
+ * auth API directly; the server requires a live session for every one of
+ * them, and a session that has not cleared two-step gets a 423 — the same
+ * gate as password change and session revocation, because a passkey planted
+ * on someone's account outlives the session that planted it.
+ */
+function PasskeysSection() {
+  const [passkeys, setPasskeys] = useState<PasskeyRow[] | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    void authClient.passkey
+      .listUserPasskeys()
+      .then((res) => {
+        if (res.error) {
+          setLoadError((res.error as { message?: string }).message ?? "Couldn't load your passkeys.");
+          setPasskeys([]);
+        } else {
+          setLoadError("");
+          setPasskeys((res.data as PasskeyRow[] | null) ?? []);
+        }
+      })
+      .catch(() => {
+        setLoadError("Couldn't load your passkeys.");
+        setPasskeys([]);
+      });
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const add = async () => {
+    setBusy(true);
+    try {
+      const res = await authClient.passkey.addPasskey({});
+      if (res.error) {
+        const message =
+          (res.error as { message?: string }).message ||
+          (res.error as { code?: string }).code ||
+          "Couldn't add the passkey.";
+        toast.error(message);
+      } else {
+        toast.success("Passkey added");
+        load();
+      }
+    } catch {
+      toast.error("Couldn't add the passkey.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const tryDelete = (id: string) => {
+    if (confirmId !== id) {
+      setConfirmId(id);
+      return;
+    }
+    setConfirmId(null);
+    void authClient.passkey
+      .deletePasskey({ id })
+      .then((res) => {
+        if (res.error) {
+          toast.error((res.error as { message?: string }).message ?? "Couldn't remove that passkey.");
+        } else {
+          toast.success("Passkey removed");
+          load();
+        }
+      })
+      .catch(() => toast.error("Couldn't remove that passkey."));
+  };
+
+  return (
+    <section>
+      <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Passkeys</h3>
+
+      <div className="overflow-hidden rounded-2xl border border-line/60 bg-panel-2/80">
+        {passkeys === null ? (
+          <div className="px-4 py-6 text-center text-sm text-fog">Loading passkeys…</div>
+        ) : (
+          <>
+            {loadError && !passkeys.length && (
+              <div className="px-4 py-4 text-center text-sm text-fog">{loadError}</div>
+            )}
+            {passkeys.map((pk) => (
+              <div
+                key={pk.id}
+                className="flex items-center justify-between gap-3 border-b border-line/40 px-4 py-3 last:border-b-0"
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium text-ink">{pk.name || "Passkey"}</div>
+                  <div className="truncate text-xs text-fog">
+                    {pk.deviceType === "singleDevice" ? "Device-bound" : "Synced"}
+                    {pk.createdAt ? ` · ${new Date(pk.createdAt).toLocaleDateString()}` : ""}
+                  </div>
+                </div>
+                <button
+                  onClick={() => tryDelete(pk.id)}
+                  className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-danger transition-colors hover:bg-danger/10"
+                >
+                  {confirmId === pk.id ? "Confirm remove?" : "Remove"}
+                </button>
+              </div>
+            ))}
+            {!passkeys.length && !loadError && (
+              <div className="px-4 py-4 text-center text-sm text-fog">
+                No passkeys yet. Add one and sign in with your face, fingerprint or security key.
+              </div>
+            )}
+            <div className="border-t border-line/40 p-2.5">
+              <button
+                onClick={add}
+                disabled={busy}
+                className="w-full rounded-xl bg-panel py-2.5 text-sm font-semibold text-accent transition-colors hover:bg-elev disabled:opacity-60"
+              >
+                {busy ? "Waiting for your device…" : "Add a passkey"}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function ActiveSessionsSection() {
   const { data, isLoading, isError, refetch } = useSessions();
   const revoke = useRevokeSession();

@@ -209,7 +209,7 @@ export const MessageGroup = React.memo(function MessageGroup({
               >
               <div className={`flex w-full ${mine ? "justify-end" : "justify-start"}`}>
               {!mine && (
-                <span className="mr-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
+                <span className="me-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
                   {showAvatar ? (
                     <span className="mb-0.5">
                       <Avatar
@@ -319,13 +319,13 @@ export function TypingIndicator({
       className="message-enter mt-2.5 flex w-full justify-start"
     >
       {showAvatar ? (
-        <span className="mr-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
+        <span className="me-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
           <span className="mb-0.5">
             <Avatar label={avatarLabel ?? "?"} src={avatarSrc} size={30} />
           </span>
         </span>
       ) : (
-        <span className="mr-1.5 w-[30px] shrink-0" aria-hidden="true" />
+        <span className="me-1.5 w-[30px] shrink-0" aria-hidden="true" />
       )}
       <div className="inline-flex max-w-[82%] items-end gap-2 sm:max-w-[70%]">
         <div
@@ -638,7 +638,7 @@ export const Bubble = React.memo(function Bubble({
       {message.replyTo && (
         <button
           onClick={() => onJumpToMessage(message.replyTo!.id)}
-          className="reply-quote mb-1.5 block w-full rounded-xl bg-black/10 px-2 py-1 text-left text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
+          className="reply-quote mb-1.5 block w-full rounded-xl bg-black/10 px-2 py-1 text-start text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
         >
           <div className="font-semibold text-accent">{senderLabel(message.replyTo)}</div>
           <div className="truncate opacity-80">{previewText(message.replyTo)}</div>
@@ -677,7 +677,7 @@ export const Bubble = React.memo(function Bubble({
       ) : stickerOnly ? (
         <div className="relative">
           <MessageAttachments attachments={message.attachments} mine={mine} caption={null} />
-          <span className="sticker-time pointer-events-none absolute -bottom-0.5 right-0 inline-flex select-none items-center gap-1 rounded-full bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-none tracking-wide text-white/90 backdrop-blur-sm">
+          <span className="sticker-time pointer-events-none absolute -bottom-0.5 end-0 inline-flex select-none items-center gap-1 rounded-full bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-none tracking-wide text-white/90 backdrop-blur-sm">
             {formatTime(createdAt)}
             {mine && <DeliveryMark status={status} onRetry={handleRetry} onTap={readByTap} />}
           </span>
@@ -814,7 +814,7 @@ export const Bubble = React.memo(function Bubble({
           </p>
           {!deleted && !secret && message.content ? <LinkPreviewCards text={message.content} /> : null}
           <span
-            className={`float-right ml-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
+            className={`float-right ms-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
               mine ? "text-out-meta" : "text-mist/75"
             }`}
           >
@@ -1077,7 +1077,7 @@ export function MenuItem({
   return (
     <button
       onClick={onClick}
-      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-hover-2 ${
+      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-start text-sm transition-colors hover:bg-hover-2 ${
         danger ? "text-danger" : "text-ink"
       }`}
     >

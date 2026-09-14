@@ -33,18 +33,21 @@ export const viewport: Viewport = {
 };
 
 /**
- * Applies the saved day/night choice before the first paint.
+ * Applies the saved day/night choice AND the interface direction before the
+ * first paint.
  *
  * Preferences live in localStorage, which the server cannot read, so the HTML
- * always ships as `.dark`. Without this, a day-mode user saw the dark theme
- * flash on every load until PrefsProvider's effect ran after hydration. The
- * script is deliberately tiny, dependency-free and mirrors `shouldUseNight`
- * in lib/app-prefs.ts (auto-night = 19:00–07:00); it must be kept in sync
- * with that function.
+ * always ships as `.dark` and `dir="ltr"`. Without this, a day-mode user saw
+ * the dark theme flash on every load until PrefsProvider's effect ran after
+ * hydration — and a Persian user would see the whole chrome jump from left to
+ * right a moment later, which is worse than a colour flash. The script is
+ * deliberately tiny, dependency-free and mirrors `shouldUseNight` +
+ * `applyPrefsToDocument` in lib/app-prefs.ts (auto-night = 19:00–07:00; only
+ * `fa` means RTL); both must be kept in sync with those functions.
  */
 const THEME_BOOT_SCRIPT = `(function(){try{var p=JSON.parse(localStorage.getItem(${JSON.stringify(
   PREFS_STORAGE_KEY,
-)})||"{}");var n=p.autoNight?(function(){var h=new Date().getHours();return h<7||h>=19})():p.theme!=="day";var c=document.documentElement.classList;c.toggle("day",!n);c.toggle("dark",n);}catch(e){}})();`;
+)})||"{}");var n=p.autoNight?(function(){var h=new Date().getHours();return h<7||h>=19})():p.theme!=="day";var d=document.documentElement;var c=d.classList;c.toggle("day",!n);c.toggle("dark",n);var rtl=p.language==="fa";d.dir=rtl?"rtl":"ltr";d.lang=rtl?"fa":"en";}catch(e){}})();`;
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   // The shell CSP forbids inline scripts without a nonce (proxy.ts mints one
@@ -67,7 +70,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             would remove it from the accessibility tree too). */}
         <a
           href="#matchat-content"
-          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-xl focus:bg-accent focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-modal"
+          className="sr-only focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-[100] focus:rounded-xl focus:bg-accent focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-modal"
         >
           Skip to content
         </a>

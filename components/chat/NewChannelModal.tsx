@@ -114,7 +114,7 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
         {selected.size > 0 && (
           <div className="mb-2 flex flex-wrap gap-2">
             {Array.from(selected.values()).map((u) => (
-              <button key={u.id} onClick={() => toggle(u)} className="flex items-center gap-1.5 rounded-full border border-line/60 bg-panel-2/80 py-1 pl-1 pr-2.5 text-sm hover:border-danger/50" title={`Remove ${userLabel(u)}`}>
+              <button key={u.id} onClick={() => toggle(u)} className="flex items-center gap-1.5 rounded-full border border-line/60 bg-panel-2/80 py-1 ps-1 pe-2.5 text-sm hover:border-danger/50" title={`Remove ${userLabel(u)}`}>
                 <Avatar label={userLabel(u)} src={u.image} size={22} />
                 <span className="max-w-[140px] truncate text-ink">{userLabel(u)}</span>
                 <span className="text-fog">×</span>
@@ -140,7 +140,7 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
                 const picked = selected.has(u.id);
                 return (
                   <li key={u.id}>
-                    <button onClick={() => toggle(u)} className={`flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors ${picked ? "bg-accent/12" : "hover:bg-hover-2"}`}>
+                    <button onClick={() => toggle(u)} className={`flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-start transition-colors ${picked ? "bg-accent/12" : "hover:bg-hover-2"}`}>
                       <Avatar label={userLabel(u)} src={u.image} size={38} />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[15px] font-medium text-ink">{userLabel(u)}</span>

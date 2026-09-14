@@ -595,13 +595,13 @@ function DeleteAccountSection() {
                   onChange={(e) => setPassword(e.target.value.slice(0, PASSWORD_MAX_LENGTH))}
                   placeholder="Your password"
                   autoComplete="current-password"
-                  className="mc-input pr-10"
+                  className="mc-input pe-10"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
                   aria-label={showPassword ? "Hide password" : "Show password"}
-                  className="absolute inset-y-0 right-3 my-auto flex h-6 w-6 items-center justify-center text-mist hover:text-ink"
+                  className="absolute inset-y-0 end-3 my-auto flex h-6 w-6 items-center justify-center text-mist hover:text-ink"
                 >
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     {showPassword ? (

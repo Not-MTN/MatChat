@@ -254,7 +254,7 @@ export function ContactProfileModal({
                     onOpenChannel?.(id);
                     onClose();
                   }}
-                  className="w-full text-left"
+                  className="w-full text-start"
                 >
                   <Row label="Personal channel" icon={<AtIcon />}>
                     <span className="text-accent">{profile.personalChannel.name}</span>

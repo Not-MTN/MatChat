@@ -109,7 +109,7 @@ export function MiniPlayerBar({
           type="button"
           onClick={onOpenFull}
           onPointerDown={() => unlockAudio()}
-          className="flex min-w-0 flex-1 items-center gap-2.5 text-left transition-opacity hover:opacity-90 sm:gap-3"
+          className="flex min-w-0 flex-1 items-center gap-2.5 text-start transition-opacity hover:opacity-90 sm:gap-3"
           aria-label="Open full player"
         >
           <Artwork track={track} size={40} className={playing ? "now-playing-ring rounded-md" : "rounded-md"} />

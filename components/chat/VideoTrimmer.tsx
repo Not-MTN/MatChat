@@ -446,7 +446,7 @@ export function VideoTrimmer({
                   </span>
                 )}
                 {previewing && (
-                  <span className="ml-auto text-xs text-white/50">
+                  <span className="ms-auto text-xs text-white/50">
                     Watching your trimmed segment — Save trim when it looks right.
                   </span>
                 )}

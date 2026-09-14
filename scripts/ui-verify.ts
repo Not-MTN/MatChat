@@ -10,7 +10,7 @@
  * they are checked here against real rendered React in a DOM (jsdom), driving
  * the actual components — not a copy of their logic.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { JSDOM } from "jsdom";
 /*
@@ -10749,6 +10749,144 @@ async function main() {
       check(
         /<main id="matchat-content"/.test(appLayoutSrc),
         "the authenticated shell has a <main> landmark carrying the skip-link target"
+      );
+    }
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════════
+     58. Persian RTL: direction is applied, the chrome is logical, glyphs flip
+     ══════════════════════════════════════════════════════════════════════════
+     The interface language pref is real only if three things hold: the
+     document direction actually flips (and does not wait for hydration), the
+     layout properties follow it (logical CSS, not left/right), and the
+     direction-sensitive glyphs mirror. All three are asserted here — the
+     preference application against a live DOM, the source trees against a
+     physical-token audit with a two-entry allowlist (the decorative orbs),
+     and the key glyphs against the rtl-mirror class.
+  */
+  section("58. Persian RTL: direction applied, chrome logical, glyphs mirrored");
+  {
+    const { applyPrefsToDocument, loadLocalPrefs, DEFAULT_CHAT_PREFS } = await import("../lib/app-prefs");
+
+    // ── the preference flips the document, and back ──────────────────────────
+    applyPrefsToDocument({ ...DEFAULT_CHAT_PREFS, language: "fa" });
+    check(
+      dom.window.document.documentElement.dir === "rtl" &&
+        dom.window.document.documentElement.lang === "fa",
+      "Persian sets dir=rtl and lang=fa on the document element"
+    );
+    applyPrefsToDocument({ ...DEFAULT_CHAT_PREFS, language: "en" });
+    check(
+      dom.window.document.documentElement.dir === "ltr" &&
+        dom.window.document.documentElement.lang === "en",
+      "English sets them back — the preference round-trips both ways"
+    );
+
+    // ── a stored value the chrome never mirrored for cannot set direction ────
+    dom.window.localStorage.setItem(
+      "matchat.prefs.v1",
+      JSON.stringify({ language: "xx" })
+    );
+    check(loadLocalPrefs().language === "en", "an unknown stored language falls back to English, not to a half-mirrored layout");
+    dom.window.localStorage.setItem("matchat.prefs.v1", JSON.stringify({ language: "fa" }));
+    check(loadLocalPrefs().language === "fa", "a stored fa survives the load — the sanitizer only clamps the unknown");
+    dom.window.localStorage.removeItem("matchat.prefs.v1");
+
+    // ── direction is applied BEFORE the first paint, not after hydration ─────
+    const layoutSrc = readFileSync(join(process.cwd(), "app", "layout.tsx"), "utf8");
+    check(
+      /d\.dir=rtl\?"rtl":"ltr"/.test(layoutSrc) && /d\.lang=rtl\?"fa":"en"/.test(layoutSrc),
+      "the boot script mirrors dir and lang pre-hydration — a chrome that flips a second after paint is a flash, not a feature"
+    );
+
+    // ── the chrome is logical: a physical-token audit of every className ─────
+    {
+      const walk = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const entry of readdirSync(join(process.cwd(), dir), { withFileTypes: true })) {
+          if (entry.name === "node_modules") continue;
+          const rel = `${dir}/${entry.name}`;
+          if (entry.isDirectory()) out.push(...walk(rel));
+          else if (entry.name.endsWith(".tsx")) out.push(rel);
+        }
+        return out;
+      };
+      const ALLOWED = new Set(["components/auth/AuthShell.tsx"]);
+      const offenders: string[] = [];
+      for (const rel of [...walk("components"), ...walk("app")]) {
+        const src = readFileSync(join(process.cwd(), rel), "utf8");
+        for (const m of src.matchAll(/className=\{?`([^`]*)`\}?|className="([^"]*)"/g)) {
+          const cls = m[1] ?? m[2];
+          for (const token of cls.split(/\s+/)) {
+            if (/^(ml|mr|pl|pr)-/.test(token) || /^(left|right)-/.test(token)) {
+              if (!ALLOWED.has(rel)) offenders.push(`${rel}: ${token}`);
+            }
+          }
+        }
+      }
+      check(
+        offenders.length === 0,
+        "every directional layout token in the app is logical (ms/me/ps/pe/start/end) — only the auth orbs stay physical",
+        offenders.slice(0, 3).join(", ")
+      );
+
+      const authSrc = readFileSync(join(process.cwd(), "components/auth/AuthShell.tsx"), "utf8");
+      check(
+        /right-\[5%\]/.test(authSrc) && /left-\[8%\]/.test(authSrc),
+        "…and the allowlist is real: the two decorative orbs are symmetric and must NOT follow reading direction"
+      );
+
+      // Centering is the one place logical properties alone are not enough:
+      // transform is physical, so start-1/2 + -translate-x-1/2 would sit a
+      // full width off in RTL. The shared abs-center-x class flips the sign.
+      for (const rel of ["components/chat/EmojiPicker.tsx", "components/chat/StickerGifPanels.tsx", "components/chat/ChatWindow.tsx"]) {
+        const src = readFileSync(join(process.cwd(), rel), "utf8");
+        check(/abs-center-x/.test(src), `${rel} centers with the direction-aware abs-center-x, not a physical translate`);
+      }
+      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      check(
+        /\.abs-center-x/.test(css) && /\[dir="rtl"\] \.abs-center-x/.test(css) && /translateX\(50%\)/.test(css),
+        "abs-center-x is defined with an rtl sign flip — the transform half of logical centering"
+      );
+    }
+
+    // ── the glyphs that point somewhere mirror with the chrome ───────────────
+    {
+      const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+      const icons = read("components/chat/icons.tsx");
+      for (const glyph of ["ArrowBack", "Send", "ReplyIcon", "ForwardIcon", "ForwardMini"]) {
+        const block = icons.slice(icons.indexOf(`export function ${glyph}`));
+        check(
+          /rtl-mirror/.test(block.slice(0, block.indexOf("}\n") + 2)),
+          `the ${glyph} glyph carries rtl-mirror`
+        );
+      }
+      const player = read("components/music/FullPlayerSheet.tsx");
+      for (const glyph of ["PlayGlyph", "PrevGlyph", "NextGlyph"]) {
+        const block = player.slice(player.indexOf(`function ${glyph}`));
+        check(/rtl-mirror/.test(block.slice(0, block.indexOf("}\n") + 2)), `the music ${glyph} carries rtl-mirror`);
+      }
+
+      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      check(
+        /\[dir="rtl"\] \.rtl-mirror/.test(css) && /scaleX\(-1\)/.test(css),
+        "the mirror rule exists and is scoped to rtl, so LTR glyphs are untouched"
+      );
+      check(
+        /inset-inline-start: 0/.test(css) && /mcDrawerInRtl/.test(css),
+        "the two remaining physical spots in the stylesheet (shelf accent, drawer slide) have logical counterparts"
+      );
+    }
+
+    // ── the settings surface offers the switch ───────────────────────────────
+    {
+      const settings = readFileSync(join(process.cwd(), "components/settings/SettingsModal.tsx"), "utf8");
+      check(
+        /LanguageCard label="English"/.test(settings) &&
+          /LanguageCard label="فارسی"/.test(settings) &&
+          /prefs\.language === "fa"/.test(settings) &&
+          /setPrefs\(\{ language: "fa" \}\)/.test(settings),
+        "Settings offers English/فارسی as a radiogroup writing the language pref"
       );
     }
   }

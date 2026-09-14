@@ -218,7 +218,7 @@ function Body({
               <div className="relative">
                 <Avatar label={channel.name || "Channel"} size={92} rounded="2xl" />
                 {owner && (
-                  <button onClick={beginRename} title="Edit name" aria-label="Edit channel name" className="absolute -bottom-0 -right-0 flex h-8 w-8 items-center justify-center rounded-full border border-line bg-panel text-mist shadow transition-colors hover:text-ink">
+                  <button onClick={beginRename} title="Edit name" aria-label="Edit channel name" className="absolute -bottom-0 -end-0 flex h-8 w-8 items-center justify-center rounded-full border border-line bg-panel text-mist shadow transition-colors hover:text-ink">
                     <PencilGlyph />
                   </button>
                 )}
@@ -325,14 +325,14 @@ function Body({
 
             {owner && (
               <div className="mb-5 overflow-hidden rounded-2xl border border-line/60 bg-panel-2/80">
-                <button onClick={() => setAddOpen((v) => !v)} className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-hover">
+                <button onClick={() => setAddOpen((v) => !v)} className="flex w-full items-center gap-3 px-4 py-3 text-start transition-colors hover:bg-hover">
                   <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/12 text-accent"><AddGlyph /></span>
                   <span className="flex-1">
                     <span className="block text-[15px] font-medium text-ink">Add subscribers</span>
                     <span className="block text-xs text-fog">Grow your audience</span>
                   </span>
                   <span className={`text-fog transition-transform ${addOpen ? "rotate-90" : ""}`}>
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6" /></svg>
+                    <svg className="rtl-mirror" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6" /></svg>
                   </span>
                 </button>
                 {addOpen && (
@@ -346,7 +346,7 @@ function Body({
                       <ul className="max-h-48 overflow-y-auto">
                         {candidates.map((u) => (
                           <li key={u.id}>
-                            <button onClick={() => doAdd(u)} className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-hover-2">
+                            <button onClick={() => doAdd(u)} className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-start hover:bg-hover-2">
                               <Avatar label={userLabel(u)} src={u.image} size={30} />
                               <span className="min-w-0 flex-1">
                                 <span className="block truncate text-sm text-ink">{userLabel(u)}</span>
@@ -379,7 +379,7 @@ function Body({
                       onClick={openable ? () => onOpenProfile!(m.userId) : undefined}
                       disabled={!openable}
                       aria-label={openable ? `View ${userLabel(m)}'s profile` : undefined}
-                      className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left disabled:cursor-default"
+                      className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg text-start disabled:cursor-default"
                     >
                       <Avatar label={userLabel(m)} src={m.image} size={40} />
                       <span className="min-w-0 flex-1">
@@ -479,7 +479,7 @@ function TrashGlyph() {
 }
 function ChevronGlyph({ className }: { className?: string }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className={`${className ?? ""} rtl-mirror`}>
       <path d="m9 18 6-6-6-6" />
     </svg>
   );

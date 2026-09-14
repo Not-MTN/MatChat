@@ -91,13 +91,13 @@ export default function RegisterPage() {
         <AuthField label="Username">
           {(id) => (
             <div className="relative">
-              <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-mist">@</span>
+              <span className="pointer-events-none absolute inset-y-0 start-3 flex items-center text-mist">@</span>
               <input
                 id={id}
                 value={username}
                 onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase())}
                 required
-                className="mc-input pl-7"
+                className="mc-input ps-7"
                 placeholder="yourname"
               />
             </div>

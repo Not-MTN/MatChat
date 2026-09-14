@@ -249,14 +249,14 @@ function Body({
                     <Avatar label={userLabel(c)} src={c.image} size={40} online={c.isOnline} />
                     <button
                       onClick={() => doMessage(c.userId)}
-                      className="min-w-0 flex-1 text-left"
+                      className="min-w-0 flex-1 text-start"
                       title="Message"
                     >
                       <span className="block truncate text-[14px] font-medium text-ink">
                         {c.nickname || userLabel(c)}
                         <OfficialMark id={c.userId} size={12} />
                         {c.nickname && c.nickname !== userLabel(c) ? (
-                          <span className="ml-1.5 text-xs font-normal text-fog">{userLabel(c)}</span>
+                          <span className="ms-1.5 text-xs font-normal text-fog">{userLabel(c)}</span>
                         ) : null}
                       </span>
                       <span className="block truncate text-xs text-mist">
@@ -364,7 +364,7 @@ function FindPeople({
                 <button
                   onClick={() => onAdd(u.id)}
                   disabled={busyAdd}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-hover-2 disabled:opacity-60"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-start transition-colors hover:bg-hover-2 disabled:opacity-60"
                 >
                   <Avatar label={userLabel(u)} src={u.image} size={36} />
                   <span className="min-w-0 flex-1">
@@ -399,7 +399,7 @@ function FindPeople({
         <button
           onClick={onPickFile}
           disabled={importing}
-          className="flex w-full items-center gap-3 rounded-xl border border-line bg-panel-2 px-3 py-2.5 text-left transition-colors hover:bg-hover disabled:opacity-60"
+          className="flex w-full items-center gap-3 rounded-xl border border-line bg-panel-2 px-3 py-2.5 text-start transition-colors hover:bg-hover disabled:opacity-60"
         >
           <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/12 text-accent">
             {importing ? <Spinner /> : <UploadGlyph />}

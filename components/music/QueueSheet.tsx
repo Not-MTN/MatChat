@@ -129,7 +129,7 @@ function QueueRow({
       <button
         type="button"
         onClick={() => void playAtIndex(index)}
-        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+        className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
         aria-label={playing ? `Playing ${track.title}` : `Play ${track.title}`}
       >
         <Artwork track={track} size={40} />

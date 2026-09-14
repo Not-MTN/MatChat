@@ -509,7 +509,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
               </span>
             )}
             {live && (
-              <span className="absolute right-0 top-0 m-1 flex h-2.5 w-2.5">
+              <span className="absolute end-0 top-0 m-1 flex h-2.5 w-2.5">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
                 <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
               </span>

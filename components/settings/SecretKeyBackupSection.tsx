@@ -133,7 +133,7 @@ export function SecretKeyBackupSection() {
               <button
                 type="button"
                 onClick={() => setBlob(null)}
-                className="ml-auto text-[12px] font-semibold text-mist hover:text-ink"
+                className="ms-auto text-[12px] font-semibold text-mist hover:text-ink"
               >
                 Hide
               </button>

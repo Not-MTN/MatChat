@@ -181,7 +181,7 @@ export function StickerPanel({
               >
                 <span className="leading-none">{t.cover}</span>
                 {isActive && (
-                  <span className="absolute -bottom-[3px] left-1/2 h-[3px] w-5 -translate-x-1/2 rounded-full bg-accent" />
+                  <span className="abs-center-x absolute -bottom-[3px] h-[3px] w-5 rounded-full bg-accent" />
                 )}
               </button>
             );

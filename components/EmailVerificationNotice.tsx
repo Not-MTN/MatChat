@@ -100,7 +100,7 @@ export function EmailVerificationNotice() {
           <>Add and confirm an email address so this account can be recovered.</>
         )}
         {!state.canResend && (
-          <span className="ml-1 text-mist">(This deployment has no email provider configured.)</span>
+          <span className="ms-1 text-mist">(This deployment has no email provider configured.)</span>
         )}
       </span>
       {state.canResend && <ResendVerificationButton compact />}

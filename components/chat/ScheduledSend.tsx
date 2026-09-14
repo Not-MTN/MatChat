@@ -154,14 +154,14 @@ export function ScheduledSend({
       >
         <TimerIcon size={16} />
         {pending.length > 0 ? (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold text-white">
+          <span className="absolute -end-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold text-white">
             {pending.length}
           </span>
         ) : null}
       </button>
 
       {open ? (
-        <div className="absolute bottom-11 left-0 z-30 w-72 rounded-2xl border border-line/60 bg-panel/95 p-3 shadow-pop backdrop-blur-xl">
+        <div className="absolute bottom-11 start-0 z-30 w-72 rounded-2xl border border-line/60 bg-panel/95 p-3 shadow-pop backdrop-blur-xl">
           <div className="mb-2 flex items-center justify-between">
             <h3 className="text-[13px] font-semibold text-ink">Send later</h3>
             <button

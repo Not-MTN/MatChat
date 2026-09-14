@@ -73,8 +73,9 @@ landmark in the authenticated shell — the same element a screen reader's
 - **Arrow-key tab navigation** in the emoji picker / music tabs: the tabs are
   real buttons (`role="tab"`, `aria-selected`, Tab-reachable); the WAI-ARIA
   arrow-key pattern is a refinement, not a missing affordance.
-- **Full RTL mirroring of the chrome** — messages and the composer already
-  use `dir="auto"` for Persian text; the chrome stays LTR.
+- **Full RTL mirroring of the chrome** — shipped, see
+  [`RTL.md`](RTL.md) for the logical-property contract and what stays
+  physical on purpose.
 
 ## Verification
 

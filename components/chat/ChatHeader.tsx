@@ -79,7 +79,7 @@ export function ChatHeader({
 
       <button
         onClick={onOpenProfile}
-        className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-hover"
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-start transition-colors hover:bg-hover"
       >
         {chat?.type === "saved" ? (
           <span className="flex h-[42px] w-[42px] items-center justify-center rounded-full bg-accent/15 text-accent">

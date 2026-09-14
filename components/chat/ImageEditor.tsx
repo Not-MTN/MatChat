@@ -640,7 +640,7 @@ export function ImageEditor({
                 {em}
               </button>
             ))}
-            <span className="ml-1 text-[11px] text-white/50">Tap the photo to place it</span>
+            <span className="ms-1 text-[11px] text-white/50">Tap the photo to place it</span>
           </div>
         )}
       </div>
@@ -678,7 +678,7 @@ export function ImageEditor({
 
         {/* Color + size */}
         {!cropping && (tool === "brush" || tool === "text") ? (
-          <div className="ml-1 flex items-center gap-1 overflow-x-auto">
+          <div className="ms-1 flex items-center gap-1 overflow-x-auto">
             {COLORS.map((c) => (
               <button
                 key={c}
@@ -694,7 +694,7 @@ export function ImageEditor({
           </div>
         ) : null}
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ms-auto flex items-center gap-2">
           {!cropping && tool === "brush" && (
             <label className="flex items-center gap-1.5 text-[11px] text-white/60">
               Size

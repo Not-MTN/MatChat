@@ -235,7 +235,7 @@ export function ChatList({
                   closeMenu();
                   runAction(chat, action);
                 }}
-                className={`w-full px-4 py-2 text-left text-[14px] transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none ${
+                className={`w-full px-4 py-2 text-start text-[14px] transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none ${
                   action === "delete" ? "text-danger" : "text-ink"
                 }`}
               >
@@ -270,7 +270,7 @@ export function ChatList({
                   a.remove();
                   toast("Export started — check your downloads");
                 }}
-                className="w-full px-4 py-2 text-left text-[14px] text-ink transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none"
+                className="w-full px-4 py-2 text-start text-[14px] text-ink transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none"
               >
                 {label}
               </button>
@@ -578,12 +578,12 @@ const ChatRow = React.memo(function ChatRow({
             e.preventDefault();
             onMenu(c, e.currentTarget.getBoundingClientRect(), e.currentTarget);
           }}
-          className={`group flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5 text-left transition-all ${
+          className={`group flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5 text-start transition-all ${
             active ? "chat-row-active" : "hover:bg-hover active:bg-hover-2 hover:shadow-sm"
           }`}
           aria-pressed={active}
         >
-        <span className="relative shrink-0 pl-1">
+        <span className="relative shrink-0 ps-1">
           <Avatar label={title} src={c.peer?.image} size={52} online={c.peer?.isOnline} />
         </span>
         <span className="min-w-0 flex-1">
@@ -620,7 +620,7 @@ const ChatRow = React.memo(function ChatRow({
             <span className="mt-0.5 block truncate text-[12px] text-fog">{c.peer.bio}</span>
           ) : null}
         </span>
-        <span className="flex shrink-0 flex-col items-end gap-1 pr-1">
+        <span className="flex shrink-0 flex-col items-end gap-1 pe-1">
           <span className={`text-[11px] font-medium ${unread ? "text-accent" : "text-fog"}`}>
             {formatWhen(c.lastMessageAt ?? c.createdAt)}
           </span>
@@ -757,7 +757,7 @@ function SwipeRow({
       {/* Action affordance behind the row; only painted while swiping. */}
       {dx < 0 ? (
         <div
-          className={`pointer-events-none absolute inset-y-0 right-0 flex items-center justify-end pr-4 text-[12px] font-semibold uppercase tracking-wide ${
+          className={`pointer-events-none absolute inset-y-0 end-0 flex items-center justify-end pe-4 text-[12px] font-semibold uppercase tracking-wide ${
             destructive ? "text-danger" : "text-accent"
           }`}
           aria-hidden="true"

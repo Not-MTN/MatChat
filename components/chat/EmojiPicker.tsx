@@ -269,7 +269,7 @@ export function EmojiPickerPanel({
       {/* Search + category tabs (fixed header, never scrolls away) */}
       <div className="flex flex-col gap-1 p-2 pb-1.5">
         <div className="relative">
-          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fog">
+          <span className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-fog">
             <SearchMini />
           </span>
           <input
@@ -277,13 +277,13 @@ export function EmojiPickerPanel({
             onChange={(e) => changeQuery(e.target.value)}
             placeholder={placeholder ?? TAB_PLACEHOLDER[tab]}
             aria-label={TAB_PLACEHOLDER[tab]}
-            className="w-full rounded-xl border border-line bg-canvas/50 py-2 pl-9 pr-9 text-sm text-ink placeholder:text-fog outline-none transition-colors focus:border-accent/50"
+            className="w-full rounded-xl border border-line bg-canvas/50 py-2 ps-9 pe-9 text-sm text-ink placeholder:text-fog outline-none transition-colors focus:border-accent/50"
           />
           {query && (
             <button
               onClick={clearSearch}
               aria-label="Clear search"
-              className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover-2 hover:text-ink"
+              className="absolute end-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover-2 hover:text-ink"
             >
               <CloseSmall />
             </button>
@@ -307,7 +307,7 @@ export function EmojiPickerPanel({
                 >
                   <span className="leading-none">{CATEGORY_GLYPHS[cat.id] ?? cat.emojis[0]}</span>
                   {isActive && (
-                    <span className="absolute -bottom-[3px] left-1/2 h-[3px] w-5 -translate-x-1/2 rounded-full bg-accent" />
+                    <span className="abs-center-x absolute -bottom-[3px] h-[3px] w-5 rounded-full bg-accent" />
                   )}
                 </button>
               );
@@ -325,7 +325,7 @@ export function EmojiPickerPanel({
 
       {tab === "emoji" && quickRow && !searching && (
         <div className="flex items-center gap-0.5 border-y border-line/60 px-2 py-1.5">
-          <span className="mr-1 shrink-0 text-[11px] font-medium uppercase tracking-wide text-fog">
+          <span className="me-1 shrink-0 text-[11px] font-medium uppercase tracking-wide text-fog">
             Quick
           </span>
           {quickRow.map((e) => (

@@ -33,7 +33,7 @@ export function PinnedBanner({
       <span className="text-accent">
         <PinMini />
       </span>
-      <button onClick={onOpen} className="min-w-0 flex-1 text-left">
+      <button onClick={onOpen} className="min-w-0 flex-1 text-start">
         <span className="block text-[11px] font-semibold uppercase tracking-wide text-accent">
           Pinned message
         </span>

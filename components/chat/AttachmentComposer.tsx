@@ -110,7 +110,7 @@ export function AttachmentComposer({
       <div className="mb-2 flex items-center gap-2">
         <span className="flex-1 text-[13px] font-semibold text-ink">
           {files.length === 1 ? files[0].name : `${files.length} files`}
-          <span className="ml-2 font-normal text-mist">{formatBytes(total)}</span>
+          <span className="ms-2 font-normal text-mist">{formatBytes(total)}</span>
         </span>
         <IconButton label="Cancel attachment" onClick={onCancel}>
           <XMini />
@@ -179,7 +179,7 @@ export function AttachmentComposer({
             <button
               onClick={() => onRemove(i)}
               aria-label={`Remove ${file.name}`}
-              className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-panel text-mist ring-1 ring-line transition-colors hover:text-ink"
+              className="absolute -end-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-panel text-mist ring-1 ring-line transition-colors hover:text-ink"
             >
               <XTiny />
             </button>
@@ -238,7 +238,7 @@ export function AttachmentComposer({
                   {sec}s
                 </button>
               ))}
-              <span className="ml-1 hidden text-[11px] text-fog sm:inline">
+              <span className="ms-1 hidden text-[11px] text-fog sm:inline">
                 Starts when someone opens it
               </span>
             </div>

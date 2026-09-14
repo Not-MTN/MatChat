@@ -403,13 +403,13 @@ function LikedHero({ liked, loading }: { liked: MusicTrack[]; loading: boolean }
       onPointerDown={() => unlockAudio()}
       disabled={liked.length === 0}
       data-liked-hero=""
-      className="group music-tile-hover relative flex min-h-32 flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-accent via-accent-strong to-[#0d9488] p-4 text-left shadow-lg disabled:opacity-60 disabled:hover:scale-100 touch-manipulation"
+      className="group music-tile-hover relative flex min-h-32 flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-accent via-accent-strong to-[#0d9488] p-4 text-start shadow-lg disabled:opacity-60 disabled:hover:scale-100 touch-manipulation"
     >
       {/* Floating decorative hearts */}
-      <span className="pointer-events-none absolute -right-2 -top-4 text-white/10 heart-float" aria-hidden="true">
+      <span className="pointer-events-none absolute -end-2 -top-4 text-white/10 heart-float" aria-hidden="true">
         <Heart size={80} filled />
       </span>
-      <span className="pointer-events-none absolute right-8 top-2 text-white/[0.07] note-float" aria-hidden="true">
+      <span className="pointer-events-none absolute end-8 top-2 text-white/[0.07] note-float" aria-hidden="true">
         <Heart size={40} filled />
       </span>
       <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/20 text-white shadow-sm backdrop-blur-sm">
@@ -442,7 +442,7 @@ function RecentHero({
       type="button"
       onClick={recent.length ? play : onSearch}
       onPointerDown={() => unlockAudio()}
-      className="music-tile-hover flex min-h-32 flex-col justify-between rounded-2xl border border-line/60 bg-panel/80 p-4 text-left backdrop-blur-sm touch-manipulation"
+      className="music-tile-hover flex min-h-32 flex-col justify-between rounded-2xl border border-line/60 bg-panel/80 p-4 text-start backdrop-blur-sm touch-manipulation"
     >
       <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-accent/15 to-[#a855f7]/10 text-accent">
         <ClockGlyph />
@@ -481,7 +481,7 @@ function Shelf({
   const kids = React.Children.toArray(children);
   return (
     <section className="mt-6" data-shelf={title}>
-      <div className="music-shelf-accent flex items-center gap-2 pl-5 pr-4">
+      <div className="music-shelf-accent flex items-center gap-2 ps-5 pe-4">
         <h3 className="text-[15px] font-bold text-ink">{title}</h3>
         {badge ? (
           <span className="rounded-full bg-gradient-to-r from-accent/20 to-[#a855f7]/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-accent">
@@ -616,7 +616,7 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
     <button
       type="button"
       onClick={onOpen}
-      className="music-tile-hover w-36 shrink-0 text-left sm:w-40"
+      className="music-tile-hover w-36 shrink-0 text-start sm:w-40"
       data-playlist-tile=""
     >
       <span className="relative block aspect-square w-full overflow-hidden rounded-xl border border-line/60 bg-panel-2">
@@ -629,11 +629,11 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
           </span>
         )}
         {playlist.origin === "ai" ? (
-          <span className="absolute left-2 top-2 rounded-full bg-gradient-to-r from-accent to-[#a855f7] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-sm">
+          <span className="absolute start-2 top-2 rounded-full bg-gradient-to-r from-accent to-[#a855f7] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-sm">
             AI
           </span>
         ) : null}
-        <span className="absolute bottom-2 right-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+        <span className="absolute bottom-2 end-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
           {playlist.songCount}
         </span>
       </span>
@@ -879,7 +879,7 @@ function LibraryTab({
     >
       {/* Playlists */}
       <div className="mb-2 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">Playlists {pls.length > 0 ? <span className="ml-1 text-[12px] font-medium text-fog">({pls.length})</span> : null}</h3>
+        <h3 className="text-[15px] font-bold text-ink">Playlists {pls.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({pls.length})</span> : null}</h3>
         <div className="flex items-center gap-1">
           {pls.length > PLAYLISTS_CAP && (
             <button
@@ -912,7 +912,7 @@ function LibraryTab({
               <button
                 type="button"
                 onClick={() => onOpenPlaylist(p.id)}
-                className="flex w-full items-center gap-3 px-2.5 py-2 text-left transition-colors hover:bg-hover"
+                className="flex w-full items-center gap-3 px-2.5 py-2 text-start transition-colors hover:bg-hover"
               >
                 <span className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-panel-2">
                   {p.coverUrl ? (
@@ -938,7 +938,7 @@ function LibraryTab({
 
       {/* Albums */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">Albums {albums.length > 0 ? <span className="ml-1 text-[12px] font-medium text-fog">({albums.length})</span> : null}</h3>
+        <h3 className="text-[15px] font-bold text-ink">Albums {albums.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({albums.length})</span> : null}</h3>
         <div className="flex items-center gap-1">
           {albums.length > ALBUMS_CAP && (
             <button
@@ -966,7 +966,7 @@ function LibraryTab({
               }
               data-album-tile=""
               aria-label={`Open album ${al.name} by ${al.artist}`}
-              className="music-tile-hover group flex flex-col overflow-hidden rounded-2xl border border-line bg-panel text-left"
+              className="music-tile-hover group flex flex-col overflow-hidden rounded-2xl border border-line bg-panel text-start"
             >
               <span className="relative block aspect-square w-full overflow-hidden bg-panel-2">
                 {al.coverUrl ? (
@@ -975,7 +975,7 @@ function LibraryTab({
                 ) : (
                   <span className="flex h-full w-full items-center justify-center text-accent/40"><MusicGlyph size={32} /></span>
                 )}
-                <span className="absolute bottom-1.5 right-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                <span className="absolute bottom-1.5 end-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
                   {al.count} {al.count === 1 ? 'song' : 'songs'}
                 </span>
               </span>
@@ -990,7 +990,7 @@ function LibraryTab({
 
       {/* All songs - capped to 20 */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">All songs {allSongs.length > 0 ? <span className="ml-1 text-[12px] font-medium text-fog">({allSongs.length})</span> : null}</h3>
+        <h3 className="text-[15px] font-bold text-ink">All songs {allSongs.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({allSongs.length})</span> : null}</h3>
         <div className="flex items-center gap-1">
           {allSongs.length > SONGS_CAP && (
             <button
@@ -1049,7 +1049,7 @@ function LibraryTab({
 
       {/* Liked songs - capped */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">Liked Songs {liked.length > 0 ? <span className="ml-1 text-[12px] font-medium text-fog">({liked.length})</span> : null}</h3>
+        <h3 className="text-[15px] font-bold text-ink">Liked Songs {liked.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({liked.length})</span> : null}</h3>
         <div className="flex items-center gap-1">
           {liked.length > LIKED_CAP && (
             <button type="button" onClick={() => setShowAllLiked((v) => !v)} className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10">
@@ -1091,7 +1091,7 @@ function LibraryTab({
 
       {/* Recently played - capped to 10 */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">Recently played {historyItems.length > 0 ? <span className="ml-1 text-[12px] font-medium text-fog">({historyItems.length})</span> : null}</h3>
+        <h3 className="text-[15px] font-bold text-ink">Recently played {historyItems.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({historyItems.length})</span> : null}</h3>
         <div className="flex items-center gap-1">
           {historyItems.length > RECENT_CAP && (
             <button type="button" onClick={() => setShowAllRecent((v) => !v)} className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10">
@@ -1240,7 +1240,7 @@ function TrackRow({
           {playing ? <PauseMini /> : <PlayMini />}
         </span>
       </button>
-      <button type="button" onClick={() => void onPlay()} className="min-w-0 flex-1 text-left">
+      <button type="button" onClick={() => void onPlay()} className="min-w-0 flex-1 text-start">
         <span className={`block truncate text-[14px] font-semibold ${isCurrent ? "text-accent" : "text-ink"}`}>
           {track.title}
         </span>

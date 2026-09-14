@@ -212,7 +212,7 @@ export default function ChatApp() {
       <div
         className={`${
           showList ? "flex w-full " : "hidden "
-        }md:flex md:w-[340px] h-full shrink-0 flex-col border-r border-line bg-panel`}
+        }md:flex md:w-[340px] h-full shrink-0 flex-col border-e border-line bg-panel`}
       >
         <ChatListSidebar
           chats={chats}
@@ -599,11 +599,11 @@ function EmptyState({ hasError }: { hasError?: boolean }) {
     <div className="chat-backdrop mesh-bg relative flex h-full flex-1 flex-col items-center justify-center overflow-hidden px-8 text-center">
       {/* Decorative floating orbs */}
       <div
-        className="pointer-events-none absolute -top-24 -right-16 h-72 w-72 rounded-full opacity-30 blur-3xl float-slow"
+        className="pointer-events-none absolute -top-24 -end-16 h-72 w-72 rounded-full opacity-30 blur-3xl float-slow"
         style={{ background: "radial-gradient(circle, rgba(16,185,129,0.25), transparent 70%)" }}
       />
       <div
-        className="pointer-events-none absolute -bottom-20 -left-20 h-64 w-64 rounded-full opacity-25 blur-3xl float-delayed"
+        className="pointer-events-none absolute -bottom-20 -start-20 h-64 w-64 rounded-full opacity-25 blur-3xl float-delayed"
         style={{ background: "radial-gradient(circle, rgba(139,92,246,0.2), transparent 70%)" }}
       />
 

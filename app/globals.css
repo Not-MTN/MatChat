@@ -347,11 +347,55 @@ body.day-mode .auth-backdrop {
 
 /* Composer textarea and any input that uses dir=auto needs plaintext as well */
 textarea[dir="auto"],
-input[dir="auto"],
-textarea.mc-chat-text,
+input[dir="auto"],textarea.mc-chat-text,
 input.mc-chat-text {
   unicode-bidi: plaintext;
   text-align: start;
+}
+
+/*
+ * Direction-sensitive glyphs — back arrows, reply/forward, the send plane,
+ * play/skip, "more" chevrons — flip horizontally when the interface language
+ * is Persian. The class is applied to the GLYPH itself, so it flips wherever
+ * the button lands once the chrome mirrors, and it stays put for LTR users.
+ */
+[dir="rtl"] .rtl-mirror {
+  transform: scaleX(-1);
+}
+
+/*
+ * Horizontal centering that follows direction. transform is always physical,
+ * so "left:50% + translateX(-50%)" cannot be expressed with logical
+ * properties alone — the translate sign has to flip with the reading
+ * direction. One class does both.
+ */
+.abs-center-x {
+  position: absolute;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+}
+[dir="rtl"] .abs-center-x {
+  transform: translateX(50%);
+}
+
+/*
+ * The menu drawer slides in from the reading-direction edge: the left in
+ * LTR, the right in Persian. One class, two keyframes — the physical
+ * translate is the one place direction cannot come from logical properties.
+ */
+.mc-drawer-in {
+  animation: mcDrawerInLtr 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes mcDrawerInLtr {
+  from { transform: translateX(-32px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+[dir="rtl"] .mc-drawer-in {
+  animation-name: mcDrawerInRtl;
+}
+@keyframes mcDrawerInRtl {
+  from { transform: translateX(32px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
 }
 
 /* Inline entities inside a plaintext paragraph must be isolated so they
@@ -1249,7 +1293,7 @@ input[type="range"] {
 .music-shelf-accent::before {
   content: '';
   position: absolute;
-  left: 0;
+  inset-inline-start: 0;
   top: 50%;
   transform: translateY(-50%);
   width: 3px;

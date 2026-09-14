@@ -1,0 +1,136 @@
+# ── THE CI WORKFLOW, KEPT WHERE GIT CAN REACH IT ─────────────────────────────
+# GitHub refuses to let a GitHub App create or update `.github/workflows/*`
+# without the `workflows` permission — re-tested here, not inherited folklore:
+#
+#   ! [remote rejected] refusing to allow a GitHub App to create or update
+#     workflow `.github/workflows/ci.yml` without `workflows` permission
+#
+# So the workflow cannot be committed at its real path from this environment,
+# and a copy that lives only at that path is a copy a sandbox reset deletes —
+# which is exactly how the original was lost. This file is the committed source
+# of truth, and installing the gate is one command:
+#
+#   cp docs/ci.yml .github/workflows/ci.yml
+#
+# `npm run verify` asserts that any installed copy is byte-identical to this
+# one, so a working tree cannot run a stale gate and call it the documented one.
+# A human holding the `workflows` permission commits it once and the pipeline
+# below is the pipeline that runs on every push and pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A second push to the same ref makes the first run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The demo instance these suites run against is seeded in memory; no database
+  # URL exists in CI and none is faked. See MATCHAT_DEMO in .env.example.
+  MATCHAT_DEMO: "1"
+  NEXT_PUBLIC_MATCHAT_DEMO: "1"
+  # Present so the cron route's auth path is exercised against a real value
+  # rather than the "not configured" branch (docs/JOB_SCHEDULING.md).
+  CRON_SECRET: ci-only-not-a-secret
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+
+      # ── the static gates ──
+      # Each of these is a separate step on purpose: a red run must say which
+      # promise broke, and `npm run check` would stop at the first one.
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Migrations match db/schema.ts
+        run: npm run check:migrations
+      - name: Schema parity and index coverage
+        run: npm run verify:schema
+      - name: Rate-limit route coverage
+        run: npm run verify:limits
+
+      # ── the behavioural harnesses (no network, no server) ──
+      - name: Unit + data-layer assertions (in-memory Postgres)
+        run: npm run verify
+      - name: UI assertions (jsdom)
+        run: npm run verify:ui
+      - name: Storage range reads (in-memory Postgres)
+        run: npm run verify:storage
+      - name: Auth and session assertions
+        run: npm run verify:auth
+      - name: Login-email change assertions
+        run: npm run verify:email-change
+      - name: Route audit — every mutating endpoint is gated and limited
+        run: npm run audit:routes
+      - name: Security scan
+        run: npm run audit:security
+
+      # ── the production dependency tree ──
+      # `--omit=dev` because a dev-only advisory that cannot reach a deployment
+      # is noise; `--audit-level=high` because a moderate in a transitive
+      # dependency has never once been actionable here, and a gate that is
+      # routinely ignored is a gate that is off.
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+      - name: Install production dependencies only
+        run: npm ci --omit=dev
+      - name: Install everything again for the build
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+      - name: Build output must not leak secrets or the dev outbox
+        run: npm run check:build
+
+  e2e:
+    # The suites talk to a booted server, so they are a separate job: a red
+    # static gate should not hide whether the app itself still works.
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Boot the demo instance
+        run: |
+          npm run dev:demo > /tmp/server.log 2>&1 &
+          echo $! > /tmp/server.pid
+          for i in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:3000/login; then exit 0; fi
+            sleep 2
+          done
+          echo "server never became ready"
+          cat /tmp/server.log
+          exit 1
+      - name: Smoke
+        run: BASE=http://127.0.0.1:3000 bash scripts/e2e-smoke.sh
+      - name: Feature pass (polls, reports, export, scheduling, threads)
+        run: BASE=http://127.0.0.1:3000 bash scripts/e2e-features.sh
+      - name: Uploads
+        run: BASE=http://127.0.0.1:3000 bash scripts/e2e-uploads.sh
+      - name: Recovery
+        run: BASE=http://127.0.0.1:3000 bash scripts/e2e-recovery.sh
+      - name: Server log when anything failed
+        if: failure()
+        run: cat /tmp/server.log
+      - name: Stop the server
+        if: always()
+        run: kill "$(cat /tmp/server.pid)" || true

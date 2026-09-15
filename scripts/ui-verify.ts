@@ -11025,6 +11025,62 @@ async function main() {
     }
   }
 
+  // ══ 59. GAME BOARD ORIENTATION ══════════════════════════════════════════════
+  section("59. Game board: one flip, three agreements (paint, aria, winning stroke)");
+  {
+    const { TicTacToeBoard } = await import("../components/games/TicTacToeBoard");
+    // Seat 1 takes the top row (0-1-2); seat 0 holds 3-4. The finishing line is
+    // the viewer-independent triple [0,1,2] — only its PAINT geometry may move.
+    const board = [2, 2, 2, 1, 1, 0, 0, 0, 0];
+    const line = [0, 1, 2];
+    const nums = (d: string) => (d.match(/-?\d+(?:\.\d+)?/g) ?? []).map((n) => Math.round(Number(n)));
+
+    // ── straight seat: identity everywhere ──────────────────────────────────
+    {
+      const { host } = await render(
+        el(TicTacToeBoard, { board, yourSeat: 0, winningLine: line, playable: false })
+      );
+      const cells = [...host.querySelectorAll("[role='gridcell']")].map((g) =>
+        g.getAttribute("aria-label")
+      );
+      check(
+        cells[0] === "Row 1, column 1: O",
+        "seat 0 paints cell 0 first, labelled by its own coordinates"
+      );
+      const d = host.querySelector("[data-testid='ttt-win-line']")?.getAttribute("d") ?? "";
+      // centers (28,28)→(140,28) with the 10px overshoot: a horizontal stroke.
+      check(
+        nums(d).join(",") === [18, 28, 150, 28].join(","),
+        `seat 0 winning stroke runs through the painted row (got "${d}")`
+      );
+    }
+
+    // ── flipped seat: rows reverse, columns stay, stroke follows the paint ──
+    {
+      const { host } = await render(
+        el(TicTacToeBoard, { board, yourSeat: 1, winningLine: line, playable: false })
+      );
+      const cells = [...host.querySelectorAll("[role='gridcell']")].map((g) =>
+        g.getAttribute("aria-label")
+      );
+      check(
+        cells[0] === "Row 1, column 1: empty",
+        "flipped paint order opens on the far row (cell 6)"
+      );
+      check(
+        cells[6] === "Row 3, column 1: O",
+        "flipped aria coordinates agree with where cell 0 is painted"
+      );
+      const d = host.querySelector("[data-testid='ttt-win-line']")?.getAttribute("d") ?? "";
+      // flipped centers: cell 0 → (28,140), cell 2 → (140,140) — the stroke
+      // stays on the row the marks were painted to (the viewer's bottom row).
+      check(
+        nums(d).join(",") === [18, 140, 150, 140].join(","),
+        `flipped winning stroke runs through the painted bottom row (got "${d}")`
+      );
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

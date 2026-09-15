@@ -1119,6 +1119,7 @@ export function previewText(message: {
   deletedAt?: string | null;
   metadata?: unknown;
   musicLabel?: string | null;
+  gameLabel?: string | null;
 } | null): string {
   if (!message) return "";
   if (message.deletedAt) return "Message";
@@ -1129,7 +1130,7 @@ export function previewText(message: {
   // tac-toe") is the preview, so a quote or chat-list line says what was asked.
   if (message.type === "game") {
     const ref = gameRefFromMessage({ type: "game", metadata: message.metadata });
-    return `🎮 ${ref?.label ?? "Game"}`;
+    return `🎮 ${ref?.label ?? message.gameLabel ?? "Game"}`;
   }
   if (message.content) return message.content;
   if (message.type === "music") {

@@ -1,5 +1,5 @@
 "use client";
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { ArrowBack, Spinner } from "@/components/chat/icons";
 import { kindIcon, kindLabel } from "@/lib/games";
@@ -113,6 +113,13 @@ export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: (
               {statusLine(view)}
             </p>
 
+            {view.status === "active" && (
+              <ResignButton
+                pending={actions.resign.isPending}
+                onResign={actions.giveUp}
+              />
+            )}
+
             {actions.isInvitee && (
               <div className="mt-3 flex items-center gap-2">
                 <button
@@ -151,5 +158,38 @@ export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: (
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * Resign, with the consent tap built in: conceding is the one irreversible
+ * move in the whole feature, so the first press only arms the button ("Tap
+ * again to resign") and the arm drops by itself after a few seconds. The card
+ * in the chat deliberately has no resign control — a thread is for playing,
+ * and the sheet is where a game's hard choices live.
+ */
+function ResignButton({ pending, onResign }: { pending: boolean; onResign: () => void }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(t);
+  }, [armed]);
+  return (
+    <button
+      type="button"
+      disabled={pending}
+      onClick={() => {
+        if (armed) onResign();
+        else setArmed(true);
+      }}
+      className={`mt-3 rounded-lg border px-3 py-1.5 text-[13px] font-semibold transition-colors disabled:opacity-50 ${
+        armed
+          ? "border-danger/50 text-danger hover:bg-danger/10"
+          : "border-line text-mist hover:bg-black/10 hover:text-ink"
+      }`}
+    >
+      {pending ? "…" : armed ? "Tap again to resign" : "Resign"}
+    </button>
   );
 }

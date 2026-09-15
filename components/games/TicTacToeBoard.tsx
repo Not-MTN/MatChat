@@ -16,9 +16,12 @@ import type { Seat } from "@/lib/games/types";
  * reads as sketched in the chat rather than as a spreadsheet widget.
  *
  * ── ORIENTATION ─────────────────────────────────────────────────────────────
- * The viewer's own mark is always the bottom row: seat 1 sees rows flipped.
- * Cells keep their server indices (the wire never renumbers) — only the paint
- * order changes, so a move is `{ cell }` in one coordinate system everywhere.
+ * The viewer's own row is always the bottom row: seat 1 sees the ROWS reversed
+ * with columns kept — the board tips toward you, it does not mirror. Cells keep
+ * their server indices (the wire never renumbers) — only the paint order
+ * changes, so a move is `{ cell }` in one coordinate system everywhere. Every
+ * derived mapping (paint order, aria coordinates, the winning stroke) MUST use
+ * this same row-reversal, or the finishing line lands on the wrong triple.
  *
  * ── ONE SOURCE OF TRUTH ─────────────────────────────────────────────────────
  * This component has no rules in it. Which cells are tappable is `playable`
@@ -151,7 +154,7 @@ export function TicTacToeBoard({
               <CellButton
                 cell={cell}
                 row={flip ? 2 - Math.floor(cell / 3) : Math.floor(cell / 3)}
-                col={flip ? 2 - (cell % 3) : cell % 3}
+                col={cell % 3}
                 shown={shown}
                 disabled={!tappable}
                 onPlay={onPlay}
@@ -210,7 +213,10 @@ function CellButton({
       aria-label={label}
       aria-disabled={disabled || undefined}
       tabIndex={disabled ? -1 : 0}
-      className={disabled ? undefined : "cursor-pointer focus:outline-none"}
+      // A clicked cell loses its tappability the moment the move lands; without
+      // an unconditional outline-none the retained focus would paint a ring
+      // around a cell that is now just history.
+      className={disabled ? "outline-none" : "cursor-pointer focus:outline-none"}
       onClick={disabled ? undefined : () => onPlay?.(cell)}
       onKeyDown={
         disabled
@@ -235,12 +241,10 @@ function WinStroke({ line, flip }: { line: readonly number[]; flip: boolean }) {
   const center = (cell: number) => {
     const row = Math.floor(cell / 3);
     const col = cell % 3;
-    // Flip maps the painted position back to coordinates in the same space the
-    // marks were drawn in (the <g> translate uses paint order, so the stroke
-    // must use paint coordinates too).
+    // The stroke lives in paint coordinates: the same row-reversal the marks
+    // are drawn with, columns untouched.
     const pr = flip ? 2 - row : row;
-    const pc = flip ? 2 - col : col;
-    return { x: pc * CELL + CELL / 2, y: pr * CELL + CELL / 2 };
+    return { x: col * CELL + CELL / 2, y: pr * CELL + CELL / 2 };
   };
   const a = center(line[0]);
   const b = center(line[2]);

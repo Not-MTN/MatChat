@@ -233,6 +233,12 @@ export interface ChatLastMessage {
    * the server from the verified snapshot so the list never re-parses metadata.
    */
   musicLabel?: string | null;
+  /**
+   * Chat-list / push label for a game card: the engine's snapshot label
+   * ("Tic-Tac-Toe"). Same reason as musicLabel — the card's identity travels
+   * with the row instead of being re-read from metadata the list never loads.
+   */
+  gameLabel?: string | null;
 }
 
 /**
@@ -281,7 +287,11 @@ export function lastMessagePreview(
       ? `🎵 ${last.musicLabel}`
       : last.type === "music"
         ? "🎵 Music"
-        : mediaLabel(last.type);
+        : last.type === "game" && last.gameLabel
+          ? `🎮 ${last.gameLabel}`
+          : last.type === "game"
+            ? "🎮 Game"
+            : mediaLabel(last.type);
   if (!body) return null;
 
   // A DM has only one other person, so naming them adds nothing. Groups and

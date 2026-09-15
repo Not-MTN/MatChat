@@ -82,6 +82,14 @@ export async function announceMessage(
         musicLabel = `${m.title.trim().slice(0, 200)} — ${m.artist.trim().slice(0, 200)}`;
       }
     }
+    // A game card's push says which game arrived, not just "Game".
+    let gameLabel: string | null = null;
+    if (message.type === "game" && message.metadata && typeof message.metadata === "object") {
+      const g = (message.metadata as { game?: { label?: unknown } }).game;
+      if (g && typeof g.label === "string" && g.label.trim()) {
+        gameLabel = g.label.trim().slice(0, 200);
+      }
+    }
     const preview =
       args.previewOverride ??
       lastMessagePreview(
@@ -96,6 +104,7 @@ export async function announceMessage(
           deletedAt: null,
           isTimed,
           musicLabel,
+          gameLabel,
         },
         isDirect ? "direct" : "group"
       ) ??

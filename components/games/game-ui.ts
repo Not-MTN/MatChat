@@ -5,6 +5,7 @@ import { userLabel } from "@/lib/chat-format";
 import {
   useGameMove,
   useGameRematch,
+  useGameResign,
   useGameRespond,
   type GameSummary,
   type GameView,
@@ -120,6 +121,7 @@ export function useGameActions(view: GameView | undefined) {
   const respond = useGameRespond();
   const move = useGameMove();
   const rematch = useGameRematch();
+  const resign = useGameResign();
 
   /** The cell whose move is in flight — painted now, reconciled by the answer. */
   const [pendingCell, setPendingCell] = useState<number | null>(null);
@@ -163,6 +165,16 @@ export function useGameActions(view: GameView | undefined) {
     );
   };
 
+  /** Concede an active game. The server records it as a finished loss. */
+  const giveUp = () => {
+    if (!view || view.status !== "active") return;
+    resign.mutate(view.id, {
+      onError: (err) => {
+        toast.error(err instanceof Error ? err.message : "Couldn't resign");
+      },
+    });
+  };
+
   const playable =
     !!view &&
     view.status === "active" &&
@@ -174,5 +186,5 @@ export function useGameActions(view: GameView | undefined) {
   const invited = view?.status === "invited";
   const isInvitee = invited && view !== undefined && view.createdBySeat !== view.yourSeat;
 
-  return { respond, move, rematch, pendingCell, play, answer, proposeRematch, playable, isInvitee };
+  return { respond, move, rematch, resign, pendingCell, play, answer, proposeRematch, giveUp, playable, isInvitee };
 }

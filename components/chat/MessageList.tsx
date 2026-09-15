@@ -22,8 +22,9 @@ import { Avatar } from "@/components/ui/Avatar";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { MessageAttachments } from "./MessageMedia";
 import { MusicCard } from "@/components/music/MusicCard";
-import { musicFromMessage, musicLabel, pollRefFromMessage } from "@/lib/chat-format";
+import { gameRefFromMessage, musicFromMessage, musicLabel, pollRefFromMessage } from "@/lib/chat-format";
 import { PollBubble } from "./PollBubble";
+import { GameCard } from "@/components/games/GameCard";
 import {
   Check,
   CheckMini,
@@ -529,6 +530,15 @@ export const Bubble = React.memo(function Bubble({
    */
   const poll = !deleted ? pollRefFromMessage(message) : null;
 
+  /**
+   * A game card draws its own bubble: status, board and the invite controls.
+   * Like the poll, the branch comes before the text branches — the card's
+   * content is null, but a deleted-card row falls through to the ordinary path
+   * rather than rendering an empty game shell. `gameRefFromMessage` returns
+   * null on malformed metadata, so a broken card degrades to "Game" text.
+   */
+  const game = !deleted ? gameRefFromMessage(message) : null;
+
   // Timed/self-destructing media. Before anybody opens it the server sends the
   // row with the content withheld (locked tile); after a recipient opens it the
   // same row carries the real attachment plus the one shared countdown.
@@ -662,6 +672,21 @@ export const Bubble = React.memo(function Bubble({
       ) : poll ? (
         <div className="flex flex-col">
           <PollBubble message={message} mine={mine} />
+          <div className="mt-1 flex justify-end">
+            <TimeRow
+              mine={mine}
+              createdAt={createdAt}
+              editedAt={editedAt}
+              status={status}
+              onRetry={handleRetry}
+              onTap={readByTap}
+              viewCount={message.viewCount ?? null}
+            />
+          </div>
+        </div>
+      ) : game ? (
+        <div className="flex flex-col">
+          <GameCard message={message} mine={mine} />
           <div className="mt-1 flex justify-end">
             <TimeRow
               mine={mine}
@@ -1100,6 +1125,12 @@ export function previewText(message: {
   // A poll's text IS its question, so the meaningful preview is the question with
   // a marker saying what kind of row it came from.
   if (message.type === "poll" && message.content) return `📊 ${message.content}`;
+  // A game card carries no text of its own; the server's snapshot label ("Tic-
+  // tac-toe") is the preview, so a quote or chat-list line says what was asked.
+  if (message.type === "game") {
+    const ref = gameRefFromMessage({ type: "game", metadata: message.metadata });
+    return `🎮 ${ref?.label ?? "Game"}`;
+  }
   if (message.content) return message.content;
   if (message.type === "music") {
     if (message.musicLabel) return `🎵 ${message.musicLabel}`;

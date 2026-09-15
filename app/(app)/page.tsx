@@ -41,6 +41,12 @@ const MusicSurface = dynamic(
   { ssr: false }
 );
 
+/** Same treatment for the games hub: boards and hub lists are not chat-critical. */
+const GamesSurface = dynamic(
+  () => import("@/components/games/GamesSurface").then((m) => m.GamesSurface),
+  { ssr: false }
+);
+
 /**
  * Same treatment for the staff panel, and for a sharper reason: it is the one
  * screen in the app that only a couple of accounts will ever open, so shipping its
@@ -84,6 +90,8 @@ export default function ChatApp() {
   const [discoverOpen, setDiscoverOpen] = useState(false);
   /** Music is a mode of the main pane, not a route — same pattern as opening a chat. */
   const [musicOpen, setMusicOpen] = useState(false);
+  /** Games too: a hub pane, mutually exclusive with a chat and with Music. */
+  const [gamesOpen, setGamesOpen] = useState(false);
   /**
    * Staff & permissions. Lifted to the shell rather than kept inside MenuDrawer
    * because the drawer unmounts on close, which would take the panel with it — the
@@ -118,6 +126,7 @@ export default function ChatApp() {
       const chatId = (e as CustomEvent<{ chatId?: string }>).detail?.chatId;
       if (!chatId) return;
       setMusicOpen(false);
+      setGamesOpen(false);
       setActiveChatId(chatId);
     };
     window.addEventListener("matchat:open-chat", onOpen as EventListener);
@@ -190,10 +199,11 @@ export default function ChatApp() {
     }
   }, [chats]);
 
-  // Responsive: on phones the list is replaced by the thread (or Music) once open.
-  // Music is a main-pane mode, same as a chat — back returns instantly, playback continues.
-  const showList = !activeChatId && !musicOpen;
-  const showMain = !!activeChatId || musicOpen;
+  // Responsive: on phones the list is replaced by the thread (or Music, or
+  // Games) once open. Both surfaces are main-pane modes, same as a chat — back
+  // returns instantly, and playback (or the game's realtime stream) continues.
+  const showList = !activeChatId && !musicOpen && !gamesOpen;
+  const showMain = !!activeChatId || musicOpen || gamesOpen;
 
   /**
    * Give that main pane a real history entry, so a phone's back button closes
@@ -205,6 +215,7 @@ export default function ChatApp() {
   useMainPaneBack(showMain, () => {
     setActiveChatId(null);
     setMusicOpen(false);
+    setGamesOpen(false);
   });
 
   return (
@@ -219,6 +230,7 @@ export default function ChatApp() {
           activeId={activeChatId ?? undefined}
           onSelect={(id) => {
             setMusicOpen(false);
+            setGamesOpen(false);
             setActiveChatId(id);
           }}
           onOpen={(c) => c.peer && setProfileUserId(c.peer.id)}
@@ -230,6 +242,7 @@ export default function ChatApp() {
           onSearchTermChange={setSearchTerm}
           onOpenHit={(chatId, messageId) => {
             setMusicOpen(false);
+            setGamesOpen(false);
             setActiveChatId(chatId);
             // A fresh token every time: tapping the same result twice has to
             // scroll to it twice.
@@ -246,6 +259,10 @@ export default function ChatApp() {
         {musicOpen ? (
           <MusicSurface
             onBack={() => setMusicOpen(false)}
+          />
+        ) : gamesOpen ? (
+          <GamesSurface
+            onBack={() => setGamesOpen(false)}
           />
         ) : (
           <>
@@ -312,7 +329,13 @@ export default function ChatApp() {
         onOpenDiscover={() => setDiscoverOpen(true)}
         onOpenMusic={() => {
           setActiveChatId(null);
+          setGamesOpen(false);
           setMusicOpen(true);
+        }}
+        onOpenGames={() => {
+          setActiveChatId(null);
+          setMusicOpen(false);
+          setGamesOpen(true);
         }}
         onOpenStaff={() => setStaffOpen(true)}
       />

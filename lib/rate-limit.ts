@@ -161,6 +161,34 @@ export const LIMITS = {
    * otherwise make everyone else's tally refetch on its schedule.
    */
   pollClose: { windowSeconds: 60, max: 10 },
+  /**
+   * Game challenges sent. A challenge writes a card, fans out a realtime frame
+   * AND a push to one specific person, so it is metered like the ping it is:
+   * twenty an hour is generous for a sociable evening and useless for making
+   * someone's phone buzz on a schedule. (Blocking is the boundary; this is the
+   * dampener on top of it.)
+   */
+  gameChallenge: { windowSeconds: 60 * 60, max: 20 },
+  /**
+   * Accepts and declines — one per invite in an honest client, so this only
+   * ever fires on a retry loop. Resign shares the bucket: same shape of write
+   * (one CAS + one frame), same "a person does this once per game" cadence.
+   */
+  gameRespond: { windowSeconds: 10 * 60, max: 30 },
+  /**
+   * Moves played. The hot path, and the one number the whole games design is
+   * budgeted around: each move is ~5 single-row statements plus one frame.
+   * Sixty a minute is ~4x a fast human blitz peak — enough that no real game
+   * ever trips it, tight enough that a scripted flood is bounded per user
+   * before the platform's own budget is.
+   */
+  gameMove: { windowSeconds: 60, max: 60 },
+  /**
+   * Rematches proposed. Each one is a fresh invite (message + push + rows),
+   * so it is metered like a challenge with a shorter window: ten in ten
+   * minutes covers the "one more, one more, ONE more" streak and nothing else.
+   */
+  gameRematch: { windowSeconds: 10 * 60, max: 10 },
   /** Pins dropped. Low because a device can only be in one place. */
   locationSend: { windowSeconds: 60, max: 20 },
   /** Abuse reports filed. The queue is a person's working time. */

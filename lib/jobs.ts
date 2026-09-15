@@ -307,6 +307,25 @@ export async function sweepChatEvents(db: Db): Promise<Record<string, number>> {
 }
 
 /**
+ * Game sessions nobody will open again: invites past their 7-day deadline and
+ * active games gone stale (30 days without a move) or orphaned by an account
+ * deletion.
+ *
+ * The lazy expiry inside every single-game read keeps the games people DO open
+ * current; this sweep is the backstop for the rest, so hub lists and turn
+ * counts never filter a growing pile of dead rows. It flips statuses — it never
+ * deletes: an expired or finished game is a record both players can still look
+ * at, and the card in their chat has to keep resolving. Imported lazily like
+ * the events sweep: lib/games/queries carries the realtime and message layers,
+ * and the jobs module stays light.
+ */
+export async function sweepGames(db: Db, now: Date): Promise<Record<string, number>> {
+  const { sweepExpiredGames } = await import("./games/queries");
+  const swept = await sweepExpiredGames(db, now);
+  return { "games.expired": swept.expired, "games.abandoned": swept.abandoned };
+}
+
+/**
  * Expired or revoked invite links.
  *
  * A row that can no longer be redeemed is not itself a security hole (redemption
@@ -490,6 +509,7 @@ export const CLEANUP_SWEEPS = [
   sweepStaleRateBuckets,
   sweepChatEvents,
   sweepExpiredInvites,
+  sweepGames,
   sweepLoginEvents,
   sweepLinkPreviews,
   sweepMusicHistory,

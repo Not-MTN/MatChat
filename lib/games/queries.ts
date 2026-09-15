@@ -1,0 +1,1088 @@
+import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { randomUUID } from "crypto";
+import type { Db } from "@/lib/db";
+import { gamePlayers, games, messages, users } from "@/db/schema";
+import { logger } from "@/lib/log";
+import { notifyChat } from "@/lib/realtime";
+import {
+  canInteractWithUser,
+  createDirectChat,
+  createMessage,
+  findDirectChat,
+  findMessageByClientKey,
+  userExists,
+} from "@/lib/queries";
+import type { MessageRow } from "@/lib/chat-format";
+import { engineFor } from "@/lib/games";
+import {
+  GAME_INVITE_TTL_MS,
+  GAME_STALE_ABANDON_MS,
+  otherSeat,
+  type GameStatus,
+  type Seat,
+  type StateEnvelope,
+} from "@/lib/games/types";
+
+/**
+ * The games data layer — every read and write a game route may perform, here
+ * rather than in the handlers, for the reason lib/api.ts states for the rest of
+ * the app: this is the layer scripts/verify.ts can execute against a real
+ * Postgres (PGlite), and a route that holds logic holds logic nobody can test
+ * without a browser.
+ *
+ * ── THE THREE RULES THIS MODULE LIVES BY ────────────────────────────────────
+ *
+ * 1. EVERY state transition is ONE conditional UPDATE (compare-and-swap), never
+ *    a read-modify-write: the Neon HTTP driver has no transactions, so two
+ *    statements can partially apply and two racing requests can both "win" a
+ *    check. The CAS pattern — `UPDATE … WHERE id=$1 AND move_count=$expected AND
+ *    status='active' AND turn_user_id=$caller RETURNING *` — makes the check and
+ *    the write atomic by being a single statement; zero rows returned IS the
+ *    conflict answer (the routes translate it to 409).
+ *
+ * 2. MEMBERSHIP IS SQL. A game is readable only through a game_players row for
+ *    the caller, and a non-member and a nonexistent game answer identically
+ *    (null → the route's 404), so the table cannot be walked as an id oracle.
+ *    This mirrors the chat_participants join that authorizes the event stream.
+ *
+ * 3. NOTIFICATIONS LIVE HERE, not in routes. Every flip (a move, an accept, a
+ *    lazy expiry) ends in notifyChat(…, "game", {gameId}) before returning, so
+ *    no route can forget the frame — and the lazy expiries, which happen inside
+ *    READS, notify too, because a card on the other player's screen has to
+ *    learn the invite died.
+ *
+ * ENGINES OWN RULES; THIS FILE OWNS SESSIONS. Nothing here knows what a board
+ * looks like: legality is engine.applyMove, the outcome is state.result, and
+ * this module only translates between seats and user ids and guards the
+ * lifecycle. That separation is what makes "adding a game must not touch
+ * infrastructure" mechanically true.
+ */
+
+/* ── View types (the wire shapes; timestamps are ISO strings like MessageRow) ─ */
+
+export type GamePlayerInfo = {
+  userId: string;
+  seat: number;
+  name: string | null;
+  displayName: string | null;
+  username: string;
+  image: string | null;
+};
+
+export type GameView = {
+  id: string;
+  kind: string;
+  status: GameStatus;
+  /** Engine-owned; opaque to everything but the board component and the engine. */
+  state: Record<string, unknown>;
+  moveCount: number;
+  /** The viewer's seat; the board renders itself from this, never from a guess. */
+  yourSeat: Seat | null;
+  turnSeat: Seat | null;
+  winnerSeat: Seat | null;
+  /** Who sent the invite — the card says "You challenged" vs "…challenged you". */
+  createdBySeat: Seat | null;
+  players: GamePlayerInfo[];
+  chatId: string;
+  challengeMessageId: string | null;
+  rematchOf: string | null;
+  /** Set once a rematch of THIS game exists, so the button becomes "Rematch sent". */
+  rematchId: string | null;
+  expiresAt: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** A hub row: everything a list needs, and no board state (lists stay light). */
+export type GameSummary = {
+  id: string;
+  kind: string;
+  status: GameStatus;
+  moveCount: number;
+  yourSeat: Seat;
+  yourTurn: boolean;
+  invitedByYou: boolean;
+  winnerSeat: Seat | null;
+  chatId: string;
+  /** Null when the opponent's account was deleted (the row survives for you). */
+  opponent: Omit<GamePlayerInfo, "seat"> | null;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+};
+
+export type GameStats = {
+  played: number;
+  wins: number;
+  losses: number;
+  draws: number;
+};
+
+function iso(date: Date | null | undefined): string | null {
+  return date ? date.toISOString() : null;
+}
+
+/*
+ * The jsonb boundary, in exactly two functions. The column speaks
+ * Record<string, unknown> (the schema's generic metadata type); the engines
+ * speak StateEnvelope and their own state types, which TypeScript will not
+ * widen to an index signature (interfaces never carry an implicit one). These
+ * casts are the single place the mismatch is acknowledged: toWire on every
+ * write, fromWire on every read, and a fromWire of a malformed row degrades to
+ * an empty envelope rather than throwing — the engine's applyMove then refuses
+ * the move, which is the correct answer for a state it cannot understand.
+ */
+function toWire(state: StateEnvelope): Record<string, unknown> {
+  return state as unknown as Record<string, unknown>;
+}
+
+function fromWire(raw: unknown): StateEnvelope {
+  return (raw && typeof raw === "object" ? raw : { v: 0, result: null }) as StateEnvelope;
+}
+
+/* ── The one load every mutating path shares ─────────────────────────────── */
+
+type GameRow = typeof games.$inferSelect;
+
+type GameContext = {
+  game: GameRow;
+  mySeat: Seat;
+  /** Both seats when the opponent still exists; one when their account is gone. */
+  players: GamePlayerInfo[];
+  opponent: { userId: string; seat: Seat } | null;
+};
+
+/**
+ * Load one game FOR one user: the row, the caller's seat, and both players'
+ * identities — a single joined select (games ⋈ my seat ⋈ the other seat ⋈ both
+ * user rows), so the hot move path stays at its budgeted ~5 statements.
+ *
+ * Null means "not a member OR not a game" — deliberately indistinguishable;
+ * the route answers both with the same 404.
+ */
+export async function loadGameContext(
+  db: Db,
+  gameId: string,
+  userId: string
+): Promise<GameContext | null> {
+  const oppPlayers = alias(gamePlayers, "opp_players");
+  const meUser = alias(users, "me_user");
+  const oppUser = alias(users, "opp_user");
+
+  const [row] = await db
+    .select({
+      game: games,
+      mySeat: gamePlayers.seat,
+      oppUserId: oppPlayers.userId,
+      oppSeat: oppPlayers.seat,
+      meName: meUser.name,
+      meDisplayName: meUser.displayName,
+      meUsername: meUser.username,
+      meImage: meUser.image,
+      oppName: oppUser.name,
+      oppDisplayName: oppUser.displayName,
+      oppUsername: oppUser.username,
+      oppImage: oppUser.image,
+    })
+    .from(games)
+    .innerJoin(
+      gamePlayers,
+      and(eq(gamePlayers.gameId, games.id), eq(gamePlayers.userId, userId))
+    )
+    .leftJoin(
+      oppPlayers,
+      and(eq(oppPlayers.gameId, games.id), ne(oppPlayers.userId, userId))
+    )
+    .leftJoin(meUser, eq(meUser.id, userId))
+    .leftJoin(oppUser, eq(oppUser.id, oppPlayers.userId))
+    .where(eq(games.id, gameId))
+    .limit(1);
+
+  if (!row) return null;
+
+  const players: GamePlayerInfo[] = [
+    {
+      userId,
+      seat: row.mySeat,
+      name: row.meName ?? null,
+      displayName: row.meDisplayName ?? null,
+      username: row.meUsername ?? "",
+      image: row.meImage ?? null,
+    },
+  ];
+  let opponent: { userId: string; seat: Seat } | null = null;
+  if (row.oppUserId && row.oppSeat !== null) {
+    opponent = { userId: row.oppUserId, seat: row.oppSeat as Seat };
+    players.push({
+      userId: row.oppUserId,
+      seat: row.oppSeat,
+      name: row.oppName ?? null,
+      displayName: row.oppDisplayName ?? null,
+      username: row.oppUsername ?? "",
+      image: row.oppImage ?? null,
+    });
+  }
+  players.sort((a, b) => a.seat - b.seat);
+
+  return { game: row.game, mySeat: row.mySeat as Seat, players, opponent };
+}
+
+/* ── Lazy lifecycle: expiry is a READ side-effect, because there is no
+      scheduler finer than daily on a Hobby deployment (docs/JOB_SCHEDULING.md).
+      The cleanup sweep is the backstop for games nobody ever opens again. ── */
+
+async function notifyGame(db: Db, chatId: string, gameId: string): Promise<void> {
+  await notifyChat(db, chatId, "game", { gameId });
+}
+
+/**
+ * Flip a row whose deadline has passed, and say so on the stream.
+ *
+ *   invited + past expires_at          → expired
+ *   active  + no move for 30 days      → abandoned
+ *   active  + opponent account deleted → abandoned (unplayable, not waiting)
+ *
+ * Each flip is one CAS UPDATE (`WHERE status=<what we read>`), so two readers
+ * racing to expire the same invite produce one transition and one frame. The
+ * post-flip row is re-read and returned; callers hydrate whatever comes back.
+ */
+async function applyLazyExpiry(db: Db, ctx: GameContext): Promise<GameRow> {
+  const { game } = ctx;
+  const now = new Date();
+
+  if (game.status === "invited" && game.expiresAt && game.expiresAt <= now) {
+    const [flipped] = await db
+      .update(games)
+      .set({ status: "expired", updatedAt: now })
+      .where(and(eq(games.id, game.id), eq(games.status, "invited")))
+      .returning();
+    if (flipped) {
+      await notifyGame(db, game.chatId, game.id);
+      return flipped;
+    }
+  }
+
+  if (game.status === "active") {
+    const stale = game.updatedAt <= new Date(now.getTime() - GAME_STALE_ABANDON_MS);
+    const unplayable = ctx.opponent === null;
+    if (stale || unplayable) {
+      const [flipped] = await db
+        .update(games)
+        .set({ status: "abandoned", turnUserId: null, finishedAt: now, updatedAt: now })
+        .where(and(eq(games.id, game.id), eq(games.status, "active")))
+        .returning();
+      if (flipped) {
+        if (stale) {
+          logger.info("abandoned a stale game", { code: "game_abandoned", gameId: game.id });
+        }
+        await notifyGame(db, game.chatId, game.id);
+        return flipped;
+      }
+    }
+  }
+
+  return game;
+}
+
+/* ── Hydration ────────────────────────────────────────────────────────────── */
+
+function seatOfUser(players: GamePlayerInfo[], userId: string | null): Seat | null {
+  if (!userId) return null;
+  const found = players.find((p) => p.userId === userId);
+  return found ? (found.seat as Seat) : null;
+}
+
+/**
+ * The authoritative snapshot every game response carries — the poll-tally
+ * pattern: the client paints from THIS, never from its optimistic copy, and a
+ * 409's refetch lands on the same shape.
+ *
+ * The rematch lookup is the one conditional extra statement, and only for
+ * terminal games, where the card's button needs to know whether a rematch was
+ * already proposed (the rate limit bounds double-taps; this makes them visible).
+ */
+export async function hydrateGameView(
+  db: Db,
+  game: GameRow,
+  viewerId: string,
+  players: GamePlayerInfo[]
+): Promise<GameView> {
+  let rematchId: string | null = null;
+  if (game.status !== "invited" && game.status !== "active") {
+    const [rematch] = await db
+      .select({ id: games.id })
+      .from(games)
+      .where(eq(games.rematchOf, game.id))
+      .limit(1);
+    rematchId = rematch?.id ?? null;
+  }
+
+  const state = (typeof game.state === "object" && game.state !== null
+    ? game.state
+    : {}) as Record<string, unknown>;
+
+  return {
+    id: game.id,
+    kind: game.kind,
+    status: game.status as GameStatus,
+    state,
+    moveCount: game.moveCount,
+    yourSeat: seatOfUser(players, viewerId),
+    turnSeat: seatOfUser(players, game.turnUserId),
+    winnerSeat: seatOfUser(players, game.winnerUserId),
+    createdBySeat: seatOfUser(players, game.createdBy),
+    players,
+    chatId: game.chatId,
+    challengeMessageId: game.challengeMessageId,
+    rematchOf: game.rematchOf,
+    rematchId,
+    expiresAt: iso(game.expiresAt),
+    startedAt: iso(game.startedAt),
+    finishedAt: iso(game.finishedAt),
+    createdAt: iso(game.createdAt) ?? new Date().toISOString(),
+    updatedAt: iso(game.updatedAt) ?? new Date().toISOString(),
+  };
+}
+
+/**
+ * GET /api/games/[id]'s whole body: membership, lazy expiry, hydration.
+ * Null for a non-member AND for a nonexistent id — the 404-parity rule.
+ */
+export async function gameViewForUser(
+  db: Db,
+  gameId: string,
+  userId: string
+): Promise<GameView | null> {
+  const ctx = await loadGameContext(db, gameId, userId);
+  if (!ctx) return null;
+  const game = await applyLazyExpiry(db, ctx);
+  return hydrateGameView(db, game, userId, ctx.players);
+}
+
+/* ── Challenge ────────────────────────────────────────────────────────────── */
+
+export type ChallengeFailure =
+  | { ok: false; reason: "self" | "no-user" | "blocked" | "blocked-by" | "unknown-kind" };
+
+export type ChallengeSuccess = {
+  ok: true;
+  chatId: string;
+  message: MessageRow;
+  view: GameView;
+  /** True when this was a replayed clientKey — nothing was created. */
+  existed: boolean;
+};
+
+/**
+ * Create an invite: find-or-create the DM, mint the card message, then the game
+ * rows — in createPollMessage's order, with its compensation. The message is
+ * written FIRST because it is the row whose clientKey makes a retry idempotent;
+ * if the game rows then fail, the card is soft-deleted (withdrawn) rather than
+ * left announcing a game that does not exist. The HTTP driver has no
+ * transaction, so this is the honest best available: a window where a withdrawn
+ * card exists, and no window where a game exists without its card.
+ *
+ * The DM anchor means a challenge can never target a secret chat or a channel:
+ * findDirectChat only ever returns type='direct' rows, and createDirectChat
+ * only creates them.
+ */
+export async function createGameChallenge(
+  db: Db,
+  args: {
+    challengerId: string;
+    opponentId: string;
+    kind: string;
+    clientKey?: string | null;
+  }
+): Promise<ChallengeSuccess | ChallengeFailure> {
+  const engine = engineFor(args.kind);
+  if (!engine) return { ok: false, reason: "unknown-kind" };
+  if (args.challengerId === args.opponentId) return { ok: false, reason: "self" };
+  if (!(await userExists(db, args.opponentId))) return { ok: false, reason: "no-user" };
+
+  // Blocking stops a new line of contact — a challenge is a ping, and the ping
+  // is the harassment vector. (An EXISTING game is deliberately unaffected:
+  // see respondToGame/applyGameMove, which check membership, not blocking.)
+  const interaction = await canInteractWithUser(db, args.challengerId, args.opponentId);
+  if (interaction === "blocked") return { ok: false, reason: "blocked" };
+  if (interaction === "blocked-by") return { ok: false, reason: "blocked-by" };
+
+  const chatId =
+    (await findDirectChat(db, args.challengerId, args.opponentId)) ??
+    (await createDirectChat(db, args.challengerId, args.opponentId));
+
+  // Idempotent replay: the same clientKey in the same DM by the same sender
+  // returns the game the first request made. The game id rides in the card's
+  // metadata — reading it back is safe because the row is the CALLER's own sent
+  // message (findMessageByClientKey is scoped to chat+sender), and it is not an
+  // authorization decision: the view below re-checks membership like any read.
+  if (args.clientKey) {
+    const existing = await findMessageByClientKey(db, chatId, args.challengerId, args.clientKey);
+    const existingGameId = readGameIdFromMetadata(existing);
+    if (existing && existingGameId) {
+      const view = await gameViewForUser(db, existingGameId, args.challengerId);
+      if (view) return { ok: true, chatId, message: existing, view, existed: true };
+    }
+  }
+
+  const gameId = randomUUID();
+  const message = await createMessage(db, chatId, args.challengerId, null, {
+    type: "game",
+    clientKey: args.clientKey ?? null,
+    // Snapshot in the music-share tradition: label and icon travel with the
+    // card so an old invite still reads correctly if the engine is ever
+    // retired, and chat-format never needs to import the registry.
+    metadata: { game: { id: gameId, kind: engine.kind, label: engine.label, icon: engine.icon } },
+  });
+
+  try {
+    await db.insert(games).values({
+      id: gameId,
+      chatId,
+      kind: engine.kind,
+      status: "invited",
+      state: toWire(engine.initialState()),
+      moveCount: 0,
+      createdBy: args.challengerId,
+      challengeMessageId: message.id,
+      expiresAt: new Date(Date.now() + GAME_INVITE_TTL_MS),
+    });
+    await db.insert(gamePlayers).values([
+      { gameId, userId: args.challengerId, seat: 0 },
+      { gameId, userId: args.opponentId, seat: 1 },
+    ]);
+  } catch (err) {
+    // Compensation, createPollMessage's exact shape: withdraw the card, log
+    // loudly, and let the route answer 500 — the client's retry (same
+    // clientKey) either replays a game that did land or creates a fresh one.
+    await db
+      .update(messages)
+      .set({ deletedAt: new Date() })
+      .where(eq(messages.id, message.id))
+      .catch(() => {});
+    await db.delete(games).where(eq(games.id, gameId)).catch(() => {});
+    logger.error("game rows could not be written; the challenge card was withdrawn", err, {
+      code: "game_write_failed",
+    });
+    throw err;
+  }
+
+  const ctx = await loadGameContext(db, gameId, args.challengerId);
+  if (!ctx) throw new Error("Created game could not be read back");
+  // The card message's own frame delivers the invite to the chat view; this one
+  // delivers it to the opponent's hub lists (["games"]) — one transition, two
+  // surfaces, one event each. Replays (existed path) already emitted theirs.
+  await notifyGame(db, chatId, gameId);
+  return {
+    ok: true,
+    chatId,
+    message,
+    view: await hydrateGameView(db, ctx.game, args.challengerId, ctx.players),
+    existed: false,
+  };
+}
+
+/** The game id a card's server-built metadata carries (display-trust rules apply). */
+export function readGameIdFromMetadata(message: MessageRow | null): string | null {
+  if (!message || message.type !== "game") return null;
+  const raw = (message.metadata as { game?: unknown } | null | undefined)?.game;
+  if (!raw || typeof raw !== "object") return null;
+  const id = (raw as { id?: unknown }).id;
+  return typeof id === "string" ? id : null;
+}
+
+/* ── Respond (accept / decline) ───────────────────────────────────────────── */
+
+export type RespondFailure = {
+  ok: false;
+  reason: "not-found" | "conflict" | "not-invited-party" | "expired" | "unknown-kind";
+};
+
+/**
+ * Accept or decline an invite — one CAS each.
+ *
+ * WHO MAY DO WHAT: only the player who did NOT create the invite may accept
+ * (self-acceptance would start a game the other side never consented to, and a
+ * rematch swaps seats, so "the accepter" cannot be derived from the seat —
+ * games.created_by is the fact). EITHER member may decline: for the invitee
+ * that is a refusal, for the creator it is a withdrawal, and both are the same
+ * terminal transition.
+ *
+ * Blocking is NOT re-checked here, on purpose: the invite was consented-to
+ * contact when it was sent, and freezing in-flight games on a block would hand
+ * out a griefing tool (block right before losing). New challenges are the
+ * gated surface; a blocked pair's existing game plays out or dies by expiry.
+ */
+export async function respondToGame(
+  db: Db,
+  gameId: string,
+  userId: string,
+  action: "accept" | "decline"
+): Promise<{ ok: true; view: GameView } | RespondFailure> {
+  const ctx = await loadGameContext(db, gameId, userId);
+  if (!ctx) return { ok: false, reason: "not-found" };
+
+  const game = await applyLazyExpiry(db, ctx);
+  if (game.status === "expired") return { ok: false, reason: "expired" };
+  if (game.status !== "invited") return { ok: false, reason: "conflict" };
+
+  if (action === "accept") {
+    if (!engineFor(game.kind)) return { ok: false, reason: "unknown-kind" };
+    if (!game.createdBy || game.createdBy === userId) {
+      return { ok: false, reason: "not-invited-party" };
+    }
+    // Seat 0 moves first — for every kind, by contract (lib/games/types.ts).
+    const first = ctx.players.find((p) => p.seat === 0);
+    if (!first) return { ok: false, reason: "conflict" };
+
+    const now = new Date();
+    const [accepted] = await db
+      .update(games)
+      .set({
+        status: "active",
+        turnUserId: first.userId,
+        expiresAt: null,
+        startedAt: now,
+        updatedAt: now,
+      })
+      .where(and(eq(games.id, gameId), eq(games.status, "invited")))
+      .returning();
+    if (!accepted) return { ok: false, reason: "conflict" };
+    await notifyGame(db, game.chatId, gameId);
+    return { ok: true, view: await hydrateGameView(db, accepted, userId, ctx.players) };
+  }
+
+  const now = new Date();
+  const [declined] = await db
+    .update(games)
+    .set({ status: "declined", finishedAt: now, updatedAt: now })
+    .where(and(eq(games.id, gameId), eq(games.status, "invited")))
+    .returning();
+  if (!declined) return { ok: false, reason: "conflict" };
+  await notifyGame(db, game.chatId, gameId);
+  return { ok: true, view: await hydrateGameView(db, declined, userId, ctx.players) };
+}
+
+/* ── The hot path ─────────────────────────────────────────────────────────── */
+
+export type MoveFailure = {
+  ok: false;
+  /**
+   * "invalid-move" → 400 (refetching will not help; `detail` says why).
+   * "conflict"     → 409 (the game moved on; refetch and repaint).
+   * "not-found"    → 404 (non-member and nonexistent, identically).
+   */
+  reason: "not-found" | "conflict" | "invalid-move";
+  detail?: string;
+};
+
+/**
+ * Apply ONE move: the compare-and-swap at the heart of the whole design.
+ *
+ * `rawMove` is whatever the request body was. It is parsed by the ENGINE's own
+ * strict schema (unknown keys rejected — the body is the only game input a
+ * client may send), applied by the ENGINE's own rules, and written by ONE
+ * conditional UPDATE whose WHERE clause carries every fact that must hold at
+ * write time: the version (move_count), the lifecycle (status='active'), and
+ * the turn (turn_user_id=caller). Zero rows returned means one of them stopped
+ * being true between the read and the write — a duplicate, a race, a replay, a
+ * finished game — and the answer is the same 409 whichever it was.
+ *
+ * The winner column is written from the engine's verdict translated through
+ * game_players; no caller-supplied value reaches it anywhere in this file.
+ */
+export async function applyGameMove(
+  db: Db,
+  gameId: string,
+  userId: string,
+  rawMove: unknown
+): Promise<{ ok: true; view: GameView } | MoveFailure> {
+  const ctx = await loadGameContext(db, gameId, userId);
+  if (!ctx) return { ok: false, reason: "not-found" };
+
+  const game = await applyLazyExpiry(db, ctx);
+  if (game.status !== "active") return { ok: false, reason: "conflict" };
+  if (game.turnUserId !== userId) return { ok: false, reason: "conflict" };
+
+  const engine = engineFor(game.kind);
+  if (!engine) return { ok: false, reason: "conflict" };
+
+  const parsed = engine.moveSchema.safeParse(rawMove);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    return {
+      ok: false,
+      reason: "invalid-move",
+      detail: first ? `${first.path.join(".") || "move"}: ${first.message}` : "invalid move",
+    };
+  }
+
+  const state = fromWire(game.state);
+  const applied = engine.applyMove(state, parsed.data, ctx.mySeat);
+  if (!applied.ok) {
+    // Engine-level refusals split the same way the CAS does: a rules violation
+    // is a 400, a lifecycle disagreement (game-over, not-your-turn — the column
+    // said active but the state disagrees) is a 409-and-refetch.
+    return applied.reason === "invalid-move"
+      ? { ok: false, reason: "invalid-move", detail: "illegal move" }
+      : { ok: false, reason: "conflict" };
+  }
+
+  const serialized = JSON.stringify(applied.state);
+  if (serialized.length > engine.maxStateBytes) {
+    // Unreachable through legal play; if it fires, it is a bug worth a log and
+    // a refusal rather than a silently growing row.
+    logger.error("engine produced an over-budget state; move refused", undefined, {
+      code: "game_state_oversize",
+      gameId,
+      kind: game.kind,
+      bytes: serialized.length,
+    });
+    return { ok: false, reason: "invalid-move", detail: "state limit" };
+  }
+
+  const winnerUserId =
+    applied.finished && applied.winnerSeat !== null
+      ? (ctx.players.find((p) => p.seat === applied.winnerSeat)?.userId ?? null)
+      : null;
+  const nextTurnUserId = applied.finished
+    ? null
+    : (ctx.opponent && ctx.opponent.seat === otherSeat(ctx.mySeat)
+        ? ctx.opponent.userId
+        : null);
+  if (!applied.finished && !nextTurnUserId) {
+    // No opponent to hand the turn to: the lazy expiry will abandon this game.
+    return { ok: false, reason: "conflict" };
+  }
+
+  const now = new Date();
+  const [moved] = await db
+    .update(games)
+    .set({
+      state: toWire(applied.state),
+      moveCount: sql`${games.moveCount} + 1`,
+      turnUserId: nextTurnUserId,
+      winnerUserId,
+      status: applied.finished ? "finished" : "active",
+      finishedAt: applied.finished ? now : null,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(games.id, gameId),
+        eq(games.moveCount, game.moveCount),
+        eq(games.status, "active"),
+        eq(games.turnUserId, userId)
+      )
+    )
+    .returning();
+  if (!moved) return { ok: false, reason: "conflict" };
+
+  await notifyGame(db, game.chatId, gameId);
+  return { ok: true, view: await hydrateGameView(db, moved, userId, ctx.players) };
+}
+
+/* ── Resign ───────────────────────────────────────────────────────────────── */
+
+/**
+ * Concede an active game. Infrastructure, not a kind: `result` is part of the
+ * state envelope, so writing {winner: other seat, reason:"resign"} needs no
+ * engine knowledge — which is why resign ships with the FIRST game instead of
+ * waiting for chess to want it.
+ *
+ * Legal on either player's turn (you may concede while waiting), never on a
+ * terminal game. move_count is NOT incremented — a resign is not a board move —
+ * but the CAS still carries it as the version, so a resign racing a move
+ * resolves to exactly one winner of the race.
+ */
+export async function resignGame(
+  db: Db,
+  gameId: string,
+  userId: string
+): Promise<{ ok: true; view: GameView } | { ok: false; reason: "not-found" | "conflict" }> {
+  const ctx = await loadGameContext(db, gameId, userId);
+  if (!ctx) return { ok: false, reason: "not-found" };
+
+  const game = await applyLazyExpiry(db, ctx);
+  if (game.status !== "active") return { ok: false, reason: "conflict" };
+  if (!ctx.opponent) return { ok: false, reason: "conflict" };
+
+  const state = (typeof game.state === "object" && game.state !== null
+    ? game.state
+    : {}) as Record<string, unknown>;
+  const resigned = {
+    ...state,
+    result: { winner: otherSeat(ctx.mySeat), reason: "resign" },
+  };
+
+  const now = new Date();
+  const [done] = await db
+    .update(games)
+    .set({
+      state: resigned,
+      status: "finished",
+      winnerUserId: ctx.opponent.userId,
+      turnUserId: null,
+      finishedAt: now,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(games.id, gameId),
+        eq(games.moveCount, game.moveCount),
+        eq(games.status, "active")
+      )
+    )
+    .returning();
+  if (!done) return { ok: false, reason: "conflict" };
+
+  await notifyGame(db, game.chatId, gameId);
+  return { ok: true, view: await hydrateGameView(db, done, userId, ctx.players) };
+}
+
+/* ── Rematch ──────────────────────────────────────────────────────────────── */
+
+export type RematchFailure = {
+  ok: false;
+  reason: "not-found" | "conflict" | "unknown-kind";
+};
+
+/**
+ * Propose a rematch of a FINISHED game: a new invite (never an auto-start —
+ * the opponent may have walked away, and consent is the same consent), in the
+ * same DM, with the seats SWAPPED so the first move alternates without any
+ * RNG. Either player may propose; the other accepts. The chain lives on the
+ * new row's rematch_of, and the old row's view grows a rematchId so the card's
+ * button can say "Rematch sent".
+ */
+export async function rematchGame(
+  db: Db,
+  gameId: string,
+  userId: string,
+  clientKey?: string | null
+): Promise<
+  | { ok: true; chatId: string; message: MessageRow; view: GameView; existed: boolean }
+  | RematchFailure
+> {
+  const ctx = await loadGameContext(db, gameId, userId);
+  if (!ctx) return { ok: false, reason: "not-found" };
+  const game = await applyLazyExpiry(db, ctx);
+  if (game.status !== "finished") return { ok: false, reason: "conflict" };
+
+  const engine = engineFor(game.kind);
+  if (!engine) return { ok: false, reason: "unknown-kind" };
+  if (!ctx.opponent) return { ok: false, reason: "conflict" };
+
+  const chatId = game.chatId;
+
+  // Idempotent replay, same mechanism as the challenge: the clientKey scopes to
+  // (chat, sender), and the new card is the message that carries it.
+  if (clientKey) {
+    const existing = await findMessageByClientKey(db, chatId, userId, clientKey);
+    const existingGameId = readGameIdFromMetadata(existing);
+    if (existing && existingGameId && existingGameId !== gameId) {
+      const view = await gameViewForUser(db, existingGameId, userId);
+      if (view && view.rematchOf === gameId) {
+        return { ok: true, chatId, message: existing, view, existed: true };
+      }
+    }
+  }
+
+  const newGameId = randomUUID();
+  const message = await createMessage(db, chatId, userId, null, {
+    type: "game",
+    clientKey: clientKey ?? null,
+    metadata: { game: { id: newGameId, kind: engine.kind, label: engine.label, icon: engine.icon } },
+  });
+
+  // Seats swap: whoever sat at 0 sits at 1, so the other player opens.
+  const swapped = ctx.players.map((p) => ({
+    userId: p.userId,
+    seat: p.seat === 0 ? 1 : 0,
+  }));
+
+  try {
+    await db.insert(games).values({
+      id: newGameId,
+      chatId,
+      kind: game.kind,
+      status: "invited",
+      state: toWire(engine.initialState()),
+      moveCount: 0,
+      createdBy: userId,
+      challengeMessageId: message.id,
+      rematchOf: gameId,
+      expiresAt: new Date(Date.now() + GAME_INVITE_TTL_MS),
+    });
+    await db.insert(gamePlayers).values(
+      swapped.map((p) => ({ gameId: newGameId, userId: p.userId, seat: p.seat }))
+    );
+  } catch (err) {
+    await db
+      .update(messages)
+      .set({ deletedAt: new Date() })
+      .where(eq(messages.id, message.id))
+      .catch(() => {});
+    await db.delete(games).where(eq(games.id, newGameId)).catch(() => {});
+    logger.error("rematch rows could not be written; the card was withdrawn", err, {
+      code: "game_rematch_failed",
+    });
+    throw err;
+  }
+
+  await notifyGame(db, chatId, newGameId);
+  const newCtx = await loadGameContext(db, newGameId, userId);
+  if (!newCtx) throw new Error("Created rematch could not be read back");
+  return {
+    ok: true,
+    chatId,
+    message,
+    view: await hydrateGameView(db, newCtx.game, userId, newCtx.players),
+    existed: false,
+  };
+}
+
+/* ── Hub lists and stats ──────────────────────────────────────────────────── */
+
+const LIVE_STATUSES: GameStatus[] = ["invited", "active"];
+const HISTORY_STATUSES: GameStatus[] = ["finished", "declined", "expired", "abandoned"];
+export const HISTORY_PAGE_SIZE = 25;
+
+/**
+ * The hub's "My games": every live session the caller is in, YOUR TURN FIRST
+ * (the only ordering that matters — a game waiting on you is an errand, a game
+ * waiting on them is scenery), then most recently updated. One joined select;
+ * no board state; fetched on hub open and kept fresh by `game` frames, never
+ * polled (the No-Polling Rule, docs/GAMES.md).
+ */
+export async function listMyGames(db: Db, userId: string): Promise<GameSummary[]> {
+  return listGamesForUser(db, userId, LIVE_STATUSES, {
+    yourTurnFirst: true,
+    limit: 50,
+  });
+}
+
+/**
+ * Finished history, newest first, keyset-paged by (created_at, id) exactly like
+ * the transcript reader — a page cursor, not an offset, so a deep list costs
+ * the same as a shallow one.
+ */
+export async function listGameHistory(
+  db: Db,
+  userId: string,
+  opts: { before?: Date | null; limit?: number } = {}
+): Promise<GameSummary[]> {
+  const limit = Math.max(1, Math.min(opts.limit ?? HISTORY_PAGE_SIZE, 50));
+  return listGamesForUser(db, userId, HISTORY_STATUSES, {
+    limit,
+    before: opts.before ?? null,
+  });
+}
+
+async function listGamesForUser(
+  db: Db,
+  userId: string,
+  statuses: GameStatus[],
+  opts: { limit: number; yourTurnFirst?: boolean; before?: Date | null }
+): Promise<GameSummary[]> {
+  const oppPlayers = alias(gamePlayers, "opp_players_list");
+  const oppUser = alias(users, "opp_user_list");
+
+  const rows = await db
+    .select({
+      id: games.id,
+      kind: games.kind,
+      status: games.status,
+      moveCount: games.moveCount,
+      chatId: games.chatId,
+      createdBy: games.createdBy,
+      turnUserId: games.turnUserId,
+      winnerUserId: games.winnerUserId,
+      expiresAt: games.expiresAt,
+      createdAt: games.createdAt,
+      updatedAt: games.updatedAt,
+      finishedAt: games.finishedAt,
+      mySeat: gamePlayers.seat,
+      oppUserId: oppPlayers.userId,
+      oppSeat: oppPlayers.seat,
+      oppName: oppUser.name,
+      oppDisplayName: oppUser.displayName,
+      oppUsername: oppUser.username,
+      oppImage: oppUser.image,
+    })
+    .from(gamePlayers)
+    .innerJoin(games, eq(games.id, gamePlayers.gameId))
+    .leftJoin(
+      oppPlayers,
+      and(eq(oppPlayers.gameId, games.id), ne(oppPlayers.userId, userId))
+    )
+    .leftJoin(oppUser, eq(oppUser.id, oppPlayers.userId))
+    .where(
+      and(
+        eq(gamePlayers.userId, userId),
+        inArray(games.status, statuses),
+        opts.before ? lt(games.createdAt, opts.before) : sql`true`
+      )
+    )
+    .orderBy(
+      ...(opts.yourTurnFirst
+        ? [sql`case when ${games.turnUserId} = ${userId} then 0 else 1 end`]
+        : []),
+      desc(opts.yourTurnFirst ? games.updatedAt : games.createdAt),
+      desc(games.id)
+    )
+    .limit(opts.limit);
+
+  return rows.map((row) => {
+    const mySeat = row.mySeat as Seat;
+    const winnerSeat =
+      row.winnerUserId && row.oppUserId === row.winnerUserId
+        ? (row.oppSeat as Seat)
+        : row.winnerUserId
+          ? mySeat
+          : null;
+    return {
+      id: row.id,
+      kind: row.kind,
+      status: row.status as GameStatus,
+      moveCount: row.moveCount,
+      yourSeat: mySeat,
+      yourTurn: row.turnUserId === userId,
+      invitedByYou: row.createdBy === userId,
+      winnerSeat,
+      chatId: row.chatId,
+      opponent: row.oppUserId
+        ? {
+            userId: row.oppUserId,
+            name: row.oppName ?? null,
+            displayName: row.oppDisplayName ?? null,
+            username: row.oppUsername ?? "",
+            image: row.oppImage ?? null,
+          }
+        : null,
+      expiresAt: iso(row.expiresAt),
+      createdAt: iso(row.createdAt) ?? "",
+      updatedAt: iso(row.updatedAt) ?? "",
+      finishedAt: iso(row.finishedAt),
+    };
+  });
+}
+
+/**
+ * Lifetime record: one aggregate over the player's finished games. Computed,
+ * never stored — a stats TABLE would be a second copy of a fact the indexed
+ * COUNT already answers in milliseconds at any scale this app will reach, and a
+ * copy is a drift bug waiting for its first partial failure.
+ *
+ * abandoned/expired/declined are NOT losses (they were never played out);
+ * finished + winner null is a draw.
+ */
+export async function gameStats(db: Db, userId: string): Promise<GameStats> {
+  const [row] = await db
+    .select({
+      played: sql<number>`count(*) filter (where ${games.status} = 'finished')::int`,
+      wins: sql<number>`count(*) filter (where ${games.status} = 'finished' and ${games.winnerUserId} = ${userId})::int`,
+      losses: sql<number>`count(*) filter (where ${games.status} = 'finished' and ${games.winnerUserId} is not null and ${games.winnerUserId} <> ${userId})::int`,
+      draws: sql<number>`count(*) filter (where ${games.status} = 'finished' and ${games.winnerUserId} is null)::int`,
+    })
+    .from(gamePlayers)
+    .innerJoin(games, eq(games.id, gamePlayers.gameId))
+    .where(eq(gamePlayers.userId, userId));
+  return {
+    played: Number(row?.played ?? 0),
+    wins: Number(row?.wins ?? 0),
+    losses: Number(row?.losses ?? 0),
+    draws: Number(row?.draws ?? 0),
+  };
+}
+
+/* ── Sweeps (the cleanup job's backstop for the lazy expiries) ───────────── */
+
+export const GAME_SWEEP_BATCH_ROWS = 200;
+
+/**
+ * Expire overdue invites and abandon stale active games in bounded batches —
+ * the events.ts prune shape (id-subquery + LIMIT, looped by the caller), so a
+ * month of neglect costs several honest passes instead of one statement that
+ * can outlive a serverless budget. No notifications from the sweep: it is
+ * hygiene for games nobody is watching, and any game anybody DOES open expires
+ * lazily on read, with a frame, in the path above.
+ */
+export async function sweepExpiredGames(
+  db: Db,
+  now = new Date()
+): Promise<{ expired: number; abandoned: number }> {
+  const staleCutoff = new Date(now.getTime() - GAME_STALE_ABANDON_MS);
+  let expired = 0;
+  let abandoned = 0;
+
+  for (let i = 0; i < 20; i++) {
+    const rows = await db
+      .update(games)
+      .set({ status: "expired", updatedAt: now })
+      .where(
+        sql`${games.id} in (
+          select ${games.id} from ${games}
+          where ${games.status} = 'invited' and ${games.expiresAt} <= ${now}
+          order by ${games.id} limit ${GAME_SWEEP_BATCH_ROWS}
+        )`
+      )
+      .returning({ id: games.id });
+    expired += rows.length;
+    if (rows.length < GAME_SWEEP_BATCH_ROWS) break;
+  }
+
+  for (let i = 0; i < 20; i++) {
+    const rows = await db
+      .update(games)
+      .set({ status: "abandoned", turnUserId: null, finishedAt: now, updatedAt: now })
+      .where(
+        or(
+          sql`${games.id} in (
+            select ${games.id} from ${games}
+            where ${games.status} = 'active' and ${games.updatedAt} <= ${staleCutoff}
+            order by ${games.id} limit ${GAME_SWEEP_BATCH_ROWS}
+          )`,
+          // Unplayable: the opponent's account was deleted (their player row
+          // cascaded). Counted players < 2 is a join, so it rides the subquery.
+          // Columns inside the aliased subquery are raw identifiers on purpose:
+          // drizzle interpolation always fully qualifies (`"games"."id"`), which
+          // an alias cannot carry — the table names stay interpolated, the
+          // column names are the schema's own constants.
+          sql`${games.id} in (
+            select g2.id from ${games} g2
+            left join ${gamePlayers} gp on gp.game_id = g2.id
+            where g2.status = 'active'
+            group by g2.id
+            having count(gp.user_id) < 2
+            limit ${GAME_SWEEP_BATCH_ROWS}
+          )`
+        )
+      )
+      .returning({ id: games.id });
+    abandoned += rows.length;
+    if (rows.length < GAME_SWEEP_BATCH_ROWS) break;
+  }
+
+  return { expired, abandoned };
+}
+
+/** Rows the hub badge counts: live games where it is the caller's move. */
+export async function countGamesAwaitingUser(db: Db, userId: string): Promise<number> {
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(gamePlayers)
+    .innerJoin(games, eq(games.id, gamePlayers.gameId))
+    .where(
+      and(
+        eq(gamePlayers.userId, userId),
+        eq(games.status, "active"),
+        eq(games.turnUserId, userId)
+      )
+    );
+  return Number(row?.n ?? 0);
+}

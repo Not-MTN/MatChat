@@ -133,6 +133,17 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   your account across devices. No external providers, no previews —
   see [`docs/MUSIC.md`](docs/MUSIC.md). Demo mode ships four offline-playable,
   fully-labelled songs so everything works without any network
+- **Games**: turn-based games anchored to the chat they were started in —
+  challenge anyone from a direct chat's attach menu, and the invite, the live
+  board and the final result are ONE card in the thread (no separate result
+  messages, no transcript refetch per move). The server owns every rule: the
+  engine judges moves, a compare-and-swap serializes races, and only the
+  invited person can accept. A **Games hub** pane beside Music lists what is
+  waiting on your move, your history and your lifetime record. Realtime rides
+  the existing SSE stream — pointer frames, no polling, no new infrastructure.
+  Tic-Tac-Toe ships first on an engine registry built for Connect 4 and Chess;
+  see [`docs/GAMES.md`](docs/GAMES.md). Demo mode seeds one invite waiting for
+  you and one game you already won
 - Sending **files, photos, videos, voice messages, video messages and songs/audio**
 - **Timed media (self-destructing)**: send a single photo, video or video message
   with a 5/10/30/60s timer. Recipients see a sealed "Timed photo" tile until they
@@ -200,6 +211,7 @@ Everything an operator needs, in `docs/`:
 | [`MOTION.md`](docs/MOTION.md) | The motion token layer, the entrance set, press feedback (`mc-press`), reduced-motion interplay, and the dead-CSS policy — all pinned by ui §59 |
 | [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
 | [`MUSIC.md`](docs/MUSIC.md) | Free music player: providers, zero-cost rules, and what works on iOS / Android / desktop |
+| [`GAMES.md`](docs/GAMES.md) | Turn-based games: the two-table model, one card per session, server-authoritative play, the No-Polling Rule, and the four touches that add a game |
 | [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |
 | [`DEPENDENCIES.md`](docs/DEPENDENCIES.md) | Every dependency and why it is installed, what was removed, and the advisories accepted with reasons |
 | [`HARDENING_PLAN.md`](docs/HARDENING_PLAN.md) | The production-hardening plan, phase by phase, with what each phase verified |

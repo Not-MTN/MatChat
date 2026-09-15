@@ -1,0 +1,133 @@
+"use client";
+import React, { useState } from "react";
+import { toast } from "sonner";
+import { Modal } from "@/components/ui/Modal";
+import { userLabel, type ChatSummary } from "@/lib/chat-format";
+import { GAME_KINDS, kindIcon, kindLabel } from "@/lib/games";
+import { useGameChallenge } from "@/lib/games/client";
+
+/**
+ * "Which game?" — the whole picker.
+ *
+ * One row per kind in the LIVE registry (icon + label from the engine, so
+ * adding a game adds a row here without editing this file), one tap sends the
+ * invite. There is no board preview and no settings: a challenge is a question
+ * ("want to play?"), and the answer is the other person's — every choice after
+ * that (accept, first move, rematch) happens in the card the invite creates.
+ *
+ * The clientKey is minted once per opening of the sheet and REUSED across
+ * retries: that is the whole point of the key — a tap that timed out and a tap
+ * again are the same intent, and the server's idempotency turns the second one
+ * into a replay of the first instead of a duplicate invite.
+ */
+export function StartGameModal({
+  open,
+  chat,
+  onClose,
+  onJump,
+}: {
+  open: boolean;
+  /** The chat the challenge would anchor to; the sheet decides eligibility. */
+  chat: ChatSummary | null;
+  onClose: () => void;
+  /** Handed the new card's message id so the caller can scroll the thread to it. */
+  onJump: (messageId: string) => void;
+}) {
+  // Eligibility lives HERE rather than at the call site: a game is a two-person
+  // session anchored to a DIRECT chat, so a group, channel or secret chat
+  // renders nothing (the server would refuse the challenge anyway — the same
+  // "no door that cannot open" rule as the attach-menu entry). Keeping the
+  // decision in one component is also what keeps ChatWindow's footprint at a
+  // prop and a render, inside its line budget.
+  const peer = chat?.type === "direct" ? chat.peer : null;
+  if (!peer) return null;
+  return (
+    <Modal open={open} onClose={onClose} size="sm">
+      {open && (
+        <Body
+          opponentId={peer.id}
+          opponentName={userLabel({
+            name: peer.name,
+            displayName: peer.displayName,
+            username: peer.username,
+          })}
+          onClose={onClose}
+          onCreated={(result) => onJump(result.messageId)}
+        />
+      )}
+    </Modal>
+  );
+}
+
+function Body({
+  opponentId,
+  opponentName,
+  onClose,
+  onCreated,
+}: {
+  opponentId: string;
+  opponentName: string;
+  onClose: () => void;
+  onCreated: (result: { gameId: string; messageId: string }) => void;
+}) {
+  const challenge = useGameChallenge();
+  // One key per sheet opening — see the docstring; useState's initializer runs
+  // once per mount, and the sheet unmounts on close.
+  const [clientKey] = useState(() => crypto.randomUUID());
+  const [picked, setPicked] = useState<string | null>(null);
+
+  const send = (kind: string) => {
+    if (challenge.isPending) return;
+    setPicked(kind);
+    challenge.mutate(
+      { opponentId, kind, clientKey },
+      {
+        onSuccess: (result) => {
+          onCreated({ gameId: result.game.id, messageId: result.message.id });
+          if (result.existed) {
+            toast("That invite was already sent — here it is.");
+          }
+        },
+        onError: (err) => {
+          setPicked(null);
+          toast.error(err instanceof Error ? err.message : "Couldn't send the invite");
+        },
+      }
+    );
+  };
+
+  return (
+    <div className="flex flex-col gap-1">
+      <h2 className="px-1 pb-1 text-[15px] font-semibold text-ink">
+        Challenge {opponentName}
+      </h2>
+      <p className="px-1 pb-2 text-[12.5px] text-mist">
+        They&apos;ll get an invite in this chat. Nothing starts until they accept.
+      </p>
+      {GAME_KINDS.map((kind) => (
+        <button
+          key={kind}
+          type="button"
+          onClick={() => send(kind)}
+          disabled={challenge.isPending}
+          className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-start transition-colors hover:bg-black/10 disabled:opacity-50"
+        >
+          <span aria-hidden className="w-6 text-center text-[18px] leading-none">
+            {kindIcon(kind)}
+          </span>
+          <span className="text-[14px] font-medium text-ink">{kindLabel(kind)}</span>
+          {picked === kind && challenge.isPending && (
+            <span className="ms-auto text-[12px] text-mist">Sending…</span>
+          )}
+        </button>
+      ))}
+      <button
+        type="button"
+        onClick={onClose}
+        className="mt-1 self-end rounded-lg px-2.5 py-1.5 text-[13px] font-semibold text-mist transition-colors hover:bg-black/10"
+      >
+        Cancel
+      </button>
+    </div>
+  );
+}

@@ -123,31 +123,65 @@ export async function POST(req: NextRequest) {
     const check = await client.query("SELECT to_regclass('public.users') as t");
     log(`users table: ${check.rows[0]?.t ?? "missing"}`);
 
-    // Locate migrations dir — in Vercel build it's at process.cwd()/db/migrations
+    // Locate migrations dir — in a Vercel build it is at process.cwd()/db/migrations.
+    //
+    // Every filesystem call below spells its path out inline, with the dynamic
+    // segment nested inside a literal prefix. That is deliberate, not verbosity:
+    // Turbopack statically analyses these paths, and a path that arrives through
+    // a variable or a loop is not provably scoped to a subfolder, so it falls
+    // back to tracing THE WHOLE PROJECT into the function output. Turbopack says
+    // so itself — "Dynamic filesystem access causes tracing of the whole project"
+    // — and the cost was 404 of this repo's 421 tracked files (~15 MB of source,
+    // docs, e2e tests, dev scripts and demo audio) copied into every Lambda.
+    //
+    // Both layouts stay supported exactly as before:
+    //   • process.cwd()/db/migrations — the deployed, traced output (Vercel);
+    //   • a path resolved from this module's own URL — other bundler layouts.
+    //
+    // Do not collapse this back into a `candidates` loop, and do not silence the
+    // warning with /*turbopackIgnore: true*/ — that would stop the .sql files
+    // from being traced at all, and this route would then fail with "Could not
+    // find db/migrations folder" on every deployment that relies on it.
     const candidates = [
       path.join(process.cwd(), "db/migrations"),
       path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../db/migrations"),
     ];
     let migrationsDir: string | null = null;
-    for (const c of candidates) {
+    let fromModuleUrl = false;
+    try {
+      readdirSync(path.join(process.cwd(), "db/migrations"));
+      migrationsDir = candidates[0];
+    } catch {
       try {
-        readdirSync(c);
-        migrationsDir = c;
-        break;
+        readdirSync(
+          path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../db/migrations")
+        );
+        migrationsDir = candidates[1];
+        fromModuleUrl = true;
       } catch {}
     }
     if (!migrationsDir) {
       return NextResponse.json({ error: "Could not find db/migrations folder", candidates }, { status: 500 });
     }
     log(`Migrations dir: ${migrationsDir}`);
-    const files = readdirSync(migrationsDir).filter(f => f.endsWith(".sql")).sort();
+    const listed = fromModuleUrl
+      ? readdirSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../db/migrations"))
+      : readdirSync(path.join(process.cwd(), "db/migrations"));
+    const files = listed.filter(f => f.endsWith(".sql")).sort();
     log(`Files: ${files.join(", ")}`);
 
     let ok = 0, skipped = 0, failed = 0, total = 0;
     const failures: string[] = [];
 
     for (const file of files) {
-      const sql = readFileSync(path.join(migrationsDir, file), "utf8");
+      // Same rule as above: the dynamic segment (`file`) is nested inside a
+      // literal, statically-scoped prefix, so the trace stays on db/migrations.
+      const sql = fromModuleUrl
+        ? readFileSync(
+            path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../db/migrations", file),
+            "utf8"
+          )
+        : readFileSync(path.join(process.cwd(), "db/migrations", file), "utf8");
       const statements = sql.split("--> statement-breakpoint").map(s => s.trim()).filter(Boolean);
       log(`${file}: ${statements.length} statements`);
       for (const stmt of statements) {

@@ -17,6 +17,7 @@ import {
 } from "@/lib/email-templates";
 import { logger } from "@/lib/log";
 import { PREVIEW_DEV_ORIGINS, extraDevOrigins } from "@/lib/dev-origins";
+import { ownOrigins } from "@/lib/request-origin";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ID generation — read this before touching db/schema.ts
@@ -504,8 +505,26 @@ export const auth = betterAuth({
   logger: {
     level: "error",
   },
-  trustedOrigins: (() => {
+  /**
+   * Origins allowed to POST to the auth API — the CSRF guard.
+   *
+   * Two sources, and the second one is the part that used to be missing:
+   *
+   *   • What the deployment was CONFIGURED with: BETTER_AUTH_URL,
+   *     NEXT_PUBLIC_SITE_URL, the VERCEL_* hostnames, the development set
+   *     (localhost, loopback, the preview host, MATCHAT_DEV_ORIGINS).
+   *   • The origin of the request's own host, per request. A deployment served
+   *     from an address nobody listed — a second Vercel alias, a custom domain,
+   *     an IP, a reverse proxy — otherwise answered every page but refused every
+   *     sign-in and sign-up with `403 Invalid origin`, which is precisely the
+   *     "login is broken in the product" report: the form renders, the button
+   *     works, and the credential POST is rejected as if it came from a
+   *     stranger. See lib/request-origin.ts for why trusting the request's own
+   *     host cannot be abused by another site.
+   */
+  trustedOrigins: async (request) => {
     const urls: string[] = [];
+    const own = ownOrigins(request);
 
     // Explicit
     const explicitOrigins = [
@@ -567,9 +586,13 @@ export const auth = betterAuth({
       }
     }
 
+    // The address this very request was sent to — same-origin, which is never a
+    // cross-site request, no matter which address the deployment is served from.
+    urls.push(...own);
+
     // Remove duplicates
     return Array.from(new Set(urls));
-  })(),
+  },
 });
 
 export type Session = typeof auth.$Infer.Session;

@@ -53,6 +53,38 @@ if [ "$DEV_SHELL" = "1" ]; then
 else
   echo "  (production shell — the preview host is a development-only trust; that half is not asserted)"
 fi
+# The product's own case — the one the preview check above cannot see. A real
+# deployment answers on an address that may appear in no environment variable at
+# all (a custom domain added in front of the app, a renamed project, a friend's
+# tunnel). trustedOrigins was built purely from configuration, so such an address
+# rendered every page and refused every credential POST with 403 "Invalid
+# origin": the login form filled in, the button spun, nothing happened. A request
+# whose Origin is the host it was addressed to is same-origin by definition —
+# true in any build — so this one is asserted in both shells, unlike the preview
+# host above.
+PRODADDR=$(curl -s -w '\n%{http_code}' -H 'Host: chat.product.example' \
+  -H 'Origin: https://chat.product.example' -H 'Content-Type: application/json' \
+  -d '{"email":"kenji@example.com","password":"demo1234"}' "$BASE/api/auth/sign-in/email")
+PRODADDR_CODE="${PRODADDR##*$'\n'}"
+PRODADDR_BODY="${PRODADDR%$'\n'*}"
+ck "sign-in works from an address the deployment was never told about (got $PRODADDR_CODE)" \
+  "$([ "$PRODADDR_CODE" = "200" ] && echo 0 || echo 1)"
+ck "…and answers with a session, not an error" \
+  "$(printf '%s' "$PRODADDR_BODY" | grep -q '"token"' && echo 0 || echo 1)"
+
+# …and the same address can create a brand-new account (the second half of the
+# report: sign-up was impossible everywhere, including on addresses that were
+# configured, because the same origin check guards it).
+NEWCOMER="smoke$(date +%s)$$"
+SIGNUP=$(curl -s -w '\n%{http_code}' -H 'Host: chat.product.example' \
+  -H 'Origin: https://chat.product.example' -H 'Content-Type: application/json' \
+  -d "{\"email\":\"$NEWCOMER@example.com\",\"password\":\"Correct-Horse-9!\",\"name\":\"$NEWCOMER\",\"username\":\"$NEWCOMER\"}" \
+  "$BASE/api/auth/sign-up/email")
+SIGNUP_CODE="${SIGNUP##*$'\n'}"
+SIGNUP_BODY="${SIGNUP%$'\n'*}"
+ck "a brand-new account can be created (got $SIGNUP_CODE)" "$([ "$SIGNUP_CODE" = "200" ] && echo 0 || echo 1)"
+ck "…and it comes back signed in" "$(printf '%s' "$SIGNUP_BODY" | grep -q '"token"' && echo 0 || echo 1)"
+
 STRANGER=$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' \
   -H 'Content-Type: application/json' \
   -d '{"email":"mira@example.com","password":"demo1234"}' "$BASE/api/auth/sign-in/email")

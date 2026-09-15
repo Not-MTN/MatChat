@@ -3,7 +3,7 @@
 import React, { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { signIn } from "@/lib/auth-client";
+import { describeAuthError, signIn } from "@/lib/auth-client";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
@@ -45,7 +45,9 @@ export default function LoginPage({
     try {
       const result = await signIn.email({ email, password });
       if (result.error) {
-        setError(result.error.message || "Login failed");
+        // Names the cause when the server sent one it understands (a rejected
+        // origin, a missing database, a limiter outage) — see describeAuthError.
+        setError(describeAuthError(result.error, "Login failed"));
       } else {
         // Login history is recorded server-side at the auth route, so a
         // sign-in is logged even when it does not come from this page.
@@ -69,11 +71,7 @@ export default function LoginPage({
     try {
       const result = await signIn.passkey();
       if (result.error) {
-        const message =
-          (result.error as { message?: string }).message ||
-          (result.error as { code?: string }).code ||
-          "Passkey sign-in failed";
-        setError(message);
+        setError(describeAuthError(result.error, "Passkey sign-in failed"));
       } else {
         router.push(target ?? "/");
       }

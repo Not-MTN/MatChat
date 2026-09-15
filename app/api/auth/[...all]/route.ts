@@ -85,11 +85,17 @@ export async function GET(req: NextRequest): Promise<NextResponse | Response> {
     // the message instead of "This page couldn't load".
     const message = err instanceof Error ? err.message : "Authentication failed";
     const isMissingDb = /DATABASE_URL/i.test(message) || !process.env.DATABASE_URL;
+    // `message` as well as `error`: the browser client surfaces `message`, so a
+    // body that only carried `error` reached the user as "Login failed" — which
+    // is exactly how a configuration problem stays invisible. See
+    // describeAuthError in lib/auth-client.ts.
+    const reply = isMissingDb
+      ? "Database is not configured. Set DATABASE_URL in Vercel and redeploy."
+      : "Authentication service temporarily unavailable. Please try again.";
     return NextResponse.json(
       {
-        error: isMissingDb
-          ? "Database is not configured. Set DATABASE_URL in Vercel and redeploy."
-          : "Authentication service temporarily unavailable. Please try again.",
+        message: reply,
+        error: reply,
         code: isMissingDb ? "MISSING_DATABASE_URL" : "AUTH_ERROR",
         details: process.env.NODE_ENV !== "production" ? message.slice(0, 500) : undefined,
       },
@@ -120,7 +126,10 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
     // directly and never pass through here.
     if (new URL(req.url).pathname.endsWith("/change-email")) {
       return NextResponse.json(
-        { error: "Changing your login email requires password confirmation. Use /api/me/email." },
+        {
+          message: "Changing your login email requires password confirmation. Use /api/me/email.",
+          error: "Changing your login email requires password confirmation. Use /api/me/email.",
+        },
         { status: 403, headers: NO_STORE }
       );
     }
@@ -158,13 +167,16 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
               code: "auth_db_unprovisioned",
             });
     }
+    // `message` as well as `error` — see the note in the GET handler above.
+    const reply = isMissingTables
+      ? "Database tables missing. Run `npm run db:push` against the Neon DATABASE_URL and redeploy."
+      : isMissingDb
+        ? "Database is not configured. Set DATABASE_URL in Vercel and redeploy."
+        : "Authentication service temporarily unavailable. Please try again.";
     return NextResponse.json(
       {
-        error: isMissingTables
-          ? "Database tables missing. Run `npm run db:push` against the Neon DATABASE_URL and redeploy."
-          : isMissingDb
-            ? "Database is not configured. Set DATABASE_URL in Vercel and redeploy."
-            : "Authentication service temporarily unavailable. Please try again.",
+        message: reply,
+        error: reply,
         code: isMissingTables ? "MISSING_TABLES" : isMissingDb ? "MISSING_DATABASE_URL" : "AUTH_ERROR",
         details: process.env.NODE_ENV !== "production" ? message.slice(0, 500) : undefined,
       },

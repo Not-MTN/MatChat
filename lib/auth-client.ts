@@ -179,3 +179,51 @@ export async function resendVerificationEmail(email: string): Promise<AuthFlowRe
     return toResult(err);
   }
 }
+
+/**
+ * Turn an auth failure into something a person can act on.
+ *
+ * ── WHY THIS EXISTS ─────────────────────────────────────────────────────────
+ * The sign-in and sign-up screens used to show `error.message || "Login
+ * failed"`. Better Auth's own errors carry a `message`, so that worked — but the
+ * wrapper around it (app/api/auth/[...all]/route.ts) can also answer with a
+ * deployment problem, and those bodies were shaped `{ error, code }`. The client
+ * reads `message`, found none, and rendered a generic failure: on a deployment
+ * with no database, or one refusing the address the browser was on, the user saw
+ * "Login failed" and the operator had nothing to go on. That is how "login does
+ * not work" stays a mystery for an hour when the fix is one environment
+ * variable.
+ *
+ * So: known codes get a sentence that names the cause and the remedy, anything
+ * else falls through to the server's own words.
+ */
+export function describeAuthError(err: unknown, fallback = "Something went wrong. Please try again."): string {
+  const e = err as {
+    message?: string;
+    status?: number;
+    code?: string;
+    body?: { message?: string; error?: string; code?: string };
+  };
+  const code = e?.code ?? e?.body?.code ?? "";
+  const serverSaid =
+    e?.message || e?.body?.message || e?.body?.error || "";
+
+  switch (code) {
+    case "INVALID_ORIGIN":
+      return "This deployment refused the request because of the address this page was opened from. The server needs this site's URL in BETTER_AUTH_URL (or NEXT_PUBLIC_SITE_URL).";
+    case "MISSING_DATABASE_URL":
+      return "The server has no database configured, so accounts cannot be used. Set DATABASE_URL and redeploy.";
+    case "MISSING_TABLES":
+      return "The server's database is missing its tables. Run the migrations (`npm run db:push`) and redeploy.";
+    case "RATE_LIMIT_UNAVAILABLE":
+      return "The server cannot reach its database right now, so signing in is temporarily blocked. Please try again shortly.";
+    case "RATE_LIMIT_EXCEEDED":
+      return "Too many attempts. Wait a minute and try again.";
+    default:
+      break;
+  }
+  if (e?.status === 429) return "Too many attempts. Wait a minute and try again.";
+  // The server's own sentence, when it sent one. Longer than a UI wants is still
+  // better than a generic line that hides a configuration error.
+  return serverSaid ? serverSaid.slice(0, 240) : fallback;
+}

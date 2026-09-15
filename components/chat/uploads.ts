@@ -32,6 +32,14 @@ export interface UploadOptions {
   duration?: number | null;
   onProgress?: (fraction: number) => void;
   chatId?: string | null;
+  /**
+   * Address this upload to the song-catalog store (new catalog audio and
+   * cover art). The server re-checks the caller's capability and the kind
+   * before minting a key — asking without the music.catalog right is refused,
+   * and with the store unconfigured the bytes land in the primary chain.
+   * Chat media never sets this.
+   */
+  store?: "songs";
 }
 
 type InitResponse = {
@@ -95,6 +103,7 @@ async function startUpload(file: File, opts: UploadOptions): Promise<InitRespons
       type: file.type || null,
       filename: file.name.slice(0, 255),
       chatId: opts.chatId ?? null,
+      ...(opts.store ? { store: opts.store } : {}),
     }),
   });
   const json = (await res.json().catch(() => null)) as (InitResponse & { error?: string }) | null;
@@ -227,6 +236,7 @@ function uploadViaProxy(file: File, opts: UploadOptions & { intentId?: string | 
     const body = new FormData();
     body.append("file", file);
     if (opts.kind) body.append("kind", opts.kind);
+    if (opts.store) body.append("store", opts.store);
     if (opts.intentId) body.append("intentId", opts.intentId);
     if (opts.width != null) body.append("width", String(opts.width));
     if (opts.height != null) body.append("height", String(opts.height));

@@ -769,6 +769,9 @@ async function main() {
     delete process.env.BLOB_ACCESS;
     delete process.env.BLOB_STORE_ID;
     delete process.env.BLOB_API_URL;
+    delete process.env.SONGS_BLOB_READ_WRITE_TOKEN;
+    delete process.env.SONGS_BLOB_ACCESS;
+    delete process.env.SONGS_BLOB_STORE_ID;
     delete process.env.VERCEL;
     delete process.env.STORAGE_UPLOAD_DIR;
     storage.__resetStorageCache();
@@ -1146,6 +1149,142 @@ async function main() {
       storage.safeServingType("audio/mpeg").inline === true,
     "real media still plays inline"
   );
+
+  /*
+   * ── The second store: songs ─────────────────────────────────────────────
+   * New catalog audio + covers may live in a second Vercel Blob store so the
+   * original one stops growing. The rule under test: a key's first segment
+   * names its store. "songs/…" keys are minted, written, read, deleted and
+   * URL-minted against the SONGS token; every other key takes exactly the
+   * chain it always did, and never sees the songs token.
+   */
+  resetBackendCache();
+  process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
+  process.env.SONGS_BLOB_READ_WRITE_TOKEN = "vercel_songs_rw_test";
+  process.env.BLOB_ACCESS = "private";
+  process.env.SONGS_BLOB_ACCESS = "private";
+
+  const uploaderForKeys = "11111111-2222-4333-8444-555555555555";
+  const songsAudioKey = storage.newObjectKey("audio/mpeg", "audio", uploaderForKeys, "songs");
+  check(
+    songsAudioKey.startsWith("songs/audio/") &&
+      songsAudioKey.length < 300,
+    "a songs-store key is minted under the songs/ prefix, in catalog-row shape",
+    songsAudioKey
+  );
+  check(
+    storage.objectKeyUploader(songsAudioKey) === uploaderForKeys,
+    "…and still encodes its uploader, so the uploader-only read rule reaches it"
+  );
+  check(
+    storage.objectUrl(songsAudioKey) === `/api/files/${encodeURIComponent(songsAudioKey)}`,
+    "a private songs store is served through the app route, never guessed public"
+  );
+  process.env.SONGS_BLOB_ACCESS = "public";
+  check(
+    storage.objectUrl(songsAudioKey) === `https://blob.vercel-storage.com/${songsAudioKey}`,
+    "…and a songs store the operator declared public keeps its direct URL"
+  );
+  delete process.env.SONGS_BLOB_ACCESS;
+  const plainPhotoKey = "attachments/photo/x.png";
+  check(
+    storage.objectUrl(plainPhotoKey) === `/api/files/${encodeURIComponent(plainPhotoKey)}`,
+    "…while a primary key is judged on the ORIGINAL store's mode, not the songs store's"
+  );
+  check(
+    storage.newObjectKey("audio/mpeg", "audio", uploaderForKeys).startsWith("attachments/audio/"),
+    "a key minted without a store target still lands under attachments/ (chat + legacy shape)"
+  );
+
+  // Writes and reads route by the key: the songs token authenticates only
+  // songs/ keys, the primary token only attachments/ keys.
+  const songsPutCalls: { pathname: string; token: string }[] = [];
+  const songsGetCalls: { pathname: string; token: string }[] = [];
+  const twoStoreStub: BlobStub = {
+    put: async (pathname, _body, options) => {
+      songsPutCalls.push({ pathname, token: String(options?.token) });
+      return {
+        url: `https://stub.private.blob.vercel-storage.com/${pathname}`,
+        downloadUrl: "",
+        pathname,
+        contentType: "application/octet-stream",
+        contentDisposition: "inline",
+        etag: '"stub"',
+      };
+    },
+    get: async (pathname, options) => {
+      songsGetCalls.push({ pathname, token: String(options?.token) });
+      return {
+        statusCode: 200,
+        stream: new Response(new Uint8Array([42, 43, 44])).body!,
+        headers: new Headers({ "content-type": "audio/mpeg" }),
+        blob: {
+          url: `https://stub.private.blob.vercel-storage.com/${pathname}`,
+          downloadUrl: "",
+          pathname,
+          contentDisposition: "inline",
+          cacheControl: "",
+          uploadedAt: new Date(),
+          etag: '"stub"',
+          contentType: "audio/mpeg",
+          size: 3,
+        },
+      };
+    },
+    del: async () => {},
+  };
+
+  resetBackendCache();
+  process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
+  process.env.SONGS_BLOB_READ_WRITE_TOKEN = "vercel_songs_rw_test";
+  process.env.BLOB_ACCESS = "private";
+  process.env.SONGS_BLOB_ACCESS = "private";
+  process.env.STORAGE_BACKEND = "blob"; // isolate the blob family: no local/db/s3 noise
+  storage.__setBlobSdk(twoStoreStub);
+  const songsBody = new Uint8Array([42, 43, 44]);
+  const songsWrite = await storage.putObject({
+    key: songsAudioKey,
+    body: songsBody,
+    contentType: "audio/mpeg",
+    store: "songs",
+  });
+  check(
+    songsPutCalls.length === 1 &&
+      songsPutCalls[0].pathname === songsAudioKey &&
+      songsPutCalls[0].token === "vercel_songs_rw_test",
+    "a songs-store write is authenticated with the SONGS token, against the songs key",
+    JSON.stringify(songsPutCalls)
+  );
+  check(
+    songsWrite.url === `/api/files/${encodeURIComponent(songsAudioKey)}`,
+    "…and a private songs upload is handed back an app-served URL, not an unauthenticatable one"
+  );
+  const songsRead = await storage.getObject(songsAudioKey);
+  check(
+    !!songsRead && Buffer.from(songsRead.body).equals(Buffer.from(songsBody)),
+    "the songs bytes are read back from the songs store"
+  );
+  check(
+    songsGetCalls.length === 1 && songsGetCalls[0].token === "vercel_songs_rw_test",
+    "…with the songs token, and no primary-store probe is wasted for a songs key"
+  );
+
+  const plainAudioKey = storage.newObjectKey("audio/mpeg", "audio", uploaderForKeys);
+  await storage.putObject({ key: plainAudioKey, body: songsBody, contentType: "audio/mpeg" });
+  check(
+    songsPutCalls.length === 2 &&
+      songsPutCalls[1].pathname === plainAudioKey &&
+      songsPutCalls[1].token === "vercel_blob_rw_test",
+    "a primary write uses the ORIGINAL token — the songs token is never used for attachments/ keys"
+  );
+  const plainRead = await storage.getObject(plainAudioKey);
+  check(
+    !!plainRead &&
+      songsGetCalls.length === 2 &&
+      songsGetCalls[1].token === "vercel_blob_rw_test",
+    "…and a primary read is answered with the original token, byte for byte"
+  );
+  storage.__setBlobSdk(null);
 
   for (const key of Object.keys(process.env)) if (!(key in prevEnv)) delete process.env[key];
   for (const [k, v] of Object.entries(prevEnv)) process.env[k] = v;
@@ -9395,6 +9534,109 @@ async function main() {
         healed.ok ? "" : healed.reason
       );
 
+      // ── the songs store: opt-in per upload, gated by the catalog capability
+      // The second Blob store takes NEW catalog audio + covers. The gate that
+      // keeps it a second store — and not a third address for chat media — is
+      // server-side and session-derived: a member who names "songs" is refused,
+      // and even a curator may only send the two kinds a song can hold.
+      let memberStoreErr: unknown = null;
+      try {
+        await uploads.beginUpload({
+          db,
+          userId: aliceId!,
+          kind: "audio",
+          declaredType: "audio/mpeg",
+          store: "songs",
+        });
+      } catch (err) {
+        memberStoreErr = err;
+      }
+      check(
+        memberStoreErr instanceof uploads.UploadError && memberStoreErr.status === 403,
+        "a member without the music.catalog capability is refused the songs store (403), not handed a songs key",
+        String(memberStoreErr)
+      );
+
+      const [storeCurator] = await db
+        .insert(schema.users)
+        .values({ email: "songs_store_curator@example.com", username: "songs_store_curator", platformRole: "curator" } as any)
+        .returning({ id: schema.users.id });
+
+      let curatorKindErr: unknown = null;
+      try {
+        await uploads.beginUpload({
+          db,
+          userId: storeCurator.id,
+          kind: "video",
+          declaredType: "video/mp4",
+          store: "songs",
+        });
+      } catch (err) {
+        curatorKindErr = err;
+      }
+      check(
+        curatorKindErr instanceof uploads.UploadError && curatorKindErr.status === 400,
+        "…and even a curator cannot put non-catalog content (a video) in the songs store (400)",
+        String(curatorKindErr)
+      );
+
+      // Store unconfigured (the dev/demo shape): a catalog upload degrades to
+      // the primary chain instead of pointing at an address nobody serves.
+      const curatorFallback = await uploads.beginUpload({
+        db,
+        userId: storeCurator.id,
+        kind: "audio",
+        declaredType: "audio/mpeg",
+        store: "songs",
+      });
+      check(
+        !curatorFallback.grant.objectKey.startsWith("songs/"),
+        "with the songs store unconfigured the bytes fall back to the primary chain, not a dead address",
+        curatorFallback.grant.objectKey
+      );
+
+      // Store configured: the key is minted under the songs prefix and the
+      // intent row says so — the music route and the cleanup sweep both route
+      // by exactly this.
+      setEnv24b("SONGS_BLOB_READ_WRITE_TOKEN", "vercel_songs_rw_test");
+      __resetStorageCache();
+      const curatorSongs = await uploads.beginUpload({
+        db,
+        userId: storeCurator.id,
+        kind: "audio",
+        declaredType: "audio/mpeg",
+        store: "songs",
+      });
+      check(
+        curatorSongs.grant.objectKey.startsWith("songs/audio/"),
+        "…and with it configured the key is minted under the songs prefix, where the music route looks first",
+        curatorSongs.grant.objectKey
+      );
+      const [curatorSongsIntent] = await db
+        .select()
+        .from(schema.uploadIntents)
+        .where(eq(schema.uploadIntents.id, curatorSongs.grant.intentId));
+      check(
+        curatorSongsIntent?.storage === "songs",
+        "the intent row records the songs store, so completion and the sweep read from the right place",
+        curatorSongsIntent?.storage
+      );
+      // A proxied completion with the same key keeps the songs address — a
+      // retried upload must not silently re-home the bytes.
+      const curatorSongsTarget = await uploads.proxiedUploadTarget({
+        db,
+        userId: storeCurator.id,
+        intentId: curatorSongs.grant.intentId,
+        contentType: "audio/mpeg",
+        effKind: "audio",
+        size: 1024,
+      });
+      check(
+        curatorSongsTarget.ok && curatorSongsTarget.key === curatorSongs.grant.objectKey,
+        "a proxied song upload lands at the intent's songs key — the prefix survives the whole flow",
+        curatorSongsTarget.ok ? curatorSongsTarget.key : curatorSongsTarget.error
+      );
+
       // ── the route is wired to the shared resolver, not a private copy ────
       // The harness cannot invoke a Next route handler, so this one is a
       // source-level assertion (the same trick section 14 uses for the
@@ -9407,6 +9649,238 @@ async function main() {
       );
     } finally {
       for (const [k, v] of Object.entries(savedEnv24b)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      __resetStorageCache();
+    }
+  }
+
+  // ══ 24c. CATALOG RETENTION: the song row is the attachment ═════════════════
+  // A catalog song's bytes were deleted by the cleanup sweep a day after the
+  // song was added: the upload intent stayed `completed` forever (only message
+  // sending marks intents attached), and `sweepUploadIntents` deletes
+  // completed-and-unattached uploads past their 24h TTL. The fix marks the
+  // audio AND artwork intents attached the moment the song row commits — and
+  // only then, so a failed insert leaves its uploads cleanup-eligible.
+  section("24c. Catalog uploads are attached the moment the song row lands");
+  {
+    const { __resetStorageCache, objectUrl } = await import("../lib/storage");
+    const uploads = await import("../lib/uploads");
+    const catalog = await import("../lib/music/catalog");
+    const jobs = await import("../lib/jobs");
+
+    // The 24b shape: proxied (db) backend plus a configured songs store, so
+    // both stores' keys can be minted and completed without a network store.
+    const savedEnv24c: Record<string, string | undefined> = {};
+    const setEnv24c = (name: string, value: string) => {
+      savedEnv24c[name] = process.env[name];
+      process.env[name] = value;
+    };
+    setEnv24c("STORAGE_BACKEND", "db");
+    setEnv24c("SONGS_BLOB_READ_WRITE_TOKEN", "vercel_songs_rw_test");
+    __resetStorageCache();
+
+    const [retCurator] = await db
+      .insert(schema.users)
+      .values({ email: "retention_curator@example.com", username: "retention_curator", platformRole: "curator" } as any)
+      .returning({ id: schema.users.id });
+
+    /** init + complete an upload exactly the way the proxied route does. */
+    const completeOne = async (kind: "audio" | "photo", store?: "songs") => {
+      const b = await uploads.beginUpload({
+        db,
+        userId: retCurator.id,
+        kind,
+        declaredType: kind === "audio" ? "audio/mpeg" : "image/jpeg",
+        declaredSize: 1024,
+        ...(store ? { store } : {}),
+      });
+      await uploads.recordProxiedUpload({
+        db,
+        intentId: b.grant.intentId,
+        userId: retCurator.id,
+        objectKey: b.grant.objectKey,
+        maxSize: b.maxBytes,
+        contentType: kind === "audio" ? "audio/mpeg" : "image/jpeg",
+        size: 1024,
+      });
+      return { key: b.grant.objectKey, intentId: b.grant.intentId };
+    };
+    const intentRow = async (intentId: string) =>
+      (await db.select().from(schema.uploadIntents).where(eq(schema.uploadIntents.id, intentId)))[0];
+
+    try {
+      // ── a song whose bytes live in the SONGS store ─────────────────────────
+      const songsAudio = await completeOne("audio", "songs");
+      const songsArt = await completeOne("photo", "songs");
+      check(songsAudio.key.startsWith("songs/audio/") && songsArt.key.startsWith("songs/photo/"),
+        "harness: the uploads minted songs-store keys", `${songsAudio.key} / ${songsArt.key}`);
+      const [va, vb] = await Promise.all([
+        catalog.verifyCatalogUpload(db, songsAudio.key, "audio"),
+        catalog.verifyCatalogUpload(db, songsArt.key, "image"),
+      ]);
+      check(va.ok && vb.ok, "both uploads pass the catalog verification the route requires");
+
+      const songA = await catalog.createSong(db, retCurator.id, {
+        title: "Retention Songs Song",
+        artist: "Retention Test",
+        album: "Retention Songs Album",
+        audioUrl: objectUrl(songsAudio.key),
+        artworkUrl: objectUrl(songsArt.key),
+        audioKey: songsAudio.key,
+        artworkKey: songsArt.key,
+        audioMime: "audio/mpeg",
+      });
+      check(!!songA.id, "the song row is created");
+      check(
+        (await intentRow(songsAudio.intentId))?.status === "attached",
+        "the AUDIO upload intent is attached the moment the song row commits — the sweep's 24h clock stops",
+        (await intentRow(songsAudio.intentId))?.status
+      );
+      check(
+        (await intentRow(songsArt.intentId))?.status === "attached",
+        "…and so is the ARTWORK intent — both keys of a songs-store song",
+        (await intentRow(songsArt.intentId))?.status
+      );
+
+      // ── a song whose bytes live in the ORIGINAL store ─────────────────────
+      const primAudio = await completeOne("audio");
+      const primArt = await completeOne("photo");
+      check(primAudio.key.startsWith("attachments/audio/") && primArt.key.startsWith("attachments/photo/"),
+        "harness: the uploads minted primary-store keys", `${primAudio.key} / ${primArt.key}`);
+      const songB = await catalog.createSong(db, retCurator.id, {
+        title: "Retention Primary Song",
+        artist: "Retention Test",
+        album: "Retention Primary Album",
+        audioUrl: objectUrl(primAudio.key),
+        artworkUrl: objectUrl(primArt.key),
+        audioKey: primAudio.key,
+        artworkKey: primArt.key,
+        audioMime: "audio/mpeg",
+      });
+      check(!!songB.id, "the primary-store song row is created");
+      check(
+        (await intentRow(primAudio.intentId))?.status === "attached",
+        "the fix is store-agnostic: an attachments/-store audio intent is attached too"
+      );
+      check(
+        (await intentRow(primArt.intentId))?.status === "attached",
+        "…and so is its attachments/-store cover intent"
+      );
+
+      // ── a completed upload that never became a song is still garbage ─────
+      const neverAttached = await completeOne("audio", "songs");
+      check(
+        (await intentRow(neverAttached.intentId))?.status === "completed",
+        "an upload nobody attached stays completed — the fix does not pre-mark anything"
+      );
+
+      // ── a FAILED catalog insert must leave its uploads cleanup-eligible ──
+      const failedArt = await completeOne("photo");
+      let insertFailed: unknown = null;
+      try {
+        await catalog.createSong(db, retCurator.id, {
+          title: "   ", // rejected by the data-layer validation, before the insert
+          artist: "Retention Test",
+          album: "Should Not Exist",
+          audioUrl: objectUrl(primAudio.key),
+          artworkUrl: objectUrl(failedArt.key),
+          audioKey: primAudio.key,
+          artworkKey: failedArt.key,
+        });
+      } catch (err) {
+        insertFailed = err;
+      }
+      check(insertFailed instanceof Error, "a bad catalog insert throws exactly as before the fix", String(insertFailed));
+      const failedRow = await intentRow(failedArt.intentId);
+      check(
+        failedRow?.status === "completed" && failedRow?.attachedAt === null,
+        "…and the upload it referenced is NOT marked attached — a song that never exists keeps its upload sweepable",
+        failedRow?.status
+      );
+      check(
+        (await catalog.catalogKeysExist(db, [failedArt.key])).size === 0,
+        "…and no catalog row references the failed song's artwork key"
+      );
+
+      // ── the sweep, a day after all of this ────────────────────────────────
+      // sweepUploadIntents takes `now`: run it 25 hours out — past the 24h
+      // completed-TTL — so every expired unattached row is in the kill zone.
+      const future = new Date(Date.now() + 25 * 3600_000);
+      const swept = await jobs.sweepUploadIntents(db, future);
+      check(
+        (await catalog.catalogKeysExist(db, [songsAudio.key, songsArt.key, primAudio.key, primArt.key])).size === 4,
+        "harness: both songs still reference all four objects"
+      );
+      check(
+        (await intentRow(songsAudio.intentId))?.status === "attached",
+        "24h+ later the SONGS-store song's audio intent survives the sweep (attached rows are outside its reach)"
+      );
+      check(
+        (await intentRow(songsArt.intentId))?.status === "attached",
+        "…and its cover intent"
+      );
+      check(
+        (await intentRow(primAudio.intentId))?.status === "attached",
+        "…and the ORIGINAL-store song's audio intent survives the same sweep"
+      );
+      check(
+        (await intentRow(primArt.intentId))?.status === "attached",
+        "…and its cover intent — catalog retention now matches the chat retention it used to lack"
+      );
+      check(
+        (await intentRow(neverAttached.intentId)) === undefined,
+        "an unattached completed upload past its TTL is still collected — retention for genuinely orphaned files is unchanged",
+        JSON.stringify(swept)
+      );
+      check(
+        (await intentRow(failedArt.intentId)) === undefined,
+        "…and so is the failed insert's upload — nothing the sweep should not touch was protected"
+      );
+      check(
+        swept["uploads.rows-removed"] >= 2,
+        "the sweep still deletes the rows it is meant to delete",
+        JSON.stringify(swept)
+      );
+
+      // ── the orphan sweep (db backend) must not eat catalog bytes either ──
+      // Second latent gap: on the Postgres backend the bytes live in
+      // file_objects, and sweepOrphanObjects asked only attachments + live
+      // intents. A catalog song is never an attachment, and its attached
+      // intent stops being "live" once the TTL passes — so without the catalog
+      // check the song's bytes would be collected here, long after the song
+      // was added.
+      const orphanKey = "attachments/photo/orphan-retention-24c.png";
+      // Bytes land in the Postgres store the way the db backend writes them —
+      // straight into file_objects (the harness's PGlite is the same database
+      // the sweep queries, so no storage client is involved), aged past the
+      // 15-minute grace at the door.
+      await db.insert(schema.fileObjects).values([
+        { key: songsAudio.key, contentType: "audio/mpeg", size: 3, data: Buffer.from([1, 2, 3]), createdAt: new Date(Date.now() - 16 * 60_000) },
+        { key: orphanKey, contentType: "image/png", size: 1, data: Buffer.from([9]), createdAt: new Date(Date.now() - 16 * 60_000) },
+      ]);
+      // Expire the song's audio intent so keysWithLiveIntent no longer shields
+      // its key: the catalog row must be what keeps the bytes.
+      await db
+        .update(schema.uploadIntents)
+        .set({ expiresAt: new Date(Date.now() - 1000) })
+        .where(eq(schema.uploadIntents.id, songsAudio.intentId));
+      const orphanSwept = await jobs.sweepOrphanObjects(db);
+      const [songObjLeft] = await db.select().from(schema.fileObjects).where(eq(schema.fileObjects.key, songsAudio.key));
+      const [orphanLeft] = await db.select().from(schema.fileObjects).where(eq(schema.fileObjects.key, orphanKey));
+      check(
+        !!songObjLeft,
+        "the orphan sweep does NOT collect a catalog song's bytes with its intent expired — only the song row holds them",
+        JSON.stringify(orphanSwept)
+      );
+      check(
+        orphanLeft === undefined,
+        "…while a genuine orphan (no attachment, no live intent, no song) is still collected — the sweep is not disabled",
+        JSON.stringify(orphanSwept)
+      );
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv24c)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       }

@@ -34,6 +34,11 @@ const MIN_LIKELY_TOO_LARGE = 4 * 1024 * 1024;
  * Form fields:
  *   • file     – the binary (required)
  *   • kind     – optional override: photo|video|audio|document|voice|video_message|avatar
+ *   • store    – optional: "songs" addresses the bytes to the second Vercel
+ *                Blob store. A REQUEST, not a grant: proxiedUploadTarget
+ *                re-checks the caller's music.catalog capability and the kind
+ *                before minting a key, and degrades to the primary chain when
+ *                the songs store is not configured.
  *   • width/height/duration – optional intrinsic media metadata (ms for duration)
  *
  * Authorization is required; the caller must be a signed-in participant of the
@@ -87,6 +92,11 @@ export async function POST(req: NextRequest) {
 
   const kindRaw = typeof form.get("kind") === "string" ? (form.get("kind") as string) : "";
   const kind = UPLOAD_KINDS.includes(kindRaw) ? (kindRaw as UploadKind) : undefined;
+
+  // "songs" is the only store a client may name; anything else is ignored so a
+  // stale or hostile value degrades to the primary chain rather than 400ing.
+  const storeRaw = typeof form.get("store") === "string" ? (form.get("store") as string) : "";
+  const store = storeRaw === "songs" ? ("songs" as const) : null;
 
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (bytes.byteLength === 0) {
@@ -164,6 +174,7 @@ export async function POST(req: NextRequest) {
     contentType,
     effKind,
     size: bytes.byteLength,
+    store,
   });
   if (!target.ok) {
     return NextResponse.json({ error: target.error, code: target.code }, { status: target.status });

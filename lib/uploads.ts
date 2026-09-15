@@ -12,6 +12,9 @@ import {
   maxObjectBytes,
   newObjectKey,
   objectUrl,
+  songsBlobConfigured,
+  storeForKey,
+  type BlobStoreId,
   type StorageBackend,
 } from "./storage";
 import {
@@ -22,6 +25,7 @@ import {
   statStoredObject,
   type PresignedUpload,
 } from "./upload-direct";
+import { hasCapability } from "./permissions";
 import { logger } from "./log";
 
 /**
@@ -108,6 +112,49 @@ export class UploadError extends Error {
   }
 }
 
+/** The only kinds the songs store may ever hold — the catalog's two slots. */
+const SONGS_STORE_KINDS: AttachmentKind[] = ["audio", "photo"];
+
+/**
+ * Authorize and resolve the store an upload's bytes should be addressed to.
+ *
+ * The songs store is opt-in PER UPLOAD and the decision is made HERE, on the
+ * server, from the session — never from a key the client names:
+ *
+ *   • Only a caller holding the `music.catalog` capability (the same one the
+ *     catalog write route enforces) may address bytes there. A member who
+ *     asks for "songs" is refused, because a chat attachment that landed in
+ *     the songs store would sit behind a different ACL than the read path of
+ *     the message it is attached to.
+ *   • Only the two kinds a catalog song can hold (audio, cover image).
+ *
+ * When the songs store is not configured (dev/demo, or a deployment that has
+ * not connected it yet) the target degrades to the primary chain — the same
+ * "works everywhere" rule the rest of the upload path follows — so a catalog
+ * upload still lands somewhere the music route can play it.
+ */
+export async function authorizeUploadStore(params: {
+  db: Db;
+  userId: string;
+  kind: AttachmentKind;
+  requested: BlobStoreId | null;
+}): Promise<BlobStoreId> {
+  if (params.requested !== "songs") return "primary";
+  if (!SONGS_STORE_KINDS.includes(params.kind)) {
+    throw new UploadError(400, "Only audio and cover-image uploads can target the songs store", "bad_store_kind");
+  }
+  if (!(await hasCapability(params.db, params.userId, "music.catalog"))) {
+    throw new UploadError(403, "You can't upload to the songs store", "store_forbidden");
+  }
+  if (!songsBlobConfigured()) {
+    logger.warn("upload targeted the songs store, which is not configured — using the primary chain", {
+      code: "songs_store_fallback",
+    });
+    return "primary";
+  }
+  return "songs";
+}
+
 /**
  * The declared (client-claimed) type is only ever a *hint*: it refines a sniff
  * that is genuinely ambiguous and labels formats without a magic number. The
@@ -192,11 +239,24 @@ export async function beginUpload(params: {
   declaredSize?: number | null;
   declaredType?: string | null;
   chatId?: string | null;
+  /**
+   * Address this upload to the songs store instead of the primary chain.
+   * Re-checked server-side by authorizeUploadStore — a client that names it
+   * without the music.catalog capability is refused, never granted a key.
+   */
+  store?: BlobStoreId | null;
 }): Promise<{ intent: UploadIntentRow; grant: UploadGrant; maxBytes: number }> {
   const { db, userId, kind } = params;
 
+  // Store first: the capability + kind gate decides the ceiling and the key
+  // prefix, and it must run before any byte is allowed to move.
+  const store = await authorizeUploadStore({ db, userId, kind, requested: params.store ?? null });
+
   const declared = Number(params.declaredSize ?? 0);
-  const limit = await ceilingFor(kind);
+  // A songs-store object lives in a real object store, so the product ceiling
+  // stands on its own; the 4 MB Postgres cap applies only to the fallback
+  // chain, where the bytes actually land when no songs store is connected.
+  const limit = store === "songs" ? maxBytesFor(kind) : await ceilingFor(kind);
   if (Number.isFinite(declared) && declared > 0 && declared > limit) {
     throw new UploadError(
       413,
@@ -215,8 +275,9 @@ export async function beginUpload(params: {
 
   const contentType = (params.declaredType || "").split(";")[0].trim().toLowerCase();
   // The key extension follows the *kind*, matching the proxied route, so both
-  // paths produce keys of the same shape.
-  const objectKey = newObjectKey(contentType || "application/octet-stream", kind, userId);
+  // paths produce keys of the same shape — and the key's first segment names
+  // the store the bytes are addressed to (songs/ vs attachments/).
+  const objectKey = newObjectKey(contentType || "application/octet-stream", kind, userId, store);
 
   const now = Date.now();
   const [intent] = await db
@@ -228,7 +289,7 @@ export async function beginUpload(params: {
       maxSize: limit,
       expectedType: contentType || null,
       status: "pending",
-      storage: (await activeStorageName()),
+      storage: store === "songs" ? "songs" : (await activeStorageName()),
       expiresAt: new Date(now + PENDING_UPLOAD_TTL_MS),
       updatedAt: new Date(now),
     })
@@ -284,7 +345,10 @@ export async function completeUpload(params: {
     throw new UploadError(410, "This upload expired. Try again.", "expired");
   }
 
-  const backend = directUploadAvailable();
+  // Key-scoped on purpose: an intent whose key belongs to the songs store can
+  // only be verified when the songs store is tokenised, and a primary intent
+  // only when the original store is.
+  const backend = directUploadAvailable(intent.objectKey);
   if (!backend) {
     // Proxied backends verify bytes as they stream in (POST /api/uploads writes
     // the completed row itself); a completion call for them is a no-op lookup.
@@ -356,6 +420,10 @@ export type CompletedUpload = ReturnType<typeof metadataFor>;
 
 /**
  * Step 1½ — resolve WHERE a proxied upload's bytes must land.
+ *
+ * A reusable intent always wins over the requested store: the intent's key was
+ * minted (and gated) at init time, and re-routing its bytes somewhere else
+ * would split one upload across two addresses.
  */
 export async function proxiedUploadTarget(params: {
   db: Db;
@@ -364,12 +432,24 @@ export async function proxiedUploadTarget(params: {
   contentType: string;
   effKind: AttachmentKind;
   size: number;
+  /** Address a fresh key to the songs store (same server-side gate as init). */
+  store?: BlobStoreId | null;
 }): Promise<
   | { ok: true; key: string; limit: number; intentId: string | null }
   | { ok: false; status: number; error: string; code: string }
 > {
   const intent = await reusableProxiedIntent(params.db, params.userId, params.intentId);
-  const limit = intent ? intent.maxSize : await maxObjectBytes(maxBytesFor(params.effKind));
+  const store = await authorizeUploadStore({
+    db: params.db,
+    userId: params.userId,
+    kind: params.effKind,
+    requested: params.store ?? null,
+  });
+  const limit = intent
+    ? intent.maxSize
+    : store === "songs"
+      ? maxBytesFor(params.effKind)
+      : await maxObjectBytes(maxBytesFor(params.effKind));
   if (params.size > limit) {
     return {
       ok: false,
@@ -392,7 +472,7 @@ export async function proxiedUploadTarget(params: {
   }
   return {
     ok: true,
-    key: newObjectKey(params.contentType, params.effKind, params.userId),
+    key: newObjectKey(params.contentType, params.effKind, params.userId, store),
     limit,
     intentId: null,
   };
@@ -435,7 +515,7 @@ function metadataFor(intent: UploadIntentRow, contentType: string) {
 }
 
 function intentKind(intent: UploadIntentRow): AttachmentKind {
-  const m = /^attachments\/([a-z_]+)\//.exec(intent.objectKey);
+  const m = /^(?:attachments|songs)\/([a-z_]+)\//.exec(intent.objectKey);
   const found = m ? (UPLOAD_KINDS as readonly string[]).find((k) => k === m[1]) : undefined;
   return (found as AttachmentKind | undefined) ?? "document";
 }
@@ -472,6 +552,9 @@ export async function recordProxiedUpload(params: {
       .returning({ id: uploadIntents.id });
     if (completed.length > 0) return;
   }
+  // The key itself is the authority on which store the bytes were addressed
+  // to — the proxied route writes with the intent's key and no store argument,
+  // so a songs key must still record "songs" here, not the primary backend.
   await db
     .insert(uploadIntents)
     .values({
@@ -483,7 +566,7 @@ export async function recordProxiedUpload(params: {
       status: "completed",
       actualSize: params.size,
       detectedType: params.contentType,
-      storage: await activeStorageName(),
+      storage: storeForKey(params.objectKey) === "songs" ? "songs" : (await activeStorageName()),
       expiresAt: new Date(now.getTime() + COMPLETED_UPLOAD_TTL_MS),
       updatedAt: now,
     })
@@ -561,6 +644,29 @@ export async function markIntentsAttached(db: Db, userId: string, keys: string[]
         inArray(uploadIntents.status, ["completed", "attached"])
       )
     );
+}
+
+/**
+ * The catalog's version of `markIntentsAttached`: a song row now references
+ * these objects, so their 24-hour "completed, never attached" TTL must stop
+ * counting — otherwise the cleanup sweep would delete a live catalog song's
+ * bytes a day after it was added.
+ *
+ * Key-scoped rather than user-scoped, on purpose: `verifyCatalogUpload` is
+ * key-scoped (one staff member may attach a completed upload another staff
+ * member made), and `upload_intents.object_key` is UNIQUE, so a key names
+ * exactly the row that may be flipped. The status guard matches
+ * `markIntentsAttached` — only `completed`/`attached` rows are touched; a
+ * pending or failed upload can never be promoted into "attached" here.
+ */
+export async function markCatalogUploadsAttached(db: Db, keys: string[]): Promise<void> {
+  const unique = Array.from(new Set(keys.filter((k): k is string => !!k)));
+  if (unique.length === 0) return;
+  const now = new Date();
+  await db
+    .update(uploadIntents)
+    .set({ status: "attached", attachedAt: now, updatedAt: now })
+    .where(and(inArray(uploadIntents.objectKey, unique), inArray(uploadIntents.status, ["completed", "attached"])));
 }
 
 export async function assertAttachmentsReferenceable(

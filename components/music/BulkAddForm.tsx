@@ -85,7 +85,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
     try {
       let toUpload: File = file;
       try { const c = await compressImage(file, { maxEdge: 1024, quality: 0.85 }); if (c.size < file.size) toUpload = c; } catch {}
-      const meta = await uploadFile(toUpload, { kind: "photo", onProgress: (f) => { if (seq === coverSeq.current) setCoverProg(f); } });
+      const meta = await uploadFile(toUpload, { kind: "photo", store: "songs", onProgress: (f) => { if (seq === coverSeq.current) setCoverProg(f); } });
       if (seq !== coverSeq.current) return;
       setCover({ file: toUpload, key: meta.key, url: meta.url, mime: meta.mimeType, meta });
       setCoverProg(null);
@@ -114,7 +114,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
         const chunk = toUpload.slice(i, i + CONC);
         await Promise.all(chunk.map(async (it) => {
           try {
-            const meta = await uploadFile(it.file, { kind: "audio", onProgress: (f) => updateItem(it.id, { progress: f }) });
+            const meta = await uploadFile(it.file, { kind: "audio", store: "songs", onProgress: (f) => updateItem(it.id, { progress: f }) });
             uploadedMap.set(it.id, { key: meta.key, url: meta.url, mime: meta.mimeType });
             updateItem(it.id, { status: "uploaded", progress: 1, key: meta.key, url: meta.url, mime: meta.mimeType });
           } catch (e) {

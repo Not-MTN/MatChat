@@ -123,6 +123,8 @@ export async function GET(req: NextRequest) {
         backendHint: process.env.STORAGE_BACKEND ?? "auto",
         s3: !!(process.env.STORAGE_BUCKET && process.env.STORAGE_ACCESS_KEY_ID),
         blob: !!process.env.BLOB_READ_WRITE_TOKEN,
+        // Presence only, like `blob` above — never the token value.
+        songsBlob: !!process.env.SONGS_BLOB_READ_WRITE_TOKEN,
       },
       // Per-instance counters, in-process only (see lib/log.ts): two calls to this
       // route on two instances are not a sum, and they reset on every deploy. That

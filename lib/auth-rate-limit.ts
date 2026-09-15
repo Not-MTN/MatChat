@@ -7,6 +7,7 @@ import {
   consume,
   limiterUnavailable,
   tooManyRequests,
+  type CounterFailure,
 } from "@/lib/rate-limit";
 import { logger } from "@/lib/log";
 
@@ -190,8 +191,12 @@ function decide(result: {
   allowed: boolean;
   retryAfterSeconds: number;
   unavailable?: boolean;
+  cause?: CounterFailure;
 }): NextResponse | null {
-  if (result.unavailable) return limiterUnavailable();
+  // The cause is passed on deliberately: on a misconfigured deployment this is
+  // the difference between the user seeing "temporarily unavailable" for ever
+  // and being told the database is not set up (see CounterFailure).
+  if (result.unavailable) return limiterUnavailable(result.cause);
   return result.allowed ? null : tooManyRequests(result.retryAfterSeconds);
 }
 

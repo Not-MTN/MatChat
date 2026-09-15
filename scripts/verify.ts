@@ -12852,6 +12852,259 @@ async function main() {
     );
   }
 
+  /* ══════════════════════════════════════════════════════════════════════════
+     49 · login: the preview origin is trusted, and a dead cookie cannot loop
+     ══════════════════════════════════════════════════════════════════════════
+     Two defects that both read as "login does not work" while the auth code
+     itself was perfectly healthy, and neither of which any existing check could
+     see:
+
+       • `trustedOrigins` knew localhost and nothing else, so the sandbox
+         preview (https://<port>-<id>.e2b.app) rendered the login page and then
+         had every sign-in refused with 403 `Invalid origin`. Every e2e script
+         signs in as http://127.0.0.1:3000, which *was* on the list — the suites
+         were green while the one surface a preview exists to demonstrate was
+         unusable.
+       • proxy.ts sends anyone carrying a session cookie away from /login, while
+         app/(app)/layout.tsx is what actually validates that cookie. When the
+         two disagree — expired, revoked on another device, signed with a key
+         this process no longer has (every dev restart: the secret is
+         per-process), or left over from a reseeded database — they traded the
+         browser back and forth until ERR_TOO_MANY_REDIRECTS, and the login form
+         that could fix it was the one page that could not be reached.
+
+     Checked at both levels: the real auth instance answers the origin question,
+     the real proxy function answers the redirect one.
+  */
+  section("49 · login: the preview origin is trusted, and a dead cookie cannot loop");
+  {
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    const { PREVIEW_DEV_ORIGINS } = await import("../lib/dev-origins");
+    const { auth } = await import("../lib/auth");
+    const ctx = await auth.$context;
+    // Better Auth's own origin matcher — the exact function its request guard
+    // calls, so this cannot drift from what a browser POST is judged by.
+    // `allowRelativePaths: false` is what Better Auth itself passes for an
+    // origin check (relative paths are for callbackURLs, not origins).
+    const isTrusted = (origin: string) => ctx.isTrustedOrigin(origin, { allowRelativePaths: false });
+
+    // ── which origins may sign in ────────────────────────────────────────────
+    check(
+      PREVIEW_DEV_ORIGINS.includes("*.e2b.app"),
+      "the preview host pattern is declared once, in lib/dev-origins.ts",
+      PREVIEW_DEV_ORIGINS.join(", ")
+    );
+    check(
+      isTrusted("https://3000-abcdefghijklmnop.e2b.app") === true,
+      "the real auth config trusts a preview origin — the browser reaches the form from https://<port>-<id>.e2b.app"
+    );
+    check(
+      isTrusted("https://evil.example") === false &&
+        isTrusted("https://e2b.app.evil.example") === false &&
+        isTrusted("https://e2b.app") === false,
+      "…without trusting a stranger: a wildcard subdomain is not a blank cheque"
+    );
+    check(
+      isTrusted("http://localhost:3000") === true && isTrusted("http://127.0.0.1:3000") === true,
+      "localhost and the loopback origin the e2e suites use are still trusted"
+    );
+    check(
+      /allowedDevOrigins: \[\.\.\.PREVIEW_DEV_ORIGINS/.test(read("next.config.ts")) &&
+        /urls\.push\(\.\.\.PREVIEW_DEV_ORIGINS\)/.test(read("lib/auth.ts")),
+      "next.config.ts and lib/auth.ts read that ONE list — the split that produced the 403 cannot come back"
+    );
+
+    const { NextRequest } = await import("next/server");
+
+    // ── the deployment's OWN address is trusted, whatever it is ─────────────
+    // The other half of "login does not work in the product": trustedOrigins was
+    // configuration-only, so a deployment served from an address nobody listed
+    // answered every page and refused every credential POST with 403. A request
+    // whose Origin is the host it was addressed to is same-origin by
+    // definition, and that is what these pin.
+    const { ownOrigins, requestHost } = await import("../lib/request-origin");
+    const hostReq = (host: string, extra: Record<string, string> = {}) =>
+      new NextRequest("http://internal:3000/api/auth/sign-in/email", { headers: { host, ...extra } });
+
+    check(
+      ownOrigins(hostReq("chat.product.example")).includes("https://chat.product.example"),
+      "the host this request was sent to is one of its own origins — a deployment on an unlisted address can still sign in",
+      ownOrigins(hostReq("chat.product.example")).join(", ")
+    );
+    check(
+      ownOrigins(hostReq("chat.example", { "x-forwarded-proto": "http" })).includes("https://chat.example"),
+      "…and the scheme is not taken from x-forwarded-proto, which describes the internal hop (https page, http hop)"
+    );
+    check(
+      ownOrigins(hostReq("our.example", { "x-forwarded-host": "evil.example" })).every(
+        (origin) => !origin.includes("evil.example")
+      ),
+      "a forged X-Forwarded-Host grants nothing — that header is settable from a page, and this check is what it would bypass"
+    );
+    check(
+      requestHost(hostReq("first.example, second.example")) === "first.example",
+      "a comma-separated Host list resolves to the host the client addressed"
+    );
+    check(ownOrigins(new NextRequest("http://internal:3000/x")).length === 0, "a request with no Host header contributes no origins");
+
+    // …exercised through the real auth config, per request.
+    const trustFn = (auth.options as { trustedOrigins?: (request: Request) => Promise<string[]> }).trustedOrigins;
+    check(typeof trustFn === "function", "the auth config resolves trusted origins per request (Better Auth's function form)");
+    const resolvedForProduct = await trustFn!(hostReq("chat.product.example") as unknown as Request);
+    check(
+      Array.isArray(resolvedForProduct) && resolvedForProduct.includes("https://chat.product.example"),
+      "…so the origin check itself now accepts the deployment's own address"
+    );
+    check(
+      (await trustFn!(hostReq("our.example", { "x-forwarded-host": "evil.example" }) as unknown as Request)).every(
+        (origin: string) => !origin.includes("evil.example")
+      ),
+      "…and the same config still refuses a host smuggled in through a header"
+    );
+    check(
+      resolvedForProduct.includes("http://localhost:3000") || resolvedForProduct.includes("*.e2b.app"),
+      "…while the configured development origins remain in the list"
+    );
+
+    // ── a credential failure names its cause ─────────────────────────────────
+    // "Service temporarily unavailable" for a deployment with no database sends
+    // the operator hunting for a rate-limit outage that does not exist. The
+    // counter knows the difference; it now says so.
+    const { classifyCounterFailure, limiterUnavailable } = await import("../lib/rate-limit");
+    check(
+      classifyCounterFailure(new Error("[db] DATABASE_URL is not set, so no database client was created.")) ===
+        "database_missing",
+      "a counter that cannot run because there is no database is classified as exactly that"
+    );
+    check(
+      classifyCounterFailure(new Error('relation "rate_limits" does not exist')) === "schema_missing",
+      "…and a counter whose table is missing is classified as an unprovisioned schema"
+    );
+    // The catch-all is environment-aware on purpose: on a deployment with no
+    // DATABASE_URL at all, an unrecognised counter error is far more likely to
+    // be "there is no database" than "the database blipped". Pin both readings.
+    const savedDbUrl = process.env.DATABASE_URL;
+    const savedDemo = process.env.MATCHAT_DEMO;
+    const setEnv = (url: string | undefined, demo: string | undefined) => {
+      if (url === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = url;
+      if (demo === undefined) delete process.env.MATCHAT_DEMO;
+      else process.env.MATCHAT_DEMO = demo;
+    };
+    setEnv("postgres://user:pw@db.internal:5432/app", undefined);
+    check(
+      classifyCounterFailure(new Error("fetch failed")) === "unreachable",
+      "on a deployment that has a database, an unrecognised counter error stays a genuine outage"
+    );
+    setEnv(undefined, "1");
+    check(
+      classifyCounterFailure(new Error("fetch failed")) === "unreachable",
+      "…and a demo instance (PGlite, no DATABASE_URL) does not read a blip as a missing database"
+    );
+    setEnv(undefined, undefined);
+    check(
+      classifyCounterFailure(new Error("fetch failed")) === "database_missing",
+      "…while a deployment configured with no database at all reads it as exactly that"
+    );
+    setEnv(savedDbUrl, savedDemo);
+
+    const noDb = (await limiterUnavailable("database_missing").json()) as { message?: string; error?: string; code?: string };
+    check(
+      noDb.code === "MISSING_DATABASE_URL" && /DATABASE_URL/.test(noDb.message ?? ""),
+      "a deployment with no database is told so, not told to try again shortly",
+      noDb.code
+    );
+    check(
+      noDb.message === noDb.error,
+      "the body carries both keys the clients read (message for the UI, error for the scripts)"
+    );
+    check(
+      ((await limiterUnavailable().json()) as { code?: string }).code === "RATE_LIMIT_UNAVAILABLE",
+      "an actual counter outage keeps the generic answer"
+    );
+
+    // End to end: the real credential gate, against a counter that cannot run.
+    const { enforceAuthRateLimit } = await import("@/lib/auth-rate-limit");
+    const deadCounter = {
+      execute: async () => {
+        throw new Error("[db] DATABASE_URL is not set, so no database client was created.");
+      },
+    } as never;
+    const gateRes = await enforceAuthRateLimit(
+      new Request("http://x/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "newcomer@example.com", password: "x" }),
+      }),
+      deadCounter
+    );
+    const gateBody = (await gateRes?.json()) as { code?: string } | undefined;
+    check(
+      gateRes?.status === 503 && gateBody?.code === "MISSING_DATABASE_URL",
+      "sign-up on a database-less deployment says the database is missing — not that the rate limiter is down",
+      gateBody?.code ?? "no body"
+    );
+
+    // The UI can only show what it is given; the wrapper's bodies used to carry
+    // `error` alone, which the browser client does not read.
+    const wrapperForMessage = read("app/api/auth/[...all]/route.ts");
+    check(
+      (wrapperForMessage.match(/message: reply,/g) ?? []).length >= 2,
+      "the auth wrapper's failure bodies carry `message`, the field the browser client renders"
+    );
+    const clientSrcForMessage = read("lib/auth-client.ts");
+    check(
+      /export function describeAuthError/.test(clientSrcForMessage) && /INVALID_ORIGIN/.test(clientSrcForMessage),
+      "the client turns a rejected origin / missing database / limiter outage into a sentence naming the cause"
+    );
+
+    // ── the redirect loop ────────────────────────────────────────────────────
+    const { proxy } = await import("../proxy");
+    const deadCookie = { cookie: "matchat.session_token=deadbeef.deadsignature" };
+
+    const bounce = proxy(new NextRequest("http://localhost:3000/login", { headers: deadCookie }));
+    const bounceTo = bounce.headers.get("location") ?? "";
+    check(
+      bounce.status === 307 && bounceTo.endsWith("/") && !bounceTo.includes("/login"),
+      "a request carrying a session cookie is still sent away from /login (the fix must not be 'stop checking')",
+      `${bounce.status} ${bounceTo}`
+    );
+
+    const healed = proxy(new NextRequest("http://localhost:3000/login?stale=1&redirect=/invite/abc", { headers: deadCookie }));
+    check(
+      healed.status === 200 && healed.headers.get("location") === null,
+      "…but the session-rejected flag lets /login render — the loop ends here instead of at ERR_TOO_MANY_REDIRECTS"
+    );
+    check(
+      healed.headers.get("set-cookie") === null,
+      "…and it touches no cookie: the flag is not verifiable at this layer, so it must not be able to sign anyone out"
+    );
+
+    // ── the anonymous path is unchanged ──────────────────────────────────────
+    const anon = proxy(new NextRequest("http://localhost:3000/invite/abc123"));
+    check(
+      anon.status === 307 && (anon.headers.get("location") ?? "").includes("/login?redirect="),
+      "an anonymous deep link still lands on /login with its destination",
+      anon.headers.get("location") ?? ""
+    );
+
+    // ── the shell and the page that cooperate with all of the above ──────────
+    const shellSrc = read("app/(app)/layout.tsx");
+    check(
+      /STALE_SESSION_PARAM/.test(shellSrc) && /STALE_SESSION_VALUE/.test(shellSrc),
+      "the app shell — the only component that knows the session is dead — sends the browser to /login with that flag"
+    );
+    check(
+      /REQUEST_PATH_HEADER/.test(shellSrc) && /safeRedirectTarget/.test(shellSrc),
+      "…keeping the page it was aiming at, re-validated rather than trusted"
+    );
+    const loginSrc = read("app/(auth)/login/page.tsx");
+    check(
+      /params\.stale === "1"/.test(loginSrc) && /sessionExpired/.test(loginSrc),
+      "the login page says why it is here instead of presenting a bare form"
+    );
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history"]) {

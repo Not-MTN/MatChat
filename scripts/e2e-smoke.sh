@@ -17,6 +17,95 @@ for p in login register; do
   ck "/$p returns 200" "$([ "$code" = "200" ] && echo 0 || echo 1)"
 done
 
+section "Login: the preview origin, and a session that has ended"
+# The preview serves the app from a per-session host, https://<port>-<id>.e2b.app,
+# and that host is the Origin the browser sends with the sign-in POST. It was
+# missing from trustedOrigins while next.config.ts already allowed its assets, so
+# the page rendered, the form filled in, and every submit came back 403 "Invalid
+# origin". Every other script here signs in as 127.0.0.1, which was on the list —
+# which is exactly why the suites stayed green while the preview was unusable.
+# This is the check that notices.
+#
+# The preview host is a DEVELOPMENT-only trust (lib/dev-origins.ts): a real deploy
+# trusts its own origin from BETTER_AUTH_URL, and wildcarding *.e2b.app there
+# would be a CSRF hole. So the assertion has to know which build it is talking to.
+# Ask the page itself — the shell CSP says it plainly: the development variant
+# carries 'unsafe-eval' for React's dev stacks, the production one does not
+# (lib/csp.ts). A skipped check prints its reason rather than passing quietly.
+CSP=$(curl -s -D - -o /dev/null "$BASE/login" | tr -d '\r' | grep -i '^content-security-policy:' || true)
+case "$CSP" in
+*unsafe-eval*) DEV_SHELL=1 ;;
+*) DEV_SHELL=0 ;;
+esac
+if [ "$DEV_SHELL" = "1" ]; then
+  # A different account from the one `signin` used above: attempts are metered
+  # per account (8 per 10 minutes, lib/rate-limit.ts) and several suites sign in
+  # as the demo user, so this check must not be the thing that trips its limiter.
+  # One request carries both the status and the body; this directory keeps no
+  # temp files.
+  PV=$(curl -s -w '\n%{http_code}' -H 'Origin: https://3000-abcdefghijklmnop.e2b.app' \
+    -H 'Content-Type: application/json' \
+    -d '{"email":"mira@example.com","password":"demo1234"}' "$BASE/api/auth/sign-in/email")
+  PV_CODE="${PV##*$'\n'}"
+  PV_BODY="${PV%$'\n'*}"
+  ck "a sign-in from the preview host is accepted (got $PV_CODE)" "$([ "$PV_CODE" = "200" ] && echo 0 || echo 1)"
+  ck "…and answers with a session, not an error" "$(printf '%s' "$PV_BODY" | grep -q '"token"' && echo 0 || echo 1)"
+else
+  echo "  (production shell — the preview host is a development-only trust; that half is not asserted)"
+fi
+# The product's own case — the one the preview check above cannot see. A real
+# deployment answers on an address that may appear in no environment variable at
+# all (a custom domain added in front of the app, a renamed project, a friend's
+# tunnel). trustedOrigins was built purely from configuration, so such an address
+# rendered every page and refused every credential POST with 403 "Invalid
+# origin": the login form filled in, the button spun, nothing happened. A request
+# whose Origin is the host it was addressed to is same-origin by definition —
+# true in any build — so this one is asserted in both shells, unlike the preview
+# host above.
+PRODADDR=$(curl -s -w '\n%{http_code}' -H 'Host: chat.product.example' \
+  -H 'Origin: https://chat.product.example' -H 'Content-Type: application/json' \
+  -d '{"email":"kenji@example.com","password":"demo1234"}' "$BASE/api/auth/sign-in/email")
+PRODADDR_CODE="${PRODADDR##*$'\n'}"
+PRODADDR_BODY="${PRODADDR%$'\n'*}"
+ck "sign-in works from an address the deployment was never told about (got $PRODADDR_CODE)" \
+  "$([ "$PRODADDR_CODE" = "200" ] && echo 0 || echo 1)"
+ck "…and answers with a session, not an error" \
+  "$(printf '%s' "$PRODADDR_BODY" | grep -q '"token"' && echo 0 || echo 1)"
+
+# …and the same address can create a brand-new account (the second half of the
+# report: sign-up was impossible everywhere, including on addresses that were
+# configured, because the same origin check guards it).
+NEWCOMER="smoke$(date +%s)$$"
+SIGNUP=$(curl -s -w '\n%{http_code}' -H 'Host: chat.product.example' \
+  -H 'Origin: https://chat.product.example' -H 'Content-Type: application/json' \
+  -d "{\"email\":\"$NEWCOMER@example.com\",\"password\":\"Correct-Horse-9!\",\"name\":\"$NEWCOMER\",\"username\":\"$NEWCOMER\"}" \
+  "$BASE/api/auth/sign-up/email")
+SIGNUP_CODE="${SIGNUP##*$'\n'}"
+SIGNUP_BODY="${SIGNUP%$'\n'*}"
+ck "a brand-new account can be created (got $SIGNUP_CODE)" "$([ "$SIGNUP_CODE" = "200" ] && echo 0 || echo 1)"
+ck "…and it comes back signed in" "$(printf '%s' "$SIGNUP_BODY" | grep -q '"token"' && echo 0 || echo 1)"
+
+STRANGER=$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"mira@example.com","password":"demo1234"}' "$BASE/api/auth/sign-in/email")
+ck "a stranger's origin is still refused (got $STRANGER)" "$([ "$STRANGER" = "403" ] && echo 0 || echo 1)"
+
+# A cookie the server no longer recognises is the ordinary end of a session:
+# expired, revoked from another device, or signed with a key that died with the
+# previous process (every `npm run dev:demo` restart — see lib/secrets.ts).
+# proxy.ts bounces anyone carrying a session cookie off /login and the app shell
+# bounces / back to /login when that cookie does not validate, so the two used to
+# hand the browser back and forth until ERR_TOO_MANY_REDIRECTS — the login form
+# being the one page nobody could reach. One redirect must now be the whole
+# story, and the page must say what happened.
+DEAD="matchat.session_token=deadbeef.deadsignature"
+DEAD_PAGE=$(curl -s -L --max-redirs 5 -w '\n%{http_code}' -b "$DEAD" "$BASE/")
+DEAD_CODE="${DEAD_PAGE##*$'\n'}"
+ck "a dead session cookie still reaches the login page (got $DEAD_CODE)" "$([ "$DEAD_CODE" = "200" ] && echo 0 || echo 1)"
+ck "…and the page explains that the session ended" "$(printf '%s' "$DEAD_PAGE" | grep -q 'Your session has ended' && echo 0 || echo 1)"
+DEAD_DEST=$(curl -s -o /dev/null -w '%{redirect_url}' -b "$DEAD" "$BASE/invite/abc123")
+ck "…and a deep link keeps its destination ($DEAD_DEST)" "$(printf '%s' "$DEAD_DEST" | grep -q 'redirect=' && echo 0 || echo 1)"
+
 section "Profile / me"
 ME=$(curl -s -b "$C" "$BASE/api/me")
 ck "/api/me returns demo user" "$(echo "$ME" | grep -q '"username":"demo"' && echo 0 || echo 1)"

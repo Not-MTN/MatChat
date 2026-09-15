@@ -338,6 +338,30 @@ export function failsClosed(name: LimitName): boolean {
   return CREDENTIAL_LIMITS.has(name);
 }
 
+/**
+ * Why the counter could not be read.
+ *
+ * The distinction is not cosmetic. A credential endpoint that fails closed
+ * answers "temporarily unavailable" — and when the real cause is that the
+ * deployment has no database, or a database without the tables, that message is
+ * a lie the operator will chase for an hour: it sends them looking for a
+ * rate-limit outage in a deployment whose actual problem is configuration.
+ * Naming the cause is the difference between a five-minute fix and a mystery.
+ */
+export type CounterFailure = "database_missing" | "schema_missing" | "unreachable";
+
+/** Classify a failed counter query from its message. */
+export function classifyCounterFailure(err: unknown): CounterFailure {
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  // lib/db.ts's stand-in client says exactly this when DATABASE_URL is absent.
+  if (/DATABASE_URL is not set/i.test(message) || /MISSING_DB/i.test(message)) return "database_missing";
+  // Postgres: `relation "rate_limits" does not exist`. The table the counter
+  // needs is part of the schema, so if it is gone the migrations never ran.
+  if (/does not exist/i.test(message) && /relation|table/i.test(message)) return "schema_missing";
+  if (!process.env.DATABASE_URL && process.env.MATCHAT_DEMO !== "1") return "database_missing";
+  return "unreachable";
+}
+
 export interface LimitResult {
   allowed: boolean;
   /** Seconds until the window rolls over. 0 when allowed. */
@@ -347,6 +371,8 @@ export interface LimitResult {
    * endpoints must refuse the request; others may ignore it.
    */
   unavailable?: boolean;
+  /** Why it could not be consulted — see CounterFailure. */
+  cause?: CounterFailure;
 }
 
 /**
@@ -405,11 +431,13 @@ export async function consume(
     // See FAILURE MODE at the top of this file: credential endpoints refuse,
     // everything else proceeds.
     const closed = failsClosed(name);
+    const cause = classifyCounterFailure(err);
     logger.error("rate-limit counter unavailable", err, {
           code: closed ? "rate_limit_failing_closed" : "rate_limit_failing_open",
           bucket: name,
+          cause,
         });
-    if (closed) return { allowed: true, retryAfterSeconds: 0, unavailable: true };
+    if (closed) return { allowed: true, retryAfterSeconds: 0, unavailable: true, cause };
     return { allowed: true, retryAfterSeconds: 0 };
   }
 }
@@ -439,7 +467,7 @@ export async function enforceLimit(
     // The number an operator needs at 3am: how much of the app is currently
     // refusing work because the counter table is unreachable.
     increment(`rate_limit.unavailable:${name}`);
-    return limiterUnavailable();
+    return limiterUnavailable(result.cause);
   }
   if (result.allowed) return null;
   increment(`rate_limit.denied:${name}`);
@@ -447,15 +475,39 @@ export async function enforceLimit(
 }
 
 /**
- * 503 used when a fail-closed limit could not consult its counter. Deliberately
- * vague: the caller learns to retry, not that our rate-limit store is down.
+ * 503 used when a fail-closed limit could not consult its counter.
+ *
+ * The answer is deliberately specific about CONFIGURATION and deliberately vague
+ * about INFRASTRUCTURE. A deployment with no DATABASE_URL, or one whose
+ * migrations never ran, cannot let anyone in at all, and saying "try again
+ * shortly" there describes a five-minute env-var fix as a transient blip — the
+ * operator retries, the user retries, and nothing changes. A counter that is
+ * merely unreachable, by contrast, stays anonymous: a caller has no business
+ * learning our rate-limit store's state, and retrying is the right advice.
  */
-export function limiterUnavailable(): NextResponse {
+export function limiterUnavailable(cause: CounterFailure = "unreachable"): NextResponse {
+  const body =
+    cause === "database_missing"
+      ? {
+          message:
+            "This deployment has no database configured, so sign-in and sign-up are disabled. Set DATABASE_URL and redeploy.",
+          code: "MISSING_DATABASE_URL",
+        }
+      : cause === "schema_missing"
+        ? {
+            message:
+              "The database is missing its tables, so sign-in and sign-up are disabled. Run `npm run db:push` (or the deploy migrator) against DATABASE_URL and redeploy.",
+            code: "MISSING_TABLES",
+          }
+        : {
+            message: "Service temporarily unavailable. Please try again shortly.",
+            code: "RATE_LIMIT_UNAVAILABLE",
+          };
   return NextResponse.json(
-    {
-      error: "Service temporarily unavailable. Please try again shortly.",
-      code: "RATE_LIMIT_UNAVAILABLE",
-    },
+    // `error` mirrors `message`: the admin UI, the e2e scripts and older clients
+    // read one or the other, and a body that only one of them understands is how
+    // the real cause stayed invisible.
+    { message: body.message, error: body.message, code: body.code },
     { status: 503, headers: { "Retry-After": "30" } }
   );
 }

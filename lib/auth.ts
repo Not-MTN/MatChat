@@ -16,6 +16,8 @@ import {
   verificationEmail,
 } from "@/lib/email-templates";
 import { logger } from "@/lib/log";
+import { PREVIEW_DEV_ORIGINS, extraDevOrigins } from "@/lib/dev-origins";
+import { ownOrigins } from "@/lib/request-origin";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ID generation — read this before touching db/schema.ts
@@ -503,8 +505,26 @@ export const auth = betterAuth({
   logger: {
     level: "error",
   },
-  trustedOrigins: (() => {
+  /**
+   * Origins allowed to POST to the auth API — the CSRF guard.
+   *
+   * Two sources, and the second one is the part that used to be missing:
+   *
+   *   • What the deployment was CONFIGURED with: BETTER_AUTH_URL,
+   *     NEXT_PUBLIC_SITE_URL, the VERCEL_* hostnames, the development set
+   *     (localhost, loopback, the preview host, MATCHAT_DEV_ORIGINS).
+   *   • The origin of the request's own host, per request. A deployment served
+   *     from an address nobody listed — a second Vercel alias, a custom domain,
+   *     an IP, a reverse proxy — otherwise answered every page but refused every
+   *     sign-in and sign-up with `403 Invalid origin`, which is precisely the
+   *     "login is broken in the product" report: the form renders, the button
+   *     works, and the credential POST is rejected as if it came from a
+   *     stranger. See lib/request-origin.ts for why trusting the request's own
+   *     host cannot be abused by another site.
+   */
+  trustedOrigins: async (request) => {
     const urls: string[] = [];
+    const own = ownOrigins(request);
 
     // Explicit
     const explicitOrigins = [
@@ -548,10 +568,17 @@ export const auth = betterAuth({
         "http://127.0.0.1:3000",
         "http://127.0.0.1:3001"
       );
-      // The Arena/preview host talks to the dev server across origins, and
-      // MATCHAT_DEV_ORIGINS extends the same list for any other tunnel.
-      for (const extra of (process.env.MATCHAT_DEV_ORIGINS ?? "").split(",")) {
-        const origin = normalizeOrigin(extra.trim());
+      // The preview the sandbox/workspace serves the app from: a per-session
+      // host like https://3000-<sandbox-id>.e2b.app. It cannot be listed ahead
+      // of time, and it is the origin the browser actually signs in from, so
+      // without this the login form is a 403 `Invalid origin` on the one
+      // surface a preview exists to demonstrate. Same list next.config.ts gives
+      // to allowedDevOrigins — see lib/dev-origins.ts for why it is shared
+      // rather than written twice, which is how the two came to disagree.
+      urls.push(...PREVIEW_DEV_ORIGINS);
+      // Any other tunnel (ngrok, Cloudflare, a LAN address) is opt-in.
+      for (const extra of extraDevOrigins()) {
+        const origin = normalizeOrigin(extra);
         if (origin) urls.push(origin);
       }
       for (let port = 3000; port <= 3010; port++) {
@@ -559,9 +586,13 @@ export const auth = betterAuth({
       }
     }
 
+    // The address this very request was sent to — same-origin, which is never a
+    // cross-site request, no matter which address the deployment is served from.
+    urls.push(...own);
+
     // Remove duplicates
     return Array.from(new Set(urls));
-  })(),
+  },
 });
 
 export type Session = typeof auth.$Infer.Session;

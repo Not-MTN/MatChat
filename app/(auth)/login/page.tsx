@@ -3,7 +3,7 @@
 import React, { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { signIn } from "@/lib/auth-client";
+import { describeAuthError, signIn } from "@/lib/auth-client";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
@@ -17,12 +17,19 @@ const DEMO_ENV = process.env.NEXT_PUBLIC_MATCHAT_DEMO === "1";
 export default function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ redirect?: string | string[]; reset?: string | string[] }>;
+  searchParams: Promise<{
+    redirect?: string | string[];
+    reset?: string | string[];
+    stale?: string | string[];
+  }>;
 }) {
   const params = use(searchParams);
   // Where proxy.ts sent us from, and the one flag that page can set legitimately.
   const target = safeRedirectTarget(params.redirect);
   const justReset = params.reset === "1";
+  // Set by app/(app)/layout.tsx when a session cookie turned out to be dead —
+  // the cookie has been cleared by then, and this says why the form is here.
+  const sessionExpired = params.stale === "1";
 
   const [demo] = useDemoMode();
   const [email, setEmail] = useState("");
@@ -38,7 +45,9 @@ export default function LoginPage({
     try {
       const result = await signIn.email({ email, password });
       if (result.error) {
-        setError(result.error.message || "Login failed");
+        // Names the cause when the server sent one it understands (a rejected
+        // origin, a missing database, a limiter outage) — see describeAuthError.
+        setError(describeAuthError(result.error, "Login failed"));
       } else {
         // Login history is recorded server-side at the auth route, so a
         // sign-in is logged even when it does not come from this page.
@@ -62,11 +71,7 @@ export default function LoginPage({
     try {
       const result = await signIn.passkey();
       if (result.error) {
-        const message =
-          (result.error as { message?: string }).message ||
-          (result.error as { code?: string }).code ||
-          "Passkey sign-in failed";
-        setError(message);
+        setError(describeAuthError(result.error, "Passkey sign-in failed"));
       } else {
         router.push(target ?? "/");
       }
@@ -115,6 +120,11 @@ export default function LoginPage({
         {justReset && !error && (
           <div role="status" className="rounded-xl border border-accent/25 bg-accent/10 px-3 py-2.5 text-sm text-ink">
             Password changed. Sign in with the new one — every other device was signed out.
+          </div>
+        )}
+        {sessionExpired && !justReset && !error && (
+          <div role="status" className="rounded-xl border border-accent/25 bg-accent/10 px-3 py-2.5 text-sm text-ink">
+            Your session has ended — sign in again and you will land where you left off.
           </div>
         )}
 

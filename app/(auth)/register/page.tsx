@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { signUp } from "@/lib/auth-client";
+import { describeAuthError, signUp } from "@/lib/auth-client";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
 
@@ -51,7 +51,9 @@ export default function RegisterPage() {
       });
 
       if (result.error) {
-        setError(result.error.message || "Registration failed");
+        // Same as the login screen: a deployment problem (rejected origin, no
+        // database) is named rather than folded into "Registration failed".
+        setError(describeAuthError(result.error, "Registration failed"));
       } else {
         // Login history is recorded server-side at the auth route, so a
         // sign-in is logged even when it does not come from this page.

@@ -37,6 +37,66 @@ const SESSION_COOKIE_CANDIDATES = [
   ...allCookieNames("better-auth.session_token"),
 ];
 
+/** True for any cookie name shaped like one of ours, prefixed or not. */
+function looksLikeSessionCookie(name: string): boolean {
+  if (SESSION_COOKIE_CANDIDATES.includes(name)) return true;
+  const stripped = name.replace(/^__(?:Secure|Host)-/, "");
+  return (
+    stripped.startsWith(`${COOKIE_PREFIX}.`) ||
+    stripped.startsWith(`${COOKIE_PREFIX}_`) ||
+    stripped.startsWith("better-auth.")
+  );
+}
+
+/**
+ * Query flag that breaks the redirect loop between this file and the app shell.
+ *
+ * ── THE LOOP IT PREVENTS ─────────────────────────────────────────────────────
+ * proxy.ts is allowed to look at cookie *presence* only, so it sends anyone
+ * carrying a session cookie away from /login, and app/(app)/layout.tsx is the
+ * authority that validates that cookie against the database. When the two
+ * disagree — the cookie is expired, revoked on another device, signed with a
+ * key the process no longer has (every dev-server restart: the development
+ * secret is generated per process, see lib/secrets.ts), or belongs to a
+ * database that has since been reseeded — the browser is sent:
+ *
+ *     /login → / → /login → / → …      (307 every hop)
+ *
+ * which a browser eventually reports as ERR_TOO_MANY_REDIRECTS. The login page
+ * never renders, so the visitor cannot sign in again, and cannot even clear the
+ * cookie by hand — "login is broken" with the auth code perfectly healthy.
+ *
+ * The flag is how the layout says "I checked this session and it is not valid":
+ * proxy.ts then lets /login through, and the dead cookie is replaced the moment
+ * the visitor signs in again (same name, same path — the new one wins).
+ *
+ * proxy.ts deliberately does NOT clear the cookie here. It cannot verify the
+ * flag for itself (that would need the database, which this layer must not
+ * touch), so acting on it would mean a URL anyone can write —
+ * `/login?stale=1` — being able to log a signed-in visitor out. A flag that
+ * only changes what is rendered costs nothing to be liberal about; one that
+ * destroys a credential is not something a cookie-presence check gets to do.
+ */
+export const STALE_SESSION_PARAM = "stale";
+export const STALE_SESSION_VALUE = "1";
+
+/** True when a rejected session is what sent the browser here. */
+export function isStaleSessionRequest(request: NextRequest): boolean {
+  return request.nextUrl.searchParams.get(STALE_SESSION_PARAM) === STALE_SESSION_VALUE;
+}
+
+/**
+ * Request header proxy.ts stamps with the path the browser asked for.
+ *
+ * The app shell needs it for the case proxy.ts cannot see: a request that
+ * *looked* authenticated (the cookie was there) and only turned out not to be
+ * once the session was validated. proxy.ts never emitted a `?redirect=` for it,
+ * so without this header an expired session on a deep link silently loses the
+ * destination. It is a routing hint, never an authorization decision — the
+ * login page runs it through safeRedirectTarget like any other candidate.
+ */
+export const REQUEST_PATH_HEADER = "x-matchat-path";
+
 /**
  * Lightweight check: does the request carry a Better Auth session cookie?
  * Used only for coarse-grained route protection / redirects in proxy.
@@ -51,27 +111,9 @@ const SESSION_COOKIE_CANDIDATES = [
  * to /login even with a valid session).
  */
 export function hasSessionCookie(request: NextRequest): boolean {
-  const cookies = request.cookies;
-
-  // Fast path: explicit names (covers the __Secure- variants in production).
-  for (const name of SESSION_COOKIE_CANDIDATES) {
-    if (cookies.has(name)) return true;
+  for (const [name] of request.cookies as unknown as Iterable<[string, unknown]>) {
+    if (looksLikeSessionCookie(name)) return true;
   }
-
-  // Fallback: any cookie that after stripping __Secure- / __Host- starts with
-  // our prefix or the Better Auth default. Catches cookieCache variants and
-  // future naming without hard-coding every shape.
-  for (const [name] of cookies as unknown as Iterable<[string, unknown]>) {
-    const stripped = name.replace(/^__(?:Secure|Host)-/, "");
-    if (
-      stripped.startsWith(`${COOKIE_PREFIX}.`) ||
-      stripped.startsWith(`${COOKIE_PREFIX}_`) ||
-      stripped.startsWith("better-auth.")
-    ) {
-      return true;
-    }
-  }
-
   return false;
 }
 

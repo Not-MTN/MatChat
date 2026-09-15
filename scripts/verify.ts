@@ -13065,9 +13065,27 @@ async function main() {
     const bounce = proxy(new NextRequest("http://localhost:3000/login", { headers: deadCookie }));
     const bounceTo = bounce.headers.get("location") ?? "";
     check(
-      bounce.status === 307 && bounceTo.endsWith("/") && !bounceTo.includes("/login"),
+      bounce.status === 307 && new URL(bounceTo).pathname === "/api/session/expire",
       "a request carrying a session cookie is still sent away from /login (the fix must not be 'stop checking')",
       `${bounce.status} ${bounceTo}`
+    );
+    check(
+      new URL(bounceTo).searchParams.get("redirect") === "/login",
+      "…and hands the page it was aiming at to the expiry check, which is what lets a dead cookie land back on it",
+      bounceTo
+    );
+
+    // The report this second bounce exists for: the same dead cookie arriving at
+    // the SIGN-UP page. Clearing the cookie is what makes it reachable, so the
+    // hand-off — not a render — is the behaviour proxy owes here.
+    const signUpBounce = proxy(new NextRequest("http://localhost:3000/register", { headers: deadCookie }));
+    const signUpBounceTo = signUpBounce.headers.get("location") ?? "";
+    check(
+      signUpBounce.status === 307 &&
+        new URL(signUpBounceTo).pathname === "/api/session/expire" &&
+        new URL(signUpBounceTo).searchParams.get("redirect") === "/register",
+      "/register is handed to the expiry check too — the page nobody could open for as long as a dead cookie lived in the jar",
+      `${signUpBounce.status} ${signUpBounceTo}`
     );
 
     const healed = proxy(new NextRequest("http://localhost:3000/login?stale=1&redirect=/invite/abc", { headers: deadCookie }));
@@ -13088,15 +13106,48 @@ async function main() {
       anon.headers.get("location") ?? ""
     );
 
-    // ── the shell and the page that cooperate with all of the above ──────────
+    // ── the shell, the expiry route and the page that cooperate with all of the
+    // above ───────────────────────────────────────────────────────────────────
     const shellSrc = read("app/(app)/layout.tsx");
     check(
-      /STALE_SESSION_PARAM/.test(shellSrc) && /STALE_SESSION_VALUE/.test(shellSrc),
-      "the app shell — the only component that knows the session is dead — sends the browser to /login with that flag"
+      /\/api\/session\/expire/.test(shellSrc) && !/redirect\(`\/login/.test(shellSrc),
+      "the app shell — the only component that knows the session is dead — sends the browser to the expiry route, the one place allowed to bury the cookie"
     );
     check(
       /REQUEST_PATH_HEADER/.test(shellSrc) && /safeRedirectTarget/.test(shellSrc),
       "…keeping the page it was aiming at, re-validated rather than trusted"
+    );
+
+    // The route itself. It cannot be exercised here (cookies() needs a live
+    // request scope — scripts/e2e-smoke.sh drives it over HTTP), so the parts
+    // that are pure policy are read instead: every one of these lines is the
+    // difference between "a dead cookie is cleared" and "anyone can log anyone
+    // out" or "a database blip signs everybody out".
+    const expireSrc = read("app/api/session/expire/route.ts");
+    check(
+      /auth\.api\.getSession/.test(expireSrc),
+      "the expiry route re-validates the session against the database — the decision is the session's, not a query parameter's"
+    );
+    check(
+      /checked \? await clearSessionCookies/.test(expireSrc) &&
+        /session_expire_check_failed/.test(expireSrc),
+      "…and a check that threw clears nothing: an unreachable database is not evidence that a session is dead"
+    );
+    check(
+      /looksLikeSessionCookie/.test(expireSrc) && /startsWith\("__Secure-"\)/.test(expireSrc),
+      "…it clears only our own cookie names, with the Secure attribute a __Secure- deletion needs or the browser ignores it"
+    );
+    check(
+      /safeRedirectTarget/.test(expireSrc) && /AUTH_SCREENS/.test(expireSrc),
+      "…its destination is re-validated, and the auth screens are matched by exact equality rather than parsed"
+    );
+    check(
+      /STALE_SESSION|stale=1/.test(expireSrc),
+      "…and it leaves the browser with the session-rejected flag, so a deletion a browser declines cannot restart the bounce"
+    );
+    check(
+      /session\/expire\/route\.ts/.test(read("scripts/audit-routes.ts")),
+      "the route is on the audit's public allowlist with its reason recorded, not silently ungated"
     );
     const loginSrc = read("app/(auth)/login/page.tsx");
     check(

@@ -103,8 +103,62 @@ DEAD_PAGE=$(curl -s -L --max-redirs 5 -w '\n%{http_code}' -b "$DEAD" "$BASE/")
 DEAD_CODE="${DEAD_PAGE##*$'\n'}"
 ck "a dead session cookie still reaches the login page (got $DEAD_CODE)" "$([ "$DEAD_CODE" = "200" ] && echo 0 || echo 1)"
 ck "…and the page explains that the session ended" "$(printf '%s' "$DEAD_PAGE" | grep -q 'Your session has ended' && echo 0 || echo 1)"
-DEAD_DEST=$(curl -s -o /dev/null -w '%{redirect_url}' -b "$DEAD" "$BASE/invite/abc123")
-ck "…and a deep link keeps its destination ($DEAD_DEST)" "$(printf '%s' "$DEAD_DEST" | grep -q 'redirect=' && echo 0 || echo 1)"
+DEAD_DEST=$(curl -s -o /dev/null -w '%{url_effective}' -L --max-redirs 5 -b "$DEAD" "$BASE/invite/abc123")
+ck "…and a deep link keeps its destination ($DEAD_DEST)" \
+  "$(printf '%s' "$DEAD_DEST" | grep -q 'redirect=%2Finvite%2Fabc123' && echo 0 || echo 1)"
+
+# The same dead cookie arriving at the SIGN-UP page — the bug report this section
+# grew a second half for. proxy.ts can only see that a cookie exists, so it sent
+# the visitor to "/"; the app shell rejected the session there and sent them to
+# /login?stale=1; and the login page's own "Create one" link went back to
+# /register, where the whole round trip started again. Nobody could open the
+# sign-up form for as long as the dead cookie lived in the jar, so the message
+# "Your session has ended — sign in again" was the last thing a person saw while
+# trying to create their FIRST account. Two hops must now be the whole story and
+# the second one must be the form.
+DEAD_REG=$(curl -s -L --max-redirs 5 -w '\n%{http_code}' -b "$DEAD" "$BASE/register")
+DEAD_REG_CODE="${DEAD_REG##*$'\n'}"
+ck "/register opens with a dead session cookie (got $DEAD_REG_CODE)" "$([ "$DEAD_REG_CODE" = "200" ] && echo 0 || echo 1)"
+ck "…and it is the sign-up form, not the login page" \
+  "$(printf '%s' "$DEAD_REG" | grep -q 'Create your account' && echo 0 || echo 1)"
+
+# …and the reason it stays open: the dead cookie is deleted, so the next request
+# is an ordinary anonymous one. A real cookie jar is the only honest way to
+# assert this — a literal `-b name=value` is resent on every hop no matter what
+# the server says, which is how a deletion that never happened could look green.
+JAR="$(mktemp)"
+JAR_HOST=$(printf '%s' "$BASE" | sed -E 's#^[a-zA-Z]+://##; s#[:/].*$##')
+printf '# Netscape HTTP Cookie File\n%s\tFALSE\t/\tFALSE\t0\tmatchat.session_token\tdeadbeef.deadsignature\n' "$JAR_HOST" > "$JAR"
+curl -s -o /dev/null -b "$JAR" -c "$JAR" "$BASE/api/session/expire?redirect=%2Fregister"
+# `grep -c` exits 1 when it counts zero, so the count is captured once and on its
+# own line — `|| echo 1` inline would append a second line and the comparison
+# would fail on a jar that was in fact emptied.
+JAR_LEFT=$(grep -vc '^#\|^$' "$JAR" || true)
+ck "…and the dead cookie is cleared from the browser ($JAR_LEFT left)" \
+  "$([ "$JAR_LEFT" = "0" ] && echo 0 || echo 1)"
+rm -f "$JAR"
+
+# Production names the cookie differently (lib/auth.ts sets useSecureCookies
+# from NODE_ENV), and a browser REJECTS a Set-Cookie for a `__Secure-` name that
+# omits the Secure attribute — so a deletion that works in development and
+# silently fails in production is the exact shape of bug this route exists to
+# avoid. The attribute is asserted, not assumed.
+SEC_DEL=$(curl -s -o /dev/null -D - -b "__Secure-matchat.session_token=deadbeef.dead" \
+  "$BASE/api/session/expire?redirect=%2Fregister" | tr -d '\r')
+ck "a production __Secure- cookie is deleted with the Secure attribute" \
+  "$(printf '%s' "$SEC_DEL" | grep -i '^set-cookie:' | grep -Eqi '__Secure-matchat\.session_token=;.*Secure' && echo 0 || echo 1)"
+
+# The other half of the contract: this route is NOT a logout endpoint. A session
+# that still validates must survive the trip untouched — otherwise a database
+# blip, or anyone who can send a victim a link, becomes a forced sign-out.
+EXPIRE_HDR=$(curl -s -o /dev/null -D - -b "$C" "$BASE/api/session/expire?redirect=/settings" | tr -d '\r')
+ck "a live session survives the expiry route (no cookie rewritten)" \
+  "$(printf '%s' "$EXPIRE_HDR" | grep -qi '^set-cookie:' && echo 1 || echo 0)"
+ck "…and is sent on to the page it asked for" \
+  "$(printf '%s' "$EXPIRE_HDR" | grep -Eqi '^location: .*/settings' && echo 0 || echo 1)"
+ck "…while an attacker's destination is refused" \
+  "$(curl -s -o /dev/null -w '%{redirect_url}' "$BASE/api/session/expire?redirect=https://evil.example/x" \
+     | grep -q 'evil.example' && echo 1 || echo 0)"
 
 section "Profile / me"
 ME=$(curl -s -b "$C" "$BASE/api/me")

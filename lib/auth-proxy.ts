@@ -37,8 +37,15 @@ const SESSION_COOKIE_CANDIDATES = [
   ...allCookieNames("better-auth.session_token"),
 ];
 
-/** True for any cookie name shaped like one of ours, prefixed or not. */
-function looksLikeSessionCookie(name: string): boolean {
+/**
+ * True for any cookie name shaped like one of ours, prefixed or not.
+ *
+ * Exported for the one place that has to *remove* these cookies
+ * (app/api/session/expire/route.ts): Better Auth's name depends on the cookie
+ * prefix and on whether the build is production (`__Secure-…`), and a second
+ * list of names written anywhere else is a list that will be missing one.
+ */
+export function looksLikeSessionCookie(name: string): boolean {
   if (SESSION_COOKIE_CANDIDATES.includes(name)) return true;
   const stripped = name.replace(/^__(?:Secure|Host)-/, "");
   return (

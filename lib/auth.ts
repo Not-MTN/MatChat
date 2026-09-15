@@ -16,6 +16,7 @@ import {
   verificationEmail,
 } from "@/lib/email-templates";
 import { logger } from "@/lib/log";
+import { PREVIEW_DEV_ORIGINS, extraDevOrigins } from "@/lib/dev-origins";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ID generation — read this before touching db/schema.ts
@@ -548,10 +549,17 @@ export const auth = betterAuth({
         "http://127.0.0.1:3000",
         "http://127.0.0.1:3001"
       );
-      // The Arena/preview host talks to the dev server across origins, and
-      // MATCHAT_DEV_ORIGINS extends the same list for any other tunnel.
-      for (const extra of (process.env.MATCHAT_DEV_ORIGINS ?? "").split(",")) {
-        const origin = normalizeOrigin(extra.trim());
+      // The preview the sandbox/workspace serves the app from: a per-session
+      // host like https://3000-<sandbox-id>.e2b.app. It cannot be listed ahead
+      // of time, and it is the origin the browser actually signs in from, so
+      // without this the login form is a 403 `Invalid origin` on the one
+      // surface a preview exists to demonstrate. Same list next.config.ts gives
+      // to allowedDevOrigins — see lib/dev-origins.ts for why it is shared
+      // rather than written twice, which is how the two came to disagree.
+      urls.push(...PREVIEW_DEV_ORIGINS);
+      // Any other tunnel (ngrok, Cloudflare, a LAN address) is opt-in.
+      for (const extra of extraDevOrigins()) {
+        const origin = normalizeOrigin(extra);
         if (origin) urls.push(origin);
       }
       for (let port = 3000; port <= 3010; port++) {

@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { hasSessionCookie } from "@/lib/auth-proxy";
+import {
+  REQUEST_PATH_HEADER,
+  hasSessionCookie,
+  isStaleSessionRequest,
+} from "@/lib/auth-proxy";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
 import { buildCspHeader, mintNonce } from "@/lib/csp";
 
@@ -35,6 +39,10 @@ function withShellCsp(request: NextRequest): NextResponse {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("Content-Security-Policy", csp);
+  // Stamped (not merely forwarded) so a client cannot choose it: the app shell
+  // reads this to rebuild `?redirect=` when a session it trusted turned out to
+  // be dead — see REQUEST_PATH_HEADER.
+  requestHeaders.set(REQUEST_PATH_HEADER, request.nextUrl.pathname);
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   response.headers.set("Content-Security-Policy", csp);
   return response;
@@ -84,10 +92,20 @@ export function proxy(request: NextRequest) {
 
   const hasSession = hasSessionCookie(request);
 
+  // A session cookie the server has ALREADY rejected, arriving back here with
+  // the signal app/(app)/layout.tsx sets after getSession() found nothing.
+  // Without this the two rules below bounce the request between /login and /
+  // until the browser gives up on ERR_TOO_MANY_REDIRECTS, and the login form —
+  // the one page that could fix the dead cookie — is the page nobody can reach.
+  // The whole story is on STALE_SESSION_PARAM in lib/auth-proxy.ts.
+  const sessionRejected = isStaleSessionRequest(request);
+
   // Signed-in users should not see the auth screens. Honour the page they were
   // aiming at (see lib/safe-redirect) instead of dropping them on the home
   // route, so a deep link that bounced through /login still lands in one hop.
-  if (hasSession && (pathname === "/login" || pathname === "/register")) {
+  // (Never for a rejected session: the cookie is a hint, not a fact, and it is
+  // exactly the hint that is wrong in that case.)
+  if (hasSession && !sessionRejected && (pathname === "/login" || pathname === "/register")) {
     const target = safeRedirectTarget(request.nextUrl.searchParams.get("redirect"));
     return NextResponse.redirect(new URL(target ?? "/", request.url));
   }
@@ -103,6 +121,11 @@ export function proxy(request: NextRequest) {
   // nonce) to both the forwarded request and the response. API routes, the
   // service worker, the manifest, demo audio and static assets all returned
   // above, so anything reaching here is HTML.
+  //
+  // The dead cookie itself is left alone on purpose: this layer cannot verify
+  // that it *is* dead, and a URL flag anyone can write must never be able to
+  // sign somebody out. It is replaced the moment they sign in again, which is
+  // the only thing that was ever going to fix it.
   return withShellCsp(request);
 }
 

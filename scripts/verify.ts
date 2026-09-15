@@ -12852,6 +12852,116 @@ async function main() {
     );
   }
 
+  /* ══════════════════════════════════════════════════════════════════════════
+     49 · login: the preview origin is trusted, and a dead cookie cannot loop
+     ══════════════════════════════════════════════════════════════════════════
+     Two defects that both read as "login does not work" while the auth code
+     itself was perfectly healthy, and neither of which any existing check could
+     see:
+
+       • `trustedOrigins` knew localhost and nothing else, so the sandbox
+         preview (https://<port>-<id>.e2b.app) rendered the login page and then
+         had every sign-in refused with 403 `Invalid origin`. Every e2e script
+         signs in as http://127.0.0.1:3000, which *was* on the list — the suites
+         were green while the one surface a preview exists to demonstrate was
+         unusable.
+       • proxy.ts sends anyone carrying a session cookie away from /login, while
+         app/(app)/layout.tsx is what actually validates that cookie. When the
+         two disagree — expired, revoked on another device, signed with a key
+         this process no longer has (every dev restart: the secret is
+         per-process), or left over from a reseeded database — they traded the
+         browser back and forth until ERR_TOO_MANY_REDIRECTS, and the login form
+         that could fix it was the one page that could not be reached.
+
+     Checked at both levels: the real auth instance answers the origin question,
+     the real proxy function answers the redirect one.
+  */
+  section("49 · login: the preview origin is trusted, and a dead cookie cannot loop");
+  {
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    const { PREVIEW_DEV_ORIGINS } = await import("../lib/dev-origins");
+    const { auth } = await import("../lib/auth");
+    const ctx = await auth.$context;
+    // Better Auth's own origin matcher — the exact function its request guard
+    // calls, so this cannot drift from what a browser POST is judged by.
+    // `allowRelativePaths: false` is what Better Auth itself passes for an
+    // origin check (relative paths are for callbackURLs, not origins).
+    const isTrusted = (origin: string) => ctx.isTrustedOrigin(origin, { allowRelativePaths: false });
+
+    // ── which origins may sign in ────────────────────────────────────────────
+    check(
+      PREVIEW_DEV_ORIGINS.includes("*.e2b.app"),
+      "the preview host pattern is declared once, in lib/dev-origins.ts",
+      PREVIEW_DEV_ORIGINS.join(", ")
+    );
+    check(
+      isTrusted("https://3000-abcdefghijklmnop.e2b.app") === true,
+      "the real auth config trusts a preview origin — the browser reaches the form from https://<port>-<id>.e2b.app"
+    );
+    check(
+      isTrusted("https://evil.example") === false &&
+        isTrusted("https://e2b.app.evil.example") === false &&
+        isTrusted("https://e2b.app") === false,
+      "…without trusting a stranger: a wildcard subdomain is not a blank cheque"
+    );
+    check(
+      isTrusted("http://localhost:3000") === true && isTrusted("http://127.0.0.1:3000") === true,
+      "localhost and the loopback origin the e2e suites use are still trusted"
+    );
+    check(
+      /allowedDevOrigins: \[\.\.\.PREVIEW_DEV_ORIGINS/.test(read("next.config.ts")) &&
+        /urls\.push\(\.\.\.PREVIEW_DEV_ORIGINS\)/.test(read("lib/auth.ts")),
+      "next.config.ts and lib/auth.ts read that ONE list — the split that produced the 403 cannot come back"
+    );
+
+    // ── the redirect loop ────────────────────────────────────────────────────
+    const { proxy } = await import("../proxy");
+    const { NextRequest } = await import("next/server");
+    const deadCookie = { cookie: "matchat.session_token=deadbeef.deadsignature" };
+
+    const bounce = proxy(new NextRequest("http://localhost:3000/login", { headers: deadCookie }));
+    const bounceTo = bounce.headers.get("location") ?? "";
+    check(
+      bounce.status === 307 && bounceTo.endsWith("/") && !bounceTo.includes("/login"),
+      "a request carrying a session cookie is still sent away from /login (the fix must not be 'stop checking')",
+      `${bounce.status} ${bounceTo}`
+    );
+
+    const healed = proxy(new NextRequest("http://localhost:3000/login?stale=1&redirect=/invite/abc", { headers: deadCookie }));
+    check(
+      healed.status === 200 && healed.headers.get("location") === null,
+      "…but the session-rejected flag lets /login render — the loop ends here instead of at ERR_TOO_MANY_REDIRECTS"
+    );
+    check(
+      healed.headers.get("set-cookie") === null,
+      "…and it touches no cookie: the flag is not verifiable at this layer, so it must not be able to sign anyone out"
+    );
+
+    // ── the anonymous path is unchanged ──────────────────────────────────────
+    const anon = proxy(new NextRequest("http://localhost:3000/invite/abc123"));
+    check(
+      anon.status === 307 && (anon.headers.get("location") ?? "").includes("/login?redirect="),
+      "an anonymous deep link still lands on /login with its destination",
+      anon.headers.get("location") ?? ""
+    );
+
+    // ── the shell and the page that cooperate with all of the above ──────────
+    const shellSrc = read("app/(app)/layout.tsx");
+    check(
+      /STALE_SESSION_PARAM/.test(shellSrc) && /STALE_SESSION_VALUE/.test(shellSrc),
+      "the app shell — the only component that knows the session is dead — sends the browser to /login with that flag"
+    );
+    check(
+      /REQUEST_PATH_HEADER/.test(shellSrc) && /safeRedirectTarget/.test(shellSrc),
+      "…keeping the page it was aiming at, re-validated rather than trusted"
+    );
+    const loginSrc = read("app/(auth)/login/page.tsx");
+    check(
+      /params\.stale === "1"/.test(loginSrc) && /sessionExpired/.test(loginSrc),
+      "the login page says why it is here instead of presenting a bare form"
+    );
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history"]) {

@@ -2720,6 +2720,37 @@ async function main() {
     check(hasKind(tokenizeMessage("**see https://x.io/a**"), "link"), "a link inside a bold span still resolves");
     check(mentionedUsernames("||@bob||")[0] === "bob", "a mention inside a spoiler still notifies (members can read it)");
 
+    // A span whose content ENDS in a URL: the closing marker must never be
+    // swallowed into the href (`*`, `~` and `_` are legal URL code points, so a
+    // URL-first pass used to produce a dead `https://x.io/a**` link and split
+    // the span into literal marker text). For a spoiler this is the privacy
+    // case: the split span handed sealed content to plainTextOf, i.e. to the
+    // chat-list preview, push lock screen, search results and export.
+    {
+      const innerLink = (t: string) => {
+        const span = tokenizeMessage(t)[0];
+        if (!span || !("inner" in span)) return null;
+        const link = span.inner.find((x) => x.kind === "link");
+        return link && link.kind === "link" ? link : null;
+      };
+      check(kindsOf("**bold https://x.io/a**").join(",") === "bold", "a bold span survives a URL that ends against its closer");
+      check(innerLink("**bold https://x.io/a**")?.url === "https://x.io/a", "the link inside the span keeps the URL the sender typed", innerLink("**bold https://x.io/a**")?.url ?? "");
+      check(kindsOf("~~strike https://x.io~~").join(",") === "strike", "a strike span survives a URL that ends against its closer");
+      check(kindsOf("__ital https://x.io__").join(",") === "italic", "an italic span survives a URL that ends against its closer");
+      check(kindsOf("`code https://x.io/a`").join(",") === "code", "a code span survives a URL that ends against its closer");
+      check(kindsOf("||spoiler https://x.io/a||").join(",") === "spoiler", "a spoiler span survives a URL that ends against its closer");
+      check(plainTextOf("||spoiler https://x.io/a||") === "Spoiler", "a spoiler containing a URL stays sealed on every no-reveal surface");
+      check(plainTextOf("||s https://x.io/a more||") === "Spoiler", "a spoiler with a URL mid-content stays sealed too");
+      check(plainTextOf("**bold https://x.io/a**") === "bold https://x.io/a", "markers strip in previews even with a URL inside the span");
+      // A URL the span does NOT capture: an unpaired closer is prose, not href.
+      check(kindsOf("see https://x.io/a**bold**").join(",") === "text,link,bold", "a link never swallows the span that follows it");
+      const stray = tokenizeMessage("visit https://x.io/page?x=1**").find((x) => x.kind === "link");
+      check(stray?.kind === "link" && stray.url === "https://x.io/page?x=1", "an unpaired closer after a URL is trimmed from the href", stray?.kind === "link" ? stray.url : "");
+      check(tokenizeMessage("visit https://x.io/page?x=1**").map((x) => x.value).join("") === "visit https://x.io/page?x=1**", "trimming a stray closer stays lossless");
+      check(kindsOf("**a https://x.io b** and **c https://y.io d**").join(",") === "bold,text,bold", "each span keeps its own URL");
+      check(innerLink("**a https://x.io b**")?.url === "https://x.io/" && innerLink("**c https://y.io d**")?.url === "https://y.io/", "URLs inside spans resolve per span");
+    }
+
     // plainTextOf is what every no-reveal surface must render through.
     check(plainTextOf("plain") === "plain", "plain text passes through unchanged");
     check(plainTextOf("**bold**") === "bold", "markers are stripped from preview text");
@@ -9409,6 +9440,8 @@ async function main() {
       "(https://a.io/b) then [https://c.io/d]",
       "report.pdf notes.md archive.tar.gz",
       "https://x.io/a, https://y.io/b.",
+      "**bold https://x.io/a** and ||sealed https://y.io/b||",
+      "stray closer https://x.io/a** and `code https://y.io/b`",
     ];
     check(
       samples.every((t) => tokenizeMessage(t).map((x) => x.value).join("") === t),

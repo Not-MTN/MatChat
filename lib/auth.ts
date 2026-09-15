@@ -557,6 +557,19 @@ export const auth = betterAuth({
       for (let port = 3000; port <= 3010; port++) {
         if (port !== 3000 && port !== 3001) urls.push(`http://localhost:${port}`);
       }
+      // Arena/E2B live preview. The browser reaches the auth API on
+      // https://<port>-<sandboxId>.e2b.app (the sandbox id is exposed as
+      // E2B_SANDBOX_ID), so a login POST carries that Origin — which the
+      // localhost allowlist above does not cover. Better Auth then rejects it
+      // with 403 INVALID_ORIGIN and login silently fails in the preview, even
+      // though the identical flow works on http://localhost:3000. Trust the
+      // preview host for every dev port so the demo account is usable there.
+      const sandboxId = process.env.E2B_SANDBOX_ID;
+      if (sandboxId) {
+        for (let port = 3000; port <= 3010; port++) {
+          urls.push(`https://${port}-${sandboxId}.e2b.app`);
+        }
+      }
     }
 
     // Remove duplicates

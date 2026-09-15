@@ -1,6 +1,6 @@
 /**
  * Parsing of the inline entities MatChat recognises inside message text:
- * @mentions, #hashtags and links.
+ * @mentions, #hashtags, links and formatting spans.
  *
  * This module is deliberately dependency-free and shared by both sides:
  *   • the server parses mentions when a message is sent, to decide who gets
@@ -11,11 +11,22 @@
  * never notified anyone (or worse, notify someone with nothing highlighted), so
  * there is exactly one implementation and both import it.
  *
- * Links are tokenized HERE, in the same pass as mentions, for a reason: a URL
- * like `https://example.com/@bob` contains an `@` that the mention rule would
- * happily turn into a ping. Parsing URLs first and only then looking for
- * entities inside the remaining text means a link is never also a mention, on
- * the server and in the client at once.
+ * Precedence is formatting spans → links → mentions/hashtags, and each step
+ * exists for a reason:
+ *
+ *   • FORMATTING FIRST, because a span's closing marker sits directly against
+ *     whatever precedes it — very often a URL. `*`, `~` and `_` are legal URL
+ *     code points, so a URL pass that ran first would swallow the `**` of
+ *     `**bold https://x.io**` into the href (a dead link) and split the span
+ *     into literal marker text. For a spoiler that split is a privacy leak:
+ *     `||secret https://x.io/a||` would hand its sealed content to
+ *     `plainTextOf`, i.e. to the chat-list preview, the lock screen, search
+ *     results and export. Parsing spans first means the URL is tokenized
+ *     INSIDE the span, where its trailing marker has already been consumed.
+ *   • LINKS BEFORE MENTIONS, because a URL like `https://example.com/@bob`
+ *     contains an `@` that the mention rule would happily turn into a ping.
+ *     Looking for entities only in the text between links means a link is
+ *     never also a mention, on the server and in the client at once.
  */
 
 /** Usernames are the same shape the registration validator allows. */
@@ -141,16 +152,32 @@ export type EntityToken =
 const TRAILING_JUNK = /[,;:!?.'"`\]]+$/;
 
 /**
- * Trim sentence punctuation off the end of a candidate, and balance parentheses
- * (so "(see https://x.io/a_(b))" keeps its closing paren in the URL only if the
- * URL itself opened one).
+ * Trailing runs of the app's own two-character formatting delimiters.
+ *
+ * `*`, `~` and `_` are legal URL code points, so a stray or unmatched closer
+ * directly after a link (`see https://x.io/a**`) is swallowed by the URL regex
+ * and ends up inside the href — a link to a host or path that does not exist.
+ * A URL is essentially never *meant* to end in `**`, `~~`, `__` or `||`, so
+ * those pairs are trimmed like sentence punctuation. Single characters are NOT
+ * trimmed: `/~user` and `/file_` are real URL shapes. Span delimiters that DID
+ * pair up never reach here — the formatting pass consumes them before the URL
+ * pass runs (see the module header).
+ */
+const TRAILING_MARKERS = /(?:\*\*|~~|__|\|\|)+$/;
+
+/**
+ * Trim sentence punctuation and stray formatting closers off the end of a
+ * candidate, and balance parentheses (so "(see https://x.io/a_(b))" keeps its
+ * closing paren in the URL only if the URL itself opened one).
  */
 function trimTail(candidate: string): string {
   let out = candidate;
   for (;;) {
-    const next = out.replace(TRAILING_JUNK, "");
+    const next = out.replace(TRAILING_JUNK, "").replace(TRAILING_MARKERS, "");
     // A URL may legitimately end in "." for a FQDN, but never in ",!" — those
-    // are sentence marks. Only strip when something was actually removed.
+    // are sentence marks. Only strip when something was actually removed; the
+    // loop also handles interleavings like `https://x.io/a**.` (junk, marker,
+    // then junk again once the marker is gone).
     if (next === out) break;
     out = next;
   }
@@ -259,17 +286,6 @@ export function safeLinkUrl(
 }
 
 /**
- * Split message text into plain runs and entity tokens, in order.
- *
- * Returns tokens rather than markup so the renderer stays in the component
- * layer and this module can be used on the server too.
- *
- * Order of work: links first, entities in the leftovers. A candidate that turns
- * out not to be clickable is emitted as text and its contents are still scanned
- * for mentions — so `https://x.io/@bob` never pings bob, but a bare "@bob" in
- * the same message still does.
- */
-/**
  * Mentions and hashtags inside a run of plain text, appended to `tokens`.
  *
  * Hoisted out of `tokenizeMessage` because formatting spans recurse into their
@@ -299,56 +315,66 @@ function pushEntities(segment: string, tokens: EntityToken[]): void {
  * Returns tokens rather than markup so the renderer stays in the component
  * layer and this module can be used on the server too.
  *
- * Order of work: links first, then formatting and entities in the leftovers. A
+ * Order of work: formatting spans first, then links, then mentions/hashtags in
+ * the leftovers — the precedence and its two reasons are on the module header.
+ * A span wraps its inner text and re-tokenizes it (bounded: `depth` stops
+ * nesting after one level), so `**@bob**` is both bold and a mention and
+ * `**see https://x.io**` is both bold and a clean, clickable link. A link
  * candidate that turns out not to be clickable is emitted as text and its
  * contents are still scanned for mentions — so `https://x.io/@bob` never pings
- * bob, but a bare "@bob" in the same message still does. Formatting spans wrap
- * their inner text and re-tokenize it (bounded: `depth` stops nesting after one
- * level), so `**@bob**` is both bold and a mention.
+ * bob, but a bare "@bob" in the same message still does.
  */
 export function tokenizeMessage(text: string, depth = 0): EntityToken[] {
   const tokens: EntityToken[] = [];
-  let cursor = 0;
 
-  // Mentions/hashtags/formatting are only ever looked for in runs that are not
-  // links, so the link pass has to come first (see the header comment).
-  const pushSegment = (segment: string) => {
-    if (depth >= 2) {
-      // One level of nesting is enough; deeper stacks of markers are rendered
-      // as their inner tokens without honouring another layer of delimiters.
-      pushEntities(segment, tokens);
-      return;
+  // A run with no formatting in it: links first, mentions/hashtags only in the
+  // text between them. Span closers were consumed by the formatting pass below
+  // before this ever runs, so a URL cannot swallow the `**` it ends against
+  // (and trimTail drops a stray, unpaired closer rather than put it in the href).
+  const pushPlain = (segment: string) => {
+    let cursor = 0;
+    for (const match of segment.matchAll(URL_RE)) {
+      const lead = match[1] ?? "";
+      const candidate = match[2] ?? "";
+      const at = match.index ?? 0;
+      if (!leadAllows(candidate, lead, segment, at)) continue;
+      const trimmed = trimTail(candidate);
+      if (!trimmed) continue;
+      const parsed = safeLinkUrl(trimmed);
+      if (!parsed) continue; // not clickable: the entity pass will render it as text
+
+      const start = at + lead.length;
+      if (start > cursor) pushEntities(segment.slice(cursor, start), tokens);
+      tokens.push({ kind: "link", value: trimmed, url: parsed.url, host: parsed.host });
+      cursor = start + trimmed.length;
     }
-    let pos = 0;
-    for (const match of segment.matchAll(FORMAT_RE)) {
-      const before = segment.slice(pos, match.index ?? 0);
-      if (before) pushEntities(before, tokens);
-      const full = match[0];
-      const inner = match[2] ?? "";
-      const kind = FORMAT_KIND[match[1]!];
-      tokens.push({ kind, value: full, inner: tokenizeMessage(inner, depth + 1) });
-      pos = (match.index ?? 0) + full.length;
-    }
-    if (pos < segment.length) pushEntities(segment.slice(pos), tokens);
+    if (cursor < segment.length) pushEntities(segment.slice(cursor), tokens);
   };
 
-  for (const match of text.matchAll(URL_RE)) {
-    const lead = match[1] ?? "";
-    const candidate = match[2] ?? "";
-    const at = match.index ?? 0;
-    if (!leadAllows(candidate, lead, text, at)) continue;
-    const trimmed = trimTail(candidate);
-    if (!trimmed) continue;
-    const parsed = safeLinkUrl(trimmed);
-    if (!parsed) continue; // not clickable: the entity pass will render it as text
-
-    const start = (match.index ?? 0) + lead.length;
-    if (start > cursor) pushSegment(text.slice(cursor, start));
-    tokens.push({ kind: "link", value: trimmed, url: parsed.url, host: parsed.host });
-    cursor = start + trimmed.length;
+  if (depth >= 2) {
+    // One level of nesting is enough; deeper stacks of markers are rendered
+    // as their inner tokens without honouring another layer of delimiters.
+    // Links still resolve at every depth.
+    pushPlain(text);
+    return mergeAdjacentText(tokens);
   }
 
-  if (cursor < text.length) pushSegment(text.slice(cursor));
+  // The formatting pass sees the WHOLE text before any URL is looked for:
+  // `**bold https://x.io**` is one span with a clean link inside it, not a
+  // dead href of `https://x.io**` between two runs of literal marker text —
+  // and, the part that matters, a spoiler whose content ends in a URL stays
+  // sealed for plainTextOf instead of leaking into previews and push.
+  let pos = 0;
+  for (const match of text.matchAll(FORMAT_RE)) {
+    const before = text.slice(pos, match.index ?? 0);
+    if (before) pushPlain(before);
+    const full = match[0];
+    const inner = match[2] ?? "";
+    const kind = FORMAT_KIND[match[1]!];
+    tokens.push({ kind, value: full, inner: tokenizeMessage(inner, depth + 1) });
+    pos = (match.index ?? 0) + full.length;
+  }
+  if (pos < text.length) pushPlain(text.slice(pos));
   return mergeAdjacentText(tokens);
 }
 

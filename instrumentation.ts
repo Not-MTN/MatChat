@@ -32,6 +32,11 @@ import { assertAuthSecretConfigured } from "@/lib/secrets";
  * missing there, the app still fails loudly (health route 503, layout redirect)
  * instead of pretending data exists.
  *
+ * A production build goes one step further than not *running* the demo path: it
+ * does not *contain* it. `MATCHAT_DEMO_BUILD` (inlined from next.config.ts) gates
+ * the import below at build time, so PGlite never enters the function graph of a
+ * deployment that did not ask for a demo database. See bootDemoDatabaseIfWanted.
+ *
  * IMPORTANT: do NOT import @/lib/db here. Doing so would snapshot `db` (an
  * inert stub) before the demo handle is installed.
  */
@@ -108,6 +113,32 @@ async function bootDemoDatabaseIfWanted(): Promise<void> {
   // Local dev / previews fall back automatically; production never does.
   const devFallback = process.env.NODE_ENV !== "production";
   if (!explicitlyRequested && !devFallback) return;
+
+  /*
+   * ── BUILD-TIME gate, and the reason it is not just the two checks above ─────
+   * MATCHAT_DEMO_BUILD is inlined by the `env` block in next.config.ts, so the
+   * bundler knows its value while it is still deciding what to include. When a
+   * build did not ask for the demo database the constant is "", this branch is
+   * provably dead, and @/lib/demo-db is eliminated from the module graph —
+   * taking PGlite's ~20 MB of WASM and data with it.
+   *
+   * The runtime checks above cannot do that, however correct they are: they run
+   * after bundling, by which point the module is already in the function trace.
+   * That single dynamic import was what put PGlite into every serverless
+   * function of every production deployment.
+   *
+   * Reaching this line means something asked for a demo database at runtime in a
+   * build that was compiled without one — a stale build, or MATCHAT_DEMO added
+   * to the environment after the deploy. Say so loudly rather than failing with
+   * an opaque "DATABASE_URL is not set" from deep inside a query.
+   */
+  if (process.env.MATCHAT_DEMO_BUILD !== "1") {
+    logger.warn(
+      "demo database requested at runtime, but this build was compiled without it — rebuild with MATCHAT_DEMO=1 to include the seeded in-memory database",
+      { code: "demo_db_not_in_build" }
+    );
+    return;
+  }
 
   try {
     const { bootstrapDemo } = await import("@/lib/demo-db");

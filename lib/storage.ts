@@ -160,7 +160,26 @@ function blobStorageUrl(key: string, access: BlobAccess): string {
   return `${blobApiBase()}/${key}`;
 }
 
-/** Local backend root directory. */
+/**
+ * Local backend root directory.
+ *
+ * ── WHY EVERY fs CALL BELOW CARRIES `/*turbopackIgnore: true*\/` ─────────────
+ * The root depends on STORAGE_UPLOAD_DIR, so no bundler can prove these paths
+ * land inside any particular folder. Turbopack's response to an fs access it
+ * cannot scope is to trace THE WHOLE PROJECT into the function output — which is
+ * how 404 of this repo's 421 tracked files (docs, e2e specs, dev scripts, demo
+ * audio, raw .ts source; ~15 MB) ended up copied into every serverless function.
+ * Unlike app/api/migrate, this path cannot be rewritten as a literal: the whole
+ * point is that an operator may aim it at /tmp.
+ *
+ * Suppressing the trace is safe and changes nothing at runtime, because there is
+ * nothing in the deployment to trace: `.data/` is gitignored, is created by
+ * mkdir at first write, and never ships. On Vercel the local backend is skipped
+ * entirely unless STORAGE_UPLOAD_DIR is set on purpose (see probeLocalUsable).
+ *
+ * Keep the comment on any new fs call that takes a localRoot()/localPathOf()
+ * value, or the whole-project trace comes back.
+ */
 function localRoot(): string {
   return process.env.STORAGE_UPLOAD_DIR || process.cwd() + "/.data/uploads";
 }
@@ -258,10 +277,10 @@ function probeLocalUsable(): Promise<boolean> {
         try {
           const fs = await import("node:fs/promises");
           const root = localRoot();
-          await fs.mkdir(root, { recursive: true });
+          await fs.mkdir(/*turbopackIgnore: true*/ root, { recursive: true });
           const marker = `${root}/.write-probe-${crypto.randomUUID()}`;
-          await fs.writeFile(marker, "ok");
-          await fs.rm(marker, { force: true });
+          await fs.writeFile(/*turbopackIgnore: true*/ marker, "ok");
+          await fs.rm(/*turbopackIgnore: true*/ marker, { force: true });
           return true;
         } catch (err) {
           logger.warn("local upload directory is not writable — falling back to the next backend", {
@@ -520,7 +539,7 @@ async function getSliceFromBackend(
       if (!abs.startsWith(localRoot() + "/")) return null;
       let fh: import("node:fs/promises").FileHandle | null = null;
       try {
-        fh = await fs.open(abs, "r");
+        fh = await fs.open(/*turbopackIgnore: true*/ abs, "r");
         const stat = await fh.stat();
         const total = stat.size;
         const avail = Math.max(0, total - start);
@@ -637,7 +656,7 @@ async function getObjectFromBackend(keyBackend: StorageBackend, key: string): Pr
       const abs = localPathOf(key);
       if (!abs.startsWith(localRoot() + "/")) return null;
       try {
-        const data = await fs.readFile(abs);
+        const data = await fs.readFile(/*turbopackIgnore: true*/ abs);
         return { body: new Uint8Array(data), contentType: contentTypeForKey(key) };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -742,7 +761,7 @@ async function deleteObjectFromBackend(backend: StorageBackend, key: string): Pr
       return;
     case "local": {
       const fs = await import("node:fs/promises");
-      await fs.rm(localPathOf(key), { force: true });
+      await fs.rm(/*turbopackIgnore: true*/ localPathOf(key), { force: true });
       return;
     }
     case "db": {
@@ -994,8 +1013,8 @@ function localPathOf(key: string): string {
 async function putLocal(opts: { key: string; body: Uint8Array; contentType: string }): Promise<void> {
   const fs = await import("node:fs/promises");
   const dir = localPathOf(opts.key.split("/").slice(0, -1).join("/"));
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(localPathOf(opts.key), opts.body);
+  await fs.mkdir(/*turbopackIgnore: true*/ dir, { recursive: true });
+  await fs.writeFile(/*turbopackIgnore: true*/ localPathOf(opts.key), opts.body);
 }
 
 /* ── Postgres backend ──────────────────────────────────────────────────────── */

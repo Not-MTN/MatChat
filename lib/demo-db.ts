@@ -6,6 +6,9 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import * as schema from "@/db/schema";
 import { eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { ticTacToe } from "@/lib/games/tictactoe";
+import { GAME_INVITE_TTL_MS } from "@/lib/games/types";
 
 /**
  * Demo / local database bootstrap.
@@ -200,6 +203,8 @@ export async function bootstrapDemo(): Promise<unknown> {
 
   // Conversations between the demo user and each contact.
   const demoId = ids.get("demo")!;
+  /** username → the demo user's direct chat with them (the games seed needs two). */
+  const chatIds = new Map<string, string>();
   for (const chat of CHATS) {
     const otherId = ids.get(chat.with);
     if (!otherId) continue;
@@ -209,6 +214,7 @@ export async function bootstrapDemo(): Promise<unknown> {
       .values({ type: "direct", createdBy: demoId })
       .returning({ id: schema.chats.id });
     const chatId = chatRow.id;
+    chatIds.set(chat.with, chatId);
 
     await raw.insert(schema.chatParticipants).values([
       { chatId, userId: demoId, role: "member" },
@@ -249,6 +255,113 @@ export async function bootstrapDemo(): Promise<unknown> {
       .insert(schema.contacts)
       .values({ ownerUserId: contactOwnerId, contactUserId: otherId })
       .onConflictDoNothing();
+  }
+
+  // ── Games seed ─────────────────────────────────────────────────────────────
+  // One pending invite and one finished game, so both halves of the hub and
+  // both card faces are on screen the moment the demo boots: mira challenged
+  // `demo` two minutes ago (Accept/Decline waiting in her chat), and `demo`
+  // beat kenji on the diagonal three hours ago (result + Play again in his).
+  //
+  // The finished state is PLAYED through the real engine rather than written as
+  // JSON: seeded rows come out byte-identical to what live games produce, and
+  // an illegal seed move throws here instead of rendering a board that could
+  // never exist. The jsonb casts are the seed glue's usual loose fare (the
+  // file's own header owns that sin); the wire boundary in production code is
+  // toWire/fromWire in lib/games/queries.ts.
+  {
+    const card = (gameId: string) => ({
+      type: "game",
+      content: null,
+      metadata: {
+        game: { id: gameId, kind: ticTacToe.kind, label: ticTacToe.label, icon: ticTacToe.icon },
+      },
+    });
+
+    // 1) Pending: mira → demo. Demo holds seat 1 (the invited side, who may
+    //    accept); mira takes seat 0 and would move first.
+    const miraId = ids.get("mira")!;
+    const miraChat = chatIds.get("mira")!;
+    const pendingId = randomUUID();
+    const pendingTs = new Date(now - 2 * 60_000);
+    const [pendingMsg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: miraChat, senderId: miraId, createdAt: pendingTs, ...card(pendingId) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: pendingId,
+      chatId: miraChat,
+      kind: ticTacToe.kind,
+      status: "invited",
+      state: ticTacToe.initialState() as any,
+      moveCount: 0,
+      createdBy: miraId,
+      turnUserId: null,
+      winnerUserId: null,
+      challengeMessageId: pendingMsg.id,
+      expiresAt: new Date(pendingTs.getTime() + GAME_INVITE_TTL_MS),
+      startedAt: null,
+      finishedAt: null,
+      createdAt: pendingTs,
+      updatedAt: pendingTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: pendingId, userId: miraId, seat: 0 },
+      { gameId: pendingId, userId: demoId, seat: 1 },
+    ]);
+    // The card is now the newest thing in mira's chat (her last line was 3
+    // minutes ago), so the chat list previews the challenge.
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: pendingTs })
+      .where(eq(schema.chats.id, miraChat));
+
+    // 2) Finished: demo → kenji, three hours back. Demo (seat 0) takes the
+    //    long diagonal 0-4-8 against kenji's top row attempt; five moves,
+    //    played through applyMove so `result.line` and `moves` are the real
+    //    thing.
+    const kenjiId = ids.get("kenji")!;
+    const kenjiChat = chatIds.get("kenji")!;
+    const finishedId = randomUUID();
+    let st = ticTacToe.initialState();
+    for (const [seat, cell] of [[0, 0], [1, 1], [0, 4], [1, 2], [0, 8]] as [0 | 1, number][]) {
+      const played = ticTacToe.applyMove(st, { cell }, seat);
+      if (!played.ok) throw new Error(`demo game seed played an illegal move (${cell})`);
+      st = played.state;
+    }
+    const createdTs = new Date(now - 3 * 60 * 60_000);
+    const startedTs = new Date(now - 174 * 60_000); // accepted six minutes in
+    const finishedTs = new Date(now - 150 * 60_000); // last move 2.5 h ago
+    const [finishedMsg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: kenjiChat, senderId: demoId, createdAt: createdTs, ...card(finishedId) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: finishedId,
+      chatId: kenjiChat,
+      kind: ticTacToe.kind,
+      status: "finished",
+      state: st as any,
+      moveCount: 5,
+      createdBy: demoId,
+      turnUserId: null,
+      winnerUserId: demoId,
+      challengeMessageId: finishedMsg.id,
+      expiresAt: null,
+      startedAt: startedTs,
+      finishedAt: finishedTs,
+      createdAt: createdTs,
+      updatedAt: finishedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: finishedId, userId: demoId, seat: 0 },
+      { gameId: finishedId, userId: kenjiId, seat: 1 },
+    ]);
+    // Kenji's chat lines are ~30 h old; the card (3 h) is the newest row there.
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: createdTs })
+      .where(eq(schema.chats.id, kenjiChat));
   }
 
   // ── Music catalog seed ────────────────────────────────────────────────────

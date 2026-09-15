@@ -18,7 +18,7 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { betterAuth } from "better-auth";
@@ -13105,9 +13105,491 @@ async function main() {
     );
   }
 
+  // ══ 50–55. GAMES ═══════════════════════════════════════════════════════════
+  // The suite plays one continuing story between alice and bob: a challenge
+  // (§50) that gets accepted (§51), a game played to a win plus a CAS race
+  // (§52), a resignation and a seat-swapped rematch (§53), the pure engine
+  // contract underneath all of it (§54), and finally the hub lists, the
+  // lifetime record and the maintenance sweep that the accumulated games must
+  // keep honest (§55). Later sections assert over what earlier ones left in
+  // the database — the ids below are the thread that ties them together.
+  let gameInvitedId = ""; // §50 challenge → accepted in §51 → active, alice's turn
+  let gameExpiredId = ""; // §50 second invite → lazily expired inside a read
+  let gameDeclinedId = ""; // §51 declined invite
+  let gameWonId = ""; // §52 played through → alice wins on the diagonal
+  let gameCasId = ""; // §52 concurrent-move race → active, bob's turn
+  let gameResignedId = ""; // §53 alice resigns → finished, bob wins
+  let gameInvited2Id = ""; // §53 live invite, used as a conflict target
+  let gameRematchId = ""; // §53 rematch of the resigned game → seats swapped
+
+  section("50 · games: the challenge — server-minted card, replay-safe, mortal");
+  {
+    const { createGameChallenge, gameViewForUser, readGameIdFromMetadata } = await import(
+      "../lib/games/queries"
+    );
+    const { gameChallengeSchema } = await import("../lib/games/schemas");
+    const { gameRefFromMessage } = await import("../lib/chat-format");
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+
+    // The HTTP layer exists — a client calling a route that is not there gets a
+    // 404 at runtime and nothing at build time (the §45 lesson, applied).
+    for (const [rel, method] of [
+      ["api/games/route", "GET"],
+      ["api/games/route", "POST"],
+      ["api/games/[id]/route", "GET"],
+      ["api/games/[id]/respond/route", "POST"],
+      ["api/games/[id]/move/route", "POST"],
+      ["api/games/[id]/rematch/route", "POST"],
+      ["api/games/[id]/resign/route", "POST"],
+    ] as const) {
+      const file = join(process.cwd(), "app", rel + ".ts");
+      const src = existsSync(file) ? readFileSync(file, "utf8") : "";
+      check(
+        existsSync(file) && new RegExp(`export (async function ${method}|const ${method})`).test(src),
+        `${rel} exists and answers ${method}`,
+        "a route the client calls that does not exist is a 404 in a browser and silence in CI"
+      );
+    }
+
+    // Rate limits: declared AND enforced — a bucket nobody consults is decor.
+    check(
+      !!LIMITS.gameChallenge && LIMITS.gameChallenge.max === 20 && LIMITS.gameChallenge.windowSeconds === 3600,
+      "gameChallenge is bounded at 20 an hour — a challenge is a ping with a push behind it"
+    );
+    check(!!LIMITS.gameRespond && LIMITS.gameRespond.max === 30 && LIMITS.gameRespond.windowSeconds === 600, "gameRespond is bounded at 30 per 10 minutes");
+    check(!!LIMITS.gameMove && LIMITS.gameMove.max === 60 && LIMITS.gameMove.windowSeconds === 60, "gameMove is bounded at 60 a minute — the hot path's whole budget");
+    check(!!LIMITS.gameRematch && LIMITS.gameRematch.max === 10 && LIMITS.gameRematch.windowSeconds === 600, "gameRematch is bounded at 10 per 10 minutes");
+    check(/enforceLimit\(db, "gameChallenge"/.test(read("app/api/games/route.ts")), "…and the challenge route enforces its bucket rather than merely declaring it");
+    check(/enforceLimit\(db, "gameMove"/.test(read("app/api/games/[id]/move/route.ts")), "…the move route enforces its bucket");
+    check(
+      /enforceLimit\(db, "gameRespond"/.test(read("app/api/games/[id]/respond/route.ts")) &&
+        /enforceLimit\(db, "gameRespond"/.test(read("app/api/games/[id]/resign/route.ts")),
+      "…respond and resign share theirs, as documented"
+    );
+    check(/enforceLimit\(db, "gameRematch"/.test(read("app/api/games/[id]/rematch/route.ts")), "…and the rematch route enforces its bucket");
+
+    // Wire schema, before any row exists.
+    check(gameChallengeSchema.safeParse({ opponentId: crypto.randomUUID(), kind: "tictactoe" }).success, "a tic-tac-toe challenge parses");
+    check(!gameChallengeSchema.safeParse({ opponentId: crypto.randomUUID(), kind: "chess" }).success, "an unregistered kind is refused at the wire — the enum is the LIVE registry");
+    check(!gameChallengeSchema.safeParse({ kind: "tictactoe" }).success, "an opponent is required");
+    check(!gameChallengeSchema.safeParse({ opponentId: "not-a-uuid", kind: "tictactoe" }).success, "…and must be a uuid");
+    check(!gameChallengeSchema.safeParse({ opponentId: crypto.randomUUID(), kind: "tictactoe", clientKey: "nope" }).success, "a clientKey that is not a uuid is refused");
+
+    // The challenge: ONE call mints the card message, the session row and both
+    // seats — message-first, so a card in the thread always has a game behind it.
+    const keyA = crypto.randomUUID();
+    const c1 = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "tictactoe", clientKey: keyA });
+    check(c1.ok === true, "alice can challenge bob");
+    if (!c1.ok) throw new Error("harness: first challenge failed");
+    gameInvitedId = c1.view.id;
+    check(c1.chatId === chatAB, "the game anchors to the existing direct chat — no new room is invented");
+    check(c1.message.type === "game" && c1.message.content === null, "the card is a server-minted type=game message with no text of its own");
+    check(readGameIdFromMetadata(c1.message) === c1.view.id, "the card's metadata names its session — the replay path reads exactly this");
+    check(c1.view.status === "invited" && c1.view.kind === "tictactoe", "the session starts invited");
+    check(c1.view.yourSeat === 0 && c1.view.createdBySeat === 0, "the challenger holds seat 0, and the view is seat-relative");
+    check(c1.view.turnSeat === null, "nobody's turn until the invite is accepted");
+    check(c1.view.players.length === 2 && c1.view.players.find((p) => p.seat === 1)?.userId === bob.id, "bob holds seat 1");
+    check(!!c1.view.expiresAt, "the invite carries its 7-day deadline");
+    check(c1.existed === false, "a first challenge is not a replay");
+
+    // The bubble's parser is the client's copy of the contract (the pollRef lesson).
+    const gameRef = gameRefFromMessage({ type: c1.message.type, metadata: c1.message.metadata });
+    check(!!gameRef && gameRef.gameId === c1.view.id && gameRef.kind === "tictactoe", "gameRefFromMessage recovers the session from the row");
+    check(gameRef?.label === "Tic-Tac-Toe" && gameRef?.icon === "⭕", "…and the snapshot label/icon the card paints before any query answers");
+
+    // Idempotent replay: a lost response must not turn a retry into a second invite.
+    const replay = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "tictactoe", clientKey: keyA });
+    check(replay.ok === true && replay.existed === true, "the same clientKey replays instead of re-sending");
+    check(replay.ok && replay.view.id === gameInvitedId, "…returning the ORIGINAL session");
+    check(replay.ok && replay.message.id === c1.message.id, "…and the original card — one challenge, one message");
+
+    // Fresh challenge, fresh game — and then its mortality: the lazy expiry
+    // fires inside an ordinary read, so a card nobody opens still dies on schedule.
+    const c2 = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "tictactoe" });
+    check(c2.ok === true && c2.existed === false, "a challenge without a clientKey creates a new session");
+    if (!c2.ok) throw new Error("harness: second challenge failed");
+    gameExpiredId = c2.view.id;
+    await db.update(schema.games).set({ expiresAt: new Date(Date.now() - 60_000) }).where(eq(schema.games.id, gameExpiredId));
+    const expiredView = await gameViewForUser(db, gameExpiredId, aliceId);
+    check(expiredView?.status === "expired", "an invite past its deadline reads as expired — the flip happens inside the read, no cron required");
+
+    // Refusals that need no rows.
+    const selfChallenge = await createGameChallenge(db, { challengerId: aliceId, opponentId: aliceId, kind: "tictactoe" });
+    check(!selfChallenge.ok && selfChallenge.reason === "self", "you cannot challenge yourself");
+    const ghost = await createGameChallenge(db, { challengerId: aliceId, opponentId: crypto.randomUUID(), kind: "tictactoe" });
+    check(!ghost.ok && ghost.reason === "no-user", "you cannot challenge an account that does not exist");
+    const retired = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "chess" });
+    check(!retired.ok && retired.reason === "unknown-kind", "you cannot challenge someone to a game the registry does not know");
+
+    // The blocking matrix — on a fresh pair, so alice and bob stay playable for
+    // the rest of the story. Blocking stops NEW challenges; it is not a pause
+    // button on games already in flight (that is §51's job to keep true).
+    const [g1] = await db.insert(schema.users).values({ email: "game-g1@example.com", username: "gameg1" } as any).returning({ id: schema.users.id });
+    const [g2] = await db.insert(schema.users).values({ email: "game-g2@example.com", username: "gameg2" } as any).returning({ id: schema.users.id });
+    await createDirectChat(db, g1.id, g2.id);
+    await db.insert(schema.blockedUsers).values({ ownerUserId: g1.id, blockedUserId: g2.id } as any);
+    const byBlocker = await createGameChallenge(db, { challengerId: g1.id, opponentId: g2.id, kind: "tictactoe" });
+    check(!byBlocker.ok && byBlocker.reason === "blocked", "a blocker cannot challenge the person they blocked");
+    await db.delete(schema.blockedUsers).where(eq(schema.blockedUsers.ownerUserId, g1.id));
+    await db.insert(schema.blockedUsers).values({ ownerUserId: g2.id, blockedUserId: g1.id } as any);
+    const byBlocked = await createGameChallenge(db, { challengerId: g1.id, opponentId: g2.id, kind: "tictactoe" });
+    check(!byBlocked.ok && byBlocked.reason === "blocked-by", "…and cannot challenge someone who blocked THEM — the two verdicts stay distinguishable, exactly like POST /api/chats");
+    await db.delete(schema.blockedUsers).where(eq(schema.blockedUsers.ownerUserId, g2.id));
+  }
+
+  section("51 · games: membership is authorization, consent is one-shot");
+  {
+    const { respondToGame, gameViewForUser, createGameChallenge } = await import("../lib/games/queries");
+
+    // A game you are not in does not exist — the poll precedent, and the reason
+    // the games table cannot be walked as an id oracle.
+    const [outsider] = await db.insert(schema.users).values({ email: "game-outsider@example.com", username: "gameoutsider" } as any).returning({ id: schema.users.id });
+    check((await gameViewForUser(db, gameInvitedId, outsider.id)) === null, "a non-player cannot read the game — and gets the SAME answer as for a game that does not exist");
+    check((await gameViewForUser(db, crypto.randomUUID(), aliceId)) === null, "an unknown game id reads as null, not as an empty game");
+    const outside = await respondToGame(db, gameInvitedId, outsider.id, "accept");
+    check(!outside.ok && outside.reason === "not-found", "a non-player's accept is not-found — membership IS the authorization, so there is no separate 'forbidden' to leak existence");
+
+    // Consent: only the invited party accepts, and only once.
+    const selfAccept = await respondToGame(db, gameInvitedId, aliceId, "accept");
+    check(!selfAccept.ok && selfAccept.reason === "not-invited-party", "the challenger cannot accept her own invite — a second player who never chose to play is not a game");
+    const accepted = await respondToGame(db, gameInvitedId, bob.id, "accept");
+    check(accepted.ok === true, "bob accepts");
+    if (!accepted.ok) throw new Error("harness: accept failed");
+    check(accepted.view.status === "active", "the accept is the transition that starts the session");
+    check(accepted.view.turnSeat === 0, "seat 0 moves first — the challenger, by contract");
+    check(accepted.view.expiresAt === null, "the deadline dies when the game begins");
+    check(!!accepted.view.startedAt, "…and the start is stamped");
+    check(accepted.view.yourSeat === 1, "bob's view is seat-relative: he is seat 1");
+    const again = await respondToGame(db, gameInvitedId, bob.id, "accept");
+    check(!again.ok && again.reason === "conflict", "the second answer to land loses the CAS — an accept racing a decline resolves to exactly one verdict");
+
+    // Decline is terminal for the invite.
+    const c = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "tictactoe" });
+    if (!c.ok) throw new Error("harness: decline-target challenge failed");
+    gameDeclinedId = c.view.id;
+    const declined = await respondToGame(db, gameDeclinedId, bob.id, "decline");
+    check(declined.ok === true && declined.view.status === "declined", "bob declines — terminal");
+    check(declined.ok && !!declined.view.finishedAt, "a declined invite is stamped finished");
+    const afterDecline = await respondToGame(db, gameDeclinedId, bob.id, "accept");
+    check(!afterDecline.ok && afterDecline.reason === "conflict", "…and cannot be accepted afterwards");
+  }
+
+  section("52 · games: moves — the engine judges, the CAS serializes, the server crowns");
+  {
+    const { createGameChallenge, respondToGame, applyGameMove, gameViewForUser } = await import(
+      "../lib/games/queries"
+    );
+
+    const c = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "tictactoe" });
+    if (!c.ok) throw new Error("harness: §52 challenge failed");
+    gameWonId = c.view.id;
+    const acc = await respondToGame(db, gameWonId, bob.id, "accept");
+    if (!acc.ok) throw new Error("harness: §52 accept failed");
+
+    // Turn order is server fact, checked BEFORE the engine ever sees the move.
+    const early = await applyGameMove(db, gameWonId, bob.id, { cell: 0 });
+    check(!early.ok && early.reason === "conflict", "the waiting player cannot move first — the turn check is a server-side CAS predicate, not a client courtesy");
+
+    // The engine's schema is the only move validator — strict, bounded, kind-owned.
+    for (const bad of [{ x: 1 }, { cell: 9 }, { cell: -1 }, { cell: 3.5 }, { cell: "4" }, {}]) {
+      const refused = await applyGameMove(db, gameWonId, aliceId, bad);
+      check(!refused.ok && refused.reason === "invalid-move", `the engine refuses ${JSON.stringify(bad)} — the route holds no move schema of its own`);
+    }
+
+    const first = await applyGameMove(db, gameWonId, aliceId, { cell: 0 });
+    check(first.ok === true, "alice opens at cell 0");
+    if (!first.ok) throw new Error("harness: first move failed");
+    check(first.view.moveCount === 1 && first.view.turnSeat === 1, "the move advances the count and passes the turn");
+    check((first.view.state.board as number[])[0] === 1, "…and paints seat 0's mark into the board");
+    check(JSON.stringify(first.view.state.moves) === "[0]", "the history is part of the state — no game_moves table, by design");
+
+    const twice = await applyGameMove(db, gameWonId, aliceId, { cell: 1 });
+    check(!twice.ok && twice.reason === "conflict", "moving twice in a row is a conflict, not a move");
+    const taken = await applyGameMove(db, gameWonId, bob.id, { cell: 0 });
+    check(!taken.ok && taken.reason === "invalid-move", "an occupied cell is an illegal move, whoever asks");
+
+    // Played to the end: bob takes the top row's corners, alice takes the diagonal.
+    for (const [who, cell] of [[bob.id, 1], [aliceId, 4], [bob.id, 2], [aliceId, 8]] as [string, number][]) {
+      const played = await applyGameMove(db, gameWonId, who, { cell });
+      if (!played.ok) throw new Error(`harness: move ${cell} failed (${played.reason})`);
+    }
+    const won = await gameViewForUser(db, gameWonId, aliceId);
+    check(won?.status === "finished", "the fifth move ends it");
+    check(won?.winnerSeat === 0, "the SERVER crowns the winner — the client never decides a verdict");
+    check(won?.turnSeat === null && !!won?.finishedAt, "a finished game has nobody to move and a stamped end");
+    const wonResult = won?.state.result as { reason?: string; line?: number[] } | null | undefined;
+    check(wonResult?.reason === "line" && JSON.stringify(wonResult?.line) === "[0,4,8]", "the winning line is part of the state, for the board to draw");
+    check(JSON.stringify(won?.state.moves) === "[0,1,4,2,8]", "…and the full history survives to the end");
+    const afterEnd = await applyGameMove(db, gameWonId, bob.id, { cell: 3 });
+    check(!afterEnd.ok && afterEnd.reason === "conflict", "nobody moves in a finished game");
+
+    // The CAS under contention: two moves, one winner, one refetch instruction.
+    const c2 = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "tictactoe" });
+    if (!c2.ok) throw new Error("harness: CAS challenge failed");
+    gameCasId = c2.view.id;
+    const acc2 = await respondToGame(db, gameCasId, bob.id, "accept");
+    if (!acc2.ok) throw new Error("harness: CAS accept failed");
+    const [r1, r2] = await Promise.all([
+      applyGameMove(db, gameCasId, aliceId, { cell: 3 }),
+      applyGameMove(db, gameCasId, aliceId, { cell: 5 }),
+    ]);
+    const oks = [r1, r2].filter((r) => r.ok).length;
+    check(oks === 1, "two concurrent moves by the same player: exactly ONE wins the compare-and-swap");
+    const loser = [r1, r2].find((r) => !r.ok);
+    check(!!loser && !loser.ok && loser.reason === "conflict", "…and the loser is told to refetch (conflict) — a duplicate and a race get the same answer");
+    const raced = await gameViewForUser(db, gameCasId, aliceId);
+    check(raced?.moveCount === 1, "the board carries exactly one of the two — no phantom second move");
+  }
+
+  section("53 · games: resign is one verdict, rematch is a new consent");
+  {
+    const { createGameChallenge, respondToGame, resignGame, rematchGame, readGameIdFromMetadata, gameViewForUser } =
+      await import("../lib/games/queries");
+
+    const c = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "tictactoe" });
+    if (!c.ok) throw new Error("harness: §53 challenge failed");
+    gameResignedId = c.view.id;
+    const acc = await respondToGame(db, gameResignedId, bob.id, "accept");
+    if (!acc.ok) throw new Error("harness: §53 accept failed");
+
+    const resigned = await resignGame(db, gameResignedId, aliceId);
+    check(resigned.ok === true, "alice resigns");
+    if (!resigned.ok) throw new Error("harness: resign failed");
+    check(resigned.view.status === "finished" && resigned.view.winnerSeat === 1, "resignation finishes the game with the OTHER seat as winner — infrastructure writes the verdict, no engine needed");
+    check((resigned.view.state.result as { reason?: string } | null)?.reason === "resign", "…and the state says why, so the card can read 'resigned' instead of 'won'");
+    const twice = await resignGame(db, gameResignedId, aliceId);
+    check(!twice.ok && twice.reason === "conflict", "a finished game cannot be resigned again");
+
+    // An invite is DECLINED, not resigned; and only a finished game is rematched.
+    const c2 = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "tictactoe" });
+    if (!c2.ok) throw new Error("harness: §53 second challenge failed");
+    gameInvited2Id = c2.view.id;
+    const resignInvited = await resignGame(db, gameInvited2Id, aliceId);
+    check(!resignInvited.ok && resignInvited.reason === "conflict", "an invite cannot be resigned — it is declined, or it expires");
+    const rematchInvited = await rematchGame(db, gameInvited2Id, aliceId);
+    check(!rematchInvited.ok && rematchInvited.reason === "conflict", "…and cannot be rematched: a rematch is for finished games only");
+    const rematchActive = await rematchGame(db, gameCasId, aliceId);
+    check(!rematchActive.ok && rematchActive.reason === "conflict", "proposing a rematch mid-game is refused — that is how two people end up in two sessions at once");
+
+    // The rematch: a NEW session, seats swapped, fresh consent required.
+    const keyR = crypto.randomUUID();
+    const rm = await rematchGame(db, gameResignedId, bob.id, keyR);
+    check(rm.ok === true, "bob proposes a rematch of the game he won");
+    if (!rm.ok) throw new Error("harness: rematch failed");
+    gameRematchId = rm.view.id;
+    check(gameRematchId !== gameResignedId, "a rematch is a NEW session — the finished game stays a finished record");
+    check(rm.view.rematchOf === gameResignedId && rm.view.status === "invited", "it points at its source and starts as an invite, not as a game");
+    check(rm.view.yourSeat === 0 && rm.view.createdBySeat === 0, "SEATS SWAP: bob proposed from seat 1 and now holds seat 0 — the first-move advantage alternates");
+    const aliceSees = await gameViewForUser(db, gameRematchId, aliceId);
+    check(aliceSees?.yourSeat === 1 && aliceSees?.createdBySeat === 0, "…and alice reads the same swap from her side: seat 1, invited by seat 0");
+    check(readGameIdFromMetadata(rm.message) === gameRematchId, "a fresh card message was minted for the fresh invite");
+    const source = await gameViewForUser(db, gameResignedId, bob.id);
+    check(source?.rematchId === gameRematchId, "the source game learns its rematch exists — the card's button becomes 'Rematch proposed'");
+    const replayed = await rematchGame(db, gameResignedId, bob.id, keyR);
+    check(replayed.ok === true && replayed.existed === true && replayed.view.id === gameRematchId, "the rematch replay is idempotent through the same clientKey machinery");
+
+    // Consent again: the proposer cannot self-accept; the other side can.
+    const selfAccept = await respondToGame(db, gameRematchId, bob.id, "accept");
+    check(!selfAccept.ok && selfAccept.reason === "not-invited-party", "bob cannot accept his own rematch");
+    const accepted = await respondToGame(db, gameRematchId, aliceId, "accept");
+    check(accepted.ok === true && accepted.view.status === "active", "alice accepts the rematch");
+    check(accepted.ok && accepted.view.turnSeat === 0, "…and the swapped seat 0 (bob) opens");
+  }
+
+  section("54 · games: the engine — one source of rules, deterministic replay");
+  {
+    const { ticTacToe } = await import("../lib/games/tictactoe");
+    const { engineFor, GAME_KINDS, kindLabel, kindIcon } = await import("../lib/games");
+    const { GAME_INVITE_TTL_MS, GAME_STALE_ABANDON_MS, GAME_STATE_VERSION, GAME_MAX_PLAYERS, otherSeat } =
+      await import("../lib/games/types");
+
+    // A fold helper: play a sequence seat-alternating from the initial state.
+    const fold = (cells: number[]) => {
+      let s = ticTacToe.initialState();
+      cells.forEach((cell, i) => {
+        const r = ticTacToe.applyMove(s, { cell }, (i % 2) as 0 | 1);
+        if (!r.ok) throw new Error(`harness: illegal fold move ${cell} (${r.reason})`);
+        s = r.state;
+      });
+      return s;
+    };
+
+    const init = ticTacToe.initialState();
+    check(
+      init.v === GAME_STATE_VERSION && init.turn === 0 && init.moves.length === 0 && init.result === null && init.board.join("") === "000000000",
+      "the initial state is an empty board, seat 0 to move, in a versioned envelope"
+    );
+
+    const won = fold([0, 1, 4, 2, 8]);
+    check(won.result?.winner === 0 && won.result?.reason === "line", "the diagonal 0-4-8 wins for seat 0");
+    check(JSON.stringify(won.result?.line) === "[0,4,8]", "…and names its line");
+    const drawn = fold([4, 0, 8, 2, 1, 7, 3, 5, 6]);
+    check(drawn.result?.winner === null && drawn.result?.reason === "full", "a full board with no line is a draw — winner null");
+    check(drawn.board.every((v) => v !== 0) && drawn.moves.length === 9, "…all nine cells filled, all nine moves recorded");
+
+    // Determinism: the property the whole design leans on — the SAME moves fold
+    // to the SAME bytes, and a state's recorded history replays to that state.
+    check(JSON.stringify(fold([0, 1, 4, 2, 8])) === JSON.stringify(won), "the engine is deterministic: same moves, same bytes");
+    check(JSON.stringify(fold(won.moves)) === JSON.stringify(won), "…and the state's own history replays to itself byte-for-byte");
+
+    // Turn semantics.
+    check(ticTacToe.seatOf(init) === 0, "seat 0 moves first");
+    check(ticTacToe.seatOf(fold([0])) === 1, "…then seat 1");
+    check(ticTacToe.seatOf(won) === null, "a finished game has nobody to move");
+
+    // The engine's own refusals (the server's CAS gate sits ABOVE these).
+    const wrongTurn = ticTacToe.applyMove(fold([0]), { cell: 1 }, 0);
+    check(!wrongTurn.ok && wrongTurn.reason === "not-your-turn", "playing out of turn is an engine verdict");
+    const over = ticTacToe.applyMove(won, { cell: 3 }, 0);
+    check(!over.ok && over.reason === "game-over", "playing into a finished game is an engine verdict");
+    const occupied = ticTacToe.applyMove(fold([0]), { cell: 0 }, 1);
+    check(!occupied.ok && occupied.reason === "invalid-move", "an occupied cell is invalid");
+
+    // The wire schema is strict: the body IS the move, validated once, by the
+    // engine that has to apply it.
+    check(ticTacToe.moveSchema.safeParse({ cell: 4 }).success, "a legal move descriptor parses");
+    check(!ticTacToe.moveSchema.safeParse({ cell: 4, note: "hi" }).success, "strict: an unknown key is a rejection, not a shrug");
+    check(!ticTacToe.moveSchema.safeParse({ cell: 9 }).success && !ticTacToe.moveSchema.safeParse({ cell: -1 }).success, "out-of-range cells are refused");
+    check(!ticTacToe.moveSchema.safeParse({ cell: 3.5 }).success && !ticTacToe.moveSchema.safeParse({ cell: "4" }).success, "…non-integers and non-numbers too");
+
+    // The registry: the one place a kind is announced to the server.
+    check(engineFor("tictactoe")?.kind === "tictactoe", "the registry resolves tic-tac-toe");
+    check(engineFor("chess") === null, "an unregistered kind resolves to null — never a throw; a retired game must not 500 someone's history page");
+    check(GAME_KINDS.includes("tictactoe"), "GAME_KINDS is derived from the registry — the wire enum's source");
+    check(kindLabel("tictactoe") === "Tic-Tac-Toe" && kindIcon("tictactoe") === "⭕", "the display helpers read the engine");
+    check(kindLabel("nope") === "Game" && kindIcon("nope") === "🎮", "…and fall back safely for kinds they do not know");
+
+    // Constants and budget.
+    check(GAME_INVITE_TTL_MS === 7 * 24 * 3600 * 1000, "the invite TTL is 7 days");
+    check(GAME_STALE_ABANDON_MS === 30 * 24 * 3600 * 1000, "the stale horizon is 30 days");
+    check(GAME_MAX_PLAYERS === 2 && otherSeat(0) === 1 && otherSeat(1) === 0, "two seats, and otherSeat is the whole seat algebra the infrastructure needs");
+    check(JSON.stringify(drawn).length <= ticTacToe.maxStateBytes, "the largest legal state fits the engine's byte ceiling — the ceiling catches forgeries and bugs, not play");
+  }
+
+  section("55 · games: hub lists, the lifetime record, and the sweep that keeps them honest");
+  {
+    const {
+      createGameChallenge,
+      respondToGame,
+      gameViewForUser,
+      listMyGames,
+      listGameHistory,
+      gameStats,
+      countGamesAwaitingUser,
+      sweepExpiredGames,
+    } = await import("../lib/games/queries");
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+
+    // One more live game, fresh, with alice to move: the newest errand.
+    const c = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "tictactoe" });
+    if (!c.ok) throw new Error("harness: §55 challenge failed");
+    const acc = await respondToGame(db, c.view.id, bob.id, "accept");
+    if (!acc.ok) throw new Error("harness: §55 accept failed");
+
+    // "Playing": every live session, YOUR TURN FIRST (a game waiting on you is
+    // an errand; a game waiting on them is scenery), then most recently updated.
+    const mine = await listMyGames(db, aliceId);
+    const ids = mine.map((g) => g.id);
+    check(mine.length === 5, "alice's live list holds exactly the five sessions the story left behind", ids.join(","));
+    check(mine.every((g) => g.status === "invited" || g.status === "active"), "…all live — finished, declined and expired games belong to history");
+    const firstWaiting = mine.findIndex((g) => !g.yourTurn);
+    check(firstWaiting > 0 && mine.slice(firstWaiting).every((g) => !g.yourTurn), "every your-turn game sorts ahead of every waiting one");
+    check(mine[0].id === c.view.id, "…and the freshest errand is first");
+    check(
+      ids.includes(gameInvitedId) && ids.includes(gameCasId) && ids.includes(gameRematchId) && ids.includes(gameInvited2Id),
+      "the §50–§53 survivors are all listed"
+    );
+    const casRow = mine.find((g) => g.id === gameCasId);
+    check(casRow?.yourTurn === false && casRow?.opponent?.username === "bob", "a waiting game names the opponent and does not claim the turn");
+    const invitedRow = mine.find((g) => g.id === gameInvited2Id);
+    check(invitedRow?.invitedByYou === true && invitedRow?.yourTurn === false, "an outgoing invite is yours but nobody's turn");
+    check(!("state" in mine[0]), "summaries carry no board state — lists stay light");
+
+    // The badge number: live games where it is MY move (invites excluded —
+    // waiting on a reply is not waiting on ME).
+    check((await countGamesAwaitingUser(db, aliceId)) === 2, "alice has exactly two games awaiting her move");
+    check((await countGamesAwaitingUser(db, bob.id)) === 2, "…and bob has two: the CAS race and the swapped-seat rematch");
+
+    // History: terminal games only, newest first, keyset-paged.
+    const history = await listGameHistory(db, aliceId, {});
+    check(
+      JSON.stringify(history.map((g) => g.id)) === JSON.stringify([gameResignedId, gameWonId, gameDeclinedId, gameExpiredId]),
+      "history lists exactly the terminal games, newest first"
+    );
+    const page1 = await listGameHistory(db, aliceId, { limit: 2 });
+    check(page1.length === 2 && page1[0].id === gameResignedId, "a page is a page");
+    const page2 = await listGameHistory(db, aliceId, { limit: 2, before: new Date(page1[1].createdAt) });
+    check(
+      JSON.stringify(page2.map((g) => g.id)) === JSON.stringify([gameDeclinedId, gameExpiredId]),
+      "…and the keyset cursor continues it with no overlap and no gap"
+    );
+
+    // The lifetime record, as one FILTER aggregate — no stats table to drift.
+    const statsA = await gameStats(db, aliceId);
+    check(
+      statsA.played === 2 && statsA.wins === 1 && statsA.losses === 1 && statsA.draws === 0,
+      "alice: one win on the diagonal, one resignation — declined and expired invites are not 'played'",
+      JSON.stringify(statsA)
+    );
+    const statsB = await gameStats(db, bob.id);
+    check(statsB.played === 2 && statsB.wins === 1 && statsB.losses === 1 && statsB.draws === 0, "…and bob holds the mirror image");
+
+    // The sweep: lazy expiry covers games people OPEN; the cleanup job covers
+    // the rest. One seed per shape, on a fresh pair, so the counts are exact.
+    const [carol] = await db.insert(schema.users).values({ email: "game-carol@example.com", username: "gamecarol" } as any).returning({ id: schema.users.id });
+    const [dave] = await db.insert(schema.users).values({ email: "game-dave@example.com", username: "gamedave" } as any).returning({ id: schema.users.id });
+    await createDirectChat(db, carol.id, dave.id);
+
+    const s1 = await createGameChallenge(db, { challengerId: carol.id, opponentId: dave.id, kind: "tictactoe" });
+    if (!s1.ok) throw new Error("harness: sweep seed 1 failed");
+    await db.update(schema.games).set({ expiresAt: new Date(Date.now() - 60_000) }).where(eq(schema.games.id, s1.view.id));
+
+    const s2 = await createGameChallenge(db, { challengerId: carol.id, opponentId: dave.id, kind: "tictactoe" });
+    if (!s2.ok) throw new Error("harness: sweep seed 2 failed");
+    const s2acc = await respondToGame(db, s2.view.id, dave.id, "accept");
+    if (!s2acc.ok) throw new Error("harness: sweep seed 2 accept failed");
+    await db.update(schema.games).set({ updatedAt: new Date(Date.now() - 31 * 24 * 3600 * 1000) }).where(eq(schema.games.id, s2.view.id));
+
+    const s3 = await createGameChallenge(db, { challengerId: carol.id, opponentId: dave.id, kind: "tictactoe" });
+    if (!s3.ok) throw new Error("harness: sweep seed 3 failed");
+    const s3acc = await respondToGame(db, s3.view.id, dave.id, "accept");
+    if (!s3acc.ok) throw new Error("harness: sweep seed 3 accept failed");
+    // The account-deletion shape: dave's player row cascades away, leaving an
+    // active game with one player — unplayable forever.
+    await db.delete(schema.gamePlayers).where(and(eq(schema.gamePlayers.gameId, s3.view.id), eq(schema.gamePlayers.userId, dave.id)));
+
+    const swept = await sweepExpiredGames(db);
+    check(swept.expired === 1 && swept.abandoned === 2, "the sweep flips exactly the overdue invite and the two unplayable actives — and touches nothing else", JSON.stringify(swept));
+    check((await gameViewForUser(db, s1.view.id, carol.id))?.status === "expired", "the overdue invite is expired");
+    check((await gameViewForUser(db, s2.view.id, carol.id))?.status === "abandoned", "the 31-day-stale game is abandoned");
+    check((await gameViewForUser(db, s3.view.id, carol.id))?.status === "abandoned", "…and so is the orphan");
+
+    // The lazy path for the same orphan shape: a READ flips it, no cron needed —
+    // because the card on the surviving player's screen has to learn it died.
+    const s4 = await createGameChallenge(db, { challengerId: carol.id, opponentId: dave.id, kind: "tictactoe" });
+    if (!s4.ok) throw new Error("harness: sweep seed 4 failed");
+    const s4acc = await respondToGame(db, s4.view.id, dave.id, "accept");
+    if (!s4acc.ok) throw new Error("harness: sweep seed 4 accept failed");
+    await db.delete(schema.gamePlayers).where(and(eq(schema.gamePlayers.gameId, s4.view.id), eq(schema.gamePlayers.userId, dave.id)));
+    check((await gameViewForUser(db, s4.view.id, carol.id))?.status === "abandoned", "an orphaned game is abandoned by the next read — lazy expiry and the sweep agree");
+
+    // Realtime wiring, pinned at the source (the enforceLimit precedent): the
+    // frame names the game and nothing else, replay carries the pointer, and
+    // the client invalidates the game + hub keys and NOT the transcript.
+    const rt = read("lib/realtime.ts");
+    check(/if \(type === "game" && gameId\)/.test(rt) && /data\.gameId = gameId/.test(rt), "formatSseFrame carries gameId on game frames — the frame is a pointer, not a payload");
+    check(/"typing" \| "game"/.test(read("lib/events.ts")), "the durable event kind exists — a game frame survives a reconnect through replay");
+    check(/row\.payload\.gameId/.test(read("app/api/events/route.ts")), "the SSE route maps the durable row back into the frame");
+    const clientSrc = read("lib/realtime-client.ts");
+    check(/"chat", "typing", "game"\]/.test(clientSrc), "the client listens for game frames");
+    check(/queryKey: \["game", frame\.gameId\]/.test(clientSrc) && /queryKey: \["games"\]/.test(clientSrc), "…and a frame invalidates the one game plus the hub lists");
+    check(/if \(frame\.type === "typing"\) return;[\s\S]*?frame\.type === "game"/.test(clientSrc), "the game branch returns before the transcript invalidations — a move refetches no messages");
+    check(/sweepGames/.test(read("lib/jobs.ts")), "the cleanup job runs the games sweep — the backstop for the lazy expiries");
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
-  for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history"]) {
+  for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history", "games", "game_players"]) {
     console.log(`  ${t.padEnd(18)} ${await count(client, t)}`);
   }
 

@@ -821,6 +821,15 @@ async function lastMessagesFor(
         musicLabel = m.listenInvite === true ? `Listen · ${base}` : base;
       }
     }
+    // A game card's row says which game was asked, straight from the snapshot
+    // the server wrote when the card was minted (the musicLabel pattern).
+    let gameLabel: string | null = null;
+    if (r.type === "game" && r.metadata && typeof r.metadata === "object") {
+      const g = (r.metadata as { game?: { label?: unknown } }).game;
+      if (g && typeof g.label === "string" && g.label.trim()) {
+        gameLabel = g.label.trim().slice(0, 200);
+      }
+    }
     out.set(r.chatId, {
       id: r.id,
       senderId: r.senderId,
@@ -833,6 +842,7 @@ async function lastMessagesFor(
       isMine: r.senderId === viewerId,
       isTimed: lockedTimed,
       musicLabel,
+      gameLabel,
     });
   }
   return out;
@@ -2123,6 +2133,7 @@ type RawReplyPreview = {
   deletedAt: Date | null;
   type?: string | null;
   musicLabel?: string | null;
+  gameLabel?: string | null;
 };
 
 type RawAttachment = {
@@ -2271,6 +2282,13 @@ async function hydrateMessages(
           musicLabel = `${m.title.trim().slice(0, 200)} — ${m.artist.trim().slice(0, 200)}`;
         }
       }
+      let gameLabel: string | null = null;
+      if (r.type === "game" && r.metadata && typeof r.metadata === "object") {
+        const g = (r.metadata as { game?: { label?: unknown } }).game;
+        if (g && typeof g.label === "string" && g.label.trim()) {
+          gameLabel = g.label.trim().slice(0, 200);
+        }
+      }
       // Drop metadata from the wire reply preview — only the label travels.
       replyMap.set(r.id, {
         id: r.id,
@@ -2281,6 +2299,7 @@ async function hydrateMessages(
         deletedAt: r.deletedAt,
         type: r.type,
         musicLabel,
+        gameLabel,
       });
     }
   }

@@ -56,6 +56,7 @@ import { useComposerCaret } from "./use-composer-caret";
 import { ComposerActions } from "./ComposerActions";
 import { CreatePollModal } from "./CreatePollModal";
 import { AttachMenu } from "./AttachMenu";
+import { StartGameModal } from "@/components/games/StartGameModal";
 import {
   MenuGroup,
   MenuItem,
@@ -280,6 +281,8 @@ export function ChatWindow({
   const [musicShareOpen, setMusicShareOpen] = useState(false);
   /** The poll composer. A poll is a message, so it is composed here, not on a page. */
   const [pollOpen, setPollOpen] = useState(false);
+  /** The game picker. Same rule: a challenge is a card, so it is composed here. */
+  const [gameOpen, setGameOpen] = useState(false);
 
   const title = chat ? chatTitle(chat) : "Chat";
   const baseSubtitle = headerSubtitle(chat);
@@ -1578,6 +1581,14 @@ export function ChatWindow({
         }}
       />
 
+      {/* The game picker decides its own eligibility (direct chat, known peer). */}
+      <StartGameModal
+        open={gameOpen}
+        chat={chat}
+        onClose={() => setGameOpen(false)}
+        onJump={(messageId) => { setGameOpen(false); void jumpToMessage(messageId); }}
+      />
+
       <ForwardModal
         open={!!forwarding && forwarding.length > 0}
         onClose={() => setForwarding(null)}
@@ -1811,6 +1822,7 @@ export function ChatWindow({
           // question and every option would be plaintext), and a menu item that
           // always fails is worse than no item.
           onPoll={isSecret ? undefined : () => setPollOpen(true)}
+          onGame={chat?.type === "direct" && chat.peer ? () => setGameOpen(true) : undefined}
         />
 
         <div className="flex items-center gap-1.5 rounded-[24px] border border-line/80 bg-panel-2/90 px-2 py-1.5 shadow-composer backdrop-blur-sm transition-all focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20 focus-within:shadow-lg">

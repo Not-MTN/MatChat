@@ -233,6 +233,12 @@ export interface ChatLastMessage {
    * the server from the verified snapshot so the list never re-parses metadata.
    */
   musicLabel?: string | null;
+  /**
+   * Chat-list / push label for a game card: the engine's snapshot label
+   * ("Tic-Tac-Toe"). Same reason as musicLabel — the card's identity travels
+   * with the row instead of being re-read from metadata the list never loads.
+   */
+  gameLabel?: string | null;
 }
 
 /**
@@ -281,7 +287,11 @@ export function lastMessagePreview(
       ? `🎵 ${last.musicLabel}`
       : last.type === "music"
         ? "🎵 Music"
-        : mediaLabel(last.type);
+        : last.type === "game" && last.gameLabel
+          ? `🎮 ${last.gameLabel}`
+          : last.type === "game"
+            ? "🎮 Game"
+            : mediaLabel(last.type);
   if (!body) return null;
 
   // A DM has only one other person, so naming them adds nothing. Groups and
@@ -317,6 +327,10 @@ export function mediaLabel(type: string): string {
     // for the rows that quote it (a reply preview, a chat-list line, a push).
     case "poll":
       return "Poll";
+    // A game card draws its own bubble; the label is for quotes, replies and
+    // notifications, where only the row type is known.
+    case "game":
+      return "Game";
     case "location":
       return "Location";
     default:
@@ -830,6 +844,21 @@ export interface PollRef {
   question: string | null;
 }
 
+/**
+ * What the card needs in order to ask the server about a game.
+ *
+ * The same display-trust rule as PollRef: `label` and `icon` are the SERVER's
+ * snapshot (minted from the live registry when the invite was created), so a
+ * card reads correctly even for a retired kind — but they authorize nothing.
+ * Membership, turn and board all come from the game's own query.
+ */
+export interface GameRef {
+  gameId: string;
+  kind: string;
+  label: string | null;
+  icon: string | null;
+}
+
 /** A pin drop. The coordinate pair is the whole payload; nothing else is stored. */
 export interface LocationPin {
   latitude: number;
@@ -860,6 +889,27 @@ export function pollRefFromMessage(
     options,
     allowMultiple: poll.allowMultiple === true,
     question: typeof content === "string" && content.trim() ? content.trim() : null,
+  };
+}
+
+/**
+ * The game a card message anchors, or null when the row cannot name one.
+ * Malformed metadata falls through to the ordinary-bubble path (which shows
+ * "Game"), exactly like a poll whose options failed to parse.
+ */
+export function gameRefFromMessage(
+  message: { type: string; metadata?: unknown }
+): GameRef | null {
+  if (message.type !== "game") return null;
+  const raw = (message.metadata as { game?: unknown } | null | undefined)?.game;
+  if (!raw || typeof raw !== "object") return null;
+  const game = raw as { id?: unknown; kind?: unknown; label?: unknown; icon?: unknown };
+  if (typeof game.id !== "string" || typeof game.kind !== "string") return null;
+  return {
+    gameId: game.id,
+    kind: game.kind,
+    label: typeof game.label === "string" ? game.label : null,
+    icon: typeof game.icon === "string" ? game.icon : null,
   };
 }
 

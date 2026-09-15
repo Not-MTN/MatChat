@@ -1430,3 +1430,148 @@ export const musicPlaylistSongs = pgTable(
     ),
   })
 );
+
+/* ── Games ───────────────────────────────────────────────────────────────────
+   Turn-based games played inside a conversation. The design contract lives in
+   docs/GAMES.md; the decisions that shape these two tables are repeated here
+   because the schema is where a future reader will look first.
+
+   WHY A GAME IS CHAT-ANCHORED: every session references the DM between its two
+   players. That one column buys durable realtime delivery scoped to exactly the
+   players (chat_events rows are authorized by the chat_participants join in
+   lib/events.ts), reconnect replay, the transcript card's home, and push via
+   announceMessage — none of which a standalone "games lobby" would get for free.
+
+   WHY TWO TABLES AND NO game_moves: the Neon HTTP driver has no transactions,
+   so "append a move row + update the state" is two statements that can partially
+   apply. One conditional UPDATE on `games` — compare-and-swap on `move_count` —
+   is atomic by being a single statement (the same trick the job_runs lease
+   uses). The move history lives inside `state` (chess will need it there anyway
+   for repetition rules), worst case ~15 KB a game. A moves table only pays for
+   itself when someone needs move-level analytics at volume; nothing here does.
+
+   WHY game_players RATHER THAN TWO USER COLUMNS: "my games", the hub lists,
+   history and the lifetime W/L/D counts are all single-index queries on
+   (user_id) instead of OR-scans over two columns, it mirrors
+   chat_participants, and `seat` keeps N-player party games structurally
+   possible without a migration. Engines speak seats (0|1), never user ids; the
+   route layer translates. */
+
+/**
+ * One game session: invite → play → result, with the rematch chain beside it.
+ *
+ * STATUS is one-directional and every transition is a conditional UPDATE:
+ *   invited → active (accept) → finished (win/draw/resign)
+ *   invited → declined | expired (TTL, lazily flipped on read — there is no
+ *             scheduler finer than daily on a Vercel Hobby deployment)
+ *   active  → abandoned (stale window, sweep) | finished
+ * Terminal states are never reopened; a rematch is a NEW row.
+ *
+ * `state` is engine-owned JSON behind a `{ v }` envelope (lib/games/types.ts):
+ * read and written whole, never queried by itself, never accepted from a client
+ * — the only inbound game payload in the entire API is a strict per-kind move
+ * descriptor. `winner_user_id` is written exclusively from the server engine's
+ * output, which is why no route can be talked into declaring a winner.
+ *
+ * `turn_user_id`/`winner_user_id` are SET NULL on user deletion rather than
+ * cascade: account deletion preserves other people's data (the rule §5d of the
+ * verify harness holds), so the surviving player keeps the row in their history
+ * — the players cascade removes the deleted seat, and the stale sweep retires
+ * what can no longer be played as `abandoned`.
+ *
+ * `challenge_message_id` is SET NULL, not cascade: a transcript cleanup that
+ * deletes the card must not delete the game it announced (same reasoning as
+ * messages.reply_to_id — the link is a pointer, not an ownership).
+ */
+export const games = pgTable(
+  "games",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** The DM this game belongs to; its participants are the frame audience. */
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    /** Registry key ('tictactoe' | …) — validated against lib/games, not an enum. */
+    kind: text("kind").notNull(),
+    /** invited | active | finished | declined | expired | abandoned */
+    status: text("status").default("invited").notNull(),
+    /** Engine-owned position + bounded move list, `{ v, … }`. Written whole, via CAS. */
+    state: jsonb("state").$type<Record<string, unknown>>().notNull(),
+    /**
+     * Number of applied moves — and the CAS token. Every mutating statement
+     * carries `WHERE move_count = <the value the caller read>`, so a duplicate,
+     * replayed or racing move matches zero rows and answers 409 instead of
+     * corrupting the position.
+     */
+    moveCount: integer("move_count").default(0).notNull(),
+    /**
+     * Who sent the invite — the accept authorization. Only the OTHER player may
+     * accept (a self-accepted invite would be a game nobody consented to), and
+     * a rematch swaps seats, so "the accepter" cannot be derived from `seat`.
+     * Deriving it from the challenge message's sender instead would couple an
+     * authorization decision to the transcript and make every hub list join
+     * messages to label "who invited whom". SET NULL on account deletion, the
+     * same policy as the two columns below: an invite whose creator is gone can
+     * no longer be accepted — it can be declined, and then it expires.
+     */
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    /** Whose turn; set on accept, cleared when the game is not active. */
+    turnUserId: uuid("turn_user_id").references(() => users.id, { onDelete: "set null" }),
+    /** Set only by the server engine's verdict. finished + null = draw. */
+    winnerUserId: uuid("winner_user_id").references(() => users.id, { onDelete: "set null" }),
+    /** The one card this game owns in the transcript (type "game"). */
+    challengeMessageId: uuid("challenge_message_id").references(
+      (): AnyPgColumn => messages.id,
+      { onDelete: "set null" }
+    ),
+    /** The finished game a rematch continues; self-reference needs AnyPgColumn. */
+    rematchOf: uuid("rematch_of").references((): AnyPgColumn => games.id, {
+      onDelete: "set null",
+    }),
+    /** Invite deadline (null once active — there are no turn clocks). */
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    /** Per-chat history, newest first — the card-and-transcript read. */
+    chatCreatedIdx: index("games_chat_created_idx").on(
+      table.chatId,
+      table.createdAt.desc()
+    ),
+    /** The sweeper: overdue invites and stale active games, without a scan. */
+    statusExpiresIdx: index("games_status_expires_idx").on(table.status, table.expiresAt),
+  })
+);
+
+/**
+ * One seat in one game. Membership — and therefore authorization — for every
+ * game route: a non-member and a nonexistent game answer identically (404), so
+ * the table cannot be walked as an id oracle.
+ *
+ * `seat` is the engine's player identity (0 moves first). The challenger takes
+ * seat 0; a rematch swaps, so first move alternates without any RNG.
+ */
+export const gamePlayers = pgTable(
+  "game_players",
+  {
+    gameId: uuid("game_id")
+      .notNull()
+      .references(() => games.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    seat: integer("seat").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    gameUserPk: primaryKey({ columns: [table.gameId, table.userId] }),
+    /**
+     * "My games" — hub lists, history keysets and the lifetime W/L/D COUNT all
+     * lead with the user. (The PK leads with game_id and cannot serve them.)
+     */
+    userIdx: index("game_players_user_idx").on(table.userId),
+  })
+);

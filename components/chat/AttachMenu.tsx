@@ -2,7 +2,7 @@
 import React from "react";
 import { Popover } from "./Popover";
 import { MenuGroup, MenuItem } from "./MessageList";
-import { FileBoxIcon, MusicIcon, PhotoIcon, PollIcon, VideoIcon } from "./icons";
+import { FileBoxIcon, GameIcon, MusicIcon, PhotoIcon, PollIcon, VideoIcon } from "./icons";
 
 /**
  * The composer's paperclip menu — one place that answers "what can I send here".
@@ -35,6 +35,7 @@ export function AttachMenu({
   onDocument,
   onMusic,
   onPoll,
+  onGame,
 }: {
   open: boolean;
   /** Where the popover is pinned; null while the button has not been measured. */
@@ -47,6 +48,13 @@ export function AttachMenu({
   onMusic: () => void;
   /** Omitted in a secret chat, where the server refuses polls. */
   onPoll?: () => void;
+  /**
+   * Omitted everywhere except a DIRECT chat: a game is a session between
+   * exactly two people anchored to their chat, so the server refuses it in
+   * groups, channels and secret chats — and an entry that always fails is
+   * worse than an absent one (the poll rule).
+   */
+  onGame?: () => void;
 }) {
   /** Close first, then act: the menu must not stay open over the thing it opened. */
   const run = (fn: () => void) => () => {
@@ -82,6 +90,11 @@ export function AttachMenu({
           {onPoll && (
             <MenuItem icon={<PollIcon />} onClick={run(onPoll)}>
               Poll
+            </MenuItem>
+          )}
+          {onGame && (
+            <MenuItem icon={<GameIcon />} onClick={run(onGame)}>
+              Game
             </MenuItem>
           )}
         </MenuGroup>

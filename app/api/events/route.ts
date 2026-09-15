@@ -169,6 +169,11 @@ export async function GET(req: Request) {
                 kind: (row.payload.kind as "typing" | "recording") ?? "typing",
               }
             : {}),
+          // A game frame is the one durable kind whose payload is a pointer:
+          // replay carries the id so the board refetches, never the board.
+          ...(row.type === "game" && typeof row.payload.gameId === "string"
+            ? { gameId: row.payload.gameId }
+            : {}),
           ...(row.payload.message !== undefined ? { message: row.payload.message } : {}),
         };
         increment("events.replayed");

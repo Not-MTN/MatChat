@@ -49,7 +49,7 @@ import { logger } from "@/lib/log";
  * through the type-only edge). A deletion is a `message-update`, not its own
  * kind: the client re-reads the row either way.
  */
-export type DurableEventKind = "message" | "message-update" | "chat" | "typing";
+export type DurableEventKind = "message" | "message-update" | "chat" | "typing" | "game";
 
 /** What a reader gets back: enough to emit a frame verbatim. */
 export type ChatEventRow = {

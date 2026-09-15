@@ -298,6 +298,23 @@ export function PollIcon() {
   );
 }
 
+/**
+ * A tic-tac-toe grid — the glyph for "games". At 18px, marks inside the cells
+ * turn to noise, so the grid alone carries it; the same four strokes (slightly
+ * overshooting, like the board's) keep it recognisable next to the board it
+ * opens. Inherits the menu item's colour like every icon here.
+ */
+export function GameIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9.2 3.5 8.8 20.5" />
+      <path d="M15.2 3.8 14.8 20.2" />
+      <path d="M3.5 9.2 20.5 8.8" />
+      <path d="M3.8 15.2 20.2 14.8" />
+    </svg>
+  );
+}
+
 export function Spinner({ className = "" }: { className?: string }) {
   return (
     <svg className={`animate-spin ${className}`} viewBox="0 0 24 24" fill="none">

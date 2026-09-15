@@ -22,10 +22,12 @@ import { decryptSecretRow } from "./secret-chat";
 
 /** Frame payload as sent by app/api/events/route.ts (audience stripped). */
 type RealtimeFrame = {
-  type: "message" | "message-update" | "chat" | "typing";
+  type: "message" | "message-update" | "chat" | "typing" | "game";
   /** null on the cross-instance fallback tick, which knows only "something". */
   chatId: string | null;
   at: number;
+  /** Game frames only: the session that changed. A pointer — the board is refetched. */
+  gameId?: string;
   /** Typing/recording only: who, and whether they started or stopped. */
   actorId?: string;
   actorName?: string | null;
@@ -113,6 +115,7 @@ function parse(raw: string, fallbackType: RealtimeFrame["type"], lastEventId?: s
       active: data.active === true,
       kind: data.kind === "recording" ? "recording" : "typing",
       message: data.message && typeof data.message === "object" ? data.message : undefined,
+      gameId: typeof data.gameId === "string" ? data.gameId : undefined,
     };
   } catch {
     return null;
@@ -134,7 +137,7 @@ function open() {
   // rather stay in fallback polling than believe we are live.
   es.addEventListener("ready", () => setConnected(true));
 
-  for (const type of ["message", "message-update", "chat", "typing"] as const) {
+  for (const type of ["message", "message-update", "chat", "typing", "game"] as const) {
     es.addEventListener(type, (ev) => {
       const event = ev as MessageEvent<string> & { lastEventId?: string };
       const frame = parse(event.data, type, event.lastEventId);
@@ -241,6 +244,22 @@ export function useRealtimeSync(queryClient: QueryClient) {
       // consumes it directly. Invalidating queries for a keystroke would put the
       // chat list on a refetch loop while someone writes a long message.
       if (frame.type === "typing") return;
+
+      /*
+       * A game frame invalidates the game and NOTHING else — in particular not
+       * ["messages"]. A move changes no message row; the transcript card is
+       * live through its own ["game", id] query, so splicing the thread on
+       * every move would refetch up to 50 messages 40 times a chess game to
+       * repaint one card. The ["games"] prefix touches only mounted hub lists,
+       * which is the whole point of a prefix key (the ["poll"] precedent).
+       */
+      if (frame.type === "game") {
+        if (frame.gameId) {
+          void queryClient.invalidateQueries({ queryKey: ["game", frame.gameId] });
+        }
+        void queryClient.invalidateQueries({ queryKey: ["games"] });
+        return;
+      }
 
       // Instant path: splice the snapshot into any thread already in the cache
       // so the bubble appears without waiting for a refetch. Never CREATE a

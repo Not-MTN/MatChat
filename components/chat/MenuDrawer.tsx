@@ -7,6 +7,7 @@ import { userLabel } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { can, normalizeRole } from "@/lib/platform-roles";
+import { GameIcon } from "./icons";
 
 /**
  * The "main menu" drawer opened from the hamburger button — Telegram-style:
@@ -24,6 +25,7 @@ export function MenuDrawer({
   onOpenContacts,
   onOpenDiscover,
   onOpenMusic,
+  onOpenGames,
   onOpenStaff,
 }: {
   open: boolean;
@@ -36,6 +38,8 @@ export function MenuDrawer({
   onOpenContacts?: () => void;
   onOpenDiscover?: () => void;
   onOpenMusic?: () => void;
+  /** The games hub pane. Sits beside Music: MatChat ├── Chats ├── Music └── Games. */
+  onOpenGames?: () => void;
   /** Staff & permissions. Offered only to accounts that may read the roster. */
   onOpenStaff?: () => void;
 }) {
@@ -131,6 +135,9 @@ export function MenuDrawer({
           )}
           {onOpenMusic && (
             <MenuRow onClick={() => { onOpenMusic(); onClose(); }} icon={<MusicNoteIcon />} label="Music" hint="Browse, play, share" />
+          )}
+          {onOpenGames && (
+            <MenuRow onClick={() => { onOpenGames(); onClose(); }} icon={<GameIcon />} label="Games" hint="Challenges & your record" />
           )}
           <MenuRow onClick={() => { onEditProfile(); onClose(); }} icon={<PencilIcon />} label="Edit profile" hint="Name, bio and photo" />
           {onOpenSettings && (

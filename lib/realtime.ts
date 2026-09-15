@@ -47,7 +47,16 @@ export type RealtimeEventType =
   /** Chat-level metadata changed (membership, title, read state). */
   | "chat"
   /** Someone started or stopped typing. Ephemeral — never stored. */
-  | "typing";
+  | "typing"
+  /**
+   * A game this chat anchors changed (move, accept, decline, expiry). The frame
+   * names the game and carries NOTHING else — the board is read back through
+   * GET /api/games/[id], whose membership check is the authorization, so a
+   * replayed or overheard frame can only cost a refetch, never a leaked
+   * position. Deliberately not a `message-update`: that frame would invalidate
+   * the whole transcript on every move, and a move changes no message.
+   */
+  | "game";
 
 /** The ephemeral activity a `typing` frame can describe. */
 export type ActivityKind = "typing" | "recording";
@@ -69,6 +78,8 @@ export type RealtimeEvent = {
   kind?: ActivityKind;
   /** Chat the change belongs to. Clients scope their refetch with it. */
   chatId: string;
+  /** For `game` frames: the session that changed. The frame is a pointer, not a payload. */
+  gameId?: string;
   /**
    * Position in the durable event stream (lib/events.ts), when the event has one.
    *
@@ -167,13 +178,16 @@ export function subscriberCount(): number {
  * sending it would disclose chat membership over the wire.
  */
 export function formatSseFrame(event: RealtimeEvent): string {
-  const { type, chatId, at, actorId, actorName, active, kind, message, id } = event;
+  const { type, chatId, at, actorId, actorName, active, kind, message, id, gameId } = event;
   const data: Record<string, unknown> = { type, chatId, at };
   if (type === "typing") {
     data.actorId = actorId;
     data.actorName = actorName ?? null;
     data.active = active === true;
     data.kind = kind ?? "typing";
+  }
+  if (type === "game" && gameId) {
+    data.gameId = gameId;
   }
   if (message && (type === "message" || type === "message-update")) {
     data.message = message;
@@ -196,21 +210,28 @@ export async function notifyChat(
   db: Db,
   chatId: string,
   type: RealtimeEventType,
-  extra?: { message?: unknown }
+  extra?: { message?: unknown; gameId?: string }
 ): Promise<void> {
   // Order matters. Record first, then publish: an event that reached the bus but
   // was never written would be a delivery no replay can reproduce, so a client
   // that missed it by 20ms could never learn it existed. The opposite order (a
   // row nobody was told about) is harmless — the next poll or reconnect finds it.
-  const id = await recordChatEvent(db, {
-    chatId,
-    type,
-    payload: extra?.message === undefined ? {} : { message: extra.message },
-  });
+  const payload: Record<string, unknown> = {};
+  if (extra?.message !== undefined) payload.message = extra.message;
+  if (extra?.gameId !== undefined) payload.gameId = extra.gameId;
+  const id = await recordChatEvent(db, { chatId, type, payload });
   try {
     const audience = await chatParticipantIds(db, chatId);
     if (audience.length === 0) return;
-    publish({ type, chatId, audience, at: Date.now(), message: extra?.message, id: id ?? undefined });
+    publish({
+      type,
+      chatId,
+      audience,
+      at: Date.now(),
+      message: extra?.message,
+      gameId: extra?.gameId,
+      id: id ?? undefined,
+    });
   } catch {
     // Swallowed on purpose — a fan-out failure must not fail the write that
     // triggered it, and the durable row is already in place for the poll path.

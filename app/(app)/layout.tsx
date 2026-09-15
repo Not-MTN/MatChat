@@ -3,7 +3,7 @@ import { auth } from "@/lib/auth";
 import { headers } from "next/headers";
 import { CurrentUserProvider } from "@/lib/current-user";
 import { EmailVerificationNotice } from "@/components/EmailVerificationNotice";
-import { REQUEST_PATH_HEADER, STALE_SESSION_PARAM, STALE_SESSION_VALUE } from "@/lib/auth-proxy";
+import { REQUEST_PATH_HEADER } from "@/lib/auth-proxy";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
 
 export const dynamic = "force-dynamic";
@@ -11,29 +11,36 @@ export const dynamic = "force-dynamic";
 /**
  * Where to send a request whose session did not survive validation.
  *
- * Two jobs, both learned the hard way:
+ * The redirect goes through app/api/session/expire/route.ts rather than
+ * straight to the login form, and the difference is the dead cookie itself:
  *
- *   • The `stale` flag — this page is reached *because* a session cookie existed
- *     and was worthless (expired, revoked elsewhere, signed with a key this
- *     process no longer has, or left over from a database that has since been
- *     reseeded). proxy.ts trusts cookie presence and would send the browser
- *     straight back to "/", which lands here again: an endless 307 loop the
- *     browser finally reports as ERR_TOO_MANY_REDIRECTS, with the login page
- *     unreachable. The flag is the one thing proxy.ts cannot work out for
- *     itself (it must not touch the database), so we hand it over: render the
- *     form, drop the dead cookie.
- *   • The destination — proxy.ts remembers where an *anonymous* visitor was
- *     heading, but it believed this visitor was signed in, so it never wrote
- *     that down. The path it stamped on the request is the only record left of
- *     what the person actually asked for; safeRedirectTarget re-checks it (a
- *     root-relative path on this origin, nothing else) before it is used.
+ *   • proxy.ts decides routing from cookie *presence* alone, so as long as the
+ *     worthless cookie is still in the browser, every request keeps being
+ *     treated as signed-in-but-invalid. That is what made the auth screens
+ *     unreachable — /register bounced to "/", "/" bounced to /login?stale=1,
+ *     and the login page's "Create one" link bounced straight back, so a
+ *     visitor trying to make their first account got "Your session has ended —
+ *     sign in again" with nowhere to click. The login form only ever escaped
+ *     the loop by URL flag; /register had no escape at all.
+ *   • A Server Component cannot write cookies (`cookies()` is read-only during
+ *     render), so the shell cannot bury the dead session itself. The expiry
+ *     route can, and it re-validates first, so a database blip does not sign
+ *     anybody out and no URL parameter can.
+ *
+ * The destination still travels along: proxy.ts remembers where an *anonymous*
+ * visitor was heading, but it believed this visitor was signed in, so it never
+ * wrote that down. The path it stamped on the request is the only record left
+ * of what the person actually asked for; safeRedirectTarget re-checks it (a
+ * root-relative path on this origin, nothing else) before it is used. The
+ * expiry route hands it to the login page as `?stale=1&redirect=…`, which is
+ * what keeps both the explanation and the deep link alive.
  */
 async function loginUrlForRejectedSession(): Promise<string> {
   const requestHeaders = await headers();
-  const params = new URLSearchParams({ [STALE_SESSION_PARAM]: STALE_SESSION_VALUE });
   const target = safeRedirectTarget(requestHeaders.get(REQUEST_PATH_HEADER));
-  if (target) params.set("redirect", target);
-  return `/login?${params.toString()}`;
+  return target
+    ? `/api/session/expire?redirect=${encodeURIComponent(target)}`
+    : "/api/session/expire";
 }
 
 /**

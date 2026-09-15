@@ -105,9 +105,22 @@ export function proxy(request: NextRequest) {
   // route, so a deep link that bounced through /login still lands in one hop.
   // (Never for a rejected session: the cookie is a hint, not a fact, and it is
   // exactly the hint that is wrong in that case.)
+  //
+  // The bounce goes through /api/session/expire rather than straight to "/", and
+  // that is what makes the auth screens reachable with a dead cookie. This
+  // layer can only see that a cookie EXISTS, so "signed in" here is a guess;
+  // when the guess is wrong the old direct bounce sent the browser to "/", the
+  // app shell rejected the session there, and the visitor arrived at
+  // /login?stale=1 — with the cookie still in the jar, so the "Create one" link
+  // on that page restarted the round trip and /register could never be opened.
+  // The expiry route validates the cookie against the database and clears it if
+  // it is worthless, then serves the page that was asked for: a live session
+  // still lands in the app in one hop, a dead one lands on the sign-up form.
   if (hasSession && !sessionRejected && (pathname === "/login" || pathname === "/register")) {
     const target = safeRedirectTarget(request.nextUrl.searchParams.get("redirect"));
-    return NextResponse.redirect(new URL(target ?? "/", request.url));
+    const expiryCheck = new URL("/api/session/expire", request.url);
+    expiryCheck.searchParams.set("redirect", target ?? pathname);
+    return NextResponse.redirect(expiryCheck);
   }
 
   // Everything else requires a session cookie; remember where they were heading.

@@ -37,6 +37,10 @@ const PUBLIC_ALLOWLIST = new Map<string, string>([
     "Forgot-password submit: pre-session by definition (no one is signed in to reset). Rate limited per address+IP in the handler itself.",
   ],
   ["health/route.ts", "Liveness probe; returns no user data."],
+  [
+    "session/expire/route.ts",
+    "Runs precisely when a session is NOT valid, so a gate would defeat it. Reads the session itself and only clears the cookies when the database confirms none exists (never when the check threw), returns no user data, and re-checks its redirect target via safeRedirectTarget.",
+  ],
   ["migrate/route.ts", "Guarded by MIGRATION_SECRET (fail-closed in production)."],
   // A cron endpoint has no session to gate on: it is called by a scheduler, not a
   // browser. It authenticates with a bearer CRON_SECRET (timing-safe, 503 when

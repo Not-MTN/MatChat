@@ -172,7 +172,9 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
     setAudioProg(0);
     const seq = audioSeq.current;
     try {
-      const meta = await uploadFile(file, { kind: "audio", onProgress: (f) => { if (seq === audioSeq.current) setAudioProg(f); } });
+      // store: "songs" — new catalog audio lands in the second Blob store;
+      // the server verifies this account may do that before minting a key.
+      const meta = await uploadFile(file, { kind: "audio", store: "songs", onProgress: (f) => { if (seq === audioSeq.current) setAudioProg(f); } });
       if (seq !== audioSeq.current) return;
       setAudio({ file, key: meta.key, url: meta.url, mime: meta.mimeType, meta });
       setAudioProg(null);
@@ -193,7 +195,8 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       const compressPromise = compressImage(file, { maxEdge: 1024, quality: 0.85 }).catch(() => file);
       const compressed = await compressPromise;
       if (compressed.size < file.size && compressed.size > 0) toUpload = compressed;
-      const meta = await uploadFile(toUpload, { kind: "photo", onProgress: (f) => { if (seq === artSeq.current) setArtProg(f); } });
+      // Cover art travels with the song to the songs store.
+      const meta = await uploadFile(toUpload, { kind: "photo", store: "songs", onProgress: (f) => { if (seq === artSeq.current) setArtProg(f); } });
       if (seq !== artSeq.current) return;
       setArt({ file: toUpload, key: meta.key, url: meta.url, mime: meta.mimeType, meta });
       setArtProg(null);

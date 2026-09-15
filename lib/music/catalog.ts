@@ -23,6 +23,8 @@ import { trackToSnapshot } from "@/lib/music/providers";
 import { songToTrack } from "@/lib/music/song-track";
 import type { CatalogSong } from "@/lib/music/song-track";
 import { FORMER_STAFF_LABEL, publicStaffLabel } from "@/lib/permissions";
+import { logger } from "@/lib/log";
+import { markCatalogUploadsAttached } from "@/lib/uploads";
 
 export type { CatalogSong };
 
@@ -174,6 +176,30 @@ export async function createSong(
     })
     .returning();
   const song = rowToSong(row!);
+
+  // The row is committed — from here on the catalog references these objects,
+  // so their "completed, never attached" TTL must stop counting: the cleanup
+  // sweep deletes unattached uploads past expiry, which is exactly how a live
+  // catalog song's bytes used to disappear a day after being added. This runs
+  // only AFTER the insert succeeds, on purpose: a failed insert throws before
+  // this point, so an upload that never became a song stays cleanup-eligible.
+  // Best-effort, because the song already exists if the mark fails — the row
+  // is still safe (the sweep defers objects it cannot delete, and a retry
+  // re-marks the same keys), and failing the save for a bookkeeping blip would
+  // be the wrong trade. Key-scoped marking touches only the completed/
+  // attached intents of exactly these keys, so nothing unrelated is touched.
+  const referencedKeys = [input.audioKey, input.artworkKey].filter((k): k is string => !!k);
+  if (referencedKeys.length > 0) {
+    try {
+      await markCatalogUploadsAttached(db, referencedKeys);
+    } catch (err) {
+      logger.warn("catalog song committed but its upload intents could not be marked attached", {
+        code: "catalog_intent_mark_failed",
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   // The creator is staff (music.catalog), so their own song comes back already
   // credited — the manage sheet and any optimistic UI can render it as saved.
   return (await withUploaderLabels(db, [song]))[0]!;

@@ -101,6 +101,48 @@ fetched from Vercel with `BLOB_READ_WRITE_TOKEN` and streamed to the viewer.
 
 ---
 
+## Two stores: chat media and the song catalog
+
+A second Vercel Blob store — the **"songs" store** — can hold the song
+catalog so the original store stops accumulating music. Connect it in the
+Vercel dashboard (Storage → create a Blob store, e.g. named `songs`, connect
+it to this project) and set its token:
+
+```bash
+SONGS_BLOB_READ_WRITE_TOKEN=<read-write token for the songs store>
+# Optional, same public|private rule as BLOB_ACCESS — but for THIS store only.
+SONGS_BLOB_ACCESS=private
+```
+
+How the split works:
+
+- **Who decides.** New catalog audio and album covers are uploaded with
+  `store: "songs"`. The server re-checks the caller's `music.catalog`
+  capability and the kind (audio or cover image only) before minting a single
+  key — a client that names the store without the right is refused. Chat
+  media never sets it, so it keeps using the original store.
+- **Keys carry their store.** Objects minted for the songs store get keys
+  under `songs/…` (e.g. `songs/audio/<uuid>.mp3`); everything else stays
+  `attachments/…`. The storage layer routes reads, writes, deletes and URL
+  minting by that prefix, so a key alone answers "where do these bytes live?".
+- **Existing songs are untouched.** Old songs keep their `attachments/…` keys
+  and URLs in the original store. The music-serving route reads the songs
+  store first for `songs/…` keys and the original store for everything else,
+  so the player plays both old and new songs with no per-song configuration.
+- **Fallback.** With `SONGS_BLOB_READ_WRITE_TOKEN` unset (dev/demo, or before
+  you connect it), catalog uploads fall back to the primary chain exactly as
+  before — nothing breaks, nothing is forced.
+- **Tokens stay server-side.** Both read-write tokens are used only in
+  server-side functions; the browser gets either a short-lived presigned PUT
+  URL or an authenticated app route, never a store token.
+
+This is a **new-upload** split, not a migration: nothing already in the
+original store moves. To free space later you can copy `attachments/audio/…`
+and `attachments/photo/…` objects out of the original store into the songs
+store and re-point the catalog rows — a separate, deliberate operation.
+
+---
+
 ## Recommended: Cloudflare R2 (free tier, S3-compatible)
 
 1. Create a Cloudflare account → **R2 Object Storage** → **Create bucket**

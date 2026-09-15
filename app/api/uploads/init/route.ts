@@ -31,6 +31,14 @@ const bodySchema = z.object({
   size: z.number().int().min(0).max(1024 * 1024 * 1024 * 4).nullable().optional(),
   type: z.string().max(120).nullable().optional(),
   filename: z.string().max(255).nullable().optional(),
+  /**
+   * "songs" addresses this upload to the second Vercel Blob store (new
+   * catalog audio + cover art). Naming it is a REQUEST, not a grant:
+   * beginUpload re-checks the caller's music.catalog capability and the kind
+   * before minting a single key, and degrades to the primary chain when the
+   * songs store is not configured.
+   */
+  store: z.enum(["songs"]).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -59,6 +67,7 @@ export async function POST(req: NextRequest) {
       declaredSize: parsed.data.size ?? null,
       declaredType: parsed.data.type ?? null,
       chatId: parsed.data.chatId ?? null,
+      store: parsed.data.store ?? null,
     });
     return NextResponse.json({
       intentId: grant.intentId,

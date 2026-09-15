@@ -474,15 +474,22 @@ export async function sweepOrphanObjects(db: Db, now = new Date()): Promise<Reco
   if (candidates.length === 0) return { "objects.scanned": 0, "objects.removed": 0 };
 
   const keys = candidates.map((row) => row.key);
-  // Two authorities, and both have to say "garbage": nothing references the key,
-  // and no upload intent is still holding it open. A fresh proxied upload is in
-  // exactly this state — written to the bucket a minute ago, attached to nothing
-  // yet — and deleting it would eat the user's file mid-send.
+  // Three authorities, and all have to say "garbage": nothing references the
+  // key, no upload intent is still holding it open, and no catalog row
+  // (audio or artwork) points at it. The third is easy to miss: catalog songs
+  // are served from /api/music/song/[id]/stream, never through an attachment,
+  // so `unreferencedObjectKeys` cannot see them. Once the attached intent's
+  // TTL passes, only the catalog row is still holding the bytes — without
+  // this check the sweep would delete a live song a day after its intent
+  // expired. (On the blob backend fileObjects is empty and this sweep never
+  // reaches a catalog key; this guard is what protects the Postgres backend.)
   const { keysWithLiveIntent } = await import("./uploads");
+  const { catalogKeysExist } = await import("./music/catalog");
   const inFlight = await keysWithLiveIntent(db, keys);
+  const catalogReferenced = await catalogKeysExist(db, keys);
   const removable = await unreferencedObjectKeys(
     db,
-    keys.filter((k) => !inFlight.has(k))
+    keys.filter((k) => !inFlight.has(k) && !catalogReferenced.has(k))
   );
   let removed = 0;
   if (removable.length) {

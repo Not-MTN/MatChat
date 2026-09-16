@@ -15,9 +15,9 @@
  * (e.g. the O(n) chat lookup that used to scan every direct chat on the
  * platform) fail the suite rather than just running slowly.
  */
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -8405,19 +8405,47 @@ async function main() {
         "…and gets an ephemeral key long enough to be usable"
       );
 
-      // 4. Two resolutions with nothing configured produce DIFFERENT keys: proof
-      //    that no constant stands in.
+      // 4. Two resolutions with nothing configured produce the SAME key. That is
+      //    the point of the file in .data/ (see lib/secrets.ts): a development
+      //    key that changed on every restart invalidated every session cookie
+      //    the browser still held, which reads as "the cookie is broken".
+      //    `b` is resolved after a cache reset, i.e. as the next process would.
+      const { devSecretFile } = await import("@/lib/secrets");
       __resetSecretCache();
       env.NODE_ENV = "test";
       env.NEXT_PHASE = "phase-development-server";
       const a = authSecret();
       __resetSecretCache();
       const b = authSecret();
-      check(a !== b, "no fallback constant: two unconfigured dev resolutions differ");
+      check(a === b, "a development key is stable across processes: a restart does not sign everybody out");
+      check(
+        typeof a === "string" && a.length >= MIN_SECRET_LENGTH && a === b,
+        "…and it is a real key, not a placeholder"
+      );
       check(
         !a.includes("dev-fallback") && !a.includes("matchat-dev") && !b.includes("secret-123"),
         "…and neither looks like a value from this repository"
       );
+
+      // Stability must not become a constant: with the stored key removed, a
+      // different one is minted (and then kept). The file is restored
+      // afterwards, because a dev server on this machine may be signing with it.
+      const storedAt = devSecretFile();
+      const hadStored = existsSync(storedAt);
+      const previous = hadStored ? readFileSync(storedAt, "utf8") : null;
+      try {
+        rmSync(storedAt, { force: true });
+        __resetSecretCache();
+        const fresh = authSecret();
+        __resetSecretCache();
+        const freshAgain = authSecret();
+        check(fresh !== a, "a tree with no stored key mints a new one — no fallback constant stands in");
+        check(fresh === freshAgain, "…and that one is just as stable once written");
+      } finally {
+        if (previous !== null) writeFileSync(storedAt, previous);
+        else rmSync(storedAt, { force: true });
+        __resetSecretCache();
+      }
 
       // 5. Derived keys are deterministic and domain-separated.
       __resetSecretCache();
@@ -8446,6 +8474,62 @@ async function main() {
       __resetSecretCache();
     }
   }
+  {
+    /**
+     * The demo database keeps its rows between processes.
+     *
+     * This is the check for a bug that never looked like a database bug: the
+     * demo Postgres used to be `new PGlite()`, so restarting the dev server
+     * (or a sandbox preview) deleted the `sessions` table along with everything
+     * else. The visitor's cookie was still valid for another 30 days — the
+     * server simply had no row to match it to, and answered by redirecting to
+     * the login page. "Closing the site logs me out" was a database that forgot.
+     */
+    const { bootstrapDemo, demoDataDir, DEMO_DATA_DIR_ENV } = await import("@/lib/demo-db");
+    const env = process.env as Record<string, string | undefined>;
+    const saved = env[DEMO_DATA_DIR_ENV];
+    try {
+      delete env[DEMO_DATA_DIR_ENV];
+      const fallback = demoDataDir();
+      check(
+        fallback.endsWith(join(".data", "demo-pg")),
+        "the demo database defaults to .data/demo-pg — git-ignored, so a seeded database is never committed",
+        fallback
+      );
+      check(isAbsolute(fallback), "…and it is an absolute path, resolved once at boot rather than per query", fallback);
+
+      env[DEMO_DATA_DIR_ENV] = "memory://";
+      check(demoDataDir() === "memory://", "MATCHAT_DEMO_DATA_DIR=memory:// opts out of persistence");
+      env[DEMO_DATA_DIR_ENV] = "memory";
+      check(demoDataDir() === "memory://", "…and the bare word `memory` means the same thing");
+      env[DEMO_DATA_DIR_ENV] = join("tmp", "demo");
+      check(demoDataDir() === join(process.cwd(), "tmp", "demo"), "a relative value is resolved against the working directory");
+    } finally {
+      if (saved === undefined) delete env[DEMO_DATA_DIR_ENV];
+      else env[DEMO_DATA_DIR_ENV] = saved;
+    }
+
+    // Two boots of one directory: the second must reuse the rows the first
+    // wrote rather than seeding a second copy of them.
+    const dir = mkdtempSync(join(tmpdir(), "matchat-demo-"));
+    try {
+      const first = (await bootstrapDemo({ dataDir: dir })) as any;
+      const seeded = await first.select().from(schema.users);
+      const second = (await bootstrapDemo({ dataDir: dir })) as any;
+      const reopened = await second.select().from(schema.users);
+      check(seeded.length === 7, "the seed creates the seven demo people", `got ${seeded.length}`);
+      check(
+        reopened.length === seeded.length,
+        "a second boot reuses the database instead of seeding it again — a restart keeps its rows",
+        `first: ${seeded.length}, second: ${reopened.length}`
+      );
+      const sessions = await second.select().from(schema.sessions);
+      check(Array.isArray(sessions), "…and the table a restart used to wipe is still queryable");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
 
   {
     // Templates are the only place a token leaves the process, so the guard on

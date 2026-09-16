@@ -33,6 +33,11 @@ env:
   # URL exists in CI and none is faked. See MATCHAT_DEMO in .env.example.
   MATCHAT_DEMO: "1"
   NEXT_PUBLIC_MATCHAT_DEMO: "1"
+  # …and it stays in memory for the job. Development keeps the demo database on
+  # disk (.data/demo-pg) so a restart does not sign everybody out; a CI job gets
+  # a fresh machine and the suites were written against a freshly seeded one, so
+  # persistence would only make them depend on what a previous run left behind.
+  MATCHAT_DEMO_DATA_DIR: "memory://"
   # Present so the cron route's auth path is exercised against a real value
   # rather than the "not configured" branch (docs/JOB_SCHEDULING.md).
   CRON_SECRET: ci-only-not-a-secret

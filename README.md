@@ -17,6 +17,12 @@ If `DATABASE_URL` is not set, development now falls back to the seeded
 in-memory database automatically — the app never boots with an inert DB stub
 that makes login/uploads fail silently. Production (`next build` / Vercel)
 never uses the fallback: it requires a real `DATABASE_URL`.
+
+That fallback database keeps its files in **`.data/demo-pg`** (git-ignored), so
+restarting `npm run dev` no longer throws away the accounts — or the sessions —
+created in it. A throw-away database is still one variable away:
+`MATCHAT_DEMO_DATA_DIR=memory://`. Delete the directory (or set the variable)
+for a clean slate.
 `/api/health` reports which mode you're in (`checks.DATABASE_URL` = `ok` |
 `demo` | `missing` | `error` | `missing_tables`).
 

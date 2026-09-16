@@ -60,6 +60,12 @@ export async function GET(req: NextRequest) {
   // it as such rather than telling the operator to "fix" it.
   const demoHandle = (globalThis as Record<string, unknown>)["__MATCHAT_DEMO_DB__"];
   const demoActive = !hasDbUrl && demoHandle !== undefined;
+  // Whether that database survives a restart. An in-memory demo database is the
+  // ordinary reason a preview "logs everybody out": the session rows are gone
+  // and the cookies in the browser are fine, so the answer has to be visible
+  // from the health check rather than inferred from a login page.
+  const demoPersisted =
+    demoActive && (globalThis as Record<string, unknown>)["__MATCHAT_DEMO_DB_PERSISTED__"] === true;
 
   let db: DbState = demoActive ? "ok" : hasDbUrl ? "error" : "missing";
   // Kept out of the response body — see the note at the top.
@@ -114,6 +120,9 @@ export async function GET(req: NextRequest) {
     body.diagnostics = {
       nodeEnv: process.env.NODE_ENV ?? "unknown",
       demoDatabase: demoActive,
+      // False with an active demo database means "every restart logs every
+      // account out": see lib/demo-db.ts and MATCHAT_DEMO_DATA_DIR.
+      demoDatabasePersisted: demoPersisted,
       migrationsApplied: db !== "missing_tables",
       email: emailStatus(),
       cron: {

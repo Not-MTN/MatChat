@@ -18,10 +18,11 @@ import { assertAuthSecretConfigured } from "@/lib/secrets";
  * prerenders pages that import lib/auth.ts and signs nothing, so demanding the
  * secret there would only break CI. See lib/secrets.ts.
  *
- * When no DATABASE_URL is configured we boot an in-memory, pre-seeded Postgres
- * (PGlite) and stash it on globalThis, where lib/db picks it up the first time
- * a real query runs. This lets the whole UI be explored locally / in a preview
- * without a Neon connection:
+ * When no DATABASE_URL is configured we boot a pre-seeded Postgres (PGlite) and
+ * stash it on globalThis, where lib/db picks it up the first time a real query
+ * runs. It keeps its files in .data/demo-pg, so a restart does not throw away
+ * the accounts — or the sessions — created in it. This lets the whole UI be
+ * explored locally / in a preview without a Neon connection:
  *   • explicitly with MATCHAT_DEMO=1 (`npm run dev:demo`), or
  *   • automatically in development (`npm run dev`) — a missing DATABASE_URL
  *     must never again leave the app with an inert db stub, because that is
@@ -134,25 +135,33 @@ async function bootDemoDatabaseIfWanted(): Promise<void> {
    */
   if (process.env.MATCHAT_DEMO_BUILD !== "1") {
     logger.warn(
-      "demo database requested at runtime, but this build was compiled without it — rebuild with MATCHAT_DEMO=1 to include the seeded in-memory database",
+      "demo database requested at runtime, but this build was compiled without it — rebuild with MATCHAT_DEMO=1 to include the seeded demo database",
       { code: "demo_db_not_in_build" }
     );
     return;
   }
 
   try {
-    const { bootstrapDemo } = await import("@/lib/demo-db");
+    const { bootstrapDemo, demoDataDir } = await import("@/lib/demo-db");
+    // Read the location before booting: bootstrapDemo falls back to memory when
+    // the directory is unusable, and the line below is the operator's only
+    // record of what this process actually ended up with.
+    const persisted = !demoDataDir().startsWith("memory://");
     const db = await bootstrapDemo();
     (globalThis as Record<string, unknown>)["__MATCHAT_DEMO_DB__"] = db;
     // Warn, not info, when production asked for this: a deployment serving seeded
-    // demo accounts is either a preview (fine) or a forgotten env var (in which
-    // case every row disappears on the next restart, quietly). The difference is
-    // worth being above the noise floor, and only MATCHAT_LOG_LEVEL=error silences it.
+    // demo accounts is either a preview (fine) or a forgotten env var, in which
+    // case real people are writing into a database no backup has ever heard of.
+    // The difference is worth being above the noise floor, and only
+    // MATCHAT_LOG_LEVEL=error silences it.
+    const where = persisted
+      ? "persisted on disk, so accounts and sessions survive a restart"
+      : "in memory, so every row (including sessions) is lost on restart";
     logger[process.env.NODE_ENV === "production" ? "warn" : "info"](
       explicitlyRequested
-        ? "demo database ready (seeded in-memory PGlite)"
-        : "DATABASE_URL is not set — booted the seeded in-memory demo database (dev fallback); set DATABASE_URL for real persistence",
-      { code: "demo_db_ready", production: process.env.NODE_ENV === "production" }
+        ? `demo database ready (seeded PGlite, ${where})`
+        : `DATABASE_URL is not set — booted the seeded demo database (dev fallback, ${where}); set DATABASE_URL for real persistence`,
+      { code: "demo_db_ready", production: process.env.NODE_ENV === "production", persisted }
     );
   } catch (err) {
     logger.error("failed to boot the demo database", err, { code: "demo_db_failed" });

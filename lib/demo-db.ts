@@ -7,17 +7,35 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import * as schema from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { ticTacToe } from "@/lib/games/tictactoe";
 import { GAME_INVITE_TTL_MS } from "@/lib/games/types";
+import { describeError, logger } from "@/lib/log";
 
 /**
  * Demo / local database bootstrap.
  *
  * When MATCHAT_DEMO=1 and no DATABASE_URL is set (i.e. running the app without
- * a Neon connection), instrumentation.ts boots an in-memory Postgres (PGlite,
- * Postgres compiled to WASM), applies the real drizzle migration, and seeds a
- * few people with profiles + conversations. This makes the UI fully explorable
- * in local development and in this workspace's live preview.
+ * a Neon connection), instrumentation.ts boots a Postgres (PGlite, Postgres
+ * compiled to WASM), applies the real drizzle migration, and seeds a few people
+ * with profiles + conversations. This makes the UI fully explorable in local
+ * development and in this workspace's live preview.
+ *
+ * ── THE DATABASE IS ON DISK, NOT IN MEMORY ──────────────────────────────────
+ * It used to be `new PGlite()`, which meant every restart of the dev server (or
+ * of a sandbox preview) threw away every row — including the `sessions` table.
+ * A signed-in visitor then came back to the login page, which reads exactly
+ * like "my session cookie is broken": the cookie is still in the browser, still
+ * valid for another 30 days, and the server simply has no session row to match
+ * it to. lib/secrets.ts had the same habit with the signing key, and both had
+ * to be fixed before a restart stopped logging people out.
+ *
+ * The default location is `.data/demo-pg` (git-ignored, like every other
+ * runtime artifact in that directory). Set MATCHAT_DEMO_DATA_DIR to move it, or
+ * to `memory://` for the old throw-away behaviour — which is also what this
+ * module falls back to when the directory cannot be used at all, so a demo
+ * database can never stop the app from booting.
  *
  * Production (DATABASE_URL set) is unaffected — the Neon driver is used and
  * this module is never imported.
@@ -27,7 +45,113 @@ export function isDemoMode(): boolean {
   return process.env.MATCHAT_DEMO === "1" && !process.env.DATABASE_URL;
 }
 
+/** Environment variable that moves (or disables) the demo database directory. */
+export const DEMO_DATA_DIR_ENV = "MATCHAT_DEMO_DATA_DIR";
+
+/** Where bootstrapDemo records whether the database it booted is on disk. */
+export const DEMO_PERSISTED_KEY = "__MATCHAT_DEMO_DB_PERSISTED__";
+
+/** Where the demo database lives unless told otherwise. Git-ignored. */
+const DEFAULT_DEMO_DATA_DIR = path.join(".data", "demo-pg");
+
+/** PGlite's own spelling of "throw it away when the process exits". */
+const MEMORY_DATA_DIR = "memory://";
+
+/**
+ * The directory the demo database should use.
+ *
+ * `memory://` (or the word `memory`) opts out of persistence entirely — the
+ * behaviour a test suite wants, and the behaviour a developer who likes a clean
+ * slate can ask for by name.
+ */
+export function demoDataDir(explicit?: string): string {
+  const raw = (explicit ?? process.env[DEMO_DATA_DIR_ENV] ?? "").trim();
+  if (!raw) return path.resolve(process.cwd(), DEFAULT_DEMO_DATA_DIR);
+  // `memory://` is PGlite's own spelling, `memory` is the friendly one. Both
+  // have to be caught here: left to path.resolve, "memory://" would quietly
+  // become a directory called `memory:` next to the app.
+  if (raw === "memory" || raw === MEMORY_DATA_DIR) return MEMORY_DATA_DIR;
+  return path.isAbsolute(raw) ? raw : path.resolve(process.cwd(), raw);
+}
+
+/**
+ * One process at a time may hold the directory.
+ *
+ * PGlite is a single-process Postgres: there is no lock file, no shared buffers
+ * and no cross-process coordination, so two dev servers pointed at the same
+ * directory would each cache their own copy of the pages and quietly shred the
+ * data directory. That is not an exotic setup — it is what happens when a
+ * preview is restarted while the previous server is still shutting down, or
+ * when `npm run dev` is run a second time.
+ *
+ * So the owner writes its pid here. A boot that finds a *live* pid leaves the
+ * directory alone and continues in memory (a demo database is not worth a
+ * startup failure), while a stale pid from a killed process is taken over. The
+ * file lives inside the data directory, so a fresh directory is unclaimed by
+ * construction.
+ */
+const LOCK_FILE = "matchat-demo.lock";
+
+function lockPath(dataDir: string): string {
+  return path.join(dataDir, LOCK_FILE);
+}
+
+/** True when a process other than this one is currently holding `dataDir`. */
+function directoryIsTaken(dataDir: string): boolean {
+  try {
+    const pid = Number.parseInt(readFileSync(lockPath(dataDir), "utf8").trim(), 10);
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    if (pid === process.pid) return false;
+    process.kill(pid, 0); // Signal 0: an existence check, it signals nothing.
+    return true;
+  } catch {
+    // No lock, an unreadable one, or a pid that is gone — all mean "free".
+    return false;
+  }
+}
+
+function claimDirectory(dataDir: string): void {
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(lockPath(dataDir), String(process.pid), "utf8");
+  } catch {
+    // A read-only tree: persistence is best-effort, never a boot blocker.
+  }
+}
+
+/**
+ * Move an unusable directory out of the way so the next boot starts clean.
+ *
+ * Only ever called for a directory this process owns (see `claimDirectory`), so
+ * it cannot pull the database out from under a running server. The old
+ * directory is kept beside the new one as `.broken` so a failure can still be
+ * inspected rather than deleted mid-diagnosis.
+ */
+function quarantineDataDir(dataDir: string): void {
+  try {
+    const broken = `${dataDir}.broken`;
+    rmSync(broken, { recursive: true, force: true });
+    renameSync(dataDir, broken);
+    logger.warn(
+      "the demo database could not be used — it has been set aside and a fresh one will be seeded",
+      { code: "demo_db_quarantined", movedTo: path.relative(process.cwd(), broken) }
+    );
+  } catch (err) {
+    logger.warn("the demo database could not be used and could not be set aside", {
+      code: "demo_db_quarantine_failed",
+      error: describeError(err),
+    });
+  }
+}
+
 const PASSWORD = "demo1234";
+
+/**
+ * The seeded account the demo is meant to be signed into. It doubles as the
+ * marker `isSeeded()` looks for, so the two can never disagree about whether
+ * this database has been through the seed.
+ */
+const DEMO_EMAIL = "demo@matchat.app";
 
 interface SeedUser {
   email: string;
@@ -61,7 +185,7 @@ interface SeedUser {
 }
 
 const PEOPLE: SeedUser[] = [
-  { email: "demo@matchat.app", username: "demo", name: "demo", displayName: "Demo User", bio: "Your demo account — say hi and try the redesign!", status: "Building MatChat ✨", pronouns: "they/them", location: "Helsinki, Finland", website: "https://matchat.app", online: true, platformRole: "admin", staffNickname: "The Librarian" },
+  { email: DEMO_EMAIL, username: "demo", name: "demo", displayName: "Demo User", bio: "Your demo account — say hi and try the redesign!", status: "Building MatChat ✨", pronouns: "they/them", location: "Helsinki, Finland", website: "https://matchat.app", online: true, platformRole: "admin", staffNickname: "The Librarian" },
   { email: "matin@matchat.app", username: "matin", name: "matin", displayName: "Matin", bio: "I build MatChat. Ping me if something is broken.", status: "Shipping 🚀", location: "Frankfurt am Main, Germany", website: "https://matchat.app", online: true, platformRole: "owner" },
   { email: "mira@example.com", username: "mira", name: "mira", displayName: "Mira Patel", bio: "Product designer ✨ Let's make the web feel friendly.", pronouns: "she/her", location: "Lisbon, Portugal", online: true },
   { email: "kenji@example.com", username: "kenji", name: "kenji", displayName: "Kenji Nakamura", bio: "Coffee, code & cameras ☕📷", location: "Tokyo, Japan" },
@@ -120,16 +244,125 @@ const CHATS: SeedChat[] = [
   },
 ];
 
-export async function bootstrapDemo(): Promise<unknown> {
-  const client = new PGlite();
-  const raw = drizzle(client, { schema });
+/** A drizzle handle over the demo Postgres. */
+function connect(dataDir: string) {
+  const client = new PGlite(dataDir);
+  return drizzle(client, { schema });
+}
+
+type DemoDb = ReturnType<typeof connect>;
+
+/**
+ * True when the database already holds the demo seed.
+ *
+ * Migration, then seeding, is only correct on an empty database: the seed
+ * inserts rows with fixed identities (the demo account, its six conversations,
+ * the four loops of the offline catalog), so running it a second time would
+ * either collide or double everything. On a database that is already seeded —
+ * the normal case now that the directory survives a restart — this short
+ * circuits the whole seeding block and boot costs one query.
+ *
+ * A missing `users` table (a directory from an older build, before the
+ * migrations ran) is reported as "not seeded" rather than thrown: seeding is
+ * what repairs that, and the insert below is what would actually fail loudly.
+ */
+async function isSeeded(raw: DemoDb): Promise<boolean> {
+  try {
+    const rows = await raw
+      .select({ id: schema.users.id })
+      .from(schema.users)
+      .where(eq(schema.users.email, DEMO_EMAIL))
+      .limit(1);
+    return rows.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Open the demo database, migrate it, and seed it if it is empty.
+ *
+ * Throws on a database that cannot be used at all, which the caller turns into
+ * a fallback rather than a boot failure.
+ */
+async function openAndSeed(dataDir: string): Promise<DemoDb> {
+  if (dataDir !== MEMORY_DATA_DIR) claimDirectory(dataDir);
+  const raw = connect(dataDir);
 
   // Replay the real drizzle migrations in order (0000 → 0001 → …) against the
-  // in-memory Postgres, exactly as drizzle-kit would on a fresh Neon database.
+  // demo Postgres, exactly as drizzle-kit would on a fresh Neon database. The
+  // migrator records what it has applied, so re-running this on a database that
+  // already exists is a no-op rather than a second attempt to create tables.
   await migrate(raw, {
     migrationsFolder: `${process.cwd()}/db/migrations`,
   });
 
+  if (await isSeeded(raw)) return raw;
+  await seed(raw);
+  return raw;
+}
+
+export interface DemoDatabaseOptions {
+  /**
+   * Where the database keeps its files. Omit it to use MATCHAT_DEMO_DATA_DIR,
+   * or `.data/demo-pg`; pass `memory://` (or `memory`) for the old behaviour of
+   * throwing every row away when the process exits.
+   */
+  dataDir?: string;
+}
+
+/**
+ * Boot the demo database.
+ *
+ * Persistence is attempted first and abandoned rather than fought over: a
+ * directory another live process already holds, or one that cannot be opened,
+ * migrated or seeded, degrades to an in-memory database so the app still comes
+ * up. The unusable directory is moved aside (see `quarantineDataDir`) so the
+ * next boot gets a clean one instead of retrying the same failure forever.
+ */
+export async function bootstrapDemo(options: DemoDatabaseOptions = {}): Promise<unknown> {
+  const requested = demoDataDir(options.dataDir);
+  let dataDir = requested;
+
+  if (dataDir !== MEMORY_DATA_DIR && directoryIsTaken(dataDir)) {
+    logger.warn(
+      "another process is already using the demo database directory — this one will use an in-memory database instead",
+      { code: "demo_db_in_use", directory: path.relative(process.cwd(), dataDir) }
+    );
+    dataDir = MEMORY_DATA_DIR;
+  }
+
+  try {
+    const db = await openAndSeed(dataDir);
+    recordPersistence(dataDir);
+    return db;
+  } catch (err) {
+    if (dataDir === MEMORY_DATA_DIR) throw err;
+    logger.warn("the demo database on disk could not be opened — falling back to an in-memory database", {
+      code: "demo_db_fallback",
+      directory: path.relative(process.cwd(), dataDir),
+      error: describeError(err),
+    });
+    quarantineDataDir(dataDir);
+    const db = await openAndSeed(MEMORY_DATA_DIR);
+    recordPersistence(MEMORY_DATA_DIR);
+    return db;
+  }
+}
+
+/**
+ * Whether the booted database keeps its rows between processes.
+ *
+ * Recorded on globalThis rather than returned, because the one caller that
+ * cares — GET /api/health — must be able to answer "will a restart log my
+ * users out?" without importing this module (and with it, PGlite) into a
+ * production bundle.
+ */
+function recordPersistence(dataDir: string): void {
+  (globalThis as Record<string, unknown>)[DEMO_PERSISTED_KEY] = dataDir !== MEMORY_DATA_DIR;
+}
+
+async function seed(raw: DemoDb): Promise<void> {
   const auth = betterAuth({
     baseURL: "http://localhost:3000",
     secret: "demo-secret-0123456789abcdefghijklmnopqrstuvwxyz-abcdef",
@@ -466,6 +699,4 @@ export async function bootstrapDemo(): Promise<unknown> {
       });
     }
   }
-
-  return raw;
 }

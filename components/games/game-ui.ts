@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { userLabel } from "@/lib/chat-format";
 import { ApiError } from "@/lib/chat-queries";
 import { CONNECT4_CELLS } from "@/lib/games/connect4";
+import type { EightBallMove } from "@/lib/games/eightball";
 import {
   gameKeys,
   useGameMove,
@@ -67,6 +68,51 @@ export function c4FromState(
     if (nums.length >= 4) line = nums;
   }
   return { board, line, reason: result && typeof result.reason === "string" ? result.reason : null };
+}
+
+/** Client-side read of an 8-ball envelope. Malformed → null → no board. */
+export interface EBBall { id: number; x: number; y: number; p: 0 | 1 }
+export interface EBShot { a: number; pw: number; cx?: number; cy?: number; pk: number[]; foul?: string }
+export interface EBView {
+  turn: number;
+  balls: EBBall[];
+  groups: null | { solids: number; stripes: number };
+  isBreak: boolean;
+  ballInHand: boolean;
+  lastFoul: string | null;
+  shots: EBShot[];
+  result: { winner: number | null; reason: string } | null;
+}
+
+export function ebFromState(state: Record<string, unknown>): EBView | null {
+  if (!state || typeof state !== "object") return null;
+  if ((state as { v?: unknown }).v !== 1) return null;
+  const balls = (state as { balls?: unknown }).balls;
+  const shots = (state as { shots?: unknown }).shots;
+  if (!Array.isArray(balls) || balls.length !== 16) return null;
+  if (!Array.isArray(shots)) return null;
+  const valid = balls.every(
+    (b) =>
+      !!b && typeof b === "object" &&
+      typeof (b as EBBall).id === "number" &&
+      typeof (b as EBBall).x === "number" &&
+      typeof (b as EBBall).y === "number" &&
+      ((b as EBBall).p === 0 || (b as EBBall).p === 1)
+  );
+  if (!valid) return null;
+  const groups = (state as { groups?: unknown }).groups;
+  return {
+    turn: typeof (state as { turn?: unknown }).turn === "number" ? (state as { turn: number }).turn : 0,
+    balls: balls as EBBall[],
+    groups: groups && typeof groups === "object" ? (groups as EBView["groups"]) : null,
+    isBreak: !!(state as { isBreak?: unknown }).isBreak,
+    ballInHand: !!(state as { ballInHand?: unknown }).ballInHand,
+    lastFoul: typeof (state as { lastFoul?: unknown }).lastFoul === "string"
+      ? (state as { lastFoul: string }).lastFoul
+      : null,
+    shots: shots as EBShot[],
+    result: (state as { result?: EBView["result"] }).result ?? null,
+  };
 }
 
 /**
@@ -159,13 +205,12 @@ export function summaryStatus(s: GameSummary): string {
  * surface can wire its buttons before the first answer arrives and they simply
  * do nothing until it does.
  *
- * ── ONE PENDING SLOT, TWO SHAPES ────────────────────────────────────────────
+ * ── ONE PENDING SLOT, THREE SHAPES ──────────────────────────────────────────
  * The in-flight move is stored as the move descriptor it was SENT as
- * (`{ cell }` or `{ column }`) rather than as two independent counters: only one
- * move can be in flight per session (the server's CAS enforces that anyway), so
- * two states could disagree about it. `pendingCell` / `pendingColumn` are two
- * views of that one slot — a tic-tac-toe board reads the first, a Connect 4
- * board the second, and neither can paint a move the other sent.
+ * (`{ cell }`, `{ column }`, or `{ angle, power, ... }`) rather than as
+ * independent counters: only one move can be in flight per session (the
+ * server's CAS enforces that anyway). pendingCell / pendingColumn /
+ * poolPending are views of that one slot, per kind.
  */
 export function useGameActions(view: GameView | undefined) {
   const queryClient = useQueryClient();
@@ -175,19 +220,21 @@ export function useGameActions(view: GameView | undefined) {
   const resign = useGameResign();
 
   /** The move in flight — painted now, reconciled by the answer (or a refetch). */
-  const [pending, setPending] = useState<{ cell?: number; column?: number } | null>(null);
+  const [pending, setPending] = useState<
+    { cell?: number; column?: number; pool?: EightBallMove } | null
+  >(null);
 
   /**
    * Send one move. The descriptor goes to the server verbatim: it is the
    * engine's own wire shape, and the engine's schema on the server is the only
    * validator — no field here is trusted to mean anything.
    */
-  const send = (descriptor: { cell?: number; column?: number }) => {
+  const send = (descriptor: { cell?: number; column?: number } | EightBallMove) => {
     if (!view || view.status !== "active" || pending !== null || move.isPending) return;
     if (view.yourSeat === null || view.turnSeat !== view.yourSeat) return;
-    setPending(descriptor);
+    setPending(descriptor as { cell?: number; column?: number; pool?: EightBallMove });
     move.mutate(
-      { gameId: view.id, move: descriptor },
+      { gameId: view.id, move: descriptor as unknown as Record<string, unknown> },
       {
         onSettled: () => setPending(null),
         onError: (err) => {
@@ -231,6 +278,9 @@ export function useGameActions(view: GameView | undefined) {
    * authoritative view replaces.
    */
   const playColumn = (column: number) => send({ column });
+
+  /** 8-ball pool: fire one shot. Angles/power/placement are engine-validated. */
+  const playPool = (shot: EightBallMove) => send(shot);
 
   const answer = (action: "accept" | "decline") => {
     if (!view) return;
@@ -305,8 +355,10 @@ export function useGameActions(view: GameView | undefined) {
     resign,
     pendingCell: pending?.cell ?? null,
     pendingColumn: pending?.column ?? null,
+    poolPending: pending?.pool !== undefined || move.isPending,
     play,
     playColumn,
+    playPool,
     answer,
     proposeRematch,
     giveUp,

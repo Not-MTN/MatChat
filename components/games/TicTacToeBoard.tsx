@@ -38,9 +38,14 @@ const PAD = 6; // stroke overshoot room
 
 function Mark({ value, cell }: { value: 1 | 2; cell: number }) {
   const rot = WOBBLE[cell % WOBBLE.length];
+  // The mark sketches itself in on mount: stroke-dashoffset animated from the
+  // full path length to zero (SMIL, so it needs no CSS and no state — and
+  // jsdom simply ignores it). New marks animate whenever the server view
+  // paints them for the first time; mounted ones never re-run.
   if (value === 1) {
     // X — seat 0. Two strokes, each a touch longer than the cell's inner box,
     // crossing slightly off-center so it reads as drawn rather than typeset.
+    // The second stroke follows the first like a pen: 0.05s + ~0.13s apart.
     return (
       <g transform={`rotate(${rot} ${CELL / 2} ${CELL / 2})`}>
         <path
@@ -49,14 +54,24 @@ function Mark({ value, cell }: { value: 1 | 2; cell: number }) {
           strokeWidth={5}
           strokeLinecap="round"
           fill="none"
-        />
+          pathLength={1}
+          strokeDasharray="1"
+          strokeDashoffset="1"
+        >
+          <animate attributeName="strokeDashoffset" from="1" to="0" dur="0.14s" begin="0.02s" fill="freeze" calcMode="spline" keySplines="0.4 0 0.2 1" />
+        </path>
         <path
           d={`M ${CELL - PAD - 5} ${PAD + 6} L ${PAD + 5} ${CELL - PAD - 4}`}
           className="stroke-current"
           strokeWidth={5}
           strokeLinecap="round"
           fill="none"
-        />
+          pathLength={1}
+          strokeDasharray="1"
+          strokeDashoffset="1"
+        >
+          <animate attributeName="strokeDashoffset" from="1" to="0" dur="0.14s" begin="0.15s" fill="freeze" calcMode="spline" keySplines="0.4 0 0.2 1" />
+        </path>
       </g>
     );
   }
@@ -71,7 +86,12 @@ function Mark({ value, cell }: { value: 1 | 2; cell: number }) {
         strokeWidth={5}
         strokeLinecap="round"
         fill="none"
-      />
+        pathLength={1}
+        strokeDasharray="1"
+        strokeDashoffset="1"
+      >
+        <animate attributeName="strokeDashoffset" from="1" to="0" dur="0.22s" begin="0.02s" fill="freeze" calcMode="spline" keySplines="0.4 0 0.2 1" />
+      </path>
     </g>
   );
 }
@@ -301,6 +321,13 @@ function WinStroke({ line, flip }: { line: readonly number[]; flip: boolean }) {
       opacity={0.9}
       pointerEvents="none"
       data-testid="ttt-win-line"
-    />
+      pathLength={1}
+      strokeDasharray="1"
+      strokeDashoffset="1"
+    >
+      {/* The finishing stroke draws itself through the triple — the punctuation
+          at the end of the game, not just a line that appears. */}
+      <animate attributeName="strokeDashoffset" from="1" to="0" dur="0.3s" begin="0.05s" fill="freeze" calcMode="spline" keySplines="0.3 0 0.2 1" />
+    </path>
   );
 }

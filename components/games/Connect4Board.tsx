@@ -100,11 +100,14 @@ function Cell({
   column,
   value,
   won,
+  dropDelay,
 }: {
   row: number;
   column: number;
   value: number;
   won: boolean;
+  /** Mount-assembly stagger (ms); 0 once the game is in play. */
+  dropDelay: number;
 }) {
   const { cx, cy } = center(row, column);
   return (
@@ -118,7 +121,20 @@ function Cell({
         stroke="currentColor"
         strokeWidth={2}
       />
-      {value !== 0 && <Disc cx={cx} cy={cy} seat={value === 1 ? 0 : 1} testid="c4-disc" />}
+      {value !== 0 && (
+        // The disc falls in from above the frame and settles with a small
+        // bounce — mounted on first paint per cell, so the initial rack
+        // cascades bottom-up and each later move drops exactly once.
+        <g
+          className="c4-disc-drop"
+          style={{
+            ["--c4-drop" as string]: `-${Math.round(cy - PAD / 2)}px`,
+            ["--c4-delay" as string]: `${dropDelay}ms`,
+          }}
+        >
+          <Disc cx={cx} cy={cy} seat={value === 1 ? 0 : 1} testid="c4-disc" />
+        </g>
+      )}
       {/* The winning run wears a bold outer ring — drawn in currentColor so it
           reads on the outgoing bubble too, where the accent would not. */}
       {won && (
@@ -131,6 +147,7 @@ function Cell({
           strokeWidth={3}
           data-testid="c4-win-ring"
           data-cell={row * CONNECT4_COLS + column}
+          className="c4-win-ring"
         />
       )}
     </g>
@@ -173,6 +190,19 @@ export function Connect4Board({
     pendingColumn !== null && pendingColumn !== undefined && yourSeat !== null
       ? landingRow(board, pendingColumn)
       : null;
+
+  // The aim ghost: hovering a playable column previews where a drop would
+  // land. Purely local, purely visual — the server still decides.
+  const [hoverColumn, setHoverColumn] = React.useState<number | null>(null);
+  const hoverRow =
+    playable && hoverColumn !== null && yourSeat !== null
+      ? landingRow(board, hoverColumn)
+      : null;
+
+  // Which cells already held a disc when the board first painted (lazy state:
+  // frozen at mount, render-pure). Those cascade bottom-up; discs that arrive
+  // later — moves — drop instantly without the stagger.
+  const [boardAtMount] = React.useState(board);
 
   const px = size === "full" ? 330 : 250;
 
@@ -221,10 +251,31 @@ export function Connect4Board({
               pointerEvents="none"
               data-cell={idx}
             >
-              <Cell row={row} column={column} value={value} won={win?.includes(idx) ?? false} />
+              <Cell
+                row={row}
+                column={column}
+                value={value}
+                won={win?.includes(idx) ?? false}
+                dropDelay={boardAtMount[idx] !== 0 ? row * 55 : 0}
+              />
             </g>
           );
         })}
+
+        {/* The aim ghost — a translucent disc where a hover would land. */}
+        {hoverRow !== null && hoverColumn !== null && pendingColumn == null && (
+          <g pointerEvents="none" opacity={0.35} data-testid="c4-hover-ghost">
+            <circle
+              cx={center(hoverRow, hoverColumn).cx}
+              cy={center(hoverRow, hoverColumn).cy}
+              r={DISC}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2.5}
+              strokeDasharray="4 3"
+            />
+          </g>
+        )}
 
         {/* The in-flight disc, painted where the SHARED engine says it would
             land — reconciled or rolled back by the server's answer. */}
@@ -234,6 +285,8 @@ export function Connect4Board({
             data-testid="c4-pending"
             data-row={ghostRow}
             data-column={pendingColumn}
+            className="c4-disc-drop"
+            style={{ ["--c4-drop" as string]: `-${Math.round(center(ghostRow, pendingColumn).cy - PAD / 2)}px` }}
             opacity={0.6}
           >
             <Disc
@@ -254,6 +307,7 @@ export function Connect4Board({
             column={column}
             playable={playable && landingRow(board, column) !== null && pendingColumn == null}
             onPlay={onPlay}
+            onHover={setHoverColumn}
           />
         ))}
       </svg>
@@ -276,10 +330,12 @@ function ColumnButton({
   column,
   playable,
   onPlay,
+  onHover,
 }: {
   column: number;
   playable: boolean;
   onPlay?: (column: number) => void;
+  onHover?: (column: number | null) => void;
 }) {
   const label = playable ? `Play column ${column + 1}` : `Column ${column + 1}`;
   return (
@@ -288,6 +344,10 @@ function ColumnButton({
       aria-label={label}
       aria-disabled={playable ? undefined : true}
       tabIndex={playable ? 0 : -1}
+      onMouseEnter={playable ? () => onHover?.(column) : undefined}
+      onMouseLeave={playable ? () => onHover?.(null) : undefined}
+      onFocus={playable ? () => onHover?.(column) : undefined}
+      onBlur={playable ? () => onHover?.(null) : undefined}
       /**
        * `group`, so the rect below can draw the focus indicator ITSELF.
        *

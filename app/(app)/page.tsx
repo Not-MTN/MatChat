@@ -43,7 +43,7 @@ const MusicSurface = dynamic(
 
 /** Same treatment for the games hub: boards and hub lists are not chat-critical. */
 const GamesSurface = dynamic(
-  () => import("@/components/games/GamesSurface").then((m) => m.GamesSurface),
+  () => import("@/components/games/GameLibraryHub").then((m) => m.GameLibraryHub),
   { ssr: false }
 );
 
@@ -92,6 +92,7 @@ export default function ChatApp() {
   const [musicOpen, setMusicOpen] = useState(false);
   /** Games too: a hub pane, mutually exclusive with a chat and with Music. */
   const [gamesOpen, setGamesOpen] = useState(false);
+  const [initialGameId, setInitialGameId] = useState<string | null>(null);
   /**
    * Staff & permissions. Lifted to the shell rather than kept inside MenuDrawer
    * because the drawer unmounts on close, which would take the panel with it — the
@@ -127,10 +128,22 @@ export default function ChatApp() {
       if (!chatId) return;
       setMusicOpen(false);
       setGamesOpen(false);
+      setInitialGameId(null);
       setActiveChatId(chatId);
     };
+    const onOpenGame = (e: Event) => {
+      const gameId = (e as CustomEvent<{ gameId?: string }>).detail?.gameId;
+      setActiveChatId(null);
+      setMusicOpen(false);
+      setGamesOpen(true);
+      setInitialGameId(gameId ?? null);
+    };
     window.addEventListener("matchat:open-chat", onOpen as EventListener);
-    return () => window.removeEventListener("matchat:open-chat", onOpen as EventListener);
+    window.addEventListener("matchat:open-game", onOpenGame as EventListener);
+    return () => {
+      window.removeEventListener("matchat:open-chat", onOpen as EventListener);
+      window.removeEventListener("matchat:open-game", onOpenGame as EventListener);
+    };
   }, []);
 
   // Publish this device's public key for every secret chat in the list, so the
@@ -261,14 +274,7 @@ export default function ChatApp() {
             onBack={() => setMusicOpen(false)}
           />
         ) : gamesOpen ? (
-          <GamesSurface
-            onBack={() => setGamesOpen(false)}
-            // The empty state's "Start a chat" opens the app's own new-chat
-            // modal: a challenge needs a direct chat, and the hub is a pane,
-            // not a place that owns overlays (the drawer hands out the same
-            // modal for the same reason).
-            onStartChat={() => setShowNew(true)}
-          />
+          <GamesSurface onBack={() => { setGamesOpen(false); setInitialGameId(null); }} initialGameId={initialGameId} />
         ) : (
           <>
             {isError && !activeChat && (
@@ -340,6 +346,7 @@ export default function ChatApp() {
         onOpenGames={() => {
           setActiveChatId(null);
           setMusicOpen(false);
+          setInitialGameId(null);
           setGamesOpen(true);
         }}
         onOpenStaff={() => setStaffOpen(true)}

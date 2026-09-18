@@ -21,61 +21,108 @@ import { opponentName, statusLine, useGameActions } from "./game-ui";
  * The verdict sentences, actions and optimism all come from ./game-ui — the
  * card and this sheet are two windows, not two implementations.
  */
-export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: () => void }) {
+export function GameBoardSurface({
+  gameId,
+  onBack,
+  variant = "dark",
+}: {
+  gameId: string;
+  onBack: () => void;
+  /**
+   * "dark" is the modern gaming-aesthetic default used by GameLibraryHub.
+   * "light" is kept for backwards compatibility with any other shell that
+   * might mount this (e.g. the old GamesSurface still imported in a few
+   * places during the transition).
+   */
+  variant?: "dark" | "light";
+}) {
   const query = useGame(gameId);
   const view = query.data;
   const actions = useGameActions(view);
   const topbarRef = useTopbarHeight();
+  const dark = variant === "dark";
 
   const openChat = () => {
     if (!view) return;
-    // The shell listens for this (the music-share precedent): it closes this
-    // pane and opens the chat, so navigation stays the shell's decision.
     window.dispatchEvent(
       new CustomEvent("matchat:open-chat", { detail: { chatId: view.chatId } })
     );
   };
 
+  const t = {
+    root: dark
+      ? "relative flex h-full min-h-0 flex-1 flex-col bg-gradient-to-b from-[#0a0f1f] via-[#0c1225] to-[#0a0f1f] text-white"
+      : "flex h-full min-h-0 flex-1 flex-col bg-canvas",
+    header: dark
+      ? "shrink-0 border-b border-white/10 bg-white/5 px-3 pb-2.5 pt-2.5 backdrop-blur-2xl"
+      : "shrink-0 border-b border-line/60 bg-panel/70 px-3 pb-2.5 pt-2.5 backdrop-blur-2xl",
+    back: dark
+      ? "flex h-9 w-9 items-center justify-center rounded-full text-white/60 transition-all hover:bg-white/10 hover:text-white active:scale-95"
+      : "flex h-9 w-9 items-center justify-center rounded-full text-mist transition-all hover:bg-hover hover:text-ink active:scale-95",
+    h1: dark ? "text-white" : "text-ink",
+    sub: dark ? "text-white/50" : "text-fog",
+    openChat: dark
+      ? "flex h-8 items-center rounded-full bg-white/10 px-3 text-[12px] font-bold text-white/80 transition-all hover:bg-white/20 hover:text-white active:scale-95"
+      : "flex h-8 items-center rounded-full bg-inset px-3 text-[12px] font-bold text-mist transition-all hover:bg-hover hover:text-ink active:scale-95",
+    errorBox: dark
+      ? "rounded-lg border border-white/10 bg-white/5 px-4 py-3 text-center"
+      : "rounded-lg border border-line bg-panel px-4 py-3 text-center",
+    errorText: dark ? "text-[13px] text-white/90" : "text-[13px] text-ink",
+    loading: dark
+      ? "flex items-center gap-1.5 text-[13px] text-white/60"
+      : "flex items-center gap-1.5 text-[13px] text-mist",
+    boardWrap: dark ? "text-white" : "text-ink",
+    noBoard: dark ? "text-[13px] text-white/60" : "text-[13px] text-mist",
+    status: dark
+      ? "mt-4 text-[15px] font-semibold text-white"
+      : "mt-4 text-[15px] font-semibold text-ink",
+    decline: dark
+      ? "flex min-h-11 items-center rounded-lg border border-white/15 bg-white/5 px-4 text-[14px] font-semibold text-white/90 transition-colors hover:bg-white/10 disabled:opacity-50 sm:min-h-0 sm:py-2"
+      : "flex min-h-11 items-center rounded-lg border border-line px-4 text-[14px] font-semibold text-ink transition-colors hover:bg-black/10 disabled:opacity-50 sm:min-h-0 sm:py-2",
+    rematchNote: dark ? "mt-3 text-[13px] font-medium text-white/60" : "mt-3 text-[13px] font-medium text-mist",
+  };
+
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col bg-canvas" data-game-board="">
-      <header
-        ref={topbarRef}
-        className="shrink-0 border-b border-line/60 bg-panel/70 px-3 pb-2.5 pt-2.5 backdrop-blur-2xl"
-      >
-        <div className="flex items-center gap-2">
+    <div className={t.root} data-game-board="">
+      {/* Aurora glows — subtle, like the hub, but tucked behind the header. */}
+      {dark && (
+        <>
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-64 bg-gradient-to-b from-fuchsia-500/10 via-violet-500/5 to-transparent" />
+          <div className="pointer-events-none absolute end-0 top-20 h-72 w-72 rounded-full bg-sky-500/10 blur-3xl" />
+          <div className="pointer-events-none absolute start-0 top-32 h-72 w-72 rounded-full bg-fuchsia-500/10 blur-3xl" />
+        </>
+      )}
+      <header ref={topbarRef} className={t.header}>
+        <div className="relative z-10 flex items-center gap-2">
           <button
             type="button"
             onClick={onBack}
             aria-label="Back"
-            className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-all hover:bg-hover hover:text-ink active:scale-95"
+            className={t.back}
           >
             <ArrowBack />
           </button>
           <div className="min-w-0 flex-1">
-            <h1 className="flex items-center gap-2 text-[16px] font-bold leading-tight text-ink">
+            <h1 className={`flex items-center gap-2 text-[16px] font-bold leading-tight ${t.h1}`}>
               <span aria-hidden>{view ? kindIcon(view.kind) : "🎮"}</span>
               <span className="truncate">{view ? kindLabel(view.kind) : "Game"}</span>
             </h1>
-            <p className="truncate text-[11px] text-fog">
+            <p className={`truncate text-[11px] ${t.sub}`}>
               {view ? `vs ${opponentName(view)}` : "Loading…"}
             </p>
           </div>
           {view && (
-            <button
-              type="button"
-              onClick={openChat}
-              className="flex h-8 items-center rounded-full bg-inset px-3 text-[12px] font-bold text-mist transition-all hover:bg-hover hover:text-ink active:scale-95"
-            >
+            <button type="button" onClick={openChat} className={t.openChat}>
               Open chat
             </button>
           )}
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 py-6">
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 py-6">
         {query.isError ? (
-          <div className="rounded-lg border border-line bg-panel px-4 py-3 text-center">
-            <p className="text-[13px] text-ink">This game isn&apos;t available anymore.</p>
+          <div className={t.errorBox}>
+            <p className={t.errorText}>This game isn&apos;t available anymore.</p>
             <button
               type="button"
               onClick={() => void query.refetch()}
@@ -85,40 +132,25 @@ export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: (
             </button>
           </div>
         ) : !view ? (
-          <p className="flex items-center gap-1.5 text-[13px] text-mist">
+          <p className={t.loading}>
             <Spinner className="h-3.5 w-3.5" /> loading…
           </p>
         ) : (
           <>
-            {/* An unregistered kind (a retired engine) draws no board — the
-                status line above still says what the game was and how it ended. */}
             {engineFor(view.kind) ? (
-              <div className="text-ink">
+              <div className={t.boardWrap}>
                 <GameBoard view={view} actions={actions} size="full" />
               </div>
             ) : (
-              <p className="text-[13px] text-mist">No board to draw for this game.</p>
+              <p className={t.noBoard}>No board to draw for this game.</p>
             )}
 
-            {/*
-              The board sheet's verdict line, and its only sentence about whose
-              move it is. Polite live region for the same reason as the card's:
-              the turn can change under you (a frame lands, the opponent has
-              moved) and "Ada's turn" becomes "Your turn" with no interaction.
-            */}
-            <p
-              className="mt-4 text-[15px] font-semibold text-ink"
-              data-game-status=""
-              aria-live="polite"
-            >
+            <p className={t.status} data-game-status="" aria-live="polite">
               {statusLine(view)}
             </p>
 
             {view.status === "active" && (
-              <ResignButton
-                pending={actions.resign.isPending}
-                onResign={actions.giveUp}
-              />
+              <ResignButton pending={actions.resign.isPending} onResign={actions.giveUp} dark={dark} />
             )}
 
             {actions.isInvitee && (
@@ -135,7 +167,7 @@ export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: (
                   type="button"
                   onClick={() => actions.answer("decline")}
                   disabled={actions.respond.isPending}
-                  className="flex min-h-11 items-center rounded-lg border border-line px-4 text-[14px] font-semibold text-ink transition-colors hover:bg-black/10 disabled:opacity-50 sm:min-h-0 sm:py-2"
+                  className={t.decline}
                 >
                   Decline
                 </button>
@@ -144,7 +176,7 @@ export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: (
 
             {view.status === "finished" &&
               (view.rematchId ? (
-                <p className="mt-3 text-[13px] font-medium text-mist">Rematch proposed</p>
+                <p className={t.rematchNote}>Rematch proposed</p>
               ) : (
                 <button
                   type="button"
@@ -169,13 +201,26 @@ export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: (
  * in the chat deliberately has no resign control — a thread is for playing,
  * and the sheet is where a game's hard choices live.
  */
-function ResignButton({ pending, onResign }: { pending: boolean; onResign: () => void }) {
+function ResignButton({
+  pending,
+  onResign,
+  dark = false,
+}: {
+  pending: boolean;
+  onResign: () => void;
+  dark?: boolean;
+}) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     if (!armed) return;
     const t = setTimeout(() => setArmed(false), 4000);
     return () => clearTimeout(t);
   }, [armed]);
+  const idle = dark
+    ? "border-white/15 text-white/70 hover:bg-white/10 hover:text-white"
+    : "border-line text-mist hover:bg-black/10 hover:text-ink";
+  const armedCls = "border-danger/50 text-danger hover:bg-danger/10";
+  const note = dark ? "mt-1.5 max-w-[280px] text-center text-[12px] text-white/50" : "mt-1.5 max-w-[280px] text-center text-[12px] text-mist";
   return (
     <div className="flex flex-col items-center">
       <button
@@ -185,20 +230,14 @@ function ResignButton({ pending, onResign }: { pending: boolean; onResign: () =>
           if (armed) onResign();
           else setArmed(true);
         }}
-        /* min-h-11 on phones, the app's own rule for a control a thumb has to
-           hit (Music's sheets do the same, then relax with sm:min-h-0). */
         className={`mt-3 flex min-h-11 items-center rounded-lg border px-4 text-[13px] font-semibold transition-colors disabled:opacity-50 sm:min-h-0 sm:py-1.5 ${
-          armed
-            ? "border-danger/50 text-danger hover:bg-danger/10"
-            : "border-line text-mist hover:bg-black/10 hover:text-ink"
+          armed ? armedCls : idle
         }`}
       >
         {pending ? "…" : armed ? "Tap again to resign" : "Resign"}
       </button>
-      {/* Arming is the moment to say what happens: the first tap only asks,
-          and a question that does not name the consequence is not consent. */}
       {armed && !pending ? (
-        <p className="mt-1.5 max-w-[280px] text-center text-[12px] text-mist">
+        <p className={note}>
           Resigning ends this game now and counts as a loss.
         </p>
       ) : null}

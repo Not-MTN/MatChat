@@ -1,4 +1,5 @@
 import { connect4 } from "./connect4";
+import { eightBall } from "./eightball";
 import { ticTacToe } from "./tictactoe";
 import type { AnyGameEngine, GameKind } from "./types";
 
@@ -13,13 +14,14 @@ import type { AnyGameEngine, GameKind } from "./types";
  *
  * Connect 4 proved the claim: it arrived as one literal in GameKind, one engine
  * module (lib/games/connect4.ts), one line here, one board component — and zero
- * changes to any route, query, table, migration, realtime frame or card. The
- * verify harness (§50, §54) fails if a registered engine breaks the contract
- * those four pieces assume, so the registry cannot quietly rot.
+ * changes to any route, query, table, migration, realtime frame or card.
+ * 8-Ball Pool (Phase 7+) arrived the same way: physics in lib/games/pool/, the
+ * engine in lib/games/eightball.ts, and this line.
  */
 export const ENGINES: Record<GameKind, AnyGameEngine> = {
   tictactoe: ticTacToe,
   connect4,
+  eightball: eightBall,
 };
 
 /**

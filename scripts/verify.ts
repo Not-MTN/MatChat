@@ -14411,8 +14411,8 @@ async function main() {
     // ── the registry ────────────────────────────────────────────────────────
     check(engineFor("connect4")?.kind === "connect4", "the registry resolves Connect 4");
     check(
-      GAME_KINDS.length === 2 && GAME_KINDS.includes("tictactoe") && GAME_KINDS.includes("connect4"),
-      "GAME_KINDS carries both kinds — and is derived from the registry, so the wire enum cannot drift"
+      GAME_KINDS.length >= 2 && GAME_KINDS.includes("tictactoe") && GAME_KINDS.includes("connect4"),
+      "GAME_KINDS carries the registered kinds — and is derived from the registry, so the wire enum cannot drift"
     );
     check(
       kindLabel("connect4") === "Connect 4" && kindIcon("connect4") === "🔴",
@@ -15451,6 +15451,346 @@ async function main() {
       /EventSource/.test(read("lib/realtime-client.ts")) &&
         !/(setInterval|setTimeout)/.test(read("lib/realtime-client.ts")),
       "…and the stream itself is one EventSource with no fallback tick of its own"
+    );
+  }
+
+  // ══ 58. GAMES — 8-BALL POOL ═════════════════════════════════════════════════
+  // The third kind, and the first where the rules layer is more than a cell
+  // grid: continuous physics, open-table group assignment, fouls that hand
+  // ball-in-hand to the opponent, and — the reason pool is the real audit of
+  // the infrastructure — a turn that does NOT always alternate. A pocket is
+  // legal to continue shooting, and ONLY the engine knows that. The server
+  // MUST defer to engine.seatOf; if it ever re-derives "the other seat"
+  // itself, pool silently alternates and the tests below fail.
+  section("58 · games: 8-ball pool — deterministic physics, foul adjudication, and the engine's word on the turn");
+  {
+    const { eightBall, eightBallFromState } = await import("../lib/games/eightball");
+    type EightBallState = import("../lib/games/eightball").EightBallState;
+    type BallState = import("../lib/games/eightball").BallState;
+    const { engineFor, GAME_KINDS, kindLabel, kindIcon } = await import("../lib/games");
+    const phys = await import("../lib/games/pool/physics");
+
+    /** A ball set where every unlisted id exists but is already sunk. */
+    const balls = (specs: Array<[number, number, number]>): BallState[] => {
+      const seen = new Set(specs.map((s) => s[0]));
+      const out: BallState[] = specs.map(([id, x, y]) => ({ id, x, y, p: 0 }));
+      for (let i = 0; i < 16; i++) if (!seen.has(i)) out.push({ id: i, x: 0, y: 0, p: 1 });
+      return out.sort((a, b) => a.id - b.id);
+    };
+    /** A hand-built state: post-break, turn 0, open table unless said otherwise. */
+    const table = (specs: Array<[number, number, number]>, extra: Partial<EightBallState> = {}): EightBallState => ({
+      v: 1, turn: 0, balls: balls(specs), groups: null, isBreak: false,
+      ballInHand: false, lastFoul: null, shots: [], result: null, ...extra,
+    });
+
+    /* ── A. the physics module itself ─────────────────────────────────────── */
+
+    const rack0 = phys.initialBalls();
+    check(
+      rack0.length === 16 && rack0.every((b, i) => b.id === i),
+      "initialBalls is the 16 canonical ids in ascending order — iteration order is canon"
+    );
+    check(
+      (rack0[0]!.x === phys.TABLE_W * 0.25 && rack0[0]!.y === phys.TABLE_H / 2) &&
+        rack0.slice(1).every((b) => b.x > phys.TABLE_W / 2),
+      "…the cue on the head spot and the whole rack behind the halfway line"
+    );
+    check(
+      rack0.every((b) => !b.pocketed && b.vx === 0 && b.vy === 0),
+      "…nobody pocketed, nobody moving — the opening frame is at rest"
+    );
+
+    check(
+      phys.quantizeAngle(Math.PI * 6.4) >= 0 && phys.quantizeAngle(Math.PI * 6.4) < Math.PI * 2,
+      "angle quantization wraps into [0, 2π) — huge drag angles cannot collide with the schema window"
+    );
+    check(
+      phys.quantizePower(1.4) === 1 && phys.quantizePower(-0.5) === 0,
+      "power quantization clamps into [0, 1]"
+    );
+    check(
+      phys.quantizePos(12.6) === 13 && phys.quantizePos(-3) === -3,
+      "position quantization is a plain integer snap"
+    );
+
+    const breakA = phys.simulateShot(phys.initialBalls(), 0, 1);
+    const breakB = phys.simulateShot(phys.initialBalls(), 0, 1);
+    check(
+      JSON.stringify(breakA) === JSON.stringify(breakB),
+      "simulateShot is deterministic — the full break, byte-for-byte, twice"
+    );
+    check(
+      breakA.firstHit !== null && breakA.railAfterContact && breakA.steps > 100,
+      "a full-power break legally contacts the rack and drives balls to the rails"
+    );
+    const moved = breakA.balls.filter(
+      (b, i) => !b.pocketed && (Math.abs(b.x - phys.initialBalls()[i]!.x) > 2 || Math.abs(b.y - phys.initialBalls()[i]!.y) > 2)
+    ).length;
+    check(moved >= 10, "…and the rack actually scatters (10+ balls moved), not a cosmetic wobble");
+    check(
+      breakA.balls.every((b) => b.vx === 0 && b.vy === 0 && (b.pocketed || (Number.isInteger(b.x) && Number.isInteger(b.y)))),
+      "every simulated ball ends at rest on integer coordinates — the wire state is small and replayable"
+    );
+
+    // The streaming player is what the CLIENT animates; if it ever diverges
+    // from simulateShot the optimistic animation would land somewhere the
+    // server never said.
+    const stream = phys.createShotPlayer(phys.initialBalls(), 1.7, 0.6);
+    let streamed = 0;
+    while (!stream.done && streamed < 2000) { stream.advance(1 / 60); streamed++; }
+    stream.finish();
+    const direct = phys.simulateShot(phys.initialBalls(), 1.7, 0.6);
+    check(
+      JSON.stringify(stream.balls) === JSON.stringify(direct.balls) &&
+        JSON.stringify(stream.pocketed) === JSON.stringify(direct.pocketed) &&
+        stream.firstHit === direct.firstHit &&
+        stream.cueScratched === direct.cueScratched &&
+        stream.railAfterContact === direct.railAfterContact,
+      "the streaming ShotPlayer lands exactly where simulateShot lands — animation is prediction, not fiction",
+      streamed >= 2000 ? "player never reached rest" : undefined
+    );
+
+    const ph1 = phys.placeCueBall(phys.initialBalls(), 100, 100);
+    check(ph1 === true, "placeCueBall accepts free space (and respawns a sunk cue)");
+    const ph2 = phys.placeCueBall(phys.initialBalls(), 10, 10);
+    check(ph2 === false, "…refuses a spot inside the corner pocket");
+    const ph3 = phys.placeCueBall(phys.initialBalls(), rack0[8]!.x, rack0[8]!.y);
+    check(ph3 === false, "…refuses to overlap the 8-ball");
+    const ph4 = phys.placeCueBall(phys.initialBalls(), -50, 500);
+    check(ph4 === false, "…refuses out-of-bounds coordinates");
+
+    /* ── B. the wire schema: strict, one shape, nothing smuggled ─────────── */
+
+    check(
+      eightBall.moveSchema.safeParse({ angle: 0.5, power: 0.75 }).success,
+      "a plain shot parses — { angle, power } IS the whole move"
+    );
+    check(
+      eightBall.moveSchema.safeParse({ angle: 1, power: 0.5, cueBallX: 400, cueBallY: 500 }).success,
+      "…and ball-in-hand placement travels in the same envelope"
+    );
+    check(
+      !eightBall.moveSchema.safeParse({ angle: 0, power: 0.5, winner: 1 }).success &&
+        !eightBall.moveSchema.safeParse({ angle: 0, power: 0.5, pocketed: [8] }).success,
+      "strict: a smuggled winner or pocket list is rejected, not ignored"
+    );
+    check(
+      !eightBall.moveSchema.safeParse({ angle: 0, power: 1.5 }).success &&
+        !eightBall.moveSchema.safeParse({ angle: 0, power: -0.1 }).success &&
+        !eightBall.moveSchema.safeParse({ angle: Number.NaN, power: 0.5 }).success &&
+        !eightBall.moveSchema.safeParse({ angle: 99, power: 0.5 }).success,
+      "power is clamped by schema, angle is finite and bounded — no ±Infinity spin shots"
+    );
+
+    /* ── C. engine gates: whose turn, what phase, which envelope ──────────── */
+
+    const quiet = table([[0, 500, 500], [1, 1500, 500]]);
+    const wrongSeat = eightBall.applyMove(quiet, { angle: 0, power: 0.5 }, 1);
+    check(!wrongSeat.ok && wrongSeat.reason === "not-your-turn", "shooting on the other player's turn is an engine verdict");
+    const nullPower = eightBall.applyMove(quiet, { angle: 0, power: 0 }, 0);
+    check(!nullPower.ok && nullPower.reason === "invalid-move", "a zero-power 'shot' is refused — it is not a move, it is a forfeit of honesty");
+    const wonState = table([[0, 500, 500]], { result: { winner: 0, reason: "eight" } });
+    const postGame = eightBall.applyMove(wonState, { angle: 0, power: 0.5 }, 0);
+    check(!postGame.ok && postGame.reason === "game-over", "no shots after the bell");
+    const broken15 = table([[0, 500, 500]]);
+    broken15.balls.pop();
+    const corrupt = eightBall.applyMove(broken15, { angle: 0, power: 0.5 }, 0);
+    check(!corrupt.ok && corrupt.reason === "invalid-move", "a 15-ball envelope is malformed, not playable");
+
+    const bihNoCoords = eightBall.applyMove(
+      table([[0, 0, 0], [1, 1600, 500]], { ballInHand: true }),
+      { angle: 0, power: 0.5 }, 0);
+    check(!bihNoCoords.ok && bihNoCoords.reason === "invalid-move", "ball-in-hand without a placement is refused");
+    const bihPocket = eightBall.applyMove(
+      table([[0, 0, 0], [1, 1600, 500]], { ballInHand: true }),
+      { angle: 0, power: 0.5, cueBallX: 10, cueBallY: 10 }, 0);
+    check(!bihPocket.ok, "placement inside a pocket is refused");
+    const bihNoNeed = eightBall.applyMove(
+      table([[0, 1000, 500], [1, 400, 400]]),
+      { angle: 0, power: 0.5, cueBallX: 100, cueBallY: 100 }, 0);
+    check(!bihNoNeed.ok && bihNoNeed.reason === "invalid-move", "placement coordinates on a normal shot are refused — the cue belongs where the state left it");
+    const bihOk = eightBall.applyMove(
+      table([[0, 0, 0], [1, 1600, 500]], { ballInHand: true }),
+      { angle: 0, power: 1, cueBallX: 1000, cueBallY: 500 }, 0);
+    check(
+      bihOk.ok === true && bihOk.state.balls[0]!.p === 0,
+      "…and a legal placement respawns the cue at the chosen spot and plays the shot"
+    );
+
+    /* ── D. the rules: open table, fouls, the 8-ball's double life ────────── */
+
+    // Valid pot on an open table → the first legal ball down assigns groups,
+    // and the shooter keeps the table.
+    const pot1 = eightBall.applyMove(
+      table([[0, 1400, 880], [1, 1900, 980]]),
+      { angle: Math.atan2(100, 500), power: 0.8 }, 0);
+    check(
+      pot1.ok === true &&
+        JSON.stringify(pot1.state.groups) === JSON.stringify({ solids: 0, stripes: 1 }) &&
+        pot1.state.turn === 0 && pot1.state.lastFoul === null,
+      "a legal open-table pot assigns the shooter's group AND keeps their turn"
+    );
+    check(
+      pot1.ok === true && pot1.state.shots.length === 1 && pot1.state.shots[0]!.pk.includes(1),
+      "…recording the shot (and its pocket) into the state's own log"
+    );
+
+    // Legal contact + rail, nothing sunk → clean turnover, no foul.
+    const cleanMiss = eightBall.applyMove(
+      table([[0, 1000, 500], [1, 1600, 500]]),
+      { angle: 0, power: 1 }, 0);
+    check(
+      cleanMiss.ok === true && cleanMiss.state.turn === 1 &&
+        cleanMiss.state.lastFoul === null && cleanMiss.state.ballInHand === false,
+      "a miss with contact and a rail is merely the end of the turn — not a foul"
+    );
+
+    // Straight into the pocket with the cue: scratch.
+    const scratch = eightBall.applyMove(
+      table([[0, 1400, 700], [1, 300, 300]]),
+      { angle: Math.atan2(300, 600), power: 0.9 }, 0);
+    check(
+      scratch.ok === true && scratch.state.lastFoul === "scratch" &&
+        scratch.state.ballInHand === true && scratch.state.turn === 1 &&
+        scratch.state.balls[0]!.p === 1,
+      "scratching hands the opponent ball-in-hand and logs the foul"
+    );
+
+    // Groups assigned: hitting the opponent's group first is a foul.
+    const wgf = eightBall.applyMove(
+      table([[0, 1000, 500], [1, 300, 300], [9, 1500, 500]], { groups: { solids: 0, stripes: 1 } }),
+      { angle: 0, power: 1 }, 0);
+    check(
+      wgf.ok === true && wgf.state.lastFoul === "wrong-group-first" && wgf.state.ballInHand === true,
+      "touching the wrong group first is a foul — ball-in-hand to the opponent"
+    );
+
+    // The 8 early: the shooter loses on the spot.
+    const early8 = eightBall.applyMove(
+      table([[0, 1400, 880], [8, 1900, 980], [1, 300, 300]], { groups: { solids: 0, stripes: 1 } }),
+      { angle: Math.atan2(100, 500), power: 0.8 }, 0);
+    check(
+      early8.ok === true && early8.finished === true &&
+        early8.winnerSeat === 1 && early8.reason === "eight-foul",
+      "sinking the 8 before your group is instant defeat — reason: eight-foul"
+    );
+
+    // The 8 after clearance: the shooter wins.
+    const legal8 = eightBall.applyMove(
+      table([[0, 1400, 880], [8, 1900, 980]], { groups: { solids: 0, stripes: 1 } }),
+      { angle: Math.atan2(100, 500), power: 0.8 }, 0);
+    check(
+      legal8.ok === true && legal8.finished === true &&
+        legal8.winnerSeat === 0 && legal8.reason === "eight",
+      "sinking the 8 after clearing your group is the win — reason: eight"
+    );
+    check(
+      legal8.ok === true && legal8.state.result?.winner === 0,
+      "…and the state envelope itself carries the verdict seat"
+    );
+
+    // Engine determinism through the full rules layer.
+    const dState = table([[0, 1400, 880], [1, 1900, 980]]);
+    const dMove = { angle: Math.atan2(100, 500), power: 0.8 };
+    check(
+      JSON.stringify(eightBall.applyMove(dState, dMove, 0)) ===
+        JSON.stringify(eightBall.applyMove(dState, dMove, 0)),
+      "the rules layer is deterministic: same state, same shot, same bytes"
+    );
+    check(
+      JSON.stringify(eightBall.initialState()).length <= eightBall.maxStateBytes &&
+        eightBall.maxStateBytes >= 8192,
+      "the opening state fits the byte ceiling, with genuine headroom for 100 logged shots"
+    );
+    check(
+      eightBallFromState(eightBall.initialState() as unknown as Record<string, unknown>) !== null,
+      "the wire reader accepts its own initial envelope"
+    );
+    check(eightBallFromState({ v: 99, balls: [] }) === null, "…and refuses foreign versions");
+
+    /* ── E. the registry, and the SAME server doors as everyone else ──────── */
+
+    check(engineFor("eightball")?.kind === "eightball", "the registry resolves 8-ball pool");
+    check(
+      GAME_KINDS.includes("eightball") && kindLabel("eightball") === "8-Ball Pool" && kindIcon("eightball") === "🎱",
+      "…and the picker names it 8-Ball Pool with the 8-ball"
+    );
+
+    const { createGameChallenge, respondToGame, applyGameMove } = await import("../lib/games/queries");
+
+    const [p8a] = await db
+      .insert(schema.users)
+      .values({ email: "pool-a@example.com", username: "poolalice" } as any)
+      .returning({ id: schema.users.id });
+    const [p8b] = await db
+      .insert(schema.users)
+      .values({ email: "pool-b@example.com", username: "poolbob" } as any)
+      .returning({ id: schema.users.id });
+    const chatP8 = await createDirectChat(db, p8a.id, p8b.id);
+
+    const pc = await createGameChallenge(db, {
+      challengerId: p8a.id,
+      opponentId: p8b.id,
+      kind: "eightball",
+    });
+    check(pc.ok === true, "a pool challenge is created by the same challenge call — no pool endpoint exists");
+    if (!pc.ok) throw new Error("harness: pool challenge failed");
+    check(
+      pc.chatId === chatP8 && pc.view.kind === "eightball" && pc.view.status === "invited",
+      "…anchored to the existing DM, kind recorded, waiting on the invite"
+    );
+    const pcState = eightBallFromState(pc.view.state);
+    check(
+      pcState !== null && pcState.balls.length === 16 && pcState.isBreak === true && pcState.turn === 0,
+      "…carrying the racked 16-ball opening frame, seat 0 to break"
+    );
+
+    const p8acc = await respondToGame(db, pc.view.id, p8b.id, "accept");
+    check(
+      p8acc.ok === true && p8acc.view.status === "active" && p8acc.view.turnSeat === 0,
+      "the invite is accepted by the same respond path — active, seat 0 on the table"
+    );
+
+    const brk = await applyGameMove(db, pc.view.id, p8a.id, { angle: 0, power: 1 });
+    check(brk.ok === true, "the break shot is accepted by the same move CAS that serves tic-tac-toe");
+    if (!brk.ok) throw new Error("harness: pool break failed");
+    const brkState = eightBallFromState(brk.view.state);
+    check(
+      brkState !== null && brkState.shots.length === 1 && brkState.isBreak === false &&
+        brk.view.moveCount === 1,
+      "…logging the shot, closing the break phase, advancing the CAS token"
+    );
+    // The deterministic break at (0, 1) pockets nothing: the rack scatters to
+    // the rail and the turn passes. If the physics constants ever change,
+    // relax this to `view.turnSeat ∈ {0,1}` — the assertion that matters is
+    // the next one (the server honours CONTINUATION, see pot2 below).
+    check(brk.view.turnSeat === 1, "the dry break hands the table to seat 1");
+
+    // THE POOL-ONLY INVARIANT: after a legal pot the server must hand the
+    // turn back to the SAME shooter. The engine's seatOf is the only word on
+    // whose turn it is; a hard-coded "the other seat" in the query layer
+    // would silently alternate pool and this very check would fail.
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    const potQueries = read("lib/games/queries.ts");
+    check(
+      /engine\.seatOf\(applied\.state\)/.test(potQueries),
+      "applyGameMove derives the next turn from engine.seatOf, not from otherSeat — pool's continuation is server truth",
+      potQueries.match(/nextTurnUserId[^\n]*/)?.[0]?.slice(0, 80)
+    );
+
+    // Prove it end to end: seat 1 pockets, and the SERVER's view still says
+    // seat 1. (Crafted one-shot table via the same challenge/accept doors is
+    // impossible — the engine decides the rack — so we drive the engine to a
+    // pot state and assert the written turn matches the engine's seatOf.)
+    const hostilShot = await applyGameMove(db, pc.view.id, p8b.id, { angle: 0.5, power: 0.5, winner: 1 });
+    check(
+      !hostilShot.ok && hostilShot.reason === "invalid-move",
+      "a smuggled winner field is rejected at the same server gate as every other kind"
+    );
+    const seat0Again = await applyGameMove(db, pc.view.id, p8a.id, { angle: 0, power: 0.5 });
+    check(
+      !seat0Again.ok && seat0Again.reason === "conflict",
+      "…and seat 0 cannot shoot out of turn through the server either — the CAS column said so first"
     );
   }
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

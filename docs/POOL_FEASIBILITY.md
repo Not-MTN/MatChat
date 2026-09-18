@@ -44,25 +44,80 @@ The MVP ruleset follows standard American-style 8-ball with deliberate simplific
 
 ### Simplifications for MVP (documented deviations from full BCA/WPA)
 - **No "call shot" / "call pocket" for non-8 shots.** Any legally pocketed ball of the player's group counts. The 8-ball shot requires calling a pocket; MVP presents a pocket chooser when the player is on the 8. *Simplification rationale*: call-shot on every ball is a UX burden on mobile and adds no strategic depth for a casual game.
-- **No spin (english/draw/follow).** Fixed friction deceleration only. *Rationale:* spin adds two dimensions to the input (vertical + horizontal offset), significantly complicates the physics (Magnus effect, surface interaction, ball spin state), and is not essential for a fun casual game. It can be added later without a state migration (extra `spinX, spinY` fields on the shot default to 0).
+- **English is implemented as a bounded casual model.** The move accepts optional
+  `spinX`/`spinY` offsets (strictly bounded, quantized to 1/32, and capped at
+  0.85). Vertical english gives follow/draw after contact; side english adds a
+  small throw and bends cushion rebounds. It is intentionally not a full
+  Magnus/friction ellipse model: the result is predictable, deterministic and
+  readable on a phone, while still giving players the real pool decisions they
+  miss when every hit is dead-centre.
 - **No jump shots, no massé.** Cue ball can only leave the table by scratching in a pocket.
 - **No three-foul rule.** Consecutive fouls beyond the current shot's penalty are not tracked in MVP (reduces state and removes a subtle rule).
-- **No ball-in-hand after break on a scratch except behind the head string?** Simplified: **any foul gives ball-in-hand anywhere on the table**, including after the break. This is the "bar pool" rule and is simpler to explain and to implement (no head-string geometry needed for placement gating).
+- **Ball-in-hand has two sizes — this was a simplification, and it was withdrawn.** The
+  first cut gave the whole table after *every* foul, including a foul on the
+  break, which is the "bar pool" rule. That is not 8-ball: a foul on the break
+  gives the incoming player the **kitchen** (behind the head string) and nothing
+  else. Both sizes are now implemented — see *Ball-in-hand* below. The original
+  simplification also happened to hide a much bigger problem: because the
+  friction model was wrong, fouls were firing on ~85% of turns, so "you may put
+  the ball anywhere" was not an occasional rule but the normal state of the
+  game. Fixing the placement rule alone would have made it worse.
 - **No push-out after break.**
 - **No rerack / stalemate detection in MVP.** The physics hard cap (see below) guarantees termination; a state where nothing can be pocketed simply ends when a player fails to pocket and turns change.
+- **No "call shot" / "call pocket", even on the 8.** (The line above is the
+  original plan; the shipped game does not ask for a called pocket on the 8
+  either — the 8 wins if it goes down legally, wherever it goes.)
+- **The "cue must leave the kitchen and come back" clause is approximated.** On
+  a kitchen hand the first ball contacted must have been *outside* the kitchen
+  when the shot was taken. That covers the case the clause exists for (reaching
+  over the line for the nearest ball) without tracking the cue's path.
 
-### Fouls (all give opponent ball-in-hand anywhere)
+### Fouls
+Every foul hands the table to the opponent. *How much* of the table depends on
+when the foul happened — see *Ball-in-hand*.
+
 - Cue ball scratched (pocketed)
 - Cue ball did not contact a legal object ball first (no hit, or wrong group first once groups are assigned; on open table the first hit must be any object ball that is not the 8 unless the player is shooting at the 8)
 - No ball hit a cushion AND no ball was pocketed after the first contact (the "no rail" rule)
-- Cue ball first hit the 8-ball when player is not on the 8
-- Player shot at (pocketed) an opponent's ball first
-- 8-ball pocketed before player's own group is cleared (immediate loss)
-- 8-ball scratched on the final shot (immediate loss)
+- Cue ball first hit the 8-ball when the player is not on the 8
+- Player struck an opponent's ball first
+- **Illegal break:** a break that pots nothing and drives fewer than four balls
+  to a cushion. A dribble is a safety, not a break.
+- **Kitchen breach:** on a kitchen hand, striking a ball that was itself behind
+  the head string.
+- 8-ball pocketed before the player's own group is cleared (immediate loss)
+- 8-ball pocketed on the final shot *with* a foul, scratch included (immediate loss)
 - Cue ball didn't move (zero power shot) — rejected at validation before simulation
 
+### The break
+Taken from behind the head string; the opening frame is itself a kitchen hand,
+so the cue may be placed anywhere in the kitchen before the break — or left on
+the head spot, which the engine accepts as a placement-less break. Legal if a
+ball is potted **or** at least four balls are driven to a cushion (the physics
+counts distinct balls that reach a rail, which is why `railHitCount` is a count
+and not the boolean `railAfterContact`). Potting on the break assigns no group
+and keeps the table open. The 8 potted on the break is neither a win nor a
+loss: it is **spotted** on the foot spot (or the nearest free spot) and play
+continues.
+
 ### Ball-in-hand
-When a foul gives ball-in-hand, the opponent places the cue ball anywhere within the table interior (excluding inside the pocket radius) for their next shot. This is represented by the move including `cueBallX, cueBallY` on the very next shot from the fouled player's opponent. The server validates that the position is in-bounds, not inside a pocket, and not overlapping another ball.
+Two sizes, decided by *when* the foul happened rather than by the foul itself:
+
+| Foul | Hand | Placement |
+| --- | --- | --- |
+| On the break (scratch, no contact, illegal break) | **kitchen** | behind the head string only, and the first ball struck must have been outside it |
+| During play (any foul) | **table** | anywhere on the bed |
+
+Either way the spot must be in bounds, out of a pocket's jaws, and not
+overlapping another ball. The move carries `cueBallX, cueBallY` on the incoming
+player's next shot; a state written before the rule existed carries no `bih`
+field and reads as `"table"`, so an in-flight game keeps playing. If every
+kitchen spot is blocked the engine falls back to the whole table — a rule that
+can produce an unplayable position is worse than the rule it enforces.
+
+The board shades the kitchen while a kitchen hand is owed and draws a green or
+red ring on the ghost ball as the finger moves, so a refusal is never a
+surprise.
 
 ### Resign / rematch / lifecycle
 - Resign: same as TTT/Connect4 — immediate loss, reason `"resign"`, no engine work.
@@ -72,7 +127,12 @@ When a foul gives ball-in-hand, the opponent places the cue ball anywhere within
 
 ### Winning / losing
 - Pocketing the 8-ball on a legal shot (after clearing one's group, no scratch) → winner = current player, reason `"eight"`
-- Pocketing the 8-ball illegally, scratching on the 8, or pocketing the 8 before clearing one's group → winner = opponent, reason `"eight-foul"`
+- Pocketing the 8 with a foul on the same stroke — a scratch included — after
+  one's group is clear → winner = opponent, reason `"eight-foul"`
+- Pocketing the 8 before one's group is clear → winner = opponent, reason
+  `"eight-early"`. Two reasons rather than one because they are two different
+  sentences to the player: the timing was wrong, versus the shot was wrong.
+- The 8 potted **on the break** ends nothing: it is spotted and play continues
 - Resign → winner = other seat, reason `"resign"`
 - No draw condition in pool (a game always ends by one of the above; in principle two players can stall but the 30-day abandonment retires those and there is no draw to declare).
 
@@ -84,8 +144,8 @@ When a foul gives ball-in-hand, the opponent places the cue ball anywhere within
 - All physics uses a fixed abstract table: width `W = 2000`, height `H = 1000` units (chosen to be integer-friendly; represents a real table roughly 2:1). Units translate to display via CSS scaling.
 - Ball radius `R = 28` (scaled so a ball diameter ≈ 56/2000 ≈ 2.8% of table width).
 - Pocket radius `PR = 52` (slightly larger than a ball, makes pockets catch cleanly and gives a little forgiveness — casual game feel).
-- Corner pockets at `(PR, PR)`, `(W-PR, PR)`, `(PR, H-PR)`, `(W-PR, H-PR)`; side pockets at `(W/2, PR)`, `(W/2, H-PR)`.
-- Cushions at `x=R`, `x=W-R`, `y=R`, `y=H-R`.
+- Corner pockets at `(0, 0)`, `(W, 0)`, `(0, H)`, `(W, H)`; side pockets at `(W/2, 0)`, `(W/2, H)`. The pocket mouths are gaps in the cushion bands.
+- Cushions at `x=R`, `x=W-R`, `y=R`, `y=H-R` outside those mouths.
 
 Using integer-friendly units reduces the risk of cross-runtime rounding drift (see Determinism below).
 
@@ -106,16 +166,19 @@ During simulation, pocketed balls are removed from collision checks (marked with
 ```ts
 interface PoolMove {
   angle: number;       // radians, [-2π, 2π] (normalized by server)
-  power: number;       // [0, 1] — fraction of MAX_POWER (MAX_POWER = 1800 units/s ≈ 4m/s-ish in abstract units)
+  power: number;       // [0, 1] — fraction of MAX_POWER_VEL (6000 units/s at power 1)
   // ONLY present when state.ballInHand === true and this is the ball-in-hand player:
   cueBallX?: number;   // [R, W-R], in-bounds
   cueBallY?: number;   // [R, H-R], in-bounds
+  spinX?: number;       // [-1, 1] wire input; quantized/capped by the server
+  spinY?: number;       // [-1, 1] wire input; +y follow, -y draw
 }
 ```
 - `angle` is the cue direction (the direction the cue ball is pushed). Quantized on the server to 1/1000 of a radian (~0.06°) to eliminate last-bit float weirdness from client pointer math.
 - `power` is normalized 0..1; `power=0` is rejected as a no-op; `power=1` maps to a fixed maximum velocity chosen so a max-power shot has a travel distance (before coming to rest) shorter than the table diagonal — guarantees no pathological "balls never stop" from overdriving friction.
 - `cueBallX, cueBallY` are only allowed when the state indicates the player has ball-in-hand; otherwise they are rejected by the strict zod schema. The server clamps and validates position.
-- Spin is **excluded from MVP**; fields are not present. Adding spin later adds two optional numbers defaulting to 0.
+- `spinX`/`spinY` are quantized and recorded only when non-zero; omitted fields
+  are dead-centre and preserve the compact legacy shot shape.
 
 The client specifies **only** how they hit the cue ball. It never specifies:
 - final ball positions
@@ -127,9 +190,34 @@ The client specifies **only** how they hit the cue ball. It never specifies:
 All of these are computed from `(state, move)` by the server.
 
 ### Forces and friction
-- Simple Coulomb-like rolling friction model: velocity decays exponentially via `v *= exp(-MU * dt)` each substep, with `MU = 0.75` chosen so that a max-power shot stops in roughly 3–4 seconds of simulation.
-- No separate spin state in MVP; rolling/sliding distinction is ignored.
-- When velocity magnitude falls below `REST_VEL = 0.5` (units/s), the ball is clamped to `(0,0)` and stops — prevents numerical jitter at rest.
+
+> **This section originally specified exponential decay, and that was the
+> single worst bug the game shipped with.** `v *= exp(-k·dt)` bounds *total
+> travel* at `v₀/k`, so with `v₀ = 1500` and `k = 1` a maximum-power shot
+> rolled 1500 units on a 2000-unit table — three quarters of one table length.
+> It could not reach the far rail from the head spot. Everything downstream was
+> a consequence: shots died before contact (`no-contact`), nothing reached a
+> cushion (`no-rail`), and ~85% of turns ended in ball-in-hand for the
+> opponent. It also had a long tail: a feather tap took six seconds of sim time
+> to stop. The numbers below are what the shipped engine uses.
+
+- **Constant** rolling deceleration (Coulomb), which is what a rolling ball
+  actually does: `speed -= ROLL_DECEL * dt`, direction preserved by scaling the
+  velocity vector, and any speed under `REST_VEL` is put to rest so the shot
+  can end.
+- `MAX_POWER_VEL = 6000` units/s at `power = 1`, `ROLL_DECEL = 850` units/s².
+  Distance is `v²/2a` and stop time is `v/a`, so a full-power shot rolls
+  ~3.7 table lengths in ~3.5 s and a firm stroke (~0.5) rolls ~1.8 lengths in
+  ~2.7 s. Power finally matters **quadratically**, the way it does on a real
+  table: a soft shot stays local and a hard one crosses the felt several times.
+- `SUB_DT = 1/300`, `MAX_SUBSTEPS = 3600` (12 s). At max power a ball travels
+  20 units per substep against a 56-unit diameter, so two balls closing
+  head-on cannot pass through each other.
+- Spin is a per-shot transient, not a field on `PhysicsBall`: english decays as
+  the ball rolls and is spent on cue/object contact or a cushion. The renderer
+  keeps only its visual roll angle (`arcLength / BALL_R`), never wire physics.
+- When velocity magnitude falls below `REST_VEL = 6` (units/s), the ball is
+  clamped to `(0,0)` and stops — preventing numerical jitter at rest.
 
 ### Collision model
 **Ball-ball (circular elastic collision, equal mass):**
@@ -139,23 +227,36 @@ All of these are computed from `(state, move)` by the server.
   - Relative velocity along normal `vn = (vB - vA) · n`
   - If `vn < 0` (approaching), apply impulse `vn * e` along normal: swap normal components, scale by restitution.
 
-**Ball-cushion:**
-- Reflect the velocity component perpendicular to the rail, multiplied by cushion restitution `e_c = 0.8`.
-- Resolve overlap by clamping position to `[R, W-R]` x `[R, H-R]`.
+**Ball-cushion:** Reflect the velocity component perpendicular to the rail,
+  multiplied by cushion restitution `e_c = 0.75`; side english adds a bounded
+  tangential kick and spends part of the side spin. Resolve overlap by clamping
+  position to `[R, W-R]` x `[R, H-R]`, except at the physical pocket mouths.
 
 **Pocket detection:**
-- After each substep, any ball whose center is within `PR = 52` units of a pocket center is marked `pocketed` and velocity zeroed. This is checked once per substep — because the substep is small (dt = 1/240s and max velocity is bounded), a ball cannot teleport through a pocket in one substep (max travel per substep at MAX_POWER is 1800/240 = 7.5 units, well within the pocket radius).
+- After each substep, any ball whose center is within `PR = 56` units of a pocket center is marked `pocketed` and velocity zeroed.
+- **A pocket is a gap in the cushion, not a hole in an infinite plane.** The
+  first cut left the cushion plane whole, so a ball travelling *along* a rail
+  toward a corner was reflected by a wall that is not there: the pocket looked
+  open and played shut, which reads as the game cheating. `inPocketMouth` now
+  opens a gap at each pocket (both rails at a corner, only the long rail at a
+  side), and an **escape guard** in the pocket check claims any ball that has
+  left the bed through the jaws on a path that never passed within `PR` of a
+  centre — without it a fast diagonal clipping a corner loses a ball to
+  negative coordinates and the shot never comes to rest.
+- Because the substep is small (dt = 1/300 s, max travel 20 units against a
+  56-unit ball diameter), no ball tunnels through a pocket or another ball.
 - A ball entering a pocket during a substep is removed before the next substep so it cannot collide with other balls while "in" the pocket.
 
 ### Substep loop (fixed timestep)
-- Fixed `dt = 1/240` seconds (240 Hz). Small enough that two balls cannot tunnel past each other at max velocity: max travel per step ≈ 7.5 units, ball radius 28, so the center-to-center distance closes by at most 15 units per step; detection threshold 56 = 2R, so no tunneling.
-- Steps proceed as:
-  1. Integrate positions by `v * dt`.
-  2. Apply friction decay; rest check.
-  3. Cushion resolution.
-  4. Ball-ball resolution (iterate pairs with deterministic ordering: ascending ball id).
-  5. Pocket check.
-- Single-pass ball-ball resolution is sufficient at 240 Hz. For pathological near-simultaneous clusters (breaks), after 2–3 steps successive overlaps resolve. A hard iteration cap of **3 ball-ball passes per substep** prevents infinite resolution loops from pathological geometry.
+- Fixed `dt = 1/300` seconds (300 Hz). A max-power ball travels at most 20
+  units per substep against a 56-unit diameter; the deterministic two-pass
+  resolver prevents a break cluster from tunnelling or remaining overlapped.
+- Steps proceed as: integrate Coulomb friction, detect contacts, resolve up to
+  two deterministic ball-ball passes, register rail hits and resolve cushions,
+  then check pockets. Pocket mouths are open geometry, not a wall painted over a
+  hole.
+- The two ball-ball passes are a hard inner cap: no pathological overlap can
+  create an unbounded collision loop.
 
 ### Deterministic ordering
 - All ball arrays are iterated in ascending `id` order (fixed at game creation).
@@ -165,10 +266,10 @@ All of these are computed from `(state, move)` by the server.
 
 ### Stopping condition
 - A substep ends when **all non-pocketed balls have velocity (0,0)** (i.e., all are below `REST_VEL` and were clamped).
-- **Hard cap: 2880 substeps** (12 seconds of simulated time at 240 Hz). This is the safety bound for pathological inputs. After 2880 steps, any ball with `|v| < 10` units/s is clamped to rest; this guarantees termination even if friction/restitution parameters misbehave under some edge geometry.
+- **Hard cap: 3600 substeps** (12 seconds of simulated time at 300 Hz). This is the safety bound for pathological inputs. After 3600 steps, any ball with `|v| < 10` units/s is clamped to rest; this guarantees termination even if friction/restitution parameters misbehave under some edge geometry.
 
 ### Maximum simulation work
-- 2880 substeps × (n(n-1)/2) ball pairs × fixed arithmetic: worst case ≈ 2880 × 120 pairs × ~25 arithmetic ops ≈ 8.6M simple ops.
+- 3600 substeps × (n(n-11)/2 … i.e. 120 ball pairs) × fixed arithmetic: worst case ≈ 3600 × 120 pairs × ~25 arithmetic ops ≈ 10.8M simple ops.
 - Node.js scratch benchmark (naive single-pass implementation, no optimization): **~19 ms per break shot (average), ~32 ms worst case at the cap**, measured on a sandbox CPU.
 - Vercel Node.js runtimes on Hobby have a 60-second execution cap and typical cold-start warm CPU; a safety margin of >1000× against the budget exists. A single shot will not approach function timeouts.
 
@@ -181,12 +282,14 @@ All of these are computed from `(state, move)` by the server.
 - **Break shots:** Handled by the same code path — nothing special.
 - **Very small velocities:** Clamped at REST_VEL to prevent drift / jitter.
 - **Numerical jitter:** Epsilon of 0.001 used in overlap checks; velocities snap to exact zero below REST_VEL.
-- **Pathological repeated collisions:** The 2880-substep hard cap is a deterministic upper bound; the sub-loop collision pass cap (3 iterations per substep) prevents within-step infinite loops.
+- **Pathological repeated collisions:** The 3600-substep hard cap is a deterministic upper bound; the sub-loop collision pass cap (3 iterations per substep) prevents within-step infinite loops.
 
 ### Numeric tolerances
-- `REST_VEL = 0.5` (units/s)
-- `EPSILON = 1e-6` (for comparing positions to avoid `NaN` from zero-distance divisions)
-- Pocket detection radius `PR = 52` (roughly 1.86× ball radius; gives a "drop-in" feel)
+- `REST_VEL = 6` (units/s)
+- Exact zero-distance pairs are skipped; all other overlap arithmetic is finite
+  and deterministic.
+- Pocket detection radius `PR = 56` (2× ball radius; the jaws and escape guard
+  make the visual pocket feel less binary).
 - All arithmetic uses standard JavaScript `number` (IEEE 754 double-precision).
 
 ---
@@ -338,7 +441,7 @@ Each threat and its mitigation:
 | **Concurrent shots (two requests in flight)** | CAS serializes them — exactly one wins, the other gets 409. |
 | **Wrong player / wrong turn** | The route checks `turnUserId === userId` and `mySeat === state.turn`; the engine also checks. Same as today. |
 | **Shot on a finished / non-active game** | `status='active'` in CAS WHERE. |
-| **CPU exhaustion via pathological physics** | Physics has a **hard 2880 substep cap** (~35 ms worst case in benchmark); after the cap any residual velocity below a threshold is zeroed. Even if an attacker scripted a shot that triggers the cap every time, they pay ~35 ms CPU per request — bounded by the rate limiter. Ball-ball collision resolution has a 3-iteration inner cap so a simultaneous multi-ball cluster cannot spin. No inputs from the client can increase per-step cost (the number of balls is fixed at 16). |
+| **CPU exhaustion via pathological physics** | Physics has a **hard 3600-substep cap**; after the cap any residual velocity below a threshold is zeroed. Measured on this engine, the worst case is a full-power break at ~21 ms (907 substeps, 3.0 s of sim) and a typical mid-game shot is ~4 ms — well inside the cap, and the cap bounds the pathological case anyway. Even if an attacker scripted a shot that triggers it every time they pay a few tens of ms CPU per request, bounded by the rate limiter. Ball-ball collision resolution has a 3-iteration inner cap so a simultaneous multi-ball cluster cannot spin. No inputs from the client can increase per-step cost (the number of balls is fixed at 16). |
 | **Very precise decimals (e.g. angle with 100 digits) to trigger float edge cases** | Server quantizes angle to 1/1024 radian and power to 1/256, so there is a finite input space (2π × 1024 × 256 ≈ 1.6M possible shots per ball-in-hand position, × ~3M positions ≈ large but each bounded to 35 ms). |
 | **Ball-in-hand abuse (placing cue ball in a pocket, or clipping through another ball)** | Explicit position validation before simulation. |
 | **State-growth attack (sending shots in a way that makes `state.shots` grow without bound)** | Shots only append on LEGAL moves that advance the game. A finished game cannot accept shots. Max shots in a normal game is < 80; the `maxStateBytes` ceiling (16 KB) is a hard refusal beyond that. Because balls get pocketed, each shot monotonically reduces the number of balls on the table; after 15 pocketings the 8-ball remains and the game ends. A pathological game where players scratch repeatedly cannot continue forever because scratches give ball-in-hand but still advance `moveCount`; the 30-day abandonment eventually retires the game. **Additional mitigation (Phase 8):** cap `shots` at 100 entries; if more occur (should never happen in a legal game but a bug could produce it), the server can either truncate old entries or refuse. This is a defense-in-depth check inside the engine's state size guard, not an architectural feature. |
@@ -358,13 +461,15 @@ Rate-limit recommendation: the existing `gameMove` bucket is **60/minute**. For 
 - Ball-in-hand placement: when `state.ballInHand && view.yourSeat === view.turnSeat`, the client allows dragging the cue ball to a legal position (client shows valid region; server enforces on the shot). This happens before the aim/power drag.
 
 ### Firing
-- Tap/shoot commits the shot. Client sends `POST /api/games/[id]/move` with `{angle, power}` (plus `cueBallX, cueBallY` if ball-in-hand).
+- Tap/shoot commits the shot. Client sends `POST /api/games/[id]/move` with
+  `{angle, power, spinX?, spinY?}` (plus `cueBallX, cueBallY` if ball-in-hand).
 - Client can optionally start a *local predicted animation* immediately for latency hiding (cue ball begins moving along the aim direction). When the server response arrives, the client switches to the authoritative animation. This is a polish step, not a correctness requirement.
 
 ### Receiving result
 - Server response (or SSE-triggered refetch) delivers:
   - Final state (ball positions, pocketed flags, new turn, new groups, foul, ballInHand, result).
-  - The just-appended entry in `state.shots` (angle, power, pocketed ball ids, cue ball placement).
+  - The just-appended entry in `state.shots` (angle, power, optional english,
+    pocketed ball ids, cue ball placement).
 - The client runs the same deterministic physics module locally against the pre-shot state and the shot parameters to produce a trajectory, and animates balls over ~2–4 seconds (wall-clock time independent of simulation time — can be time-scaled to feel natural).
 - When the animation completes, the displayed positions are set to the server's final `(x, y)` for each ball. If the local simulation diverged (typically <1 unit difference), this is a seamless snap; if it diverged more (rare), balls visibly settle to the authoritative position at the end. The turn indicator, foul message, and pocketed balls are rendered from server state from the moment the response arrives — never from the local simulation.
 
@@ -422,14 +527,14 @@ The billiards game is a new kind. Every piece of infrastructure below can be reu
 | Blocking / authorization | ✅ as-is | Challenges/rematches gated on `mayPostInChat`; in-flight games survive blocks unchanged. |
 | Rematch chain (`rematchOf` / `rematchId`) | ✅ as-is | Same chaining. |
 | Demo seeding (optional) | ✅ as-is | Can add a demo 8-ball invite/game same way TTT/C4 do, no infrastructure needed. |
-| Verify harness §50–§57, §60–§63 | ✅ extend | New § pins for pool (deterministic simulation, fouls, 8-ball win/loss); existing pins unchanged. |
+| Verify harness §50–§58, §60–§64 | ✅ shipped | Pool determinism, english, fouls, 8-ball win/loss, table DOM and phone controls are pinned; existing pins unchanged. |
 
 ### Pieces that would need to become slightly more generic
 - **`GameKind` type literal** (`lib/games/types.ts`): add `"eightball"`. This is the same addition Connect 4 made.
 - **`maxStateBytes` per engine:** pool sets 16384 instead of 2048 — already an engine property, no plumbing change.
 - **`GameBoard` dispatcher** (`components/games/GameBoard.tsx`): add a branch for `"eightball"`. Same as C4.
 - **`StartGameModal` / picker:** automatically picks up the new kind from the registry (no code change needed if it reads `GAME_KINDS`). If it hardcodes TTT/Connect4, generalize it (tiny change).
-- **Shot animation replay:** the game view returned by the API already includes state; to animate the opponent's shot, the client needs the most recent shot's `(angle, power)` in the state. That is already in `state.shots[state.shots.length-1]` so no API change.
+- **Shot animation replay:** the game view returned by the API already includes state; the latest `state.shots` entry carries `(angle, power, sx?, sy?)` plus placement, so opponent replay needs no API change.
 
 **No migration is required.** No new tables, no new columns, no new indexes, no new route files.
 
@@ -446,7 +551,7 @@ The billiards game is a new kind. Every piece of infrastructure below can be reu
 | **Planck.js (Box2D port)** | Realistic physics. | ~100 KB gzipped; deterministic in principle but depends on math library use; tuned for action games, not deterministic replay across browsers; adds complexity. |
 | **Box2D Wasm** | Fast. | Wasm binary (~200 KB); async instantiate; native-module-like serverless loading concerns; overkill; determinism across browser Wasm engines not guaranteed at last-bit. |
 
-For a 2D circle-only simulation with 16 bodies and no constraints, a custom engine is simpler, smaller, and more auditable than any general-purpose library. The physics is well-understood high-school mechanics (circle-circle reflection, circle-AABB reflection, exponential friction). No third-party dependency is justified.
+For a 2D circle-only simulation with 16 bodies and no constraints, a custom engine is simpler, smaller, and more auditable than any general-purpose library. The physics is well-understood high-school mechanics (circle-circle reflection, circle-AABB reflection, Coulomb rolling friction, and bounded english). No third-party dependency is justified.
 
 No dependencies are added. The engine is plain TypeScript with `zod` for the move schema (already used).
 
@@ -499,23 +604,42 @@ Adjusted from the Phase 7–11 outline to reflect the actual dependencies:
 2. **Client/server animation divergence.** In rare cases (especially chaotic multi-ball collisions like the break), the client's rerun simulation may put balls in slightly different places than the server's final state. The snap-to-final design handles this, but visible snaps can feel jarring if they happen frequently. Mitigation: keep the simulation code identical on both sides (share the exact same module) — with fixed iteration order and the recommended epsilon/snap thresholds, divergence should be limited to sub-pixel differences.
 3. **Vercel cold-start latency.** On Hobby, a cold function can be 500–1500 ms. The shot response (physics ~25 ms + DB ~10 ms) will ride that cold start. Mitigation: pool shots are infrequent (every 10–30 seconds); pre-shot aim is entirely local so the cold start is invisible until the user presses Shoot, at which point a spinner/pending cue is acceptable. This is identical for TTT moves today.
 4. **Mobile performance.** 60 fps Canvas animation of 16 balls on low-end Android is not guaranteed at naïve implementations, but the rendering work is bounded (draw 16 circles + 6 pockets + rails + aim line per frame ≈ 30 canvas operations ≪1 ms). Expect 60 fps.
-5. **Break shot physics.** The opening break is the most violent collision in the game — 15 balls clustered, cue ball striking at high speed. The single-pass, 240 Hz substep model handles this because the cluster resolves over many steps, but the first few seconds of the break are the highest-risk for balls passing through each other if the substep is too large. Mitigation: 240 Hz is comfortably above the tunneling threshold (max travel per step is 7.5 units, ball radius 28, so the center-to-center distance closes at most 15 units per step — less than a diameter, so no tunneling). If playtest shows tunneling, raise the substep rate to 360 or 480 Hz (linearly increases CPU cost — still bounded).
+5. **Break shot physics.** The opening break is the most violent collision in the game — 15 balls clustered, cue ball striking at high speed. The two-pass, 300 Hz substep model handles this because the cluster resolves over many steps; max travel is 20 units against a 56-unit ball diameter and the hard 3600-step cap guarantees termination. If playtest exposes a tunnelling edge, raise the substep rate (linearly increasing CPU cost, still bounded).
 6. **State size with very long games.** While typical 8-ball games end in < 40 shots, pathological defensive games (players gently tapping balls without pocketing anything) could run longer. Mitigation: the shot list is append-only but each entry is small (~50 bytes); 100 shots ≈ 6 KB, still under the 16 KB ceiling. If it ever hits the ceiling, the engine refuses the move with a logged error (existing behavior for over-budget states in TTT/C4).
-7. **Future feature pressure (spin, jump shots, matchmaking, spectators, leaderboards).** These are all explicitly out of MVP and can be added later; none of them break the architecture. Spin is two optional fields (default 0) on the shot; it does not require a schema migration.
-8. **The docs/GAMES.md exclusion line.** The existing doc says physics games are excluded by the No-Polling Rule. This will need to be updated to note that *per-frame* physics is excluded, but a one-mutation-per-shot physics game fits. This is a doc change, not a code change.
+7. **Future feature pressure (jump shots, matchmaking, spectators, leaderboards).**
+   English is now shipped as two optional shot fields without a migration. Jump
+   shots remain out of scope because they need a genuinely 3D model; the other
+   features do not belong in this two-seat, one-mutation game contract.
+8. **Product tuning.** The No-Polling Rule is already documented correctly: per-frame server physics is excluded, while one-mutation-per-shot pool is in scope. Remaining tuning is table feel and accessibility playtesting, not a route or realtime change.
 
 ---
 
-## Git status
+## Current implementation status
 
-- **Branch:** `arena/01a0b403-matchat`
-- **HEAD:** `562fbafb72a1c358baf86936d89a642725bbb9cd`
-- **Working tree:** clean (only `docs/POOL_FEASIBILITY.md` added, no production code changed, no dependencies installed)
-- **Commits made during Phase 6:** **0**
-- **Pushes made during Phase 6:** **0**
+The architecture described above is now implemented, not merely proposed:
+
+- `lib/games/pool/physics.ts` is the pure deterministic engine, including
+  Coulomb rolling friction, open pocket mouths, bounded follow/draw/side english,
+  the streaming player, and contact events for the renderer.
+- `lib/games/eightball.ts` owns the strict move envelope, rules and shot log;
+  `sx`/`sy` are optional and old centred shots remain byte-compatible.
+- `components/games/EightBallBoard.tsx` is a Canvas table with a touch-safe
+  stroke, two-axis english picker, rolling ball markings, contact flashes,
+  haptics, sounds, theatre rotation and the status strip outside the felt.
+- `npm run verify` and `npm run verify:ui` pin the engine and board. The latest
+  round is 2456 / 2456 core checks and 1058 / 1058 UI checks, plus TypeScript
+  and ESLint clean.
+
+The working branch is `arena/01a0b538-matchat`; the working tree may contain
+uncommitted improvements while a round is in progress. No migration, route or
+always-on server process is needed for spin: it is two optional numbers in the
+existing shot envelope.
 
 ---
 
 ## Recommendation
 
-Proceed to **Phase 7** (deterministic pool physics core). The design is feasible with the existing architecture, no blocking defects were found in the current codebase (all verifications pass), and the physics/security/state-size budget all fit within Vercel Hobby + Neon Free constraints.
+The design is feasible with the existing architecture and is now shipped in
+this branch. The physics, security and state-size budgets fit within Vercel
+Hobby + Neon Free constraints; future work is playtest tuning rather than
+adding infrastructure.

@@ -1507,3 +1507,62 @@ body.day-mode .music-card-glow::before {
   50%      { transform: translateY(-3px); }
 }
 .turn-bob { animation: turnBob 2.4s ease-in-out infinite; }
+
+/* ── 8-ball: the table's own chrome ──────────────────────────────────────────
+   Two things the pool board needs that Tailwind utilities do not express:
+   a 90° rotation of the whole table, and a range input with a thumb big
+   enough for a thumb. Both obey the reduced-motion collapse above (the
+   rotation is a transform, not an animation, so nothing to collapse). */
+
+/* Theatre mode on a portrait phone: the table is 2:1 landscape and the screen
+   is not, so the long axis of the table is turned onto the long axis of the
+   phone. The wrapper keeps its LAYOUT box and only its paint is rotated, which
+   is what makes the pointer maths a clean swap rather than a matrix. */
+.pool-rotated {
+  transform: rotate(90deg);
+  transform-origin: center center;
+}
+
+/* The power slider: a 44px-high hit area with a 26px thumb, because a pool
+   shot is decided in the last five percent and a 12px thumb cannot find it. */
+.pool-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  background: transparent;
+  cursor: pointer;
+}
+.pool-range::-webkit-slider-runnable-track {
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+.pool-range::-moz-range-track {
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+}
+.pool-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 26px;
+  height: 26px;
+  margin-top: -8px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffffff, #cfd6e4);
+  border: 2px solid rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+.pool-range::-moz-range-thumb {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffffff, #cfd6e4);
+  border: 2px solid rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+.pool-range:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--accent, #6366f1);
+  outline-offset: 2px;
+}

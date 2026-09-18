@@ -15512,6 +15512,11 @@ async function main() {
       phys.quantizePos(12.6) === 13 && phys.quantizePos(-3) === -3,
       "position quantization is a plain integer snap"
     );
+    check(
+      phys.quantizeSpin(1) === 0.85 && phys.quantizeSpin(-1) === -0.85 &&
+        phys.quantizeSpin(0.001) === 0,
+      "english quantization stays on a 1/32 grid and inside the physical tip limit"
+    );
 
     const breakA = phys.simulateShot(phys.initialBalls(), 0, 1);
     const breakB = phys.simulateShot(phys.initialBalls(), 0, 1);
@@ -15550,6 +15555,17 @@ async function main() {
       streamed >= 2000 ? "player never reached rest" : undefined
     );
 
+    const englishA = phys.simulateShot(phys.initialBalls(), 1.7, 0.6, { x: 0.5, y: -0.5 });
+    const englishB = phys.simulateShot(phys.initialBalls(), 1.7, 0.6, { x: 0.5, y: -0.5 });
+    const englishStream = phys.createShotPlayer(phys.initialBalls(), 1.7, 0.6, { x: 0.5, y: -0.5 });
+    while (!englishStream.done) englishStream.advance(1 / 60);
+    check(
+      JSON.stringify(englishA) === JSON.stringify(englishB) &&
+        JSON.stringify(englishA.balls) !== JSON.stringify(direct.balls) &&
+        JSON.stringify(englishStream.balls) === JSON.stringify(englishA.balls),
+      "follow, draw and side english are deterministic and the streaming replay lands on the same spin-aware result"
+    );
+
     const ph1 = phys.placeCueBall(phys.initialBalls(), 100, 100);
     check(ph1 === true, "placeCueBall accepts free space (and respawns a sunk cue)");
     const ph2 = phys.placeCueBall(phys.initialBalls(), 10, 10);
@@ -15563,11 +15579,16 @@ async function main() {
 
     check(
       eightBall.moveSchema.safeParse({ angle: 0.5, power: 0.75 }).success,
-      "a plain shot parses — { angle, power } IS the whole move"
+      "a centred shot parses — { angle, power } is the compact move shape"
     );
     check(
       eightBall.moveSchema.safeParse({ angle: 1, power: 0.5, cueBallX: 400, cueBallY: 500 }).success,
       "…and ball-in-hand placement travels in the same envelope"
+    );
+    check(
+      eightBall.moveSchema.safeParse({ angle: 0.5, power: 0.75, spinX: 0.5, spinY: -0.5 }).success &&
+        !eightBall.moveSchema.safeParse({ angle: 0.5, power: 0.75, spinX: 1.01 }).success,
+      "the spin picker has a strict two-axis envelope — usable english in, impossible tip offsets out"
     );
     check(
       !eightBall.moveSchema.safeParse({ angle: 0, power: 0.5, winner: 1 }).success &&
@@ -15665,14 +15686,34 @@ async function main() {
       "touching the wrong group first is a foul — ball-in-hand to the opponent"
     );
 
-    // The 8 early: the shooter loses on the spot.
+    // The 8 early: the shooter loses on the spot. Reason "eight-early" — it is
+    // not a foul in the ordinary sense, it is the wrong ball at the wrong time,
+    // and the card says so differently (see eight-foul below).
     const early8 = eightBall.applyMove(
       table([[0, 1400, 880], [8, 1900, 980], [1, 300, 300]], { groups: { solids: 0, stripes: 1 } }),
       { angle: Math.atan2(100, 500), power: 0.8 }, 0);
     check(
       early8.ok === true && early8.finished === true &&
-        early8.winnerSeat === 1 && early8.reason === "eight-foul",
-      "sinking the 8 before your group is instant defeat — reason: eight-foul"
+        early8.winnerSeat === 1 && early8.reason === "eight-early",
+      "sinking the 8 before your group is instant defeat — reason: eight-early"
+    );
+
+    // The 8 at the right time but on a foul — here a scratch on the same
+    // stroke — is the other way to lose with the 8, and it is a different
+    // sentence: the timing was right, the shot was not.
+    const foul8 = eightBall.applyMove(
+      table([[0, 900, 740], [8, 1900, 980]], { groups: { solids: 0, stripes: 1 } }),
+      { angle: -1.125, power: 0.9 }, 0);
+    check(
+      foul8.ok === true && foul8.finished === true &&
+        foul8.winnerSeat === 1 && foul8.reason === "eight-foul",
+      "…and sinking the 8 on a foul loses it too — reason: eight-foul",
+      foul8.ok ? `reason=${foul8.reason} foul=${foul8.state.lastFoul}` : foul8.reason
+    );
+    check(
+      foul8.ok === true && foul8.state.lastFoul === "scratch",
+      "…and the losing shot still records WHY it lost, in the state and the shot log",
+      foul8.ok ? String(foul8.state.lastFoul) : "n/a"
     );
 
     // The 8 after clearance: the shooter wins.
@@ -15707,6 +15748,94 @@ async function main() {
       "the wire reader accepts its own initial envelope"
     );
     check(eightBallFromState({ v: 99, balls: [] }) === null, "…and refuses foreign versions");
+
+    /* ── D2. ball-in-hand has TWO sizes, and the break is a real break ──────
+       The rule this section exists for: a foul ON THE BREAK hands the incoming
+       player the kitchen (behind the head string), a foul during play hands
+       them the table. The engine used to hand over the whole table every time,
+       so a scratch on the break let the next player drop the cue anywhere at
+       all — which is not 8-ball, and felt like the game was broken. */
+
+    // A weak break: it contacts the rack (firstHit 1) but drives only ONE ball
+    // to a rail, and pots nothing — the exact shape of a safety dressed up as a
+    // break. (0.2 is a knife-edge that does not quite reach the rack, so it
+    // reports no-contact instead; 0.4 reaches and still dribbles.)
+    const weakBreak = eightBall.applyMove(eightBall.initialState(), { angle: 0, power: 0.4 }, 0);
+    check(
+      weakBreak.ok === true && weakBreak.state.lastFoul === "illegal-break" &&
+        weakBreak.state.ballInHand === true && weakBreak.state.bih === "kitchen" &&
+        weakBreak.state.turn === 1,
+      "a break that reaches fewer than four rails is illegal — and hands over the KITCHEN, not the table",
+      weakBreak.ok ? `foul=${weakBreak.state.lastFoul} bih=${weakBreak.state.bih}` : weakBreak.reason
+    );
+    check(
+      phys.simulateShot(phys.initialBalls(), 0, 1).railHitCount >= 4,
+      "…and a full-power break clears that bar honestly, so the rule only bites on a dribble",
+      `railHitCount=${phys.simulateShot(phys.initialBalls(), 0, 1).railHitCount}`
+    );
+    // The kitchen is enforced at placement, not just named.
+    const kitchenFront = eightBall.applyMove(
+      eightBall.initialState(),
+      { angle: 0, power: 1, cueBallX: 1200, cueBallY: 500 }, 0);
+    check(
+      !kitchenFront.ok && kitchenFront.reason === "invalid-move",
+      "a cue placed in FRONT of the head string on a kitchen hand is refused"
+    );
+    const kitchenBack = eightBall.applyMove(
+      eightBall.initialState(),
+      { angle: 0, power: 1, cueBallX: 300, cueBallY: 500 }, 0);
+    check(
+      kitchenBack.ok === true &&
+        kitchenBack.state.shots[0]!.cx === 300 && kitchenBack.state.shots[0]!.cy === 500,
+      "…and one behind it is played from exactly there, placement recorded in the shot log",
+      kitchenBack.ok ? `cx=${kitchenBack.state.shots[0]!.cx} cy=${kitchenBack.state.shots[0]!.cy}` : kitchenBack.reason
+    );
+    // And you may not simply reach over the line for the nearest ball.
+    const reachOver = eightBall.applyMove(
+      {
+        ...table([[0, 100, 500], [1, 300, 500], [9, 1600, 500]]),
+        ballInHand: true, bih: "kitchen",
+      },
+      { angle: 0, power: 0.9, cueBallX: 100, cueBallY: 500 }, 0);
+    check(
+      reachOver.ok === true && reachOver.state.lastFoul === "hit-kitchen-first",
+      "…striking a ball that is itself in the kitchen is a foul — the line is a rule, not a suggestion"
+    );
+    // A foul during PLAY is the other size.
+    const playFoul = eightBall.applyMove(
+      table([[0, 1400, 700], [1, 300, 300]]),
+      { angle: Math.atan2(300, 600), power: 0.9 }, 0);
+    check(
+      playFoul.ok === true && playFoul.state.ballInHand === true && playFoul.state.bih === "table",
+      "a foul during normal play still gives the whole table — that part of the rule was already right"
+    );
+
+    // The 8 on the break is spotted, not a loss either way.
+    const eightOnBreak = eightBall.applyMove(
+      table([[0, 1400, 880], [8, 1900, 980]], { isBreak: true }),
+      { angle: Math.atan2(100, 500), power: 0.8 }, 0);
+    check(
+      eightOnBreak.ok === true && eightOnBreak.finished === false &&
+        eightOnBreak.state.balls[8]!.p === 0,
+      "the 8 potted on the break is SPOTTED and play continues — nobody wins or loses on the break",
+      eightOnBreak.ok ? `finished=${eightOnBreak.finished} eight.p=${eightOnBreak.state.balls[8]!.p}` : eightOnBreak.reason
+    );
+    check(
+      eightOnBreak.ok === true &&
+        eightOnBreak.state.balls[8]!.x > phys.CUSHION_X0 &&
+        eightOnBreak.state.balls[8]!.x < phys.CUSHION_X1,
+      "…back on the bed, in bounds, and still in play"
+    );
+
+    // The break itself is a ball-in-hand behind the head string — and taking it
+    // from the head spot without saying so is legal, because that spot is
+    // behind the line by construction.
+    const openingState = eightBall.initialState();
+    check(
+      openingState.isBreak === true && openingState.ballInHand === true &&
+        openingState.bih === "kitchen",
+      "the opening frame is a kitchen hand: the break is taken from behind the head string"
+    );
 
     /* ── E. the registry, and the SAME server doors as everyone else ──────── */
 

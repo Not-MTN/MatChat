@@ -204,11 +204,14 @@ export function Connect4Board({
   // later — moves — drop instantly without the stagger.
   const [boardAtMount] = React.useState(board);
 
-  const px = size === "full" ? 330 : 250;
+  // "full" fills the sheet up to a cap rather than a hard 330px, so the board
+  // grows on a tablet and stays thumb-sized on a phone. The SVG scales from
+  // its viewBox, so only the box changes.
+  const px = size === "full" ? 480 : 250;
 
   return (
     <div
-      className={size === "full" ? "mx-auto w-[330px] max-w-full" : "w-[250px] max-w-full"}
+      className={size === "full" ? "mx-auto w-full max-w-[480px]" : "w-[250px] max-w-full"}
       data-testid="c4-board"
     >
       <svg

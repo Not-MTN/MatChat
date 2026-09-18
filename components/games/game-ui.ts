@@ -72,13 +72,21 @@ export function c4FromState(
 
 /** Client-side read of an 8-ball envelope. Malformed → null → no board. */
 export interface EBBall { id: number; x: number; y: number; p: 0 | 1 }
-export interface EBShot { a: number; pw: number; cx?: number; cy?: number; pk: number[]; foul?: string }
+export interface EBShot { a: number; pw: number; sx?: number; sy?: number; cx?: number; cy?: number; pk: number[]; foul?: string }
 export interface EBView {
   turn: number;
   balls: EBBall[];
   groups: null | { solids: number; stripes: number };
   isBreak: boolean;
   ballInHand: boolean;
+  /**
+   * Which part of the table a ball-in-hand placement covers: "kitchen" (behind
+   * the head string, after a foul ON THE BREAK) or "table" (anywhere, after a
+   * foul during play). Anything else — including every state written before
+   * the rule existed — reads as the table, so an in-flight old game keeps
+   * playing instead of refusing a placement it does not understand.
+   */
+  bih: "table" | "kitchen";
   lastFoul: string | null;
   shots: EBShot[];
   result: { winner: number | null; reason: string } | null;
@@ -107,6 +115,7 @@ export function ebFromState(state: Record<string, unknown>): EBView | null {
     groups: groups && typeof groups === "object" ? (groups as EBView["groups"]) : null,
     isBreak: !!(state as { isBreak?: unknown }).isBreak,
     ballInHand: !!(state as { ballInHand?: unknown }).ballInHand,
+    bih: (state as { bih?: unknown }).bih === "kitchen" ? "kitchen" : "table",
     lastFoul: typeof (state as { lastFoul?: unknown }).lastFoul === "string"
       ? (state as { lastFoul: string }).lastFoul
       : null,

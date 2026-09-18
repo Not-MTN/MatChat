@@ -83,9 +83,12 @@ export function GameBoard({
         pending={actions.poolPending}
         lastFoul={eb.lastFoul}
         ballInHand={eb.ballInHand}
+        bihZone={eb.bih}
         isBreak={eb.isBreak}
         result={eb.result}
         yourSeat={mySeat}
+        players={view.players}
+        size={size}
       />
     );
   }

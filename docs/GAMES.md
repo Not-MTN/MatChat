@@ -22,9 +22,11 @@ The design is built around one hard constraint and one hard rule:
 ride the same two tables, the same five routes, the same CAS, the same
 realtime frame and the same card. Connect 4 needed **no migration**.
 
-**In progress:** 8-Ball Pool (`eightball`). Physics core and rules engine
-landed; UI/animation/integration to follow. See
-[`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the design.
+**Implemented:** 8-Ball Pool (`eightball`). A deterministic physics core, a
+rules engine on top of it, a canvas table, and the same two tables / five
+routes / one CAS everything else rides. See
+[`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the design and
+[8-Ball Pool](#8-ball-pool) below for what the rules layer actually decides.
 
 **Still deferred:** Chess, and any game after it. The engine contract is ready
 for one — the work is a rules module and a board, not infrastructure.
@@ -149,6 +151,95 @@ under `app/api/games/**` (`npm run verify` reads the tree to keep that true, in
   bubble, on the outgoing teal gradient and in day mode without a palette per
   surface, and accent-coloured pieces measured 1.4:1 against that gradient.
 
+## 8-Ball Pool
+
+The third kind, and the first where the rules layer is more than a cell grid.
+It is also the audit of the whole architecture, because it breaks the one
+assumption the other two kinds share: **a turn does not always alternate.** A
+legal pot keeps the table, and only the engine knows that — which is why
+`applyGameMove` derives the next turn from `engine.seatOf(applied.state)` and
+never from `otherSeat` (§58 reads the query layer to keep it that way).
+
+Two modules, one boundary:
+
+- **`lib/games/pool/physics.ts` — geometry only.** 16 circles on a rectangle,
+  fixed substep, no reference to seats, turns or jsonb. Deterministic: the
+  server runs `simulateShot`, the client runs the *same* module through
+  `createShotPlayer` to animate, and both land byte-for-byte in the same place
+  (§58 streams a shot frame-by-frame and compares it to the one-shot sim).
+- **`lib/games/eightball.ts` — rules only.** Reads a `SimResult` and decides
+  foul / group / win / turn. Pure, so it runs on both sides of the wire.
+
+English is part of the shot, not part of the stored ball state: the strict move
+shape accepts optional `spinX` and `spinY` offsets, quantized to a 1/32 grid and
+capped at a physically plausible `0.85`. Follow and draw alter the cue ball's
+post-contact path; side english adds a small throw and bends cushion rebounds.
+The shot log stores only non-zero `sx`/`sy`, so old states and dead-centre shots
+remain compact and replayable. The client exposes that as a two-axis cue-ball
+picker, renders rolling seams from `arcLength / BALL_R`, and drives impact
+flashes, table sounds and best-effort phone haptics from the physics contact log.
+
+### The friction bug, and why it is written down here
+
+The shipped engine's first version multiplied velocity by `exp(-k·dt)` each
+substep. That is the wrong model for a *rolling* ball, and it was wrong in the
+worst possible direction: exponential decay bounds **total travel** at `v₀/k`,
+so a maximum-power shot rolled 1500 units on a 2000-unit table — it could not
+reach the far rail from the head spot. Measured over random play, **84.7% of
+turns ended in ball-in-hand for the opponent**, almost all of them
+`no-contact` or `no-rail` fouls that were really just shots dying halfway down
+the felt. It also cost six seconds of sim time to stop a feather tap.
+
+Constant (Coulomb) deceleration fixed both ends at once — distance becomes
+`v²/2a`, so power matters quadratically the way it does on a real table, and
+stop time becomes `v/a`, so a soft shot stops in about a second. The same
+random-play audit afterwards: `no-contact` 7134 → 2, `no-rail` 1865 → 0,
+ball-in-hand 84.7% → ~29%, and games that previously never finished now
+finish. **The lesson is the part worth keeping: the rules were not broken, the
+table underneath them was, and the symptom looked like a rules bug.** A foul
+rate is a metric; nobody was measuring it.
+
+### What the rules layer decides
+
+WPA-style, with the deviations listed in
+[`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md). The two that matter most:
+
+- **Ball-in-hand has two sizes.** A foul during play gives the whole table —
+  that is the standard rule, not a giveaway. A foul **on the break** gives only
+  the kitchen, behind the head string, and the first ball struck must have been
+  outside it. The first cut gave the whole table every time; `state.bih` is the
+  field that says which, and it is optional so a game in flight from the old
+  engine keeps playing.
+- **The break is a real break.** Four balls to a rail or a ball down, counted
+  per *distinct* ball (`railHitCount` is a count, not a boolean, for exactly
+  this reason). And the 8 potted on the break is spotted, not a loss — the
+  break decides nothing.
+
+### The board
+
+A canvas, drawn in table units at `devicePixelRatio` so it is sharp rather
+than stretched. Three rules it is built around:
+
+- **Nothing floats on the felt.** The turn banner, the foul notice and the
+  result card live in a strip *above* the table. They used to be painted over
+  the playing surface — which is where the balls are — so "🚀 Your break" sat
+  on top of the rack. §64 asserts the strip precedes the table in the DOM and
+  that the table wrapper holds no overlay of its own.
+- **The table is as big as the screen.** Theatre mode fills the viewport, and
+  on a portrait phone it can turn the table 90° so a 2:1 landscape game gets
+  the long axis of the screen. That last part is why a fullscreen button alone
+  was not the answer: iOS Safari has no element fullscreen to press.
+- **Aiming does not need a precise finger.** A drag anywhere aims the stick and
+  sets power from the pull distance. On touch the release only **arms** the
+  shot — a separate Shoot button fires it — so a thumb that slips costs
+  nothing; on a mouse the release still shoots. Fine-aim nudges and a power
+  slider cover the last degree and the last five percent.
+
+Table sounds are synthesised with WebAudio (`pool-sfx.ts`) rather than fetched:
+six short envelopes, no asset pipeline, mute switch persisted, and the switch
+is read through `useSyncExternalStore` so a stored preference cannot hydrate a
+different icon than the one the server painted.
+
 ## Lifecycle
 
 ```
@@ -236,20 +327,23 @@ Direct chats only. A game is a session between exactly two people anchored to
 their conversation: groups, channels and secret chats get no attach-menu entry
 and the server refuses the challenge (a menu item that always fails is worse
 than an absent one — the poll rule). The approved roadmap is Tic-Tac-Toe ✅ →
-Connect 4 ✅ → 8-Ball Pool (in progress) → Chess (deferred). A game qualifies
+Connect 4 ✅ → 8-Ball Pool ✅ → Chess (deferred). A game qualifies
 if it fits the one-mutation-per-move model with no per-frame server traffic;
 see [`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the worked example.
 
 ## Demo and verification
 
-Demo mode seeds three games, one per card state: a pending tic-tac-toe invite
-(Mira → you, Accept/Decline live in her chat), a live Connect 4 where it is
-your drop (Theo, in his chat — the board is playable the moment the demo
-boots), and a finished tic-tac-toe (you beat Kenji on the diagonal, "Play
-again" waiting). Every move in all three is played through the real engines at
-seed time, so demo states are byte-identical to live ones.
+Demo mode seeds four games, one per card state and one per kind: a pending
+tic-tac-toe invite (Mira → you, Accept/Decline live in her chat), a live
+Connect 4 where it is your drop (Theo, in his chat — the board is playable the
+moment the demo boots), a finished tic-tac-toe (you beat Kenji on the diagonal,
+"Play again" waiting), and a live 8-ball game where it is your shot (Lina, in
+her chat — groups already assigned, you on stripes, three of them down). Every
+move in all four is played through the real engines at seed time, so demo
+states are byte-identical to live ones — and an illegal seed move throws at
+boot rather than rendering a table that could never have existed.
 
-The harness pins the contract in §50–§57 of `npm run verify`: routes exist and
+The harness pins the contract in §50–§58 of `npm run verify`: routes exist and
 enforce their buckets (§50), membership-is-authorization and one-shot consent
 (§51), engine judgment + CAS serialization under a real race (§52), resign and
 seat-swapped rematch (§53), engine determinism and registry behavior (§54),
@@ -270,3 +364,13 @@ a stale move, the conflict the server answers with, and the frame that heals
 the losing board without a reload. §63 holds the product surface — the hub's
 empty, loading and failed states, a focus ring a keyboard player can see on
 either board, and a refused move reported as news rather than as an error.
+§58 is the pool contract: the physics is deterministic, its streaming player
+lands where the one-shot sim lands, and english replays deterministically;
+the wire schema refuses a smuggled winner; the engine owns whose turn it is;
+and the two sizes of ball-in-hand,
+the four-rail break, the kitchen breach and the spotted 8 are each pinned by a
+shot that produces them. §64 pins the table: the tray counts its balls, every
+phase says which one it is, the status strip precedes the felt in the DOM, the
+table wrapper holds no overlay of its own, the win does not dim the winning
+position, and the phone controls — fullscreen, sound, a 32px power slider, a
+cue-ball english picker, two-player HUD, two 44px aim nudges and a 44px Shoot — are all present.

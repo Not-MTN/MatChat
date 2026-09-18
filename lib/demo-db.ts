@@ -8,6 +8,7 @@ import * as schema from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { connect4 } from "@/lib/games/connect4";
+import { eightBall } from "@/lib/games/eightball";
 import { ticTacToe } from "@/lib/games/tictactoe";
 import { GAME_INVITE_TTL_MS } from "@/lib/games/types";
 
@@ -422,6 +423,61 @@ export async function bootstrapDemo(): Promise<unknown> {
       .update(schema.chats)
       .set({ lastMessageAt: activeCreatedTs })
       .where(eq(schema.chats.id, theoChat));
+
+    // 4) Live 8-Ball Pool: lina → demo, demo to shoot. The break and three
+    //    pots are played through the real engine, so the seeded table is a
+    //    position the physics could actually have produced — groups assigned
+    //    (demo on stripes), three of them down, and the demo user mid-run.
+    //    Four shots is the shortest sequence that reaches all three of those
+    //    facts, which is why the seed stops there.
+    const linaId = ids.get("lina")!;
+    const linaChat = chatIds.get("lina")!;
+    const poolId = randomUUID();
+    let pool = eightBall.initialState();
+    for (const [seat, angle, power] of [
+      [0, 0, 1],            // lina breaks; nothing drops, table stays open
+      [1, 1.5068, 0.7],     // demo pots the 15 — first legal pot, table opens up
+      [1, 2.3359, 0.55],    // …and the 9
+      [1, 0.2705, 0.55],    // …and the 10
+    ] as [0 | 1, number, number][]) {
+      const played = eightBall.applyMove(pool, { angle, power }, seat);
+      if (!played.ok) {
+        throw new Error(`demo pool seed played an illegal shot (${played.reason})`);
+      }
+      pool = played.state;
+    }
+    const poolCreatedTs = new Date(now - 26 * 60_000);
+    const poolStartedTs = new Date(now - 25 * 60_000);
+    const poolUpdatedTs = new Date(now - 3 * 60_000);
+    const [poolMsg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: linaChat, senderId: linaId, createdAt: poolCreatedTs, ...card(poolId, eightBall) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: poolId,
+      chatId: linaChat,
+      kind: eightBall.kind,
+      status: "active",
+      state: pool as any,
+      moveCount: pool.shots.length,
+      createdBy: linaId,
+      turnUserId: demoId,
+      winnerUserId: null,
+      challengeMessageId: poolMsg.id,
+      expiresAt: null,
+      startedAt: poolStartedTs,
+      finishedAt: null,
+      createdAt: poolCreatedTs,
+      updatedAt: poolUpdatedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: poolId, userId: linaId, seat: 0 },
+      { gameId: poolId, userId: demoId, seat: 1 },
+    ]);
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: poolCreatedTs })
+      .where(eq(schema.chats.id, linaChat));
   }
 
   // ── Music catalog seed ────────────────────────────────────────────────────

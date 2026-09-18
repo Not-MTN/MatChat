@@ -11333,8 +11333,14 @@ async function main() {
       const full = await paint({ board, yourSeat: 0, playable: false, size: "full" });
       check(
         card.host.querySelector("svg")?.getAttribute("width") === "250" &&
-          full.host.querySelector("svg")?.getAttribute("width") === "330",
-        "the same board renders at card size in a bubble and full size in the sheet — one component, not two"
+          full.host.querySelector("svg")?.getAttribute("width") === "480",
+        "the same board renders at card size in a bubble and full size in the sheet — one component, not two",
+        `card=${card.host.querySelector("svg")?.getAttribute("width")} full=${full.host.querySelector("svg")?.getAttribute("width")}`
+      );
+      check(
+        /w-full/.test(full.host.querySelector("[data-testid='c4-board']")?.getAttribute("class") ?? ""),
+        "…and at full size it fills the sheet instead of sitting at a hard pixel width a tablet cannot use",
+        full.host.querySelector("[data-testid='c4-board']")?.getAttribute("class") ?? ""
       );
     }
 
@@ -12199,6 +12205,11 @@ async function main() {
         "…and the opening phase says Break — the player knows it is not a normal shot yet",
         (host.textContent ?? "").slice(0, 120)
       );
+      check(
+        host.querySelector("[data-pool-players]")?.getAttribute("aria-label") === "Pool players" &&
+          (host.textContent ?? "").includes("Opponent"),
+        "…and the two-player HUD names both seats above the felt"
+      );
       // 15 object balls in the tray (7 solids + 8 + 7 stripes), all unsunk.
       const tray = host.querySelector("[aria-label='Balls pocketed']");
       check(
@@ -12279,12 +12290,182 @@ async function main() {
       check(lit.length === 1, "exactly one tray ball is lit after exactly one pot", `${lit.length} lit`);
     }
 
+    /* ── NOTHING FLOATS ON THE FELT ─────────────────────────────────────────
+       The turn banner, the foul notice and the result card used to be painted
+       OVER the playing surface, which is exactly where the balls are — on the
+       break, "🚀 Your break" sat on top of the rack. They now live in a strip
+       above the table, and the felt is reserved for the felt. */
+    {
+      const { host } = await render(el(EightBallBoard, propsFor({})));
+      const tableEl = host.querySelector("[data-pool-table]");
+      const statusEl = host.querySelector("[data-pool-status]");
+      check(
+        tableEl !== null && statusEl !== null,
+        "the board is a status strip and a table, as two separate places"
+      );
+      check(
+        !!tableEl && !!statusEl && !!(
+          statusEl.compareDocumentPosition(tableEl!) & 4 /* DOCUMENT_POSITION_FOLLOWING */
+        ),
+        "…and the status strip comes BEFORE the table, so no banner can sit on a ball"
+      );
+      const floaters = tableEl
+        ? [...tableEl.querySelectorAll("*")].filter((n) => {
+            const cls = n.getAttribute("class") ?? "";
+            return /(^|\s)absolute(\s|$)/.test(cls);
+          })
+        : [];
+      check(
+        floaters.length === 0,
+        "…the table wrapper holds no absolutely-positioned overlay of its own",
+        floaters.map((n) => n.getAttribute("class")).join(" | ")
+      );
+      check(
+        !!statusEl && (statusEl.textContent ?? "").includes("Your Break"),
+        "…the opening headline lives in the strip, not on the felt",
+        statusEl?.textContent ?? ""
+      );
+    }
+    // Even the end-of-game reveal stays off the table.
+    {
+      const { host } = await render(
+        el(EightBallBoard, propsFor({
+          isBreak: false,
+          result: { winner: 0, reason: "eight" },
+          yourSeat: 0,
+        }))
+      );
+      const tableEl = host.querySelector("[data-pool-table]");
+      const statusEl = host.querySelector("[data-pool-status]");
+      check(
+        !!statusEl && (statusEl.textContent ?? "").includes("You won"),
+        "the win is announced in the strip…"
+      );
+      check(
+        !!tableEl && !(tableEl.textContent ?? "").includes("You won"),
+        "…and the winning position stays fully visible, un-dimmed, behind it"
+      );
+    }
+
+    /* ── A PHONE CAN PLAY IT ──────────────────────────────────────────────
+       The table is 2:1 landscape and a phone held upright is not, so the board
+       offers a theatre mode (which is what fullscreen is FOR here) and, in
+       theatre on a portrait screen, a 90° turn of the table itself — the one
+       thing a fullscreen button cannot do on iOS Safari, which has no element
+       fullscreen at all. */
+    {
+      const { host } = await render(el(EightBallBoard, propsFor({ isBreak: false })));
+      const byLabel = (re: RegExp) =>
+        [...host.querySelectorAll("button")].find((b) => re.test(b.getAttribute("aria-label") ?? ""));
+      check(
+        byLabel(/full screen/i) !== undefined,
+        "the board offers a full-screen control — the table is as big as the screen"
+      );
+      check(
+        byLabel(/table sounds/i) !== undefined,
+        "…and a sound switch, because table noise is a preference not a default"
+      );
+      const slider = host.querySelector("input[type='range']") as HTMLInputElement | null;
+      check(
+        slider !== null && slider.getAttribute("aria-label") === "Shot power",
+        "power has a slider, not only a drag distance — the last five percent of a shot is where it is decided"
+      );
+      check(
+        slider !== null && /min-h-8/.test(slider.className),
+        "…and the slider is a 32px-tall target a thumb can hold"
+      );
+      const spinPicker = host.querySelector("[data-pool-spin]");
+      check(
+        spinPicker !== null && (host.textContent ?? "").includes("English") &&
+          (host.textContent ?? "").includes("follow") && (host.textContent ?? "").includes("draw"),
+        "…and a two-axis cue-ball picker puts follow, draw and side english under the player's thumb"
+      );
+      check(
+        [...host.querySelectorAll("button")].some((b) => (b.getAttribute("aria-label") ?? "") === "Center cue ball spin"),
+        "…with a one-tap center reset when a player wants a dead-centre hit"
+      );
+      const shoot = [...host.querySelectorAll("button")].find((b) =>
+        (b.textContent ?? "").includes("Shoot")
+      );
+      check(
+        shoot !== null && /min-h-11/.test(shoot?.getAttribute("class") ?? ""),
+        "…and Shoot is its own 44px button, so a thumb that slips while aiming costs nothing"
+      );
+      const nudge = [...host.querySelectorAll("button")].filter((b) =>
+        /Aim (left|right)/.test(b.getAttribute("aria-label") ?? "")
+      );
+      check(
+        nudge.length === 2 && nudge.every((b) => /min-h-11/.test(b.getAttribute("class") ?? "")),
+        "…fine aim has two 44px nudge buttons, because a degree is smaller than a fingertip"
+      );
+    }
+
+    /* ── BALL-IN-HAND SAYS WHICH BALL-IN-HAND ─────────────────────────────
+       Two sizes exist: the kitchen after a foul on the break, the whole table
+       after a foul in play. A board that does not say which is a board the
+       server is about to contradict. */
+    {
+      const { host } = await render(
+        el(EightBallBoard, propsFor({ isBreak: false, ballInHand: true, bihZone: "kitchen" }))
+      );
+      const txt = host.textContent ?? "";
+      check(
+        txt.includes("Behind the head string only") && txt.includes("kitchen"),
+        "a kitchen hand is named as one, before the player finds out by being refused",
+        txt.slice(0, 200)
+      );
+    }
+    {
+      const { host } = await render(
+        el(EightBallBoard, propsFor({ isBreak: false, ballInHand: true, bihZone: "table" }))
+      );
+      check(
+        (host.textContent ?? "").includes("Anywhere on the table"),
+        "…and a whole-table hand says so"
+      );
+    }
+    {
+      // A state from before the rule existed carries no zone at all.
+      const { host } = await render(
+        el(EightBallBoard, propsFor({ isBreak: false, ballInHand: true }))
+      );
+      check(
+        (host.textContent ?? "").includes("Anywhere on the table"),
+        "…and an old in-flight game with no zone still plays, as a whole-table hand"
+      );
+    }
+    // The opening break is a kitchen hand, but the cue is already on the head
+    // spot — which is behind the line — so it must not force a drag first.
+    {
+      const { host } = await render(
+        el(EightBallBoard, propsFor({ isBreak: true, ballInHand: true, bihZone: "kitchen" }))
+      );
+      const shoot = [...host.querySelectorAll("button")].find((b) =>
+        (b.textContent ?? "").includes("Break from the spot")
+      );
+      check(
+        shoot !== undefined,
+        "the opening break offers to be taken from the head spot — the one hand that is already placed",
+        [...host.querySelectorAll("button")].map((b) => b.textContent?.trim()).join(" | ")
+      );
+      check(
+        shoot !== undefined &&
+          !(host.textContent ?? "").includes("Drag on the shaded kitchen to place the cue ball"),
+        "…and it does NOT demand a placement drag first — the placement hint is simply not there",
+        (host.textContent ?? "").slice(0, 160)
+      );
+    }
+
     // The kind's route through the generic GameBoard.
     const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
     const gameBoardSrc = read("components/games/GameBoard.tsx");
     check(
       /kind === "eightball"/.test(gameBoardSrc) && /EightBallBoard/.test(gameBoardSrc) && /playPool/.test(gameBoardSrc),
       "GameBoard routes kind eightball to the pool board and hands its shots the pool move sender"
+    );
+    check(
+      /bihZone=\{eb\.bih\}/.test(gameBoardSrc),
+      "…and hands the board the ball-in-hand ZONE, so the felt can shade the kitchen it is about to enforce"
     );
   }
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

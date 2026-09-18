@@ -122,13 +122,16 @@ export function TicTacToeBoard({
   // bottom. The flip is a display mapping; indices stay canonical.
   const flip = yourSeat === 1;
   const order = flip ? [6, 7, 8, 3, 4, 5, 0, 1, 2] : [0, 1, 2, 3, 4, 5, 6, 7, 8];
-  const px = size === "full" ? 300 : 180;
+  // "full" fills the sheet up to a comfortable cap instead of a hard 300px:
+  // the same board is 358px wide on a phone and 420px on a tablet, and neither
+  // has to squint. The SVG scales from its viewBox, so only the box changes.
+  const px = size === "full" ? 420 : 180;
 
   const win = winningLine ?? null;
 
   return (
     <div
-      className={size === "full" ? "mx-auto w-[300px] max-w-full" : "w-[180px] max-w-full"}
+      className={size === "full" ? "mx-auto w-full max-w-[420px]" : "w-[180px] max-w-full"}
       data-testid="ttt-board"
     >
       <svg

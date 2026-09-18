@@ -81,6 +81,23 @@ export const ticTacToe: GameEngine<TicTacToeState, TicTacToeMove> = {
     if (state.result) return { ok: false, reason: "game-over" };
     if (seat !== state.turn) return { ok: false, reason: "not-your-turn" };
 
+    // A state this engine cannot READ must refuse the move, never throw.
+    // `games.state` is jsonb: the column guarantees an object, and nothing
+    // guarantees nine cells in it. A truncated row, a hand-edited row or a
+    // forged write is loadable, and an engine that spread `undefined` through
+    // the board (or iterated a non-array `moves`) would answer that with a 500
+    // instead of with the one sentence a mover can act on. The version check is
+    // the other half: `v` is the format's promise, and a state from a format
+    // this build does not speak is rejected rather than misread.
+    if (
+      state.v !== GAME_STATE_VERSION ||
+      !Array.isArray(state.board) ||
+      state.board.length !== 9 ||
+      !Array.isArray(state.moves)
+    ) {
+      return { ok: false, reason: "invalid-move" };
+    }
+
     const { cell } = move;
     if (!Number.isInteger(cell) || cell < 0 || cell > 8) {
       return { ok: false, reason: "invalid-move" };

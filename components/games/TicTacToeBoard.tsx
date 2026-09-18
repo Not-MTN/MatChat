@@ -156,6 +156,7 @@ export function TicTacToeBoard({
                 row={flip ? 2 - Math.floor(cell / 3) : Math.floor(cell / 3)}
                 col={cell % 3}
                 shown={shown}
+                yourSeat={yourSeat}
                 disabled={!tappable}
                 onPlay={onPlay}
               />
@@ -194,6 +195,7 @@ function CellButton({
   row,
   col,
   shown,
+  yourSeat,
   disabled,
   onPlay,
 }: {
@@ -201,22 +203,43 @@ function CellButton({
   row: number;
   col: number;
   shown: number;
+  /** The viewer's seat, so a cell can say "your X" rather than just "X". */
+  yourSeat: Seat | null;
   disabled: boolean;
   onPlay?: (cell: number) => void;
 }) {
-  const label = `Row ${row + 1}, column ${col + 1}: ${
-    shown === 1 ? "X" : shown === 2 ? "O" : "empty"
-  }`;
+  /**
+   * Ownership first, then the mark — the Connect 4 board's own wording.
+   *
+   * "X" alone says what is drawn but not whose it is, and a board you cannot
+   * ask "which of these are mine?" about is a board you cannot play without
+   * counting back through the moves. The mark is kept as well, so what a
+   * screen reader announces still lines up with the strokes on screen.
+   */
+  const whose =
+    shown === 0
+      ? "empty"
+      : yourSeat === null
+        ? shown === 1
+          ? "X"
+          : "O"
+        : `${shown - 1 === yourSeat ? "your" : "their"} ${shown === 1 ? "X" : "O"}`;
+  const label = `Row ${row + 1}, column ${col + 1}: ${whose}`;
   return (
     <g
       role="gridcell"
       aria-label={label}
       aria-disabled={disabled || undefined}
       tabIndex={disabled ? -1 : 0}
-      // A clicked cell loses its tappability the moment the move lands; without
-      // an unconditional outline-none the retained focus would paint a ring
-      // around a cell that is now just history.
-      className={disabled ? "outline-none" : "cursor-pointer focus:outline-none"}
+      /**
+       * `group`, so the rect below can draw the focus indicator itself. A CSS
+       * outline does not paint reliably on SVG children and this cell is a
+       * gridcell rather than a button, so the app's global
+       * `[role="button"]:focus-visible` ring never applied here — the focus
+       * moved through nine cells invisibly. The ring is drawn inside the SVG
+       * instead, which renders everywhere and scales with the board.
+       */
+      className={disabled ? "group outline-none" : "group cursor-pointer focus:outline-none"}
       onClick={disabled ? undefined : () => onPlay?.(cell)}
       onKeyDown={
         disabled
@@ -231,7 +254,20 @@ function CellButton({
             }
       }
     >
-      <rect x={0} y={0} width={CELL} height={CELL} fill="transparent" />
+      {/* Inset and rounded, so the ring reads as a box around the mark rather
+          than as another grid line. Only ever visible under focus-visible. */}
+      <rect
+        x={2}
+        y={2}
+        width={CELL - 4}
+        height={CELL - 4}
+        rx={8}
+        className={
+          disabled
+            ? "fill-transparent"
+            : "fill-transparent stroke-transparent stroke-[3px] group-focus-visible:fill-accent/10 group-focus-visible:stroke-accent"
+        }
+      />
       <title>{label}</title>
     </g>
   );

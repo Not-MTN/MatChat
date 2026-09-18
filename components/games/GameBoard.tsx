@@ -1,0 +1,68 @@
+"use client";
+import React from "react";
+import type { GameView } from "@/lib/games/client";
+import { Connect4Board } from "./Connect4Board";
+import { TicTacToeBoard } from "./TicTacToeBoard";
+import { c4FromState, tttFromState, useGameActions } from "./game-ui";
+
+/**
+ * Which board a session draws — the ONE place a kind is named in the UI.
+ *
+ * The card in the thread and the sheet in the hub are two windows on the same
+ * session, so they must never disagree about what a kind looks like; giving
+ * them one dispatcher is cheaper than keeping two branches honest. It is also
+ * exactly the fourth touch docs/GAMES.md promises when a game is added: engine,
+ * registry, board, and a line here.
+ *
+ * An unknown or malformed state draws nothing (the caller keeps its status
+ * line) — a retired engine, or a state this build cannot parse, leaves a card
+ * that still says what the game was and how it ended.
+ */
+export type GameActions = ReturnType<typeof useGameActions>;
+
+export function GameBoard({
+  view,
+  actions,
+  size,
+}: {
+  view: GameView;
+  actions: GameActions;
+  /** "card" fits inside a bubble; "full" is the hub/board surface size. */
+  size?: "card" | "full";
+}) {
+  if (view.kind === "tictactoe") {
+    const ttt = tttFromState(view.state);
+    if (!ttt) return null;
+    return (
+      <TicTacToeBoard
+        board={ttt.board}
+        yourSeat={view.yourSeat}
+        winningLine={ttt.line}
+        playable={actions.playable}
+        pendingCell={actions.pendingCell}
+        onPlay={actions.play}
+        size={size}
+      />
+    );
+  }
+
+  if (view.kind === "connect4") {
+    const c4 = c4FromState(view.state);
+    if (!c4) return null;
+    return (
+      <Connect4Board
+        board={c4.board}
+        yourSeat={view.yourSeat}
+        players={view.players}
+        turnSeat={view.turnSeat}
+        winningLine={c4.line}
+        playable={actions.playable}
+        pendingColumn={actions.pendingColumn}
+        onPlay={actions.playColumn}
+        size={size}
+      />
+    );
+  }
+
+  return null;
+}

@@ -110,6 +110,9 @@ function Body({
           type="button"
           onClick={() => send(kind)}
           disabled={challenge.isPending}
+          // Named for what the press DOES, the way a sticker tile is
+          // ("Send 🎉 sticker"): this row is not a checkbox, it sends.
+          aria-label={`Send a ${kindLabel(kind)} challenge`}
           className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-start transition-colors hover:bg-black/10 disabled:opacity-50"
         >
           <span aria-hidden className="w-6 text-center text-[18px] leading-none">

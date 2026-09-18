@@ -2,9 +2,9 @@
 import React, { useCallback, useState } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { useOverlayBack } from "@/components/use-back-navigation";
-import { ArrowBack, Spinner } from "@/components/chat/icons";
+import { ArrowBack } from "@/components/chat/icons";
 import { formatWhen, userLabel } from "@/lib/chat-format";
-import { kindIcon, kindLabel } from "@/lib/games";
+import { GAME_KINDS, kindIcon, kindLabel } from "@/lib/games";
 import { useGameHistory, useMyGames, type GameSummary } from "@/lib/games/client";
 import { summaryStatus } from "./game-ui";
 import { GameBoardSurface } from "./GameBoardSurface";
@@ -28,7 +28,19 @@ import { GameBoardSurface } from "./GameBoardSurface";
  */
 type Tab = "playing" | "history";
 
-export function GamesSurface({ onBack }: { onBack: () => void }) {
+export function GamesSurface({
+  onBack,
+  onStartChat,
+}: {
+  onBack: () => void;
+  /**
+   * The shell's own "new chat" modal. The empty state's action has to lead
+   * somewhere a person can actually get a game going — a challenge needs a
+   * direct chat — and that modal is the shell's, not this pane's (the pane is
+   * a mode of the main pane, it does not own the app's overlays).
+   */
+  onStartChat?: () => void;
+}) {
   const [tab, setTab] = useState<Tab>("playing");
   const [openGameId, setOpenGameId] = useState<string | null>(null);
 
@@ -50,6 +62,8 @@ export function GamesSurface({ onBack }: { onBack: () => void }) {
 
   const stats = mine.data?.stats;
   const rows = tab === "playing" ? (mine.data?.games ?? []) : historyPages(history.data);
+  const loading = isLoadingFor(tab, mine.isPending, history.isPending);
+  const errored = failedFor(tab, mine.isError, history.isError);
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-canvas" data-games-surface="">
@@ -106,24 +120,39 @@ export function GamesSurface({ onBack }: { onBack: () => void }) {
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {isLoadingFor(tab, mine.isPending, history.isPending) ? (
-          <p className="flex items-center justify-center gap-1.5 py-10 text-[13px] text-mist">
-            <Spinner className="h-3.5 w-3.5" /> loading…
-          </p>
-        ) : rows.length === 0 ? (
-          <div className="flex flex-col items-center gap-1 px-6 py-12 text-center">
-            <span aria-hidden className="text-[34px]">
-              🎮
-            </span>
-            <p className="text-[14px] font-semibold text-ink">
-              {tab === "playing" ? "Nothing in play" : "No finished games yet"}
-            </p>
-            <p className="max-w-[280px] text-[12.5px] text-mist">
-              {tab === "playing"
-                ? "Open a chat with someone and send a challenge from the attach menu — the game lives right there in the conversation."
-                : "Games you finish will collect here, with the record they left behind."}
-            </p>
+        {/* An error is NOT an empty list. Showing "Nothing in play" for a
+            network failure tells someone their games are gone when the truth
+            is that a request did not come back — so the failed list says so
+            and offers the retry, the way the board sheet already does. */}
+        {errored ? (
+          <div className="mx-4 mt-4 rounded-lg border border-line bg-panel px-4 py-3 text-center">
+            <p className="text-[13px] text-ink">Couldn&apos;t load your games.</p>
+            <button
+              type="button"
+              onClick={() => void (tab === "playing" ? mine.refetch() : history.refetch())}
+              className="mt-1 text-[13px] font-semibold text-accent hover:underline"
+            >
+              Try again
+            </button>
           </div>
+        ) : loading ? (
+          /* Rows-shaped placeholders, not a spinner in the middle: the list
+             keeps its own height through the load, so nothing jumps when the
+             games arrive (the shelf skeletons in Music are the precedent). */
+          <div className="flex flex-col py-1" aria-hidden>
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="flex items-center gap-3 px-3 py-2.5">
+                <div className="h-10 w-10 shrink-0 animate-pulse rounded-full bg-panel-2" />
+                <div className="min-w-0 flex-1">
+                  <div className="h-3 w-2/5 animate-pulse rounded bg-panel-2" />
+                  <div className="mt-1.5 h-2.5 w-3/5 animate-pulse rounded bg-panel-2" />
+                </div>
+                <div className="h-2.5 w-8 shrink-0 animate-pulse rounded bg-panel-2" />
+              </div>
+            ))}
+          </div>
+        ) : rows.length === 0 ? (
+          <HubEmpty tab={tab} onStartChat={onStartChat} />
         ) : (
           <div className="flex flex-col py-1">
             {rows.map((s) => (
@@ -148,6 +177,51 @@ export function GamesSurface({ onBack }: { onBack: () => void }) {
 
 function isLoadingFor(tab: Tab, minePending: boolean, historyPending: boolean): boolean {
   return tab === "playing" ? minePending : historyPending;
+}
+
+/** Which of the two queries this tab is actually looking at, failed or not. */
+function failedFor(tab: Tab, mineError: boolean, historyError: boolean): boolean {
+  return tab === "playing" ? mineError : historyError;
+}
+
+/**
+ * The hub with nothing in it.
+ *
+ * Shaped like the Music pane's empty hints (dashed card, one sentence, one
+ * action) because the two panes are the same kind of place. The sentence has
+ * to do three jobs — say what Games IS, say it takes two people, and say how
+ * to start — because this is the first thing most people see here and there
+ * is no onboarding after it. The game names come from the registry, so adding
+ * a kind rewrites this sentence rather than leaving it a lie.
+ */
+function HubEmpty({ tab, onStartChat }: { tab: Tab; onStartChat?: () => void }) {
+  const kinds = GAME_KINDS.map((k) => kindLabel(k)).join(" or ");
+  return (
+    <div className="mx-4 mt-4 flex flex-col items-center rounded-2xl border border-dashed border-line/60 bg-panel/30 px-6 py-7 text-center backdrop-blur-sm">
+      {/* Both kinds, from the registry — the row of icons says "these two"
+          without this file ever naming one. */}
+      <span aria-hidden className="text-[24px] leading-none">
+        {GAME_KINDS.map((k) => kindIcon(k)).join(" ")}
+      </span>
+      <p className="mt-2 text-[14px] font-semibold text-ink">
+        {tab === "playing" ? "Nothing in play" : "No finished games yet"}
+      </p>
+      <p className="mt-1 max-w-[280px] text-[13px] leading-snug text-mist">
+        {tab === "playing"
+          ? `Games are two-player — ${kinds} — played with someone in a direct chat. Send a challenge and the board lives right there in the conversation.`
+          : "Games you finish will collect here, with the record they left behind."}
+      </p>
+      {tab === "playing" && onStartChat ? (
+        <button
+          type="button"
+          onClick={onStartChat}
+          className="mt-3 rounded-lg bg-accent px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-accent-strong"
+        >
+          Start a chat
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 /** Flatten the infinite query's pages into the row list the tab renders. */

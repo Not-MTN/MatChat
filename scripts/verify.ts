@@ -14145,6 +14145,1314 @@ async function main() {
     check(/sweepGames/.test(read("lib/jobs.ts")), "the cleanup job runs the games sweep — the backstop for the lazy expiries");
   }
 
+  // ══ 56. GAMES — CONNECT 4 ═════════════════════════════════════════════════
+  // Phase 2's claim is architectural, not cosmetic: a second kind arrives as
+  // engine + registry + board, and NOTHING in the infrastructure learns its
+  // name. So this section plays Connect 4 through the SAME five query functions
+  // §50–§55 exercised for tic-tac-toe — challenge, accept, move, CAS race,
+  // resign, rematch, hub, history, stats — and then reads the tree to prove no
+  // kind-specific door was opened behind it.
+  section("56 · games: connect 4 — a second kind, through the SAME infrastructure");
+  {
+    const { connect4, CONNECT4_CELLS, CONNECT4_COLS, CONNECT4_ROWS, landingRow, cellIndex } =
+      await import("../lib/games/connect4");
+    const { engineFor, GAME_KINDS, kindLabel, kindIcon } = await import("../lib/games");
+    const { GAME_STATE_VERSION } = await import("../lib/games/types");
+    const { gameChallengeSchema } = await import("../lib/games/schemas");
+    const { gameRefFromMessage } = await import("../lib/chat-format");
+    const {
+      createGameChallenge,
+      respondToGame,
+      applyGameMove,
+      resignGame,
+      rematchGame,
+      gameViewForUser,
+      listMyGames,
+      listGameHistory,
+      gameStats,
+      countGamesAwaitingUser,
+      readGameIdFromMetadata,
+    } = await import("../lib/games/queries");
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+
+    /* ── The engine: pure, total, deterministic ───────────────────────────── */
+
+    /** Play a column sequence, seat 0 and seat 1 alternating from the opening. */
+    const fold = (columns: number[]) => {
+      let s = connect4.initialState();
+      columns.forEach((column, i) => {
+        const r = connect4.applyMove(s, { column }, (i % 2) as 0 | 1);
+        if (!r.ok) throw new Error(`harness: illegal fold move ${column} (${r.reason})`);
+        s = r.state;
+      });
+      return s;
+    };
+    /** The winning run a state carries — empty when it carries none. */
+    const lineOf = (s: { result?: unknown }): number[] => {
+      const line = (s.result as { line?: unknown } | null | undefined)?.line;
+      return Array.isArray(line) ? (line as number[]) : [];
+    };
+
+    check(
+      CONNECT4_COLS === 7 && CONNECT4_ROWS === 6 && CONNECT4_CELLS === 42,
+      "the board is 7 columns by 6 rows — 42 cells"
+    );
+    const empty = connect4.initialState();
+    check(
+      empty.v === GAME_STATE_VERSION &&
+        empty.board.length === CONNECT4_CELLS &&
+        empty.board.every((v) => v === 0) &&
+        empty.turn === 0 &&
+        empty.moves.length === 0 &&
+        empty.result === null,
+      "the initial state is 42 empty cells, seat 0 to move, in the same versioned envelope"
+    );
+
+    // ── movement: gravity decides the row ───────────────────────────────────
+    const firstDrop = connect4.applyMove(empty, { column: 3 }, 0);
+    check(
+      firstDrop.ok &&
+        firstDrop.state.board[cellIndex(0, 3)] === 1 &&
+        firstDrop.state.turn === 1 &&
+        JSON.stringify(firstDrop.state.moves) === "[3]",
+      "the first disc lands on the FLOOR of its column and passes the turn"
+    );
+    const stacked = fold([3, 3]);
+    check(
+      stacked.board[cellIndex(0, 3)] === 1 && stacked.board[cellIndex(1, 3)] === 2,
+      "a second disc in the same column stacks on top of the first"
+    );
+    const manyInOne = fold([2, 5, 2, 5, 2]);
+    check(
+      manyInOne.board[cellIndex(0, 2)] === 1 &&
+        manyInOne.board[cellIndex(1, 2)] === 1 &&
+        manyInOne.board[cellIndex(2, 2)] === 1 &&
+        manyInOne.board[cellIndex(0, 5)] === 2 &&
+        manyInOne.board[cellIndex(1, 5)] === 2,
+      "three drops in one column fill it bottom-up, one row at a time, whatever the other player is doing"
+    );
+    // Six alternating drops fill a column without winning (a winning column
+    // would end the game before it could be filled).
+    const fullColumn = fold([0, 0, 0, 0, 0, 0]);
+    check(
+      [0, 1, 2, 3, 4, 5].every((row) => fullColumn.board[cellIndex(row, 0)] !== 0) &&
+        fullColumn.result === null,
+      "six drops fill a column to the top"
+    );
+    const overflow = connect4.applyMove(fullColumn, { column: 0 }, 0);
+    check(
+      !overflow.ok && overflow.reason === "invalid-move",
+      "…and a seventh is refused: a full column is an illegal move, not a crash"
+    );
+    check(
+      landingRow(empty.board, 0) === 0 &&
+        landingRow(fullColumn.board, 0) === null &&
+        landingRow(empty.board, 7) === null &&
+        landingRow(empty.board, -1) === null,
+      "landingRow is the ONE gravity answer — the board greys out a full column with the server's own verdict"
+    );
+
+    // ── turn validation ─────────────────────────────────────────────────────
+    const wrongTurn = connect4.applyMove(fold([0]), { column: 1 }, 0);
+    check(!wrongTurn.ok && wrongTurn.reason === "not-your-turn", "playing out of turn is an engine verdict");
+
+    // ── horizontal: all four windows of the bottom row ──────────────────────
+    for (const [start, filler] of [[0, 6], [1, 0], [2, 0], [3, 0]] as [number, number][]) {
+      const won = fold([start, filler, start + 1, filler, start + 2, filler, start + 3]);
+      check(
+        won.result?.winner === 0 &&
+          won.result?.reason === "line" &&
+          JSON.stringify(lineOf(won)) ===
+            JSON.stringify([start, start + 1, start + 2, start + 3].map((c) => cellIndex(0, c))),
+        `the bottom row's window ${start}–${start + 3} wins horizontally for seat 0`,
+        JSON.stringify(lineOf(won))
+      );
+    }
+    // …and one that is NOT on the floor: the winning four sit on row 2, with
+    // two mixed rows beneath them, so the line is found in the middle of the
+    // board rather than against an edge.
+    const highRow = fold([0, 1, 2, 3, 0, 1, 2, 3, 0, 6, 1, 6, 2, 6, 3]);
+    check(
+      highRow.result?.winner === 0 &&
+        JSON.stringify(lineOf(highRow)) === JSON.stringify([14, 15, 16, 17]),
+      "a horizontal four on the THIRD row wins — rows 1–4 of the board are not special",
+      JSON.stringify(lineOf(highRow))
+    );
+    const notYet = fold([0, 6, 1, 6, 2]);
+    check(notYet.result === null, "three in a row is not a win — four is");
+
+    // ── vertical: from the floor, and clear of it ───────────────────────────
+    const vLow = fold([3, 4, 3, 4, 3, 4, 3]);
+    check(
+      vLow.result?.winner === 0 && JSON.stringify(lineOf(vLow)) === JSON.stringify([3, 10, 17, 24]),
+      "four stacked discs from the floor win vertically",
+      JSON.stringify(lineOf(vLow))
+    );
+    const vHigh = fold([6, 0, 6, 0, 0, 6, 0, 5, 0, 5, 0]);
+    check(
+      vHigh.result?.winner === 0 &&
+        JSON.stringify(lineOf(vHigh)) === JSON.stringify([14, 21, 28, 35]),
+      "…and so do four stacked on TOP of two others — the run need not touch the floor",
+      JSON.stringify(lineOf(vHigh))
+    );
+
+    // ── diagonals: BOTH directions, at an edge and in the middle ────────────
+    const diagUpEdge = fold([6, 1, 0, 2, 1, 2, 2, 3, 3, 3, 3]);
+    check(
+      diagUpEdge.result?.winner === 0 &&
+        JSON.stringify(lineOf(diagUpEdge)) === JSON.stringify([0, 8, 16, 24]),
+      "the / diagonal from the corner wins",
+      JSON.stringify(lineOf(diagUpEdge))
+    );
+    const diagUpMid = fold([0, 3, 2, 4, 3, 4, 4, 5, 5, 5, 5]);
+    check(
+      diagUpMid.result?.winner === 0 &&
+        JSON.stringify(lineOf(diagUpMid)) === JSON.stringify([2, 10, 18, 26]),
+      "…and so does one starting in the middle of the floor (columns 2–5)",
+      JSON.stringify(lineOf(diagUpMid))
+    );
+    const diagDown = fold([6, 0, 3, 1, 0, 1, 1, 2, 2, 0, 0]);
+    check(
+      diagDown.result?.winner === 0 &&
+        JSON.stringify(lineOf(diagDown)) === JSON.stringify([21, 15, 9, 3]),
+      "the \\ diagonal wins too — the other direction, not just the one",
+      JSON.stringify(lineOf(diagDown))
+    );
+    const diagDownMid = fold([0, 2, 5, 3, 2, 3, 3, 4, 4, 2, 2]);
+    check(
+      diagDownMid.result?.winner === 0 &&
+        JSON.stringify(lineOf(diagDownMid)) === JSON.stringify([23, 17, 11, 5]),
+      "…and so does one whose four sit in columns 2–5, clear of both edges",
+      JSON.stringify(lineOf(diagDownMid))
+    );
+
+    // ── draw: a full board with no run of four, anywhere ────────────────────
+    // Filled row by row in this column order, the board comes out as X wherever
+    // (row + floor(column / 2)) is even: no run of three in any direction, so
+    // it is a genuine draw rather than a game that stopped early.
+    const drawMoves = Array.from({ length: CONNECT4_ROWS }, () => [0, 2, 1, 3, 4, 6, 5]).flat();
+    const drawn = fold(drawMoves);
+    check(
+      drawn.moves.length === CONNECT4_CELLS && drawn.board.every((v) => v !== 0),
+      "42 legal drops fill the board"
+    );
+    check(
+      drawn.result?.winner === null && drawn.result?.reason === "full",
+      "a full board with no run of four is a draw — winner null, reason full"
+    );
+    check(lineOf(drawn).length === 0, "…and it carries no winning line");
+
+    // ── edge cases ──────────────────────────────────────────────────────────
+    const over = connect4.applyMove(highRow, { column: 5 }, 0);
+    check(!over.ok && over.reason === "game-over", "playing into a won game is an engine verdict");
+    const overDraw = connect4.applyMove(drawn, { column: 0 }, 0);
+    check(!overDraw.ok && overDraw.reason === "game-over", "…and into a drawn one");
+    for (const bad of [-1, 7, 1.5, 99, Number.NaN]) {
+      const refused = connect4.applyMove(empty, { column: bad } as never, 0);
+      check(
+        !refused.ok && refused.reason === "invalid-move",
+        `column ${bad} is not a column — the engine refuses it even bypassing its own schema`
+      );
+    }
+    const broken = connect4.applyMove(
+      { v: 1, board: [1], turn: 0, moves: [], result: null } as never,
+      { column: 0 },
+      0
+    );
+    check(
+      !broken.ok && broken.reason === "invalid-move",
+      "a state this build cannot read refuses the move instead of spreading undefined through the board"
+    );
+    check(connect4.moveSchema.safeParse({ column: 3 }).success, "a legal column descriptor parses");
+    check(
+      !connect4.moveSchema.safeParse({ column: 7 }).success &&
+        !connect4.moveSchema.safeParse({ column: -1 }).success,
+      "columns 0–6 are the only columns a client may name"
+    );
+    check(
+      !connect4.moveSchema.safeParse({ column: 1.5 }).success &&
+        !connect4.moveSchema.safeParse({ column: "3" }).success,
+      "…non-integers and non-numbers too"
+    );
+    check(
+      !connect4.moveSchema.safeParse({}).success && !connect4.moveSchema.safeParse({ row: 2 }).success,
+      "a move that names no column is refused"
+    );
+    check(
+      !connect4.moveSchema.safeParse({ column: 3, row: 5 }).success,
+      "…and so is one that names the row it claims to land on — the server decides that"
+    );
+    check(
+      !connect4.moveSchema.safeParse({ column: 3, note: "hi" }).success,
+      "strict: an unknown key is a rejection, not a shrug — the same rule tic-tac-toe's schema keeps"
+    );
+
+    // ── determinism, and the byte ceiling ───────────────────────────────────
+    check(
+      JSON.stringify(fold(drawMoves)) === JSON.stringify(drawn),
+      "the engine is deterministic: the same columns fold to the same bytes (a full game, replayed)"
+    );
+    check(
+      JSON.stringify(fold(drawn.moves)) === JSON.stringify(drawn),
+      "…and the state's own recorded column history replays to itself byte-for-byte"
+    );
+    check(
+      JSON.stringify(drawn).length <= connect4.maxStateBytes,
+      "the largest legal Connect 4 state fits the engine's byte ceiling",
+      `${JSON.stringify(drawn).length} bytes`
+    );
+    check(
+      connect4.seatOf(empty) === 0 &&
+        connect4.seatOf(fold([0])) === 1 &&
+        connect4.seatOf(drawn) === null,
+      "seat 0 opens, the turn alternates, and a finished board has nobody to move"
+    );
+
+    // ── the registry ────────────────────────────────────────────────────────
+    check(engineFor("connect4")?.kind === "connect4", "the registry resolves Connect 4");
+    check(
+      GAME_KINDS.length === 2 && GAME_KINDS.includes("tictactoe") && GAME_KINDS.includes("connect4"),
+      "GAME_KINDS carries both kinds — and is derived from the registry, so the wire enum cannot drift"
+    );
+    check(
+      kindLabel("connect4") === "Connect 4" && kindIcon("connect4") === "🔴",
+      "…with the engine's own label and icon for cards, hub rows and push previews"
+    );
+    check(
+      gameChallengeSchema.safeParse({ opponentId: crypto.randomUUID(), kind: "connect4" }).success,
+      "the SAME challenge schema accepts a Connect 4 challenge — no second endpoint, no second enum"
+    );
+
+    /* ── The same five query functions, playing Connect 4 ─────────────────── */
+
+    const [c4a] = await db
+      .insert(schema.users)
+      .values({ email: "c4-a@example.com", username: "c4alice" } as any)
+      .returning({ id: schema.users.id });
+    const [c4b] = await db
+      .insert(schema.users)
+      .values({ email: "c4-b@example.com", username: "c4bob" } as any)
+      .returning({ id: schema.users.id });
+    const chatC4 = await createDirectChat(db, c4a.id, c4b.id);
+
+    // 1) Challenge → accept.
+    const c1 = await createGameChallenge(db, {
+      challengerId: c4a.id,
+      opponentId: c4b.id,
+      kind: "connect4",
+    });
+    check(c1.ok === true, "a Connect 4 challenge is created by the call that creates a tic-tac-toe one");
+    if (!c1.ok) throw new Error("harness: connect 4 challenge failed");
+    const wonId = c1.view.id;
+    check(
+      c1.chatId === chatC4 && c1.view.kind === "connect4" && c1.view.status === "invited",
+      "…anchored to the existing DM, kind recorded, waiting on the invite"
+    );
+    check(
+      JSON.stringify(c1.view.state.board) === JSON.stringify(Array(CONNECT4_CELLS).fill(0)),
+      "…carrying the engine's own 42-cell opening board"
+    );
+    const c4ref = gameRefFromMessage({ type: c1.message.type, metadata: c1.message.metadata });
+    check(
+      c4ref?.kind === "connect4" && c4ref?.label === "Connect 4" && c4ref?.icon === "🔴",
+      "the card's snapshot says Connect 4 before any query answers"
+    );
+    check(readGameIdFromMetadata(c1.message) === wonId, "…and points at the session it announces");
+
+    const accepted = await respondToGame(db, wonId, c4b.id, "accept");
+    check(
+      accepted.ok === true && accepted.view.status === "active" && accepted.view.turnSeat === 0,
+      "the invite is accepted by the SAME respond path — active, seat 0 to drop"
+    );
+
+    // 2) Moves: the turn is a server fact and the engine is the validator.
+    const beforeTurn = await applyGameMove(db, wonId, c4b.id, { column: 0 });
+    check(!beforeTurn.ok && beforeTurn.reason === "conflict", "the waiting player cannot drop first");
+    for (const bad of [
+      { column: 7 },
+      { column: -1 },
+      { column: 1.5 },
+      { column: "3" },
+      {},
+      { row: 2 },
+      { column: 0, row: 5 },
+      { column: 0, note: "hi" },
+    ]) {
+      const refused = await applyGameMove(db, wonId, c4a.id, bad);
+      check(
+        !refused.ok && refused.reason === "invalid-move",
+        `the server refuses ${JSON.stringify(bad)} — no route holds a move schema of its own`
+      );
+    }
+    const drop = await applyGameMove(db, wonId, c4a.id, { column: 3 });
+    check(drop.ok === true, "a legal column drop is accepted");
+    if (!drop.ok) throw new Error("harness: connect 4 drop failed");
+    check(
+      (drop.view.state.board as number[])[cellIndex(0, 3)] === 1,
+      "…and the SERVER chose the landing row (the floor) — the client named only a column"
+    );
+    check(
+      drop.view.moveCount === 1 && drop.view.turnSeat === 1,
+      "…advancing the CAS token and passing the turn"
+    );
+    check(
+      JSON.stringify(drop.view.state.moves) === "[3]",
+      "the column history lives in the state — still no game_moves table"
+    );
+    const stackedApi = await applyGameMove(db, wonId, c4b.id, { column: 3 });
+    check(
+      stackedApi.ok && (stackedApi.view.state.board as number[])[cellIndex(1, 3)] === 2,
+      "a second drop in the same column stacks above the first, by the server's gravity"
+    );
+    // Played out to a vertical four: seat 0 fills rows 0-3 of column 1 while
+    // seat 1 builds a harmless column 4 (three discs is not a win).
+    const winningColumn = [
+      [c4a.id, 1],
+      [c4b.id, 4],
+      [c4a.id, 1],
+      [c4b.id, 4],
+      [c4a.id, 1],
+      [c4b.id, 4],
+      [c4a.id, 1],
+    ] as [string, number][];
+    for (const [who, column] of winningColumn) {
+      const played = await applyGameMove(db, wonId, who, { column });
+      if (!played.ok) throw new Error(`harness: connect 4 move ${column} failed (${played.reason})`);
+    }
+    const wonView = await gameViewForUser(db, wonId, c4a.id);
+    check(
+      wonView?.status === "finished" && wonView?.winnerSeat === 0,
+      "the SERVER crowns the winner — no request ever carries one"
+    );
+    const wonResult = wonView?.state.result as { reason?: string; line?: number[] } | null | undefined;
+    check(
+      wonResult?.reason === "line" && JSON.stringify(wonResult?.line) === "[1,8,15,22]",
+      "…and records the winning cells, for the board to ring",
+      JSON.stringify(wonResult?.line)
+    );
+    check(
+      wonView?.turnSeat === null && !!wonView?.finishedAt,
+      "a finished Connect 4 has nobody to move and a stamped end"
+    );
+    const afterEnd = await applyGameMove(db, wonId, c4b.id, { column: 0 });
+    check(!afterEnd.ok && afterEnd.reason === "conflict", "nobody drops into a finished game");
+
+    // 3) The CAS, and a full column, through the API.
+    const c2 = await createGameChallenge(db, {
+      challengerId: c4a.id,
+      opponentId: c4b.id,
+      kind: "connect4",
+    });
+    if (!c2.ok) throw new Error("harness: connect 4 CAS challenge failed");
+    const casId = c2.view.id;
+    const acc2 = await respondToGame(db, casId, c4b.id, "accept");
+    if (!acc2.ok) throw new Error("harness: connect 4 CAS accept failed");
+    const [r1, r2] = await Promise.all([
+      applyGameMove(db, casId, c4a.id, { column: 2 }),
+      applyGameMove(db, casId, c4a.id, { column: 4 }),
+    ]);
+    check(
+      [r1, r2].filter((r) => r.ok).length === 1,
+      "two concurrent Connect 4 drops: exactly ONE wins the compare-and-swap"
+    );
+    const loser = [r1, r2].find((r) => !r.ok);
+    check(
+      !!loser && !loser.ok && loser.reason === "conflict",
+      "…and the loser is told to refetch — the same answer a tic-tac-toe race gets, from the same code"
+    );
+    check(
+      (await gameViewForUser(db, casId, c4b.id))?.moveCount === 1,
+      "the board carries exactly one of the two discs"
+    );
+    // Column 0 to the brim, alternating turns: six legal drops, then a seventh.
+    let actor = c4b.id; // the race left the turn with seat 1
+    for (let i = 0; i < CONNECT4_ROWS; i++) {
+      const played = await applyGameMove(db, casId, actor, { column: 0 });
+      if (!played.ok) throw new Error(`harness: connect 4 fill drop ${i} failed (${played.reason})`);
+      actor = actor === c4b.id ? c4a.id : c4b.id;
+    }
+    const fullBoard = ((await gameViewForUser(db, casId, c4b.id))?.state.board ?? []) as number[];
+    check(
+      [0, 1, 2, 3, 4, 5].every((row) => fullBoard[cellIndex(row, 0)] !== 0) &&
+        landingRow(fullBoard, 0) === null,
+      "six alternating drops fill a column to the top — the server's own engine says it is full"
+    );
+    const overflowApi = await applyGameMove(db, casId, actor, { column: 0 });
+    check(
+      !overflowApi.ok && overflowApi.reason === "invalid-move",
+      "a seventh drop into a full column is an illegal move, whoever sends it"
+    );
+
+    // 4) Resign — infrastructure, not a kind.
+    const c3 = await createGameChallenge(db, {
+      challengerId: c4b.id,
+      opponentId: c4a.id,
+      kind: "connect4",
+    });
+    if (!c3.ok) throw new Error("harness: connect 4 resign challenge failed");
+    const resignedId = c3.view.id;
+    const acc3 = await respondToGame(db, resignedId, c4a.id, "accept");
+    if (!acc3.ok) throw new Error("harness: connect 4 resign accept failed");
+    const resigned = await resignGame(db, resignedId, c4a.id);
+    check(
+      resigned.ok === true && resigned.view.status === "finished" && resigned.view.winnerSeat === 0,
+      "a Connect 4 in progress resigns through the generic path — the other seat wins"
+    );
+    if (!resigned.ok) throw new Error("harness: connect 4 resign failed");
+    check(
+      (resigned.view.state.result as { reason?: string } | null)?.reason === "resign",
+      "…and the state says why, so the card can read 'resigned' instead of 'won'"
+    );
+    const resignTwice = await resignGame(db, resignedId, c4a.id);
+    check(
+      !resignTwice.ok && resignTwice.reason === "conflict",
+      "a finished Connect 4 cannot be resigned twice"
+    );
+
+    // 5) Rematch — a NEW session, seats swapped, fresh consent.
+    const rm = await rematchGame(db, resignedId, c4a.id);
+    check(rm.ok === true, "the loser proposes a Connect 4 rematch through the generic rematch");
+    if (!rm.ok) throw new Error("harness: connect 4 rematch failed");
+    const rematchId = rm.view.id;
+    check(
+      rematchId !== resignedId && rm.view.status === "invited" && rm.view.rematchOf === resignedId,
+      "…a NEW invite pointing at its source — the finished game is not reset"
+    );
+    check(rm.view.kind === "connect4", "…of the same kind");
+    check(
+      rm.view.yourSeat === 0 && rm.view.createdBySeat === 0,
+      "SEATS SWAP: the proposer sat at seat 1 and now sits at seat 0 — the first drop alternates"
+    );
+    check(
+      JSON.stringify(rm.view.state.board) === JSON.stringify(Array(CONNECT4_CELLS).fill(0)),
+      "…with a fresh empty board"
+    );
+    check(
+      (await gameViewForUser(db, rematchId, c4b.id))?.yourSeat === 1,
+      "…and the opponent reads the same swap from their side"
+    );
+    const source = await gameViewForUser(db, resignedId, c4a.id);
+    check(
+      source?.status === "finished" && source?.rematchId === rematchId,
+      "the finished game stays finished and learns its rematch exists"
+    );
+    const selfAccept = await respondToGame(db, rematchId, c4a.id, "accept");
+    check(
+      !selfAccept.ok && selfAccept.reason === "not-invited-party",
+      "the proposer cannot accept their own rematch"
+    );
+    const accRm = await respondToGame(db, rematchId, c4b.id, "accept");
+    check(
+      accRm.ok === true && accRm.view.status === "active" && accRm.view.turnSeat === 0,
+      "the opponent accepts, and the swapped seat 0 (the proposer) opens"
+    );
+
+    // 6) Hub, history, stats — the lists never learned a kind was added.
+    const mine = await listMyGames(db, c4a.id);
+    const mineIds = mine.map((g) => g.id);
+    check(
+      mineIds.includes(casId) && mineIds.includes(rematchId),
+      "the live list holds the active Connect 4 and the pending rematch"
+    );
+    check(
+      !mineIds.includes(wonId) && !mineIds.includes(resignedId),
+      "…and neither finished one — those belong to history"
+    );
+    check(mine.every((g) => g.kind === "connect4"), "…all Connect 4 rows, listed by the unchanged query");
+    check(
+      (await countGamesAwaitingUser(db, c4b.id)) === 1,
+      "the hub badge counts the live Connect 4 waiting on c4b"
+    );
+    const history = await listGameHistory(db, c4a.id, {});
+    check(
+      JSON.stringify(history.map((g) => g.id)) === JSON.stringify([resignedId, wonId]),
+      "history lists the finished Connect 4 games, newest first",
+      history.map((g) => g.id).join(",")
+    );
+    const statsA = await gameStats(db, c4a.id);
+    check(
+      statsA.played === 2 && statsA.wins === 1 && statsA.losses === 1 && statsA.draws === 0,
+      "the lifetime record counts Connect 4 like any other finished game",
+      JSON.stringify(statsA)
+    );
+    const statsB = await gameStats(db, c4b.id);
+    check(
+      statsB.played === 2 && statsB.wins === 1 && statsB.losses === 1 && statsB.draws === 0,
+      "…and the opponent holds the mirror image",
+      JSON.stringify(statsB)
+    );
+
+    // 7) Membership is still the whole authorization.
+    const [outsider] = await db
+      .insert(schema.users)
+      .values({ email: "c4-outsider@example.com", username: "c4outsider" } as any)
+      .returning({ id: schema.users.id });
+    check(
+      (await gameViewForUser(db, casId, outsider.id)) === null,
+      "a non-player cannot read a Connect 4 game — no new rule was written for it"
+    );
+    const outsideDrop = await applyGameMove(db, casId, outsider.id, { column: 1 });
+    check(
+      !outsideDrop.ok && outsideDrop.reason === "not-found",
+      "…or drop into one"
+    );
+
+    /* ── The infrastructure did not learn a kind (read the tree, not a comment) ─ */
+
+    check(
+      !existsSync(join(process.cwd(), "app/api/connect4")),
+      "there is no /api/connect4 tree — the generic routes serve both kinds"
+    );
+    const gamesApiRoot = join(process.cwd(), "app/api/games");
+    const gamesApiFiles = (readdirSync(gamesApiRoot, { recursive: true }) as string[]).filter((f) =>
+      f.endsWith(".ts")
+    );
+    const kindNamed = gamesApiFiles.filter((f) =>
+      /tictactoe|connect4/i.test(readFileSync(join(gamesApiRoot, f), "utf8"))
+    );
+    check(
+      gamesApiFiles.length >= 6 && kindNamed.length === 0,
+      "no route under app/api/games names a kind — kinds are registry knowledge",
+      kindNamed.join(", ")
+    );
+    check(
+      /z\.unknown\(\)/.test(read("app/api/games/[id]/move/route.ts")),
+      "the move route still holds no move schema — the engine's own validates a column"
+    );
+    const [moveTableRow] = (
+      await client.query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_name = 'game_moves'"
+      )
+    ).rows;
+    check(
+      moveTableRow?.n === 0 && !/export const gameMoves\b/.test(read("db/schema.ts")),
+      "there is still no game_moves table — not in the schema module, and not in the database its migrations build",
+      `information_schema rows=${moveTableRow?.n}`
+    );
+    const migrationDir = join(process.cwd(), "db/migrations");
+    const moveTables = (readdirSync(migrationDir) as string[]).filter(
+      (f) => f.endsWith(".sql") && /game_moves/i.test(readFileSync(join(migrationDir, f), "utf8"))
+    );
+    check(moveTables.length === 0, "…and no migration has ever created one", moveTables.join(", "));
+    check(
+      /GAME_KINDS\.map/.test(read("components/games/StartGameModal.tsx")),
+      "the picker offers every registry kind — Connect 4 appeared there without an edit"
+    );
+    const dispatch = read("components/games/GameBoard.tsx");
+    check(
+      /view\.kind === "connect4"/.test(dispatch) && /view\.kind === "tictactoe"/.test(dispatch),
+      "the UI names kinds in exactly ONE place — the board dispatcher"
+    );
+
+    // Realtime: the same "game" event, and nothing that ticks.
+    check(
+      !/refetchInterval/.test(read("lib/games/client.ts")),
+      "the games client sets no refetchInterval — a frame is the only reason to refetch"
+    );
+    const gameUi = [
+      "components/games/GameCard.tsx",
+      "components/games/GameBoardSurface.tsx",
+      "components/games/GamesSurface.tsx",
+      "components/games/Connect4Board.tsx",
+      "components/games/GameBoard.tsx",
+      "components/games/game-ui.ts",
+    ]
+      .map(read)
+      .join("\n");
+    const timeouts = (gameUi.match(/setTimeout/g) ?? []).length;
+    check(!/setInterval/.test(gameUi), "no Games surface runs an interval — nothing polls a board");
+    check(
+      timeouts <= 1,
+      "…and the only timer in Games is the resign button's arming timeout, which predates Connect 4",
+      `setTimeout count=${timeouts}`
+    );
+    check(
+      !/invalidateQueries\(\{\s*queryKey: \["messages"/.test(gameUi),
+      "no Games surface invalidates the transcript — a drop refetches no messages"
+    );
+
+    /* ── Eligibility: the same gates, unchanged ───────────────────────────── */
+
+    const [ba] = await db
+      .insert(schema.users)
+      .values({ email: "c4-block-a@example.com", username: "c4blocka" } as any)
+      .returning({ id: schema.users.id });
+    const [bb] = await db
+      .insert(schema.users)
+      .values({ email: "c4-block-b@example.com", username: "c4blockb" } as any)
+      .returning({ id: schema.users.id });
+    await createDirectChat(db, ba.id, bb.id);
+    await db.insert(schema.blockedUsers).values({ ownerUserId: ba.id, blockedUserId: bb.id } as any);
+    const blockedChallenge = await createGameChallenge(db, {
+      challengerId: ba.id,
+      opponentId: bb.id,
+      kind: "connect4",
+    });
+    check(
+      !blockedChallenge.ok && blockedChallenge.reason === "blocked",
+      "blocking stops a Connect 4 challenge — the eligibility gate never asks which game it is"
+    );
+    await db.delete(schema.blockedUsers).where(eq(schema.blockedUsers.ownerUserId, ba.id));
+    // …and it is NOT a pause button on a game already in flight.
+    await db.insert(schema.blockedUsers).values({ ownerUserId: c4a.id, blockedUserId: c4b.id } as any);
+    const midBlock = await applyGameMove(db, casId, c4b.id, { column: 1 });
+    check(
+      midBlock.ok === true,
+      "a blocked pair's Connect 4 game keeps playing — a block is not a pause button on someone else's record"
+    );
+    await db.delete(schema.blockedUsers).where(eq(schema.blockedUsers.ownerUserId, c4a.id));
+
+    // A game is a session between two people in their DM: even when the pair
+    // also share a group and a secret chat, the challenge lands in the DIRECT
+    // chat — the only kind findDirectChat can return.
+    const groupId = await createGroupChat(db, c4a.id, "C4 group", [c4b.id]);
+    const secretId = await createSecretChat(db, c4a.id, c4b.id);
+    const afterOthers = await createGameChallenge(db, {
+      challengerId: c4a.id,
+      opponentId: c4b.id,
+      kind: "connect4",
+    });
+    check(
+      afterOthers.ok &&
+        afterOthers.chatId === chatC4 &&
+        afterOthers.chatId !== groupId &&
+        afterOthers.chatId !== secretId,
+      "a challenge lands in the pair's DIRECT chat even when they also share a group and a secret chat — groups, channels and secrets cannot host a game"
+    );
+    check(
+      /chat\?\.type === "direct"/.test(read("components/games/StartGameModal.tsx")) &&
+        /chat\?\.type === "direct" && chat\.peer/.test(read("components/chat/ChatWindow.tsx")),
+      "…and the client offers the challenge only in a direct chat, so the door is never shown where it cannot open"
+    );
+  }
+
+  // ══ 57. GAMES — THE PHASE 3 AUDIT ══════════════════════════════════════════
+  // Phase 3 was an audit, not a feature: five angles (concurrency, state
+  // integrity, authorization, realtime, lifecycle) pointed at a system that
+  // already worked, with instructions to change only what turned out to be
+  // broken. This section is that audit, executable.
+  //
+  // Most of it PROVES a property the design claims — the CAS under contention,
+  // 404 parity, the registry as the kind authority, expiry boundaries, the
+  // deletion cascade. Those checks exist so the claim stops being a comment.
+  // Three of them are regression nets for the defects the audit actually found
+  // and fixed: hostile states crashing the move route, and a rematch slipping
+  // past the block boundary.
+  section("57 · games: phase 3 audit — concurrency, hostile state, authorization, lifecycle");
+  {
+    const { ticTacToe } = await import("../lib/games/tictactoe");
+    const { connect4 } = await import("../lib/games/connect4");
+    const { engineFor } = await import("../lib/games");
+    const { GAME_STATE_VERSION, GAME_INVITE_TTL_MS, GAME_STALE_ABANDON_MS } =
+      await import("../lib/games/types");
+    const { LIMITS } = await import("../lib/rate-limit");
+    const { subscribe } = await import("../lib/realtime");
+    const {
+      createGameChallenge,
+      respondToGame,
+      applyGameMove,
+      resignGame,
+      rematchGame,
+      gameViewForUser,
+      listMyGames,
+    } = await import("../lib/games/queries");
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+
+    const mk = async (tag: string) => {
+      const [u] = await db
+        .insert(schema.users)
+        .values({ email: `p3-${tag}@example.com`, username: `p3${tag}` } as any)
+        .returning({ id: schema.users.id });
+      return u.id;
+    };
+    const me = await mk("ada");
+    const you = await mk("bo");
+    const stranger = await mk("cy");
+    await createDirectChat(db, me, you);
+
+    /** A fresh ACCEPTED game between two named players. */
+    const active = async (kind: string, challenger = me, opponent = you) => {
+      const c = await createGameChallenge(db, { challengerId: challenger, opponentId: opponent, kind });
+      if (!c.ok) throw new Error(`harness: §57 challenge failed (${c.reason})`);
+      const acc = await respondToGame(db, c.view.id, opponent, "accept");
+      if (!acc.ok) throw new Error(`harness: §57 accept failed (${acc.reason})`);
+      return c.view.id;
+    };
+    /** A fresh INVITED game, unanswered. */
+    const invited = async (kind = "tictactoe") => {
+      const c = await createGameChallenge(db, { challengerId: me, opponentId: you, kind });
+      if (!c.ok) throw new Error("harness: §57 invite failed");
+      return c.view.id;
+    };
+
+    /* ── A. the CAS under contention, for BOTH kinds ──────────────────────────
+     * One conditional UPDATE carries every invariant, so the proof is not "no
+     * error was thrown" — it is that the surviving row is one coherent story:
+     * one move applied, one frame sent, and the same state the winner would
+     * have reached alone.
+     */
+    const kinds = [
+      { kind: "tictactoe", first: { cell: 0 }, second: { cell: 1 }, third: { cell: 8 } },
+      { kind: "connect4", first: { column: 0 }, second: { column: 1 }, third: { column: 6 } },
+    ] as const;
+
+    for (const k of kinds) {
+      // Two clients, one turn: exactly one write lands.
+      const racing = await active(k.kind);
+      const frames: { type: string; gameId?: string }[] = [];
+      const offRace = subscribe(you, (e) => frames.push(e as { type: string; gameId?: string }));
+      const [x, y] = await Promise.all([
+        applyGameMove(db, racing, me, k.first),
+        applyGameMove(db, racing, me, k.second),
+      ]);
+      check(
+        [x, y].filter((r) => r.ok).length === 1,
+        `${k.kind}: two clients move on the same turn — exactly ONE write lands`
+      );
+      check(
+        [x, y].some((r) => !r.ok && r.reason === "conflict"),
+        `${k.kind}: …and the loser is told to refetch (409), not that it failed (500)`
+      );
+      const raced = await gameViewForUser(db, racing, me);
+      const racedMoves = (raced?.state as { moves: unknown[] }).moves.length;
+      check(
+        raced?.moveCount === 1 && racedMoves === 1,
+        `${k.kind}: moveCount and the board agree on exactly ONE applied move — no double-count, no orphan disc`,
+        `count=${raced?.moveCount} moves=${racedMoves}`
+      );
+      check(
+        frames.length === 1 && frames[0]?.type === "game" && frames[0]?.gameId === racing,
+        `${k.kind}: the losing write notified nobody — one frame, naming the game, for the move that landed`,
+        JSON.stringify(frames)
+      );
+      offRace();
+
+      // The winner's state is the state the same move reaches alone: a race
+      // cannot interleave half a write.
+      const solo = await active(k.kind);
+      const alone = await applyGameMove(db, solo, me, k.first);
+      check(
+        alone.ok && JSON.stringify(alone.view.state) === JSON.stringify(raced?.state),
+        `${k.kind}: a racing move lands on the SAME state as the same move made alone — the swap is atomic`
+      );
+
+      // The same request twice (a double tap, a retried POST).
+      const duped = await active(k.kind);
+      const first = await applyGameMove(db, duped, me, k.first);
+      const again = await applyGameMove(db, duped, me, k.first);
+      check(
+        first.ok && !again.ok && again.reason === "conflict",
+        `${k.kind}: the same move submitted twice applies once — the second is a conflict, not a second disc`
+      );
+      const dupedView = await gameViewForUser(db, duped, me);
+      check(
+        dupedView?.moveCount === 1,
+        `${k.kind}: …and the counter says so`
+      );
+
+      // The waiting player, whose client still shows the board as playable.
+      const waiting = await applyGameMove(db, duped, you, k.second);
+      check(
+        waiting.ok,
+        `${k.kind}: …after which the OTHER player's move is the legal one — the turn really did pass`
+      );
+      // A move that would be legal if it were this player's turn: the ONLY
+      // thing that can refuse it is the turn, which is the claim under test.
+      const outOfTurn = await applyGameMove(db, duped, you, k.third);
+      check(
+        !outOfTurn.ok && outOfTurn.reason === "conflict",
+        `${k.kind}: …and the player who just moved is refused by the same predicate`
+      );
+
+      // Resign racing a move: whichever wins, the row tells one story.
+      const quitting = await active(k.kind);
+      const [resigned, moved] = await Promise.all([
+        resignGame(db, quitting, me),
+        applyGameMove(db, quitting, me, k.first),
+      ]);
+      const settled = await gameViewForUser(db, quitting, me);
+      const result = settled?.state.result as { winner?: number | null; reason?: string } | null;
+      check(
+        [resigned, moved].filter((r) => r.ok).length === 1 && !!settled,
+        `${k.kind}: a resignation racing a move settles once`
+      );
+      check(
+        resigned.ok
+          ? settled?.status === "finished" &&
+              settled.winnerSeat === 1 &&
+              settled.moveCount === 0 &&
+              result?.reason === "resign"
+          : settled?.status === "active" && settled.moveCount === 1 && result === null,
+        `${k.kind}: …and the survivor leaves ONE coherent story (status, winner, move count and result all agree)`,
+        `resign=${resigned.ok} move=${moved.ok} status=${settled?.status} winner=${settled?.winnerSeat} count=${settled?.moveCount}`
+      );
+
+      // A rejected mutation is silent — frames carry changes, not attempts.
+      const quiet = await active(k.kind);
+      const heard: unknown[] = [];
+      const offQuiet = subscribe(you, (e) => heard.push(e));
+      await applyGameMove(db, quiet, you, k.first); // not your turn
+      await applyGameMove(db, quiet, me, { cell: 99, column: 99 } as never); // malformed
+      check(
+        heard.length === 0,
+        `${k.kind}: a refused move notifies nobody — the stream carries changes, not attempts`,
+        JSON.stringify(heard)
+      );
+      offQuiet();
+    }
+
+    // A finishing move racing the one after it: the game cannot end twice.
+    {
+      const ending = await active("tictactoe");
+      for (const [who, cell] of [
+        [me, 0],
+        [you, 3],
+        [me, 1],
+        [you, 4],
+      ] as [string, number][]) {
+        const played = await applyGameMove(db, ending, who, { cell });
+        if (!played.ok) throw new Error(`harness: §57 endgame move failed (${played.reason})`);
+      }
+      const [finishing, after] = await Promise.all([
+        applyGameMove(db, ending, me, { cell: 2 }), // me wins with 0,1,2
+        applyGameMove(db, ending, me, { cell: 5 }),
+      ]);
+      const ended = await gameViewForUser(db, ending, me);
+      check(
+        [finishing, after].filter((r) => r.ok).length === 1,
+        "a finishing move racing the next one: exactly one of them is a move"
+      );
+      check(
+        ended?.status === "finished" && ended.winnerSeat === 0 && ended.moveCount === 5,
+        "…and there is exactly ONE winner and ONE move count when the dust settles — no finished game that also accepted a move",
+        `status=${ended?.status} winner=${ended?.winnerSeat} count=${ended?.moveCount}`
+      );
+    }
+
+    /* ── B. hostile state — a state the database can hold must not crash ──────
+     * `games.state` is jsonb: it guarantees an object and nothing more. These
+     * are the states the audit found taking the move route down with a 500 —
+     * tic-tac-toe indexed a null board, and both engines spread a move list
+     * that was not one.
+     */
+    const base3 = () => ({ v: 1, board: Array.from({ length: 9 }, () => 0), turn: 0, moves: [], result: null });
+    const base4 = () => ({
+      v: 1,
+      board: Array.from({ length: 42 }, () => 0),
+      turn: 0,
+      moves: [],
+      result: null,
+    });
+
+    /** The states a loadable row can hold that no legal engine ever wrote. */
+    const hostile = (cells: number): [string, Record<string, unknown>][] => [
+      ["a null board", { board: null }],
+      ["a board that is not there at all", { board: undefined }],
+      ["a truncated board", { board: Array.from({ length: 3 }, () => 0) }],
+      ["a board that is a string", { board: "not a board" }],
+      ["cells holding strings", { board: Array.from({ length: cells }, () => "x") }],
+      ["a move list that is a number", { moves: 5 }],
+      ["a null move list", { moves: null }],
+      ["a version this build does not speak", { v: GAME_STATE_VERSION + 1 }],
+      ["a turn that is not a seat", { turn: 7 }],
+    ];
+
+    /** What applyMove does with a state — reported, never thrown. */
+    const refuses = (label: string, run: () => { ok: boolean; reason?: string }): void => {
+      let what: string;
+      try {
+        const r = run();
+        what = r.ok ? "APPLIED a move from an unreadable state" : `refused (${r.reason})`;
+      } catch (err) {
+        what = `THREW ${(err as Error).constructor.name}: ${(err as Error).message}`;
+      }
+      check(what.startsWith("refused"), label, what);
+    };
+
+    for (const [label, patch] of hostile(9)) {
+      refuses(`tic-tac-toe refuses ${label} instead of taking the route down`, () =>
+        ticTacToe.applyMove({ ...base3(), ...patch } as never, { cell: 4 }, 0)
+      );
+    }
+    for (const [label, patch] of hostile(42)) {
+      refuses(`connect 4 refuses ${label} instead of taking the route down`, () =>
+        connect4.applyMove({ ...base4(), ...patch } as never, { column: 3 }, 0)
+      );
+    }
+
+    // …and the same state the way the server meets it: a row, not an argument.
+    const corruptId = await active("connect4");
+    await db
+      .update(schema.games)
+      .set({ state: { v: 1, board: null, turn: 0, moves: [], result: null } as any })
+      .where(eq(schema.games.id, corruptId));
+    const corruptMove = await applyGameMove(db, corruptId, me, { column: 3 });
+    check(
+      !corruptMove.ok && corruptMove.reason === "invalid-move",
+      "a corrupted row reaches the move path as a refused move, not a 500",
+      JSON.stringify(corruptMove)
+    );
+    const corruptView = await gameViewForUser(db, corruptId, me);
+    check(
+      corruptView?.status === "active" && corruptView.moveCount === 0,
+      "…and the row is left exactly as it was — an unreadable state is refused, never repaired behind the player's back"
+    );
+
+    // Gravity is a rule about where a disc lands, not a promise that a stored
+    // board obeys it: the engine plays on what it was given and rewrites none
+    // of it. (Deliberate — "repairing" a board would mean editing a row the
+    // server did not write, and hiding whatever put it there.)
+    const floating = base4() as { board: number[]; turn: number };
+    floating.board[1 * 7 + 3] = 1; // a disc with nothing underneath it
+    floating.turn = 1;
+    const dropped = connect4.applyMove(floating as never, { column: 3 }, 1);
+    check(
+      dropped.ok && (dropped.state.board as number[])[3] === 2,
+      "a board that breaks gravity is NOT silently rewritten — the disc lands where gravity puts it and the rest of history is left alone"
+    );
+
+    /* ── C. kinds: the registry is the only authority ─────────────────────── */
+    for (const kind of [
+      "chess",
+      "",
+      "null",
+      "undefined",
+      "TICTACTOE",
+      "tictactoe ",
+      "connect5",
+      "__proto__",
+      "constructor",
+      "toString",
+      null,
+      undefined,
+      7,
+    ]) {
+      check(
+        engineFor(kind as string) === null,
+        `engineFor(${JSON.stringify(kind)}) is null — the registry answers for itself, and no inherited key is a kind`
+      );
+    }
+    check(
+      engineFor("tictactoe")?.kind === "tictactoe" && engineFor("connect4")?.kind === "connect4",
+      "…while the two registered kinds still resolve — no future kind is pre-approved and none is half-supported"
+    );
+    for (const kind of ["chess", "", "TICTACTOE", "checkers"]) {
+      const refusedGame = await createGameChallenge(db, { challengerId: me, opponentId: you, kind });
+      check(
+        !refusedGame.ok && refusedGame.reason === "unknown-kind",
+        `a challenge for ${JSON.stringify(kind)} is refused by the registry — no placeholder future support`
+      );
+    }
+    // A row can outlive its engine: history must survive, play must not.
+    const retiredId = await active("tictactoe");
+    await db.update(schema.games).set({ kind: "chess" }).where(eq(schema.games.id, retiredId));
+    check(
+      (await gameViewForUser(db, retiredId, me))?.kind === "chess",
+      "a retired kind still draws its row — a game does not vanish from history with the engine that played it"
+    );
+    check(
+      !(await applyGameMove(db, retiredId, me, { cell: 0 })).ok,
+      "…but nobody can play it: the registry refuses a kind it does not hold, rather than guessing at the rules"
+    );
+
+    /* ── D. authorization: every door, from the outside ───────────────────── */
+    const liveGame = await active("tictactoe");
+    check(
+      (await gameViewForUser(db, liveGame, stranger)) === null &&
+        (await gameViewForUser(db, "00000000-0000-4000-8000-000000000000", me)) === null,
+      "a stranger and a nonexistent id get the SAME null — the API cannot be used to ask whether a game exists"
+    );
+    for (const [label, outcome] of [
+      ["move", await applyGameMove(db, liveGame, stranger, { cell: 0 })],
+      ["resignation", await resignGame(db, liveGame, stranger)],
+      ["rematch", await rematchGame(db, liveGame, stranger)],
+      ["response", await respondToGame(db, liveGame, stranger, "accept")],
+    ] as const) {
+      check(
+        !outcome.ok && (outcome as { reason?: string }).reason === "not-found",
+        `a stranger's ${label} is refused as not-found — identical to a game that was never created`
+      );
+    }
+    const pending = await invited();
+    const selfAccept = await respondToGame(db, pending, me, "accept");
+    check(
+      !selfAccept.ok && selfAccept.reason === "not-invited-party",
+      "the challenger cannot accept their own invite — consent is the other player's to give"
+    );
+    check(
+      (await listMyGames(db, stranger)).length === 0,
+      "…and a stranger's hub holds none of it — every list query leads with the caller's own seat"
+    );
+
+    // Rematch is a FINISHED game's door and no other status's.
+    for (const [label, id] of [
+      ["an invited", pending],
+      ["an active", liveGame],
+    ] as [string, string][]) {
+      const r = await rematchGame(db, id, me);
+      check(!r.ok && r.reason === "conflict", `${label} game cannot be rematched — nobody ends up in two live sessions at once`);
+    }
+    const declinedId = await invited();
+    await respondToGame(db, declinedId, you, "decline");
+    check(
+      (await gameViewForUser(db, declinedId, me))?.status === "declined" &&
+        !(await rematchGame(db, declinedId, me)).ok,
+      "a declined game is terminal: no rematch, no second answer"
+    );
+    const expiredId = await invited();
+    await db
+      .update(schema.games)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(schema.games.id, expiredId));
+    check(
+      (await gameViewForUser(db, expiredId, me))?.status === "expired" &&
+        !(await respondToGame(db, expiredId, you, "accept")).ok,
+      "an expired invite cannot be accepted — the deadline is checked on the read that would have served it"
+    );
+
+    /* ── E. lifecycle: one arrow at a time, and the record it leaves ───────── */
+    const chain = await active("connect4");
+    await applyGameMove(db, chain, me, { column: 3 });
+    const resigned = await resignGame(db, chain, me);
+    check(
+      resigned.ok && (await gameViewForUser(db, chain, me))?.status === "finished",
+      "resigning an active game finishes it"
+    );
+    const beforeRematch = await gameViewForUser(db, chain, me);
+    const rematched = await rematchGame(db, chain, me);
+    check(
+      rematched.ok &&
+        rematched.view.status === "invited" &&
+        rematched.view.rematchOf === chain &&
+        rematched.view.moveCount === 0,
+      "a rematch is a NEW invite in the same chat, chained to the game it continues — never the old row reset in place"
+    );
+    if (!rematched.ok) throw new Error("harness: §57 rematch failed");
+    check(
+      rematched.view.yourSeat === 1,
+      "…with the seats SWAPPED, so the first move alternates without any randomness"
+    );
+    const source = await gameViewForUser(db, chain, me);
+    check(
+      source?.rematchId === rematched.view.id &&
+        source?.status === "finished" &&
+        source.moveCount === beforeRematch?.moveCount &&
+        JSON.stringify(source.state) === JSON.stringify(beforeRematch?.state),
+      "…and the original is immutable: it gains a pointer and nothing else — its board, count and verdict are history"
+    );
+    // Idempotency is opt-in, by clientKey (the picker mints one per opening):
+    // a lost response must not turn a retry into a second invite card.
+    const chain2 = await active("connect4");
+    await resignGame(db, chain2, me);
+    const rematchKey = "11111111-2222-4333-8444-555555555555";
+    const firstProposal = await rematchGame(db, chain2, me, rematchKey);
+    const replay = await rematchGame(db, chain2, me, rematchKey);
+    check(
+      firstProposal.ok &&
+        replay.ok &&
+        replay.view.id === firstProposal.view.id &&
+        replay.existed,
+      "a retried rematch with the same clientKey returns the SAME invite — one card, not two"
+    );
+    const accepted = await respondToGame(db, rematched.view.id, you, "accept");
+    check(
+      accepted.ok && accepted.view.status === "active" && !!accepted.view.startedAt,
+      "…and once the other player accepts, the chain is live again with a fresh start stamp"
+    );
+
+    // Expiry, at the boundary: the read that serves the card is the read that
+    // flips it, and a second read changes nothing.
+    for (const [label, offset, expected] of [
+      ["one second before the deadline", 60_000, "invited"],
+      ["one second after the deadline", -1000, "expired"],
+    ] as [string, number, string][]) {
+      const id = await invited("connect4");
+      await db
+        .update(schema.games)
+        .set({ expiresAt: new Date(Date.now() + offset) })
+        .where(eq(schema.games.id, id));
+      const firstRead = await gameViewForUser(db, id, me);
+      const secondRead = await gameViewForUser(db, id, me);
+      check(
+        firstRead?.status === expected && secondRead?.status === expected,
+        `an invite read ${label} is ${expected} — and stays that way on the next read (idempotent, no scheduler)`,
+        `${firstRead?.status}/${secondRead?.status}`
+      );
+    }
+    for (const [label, offset, expected] of [
+      ["a day short of the abandon window", -29 * 86_400_000, "active"],
+      ["a day past the abandon window", -31 * 86_400_000, "abandoned"],
+    ] as [string, number, string][]) {
+      const id = await active("connect4");
+      await db
+        .update(schema.games)
+        .set({ updatedAt: new Date(Date.now() + offset) })
+        .where(eq(schema.games.id, id));
+      check(
+        (await gameViewForUser(db, id, me))?.status === expected,
+        `an active game last touched ${label} is ${expected}`
+      );
+    }
+    check(
+      GAME_INVITE_TTL_MS === 7 * 86_400_000 && GAME_STALE_ABANDON_MS === 30 * 86_400_000,
+      "the two TTLs are the approved ones — 7 days for an unanswered invite, 30 for a stalled game"
+    );
+
+    /* ── F. account deletion ──────────────────────────────────────────────── */
+    const doomed = await mk("doomed");
+    await createDirectChat(db, me, doomed);
+    const orphaned = await active("tictactoe", me, doomed);
+    await applyGameMove(db, orphaned, me, { cell: 0 });
+    const wonByDoomed = await active("connect4", me, doomed);
+    await resignGame(db, wonByDoomed, me); // the doomed account wins
+    check(
+      (await gameViewForUser(db, wonByDoomed, me))?.winnerSeat === 1,
+      "harness: the doomed account won a game before its deletion"
+    );
+    await db.delete(schema.users).where(eq(schema.users.id, doomed));
+    const seatsLeft = await db
+      .select({ id: schema.gamePlayers.userId })
+      .from(schema.gamePlayers)
+      .where(eq(schema.gamePlayers.gameId, orphaned));
+    check(
+      seatsLeft.length === 1 && seatsLeft[0]?.id === me,
+      "deleting an account cascades its game_players row — no seat is left pointing at a ghost"
+    );
+    const orphanView = await gameViewForUser(db, orphaned, me);
+    check(
+      orphanView?.status === "abandoned" && orphanView.winnerSeat === null,
+      "…and the orphaned game is abandoned by the next read, with no winner invented for it"
+    );
+    const finishedView = await gameViewForUser(db, wonByDoomed, me);
+    check(
+      finishedView?.status === "finished" && finishedView.winnerSeat === null,
+      "a finished game survives the winner's deletion: SET NULL leaves it finished with no winner, not broken",
+      `status=${finishedView?.status} winner=${finishedView?.winnerSeat}`
+    );
+
+    /* ── G. blocking: the boundary, and the one door that missed it ───────── */
+    const blocker = await mk("blocker");
+    const blocked = await mk("blocked");
+    await createDirectChat(db, blocker, blocked);
+    const overGame = await active("tictactoe", blocker, blocked);
+    for (const [who, cell] of [
+      [blocker, 0],
+      [blocked, 3],
+      [blocker, 1],
+      [blocked, 4],
+      [blocker, 2],
+    ] as [string, number][]) {
+      const played = await applyGameMove(db, overGame, who, { cell });
+      if (!played.ok) throw new Error(`harness: §57 blocked-pair move failed (${played.reason})`);
+    }
+    const liveThroughBlock = await active("connect4", blocker, blocked);
+    check(
+      (await gameViewForUser(db, overGame, blocker))?.status === "finished",
+      "harness: the pair finished a game before anyone blocked anyone"
+    );
+    await db
+      .insert(schema.blockedUsers)
+      .values({ ownerUserId: blocker, blockedUserId: blocked } as any);
+    const rematchAfterBlock = await rematchGame(db, overGame, blocker);
+    check(
+      !rematchAfterBlock.ok && rematchAfterBlock.reason === "blocked",
+      "after a block, no rematch: a rematch WRITES A CARD, which is the ping the block exists to stop — 'Play again' is not a way around it",
+      JSON.stringify(rematchAfterBlock)
+    );
+    const rematchFromBlocked = await rematchGame(db, overGame, blocked);
+    check(
+      !rematchFromBlocked.ok && rematchFromBlocked.reason === "blocked-by",
+      "…and neither direction can propose one: the blocked side is refused without being told why"
+    );
+    const challengeAfterBlock = await createGameChallenge(db, {
+      challengerId: blocker,
+      opponentId: blocked,
+      kind: "connect4",
+    });
+    check(
+      !challengeAfterBlock.ok && challengeAfterBlock.reason === "blocked",
+      "a blocked pair cannot start a fresh challenge either — the two doors agree"
+    );
+    const stillPlays = await applyGameMove(db, liveThroughBlock, blocker, { column: 3 });
+    check(
+      stillPlays.ok,
+      "an ACTIVE game survives a block: freezing in-flight games would hand a losing player a griefing tool",
+      JSON.stringify(stillPlays)
+    );
+    await db
+      .delete(schema.blockedUsers)
+      .where(eq(schema.blockedUsers.ownerUserId, blocker));
+    check(
+      (await rematchGame(db, overGame, blocker)).ok,
+      "…and unblocking restores the door — the refusal was about the block, not the game"
+    );
+
+    /* ── H. the envelope: metered every way in, silent every way out ──────── */
+    check(
+      LIMITS.gameChallenge.max === 20 && LIMITS.gameChallenge.windowSeconds === 3600,
+      "challenges are metered at 20/hour"
+    );
+    check(
+      LIMITS.gameRespond.max === 30 && LIMITS.gameRespond.windowSeconds === 600,
+      "accepts and declines at 30 per 10 minutes"
+    );
+    check(
+      LIMITS.gameMove.max === 60 && LIMITS.gameMove.windowSeconds === 60,
+      "moves at 60/minute — ~4x a fast human blitz peak"
+    );
+    check(
+      LIMITS.gameRematch.max === 10 && LIMITS.gameRematch.windowSeconds === 600,
+      "rematches at 10 per 10 minutes, metered like the invite each one is"
+    );
+    const gameRoutes = [
+      "app/api/games/route.ts",
+      "app/api/games/[id]/move/route.ts",
+      "app/api/games/[id]/respond/route.ts",
+      "app/api/games/[id]/resign/route.ts",
+      "app/api/games/[id]/rematch/route.ts",
+    ];
+    check(
+      gameRoutes.every((f) => /enforceLimit\(db, "game/.test(read(f))),
+      "every route that writes a game is metered — there is no un-metered door to the same write"
+    );
+    check(
+      gameRoutes.every((f) => /user:\$\{user\.id\}/.test(read(f))),
+      "…keyed on the server-derived user id, so a client cannot choose its own bucket"
+    );
+    check(
+      gameRoutes.every((f) => /requireUnlockedUser/.test(read(f))),
+      "…and every one of them requires a signed-in, unlocked user before the meter is even consulted"
+    );
+    check(
+      /"gameRespond"/.test(read("app/api/games/[id]/resign/route.ts")),
+      "resign shares the respond bucket — one CAS plus one frame, and a person does either once per game"
+    );
+    const hubRoute = read("app/api/games/route.ts");
+    const [hubTop, hubPost = ""] = hubRoute.split("export async function POST");
+    const hubGet = (hubTop ?? "").split("export async function GET")[1] ?? "";
+    check(
+      hubGet.length > 0 && !/enforceLimit/.test(hubGet) && /enforceLimit/.test(hubPost),
+      "…while the hub GET is deliberately un-metered: it is the pane's first paint, and it is a read"
+    );
+    const gamesClientFiles = [
+      "lib/games/client.ts",
+      "components/games/GamesSurface.tsx",
+      "components/games/GameBoardSurface.tsx",
+      "components/games/GameCard.tsx",
+      "components/games/GameBoard.tsx",
+      "components/games/game-ui.ts",
+      "lib/games/queries.ts",
+    ];
+    check(
+      gamesClientFiles.every((f) => !/setInterval|refetchInterval|refetchOnWindowFocus/.test(read(f))),
+      "the games tree holds no timer, no poll and no focus-refetch — SSE is the only realtime path"
+    );
+    check(
+      /EventSource/.test(read("lib/realtime-client.ts")) &&
+        !/(setInterval|setTimeout)/.test(read("lib/realtime-client.ts")),
+      "…and the stream itself is one EventSource with no fallback tick of its own"
+    );
+  }
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history", "games", "game_players"]) {

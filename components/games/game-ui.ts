@@ -1,8 +1,12 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
 import { userLabel } from "@/lib/chat-format";
+import { ApiError } from "@/lib/chat-queries";
+import { CONNECT4_CELLS } from "@/lib/games/connect4";
 import {
+  gameKeys,
   useGameMove,
   useGameRematch,
   useGameResign,
@@ -22,6 +26,13 @@ import {
  * (winnerSeat, status), names from the server's player rows, legality from the
  * engine. These functions only TRANSLATE server state into sentences and
  * forward taps into mutations.
+ *
+ * ── THE STATE READERS ───────────────────────────────────────────────────────
+ * `tttFromState` / `c4FromState` are the client's copy of each engine's state
+ * SHAPE (the pollRef precedent: the wire is the contract, not a shared module).
+ * They are deliberately permissive — a malformed envelope returns null and the
+ * surface draws no board rather than crashing — and they never recompute a
+ * verdict; they only lift the fields the board needs to paint.
  */
 
 /** The client-side read of a tic-tac-toe envelope. Malformed → null → no board. */
@@ -38,6 +49,37 @@ export function tttFromState(
     if (nums.length === 3) line = nums;
   }
   return { board, line, reason: result && typeof result.reason === "string" ? result.reason : null };
+}
+
+/** The client-side read of a Connect 4 envelope (42 cells). Malformed → null. */
+export function c4FromState(
+  state: Record<string, unknown>
+): { board: number[]; line: number[] | null; reason: string | null } | null {
+  const raw = state.board;
+  if (!Array.isArray(raw) || raw.length !== CONNECT4_CELLS) return null;
+  const board = raw.map((v) => (typeof v === "number" && v >= 0 && v <= 2 ? Math.trunc(v) : 0));
+  const result = state.result as { line?: unknown; reason?: unknown } | null | undefined;
+  let line: number[] | null = null;
+  if (result && Array.isArray(result.line)) {
+    const nums = result.line.filter(
+      (n): n is number => typeof n === "number" && n >= 0 && n < CONNECT4_CELLS
+    );
+    if (nums.length >= 4) line = nums;
+  }
+  return { board, line, reason: result && typeof result.reason === "string" ? result.reason : null };
+}
+
+/**
+ * The envelope's own word for how the game ended ("line", "full", "resign").
+ *
+ * Read from `state.result` — part of EVERY state's envelope, whatever the kind
+ * — rather than from one kind's parsed state: resign is INFRASTRUCTURE (the
+ * queries layer writes it without asking an engine), so a status line that only
+ * understood tic-tac-toe would call a resigned Connect 4 game a plain win.
+ */
+export function resultReason(view: GameView): string | null {
+  const result = view.state?.result as { reason?: unknown } | null | undefined;
+  return result && typeof result.reason === "string" ? result.reason : null;
 }
 
 /** A seat's player, named the way the rest of the app names people. */
@@ -70,8 +112,7 @@ export function statusLine(view: GameView): string {
     case "active":
       return view.turnSeat === me ? "Your turn" : `${other}'s turn`;
     case "finished": {
-      const ttt = tttFromState(view.state);
-      const resigned = ttt?.reason === "resign";
+      const resigned = resultReason(view) === "resign";
       if (view.winnerSeat === null) return "Draw";
       const iWon = view.winnerSeat === me;
       if (resigned) return iWon ? `${other} resigned` : "You resigned";
@@ -109,37 +150,87 @@ export function summaryStatus(s: GameSummary): string {
 }
 
 /**
- * The three mutations a surface can perform on a session, plus the ONE cell of
- * local optimism (the in-flight move, painted before the server answers).
+ * The three mutations a surface can perform on a session, plus the ONE move of
+ * local optimism (the in-flight cell or disc, painted before the server
+ * answers).
  *
  * `view` may be undefined while the query is loading: the hooks are called
  * unconditionally (rules of hooks) and every action guards on the view, so a
  * surface can wire its buttons before the first answer arrives and they simply
  * do nothing until it does.
+ *
+ * ── ONE PENDING SLOT, TWO SHAPES ────────────────────────────────────────────
+ * The in-flight move is stored as the move descriptor it was SENT as
+ * (`{ cell }` or `{ column }`) rather than as two independent counters: only one
+ * move can be in flight per session (the server's CAS enforces that anyway), so
+ * two states could disagree about it. `pendingCell` / `pendingColumn` are two
+ * views of that one slot — a tic-tac-toe board reads the first, a Connect 4
+ * board the second, and neither can paint a move the other sent.
  */
 export function useGameActions(view: GameView | undefined) {
+  const queryClient = useQueryClient();
   const respond = useGameRespond();
   const move = useGameMove();
   const rematch = useGameRematch();
   const resign = useGameResign();
 
-  /** The cell whose move is in flight — painted now, reconciled by the answer. */
-  const [pendingCell, setPendingCell] = useState<number | null>(null);
+  /** The move in flight — painted now, reconciled by the answer (or a refetch). */
+  const [pending, setPending] = useState<{ cell?: number; column?: number } | null>(null);
 
-  const play = (cell: number) => {
-    if (!view || view.status !== "active" || pendingCell !== null || move.isPending) return;
+  /**
+   * Send one move. The descriptor goes to the server verbatim: it is the
+   * engine's own wire shape, and the engine's schema on the server is the only
+   * validator — no field here is trusted to mean anything.
+   */
+  const send = (descriptor: { cell?: number; column?: number }) => {
+    if (!view || view.status !== "active" || pending !== null || move.isPending) return;
     if (view.yourSeat === null || view.turnSeat !== view.yourSeat) return;
-    setPendingCell(cell);
+    setPending(descriptor);
     move.mutate(
-      { gameId: view.id, move: { cell } },
+      { gameId: view.id, move: descriptor },
       {
-        onSettled: () => setPendingCell(null),
+        onSettled: () => setPending(null),
         onError: (err) => {
+          /**
+           * A 409 is not a failure — it is news. The board this tap was aimed
+           * at is not the board the server has, and the server's own sentence
+           * says exactly that ("The game has moved on — refetching the latest
+           * position."), so it is delivered as information rather than as a red
+           * error about a move that was never wrong.
+           *
+           * It is also REFETCHED here rather than left to the frame: the frame
+           * that heals a conflict belongs to the move that beat ours, and a
+           * client that missed it would sit on a stale board until something
+           * else happened. The refetch is idempotent and the frame's own
+           * invalidation is harmless if it lands too.
+           *
+           * The stale mutation is never replayed — the position may no longer
+           * have that cell or column free, and only the person looking at the
+           * new board can choose the next move.
+           */
+          const conflicted = err instanceof ApiError && err.status === 409;
+          if (conflicted) {
+            void queryClient.invalidateQueries({ queryKey: gameKeys.game(view.id) });
+            void queryClient.invalidateQueries({ queryKey: gameKeys.games });
+            toast(err instanceof Error ? err.message : "The game has moved on — updating the board.");
+            return;
+          }
           toast.error(err instanceof Error ? err.message : "Couldn't play that move");
         },
       }
     );
   };
+
+  /** Tic-tac-toe: play a cell. */
+  const play = (cell: number) => send({ cell });
+
+  /**
+   * Connect 4: drop into a column. The CLIENT's job ends at naming the column —
+   * the landing row is the server's to compute, and the board paints its
+   * optimistic disc from the shared engine purely as a guess that the next
+   * authoritative view replaces.
+   */
+  const playColumn = (column: number) => send({ column });
 
   const answer = (action: "accept" | "decline") => {
     if (!view) return;
@@ -153,11 +244,32 @@ export function useGameActions(view: GameView | undefined) {
     );
   };
 
+  /**
+   * One idempotency key per ATTEMPT at one game.
+   *
+   * The route and `rematchGame` already replay a clientKey (the same
+   * messages.client_key mechanism a challenge uses); until now the rematch
+   * button was the one surface that never sent one, so a retry after a lost
+   * response — or a "Play again" tapped on the card and on the hub sheet for
+   * the same finished game — landed as two invites in the same chat. The key
+   * is minted on the first press of an attempt and DROPPED once the invite
+   * exists, which is what keeps the replay from becoming a cage: a later,
+   * deliberate rematch of the same finished game starts a new game rather
+   * than being handed the old one back.
+   */
+  const rematchKey = useRef<{ gameId: string; key: string } | null>(null);
   const proposeRematch = () => {
     if (!view) return;
+    if (rematchKey.current?.gameId !== view.id) {
+      rematchKey.current = { gameId: view.id, key: crypto.randomUUID() };
+    }
+    const clientKey = rematchKey.current.key;
     rematch.mutate(
-      { gameId: view.id },
+      { gameId: view.id, clientKey },
       {
+        onSuccess: () => {
+          if (rematchKey.current?.gameId === view.id) rematchKey.current = null;
+        },
         onError: (err) => {
           toast.error(err instanceof Error ? err.message : "Couldn't propose a rematch");
         },
@@ -180,11 +292,25 @@ export function useGameActions(view: GameView | undefined) {
     view.status === "active" &&
     view.yourSeat !== null &&
     view.turnSeat === view.yourSeat &&
-    pendingCell === null &&
+    pending === null &&
     !move.isPending;
 
   const invited = view?.status === "invited";
   const isInvitee = invited && view !== undefined && view.createdBySeat !== view.yourSeat;
 
-  return { respond, move, rematch, resign, pendingCell, play, answer, proposeRematch, giveUp, playable, isInvitee };
+  return {
+    respond,
+    move,
+    rematch,
+    resign,
+    pendingCell: pending?.cell ?? null,
+    pendingColumn: pending?.column ?? null,
+    play,
+    playColumn,
+    answer,
+    proposeRematch,
+    giveUp,
+    playable,
+    isInvitee,
+  };
 }

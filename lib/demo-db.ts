@@ -7,6 +7,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import * as schema from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
+import { connect4 } from "@/lib/games/connect4";
 import { ticTacToe } from "@/lib/games/tictactoe";
 import { GAME_INVITE_TTL_MS } from "@/lib/games/types";
 
@@ -258,10 +259,13 @@ export async function bootstrapDemo(): Promise<unknown> {
   }
 
   // ── Games seed ─────────────────────────────────────────────────────────────
-  // One pending invite and one finished game, so both halves of the hub and
-  // both card faces are on screen the moment the demo boots: mira challenged
-  // `demo` two minutes ago (Accept/Decline waiting in her chat), and `demo`
-  // beat kenji on the diagonal three hours ago (result + Play again in his).
+  // Three games, one per card state the UI has to survive: a pending invite
+  // (mira challenged `demo` two minutes ago — Accept/Decline waiting in her
+  // chat), a live Connect 4 where it is `demo`'s drop (theo, in his chat — the
+  // board is playable the moment the demo boots), and a finished game (`demo`
+  // beat kenji on the diagonal three hours ago — result + Play again in his).
+  // The three together also make the hub show every section: Playing, Awaiting
+  // and History, in two kinds.
   //
   // The finished state is PLAYED through the real engine rather than written as
   // JSON: seeded rows come out byte-identical to what live games produce, and
@@ -270,11 +274,14 @@ export async function bootstrapDemo(): Promise<unknown> {
   // file's own header owns that sin); the wire boundary in production code is
   // toWire/fromWire in lib/games/queries.ts.
   {
-    const card = (gameId: string) => ({
+    const card = (
+      gameId: string,
+      engine: { kind: string; label: string; icon: string } = ticTacToe
+    ) => ({
       type: "game",
       content: null,
       metadata: {
-        game: { id: gameId, kind: ticTacToe.kind, label: ticTacToe.label, icon: ticTacToe.icon },
+        game: { id: gameId, kind: engine.kind, label: engine.label, icon: engine.icon },
       },
     });
 
@@ -362,6 +369,59 @@ export async function bootstrapDemo(): Promise<unknown> {
       .update(schema.chats)
       .set({ lastMessageAt: createdTs })
       .where(eq(schema.chats.id, kenjiChat));
+
+    // 3) Live Connect 4: theo → demo, ten minutes back, demo to drop. Five
+    //    moves played through the engine (an odd count, so the turn lands on
+    //    seat 1 — the demo user) and chosen so nobody is one drop from winning:
+    //    the board is a real mid-game position, not a puzzle with an answer.
+    const theoId = ids.get("theo")!;
+    const theoChat = chatIds.get("theo")!;
+    const activeId = randomUUID();
+    let c4 = connect4.initialState();
+    for (const [seat, column] of [
+      [0, 3],
+      [1, 4],
+      [0, 4],
+      [1, 2],
+      [0, 3],
+    ] as [0 | 1, number][]) {
+      const played = connect4.applyMove(c4, { column }, seat);
+      if (!played.ok) throw new Error(`demo game seed played an illegal drop (${column})`);
+      c4 = played.state;
+    }
+    const activeCreatedTs = new Date(now - 10 * 60_000);
+    const activeStartedTs = new Date(now - 9 * 60_000); // accepted a minute in
+    const activeUpdatedTs = new Date(now - 2 * 60_000); // theo's last drop
+    const [activeMsg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: theoChat, senderId: theoId, createdAt: activeCreatedTs, ...card(activeId, connect4) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: activeId,
+      chatId: theoChat,
+      kind: connect4.kind,
+      status: "active",
+      state: c4 as any,
+      moveCount: c4.moves.length,
+      createdBy: theoId,
+      turnUserId: demoId,
+      winnerUserId: null,
+      challengeMessageId: activeMsg.id,
+      expiresAt: null,
+      startedAt: activeStartedTs,
+      finishedAt: null,
+      createdAt: activeCreatedTs,
+      updatedAt: activeUpdatedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: activeId, userId: theoId, seat: 0 },
+      { gameId: activeId, userId: demoId, seat: 1 },
+    ]);
+    // Theo's only line is 3 h old, so the card (10 min) previews in his chat.
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: activeCreatedTs })
+      .where(eq(schema.chats.id, theoChat));
   }
 
   // ── Music catalog seed ────────────────────────────────────────────────────

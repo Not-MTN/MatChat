@@ -28,20 +28,29 @@ routes / one CAS everything else rides. See
 [`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the design and
 [8-Ball Pool](#8-ball-pool) below for what the rules layer actually decides.
 
+**Implemented:** Hokm (`hokm`). Hokm is a four-player partnership trick-taking
+card game: seats 0 and 2 form one team, seats 1 and 3 the other. The hakem
+chooses trump after the first five cards, players must follow suit, and the
+team taking seven tricks wins the hand (a sweep scores two); first to seven
+points wins. Match creation provisions a four-person group chat and four game
+seats.
+
 **Still deferred:** Chess, and any game after it. The engine contract is ready
 for one — the work is a rules module and a board, not infrastructure.
 
 **Still excluded** (deliberately, not merely unbuilt):
 
-- Group games, secret-chat games, channel games — a game is two people in
-  their DM.
+- Secret-chat games and channel games — Hokm is the exception to the DM
+  model: it creates a regular four-person group chat for its match.
 - Matchmaking, lobbies, "playing now", finding opponents: you challenge
   someone you are already talking to.
 - Ratings, Elo, XP, leaderboards, rankings, achievements. There is no
   scoreboard in this app, and each of these adds a write path plus a ranking
   to keep honest on a free tier.
-- Hidden-information games (Battleship, card games): the state is one jsonb
-  column both players read, so there is nowhere to keep a secret.
+- Hidden-information games (Battleship): Hokm is the supported exception;
+  its server snapshot keeps all cards authoritative while each game view masks
+  every hand except the viewer's. More elaborate hidden-information games are
+  outside this MVP.
 - Per-second realtime games that require frame-by-frame server updates: the
   No-Polling Rule forbids per-tick requests and per-frame SSE frames. Games
   whose physical simulation can be resolved in ONE server-side shot (like
@@ -58,7 +67,7 @@ for one — the work is a rules module and a board, not infrastructure.
 | Piece | Where | Rule |
 | --- | --- | --- |
 | Sessions | `games` | One row per game: `kind`, `status`, `state` (jsonb), `move_count` (the CAS token), seat pointers (`turn_user_id`, `winner_user_id`), `created_by` (the accept-authority), lifecycle stamps. **The state contains the move history** — there is no `game_moves` table. |
-| Seats | `game_players` | `(game_id, user_id)` primary key + `seat` (0/1). Membership IS authorization: every read joins through this table, and a game you are not in is indistinguishable from a game that does not exist (both answer 404). |
+| Seats | `game_players` | `(game_id, user_id)` primary key + `seat` (0–3). Membership IS authorization: every read joins through this table, and a game you are not in is indistinguishable from a game that does not exist (both answer 404). |
 
 Why no move table: a finished tic-tac-toe state is ~150 bytes, and a *full*
 Connect 4 board — 42 drops, the worst case — is 245. Splitting moves into rows

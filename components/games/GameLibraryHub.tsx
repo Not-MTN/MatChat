@@ -212,7 +212,7 @@ export function GameLibraryHub({
                           {kindIcon(kind)}
                         </div>
                         <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/70">
-                          1v1
+                          {kind === "hokm" ? "4 players" : "1v1"}
                         </span>
                       </div>
                       <h3 className="mt-3 text-[16px] font-bold text-white">
@@ -354,6 +354,10 @@ const KIND_META: Record<
   eightball: {
     blurb: "Sink your group, sink the 8. Drag to aim, let physics do the rest.",
     glow: "bg-emerald-500",
+  },
+  hokm: {
+    blurb: "A four-player Persian trick-taking classic. Choose trump, follow suit, win seven.",
+    glow: "bg-amber-500",
   },
 };
 
@@ -566,6 +570,7 @@ function NewGameBody({
   const chatsQuery = useChats();
   const challenge = useGameChallenge();
   const [peerQuery, setPeerQuery] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
 
   const opponents = useMemo(() => {
     const chats = chatsQuery.data ?? [];
@@ -588,10 +593,10 @@ function NewGameBody({
   }, [chatsQuery.data, peerQuery]);
 
   const start = async (opponentId: string) => {
+    const opponentIds = kind === "hokm" ? [...selected, opponentId].filter((id, i, all) => all.indexOf(id) === i) : [];
+    if (kind === "hokm" && opponentIds.length !== 3) { toast("Choose three players for Hokm."); return; }
     try {
-      // createGameChallenge already find-or-creates the direct chat server-side
-      // (see lib/games/queries.ts — findDirectChat + createDirectChat).
-      const res = await challenge.mutateAsync({ opponentId, kind });
+      const res = await challenge.mutateAsync(kind === "hokm" ? { opponentIds, kind } : { opponentId, kind });
       toast.success("Challenge sent!");
       window.dispatchEvent(
         new CustomEvent("matchat:open-chat", { detail: { chatId: res.chatId } })
@@ -613,6 +618,8 @@ function NewGameBody({
           </p>
         </div>
       </div>
+
+      {kind === "hokm" && <p className="text-center text-xs font-semibold text-accent">{selected.length}/3 selected</p>}
 
       <input
         type="text"
@@ -645,8 +652,8 @@ function NewGameBody({
                   key={c.id}
                   type="button"
                   disabled={challenge.isPending}
-                  onClick={() => start(peer.id)}
-                  className="flex items-center gap-3 rounded-lg px-2 py-2 text-start transition-colors hover:bg-hover disabled:opacity-50"
+                  onClick={() => kind === "hokm" ? setSelected((current) => current.includes(peer.id) ? current.filter((id) => id !== peer.id) : current.length < 3 ? [...current, peer.id] : current) : start(peer.id)}
+                  className={`flex items-center gap-3 rounded-lg px-2 py-2 text-start transition-colors hover:bg-hover disabled:opacity-50 ${selected.includes(peer.id) ? "bg-accent/10" : ""}`}
                 >
                   <span className="grid h-10 w-10 place-items-center rounded-full bg-inset text-[13px] font-bold uppercase text-mist">
                     {name.slice(0, 1)}
@@ -666,6 +673,17 @@ function NewGameBody({
           </div>
         )}
       </div>
+
+      {kind === "hokm" && (
+        <button
+          type="button"
+          disabled={selected.length !== 3 || challenge.isPending}
+          onClick={() => void start(selected[2])}
+          className="mt-2 rounded-lg bg-accent px-3 py-2 text-[13px] font-semibold text-white disabled:opacity-40"
+        >
+          {challenge.isPending ? "Creating match…" : "Start four-player Hokm"}
+        </button>
+      )}
 
       <button
         type="button"

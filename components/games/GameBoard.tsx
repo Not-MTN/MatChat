@@ -4,6 +4,7 @@ import type { GameView } from "@/lib/games/client";
 import { Connect4Board } from "./Connect4Board";
 import { EightBallBoard } from "./EightBallBoard";
 import { TicTacToeBoard } from "./TicTacToeBoard";
+import { HokmBoard } from "./HokmBoard";
 import { c4FromState, ebFromState, tttFromState, useGameActions } from "./game-ui";
 
 /**
@@ -63,6 +64,10 @@ export function GameBoard({
         size={size}
       />
     );
+  }
+
+  if (view.kind === "hokm") {
+    return <HokmBoard state={view.state} yourSeat={view.yourSeat} turnSeat={view.turnSeat} players={view.players} playable={actions.playable} onMove={actions.playHokm as (move: Record<string, unknown>) => void} size={size} />;
   }
 
   if (view.kind === "eightball") {

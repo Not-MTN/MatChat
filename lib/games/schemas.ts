@@ -19,7 +19,9 @@ import { GAME_KINDS } from "@/lib/games";
 const gameKindEnum = z.enum(GAME_KINDS as unknown as [string, ...string[]]);
 
 export const gameChallengeSchema = z.object({
-  opponentId: z.uuid("opponentId must be a valid user id"),
+  opponentId: z.uuid("opponentId must be a valid user id").optional(),
+  /** Hokm is a four-seat partnership game; the other games remain 1v1. */
+  opponentIds: z.array(z.uuid()).min(1).max(3).optional(),
   kind: gameKindEnum,
   /**
    * Idempotency key for ONE challenge attempt (the messages.client_key

@@ -39,12 +39,15 @@ export const GAME_STALE_ABANDON_MS = 30 * 24 * 60 * 60 * 1000;
 export const GAME_STATE_VERSION = 1;
 
 /** Games are two-player in the MVP; `game_players.seat` keeps N possible. */
-export const GAME_MAX_PLAYERS = 2;
+/** Maximum seats supported by the largest game in the library (Hokm). */
+export const GAME_MAX_PLAYERS = 4;
+
+/** Two-player games still use seats 0 and 1; Hokm uses all four. */
 
 /* ── Core vocabulary ─────────────────────────────────────────────────────── */
 
 /** An engine's player identity. Routes translate user ids; engines never see one. */
-export type Seat = 0 | 1;
+export type Seat = 0 | 1 | 2 | 3;
 
 /**
  * The registry's keys. Adding a game adds one literal here, one engine module,
@@ -54,7 +57,7 @@ export type Seat = 0 | 1;
  * literals below are the only kinds the server can be asked for, and both come
  * from the same registry the routes, hub and cards read.
  */
-export type GameKind = "tictactoe" | "connect4" | "eightball";
+export type GameKind = "tictactoe" | "connect4" | "eightball" | "hokm";
 
 /** Lifecycle of a session. Every arrow is one conditional UPDATE (CAS). */
 export type GameStatus =
@@ -96,6 +99,11 @@ export interface StateEnvelope {
 /** The other seat. Kept a function so `1 - seat` never appears inline again. */
 export function otherSeat(seat: Seat): Seat {
   return seat === 0 ? 1 : 0;
+}
+
+/** Seats in turn order for party games. */
+export function nextSeat(seat: Seat, count = GAME_MAX_PLAYERS): Seat {
+  return ((seat + 1) % count) as Seat;
 }
 
 /* ── The engine interface ────────────────────────────────────────────────── */

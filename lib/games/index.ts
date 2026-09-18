@@ -1,6 +1,7 @@
 import { connect4 } from "./connect4";
 import { eightBall } from "./eightball";
 import { ticTacToe } from "./tictactoe";
+import { hokm } from "./hokm";
 import type { AnyGameEngine, GameKind } from "./types";
 
 /**
@@ -22,6 +23,7 @@ export const ENGINES: Record<GameKind, AnyGameEngine> = {
   tictactoe: ticTacToe,
   connect4,
   eightball: eightBall,
+  hokm,
 };
 
 /**

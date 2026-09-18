@@ -14020,7 +14020,7 @@ async function main() {
     // Constants and budget.
     check(GAME_INVITE_TTL_MS === 7 * 24 * 3600 * 1000, "the invite TTL is 7 days");
     check(GAME_STALE_ABANDON_MS === 30 * 24 * 3600 * 1000, "the stale horizon is 30 days");
-    check(GAME_MAX_PLAYERS === 2 && otherSeat(0) === 1 && otherSeat(1) === 0, "two seats, and otherSeat is the whole seat algebra the infrastructure needs");
+    check(GAME_MAX_PLAYERS === 4 && otherSeat(0) === 1 && otherSeat(1) === 0, "four seats support Hokm while the two-player seat helper remains stable");
     check(JSON.stringify(drawn).length <= ticTacToe.maxStateBytes, "the largest legal state fits the engine's byte ceiling — the ceiling catches forgeries and bugs, not play");
   }
 

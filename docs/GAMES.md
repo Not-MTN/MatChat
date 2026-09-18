@@ -28,12 +28,22 @@ routes / one CAS everything else rides. See
 [`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the design and
 [8-Ball Pool](#8-ball-pool) below for what the rules layer actually decides.
 
-**Implemented:** Hokm (`hokm`). Hokm is a four-player partnership trick-taking
-card game: seats 0 and 2 form one team, seats 1 and 3 the other. The hakem
-chooses trump after the first five cards, players must follow suit, and the
-team taking seven tricks wins the hand (a sweep scores two); first to seven
-points wins. Match creation provisions a four-person group chat and four game
-seats.
+**Implemented:** Hokm (`hokm`, `hokm2`). Iran's national trick-taking game, in
+both its published forms, from one rules module and one board:
+
+- **Four players** (`hokm`) — two partnerships, seats 0+2 against 1+3. The hâkem
+  is chosen by flipping cards until an Ace shows, names trump from their first
+  five cards, and leads. The first team to seven tricks takes the hand: one
+  point, two for a **kot** (a clean 7–0 sweep by the hâkem's side), three for
+  **hâkem koti** (the same sweep against the hâkem). First to seven points wins.
+  A four-player match provisions a four-person group chat and four seats.
+- **Two players** (`hokm2`) — five cards each, the hâkem names trump, both
+  discard (three and two), and the two alternate drawing from a 42-card stock:
+  look at the top card and keep it, or throw it and take the next one
+  compulsorily. Thirteen cards, thirteen tricks, the same kot scoring.
+
+See [Hokm](#hokm) for the rules as implemented, the three deliberate
+adaptations, and what a deal has to do with replay.
 
 **Implemented:** Chess (`chess`). The fifth kind and the first whose rules are
 a body of law: castling rights, en passant, promotion, check, mate, stalemate
@@ -56,10 +66,11 @@ infrastructure.
 - Ratings, Elo, XP, leaderboards, rankings, achievements. There is no
   scoreboard in this app, and each of these adds a write path plus a ranking
   to keep honest on a free tier.
-- Hidden-information games (Battleship): Hokm is the supported exception;
-  its server snapshot keeps all cards authoritative while each game view masks
-  every hand except the viewer's. More elaborate hidden-information games are
-  outside this MVP.
+- Hidden-information games (Battleship): Hokm is the supported exception. Its
+  server snapshot keeps all cards authoritative while the ENGINE's own `redact`
+  hook decides what a viewer may see — their hand, the count of everybody
+  else's, and (in the duel) the single card on offer to whoever is drawing.
+  More elaborate hidden-information games are outside this MVP.
 - Per-second realtime games that require frame-by-frame server updates: the
   No-Polling Rule forbids per-tick requests and per-frame SSE frames. Games
   whose physical simulation can be resolved in ONE server-side shot (like
@@ -258,6 +269,87 @@ six short envelopes, no asset pipeline, mute switch persisted, and the switch
 is read through `useSyncExternalStore` so a stored preference cannot hydrate a
 different icon than the one the server painted.
 
+## Hokm
+
+One rules module (`lib/games/hokm.ts`) exporting two engines — `hokm` for the
+four-player partnership game and `hokm2` for the duel — because they share the
+deck, the trick rules and the kot scoring, and two registries for one game
+would be two chances to drift. One board (`components/games/HokmBoard.tsx`)
+draws both, seating four or two from what the state says.
+
+### The rules, as implemented
+
+Following the published game (pagat.com/whist/hokm.html, which the other
+write-ups restate):
+
+- **Rank** A K Q J 10 9 8 7 6 5 4 3 2 in every suit. Trump is called each hand.
+- **Hâkem.** Cards are flipped one at a time around the table until an Ace
+  shows; that player commands the hand. The hâkem looks at their first five
+  cards ONLY — the others pick theirs up after the suit is named — and calls
+  trump. Everybody is then dealt up to thirteen (in packets of four).
+- **Play.** The hâkem leads. Follow suit if you can; otherwise anything,
+  including a trump. The highest trump takes the trick, or the highest card of
+  the suit led if no trump was played — a discard can never win. The winner
+  leads next.
+- **The hand** goes to the first side to seven tricks: 1 point, **2 for kot**
+  (the hâkem's side takes the first seven while the others take none), **3 for
+  hâkem koti** (the same sweep against the hâkem). 7–6 is a plain hand: all
+  thirteen tricks are simply played.
+- **The match** goes to seven points. If the hâkem's side wins the hand, the
+  hâkem keeps the rank and the same dealer deals; if it loses, the hâkem deals
+  next and the rank passes to the player on the hâkem's RIGHT.
+- **The duel** deals five each from a 52-card deck. The hâkem calls trump, then
+  discards three; the defender discards two. The hâkem then draws from the
+  42-card stock, alternating: look at the top card and keep it (the next one
+  goes face down to the pile) or throw it and take the next, which is
+  compulsory. 21 draws later both hold thirteen, the hâkem leads, and the same
+  scoring applies — with the hâkem keeping the rank only by winning.
+
+### Three deliberate adaptations
+
+1. **Partnerships are fixed by seat.** At a table, the second Ace names the
+   hâkem's partner and players physically move so partners sit opposite. A seat
+   here is a user id assigned when the invite was sent, so 0+2 against 1+3 holds
+   for the whole match and the Ace flip chooses only the first hâkem — the
+   rotation rules then move the rank around, which is what an online table does.
+2. **The flipped cards go back.** The Ace hunt reads the top of the deck; real
+   players gather and reshuffle before dealing, and so does the engine, so every
+   hand is dealt from a full fifty-two.
+3. **The draw is one decision, not two moves.** The published game makes you
+   gamble on the top card before seeing the second one, and that gamble is the
+   point of the phase — so the engine shows ONE card, "pass" is irrevocable, and
+   what the second card was comes back in `lastReveal` so the board can say what
+   you missed without spending a turn on a choice that was never there.
+
+### Dealing, hiding, and replay
+
+A deal has to come from somewhere. `initialState()` mints a seed and STORES it,
+and every later hand derives its seed from that one — so the server's snapshot
+plus `moves` replays a match byte for byte (verify §60 soaks 24 matches and
+replays each). What this replaced was one fixed shuffle rotated by the hand
+number, which dealt the same first hand to every Hokm game ever created.
+
+Dealing is not a security boundary; `redact` is. Hands, the undealt stock, the
+card on offer and the discard pile never reach another viewer — only the
+public table information does: how many cards each seat holds, how thick the
+stock is, how many have gone to the pile.
+
+### What the rules exposed in the infrastructure
+
+Three places assumed a fact Hokm does not share, and a hâkem who is not seat 0
+turns each of them into a broken game. All three now ask the engine:
+
+- **Accept** wrote `turn_user_id` for seat 0, while the engine was waiting for
+  the hâkem. The result was a row nobody could move: seat 0's moves refused by
+  the engine, everybody else's by the CAS. Accept now reads `seatOf` on the
+  opening position.
+- **Rematch** swapped seats with `seat === 0 ? 1 : 0`, which sends seats 2 and
+  3 to seat 0 as well on a four-seat table — three players, one chair. Seats
+  now rotate by the number of players.
+- **Resign** crowned `ctx.opponent`, and on a four-seat table the "other
+  player" can be your own PARTNER. A concession is now awarded by side, through
+  the engine's `sideOf`.
+
 ## Chess
 
 The fifth kind, and the first whose rules are a body of law rather than a
@@ -385,7 +477,20 @@ magnitude larger than the other four put together — arrived in the same four:
 
 1. One literal in `GameKind` (`lib/games/types.ts`).
 2. One engine module beside `tictactoe.ts` and `connect4.ts` —
-   `initialState`, strict `moveSchema`, pure `applyMove`, `maxStateBytes`.
+   `initialState`, strict `moveSchema`, pure `applyMove`, `maxStateBytes`, plus
+   three OPTIONAL declarations that keep kind knowledge out of the queries
+   layer:
+   - `seats` — how many chairs the game fills (2 by default). This is what a
+     challenge counts opponents against and what a view hydrates players for.
+   - `redact(state, viewer)` — shape the stored state for one viewer. Only
+     hidden-information kinds have one; the queries layer calls it instead of
+     naming a kind to blank a field.
+   - `sideOf(state, seat)` — which side a seat plays for, for the games where
+     seats share one (Hokm's partnerships). Infrastructure needs it for exactly
+     one question: when somebody concedes a team game, who won?
+   `initialState(seed?)` takes an optional seed for the kinds that deal: the
+   server passes none, the engine mints one and KEEPS IT IN THE STATE, which is
+   what makes `moves` replayable over a deal nobody can re-derive.
 3. One line in `ENGINES`.
 4. One board component, plus one branch in `components/games/GameBoard.tsx` —
    the single dispatcher, and the only file that names either board. (The card
@@ -403,13 +508,14 @@ Direct chats only. A game is a session between exactly two people anchored to
 their conversation: groups, channels and secret chats get no attach-menu entry
 and the server refuses the challenge (a menu item that always fails is worse
 than an absent one — the poll rule). The approved roadmap is Tic-Tac-Toe ✅ →
-Connect 4 ✅ → 8-Ball Pool ✅ → Hokm ✅ → Chess ✅. A game qualifies
+Connect 4 ✅ → 8-Ball Pool ✅ → Hokm ✅ (four-player and two-player) → Chess ✅.
+A game qualifies
 if it fits the one-mutation-per-move model with no per-frame server traffic;
 see [`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the worked example.
 
 ## Demo and verification
 
-Demo mode seeds five games, one per card state and one per kind: a pending
+Demo mode seeds six games, one per card state and one per kind: a pending
 tic-tac-toe invite (Mira → you, Accept/Decline live in her chat), a live
 Connect 4 where it is your drop (Theo, in his chat — the board is playable the
 moment the demo boots), a live 8-ball game where it is your shot (Lina, in her

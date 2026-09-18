@@ -57,7 +57,7 @@ export type Seat = 0 | 1 | 2 | 3;
  * literals below are the only kinds the server can be asked for, and both come
  * from the same registry the routes, hub and cards read.
  */
-export type GameKind = "tictactoe" | "connect4" | "eightball" | "hokm" | "chess";
+export type GameKind = "tictactoe" | "connect4" | "eightball" | "hokm" | "hokm2" | "chess";
 
 /** Lifecycle of a session. Every arrow is one conditional UPDATE (CAS). */
 export type GameStatus =
@@ -168,13 +168,49 @@ export interface GameEngine<S extends StateEnvelope = StateEnvelope, M = unknown
    */
   readonly maxStateBytes: number;
   /**
-   * The opening position. Seat 0 moves first — for EVERY kind — so "who starts"
-   * is a seat-assignment fact (challenger takes seat 0; a rematch swaps the
-   * seats) rather than an engine parameter.
+   * The opening position. Seat 0 moves first in every kind whose opening
+   * position has no first player of its own, so "who starts" is normally a
+   * seat-assignment fact (challenger takes seat 0; a rematch rotates the
+   * seats) rather than an engine parameter. An engine that DEALS may open on
+   * another seat — Hokm's hâkem is chosen by flipping for an Ace — and
+   * `seatOf(initialState())` is the authority the accept path reads.
+   *
+   * `seed` is for the kinds that deal: a game with hidden information has to get
+   * its randomness from somewhere, and an engine that takes a seed can be handed
+   * one to reproduce a position exactly. The server calls this with no argument,
+   * so the engine mints its own seed and KEEPS IT IN THE STATE — which is what
+   * makes `moves` replayable over a deal nobody can re-derive.
    */
-  initialState(): S;
+  initialState(seed?: number): S;
+  /**
+   * How many seats the game fills. Two is the default and stays implicit for
+   * the 1v1 kinds; Hokm's four-player table says 4. This is the registry's
+   * answer to "how many opponents must a challenge name?" and "how many seats
+   * does a view have to hydrate?" — so the queries layer sizes a party without
+   * ever naming a kind.
+   */
+  readonly seats?: number;
   /** Whose turn it is; null once `result` is set. */
   seatOf(state: S): Seat | null;
+  /**
+   * Shape the stored state for ONE viewer, or for nobody at all (null). Games
+   * of perfect information omit it; games with hidden information return a copy
+   * with everybody else's private material removed. The server keeps the
+   * unredacted state and applies moves against it — this only decides what
+   * leaves the process. It is a hook on the engine rather than a branch in the
+   * queries layer because WHICH fields are private is kind knowledge, and the
+   * alternative was the queries layer naming Hokm to blank `hands`.
+   */
+  redact?(state: S, viewer: Seat | null): S;
+  /**
+   * Which SIDE a seat plays for, in the games where seats share one — Hokm's
+   * partnerships, seats 0+2 against 1+3. Absent for every game where a seat IS
+   * a side, which is all the others. Infrastructure reads it for the one
+   * question it cannot answer alone: when somebody concedes a team game, WHO
+   * won? Naming a partnership here would put a kind's rules in the queries
+   * layer; asking the engine keeps them where they belong.
+   */
+  sideOf?(state: S, seat: Seat): number;
   /**
    * Decide legality and produce the successor in one pure call. `seat` is the
    * mover as the ROUTE established it (from game_players, never from the

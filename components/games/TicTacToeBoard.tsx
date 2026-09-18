@@ -16,12 +16,25 @@ import type { Seat } from "@/lib/games/types";
  * reads as sketched in the chat rather than as a spreadsheet widget.
  *
  * ── ORIENTATION ─────────────────────────────────────────────────────────────
- * The viewer's own row is always the bottom row: seat 1 sees the ROWS reversed
- * with columns kept — the board tips toward you, it does not mirror. Cells keep
- * their server indices (the wire never renumbers) — only the paint order
- * changes, so a move is `{ cell }` in one coordinate system everywhere. Every
- * derived mapping (paint order, aria coordinates, the winning stroke) MUST use
- * this same row-reversal, or the finishing line lands on the wrong triple.
+ * ONE orientation, for both seats. Tic-tac-toe has no sides: the grid is
+ * symmetric under a 180° turn AND under a row flip, so "your row at the bottom"
+ * buys nothing a chess board's flip does — it only makes the same position look
+ * different to the two people playing it, which is how a shared screen becomes
+ * an argument. Cell 0 is the top-left cell for everybody, the aria coordinates
+ * say the same row and column to both seats, and the winning stroke is the same
+ * path from both seats. The wire never renumbers anything either: a move is
+ * `{ cell }` in one coordinate system, start to finish.
+ *
+ * ── WHY THE DRAW IS CSS AND NOT SMIL ────────────────────────────────────────
+ * The marks used to sit at `stroke-dashoffset="1"` as their BASE attribute and
+ * relied on an inline `<animate>` to bring them to 0. SMIL in an SVG that React
+ * inserts after the document loaded does not reliably start, so a mark that
+ * never animated was a mark that never appeared: an empty-looking board with a
+ * server that insisted the cell was taken. The dash offset is now 0 at rest —
+ * visible with no CSS at all — and the sketch-in is a keyframe that runs FROM
+ * the hidden state with `fill-mode: backwards` (.ttt-mark in globals.css). An
+ * animation that never runs leaves the mark on screen, which is the only safe
+ * direction to fail in.
  *
  * ── ONE SOURCE OF TRUTH ─────────────────────────────────────────────────────
  * This component has no rules in it. Which cells are tappable is `playable`
@@ -38,40 +51,40 @@ const PAD = 6; // stroke overshoot room
 
 function Mark({ value, cell }: { value: 1 | 2; cell: number }) {
   const rot = WOBBLE[cell % WOBBLE.length];
-  // The mark sketches itself in on mount: stroke-dashoffset animated from the
-  // full path length to zero (SMIL, so it needs no CSS and no state — and
-  // jsdom simply ignores it). New marks animate whenever the server view
-  // paints them for the first time; mounted ones never re-run.
+  /**
+   * Both marks share one stroke recipe: `pathLength={1}` normalizes the path so
+   * `stroke-dasharray="1"` is exactly one path-length of dash, and the CSS
+   * (.ttt-mark) animates the offset from 1 → 0 once, on mount. The BASE
+   * `stroke-dashoffset` is 0 — fully drawn — so a browser that ignores the
+   * animation, a stylesheet that never loaded, or a screen reader's plain DOM
+   * all still see the mark. Only the animation starts hidden.
+   *
+   * `ttt-mark-late` staggers the X's second stroke behind the first, so the two
+   * read as one pen moving rather than as a stamp.
+   */
+  const stroke = {
+    className: "stroke-current ttt-mark",
+    strokeWidth: 5,
+    strokeLinecap: "round" as const,
+    fill: "none",
+    pathLength: 1,
+    strokeDasharray: "1",
+    strokeDashoffset: 0,
+  };
   if (value === 1) {
     // X — seat 0. Two strokes, each a touch longer than the cell's inner box,
     // crossing slightly off-center so it reads as drawn rather than typeset.
-    // The second stroke follows the first like a pen: 0.05s + ~0.13s apart.
     return (
       <g transform={`rotate(${rot} ${CELL / 2} ${CELL / 2})`}>
         <path
           d={`M ${PAD + 6} ${PAD + 4} L ${CELL - PAD - 4} ${CELL - PAD - 6}`}
-          className="stroke-current"
-          strokeWidth={5}
-          strokeLinecap="round"
-          fill="none"
-          pathLength={1}
-          strokeDasharray="1"
-          strokeDashoffset="1"
-        >
-          <animate attributeName="strokeDashoffset" from="1" to="0" dur="0.14s" begin="0.02s" fill="freeze" calcMode="spline" keySplines="0.4 0 0.2 1" />
-        </path>
+          {...stroke}
+        />
         <path
           d={`M ${CELL - PAD - 5} ${PAD + 6} L ${PAD + 5} ${CELL - PAD - 4}`}
-          className="stroke-current"
-          strokeWidth={5}
-          strokeLinecap="round"
-          fill="none"
-          pathLength={1}
-          strokeDasharray="1"
-          strokeDashoffset="1"
-        >
-          <animate attributeName="strokeDashoffset" from="1" to="0" dur="0.14s" begin="0.15s" fill="freeze" calcMode="spline" keySplines="0.4 0 0.2 1" />
-        </path>
+          {...stroke}
+          className="stroke-current ttt-mark ttt-mark-late"
+        />
       </g>
     );
   }
@@ -82,16 +95,9 @@ function Mark({ value, cell }: { value: 1 | 2; cell: number }) {
       <path
         d={`M ${CELL / 2 + 14} ${PAD + 12}
             A 17 17 0 1 0 ${CELL / 2 + 17} ${CELL / 2 + 6}`}
-        className="stroke-current"
-        strokeWidth={5}
-        strokeLinecap="round"
-        fill="none"
-        pathLength={1}
-        strokeDasharray="1"
-        strokeDashoffset="1"
-      >
-        <animate attributeName="strokeDashoffset" from="1" to="0" dur="0.22s" begin="0.02s" fill="freeze" calcMode="spline" keySplines="0.4 0 0.2 1" />
-      </path>
+        {...stroke}
+        className="stroke-current ttt-mark ttt-mark-slow"
+      />
     </g>
   );
 }
@@ -118,10 +124,11 @@ export function TicTacToeBoard({
   /** "card" fits inside a bubble; "full" is the hub/board surface size. */
   size?: "card" | "full";
 }) {
-  // Paint order: seat 1 sees the board upside-down-as-usual — own row at the
-  // bottom. The flip is a display mapping; indices stay canonical.
-  const flip = yourSeat === 1;
-  const order = flip ? [6, 7, 8, 3, 4, 5, 0, 1, 2] : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  // One paint order, both seats: cell 0 is always the top-left cell (see the
+  // orientation note above). Nothing here is viewer-relative except the WORDS
+  // a cell is labelled with — "your X" from one seat is "their X" from the
+  // other, and the geometry is identical.
+  const order = [0, 1, 2, 3, 4, 5, 6, 7, 8];
   // "full" fills the sheet up to a comfortable cap instead of a hard 300px:
   // the same board is 358px wide on a phone and 420px on a tablet, and neither
   // has to squint. The SVG scales from its viewBox, so only the box changes.
@@ -176,7 +183,7 @@ export function TicTacToeBoard({
               )}
               <CellButton
                 cell={cell}
-                row={flip ? 2 - Math.floor(cell / 3) : Math.floor(cell / 3)}
+                row={Math.floor(cell / 3)}
                 col={cell % 3}
                 shown={shown}
                 yourSeat={yourSeat}
@@ -203,7 +210,7 @@ export function TicTacToeBoard({
 
         {/* The finishing stroke through the winning triple — drawn last so it
             sits over the marks, in the accent color, with the same wobble. */}
-        {win && win.length === 3 && <WinStroke line={win} flip={flip} />}
+        {win && win.length === 3 && <WinStroke line={win} />}
       </svg>
     </div>
   );
@@ -296,14 +303,10 @@ function CellButton({
   );
 }
 
-function WinStroke({ line, flip }: { line: readonly number[]; flip: boolean }) {
+function WinStroke({ line }: { line: readonly number[] }) {
   const center = (cell: number) => {
-    const row = Math.floor(cell / 3);
-    const col = cell % 3;
-    // The stroke lives in paint coordinates: the same row-reversal the marks
-    // are drawn with, columns untouched.
-    const pr = flip ? 2 - row : row;
-    return { x: col * CELL + CELL / 2, y: pr * CELL + CELL / 2 };
+    // Paint coordinates are canonical coordinates: one board, both seats.
+    return { x: (cell % 3) * CELL + CELL / 2, y: Math.floor(cell / 3) * CELL + CELL / 2 };
   };
   const a = center(line[0]);
   const b = center(line[2]);
@@ -317,7 +320,7 @@ function WinStroke({ line, flip }: { line: readonly number[]; flip: boolean }) {
   return (
     <path
       d={`M ${a.x - ux} ${a.y - uy} L ${b.x + ux} ${b.y + uy}`}
-      className="text-accent stroke-current"
+      className="text-accent stroke-current ttt-win"
       strokeWidth={4}
       strokeLinecap="round"
       fill="none"
@@ -326,11 +329,7 @@ function WinStroke({ line, flip }: { line: readonly number[]; flip: boolean }) {
       data-testid="ttt-win-line"
       pathLength={1}
       strokeDasharray="1"
-      strokeDashoffset="1"
-    >
-      {/* The finishing stroke draws itself through the triple — the punctuation
-          at the end of the game, not just a line that appears. */}
-      <animate attributeName="strokeDashoffset" from="1" to="0" dur="0.3s" begin="0.05s" fill="freeze" calcMode="spline" keySplines="0.3 0 0.2 1" />
-    </path>
+      strokeDashoffset={0}
+    />
   );
 }

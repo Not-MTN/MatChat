@@ -11026,57 +11026,96 @@ async function main() {
   }
 
   // ══ 59. GAME BOARD ORIENTATION ══════════════════════════════════════════════
-  section("59. Game board: one flip, three agreements (paint, aria, winning stroke)");
+  section("59. Game board: one board for both seats, and marks that exist without their animation");
   {
     const { TicTacToeBoard } = await import("../components/games/TicTacToeBoard");
-    // Seat 1 takes the top row (0-1-2); seat 0 holds 3-4. The finishing line is
-    // the viewer-independent triple [0,1,2] — only its PAINT geometry may move.
+    // Seat 1 took the top row. The finishing line is the viewer-independent
+    // triple [0,1,2] — and, since the flip is gone, so is its geometry.
     const board = [2, 2, 2, 1, 1, 0, 0, 0, 0];
     const line = [0, 1, 2];
     const nums = (d: string) => (d.match(/-?\d+(?:\.\d+)?/g) ?? []).map((n) => Math.round(Number(n)));
 
-    // ── straight seat: identity everywhere ──────────────────────────────────
-    {
+    const paint = async (seat: 0 | 1) => {
       const { host } = await render(
-        el(TicTacToeBoard, { board, yourSeat: 0, winningLine: line, playable: false })
+        el(TicTacToeBoard, { board, yourSeat: seat, winningLine: line, playable: false })
       );
-      const cells = [...host.querySelectorAll("[role='gridcell']")].map((g) =>
-        g.getAttribute("aria-label")
-      );
-      check(
-        cells[0] === "Row 1, column 1: their O",
-        "seat 0 paints cell 0 first, labelled by its own coordinates — and by whose mark it is"
-      );
-      const d = host.querySelector("[data-testid='ttt-win-line']")?.getAttribute("d") ?? "";
-      // centers (28,28)→(140,28) with the 10px overshoot: a horizontal stroke.
-      check(
-        nums(d).join(",") === [18, 28, 150, 28].join(","),
-        `seat 0 winning stroke runs through the painted row (got "${d}")`
-      );
-    }
+      const cells = [...host.querySelectorAll("[role='gridcell']")];
+      const drawn = [...host.querySelectorAll("path")];
+      return {
+        host,
+        labels: cells.map((g) => g.getAttribute("aria-label")),
+        // Every stroke's geometry AND its placement — the whole picture.
+        geometry: drawn.map((p) => `${p.getAttribute("transform") ?? ""}|${p.getAttribute("d")}`),
+        offsets: drawn.map((p) => p.getAttribute("stroke-dashoffset")),
+        /** The strokes that sketch themselves in: dasharray === "1". */
+        marked: drawn
+          .filter((p) => p.getAttribute("stroke-dasharray") === "1")
+          .map((p) => ({ cls: p.getAttribute("class") ?? "", offset: p.getAttribute("stroke-dashoffset") })),
+        classes: drawn.map((p) => p.getAttribute("class") ?? ""),
+        stroke: nums(host.querySelector("[data-testid='ttt-win-line']")?.getAttribute("d") ?? "").join(","),
+        animate: host.querySelectorAll("animate").length,
+      };
+    };
 
-    // ── flipped seat: rows reverse, columns stay, stroke follows the paint ──
+    const seat0 = await paint(0);
+    const seat1 = await paint(1);
+
+    // ── ONE board, both seats ───────────────────────────────────────────────
+    check(
+      seat0.labels[0] === "Row 1, column 1: their O" && seat1.labels[0] === "Row 1, column 1: your O",
+      "cell 0 is the top-left cell from BOTH seats — the coordinates agree, only the ownership is relative",
+      `${seat0.labels[0]} vs ${seat1.labels[0]}`
+    );
+    check(
+      seat0.geometry.join("\n") === seat1.geometry.join("\n"),
+      "…and the two seats are handed the same picture: every stroke at the same coordinates",
+      seat0.geometry.length + " paths"
+    );
+    check(
+      seat0.stroke === [18, 28, 150, 28].join(",") && seat0.stroke === seat1.stroke,
+      `the finishing stroke is one viewer-independent path through the top row (got "${seat0.stroke}" / "${seat1.stroke}")`
+    );
+    check(
+      seat0.labels.map((l) => l?.replace(/your|their/, "_")).join("|") ===
+        seat1.labels.map((l) => l?.replace(/your|their/, "_")).join("|"),
+      "the only thing that differs between the two seats' boards is the word 'your' — every coordinate is shared"
+    );
+
+    // ── the marks exist whether or not anything animates ────────────────────
+    check(
+      seat0.animate === 0,
+      "no SMIL <animate> in the board — React inserts this SVG after load, where SMIL does not reliably start",
+      `${seat0.animate} animate elements`
+    );
+    check(
+      seat0.marked.length > 0 && seat0.marked.every((m) => m.offset === "0"),
+      "every drawn-in stroke rests DRAWN: the base dash offset is 0, so a mark needs no animation to be visible",
+      seat0.marked.map((m) => m.offset).join("/")
+    );
+    // Only the strokes that are DRAWN IN carry a dasharray: three O's (one
+    // path each), two X's (two paths each) and the finishing line.
+    const animated = seat0.marked;
+    check(
+      animated.length === 8 && animated.every((m) => /ttt-mark|ttt-win/.test(m.cls)),
+      "…and every drawn-in stroke gets its sketch from a stylesheet class, never from an inline animation attribute",
+      `${animated.length} strokes: ${animated.map((m) => m.cls).join(" / ")}`
+    );
+    check(
+      animated.filter((m) => /ttt-mark-late/.test(m.cls)).length === 2 &&
+        animated.filter((m) => /ttt-mark-slow/.test(m.cls)).length === 3,
+      "the second stroke of each of the two X's is staggered behind its first, and each of the three O's runs longer — a pen, not a stamp",
+      `${animated.filter((m) => /ttt-mark-late/.test(m.cls)).length} late / ${animated.filter((m) => /ttt-mark-slow/.test(m.cls)).length} slow`
+    );
     {
-      const { host } = await render(
-        el(TicTacToeBoard, { board, yourSeat: 1, winningLine: line, playable: false })
-      );
-      const cells = [...host.querySelectorAll("[role='gridcell']")].map((g) =>
-        g.getAttribute("aria-label")
+      const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
+      check(
+        /@keyframes tttDraw\s*{\s*from\s*{\s*stroke-dashoffset:\s*1;?\s*}/.test(css) &&
+          /\.ttt-mark\s*{[^}]*backwards/.test(css),
+        "the keyframe animates FROM the hidden state with fill-mode backwards — an animation that never runs leaves the mark on screen"
       );
       check(
-        cells[0] === "Row 1, column 1: empty",
-        "flipped paint order opens on the far row (cell 6)"
-      );
-      check(
-        cells[6] === "Row 3, column 1: your O",
-        "flipped aria coordinates agree with where cell 0 is painted — and the same cell is theirs from the other seat"
-      );
-      const d = host.querySelector("[data-testid='ttt-win-line']")?.getAttribute("d") ?? "";
-      // flipped centers: cell 0 → (28,140), cell 2 → (140,140) — the stroke
-      // stays on the row the marks were painted to (the viewer's bottom row).
-      check(
-        nums(d).join(",") === [18, 140, 150, 140].join(","),
-        `flipped winning stroke runs through the painted bottom row (got "${d}")`
+        /@media \(prefers-reduced-motion: reduce\)\s*{\s*\.ttt-mark,\s*\.ttt-win\s*{\s*animation: none;/.test(css),
+        "…and reduced motion turns the sketch off without hiding anything"
       );
     }
   }
@@ -11460,28 +11499,42 @@ async function main() {
         /Connect 4/.test(invited.text) && /🔴/.test(invited.text),
         "the card names the game from the message snapshot, before any query answers"
       );
-      // The chat-side game card is now a thin link chip (games moved to Games hub).
-      // Invitees still see quick Accept/Decline inline so invites don't stall;
-      // everything else (board, turn chips, rematches, win rings, finished states)
-      // lives inside the dedicated Games surface.
-      const actionBtns = invited.buttons.filter((b) => b !== "Open");
+      // The chat-side game card is a link chip with a decision row under it:
+      // games live in the Games hub, but an invite must be answerable (and
+      // withdrawable) from the thread that carried it.
+      const actionBtns = invited.buttons.filter((b) => b === "Accept" || b === "Decline");
       check(
-        /Connect 4/.test(invited.text) &&
-          actionBtns.includes("Accept") &&
+        actionBtns.includes("Accept") &&
           actionBtns.includes("Decline") &&
-          /Open/.test(invited.text),
-        "the invited party gets a chip linking to Games with quick Accept/Decline inline",
-        `${invited.status} · ${invited.buttons.join("/")}`
+          !invited.buttons.some((b) => /Cancel/.test(b)),
+        "the invited party gets Accept and Decline — and no way to cancel somebody else's invite",
+        `${invited.status} · ${invited.buttons.join(" | ")}`
       );
+      check(
+        invited.host.querySelectorAll("button button").length === 0 &&
+          !!invited.host.querySelector("[data-testid='game-accept']") &&
+          !!invited.host.querySelector("[data-testid='game-decline']"),
+        "the actions are siblings of the chip's own button, never nested inside it — a button in a button is invalid HTML and reads as one control",
+        `nested=${invited.host.querySelectorAll("button button").length}`
+      );
+      check(
+        /Open|Play/.test(invited.text),
+        "…and the chip itself still opens the Games hub",
+        invited.status
+      );
+
       current = view({ status: "invited", turnSeat: null, yourSeat: 0, createdBySeat: 0 });
       const waiting = await card({});
-      // The chip always has the outer "Open" link; for the challenger there must
-      // be no secondary action buttons (no Accept/Decline).
-      const secondaryButtons = waiting.host.querySelectorAll("button button, button span button");
       check(
-        waiting.status.includes("Waiting") && secondaryButtons.length === 0,
-        "the challenger sees waiting and no accept button — you cannot accept your own invite",
-        `${waiting.status} · ${waiting.buttons.join("/")} · nested=${secondaryButtons.length}`
+        waiting.status.includes("Waiting") &&
+          !!waiting.host.querySelector("[data-testid='game-cancel']") &&
+          !waiting.buttons.some((b) => b === "Accept" || b === "Decline"),
+        "the challenger sees waiting, a way to take the invite back, and no accept button — you cannot accept your own invite, and you should not have to wait out the 7-day TTL",
+        `${waiting.status} · ${waiting.buttons.join(" | ")}`
+      );
+      check(
+        waiting.host.querySelectorAll("button button").length === 0,
+        "…and the cancel row is not nested in the chip either"
       );
     }
 
@@ -11496,9 +11549,24 @@ async function main() {
       current = view(v as any);
       const c = await card({});
       check(
-        !c.host.querySelector("[data-testid='c4-column']") && /Open/.test(c.text),
+        !c.host.querySelector("[data-testid='c4-column']") && /Open|Play/.test(c.text),
         "no inline board — chip links to the Games hub for actual play",
         c.status
+      );
+    }
+
+    // The pill is the one word that says what tapping the chip is for: "Play"
+    // when the move is yours, "Open" otherwise.
+    {
+      current = view({ status: "active", turnSeat: 1, yourSeat: 1 });
+      const mine = await card({});
+      current = view({ status: "active", turnSeat: 0, yourSeat: 1 });
+      const theirs = await card({});
+      check(
+        /Play/.test(mine.host.querySelector("[data-game-status] button > span:last-child")?.textContent ?? "") &&
+          /Open/.test(theirs.host.querySelector("[data-game-status] button > span:last-child")?.textContent ?? ""),
+        "the chip's pill reads Play on your turn and Open on theirs",
+        `${mine.host.querySelector("[data-game-status] button > span:last-child")?.textContent} / ${theirs.host.querySelector("[data-game-status] button > span:last-child")?.textContent}`
       );
     }
 
@@ -13005,7 +13073,393 @@ async function main() {
         "the aria labels come from the canonical square name — the flip never reaches a label"
       );
     }
+
+    // ── motion: a move lands, a capture flashes, a checked king is ringed ──
+    {
+      const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+      const afterMove = fold(["e2e4"]) as unknown as Record<string, unknown>;
+      const moved = await paint({ state: afterMove, yourSeat: 0 });
+      const pawn = moved.host.querySelector("[data-testid='chess-piece'][data-square='36']");
+      check(
+        (pawn?.getAttribute("class") ?? "").includes("chess-piece-land") &&
+          pawn?.getAttribute("style")?.includes("--chess-dx: 0px") === true &&
+          pawn?.getAttribute("style")?.includes("--chess-dy: 80px") === true,
+        "the piece that just moved arrives from the square it left — a slide, drawn as a landing, because a piece keyed by its square has nothing to transition",
+        `${pawn?.getAttribute("class")} / ${pawn?.getAttribute("style")}`
+      );
+      const opening = chess.initialState() as unknown as Record<string, unknown>;
+      const still = await paint({ state: opening, yourSeat: 0 });
+      check(
+        [...still.host.querySelectorAll("[data-testid='chess-piece']")].every(
+          (p) => !(p.getAttribute("class") ?? "").includes("chess-piece-land")
+        ),
+        "…and only that one: nothing else on the board animates"
+      );
+
+      // A capture flashes on the square it happened on, read from the SAN.
+      const capture = fold(["e2e4", "d7d5", "e4d5"]) as unknown as Record<string, unknown>;
+      const took = await paint({ state: capture, yourSeat: 0 });
+      check(
+        [...took.host.querySelectorAll("[data-testid='chess-capture']")].length === 1 &&
+          !still.host.querySelector("[data-testid='chess-capture']"),
+        "a capture flashes once on the square it happened on — and the opening position flashes nothing"
+      );
+      // En passant: the pawn that dies is NOT on the square moved to, so a
+      // flash derived from the position would point at the wrong square.
+      const ep = fold(["e2e4", "a7a6", "e4e5", "d7d5", "e5d6"]) as unknown as Record<string, unknown>;
+      const epBoard = await paint({ state: ep, yourSeat: 0 });
+      const epFlash = epBoard.host.querySelector("[data-testid='chess-capture']");
+      check(
+        !!epFlash && Number(epFlash.parentElement?.getAttribute("data-square")) === sq("d6"),
+        "…and an en-passant capture flashes on d6, where the pawn moved, not on d5 where the pawn died — the SAN, not the position, decides",
+        `square ${epFlash?.parentElement?.getAttribute("data-square")}`
+      );
+
+      // A king in check is ringed, because "check" is useless until you can
+      // find the king.
+      // 3.Qxe5+ — the same live check §65 already pins, reused here for the ring.
+      const checkedState = fold(["e2e4", "e7e5", "d1h5", "b8c6", "h5e5"]);
+      if (checkedState.result !== null) {
+        throw new Error(`harness: the check fixture ended the game (${checkedState.result.reason})`);
+      }
+      const inCheckBoard = await paint({ state: checkedState as unknown as Record<string, unknown>, yourSeat: 1 });
+      const openKing = await paint({ state: opening, yourSeat: 0 });
+      check(
+        !!inCheckBoard.host.querySelector("[data-testid='chess-check']"),
+        "the CHECK badge is up while the king is in check"
+      );
+      check(
+        Number(inCheckBoard.host.querySelector("[data-testid='chess-checked-king']")?.parentElement?.getAttribute("data-square")) ===
+          sq("e8"),
+        "…and the king in danger is ringed, because 'check' is useless until you can find the king",
+        `ring on ${inCheckBoard.host.querySelector("[data-testid='chess-checked-king']")?.parentElement?.getAttribute("data-square")}`
+      );
+      check(
+        !openKing.host.querySelector("[data-testid='chess-checked-king']") && !openKing.host.querySelector("[data-testid='chess-check']"),
+        "…and neither is up in the opening position"
+      );
+      // A finished game stops nagging: mate is a verdict, not a warning.
+      const mateState = fold(["e2e4", "e7e5", "d1h5", "b8c6", "f1c4", "g8f6", "h5f7"]);
+      const mate = await paint({ state: mateState as unknown as Record<string, unknown>, yourSeat: 1 });
+      check(
+        mateState.result?.reason === "checkmate" && !mate.host.querySelector("[data-testid='chess-check']"),
+        "…and once the game is over the badge gives way to the verdict"
+      );
+
+      // Material: counting what is gone, plus whether it matters.
+      const ahead = fold(["e2e4", "d7d5", "e4d5"]) as unknown as Record<string, unknown>;
+      const legend = await paint({ state: ahead, yourSeat: 0, players, size: "full" });
+      check(
+        (legend.host.querySelector("[data-testid='chess-legend']")?.textContent ?? "").includes("+1"),
+        "a side a pawn up is told so — captured pieces say what is gone, the number says whether it matters",
+        legend.host.querySelector("[data-testid='chess-legend']")?.textContent ?? ""
+      );
+
+      // The stylesheet, and the direction it fails in.
+      const css = read("app/globals.css");
+      check(
+        /@keyframes chessPieceLand\s*{\s*from\s*{\s*transform: translate\(var\(--chess-dx/.test(css) &&
+          /\.chess-piece-land\s*{[^}]*backwards/.test(css),
+        "the landing animates FROM the old square with fill-mode backwards, so a board that animates nothing still shows every piece where it belongs"
+      );
+      check(
+        /@media \(prefers-reduced-motion: reduce\)\s*{[^}]*\.chess-piece-land/.test(css),
+        "…and reduced motion switches the board's motion off without moving a piece"
+      );
+    }
   }
+  // ══ 66. HOKM BOARDS ══════════════════════════════════════════════════════════
+  // Two boards, one component. §60 of the verify harness pins the rules; this
+  // pins what a rules test cannot see: that the viewer sits at the bottom of
+  // their own table, that the phases show the right controls to the right
+  // person, and that a tap sends the engine's own move descriptor and nothing
+  // else. Every state here is a REAL engine state put through the engine's own
+  // redaction and the client's own reader — the same three steps a browser sees.
+  section("66. Hokm boards: your seat at the bottom, and one control set per phase");
+  {
+    const { HokmBoard } = await import("../components/games/HokmBoard");
+    const { hokm, hokm2 } = await import("../lib/games/hokm");
+    const { hokmFromState } = await import("../components/games/game-ui");
+    const { GameBoard } = await import("../components/games/GameBoard");
+    type Seat = 0 | 1 | 2 | 3;
+    const C = (suit: number, rank: number) => ({ suit: suit as 0 | 1 | 2 | 3, rank });
+    const four = [0, 1, 2, 3].map((seat) => ({
+      userId: `u-${seat}`,
+      seat,
+      name: ["Ada", "Bo", "Cy", "Dee"][seat]!,
+      displayName: null,
+      username: ["ada", "bo", "cy", "dee"][seat]!,
+      image: null,
+    }));
+    const two = four.slice(0, 2);
+
+    /** A state as the browser receives it: engine → redact → client reader. */
+    const view4 = (state: unknown, seat: number) =>
+      hokmFromState(hokm.redact!(state as never, seat as Seat) as unknown as Record<string, unknown>);
+    const view2 = (state: unknown, seat: number) =>
+      hokmFromState(hokm2.redact!(state as never, seat as Seat) as unknown as Record<string, unknown>);
+
+    const paint = async (props: Record<string, unknown>) => {
+      const sent: Record<string, unknown>[] = [];
+      const { host } = await render(
+        el(HokmBoard, {
+          yourSeat: 0,
+          players: four,
+          turnSeat: 0,
+          playable: true,
+          size: "full",
+          onMove: (move: Record<string, unknown>) => sent.push(move),
+          ...props,
+        })
+      );
+      const click = async (selector: string) => {
+        await act(async () => {
+          host.querySelector(selector)?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        });
+      };
+      return {
+        host,
+        sent,
+        click,
+        text: host.textContent ?? "",
+        seatAt: (place: string) => host.querySelector(`[data-testid='hokm-seat'].hokm-place-${place}`)?.getAttribute("data-seat"),
+        hand: () => [...host.querySelectorAll("[data-testid='hokm-hand'] button")],
+        buttons: () => [...host.querySelectorAll("button")].map((b) => (b.textContent ?? "").trim()),
+      };
+    };
+
+    /* ── the table turns with the viewer ─────────────────────────────────── */
+    {
+      const state = hokm.initialState(4242);
+      for (const seat of [0, 1, 2, 3] as const) {
+        const board = await paint({ game: view4(state, seat), yourSeat: seat, turnSeat: state.hakem, playable: false });
+        check(
+          board.seatAt("bottom") === String(seat) &&
+            board.seatAt("right") === String((seat + 1) % 4) &&
+            board.seatAt("top") === String((seat + 2) % 4) &&
+            board.seatAt("left") === String((seat + 3) % 4),
+          `seat ${seat} sits at the bottom of their own table, with the next to act on their right`,
+          `bottom=${board.seatAt("bottom")} right=${board.seatAt("right")}`
+        );
+      }
+    }
+
+    /* ── the trump call belongs to the hâkem alone ───────────────────────── */
+    {
+      const state = hokm.initialState(1234);
+      const hakem = state.hakem;
+      const caller = await paint({ game: view4(state, hakem), yourSeat: hakem, turnSeat: hakem, playable: true });
+      check(
+        !!caller.host.querySelector("[data-testid='hokm-trump-picker']") &&
+          caller.host.querySelectorAll("[data-testid='hokm-suit']").length === 4,
+        "the hâkem gets a trump picker with four suits, and sees the five cards it is called from"
+      );
+      check(
+        caller.hand().length === 5,
+        "…and the five cards it is called from are on screen, face up — a trump call made blind is not a call",
+        `${caller.hand().length} cards in hand`
+      );
+      await caller.click("[data-testid='hokm-suit'][data-suit='2']");
+      check(
+        JSON.stringify(caller.sent) === JSON.stringify([{ action: "trump", suit: 2 }]),
+        "tapping a suit sends exactly the engine's trump descriptor",
+        JSON.stringify(caller.sent)
+      );
+
+      const watcher = await paint({
+        game: view4(state, (hakem + 1) % 4),
+        yourSeat: (hakem + 1) % 4,
+        turnSeat: hakem,
+        playable: false,
+      });
+      check(
+        !watcher.host.querySelector("[data-testid='hokm-trump-picker']") &&
+          watcher.text.includes("call trump"),
+        "everybody else sees no picker and a line saying whose call they are waiting for",
+        watcher.text.slice(0, 120)
+      );
+      check(
+        watcher.host.querySelectorAll(".hokm-card-back").length === 5 && watcher.hand().length === 0,
+        "…and their own five cards are still face down, because the rules say you pick them up after the call"
+      );
+    }
+
+    /* ── the hand: your cards, and the suit you must follow ──────────────── */
+    {
+      const base = hokm.initialState(99);
+      const called = hokm.applyMove(base, { action: "trump", suit: 0 }, base.hakem);
+      if (!called.ok) throw new Error("harness: trump refused");
+      // A hand with two diamonds, one heart and one club; diamonds are led.
+      const state = {
+        ...called.state,
+        hands: called.state.hands.map((h, i) =>
+          i === 1 ? [C(1, 5), C(1, 12), C(2, 9), C(0, 3)] : h
+        ),
+        turn: 1 as Seat,
+        ledSuit: 1 as 0 | 1 | 2 | 3,
+        trick: [{ seat: 0, card: C(1, 2) }],
+      };
+      const board = await paint({ game: view4(state, 1), yourSeat: 1, turnSeat: 1, playable: true });
+      check(board.hand().length === 4, "the hand paints the four cards the server sent, and only those");
+      const disabled = board.hand().filter((b) => (b as HTMLButtonElement).disabled).length;
+      check(
+        disabled === 2,
+        "…and the two cards that cannot follow the suit led are greyed out — a hint, with the engine as the gate",
+        `${disabled} of 4 disabled`
+      );
+      await board.click("[data-testid='hokm-hand'] button:not([disabled])");
+      check(
+        board.sent.length === 1 && board.sent[0].action === "play" && !!board.sent[0].card,
+        "playing sends the engine's play descriptor, carrying the card that was tapped",
+        JSON.stringify(board.sent)
+      );
+      check(
+        board.text.includes("Must follow ♦"),
+        "the board says which suit must be followed, in the suit's own glyph"
+      );
+    }
+
+    /* ── the duel: stock, discard, draw ──────────────────────────────────── */
+    {
+      const duel = hokm2.initialState(777);
+      const hakem = duel.hakem;
+      const board = await paint({
+        game: view2(duel, hakem),
+        yourSeat: hakem,
+        players: two,
+        turnSeat: hakem,
+        playable: true,
+      });
+      check(
+        board.host.querySelector("[data-hokm-board]")?.getAttribute("data-hokm-seats") === "2" &&
+          board.host.querySelectorAll("[data-testid='hokm-seat']").length === 2 &&
+          board.seatAt("bottom") === String(hakem),
+        "the duel seats two, with the viewer at the bottom and no empty side chairs"
+      );
+      check(
+        !!board.host.querySelector("[data-testid='hokm-stock']")?.textContent?.includes("42"),
+        "the stock shows how thick it is — the cards in it are nobody's to see"
+      );
+
+      // Discard: three for the hâkem, and the commit is closed until then.
+      const trumped = hokm2.applyMove(duel, { action: "trump", suit: 3 }, hakem);
+      if (!trumped.ok) throw new Error("harness: duel trump refused");
+      const discarding = await paint({
+        game: view2(trumped.state, hakem),
+        yourSeat: hakem,
+        players: two,
+        turnSeat: hakem,
+        playable: true,
+      });
+      const confirm = discarding.host.querySelector(".hokm-discard-confirm") as HTMLButtonElement | null;
+      check(
+        !!confirm && confirm.disabled && (confirm.textContent ?? "").includes("0/3"),
+        "the hâkem's discard opens with nothing chosen and a closed commit",
+        confirm?.textContent ?? "no button"
+      );
+      const cards = [...discarding.host.querySelectorAll("[data-testid='hokm-discard'] .hokm-card")];
+      for (const card of cards.slice(0, 3)) {
+        await act(async () => {
+          card.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        });
+      }
+      const ready = discarding.host.querySelector(".hokm-discard-confirm") as HTMLButtonElement | null;
+      check(
+        !!ready && !ready.disabled && discarding.host.querySelectorAll(".hokm-card-picked").length === 3,
+        "three cards lift into the discard and the commit opens"
+      );
+      await act(async () => {
+        ready?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+      check(
+        discarding.sent.length === 1 &&
+          discarding.sent[0].action === "discard" &&
+          (discarding.sent[0].cards as unknown[]).length === 3,
+        "committing sends the three cards that were chosen",
+        JSON.stringify(discarding.sent)
+      );
+
+      // Draw: the offer is one card, and both answers are one tap.
+      const defender = (1 - hakem) as Seat;
+      let st = hokm2.applyMove(trumped.state, { action: "discard", cards: trumped.state.hands[hakem].slice(0, 3) }, hakem);
+      if (!st.ok) throw new Error("harness: hâkem discard refused");
+      const d2 = hokm2.applyMove(st.state, { action: "discard", cards: st.state.hands[defender].slice(0, 2) }, defender);
+      if (!d2.ok) throw new Error("harness: defender discard refused");
+      st = d2;
+      const drawing = await paint({
+        game: view2(st.state, hakem),
+        yourSeat: hakem,
+        players: two,
+        turnSeat: hakem,
+        playable: true,
+      });
+      check(
+        !!drawing.host.querySelector("[data-testid='hokm-draw']") &&
+          !!drawing.host.querySelector("[data-testid='hokm-take']")?.textContent?.includes("Keep"),
+        "the drawer sees one card on offer and a way to keep it",
+        drawing.host.querySelector("[data-testid='hokm-take']")?.textContent
+      );
+      await drawing.click("[data-testid='hokm-pass']");
+      check(
+        JSON.stringify(drawing.sent) === JSON.stringify([{ action: "pass" }]),
+        "…and passing sends exactly that — the gamble is the drawer's, and the next card is compulsory"
+      );
+      const blind = await paint({
+        game: view2(st.state, defender),
+        yourSeat: defender,
+        players: two,
+        turnSeat: hakem,
+        playable: false,
+      });
+      check(
+        !blind.host.querySelector("[data-testid='hokm-draw']") && !blind.text.includes("Keep "),
+        "the other player sees no offer — the card on the table is the drawer's alone",
+        blind.text.slice(0, 120)
+      );
+    }
+
+    /* ── the verdict knows about partners ────────────────────────────────── */
+    {
+      const base = hokm.initialState(2024);
+      const finished = {
+        ...base,
+        phase: "play" as const,
+        trump: 0 as const,
+        score: [7, 3] as [number, number],
+        result: { winner: 2 as Seat, reason: "game", team: 0, score: [7, 3] as [number, number] },
+      };
+      const partner = await paint({ game: view4(finished, 0), yourSeat: 0, turnSeat: null, playable: false });
+      check(
+        partner.text.includes("Your team takes it"),
+        "a partner's win reads as your own — the verdict is the side's, not the seat's",
+        partner.text.slice(0, 160)
+      );
+      const rivals = await paint({ game: view4(finished, 1), yourSeat: 1, turnSeat: null, playable: false });
+      check(
+        !rivals.text.includes("Your team takes it") && rivals.text.includes("takes it"),
+        "…and from the other side of the table it says who took it"
+      );
+    }
+
+    /* ── through the dispatcher ──────────────────────────────────────────── */
+    {
+      const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+      check(
+        /view\.kind === "hokm" \|\| view\.kind === "hokm2"/.test(read("components/games/GameBoard.tsx")),
+        "both kinds route to the one Hokm board through the dispatcher"
+      );
+      const actions = { playable: false, chessPending: null, pendingCell: null, pendingColumn: null, poolPending: false } as never;
+      const junk = { id: "g-1", kind: "hokm2", status: "active", state: { v: 1, hands: [[]], phase: "nope" }, players: two, yourSeat: 0, turnSeat: 0 };
+      const { host } = await render(
+        el(GameBoard, { view: junk as never, actions, size: "full" })
+      );
+      check(
+        !host.querySelector("[data-hokm-board]"),
+        "a hokm state this build cannot read draws no board rather than an empty table"
+      );
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

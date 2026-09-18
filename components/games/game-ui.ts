@@ -8,7 +8,7 @@ import { CHESS_SQUARES } from "@/lib/games/chess";
 import type { ChessMove, ChessState } from "@/lib/games/chess";
 import { CONNECT4_CELLS } from "@/lib/games/connect4";
 import type { EightBallMove } from "@/lib/games/eightball";
-import type { HokmMove } from "@/lib/games/hokm";
+import type { HandRecord, Hokm2Move, HokmCard, HokmMove } from "@/lib/games/hokm";
 import { GAME_STATE_VERSION, type Seat } from "@/lib/games/types";
 import {
   gameKeys,
@@ -164,6 +164,97 @@ export function chessFromState(state: Record<string, unknown>): ChessState | nul
     san: san.filter((m): m is string => typeof m === "string"),
     keys: [],
     result: result ?? null,
+  };
+}
+
+/**
+ * The client-side read of a Hokm envelope — one reader for BOTH variants, which
+ * differ only in how many hands there are (four for the partnership game, two
+ * for the duel) and in which phases exist. Malformed → null → no board, the
+ * same contract as every other reader here.
+ *
+ * What it reads is the REDACTED state: every hand but the viewer's arrives as
+ * an empty array, the stock arrives empty, and the card on offer arrives only
+ * for the seat drawing it. That is not malformation — it is the engine's
+ * `redact` doing its job — so "empty" is a value this reader passes through,
+ * while `handSizes` (public table information) says how many cards are really
+ * behind each empty array.
+ */
+export interface HokmView {
+  seats: 2 | 4;
+  phase: "choose-trump" | "discard" | "draw" | "play";
+  hakem: number;
+  dealer: number;
+  trump: number | null;
+  hands: HokmCard[][];
+  handSizes: number[];
+  stockSize: number;
+  discarded: number;
+  offer: HokmCard | null;
+  lastReveal: { seat: number; kept: HokmCard; thrown: HokmCard | null } | null;
+  trick: { seat: number; card: HokmCard }[];
+  ledSuit: number | null;
+  tricks: [number, number];
+  score: [number, number];
+  handNo: number;
+  trickNo: number;
+  lastTrick: { winner: number; cards: { seat: number; card: HokmCard }[]; hand: number } | null;
+  handLog: HandRecord[];
+  result: { winner: number | null; reason?: string; team?: number } | null;
+}
+
+const HOKM_PHASES = ["choose-trump", "discard", "draw", "play"] as const;
+
+function isCard(value: unknown): value is HokmCard {
+  if (!value || typeof value !== "object") return false;
+  const { suit, rank } = value as { suit?: unknown; rank?: unknown };
+  return typeof suit === "number" && suit >= 0 && suit <= 3 && typeof rank === "number" && rank >= 2 && rank <= 14;
+}
+
+export function hokmFromState(state: Record<string, unknown>): HokmView | null {
+  if (!state || typeof state !== "object") return null;
+  if ((state as { v?: unknown }).v !== GAME_STATE_VERSION) return null;
+  const hands = (state as { hands?: unknown }).hands;
+  if (!Array.isArray(hands) || (hands.length !== 2 && hands.length !== 4)) return null;
+  if (!hands.every((hand) => Array.isArray(hand) && hand.every(isCard))) return null;
+  const phase = (state as { phase?: unknown }).phase;
+  if (!HOKM_PHASES.includes(phase as (typeof HOKM_PHASES)[number])) return null;
+  const num = (value: unknown, fallback: number) => (typeof value === "number" ? value : fallback);
+  const pair = (value: unknown): [number, number] =>
+    Array.isArray(value) && value.length === 2 ? [num(value[0], 0), num(value[1], 0)] : [0, 0];
+  const trick = (state as { trick?: unknown }).trick;
+  const entries = Array.isArray(trick) ? trick : [];
+  const reveal = (state as { lastReveal?: unknown }).lastReveal as HokmView["lastReveal"] | null | undefined;
+  return {
+    seats: hands.length as 2 | 4,
+    phase: phase as HokmView["phase"],
+    hakem: num((state as { hakem?: unknown }).hakem, 0),
+    dealer: num((state as { dealer?: unknown }).dealer, 0),
+    trump: typeof (state as { trump?: unknown }).trump === "number" ? ((state as { trump: number }).trump) : null,
+    hands: hands as HokmCard[][],
+    handSizes: Array.isArray((state as { handSizes?: unknown }).handSizes)
+      ? ((state as { handSizes: number[] }).handSizes)
+      : (hands as HokmCard[][]).map((hand) => hand.length),
+    stockSize: num((state as { stockSize?: unknown }).stockSize, 0),
+    discarded: num((state as { discarded?: unknown }).discarded, 0),
+    offer: isCard((state as { offer?: unknown }).offer) ? ((state as { offer: HokmCard }).offer) : null,
+    lastReveal: reveal && isCard(reveal.kept) ? reveal : null,
+    trick: entries
+      .filter((entry) => !!entry && typeof entry === "object" && isCard((entry as { card?: unknown }).card))
+      .map((entry) => ({ seat: num((entry as { seat?: unknown }).seat, 0), card: (entry as { card: HokmCard }).card })),
+    ledSuit: typeof (state as { ledSuit?: unknown }).ledSuit === "number" ? ((state as { ledSuit: number }).ledSuit) : null,
+    tricks: pair((state as { tricks?: unknown }).tricks),
+    score: pair((state as { score?: unknown }).score),
+    handNo: num((state as { handNo?: unknown }).handNo, 1),
+    trickNo: num((state as { trickNo?: unknown }).trickNo, 0),
+    lastTrick: (() => {
+      const last = (state as { lastTrick?: unknown }).lastTrick as HokmView["lastTrick"] | null | undefined;
+      return last && Array.isArray(last.cards) ? last : null;
+    })(),
+    handLog: Array.isArray((state as { handLog?: unknown }).handLog)
+      ? ((state as { handLog: HandRecord[] }).handLog)
+      : [],
+    result: (state as { result?: HokmView["result"] }).result ?? null,
   };
 }
 
@@ -341,7 +432,8 @@ export function useGameActions(view: GameView | undefined) {
    * and not a player error.
    */
   const playChess = (move: ChessMove) => send({ chess: move });
-  const playHokm = (move: HokmMove) => send(move);
+  /** Hokm, either variant: the descriptor is the engine's own wire shape. */
+  const playHokm = (move: HokmMove | Hokm2Move) => send(move);
 
   const answer = (action: "accept" | "decline") => {
     if (!view) return;
@@ -407,7 +499,14 @@ export function useGameActions(view: GameView | undefined) {
     !move.isPending;
 
   const invited = view?.status === "invited";
+  /**
+   * The two sides of a pending invite, both read off the server's seats.
+   * `isInvitee` answers the invite; `isInviter` withdraws it — the same
+   * mutation, because the queries layer treats a decline from the creator as a
+   * cancellation of their own offer.
+   */
   const isInvitee = invited && view !== undefined && view.createdBySeat !== view.yourSeat;
+  const isInviter = invited && view !== undefined && view.createdBySeat === view.yourSeat;
 
   return {
     respond,
@@ -429,5 +528,6 @@ export function useGameActions(view: GameView | undefined) {
     giveUp,
     playable,
     isInvitee,
+    isInviter,
   };
 }

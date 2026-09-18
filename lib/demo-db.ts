@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { chess } from "@/lib/games/chess";
 import { connect4 } from "@/lib/games/connect4";
 import { eightBall } from "@/lib/games/eightball";
+import { hokm2 } from "@/lib/games/hokm";
 import { ticTacToe } from "@/lib/games/tictactoe";
 import { GAME_INVITE_TTL_MS } from "@/lib/games/types";
 
@@ -533,6 +534,70 @@ export async function bootstrapDemo(): Promise<unknown> {
       .update(schema.chats)
       .set({ lastMessageAt: chessCreatedTs })
       .where(eq(schema.chats.id, noraChat));
+
+    // 6) Live Hokm duel: kenji → demo, caught in the phase only the two-player
+    //    game has. Trump is called, both players have discarded, and the stock
+    //    is being drawn one card at a time with the demo user looking at the
+    //    offer — keep it or throw it and take the next. Everything is played
+    //    through the engine from a fixed seed, so the demo opens on the same
+    //    table every time.
+    const hokmChat = kenjiChat;
+    const hokmId = randomUUID();
+    let duel = hokm2.initialState(20260918);
+    const apply = (state: typeof duel, move: Parameters<typeof hokm2.applyMove>[1], seat: 0 | 1 | 2 | 3) => {
+      const played = hokm2.applyMove(state, move, seat);
+      if (!played.ok) throw new Error(`demo hokm seed played an illegal move (${played.reason})`);
+      return played.state;
+    };
+    // The hâkem names a trump, then throws their three weakest; the defender
+    // throws two. "Weakest" = lowest ranks, which is what a player discarding
+    // blind would keep out of their hand.
+    const weakest = (hand: { suit: number; rank: number }[], n: number) =>
+      [...hand].sort((a, b) => a.rank - b.rank).slice(0, n) as typeof duel.hands[number];
+    duel = apply(duel, { action: "trump", suit: 3 }, duel.hakem);
+    duel = apply(duel, { action: "discard", cards: weakest(duel.hands[duel.hakem], 3) }, duel.hakem);
+    const foe = (1 - duel.hakem) as 0 | 1;
+    duel = apply(duel, { action: "discard", cards: weakest(duel.hands[foe], 2) }, foe);
+    // Draw until the offer is the demo user's to answer.
+    let guard = 0;
+    while (duel.phase === "draw" && duel.turn !== 1 && guard++ < 40) {
+      duel = apply(duel, { action: duel.turn === duel.hakem ? "take" : "pass" }, duel.turn);
+    }
+    if (duel.phase !== "draw" || duel.turn !== 1) {
+      throw new Error(`demo hokm seed must leave the demo user drawing (phase ${duel.phase}, turn ${duel.turn})`);
+    }
+    const hokmCreatedTs = new Date(now - 26 * 60_000);
+    const hokmStartedTs = new Date(now - 25 * 60_000);
+    const hokmUpdatedTs = new Date(now - 90_000);
+    const [hokmMsg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: hokmChat, senderId: kenjiId, createdAt: hokmCreatedTs, ...card(hokmId, hokm2) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: hokmId,
+      chatId: hokmChat,
+      kind: hokm2.kind,
+      status: "active",
+      state: duel as any,
+      moveCount: duel.moves.length,
+      createdBy: kenjiId,
+      turnUserId: demoId,
+      winnerUserId: null,
+      challengeMessageId: hokmMsg.id,
+      expiresAt: null,
+      startedAt: hokmStartedTs,
+      finishedAt: null,
+      createdAt: hokmCreatedTs,
+      updatedAt: hokmUpdatedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: hokmId, userId: kenjiId, seat: 0 },
+      { gameId: hokmId, userId: demoId, seat: 1 },
+    ]);
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: hokmCreatedTs })
+      .where(eq(schema.chats.id, hokmChat));
   }
 
   // ── Music catalog seed ────────────────────────────────────────────────────

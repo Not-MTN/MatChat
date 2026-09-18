@@ -6,7 +6,7 @@ import { Connect4Board } from "./Connect4Board";
 import { EightBallBoard } from "./EightBallBoard";
 import { TicTacToeBoard } from "./TicTacToeBoard";
 import { HokmBoard } from "./HokmBoard";
-import { c4FromState, chessFromState, ebFromState, tttFromState, useGameActions } from "./game-ui";
+import { c4FromState, chessFromState, ebFromState, hokmFromState, tttFromState, useGameActions } from "./game-ui";
 
 /**
  * Which board a session draws — the ONE place a kind is named in the UI.
@@ -84,8 +84,22 @@ export function GameBoard({
     );
   }
 
-  if (view.kind === "hokm") {
-    return <HokmBoard state={view.state} yourSeat={view.yourSeat} turnSeat={view.turnSeat} players={view.players} playable={actions.playable} onMove={actions.playHokm as (move: Record<string, unknown>) => void} size={size} />;
+  // One board for both Hokm variants: the same felt, the same trick rules, and
+  // a table that seats four or two depending on what the state says.
+  if (view.kind === "hokm" || view.kind === "hokm2") {
+    const hokm = hokmFromState(view.state);
+    if (!hokm) return null;
+    return (
+      <HokmBoard
+        game={hokm}
+        yourSeat={view.yourSeat}
+        turnSeat={view.turnSeat}
+        players={view.players}
+        playable={actions.playable}
+        onMove={actions.playHokm as (move: Record<string, unknown>) => void}
+        size={size}
+      />
+    );
   }
 
   if (view.kind === "eightball") {

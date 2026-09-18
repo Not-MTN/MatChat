@@ -1406,6 +1406,107 @@ body.day-mode .music-card-glow::before {
    The motion language of the games hub + boards. Everything here obeys the
    global prefers-reduced-motion collapse at the end of this sheet automatically. */
 
+/* Tic-tac-toe marks sketch themselves in.
+   The trick is the DIRECTION: the stroke's resting `stroke-dashoffset` is 0
+   (drawn) in the markup, and the keyframe only supplies where the animation
+   STARTS — `backwards` holds that first frame during the delay. A mark is
+   therefore visible even if this stylesheet never arrives, if animations are
+   reduced to a flash, or if the browser declines to run the animation at all.
+   The inverse (rest hidden, animation reveals) is what used to leave an
+   apparently empty board over a game the server had already scored. */
+@keyframes tttDraw {
+  from { stroke-dashoffset: 1; }
+}
+.ttt-mark {
+  animation: tttDraw 0.16s cubic-bezier(0.4, 0, 0.2, 1) backwards;
+}
+/* The X's second stroke follows the first, like a pen lifting and returning. */
+.ttt-mark-late { animation-delay: 0.11s; }
+/* The O is one longer sweep. */
+.ttt-mark-slow { animation-duration: 0.24s; }
+
+/* The finishing stroke draws itself through the winning triple, then settles
+   into a slow breath so the line stays findable on a board full of marks. */
+@keyframes tttWinDraw {
+  from { stroke-dashoffset: 1; opacity: 0; }
+}
+@keyframes tttWinBreathe {
+  50% { opacity: 0.45; }
+}
+.ttt-win {
+  animation:
+    tttWinDraw 0.34s cubic-bezier(0.3, 0, 0.2, 1) 0.06s backwards,
+    tttWinBreathe 2.4s ease-in-out 0.6s infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ttt-mark,
+  .ttt-win { animation: none; }
+}
+
+/* Chess: the board's motion.
+   Every animation here starts somewhere else and RESTS in place — the base
+   style is the finished position, so a browser that runs no animation, or a
+   user who has asked for none, still sees a correct board. The pieces cannot
+   be transitioned (they are keyed by square, so a move mounts a new element),
+   which is why the move reads as a landing: the piece arrives from the
+   direction it travelled, over ~a quarter of a second. */
+@keyframes chessPieceLand {
+  from { transform: translate(var(--chess-dx, 0px), var(--chess-dy, 0px)); }
+}
+.chess-piece-land { animation: chessPieceLand 260ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards; }
+
+/* A capture flashes once on the square it happened on. Decoration, so its
+   resting state is invisible. */
+@keyframes chessCaptureFlash {
+  from { opacity: 0.9; }
+}
+.chess-capture-flash { opacity: 0; animation: chessCaptureFlash 700ms ease-out backwards; }
+
+/* Check: the badge breathes, and the king in danger gets a ring, because
+   "you are in check" is useless until you can find the king. */
+@keyframes chessCheckPulse {
+  50% { opacity: 0.5; transform: scale(1.05); }
+}
+.chess-check-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: chessCheckPulse 1.2s ease-in-out infinite;
+}
+@keyframes chessTargetPop {
+  from { transform: scale(0.5); opacity: 0; }
+}
+.chess-target-pop {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: chessTargetPop 150ms cubic-bezier(0.2, 1.5, 0.4, 1) backwards;
+}
+@keyframes chessSoftPulse {
+  50% { opacity: 0.45; }
+}
+.chess-selected-ring { animation: chessSoftPulse 1.5s ease-in-out infinite; }
+.chess-pending-piece { animation: chessSoftPulse 900ms ease-in-out infinite; }
+@keyframes chessFadeIn {
+  from { opacity: 0; }
+}
+.chess-last-move { animation: chessFadeIn 240ms ease-out backwards; }
+@keyframes chessRiseIn {
+  from { opacity: 0; transform: translateY(7px); }
+}
+.chess-pop-in { animation: chessRiseIn 240ms cubic-bezier(0.2, 1.2, 0.3, 1) backwards; }
+/* A square you may tap says so under the pointer. */
+.chess-tap-live:hover rect { fill: rgba(47, 158, 110, 0.16); }
+@media (prefers-reduced-motion: reduce) {
+  .chess-piece-land,
+  .chess-capture-flash,
+  .chess-check-pulse,
+  .chess-target-pop,
+  .chess-selected-ring,
+  .chess-pending-piece,
+  .chess-last-move,
+  .chess-pop-in { animation: none; }
+  .chess-capture-flash { opacity: 0; }
+}
+
 /* A Connect 4 disc falls in from above its cell and settles with a tiny
    bounce. The fall distance is per-cell via the --c4-drop CSS variable. */
 @keyframes c4Drop {
@@ -1599,7 +1700,11 @@ body.day-mode .music-card-glow::before {
 .hokm-table:before { content:""; position:absolute; inset:11px; border:1px solid rgba(255,255,255,.08); border-radius:18px; pointer-events:none; }
 .hokm-table-glow { position:absolute; left:50%; top:50%; width:210px; height:170px; transform:translate(-50%,-50%); border-radius:50%; background:rgba(73,190,175,.1); filter:blur(25px); }
 .hokm-player { position:absolute; z-index:2; display:flex; align-items:center; gap:7px; max-width:145px; padding:6px 9px 6px 6px; border:1px solid rgba(255,255,255,.09); border-radius:13px; background:rgba(4,13,27,.48); color:rgba(255,255,255,.75); font-size:11px; backdrop-filter:blur(10px); transition:all .3s ease; }
-.hokm-player-0 { top:18px; left:50%; transform:translateX(-50%); }.hokm-player-1 { top:50%; right:13px; transform:translateY(-50%); }.hokm-player-2 { bottom:18px; left:50%; transform:translateX(-50%); }.hokm-player-3 { top:50%; left:13px; transform:translateY(-50%); }
+/* Seats are placed by SCREEN position, not by seat number: the viewer is
+   always at the bottom and the deal runs anticlockwise, so the next to act is
+   on their right. components/games/HokmBoard.tsx computes the mapping. */
+.hokm-place-top { top:18px; left:50%; transform:translateX(-50%); }.hokm-place-right { top:50%; right:13px; transform:translateY(-50%); }.hokm-place-bottom { bottom:18px; left:50%; transform:translateX(-50%); }.hokm-place-left { top:50%; left:13px; transform:translateY(-50%); }
+.hokm-seat-meta { display:flex; align-items:center; gap:4px; margin-inline-start:auto; }.hokm-role { display:grid; width:17px; height:17px; place-items:center; border-radius:6px; font-size:10px; }.hokm-role-hakem { background:rgba(245,200,106,.2); color:var(--hokm-gold); }.hokm-role-dealer { background:rgba(255,255,255,.12); color:rgba(255,255,255,.7); }.hokm-count { display:grid; min-width:19px; height:17px; place-items:center; border-radius:6px; background:rgba(255,255,255,.1); color:rgba(255,255,255,.85); font-size:9.5px; font-weight:800; }
 .hokm-player-active { border-color:rgba(245,200,106,.72); background:rgba(245,200,106,.14); color:white; box-shadow:0 0 0 3px rgba(245,200,106,.08), 0 0 26px -8px #f5c86a; }
 .hokm-player-active .hokm-avatar { background:var(--hokm-gold); color:#172039; }.hokm-avatar { display:grid; width:27px; height:27px; flex:none; place-items:center; border-radius:9px; background:rgba(255,255,255,.14); color:white; font-size:11px; font-weight:800; }.hokm-player small { color:rgba(255,255,255,.45); font-size:9px; }
 .hokm-trick-area { position:absolute; inset:78px 70px; display:flex; flex-direction:column; align-items:center; justify-content:center; }
@@ -1610,7 +1715,7 @@ body.day-mode .music-card-glow::before {
 .hokm-hand-panel { padding:13px 16px 8px; }.hokm-hand-heading { display:flex; justify-content:space-between; margin-bottom:7px; color:rgba(255,255,255,.58); font-size:10px; font-weight:700; }.hokm-hand-heading b { margin-left:3px; color:white; }.hokm-hand { display:flex; min-height:88px; align-items:flex-end; justify-content:center; gap:3px; overflow-x:auto; padding:8px 4px 12px; scrollbar-width:none; }.hokm-hand::-webkit-scrollbar { display:none; }.hokm-empty-hand { align-self:center; color:rgba(255,255,255,.35); font-size:11px; }
 .hokm-trump-picker { margin:13px 16px 8px; padding:15px; border:1px solid rgba(245,200,106,.25); border-radius:16px; background:linear-gradient(135deg,rgba(245,200,106,.1),rgba(255,255,255,.04)); text-align:center; }.hokm-picker-title { margin:0; color:white; font-family:Georgia,serif; font-size:17px; }.hokm-picker-copy { margin:3px 0 13px; color:rgba(255,255,255,.5); font-size:11px; }.hokm-suit-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }.hokm-suit-button { display:flex; min-height:65px; flex-direction:column; align-items:center; justify-content:center; border:1px solid rgba(255,255,255,.12); border-radius:12px; background:rgba(255,255,255,.08); color:white; font-size:28px; transition:all .2s ease; }.hokm-suit-button:hover,.hokm-suit-button:focus-visible { transform:translateY(-3px); border-color:var(--hokm-gold); background:rgba(245,200,106,.18); box-shadow:0 10px 20px -12px #f5c86a; outline:none; }.hokm-suit-button small { margin-top:1px; color:rgba(255,255,255,.45); font-size:9px; }.hokm-suit-red { color:#fb7185; }
 .hokm-last-result { display:flex; align-items:center; justify-content:center; gap:6px; padding:7px 16px 4px; color:rgba(255,255,255,.38); font-size:10px; }.hokm-last-result b { color:rgba(255,255,255,.8); }.hokm-footer { display:flex; justify-content:center; gap:14px; padding:10px 16px 14px; color:rgba(255,255,255,.3); font-size:9px; }.hokm-footer span+span:before { content:"•"; margin-right:14px; color:rgba(255,255,255,.18); }
-@media (max-width:520px) { .hokm-header { padding:14px 14px 10px; }.hokm-table { min-height:300px; margin-inline:10px; }.hokm-player { font-size:10px; }.hokm-player-1 { right:6px; }.hokm-player-3 { left:6px; }.hokm-trick-area { inset-inline:48px; }.hokm-card { width:47px; height:70px; }.hokm-hand { justify-content:flex-start; }.hokm-footer { gap:8px; }.hokm-footer span+span:before { margin-right:8px; } }
+@media (max-width:520px) { .hokm-header { padding:14px 14px 10px; }.hokm-table { min-height:300px; margin-inline:10px; }.hokm-player { font-size:10px; }.hokm-place-right { right:6px; }.hokm-place-left { left:6px; }.hokm-trick-area { inset-inline:48px; }.hokm-card { width:47px; height:70px; }.hokm-hand { justify-content:flex-start; }.hokm-footer { gap:8px; }.hokm-footer span+span:before { margin-right:8px; } }
 @media (prefers-reduced-motion: reduce) { .hokm-aurora,.hokm-status-live .hokm-status-dot,.hokm-trick-card { animation:none; }.hokm-card { transition:none; } }
 
 /* Hokm's “table comes alive” layer. These effects are intentionally short and
@@ -1626,3 +1731,39 @@ body.day-mode .music-card-glow::before {
 .hokm-trick-card .hokm-card { animation:hokmCardLand .38s cubic-bezier(.22,1.4,.36,1) both; }.hokm-trick-card:nth-child(2) .hokm-card { animation-delay:.06s; }.hokm-trick-card:nth-child(3) .hokm-card { animation-delay:.12s; }.hokm-trick-card:nth-child(4) .hokm-card { animation-delay:.18s; }
 @keyframes hokmCardLand { from { opacity:0; transform:translateY(-18px) rotate(8deg) scale(.75); } to { opacity:1; transform:none; } }
 @media (prefers-reduced-motion: reduce) { .hokm-event-toast,.hokm-result-overlay,.hokm-result-medal,.hokm-trick-card,.hokm-trick-card .hokm-card { animation:none; } }
+
+/* ── Hokm: the two-player table, and the phases the four-player game lacks ──
+   Card backs, the stock, the discard, and the draw decision. All of it is
+   composited (transform/opacity) and all of it collapses under the global
+   prefers-reduced-motion rule. */
+.hokm-card-back { display:grid; width:45px; height:64px; flex:none; place-items:center; border:1px solid #31406b; border-radius:8px; background:repeating-linear-gradient(45deg,#243357,#243357 5px,#1c2947 5px,#1c2947 10px); color:rgba(255,255,255,.32); font-size:21px; box-shadow:0 5px 10px -6px rgba(0,0,0,.8); }
+.hokm-hand-fanned { gap:0; }.hokm-hand-fanned .hokm-card-back+.hokm-card-back { margin-inline-start:-22px; }
+
+/* The trick, laid out the way the table is: one card per chair. */
+.hokm-trick-grid { display:grid; width:min(100%,250px); grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-areas:"top top top" "left center right" "bottom bottom bottom"; align-items:center; justify-items:center; gap:4px; margin-top:7px; }
+.hokm-trick-grid[data-seats="2"] { grid-template-columns:minmax(0,1fr); grid-template-areas:"top" "bottom"; }
+.hokm-trick-area-duel { inset:64px 90px; }
+.hokm-empty-trick { grid-area:1 / 1 / -1 / -1; }
+.hokm-stock { position:absolute; right:12px; bottom:10px; display:flex; flex-direction:column; align-items:center; gap:2px; color:rgba(255,255,255,.45); font-size:9px; font-weight:700; }.hokm-stock b { color:rgba(255,255,255,.9); }
+
+/* A chosen card lifts and takes the gold ring, so "which three am I throwing
+   away" is answerable at a glance. */
+.hokm-card-picked { transform:translateY(-15px) scale(1.05); box-shadow:0 0 0 2px var(--hokm-gold), 0 18px 22px -10px rgba(0,0,0,.8); }
+.hokm-discard-panel .hokm-hand-heading { align-items:center; }
+.hokm-discard-confirm { padding:5px 11px; border:1px solid rgba(245,200,106,.35); border-radius:999px; background:rgba(245,200,106,.14); color:var(--hokm-gold); font-size:11px; font-weight:800; transition:all .2s ease; }.hokm-discard-confirm:disabled { border-color:rgba(255,255,255,.12); background:rgba(255,255,255,.06); color:rgba(255,255,255,.35); }
+
+/* The draw: one card on offer, two ways to answer, and what the last one cost. */
+.hokm-draw-panel { margin:13px 16px 8px; padding:15px; border:1px solid rgba(245,200,106,.25); border-radius:16px; background:linear-gradient(135deg,rgba(245,200,106,.1),rgba(255,255,255,.04)); }
+.hokm-draw-panel .hokm-picker-title { margin:0; color:white; font-family:Georgia,serif; font-size:17px; }
+.hokm-offer { display:flex; align-items:center; justify-content:center; gap:16px; margin-top:12px; }
+.hokm-draw-actions { display:flex; flex-direction:column; gap:8px; }
+.hokm-draw-take, .hokm-draw-pass { min-height:38px; padding:8px 14px; border-radius:11px; font-size:12.5px; font-weight:800; transition:all .2s ease; }.hokm-draw-take:disabled, .hokm-draw-pass:disabled { opacity:.4; }
+.hokm-draw-take { border:1px solid rgba(245,200,106,.4); background:rgba(245,200,106,.18); color:var(--hokm-gold); }.hokm-draw-take:hover:not(:disabled) { background:rgba(245,200,106,.3); }
+.hokm-draw-pass { border:1px solid rgba(255,255,255,.14); background:rgba(255,255,255,.06); color:rgba(255,255,255,.8); }.hokm-draw-pass:hover:not(:disabled) { background:rgba(255,255,255,.12); }
+.hokm-reveal { margin:12px 0 0; color:rgba(255,255,255,.45); font-size:11px; text-align:center; }.hokm-reveal b { color:rgba(255,255,255,.85); }
+
+/* Finished hands, so a match has a history and a kot is remembered. */
+.hokm-handlog { display:flex; flex-wrap:wrap; gap:6px; padding:2px 16px 0; }
+.hokm-handlog-row { display:inline-flex; align-items:center; gap:5px; padding:4px 8px; border:1px solid rgba(255,255,255,.09); border-radius:999px; color:rgba(255,255,255,.5); font-size:10px; }.hokm-handlog-row b { color:rgba(255,255,255,.8); }.hokm-handlog-row i { font-style:normal; color:var(--hokm-gold); font-weight:800; }.hokm-handlog-row em { font-style:normal; color:#fca5a5; font-weight:800; }
+.hokm-kot { border-color:rgba(245,200,106,.4); background:rgba(245,200,106,.08); }
+@media (prefers-reduced-motion: reduce) { .hokm-card-picked, .hokm-trick-card { transition:none; animation:none; } }

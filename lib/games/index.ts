@@ -2,7 +2,7 @@ import { chess } from "./chess";
 import { connect4 } from "./connect4";
 import { eightBall } from "./eightball";
 import { ticTacToe } from "./tictactoe";
-import { hokm } from "./hokm";
+import { hokm, hokm2 } from "./hokm";
 import type { AnyGameEngine, GameKind } from "./types";
 
 /**
@@ -19,12 +19,20 @@ import type { AnyGameEngine, GameKind } from "./types";
  * changes to any route, query, table, migration, realtime frame or card.
  * 8-Ball Pool (Phase 7+) arrived the same way: physics in lib/games/pool/, the
  * engine in lib/games/eightball.ts, and this line.
+ *
+ * Hokm is the one module holding TWO engines: the four-player partnership game
+ * and its two-player variant share the deck, the trick rules and the kot
+ * scoring, so they are one file and two registry lines — still zero changes to
+ * any route, table or frame, because the queries layer asks the engine how many
+ * seats it fills (`seats`) and how to redact a state (`redact`) instead of
+ * naming a kind.
  */
 export const ENGINES: Record<GameKind, AnyGameEngine> = {
   tictactoe: ticTacToe,
   connect4,
   eightball: eightBall,
   hokm,
+  hokm2,
   chess,
 };
 

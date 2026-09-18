@@ -16376,6 +16376,586 @@ async function main() {
       "the hub's library card carries a chess blurb, as every kind does"
     );
   }
+  // ══ 60. HOKM ═══════════════════════════════════════════════════════════════
+  // The rules section. Hokm was in the library before this harness had a
+  // section for it, and three of its rules were wrong in ways no test could
+  // see: the kot bonus tested for thirteen tricks in a hand that ends at seven
+  // (so it could never fire), every deal came from one fixed shuffle rotated by
+  // the hand number (so every game ever created opened with the same hand), and
+  // the hâkem rank passed to the next seat every hand instead of following the
+  // "keep it if you win, pass it right if you lose" rule. There was also only
+  // the four-player game. Everything below is checked against the published
+  // rules — pagat.com/whist/hokm.html for both variants.
+  section("60 · games: hokm — the hâkem, the kot, and a duel that shares one engine");
+  {
+    const { hokm, hokm2 } = await import("../lib/games/hokm");
+    const { engineFor, GAME_KINDS, kindLabel, kindIcon } = await import("../lib/games");
+    const { hokmFromState } = await import("../components/games/game-ui");
+    const { createGameChallenge, respondToGame, applyGameMove, gameViewForUser, resignGame, rematchGame } = await import("../lib/games/queries");
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    /** `redact` is optional on the contract; both hokm engines declare it. */
+    const redact4 = hokm.redact!;
+    const redact2 = hokm2.redact!;
+    type Hokm = ReturnType<typeof hokm.initialState>;
+    type Duel = ReturnType<typeof hokm2.initialState>;
+    const C = (suit: number, rank: number) => ({ suit: suit as 0 | 1 | 2 | 3, rank });
+
+    /* ── registry: one module, two kinds ─────────────────────────────────── */
+    check(
+      GAME_KINDS.includes("hokm") && GAME_KINDS.includes("hokm2"),
+      "both variants are registered — the four-player table and the duel"
+    );
+    check(
+      kindLabel("hokm") === "Hokm" && kindIcon("hokm") === "🃏" && kindLabel("hokm2") === "Hokm 2P" && kindIcon("hokm2") === "🎴",
+      "…each with its own name and glyph on the cards that carry them"
+    );
+    check(
+      engineFor("hokm")?.seats === 4 && (engineFor("hokm2")?.seats ?? 2) === 2,
+      "the four-player game declares four seats and the duel declares none — two is the default"
+    );
+    check(
+      !/kind === "hokm"/.test(read("lib/games/queries.ts")) &&
+        /engine\.seats/.test(read("lib/games/queries.ts")) &&
+        /\.redact\(/.test(read("lib/games/queries.ts")),
+      "…and the queries layer sizes a party and redacts a state by asking the ENGINE, never by naming a kind"
+    );
+
+    /* ── the deal ────────────────────────────────────────────────────────── */
+    const a = hokm.initialState(1234);
+    check(
+      JSON.stringify(a) === JSON.stringify(hokm.initialState(1234)) &&
+        JSON.stringify(a) !== JSON.stringify(hokm.initialState(99)),
+      "a deal comes from a seed the state keeps: same seed, same hand; different seed, different hand"
+    );
+    check(
+      JSON.stringify(hokm.initialState()) !== JSON.stringify(hokm.initialState()),
+      "…and two fresh games are NOT the same deal — the fixed shuffle this engine used to carry dealt one hand forever"
+    );
+    check(
+      a.hands.every((h) => h.length === 5) && a.stock.length === 32,
+      "five cards each and a 32-card stock, before trump is named"
+    );
+    {
+      const cards = [...a.hands.flat(), ...a.stock];
+      check(
+        cards.length === 52 && new Set(cards.map((c) => `${c.suit}-${c.rank}`)).size === 52,
+        "all fifty-two cards are dealt exactly once"
+      );
+    }
+    // The hâkem hunt, witnessed by an independent rebuild of the flip.
+    {
+      const witness = (seed: number) => {
+        let x = seed >>> 0;
+        const rand = () => {
+          x = (x + 0x6d2b79f5) >>> 0;
+          let t = Math.imul(x ^ (x >>> 15), 1 | x);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+        const deck: { suit: number; rank: number }[] = [];
+        for (const suit of [0, 1, 2, 3]) for (let rank = 2; rank <= 14; rank++) deck.push({ suit, rank });
+        for (let i = deck.length - 1; i > 0; i--) {
+          const j = Math.floor(rand() * (i + 1));
+          [deck[i], deck[j]] = [deck[j], deck[i]];
+        }
+        return deck.findIndex((c) => c.rank === 14) % 4;
+      };
+      const seeds = [1, 7, 1234, 99991, 424242];
+      check(
+        seeds.every((seed) => hokm.initialState(seed).hakem === witness(seed)),
+        "the hâkem is the seat the first Ace is flipped to — not always seat 0"
+      );
+    }
+    check(a.dealer === ((a.hakem + 1) % 4), "…and the dealer is the player to the hâkem's left");
+
+    const called = hokm.applyMove(a, { action: "trump", suit: 2 }, a.hakem);
+    if (!called.ok) throw new Error("harness: trump refused");
+    check(
+      called.state.hands.every((h) => h.length === 13) && called.state.stock.length === 0,
+      "naming trump finishes the deal: thirteen each, stock gone"
+    );
+    check(
+      called.state.turn === a.hakem && called.state.ledSuit === null,
+      "the hâkem leads the first trick"
+    );
+    check(
+      !hokm.applyMove(a, { action: "trump", suit: 2 }, ((a.hakem + 1) % 4) as 0 | 1 | 2 | 3).ok,
+      "nobody else may call trump, and it cannot be called twice"
+    );
+
+    /* ── trick rules, on chosen positions ────────────────────────────────── */
+    const position = (partial: Partial<Hokm>): Hokm => ({
+      ...hokm.initialState(5),
+      hands: [[], [], [], []],
+      phase: "play",
+      trump: 0,
+      turn: 0,
+      trick: [],
+      ledSuit: null,
+      tricks: [0, 0],
+      score: [0, 0],
+      ...partial,
+    });
+    {
+      // Trump is clubs. 2♣ takes a trick the king of the suit led is in.
+      let s = position({ hands: [[C(2, 5)], [C(2, 9)], [C(0, 2)], [C(2, 13)]] });
+      for (const [seat, card] of [[0, C(2, 5)], [1, C(2, 9)], [2, C(0, 2)], [3, C(2, 13)]] as const) {
+        const r = hokm.applyMove(s, { action: "play", card }, seat);
+        if (!r.ok) throw new Error(`harness: trick play refused (${r.reason})`);
+        s = r.state;
+      }
+      check(
+        s.lastTrick?.winner === 2 && s.turn === 2 && s.tricks[0] === 1,
+        "the lowest trump beats the king of the suit led, and leads the next trick"
+      );
+    }
+    {
+      const s = position({ hands: [[C(2, 5), C(1, 14)], [C(2, 9)], [C(2, 2)], [C(2, 3)]] });
+      const led = hokm.applyMove(s, { action: "play", card: C(2, 5) }, 0);
+      if (!led.ok) throw new Error("harness: lead refused");
+      const cheat = hokm.applyMove(led.state, { action: "play", card: C(1, 14) }, 1);
+      check(
+        !cheat.ok && cheat.reason === "invalid-move",
+        "following suit is compulsory: an off-suit card is refused while you hold the suit led"
+      );
+    }
+    {
+      // 0 leads 2♦; 1 and 2 are void and discard; 3 follows with 4♦.
+      let s = position({ hands: [[C(1, 2)], [C(2, 3)], [C(3, 14)], [C(1, 4)]] });
+      for (const [seat, card] of [[0, C(1, 2)], [1, C(2, 3)], [2, C(3, 14)], [3, C(1, 4)]] as const) {
+        const r = hokm.applyMove(s, { action: "play", card }, seat);
+        if (!r.ok) throw new Error(`harness: discard refused (${r.reason})`);
+        s = r.state;
+      }
+      check(s.lastTrick?.winner === 3, "a discard can never win: the trick goes to the highest card of the suit led");
+    }
+
+    /* ── kot, hâkem koti, and the rotation of the rank ───────────────────── */
+    // Drive a hand to a chosen winner: everybody plays the suit led, the
+    // chosen seat plays the ace of it.
+    const playHand = (start: Hokm, winners: readonly number[]): Hokm => {
+      let s = start;
+      for (const w of winners) {
+        const order = [0, 1, 2, 3];
+        const from = order.indexOf(s.turn);
+        for (const seat of [...order.slice(from), ...order.slice(0, from)]) {
+          const card = C(1, seat === w ? 14 : 2 + ((seat * 3) % 8));
+          s = { ...s, hands: s.hands.map((h, i) => (i === seat ? [card] : h)) };
+          const r = hokm.applyMove(s, { action: "play", card }, seat as 0 | 1 | 2 | 3);
+          if (!r.ok) throw new Error(`harness: hand play refused (${r.reason})`);
+          s = r.state;
+        }
+        if (s.lastTrick?.winner !== w) throw new Error(`harness: seat ${w} did not take the trick`);
+        if (s.result || s.phase === "choose-trump") break;
+      }
+      return s;
+    };
+    {
+      const dealer = position({}).dealer;
+      const swept = playHand({ ...position({}), hakem: 0 }, [0, 2, 0, 2, 0, 2, 0]);
+      check(
+        swept.score[0] === 2 && swept.handLog.at(-1)?.kot === "kot",
+        "a kot — the hâkem's team takes the first seven and the others none — scores two, not one"
+      );
+      check(
+        swept.hakem === 0 && swept.dealer === dealer,
+        "…and a hâkem who wins keeps the rank, with the same dealer dealing again"
+      );
+    }
+    {
+      const swept = playHand({ ...position({}), hakem: 0 }, [1, 3, 1, 3, 1, 3, 1]);
+      check(
+        swept.score[1] === 3 && swept.handLog.at(-1)?.kot === "koti",
+        "hâkem koti — the defenders sweeping the hâkem — scores three"
+      );
+      check(
+        swept.hakem === 3 && swept.dealer === 0,
+        "…and losing the hand passes the rank to the hâkem's RIGHT and makes the hâkem deal"
+      );
+    }
+    {
+      const close = playHand({ ...position({}), hakem: 0, tricks: [0, 1] }, [0, 2, 0, 2, 0, 2, 0]);
+      check(
+        close.score[0] === 1 && close.handLog.at(-1)?.kot === "none",
+        "7–6 is a plain hand: one point, and no kot, because the sweep was not clean"
+      );
+    }
+    {
+      const won = playHand({ ...position({}), hakem: 2, score: [5, 6] }, [1, 3, 1, 3, 1, 3, 1]);
+      check(
+        won.result?.winner !== null && won.result?.reason === "game" && hokm.seatOf(won) === null,
+        "the first side to seven points wins the match, and nobody is left to move"
+      );
+    }
+
+    /* ── hidden information ──────────────────────────────────────────────── */
+    {
+      let leak = false;
+      for (const seat of [0, 1, 2, 3] as const) {
+        const view = redact4(a, seat);
+        const sizes = view.hands.map((h) => h.length);
+        if (sizes.some((n, i) => (i === seat && seat === a.hakem ? n !== 5 : n !== 0))) leak = true;
+        if (view.stock.length !== 0) leak = true;
+        if (view.handSizes?.join() !== "5,5,5,5") leak = true;
+      }
+      check(!leak, "before trump, only the hâkem sees five cards — the others have not picked theirs up — and the stock is nobody's");
+      const open = redact4(called.state, 1);
+      check(
+        open.hands[1].length === 13 && open.hands.every((h, i) => i === 1 || h.length === 0) && open.handSizes?.join() === "13,13,13,13",
+        "after trump, everybody sees their own thirteen and everybody else's COUNT"
+      );
+      check(
+        redact4(a, null).hands.every((h) => h.length === 0),
+        "a viewer with no seat at the table sees no cards at all"
+      );
+    }
+
+    /* ── soak: whole matches, and the replay the seed makes possible ─────── */
+    {
+      let rng = 987654321;
+      const rnd = () => ((rng = (rng * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+      const legal = (hand: { suit: number; rank: number }[], led: number | null) => {
+        if (led === null) return hand;
+        const following = hand.filter((c) => c.suit === led);
+        return following.length ? following : hand;
+      };
+      let hands = 0, longest = 0, biggest = 0, kots = 0, mismatches = 0, badScore = 0;
+      for (let game = 0; game < 24; game++) {
+        let s = hokm.initialState((game * 7919 + 13) >>> 0);
+        const seed = s.seed;
+        let guard = 0;
+        while (!s.result && guard++ < 20000) {
+          const seat = hokm.seatOf(s);
+          if (seat === null) throw new Error("harness: nobody to move mid-match");
+          const options = legal(s.hands[seat], s.ledSuit);
+          const move =
+            s.phase === "choose-trump"
+              ? { action: "trump" as const, suit: Math.floor(rnd() * 4) }
+              : { action: "play" as const, card: options[Math.floor(rnd() * options.length)] };
+          const r = hokm.applyMove(s, move, seat);
+          if (!r.ok) throw new Error(`harness: soak move refused (${r.reason})`);
+          s = r.state;
+        }
+        if (!s.result) throw new Error("harness: a soaked match never finished");
+        hands += s.handNo;
+        longest = Math.max(longest, s.handNo);
+        biggest = Math.max(biggest, JSON.stringify(s).length);
+        for (const record of s.handLog) {
+          const top = Math.max(...record.tricks), bottom = Math.min(...record.tricks);
+          if (top !== 7 || bottom > 6) badScore++;
+          const expected = record.kot === "kot" ? 2 : record.kot === "koti" ? 3 : 1;
+          if (record.points !== expected || (record.kot !== "none" && bottom !== 0)) badScore++;
+          if (record.kot !== "none") kots++;
+        }
+        let replay = hokm.initialState(seed);
+        for (const move of s.moves) {
+          const seat = hokm.seatOf(replay);
+          if (seat === null) throw new Error("harness: replay ran out of turns");
+          const r = hokm.applyMove(replay, move, seat);
+          if (!r.ok) throw new Error(`harness: replay refused (${r.reason})`);
+          replay = r.state;
+        }
+        if (JSON.stringify(replay) !== JSON.stringify(s)) mismatches++;
+      }
+      check(mismatches === 0, "every soaked match replays from its stored seed, move for move, byte for byte");
+      check(badScore === 0, "every soaked hand ended with somebody on seven tricks, scored 1 / 2 for kot / 3 for hâkem koti");
+      check(kots > 0, `random play does produce sweeps (${kots} across 24 matches) — the bonus is reachable, which it was not before`);
+      check(
+        longest <= 13 && biggest <= hokm.maxStateBytes,
+        `${hands} hands dealt across 24 matches; the longest was ${longest} and the largest state ${biggest} bytes — inside the engine's ${hokm.maxStateBytes}-byte ceiling`
+      );
+    }
+
+    /* ── the wire schemas ────────────────────────────────────────────────── */
+    check(
+      hokm.moveSchema.safeParse({ action: "trump", suit: 2 }).success &&
+        !hokm.moveSchema.safeParse({ action: "trump" }).success &&
+        !hokm.moveSchema.safeParse({ action: "play" }).success,
+      "a trump call needs a suit and a play needs a card"
+    );
+    check(
+      !hokm.moveSchema.safeParse({ action: "play", card: { suit: 0, rank: 14 }, winner: 3 }).success &&
+        !hokm.moveSchema.safeParse({ action: "play", card: { suit: 0, rank: 15 } }).success,
+      "…and a smuggled winner, or a card that does not exist, is a rejection"
+    );
+    check(
+      !hokm.moveSchema.safeParse({ action: "take" }).success &&
+        hokm2.moveSchema.safeParse({ action: "take" }).success &&
+        hokm2.moveSchema.safeParse({ action: "pass" }).success,
+      "the draw phase belongs to the duel alone"
+    );
+    check(
+      !hokm2.moveSchema.safeParse({ action: "discard", cards: [{ suit: 0, rank: 2 }] }).success,
+      "…and its discard is three cards or two, never one"
+    );
+
+    /* ── the duel: five each, discard, then the stock ────────────────────── */
+    {
+      const duel = hokm2.initialState(777);
+      check(
+        duel.hands.length === 2 && duel.hands.every((h) => h.length === 5) && duel.stock.length === 42,
+        "the duel deals five each from a 52-card deck, leaving a 42-card stock"
+      );
+      const trumped2 = hokm2.applyMove(duel, { action: "trump", suit: 3 }, duel.hakem);
+      if (!trumped2.ok) throw new Error("harness: duel trump refused");
+      check(
+        trumped2.state.phase === "discard" && trumped2.state.turn === duel.hakem,
+        "the hâkem names trump and discards first — three cards, where the opponent throws two"
+      );
+      const short = hokm2.applyMove(trumped2.state, { action: "discard", cards: trumped2.state.hands[duel.hakem].slice(0, 2) }, duel.hakem);
+      check(!short.ok, "…and a two-card discard from the hâkem is refused");
+      const thrown = hokm2.applyMove(trumped2.state, { action: "discard", cards: trumped2.state.hands[duel.hakem].slice(0, 3) }, duel.hakem);
+      if (!thrown.ok) throw new Error("harness: hâkem discard refused");
+      const foe = (1 - duel.hakem) as 0 | 1;
+      const notHeld = hokm2.applyMove(thrown.state, { action: "discard", cards: [C(0, 2), C(0, 3)] }, foe);
+      check(!notHeld.ok, "you cannot discard cards you are not holding");
+      const both = hokm2.applyMove(thrown.state, { action: "discard", cards: thrown.state.hands[foe].slice(0, 2) }, foe);
+      if (!both.ok) throw new Error("harness: defender discard refused");
+      check(
+        both.state.phase === "draw" && both.state.turn === duel.hakem && both.state.offer !== null && both.state.discarded === 5,
+        "then the hâkem starts drawing and sees exactly one card, with five already face down"
+      );
+      check(
+        redact2(both.state, foe).offer === null && redact2(both.state, duel.hakem).offer !== null,
+        "…and the card on offer is shown to the drawer and to nobody else"
+      );
+      let drawing = both.state;
+      let turns = 0;
+      while (drawing.phase === "draw") {
+        const seat = hokm2.seatOf(drawing);
+        if (seat === null) throw new Error("harness: no drawer");
+        const r = hokm2.applyMove(drawing, { action: turns % 3 === 0 ? "pass" : "take" }, seat);
+        if (!r.ok) throw new Error(`harness: draw refused (${r.reason})`);
+        drawing = r.state;
+        turns++;
+      }
+      check(
+        turns === 21 && drawing.hands.every((h) => h.length === 13) && drawing.stock.length === 0,
+        "the stock is drawn out in 21 turns and both hands end at thirteen"
+      );
+      check(
+        drawing.phase === "play" && drawing.turn === drawing.hakem,
+        "…and the hâkem leads the first trick"
+      );
+      // A full duel, played at random, to a verdict.
+      let rng = 24680;
+      const rnd = () => ((rng = (rng * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+      let s = drawing;
+      let guard = 0;
+      while (!s.result && guard++ < 5000) {
+        const seat = hokm2.seatOf(s);
+        if (seat === null) throw new Error("harness: duel stalled");
+        let move;
+        if (s.phase === "choose-trump") move = { action: "trump" as const, suit: Math.floor(rnd() * 4) };
+        else if (s.phase === "discard") move = { action: "discard" as const, cards: s.hands[seat].slice(0, seat === s.hakem ? 3 : 2) };
+        else if (s.phase === "draw") move = { action: (rnd() < 0.5 ? "take" : "pass") as "take" | "pass" };
+        else {
+          const led = s.ledSuit;
+          const following = led === null ? s.hands[seat] : s.hands[seat].filter((c) => c.suit === led);
+          const options = following.length ? following : s.hands[seat];
+          move = { action: "play" as const, card: options[Math.floor(rnd() * options.length)] };
+        }
+        const r = hokm2.applyMove(s, move, seat);
+        if (!r.ok) throw new Error(`harness: duel move refused (${r.reason})`);
+        s = r.state;
+      }
+      check(!!s.result && Math.max(...s.score) >= 7, "a duel runs to a verdict at seven points");
+      check(
+        s.handLog.every((record) => {
+          const sweep = Math.min(...record.tricks) === 0;
+          return record.points === (sweep ? (record.winner === record.hakem ? 2 : 3) : 1);
+        }),
+        "…scoring a duel's sweep as two for the hâkem and three against"
+      );
+      check(
+        JSON.stringify(s).length <= hokm2.maxStateBytes,
+        `a whole duel fits the ceiling (${JSON.stringify(s).length} bytes)`
+      );
+      let replay = hokm2.initialState(s.seed);
+      for (const move of s.moves) {
+        const seat = hokm2.seatOf(replay);
+        if (seat === null) throw new Error("harness: duel replay stalled");
+        const r = hokm2.applyMove(replay, move, seat);
+        if (!r.ok) throw new Error(`harness: duel replay refused (${r.reason})`);
+        replay = r.state;
+      }
+      check(JSON.stringify(replay) === JSON.stringify(s), "…and a duel replays from its seed byte for byte");
+    }
+
+    /* ── the client's read ───────────────────────────────────────────────── */
+    check(
+      hokmFromState(called.state as unknown as Record<string, unknown>)?.seats === 4 &&
+        hokmFromState(hokm2.initialState(3) as unknown as Record<string, unknown>)?.seats === 2,
+      "one reader serves both variants, telling them apart by how many hands arrived"
+    );
+    check(
+      hokmFromState({ v: 1, hands: [[], [], []], phase: "play" }) === null &&
+        hokmFromState({ v: 0, hands: [[], []], phase: "play" }) === null &&
+        hokmFromState({ v: 1, hands: [[], []], phase: "dealing" }) === null,
+      "…and a state this build cannot read draws no board instead of crashing"
+    );
+
+    /* ── through the server: a duel is a 1v1, a table needs three ────────── */
+    {
+      const [ha] = await db
+        .insert(schema.users)
+        .values({ email: "hokm-a@example.com", username: "hokmaalice" } as never)
+        .returning({ id: schema.users.id });
+      const [hb] = await db
+        .insert(schema.users)
+        .values({ email: "hokm-b@example.com", username: "hokmbob" } as never)
+        .returning({ id: schema.users.id });
+      const [hc] = await db
+        .insert(schema.users)
+        .values({ email: "hokm-c@example.com", username: "hokmcarol" } as never)
+        .returning({ id: schema.users.id });
+
+      const duel = await createGameChallenge(db, { challengerId: ha.id, opponentId: hb.id, kind: "hokm2" });
+      if (!duel.ok) throw new Error("harness: duel challenge refused");
+      check(
+        duel.view.kind === "hokm2" && duel.view.status === "invited" && duel.view.players.length === 2,
+        "the duel is an ordinary 1v1 challenge — one opponent, two seats"
+      );
+      check(
+        (await db.select({ chatId: schema.chats.id, type: schema.chats.type }).from(schema.chats).where(eq(schema.chats.id, duel.chatId)))[0]?.type === "direct",
+        "…anchored in the DM, like every other two-player game"
+      );
+      const short = await createGameChallenge(db, {
+        challengerId: ha.id,
+        opponentIds: [hb.id, hc.id],
+        kind: "hokm",
+      });
+      check(
+        !short.ok,
+        "the four-player table still refuses two opponents — the count comes from the engine's own `seats`"
+      );
+      const accepted = await respondToGame(db, duel.view.id, hb.id, "accept");
+      if (!accepted.ok) throw new Error("harness: duel accept refused");
+      const state = duel.view.state as unknown as Duel;
+      const hâkem = state.hakem;
+      const caller = hâkem === 0 ? ha.id : hb.id;
+      const trump = await applyGameMove(db, duel.view.id, caller, { action: "trump", suit: 1 });
+      check(trump.ok === true, "the hâkem's trump call goes through the same move CAS as every other kind");
+      if (!trump.ok) throw new Error("harness: duel trump move failed");
+      const mine = await gameViewForUser(db, duel.view.id, caller);
+      const theirs = await gameViewForUser(db, duel.view.id, hâkem === 0 ? hb.id : ha.id);
+      const mineState = mine?.state as unknown as Duel | undefined;
+      const theirsState = theirs?.state as unknown as Duel | undefined;
+      check(
+        !!mineState && mineState.phase === "discard" && mineState.hands[hâkem].length === 5 && mineState.hands[1 - hâkem].length === 0 && mineState.stock.length === 0,
+        "the server's answer to the hâkem carries their own five cards, no stock, and the discard phase"
+      );
+      check(
+        !!theirsState && theirsState.hands[1 - hâkem].length === 5 && theirsState.hands[hâkem].length === 0,
+        "…and once trump is called the defender may look at their own five — but never at the hâkem's"
+      );
+      check(
+        !!theirsState && theirsState.stock.length === 0 && theirsState.stockSize === 42 && theirsState.offer === null,
+        "…the stock arrives as a COUNT for both of them, and the card on offer belongs to whoever is drawing"
+      );
+      const outOfTurn = await applyGameMove(db, duel.view.id, hâkem === 0 ? hb.id : ha.id, { action: "trump", suit: 2 });
+      check(
+        !outOfTurn.ok && outOfTurn.reason === "conflict",
+        "the defender cannot call trump — the CAS column said so before the engine was asked"
+      );
+    }
+
+    /* ── three ways a four-seat / dealt game breaks infrastructure ─────────
+       The hâkem is chosen by a deal, so the opening seat is not always 0 — and
+       the accept path, the rematch seat swap and the resign verdict all used to
+       assume it was. Each of these is a game nobody could play, or a win paid
+       to the wrong person. */
+    {
+      const [pa] = await db.insert(schema.users).values({ email: "hokm-p1@example.com", username: "hokmp1" } as never).returning({ id: schema.users.id });
+      const [pb] = await db.insert(schema.users).values({ email: "hokm-p2@example.com", username: "hokmp2" } as never).returning({ id: schema.users.id });
+      const [pc] = await db.insert(schema.users).values({ email: "hokm-p3@example.com", username: "hokmp3" } as never).returning({ id: schema.users.id });
+      const [pd] = await db.insert(schema.users).values({ email: "hokm-p4@example.com", username: "hokmp4" } as never).returning({ id: schema.users.id });
+      const people = [pa, pb, pc, pd];
+
+      // ── the opener is the engine's, not seat 0's ────────────────────────
+      let openingSeat: number | null = null;
+      for (let attempt = 0; attempt < 12 && openingSeat === null; attempt++) {
+        const challenge = await createGameChallenge(db, { challengerId: pa.id, opponentId: pb.id, kind: "hokm2" });
+        if (!challenge.ok) throw new Error("harness: duel challenge refused");
+        const hâkemSeat = (challenge.view.state as unknown as Duel).hakem;
+        if (hâkemSeat === 0) {
+          // Seat 0 happens to be the hâkem: the old code would pass by luck.
+          await respondToGame(db, challenge.view.id, pb.id, "decline");
+          continue;
+        }
+        const opened = await respondToGame(db, challenge.view.id, pb.id, "accept");
+        if (!opened.ok) throw new Error("harness: duel accept refused");
+        check(
+          opened.view.turnSeat === hâkemSeat,
+          "accepting hands the turn to the seat the ENGINE opened on — the hâkem, who is not always seat 0"
+        );
+        const bySeat0 = await applyGameMove(db, challenge.view.id, pa.id, { action: "trump", suit: 0 });
+        check(
+          !bySeat0.ok && bySeat0.reason === "conflict",
+          "…and seat 0 cannot move in a game it does not open — the pair of refusals that used to strand the row"
+        );
+        const byHâkem = await applyGameMove(db, challenge.view.id, people[hâkemSeat].id, { action: "trump", suit: 0 });
+        check(byHâkem.ok === true, "…while the hâkem's own call goes straight through");
+        openingSeat = hâkemSeat;
+      }
+      check(openingSeat !== null, "a dealt game really does open on a seat other than 0 sometimes (12 attempts)");
+
+      // ── a rematch of a four-seat table rotates the seats ────────────────
+      const table = await createGameChallenge(db, {
+        challengerId: pa.id,
+        opponentIds: [pb.id, pc.id, pd.id],
+        kind: "hokm",
+      });
+      if (!table.ok) throw new Error("harness: four-player challenge refused");
+      check(
+        table.view.players.length === 4 && table.view.players.map((p) => p.seat).join() === "0,1,2,3",
+        "a four-player table seats four people, one to a chair"
+      );
+      await respondToGame(db, table.view.id, pb.id, "accept");
+      // Seat 2 concedes. Seat 0 is their PARTNER, so the win must not go there.
+      const conceded = await resignGame(db, table.view.id, pc.id);
+      if (!conceded.ok) throw new Error("harness: four-player resign refused");
+      const winnerSeat = conceded.view.winnerSeat;
+      check(
+        winnerSeat !== null && winnerSeat % 2 === 1,
+        "conceding a partnership game pays the win to the other SIDE — not to the partner, who is the context's 'other player'",
+        `winner seat ${winnerSeat}`
+      );
+      check(
+        (conceded.view.state.result as { reason?: string })?.reason === "resign",
+        "…and the envelope still says resign, a word no rules module owns"
+      );
+      const again = await rematchGame(db, table.view.id, pa.id);
+      check(again.ok === true, "a four-seat table can be rematched at all");
+      if (again.ok) {
+        check(
+          again.view.players.length === 4 &&
+            [...again.view.players.map((p) => p.seat)].sort().join() === "0,1,2,3",
+          "…and the rematch ROTATES the seats instead of swapping 0 and 1, which sent three players to one chair"
+        );
+      }
+    }
+
+    /* ── the tree ────────────────────────────────────────────────────────── */
+    check(
+      /"hokm2"[\s\S]{0,200}HokmBoard/.test(read("components/games/GameBoard.tsx")) ||
+        (/view\.kind === "hokm2"/.test(read("components/games/GameBoard.tsx")) && /HokmBoard/.test(read("components/games/GameBoard.tsx"))),
+      "the dispatcher names both kinds and hands them to the ONE hokm board"
+    );
+    check(
+      /hokmFromState\(view\.state\)/.test(read("components/games/GameBoard.tsx")),
+      "…through the shared reader, so an unreadable state draws no board"
+    );
+    check(
+      /hokm2: \{/.test(read("components/games/GameLibraryHub.tsx")),
+      "the hub's library carries a blurb for the duel, as every kind does"
+    );
+    check(
+      !/useEffect/.test(read("components/games/HokmBoard.tsx")),
+      "the board keeps no timer and no effect: what it shows is what the server sent"
+    );
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history", "games", "game_players"]) {

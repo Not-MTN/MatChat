@@ -163,6 +163,16 @@ export function ChessBoard({
   const targetSquares = React.useMemo(() => new Set(targets.map((m) => m.to)), [targets]);
   const lastMove = readCoordinate(state.moves[state.moves.length - 1]);
   const check = state.result ? false : inCheck(state.board, state.turn);
+  /**
+   * The square the last move captured on, or null. Read from the SAN the engine
+   * wrote (an "x" means a capture) rather than re-derived from the position, so
+   * the board never forms a second opinion about the rules — including the
+   * en-passant case, where the captured pawn is not on the square moved to.
+   */
+  const lastSan = state.san[state.san.length - 1];
+  const capturedOn = lastMove !== null && lastSan?.includes("x") ? lastMove.to : null;
+  /** The king in check, so the badge has somewhere to point. */
+  const checkedKing = check ? state.board.findIndex((piece) => piece !== 0 && pieceType(piece) === 6 && pieceColor(piece) === state.turn) : -1;
   const material = countMaterial(state.board);
   const pendingFrom = pending?.from ?? null;
   const pendingTo = pending?.to ?? null;
@@ -192,6 +202,18 @@ export function ChessBoard({
     }
     return out;
   };
+  /**
+   * Material balance, in the usual point values (1/3/3/5/9). Counting captured
+   * pieces tells you what is gone; the number tells you whether it matters —
+   * a bishop for a knight is an even trade and should not look like a loss.
+   */
+  const PIECE_VALUE = [0, 1, 3, 3, 5, 9, 0];
+  const materialScore = (seat: Seat) =>
+    [1, 2, 3, 4, 5].reduce(
+      (total, type) => total + (material[`${seat}:${type}`] ?? 0) * PIECE_VALUE[type],
+      0
+    );
+  const balance = materialScore(0) - materialScore(1);
 
   const verdict = state.result
     ? state.result.reason === "checkmate"
@@ -260,12 +282,55 @@ export function ChessBoard({
                   height={CELL}
                   fill={isPending ? "#f6c453" : "#ffffff"}
                   opacity={isPending ? 0.4 : 0.22}
+                  className={isPending ? undefined : "chess-last-move"}
                   data-testid={isPending ? "chess-pending" : "chess-last-move"}
                   data-square={square}
                 />
               )}
+              {/* A capture flashes once on the square it happened on — read
+                  from the engine's own SAN, so the board never re-judges. */}
+              {capturedOn === square && (
+                <rect
+                  x={x + 2}
+                  y={y + 2}
+                  width={CELL - 4}
+                  height={CELL - 4}
+                  rx={6}
+                  fill="none"
+                  stroke="#c0392b"
+                  strokeWidth={4}
+                  className="chess-capture-flash"
+                  pointerEvents="none"
+                  data-testid="chess-capture"
+                />
+              )}
               {selected === square && (
-                <rect x={x + 1.5} y={y + 1.5} width={CELL - 3} height={CELL - 3} fill="none" stroke="#2f9e6e" strokeWidth={3} data-testid="chess-selected" />
+                <rect
+                  x={x + 1.5}
+                  y={y + 1.5}
+                  width={CELL - 3}
+                  height={CELL - 3}
+                  fill="none"
+                  stroke="#2f9e6e"
+                  strokeWidth={3}
+                  className="chess-selected-ring"
+                  data-testid="chess-selected"
+                />
+              )}
+              {/* The king in check is ringed: the CHECK badge says it, this
+                  shows where. */}
+              {checkedKing === square && (
+                <circle
+                  cx={x + CELL / 2}
+                  cy={y + CELL / 2}
+                  r={CELL / 2 - 2}
+                  fill="none"
+                  stroke="#c0392b"
+                  strokeWidth={3}
+                  className="chess-check-pulse"
+                  pointerEvents="none"
+                  data-testid="chess-checked-king"
+                />
               )}
             </g>
           );
@@ -277,6 +342,7 @@ export function ChessBoard({
           if (square === pendingFrom) return null;
           const { x, y } = paintOf(square, flip);
           const seat = pieceColor(piece);
+          const justMoved = lastMove !== null && lastMove.to === square && pendingTo !== square;
           return (
             <Piece
               key={square}
@@ -287,6 +353,8 @@ export function ChessBoard({
               square={square}
               opacity={square === pendingTo ? 0.65 : 1}
               seatAttr={seat}
+              className={justMoved ? "chess-piece-land" : undefined}
+              from={justMoved ? paintOf(lastMove.from, flip) : null}
             />
           );
         })}
@@ -298,6 +366,7 @@ export function ChessBoard({
             testid="chess-pending-piece"
             square={pendingTo}
             opacity={0.65}
+            className="chess-pending-piece"
           />
         )}
 
@@ -317,6 +386,7 @@ export function ChessBoard({
               stroke="#2f9e6e"
               strokeWidth={3.5}
               rx={6}
+              className="chess-target-pop"
               pointerEvents="none"
               data-testid="chess-target"
               data-square={square}
@@ -329,6 +399,7 @@ export function ChessBoard({
               r={6}
               fill="#2f9e6e"
               opacity={0.85}
+              className="chess-target-pop"
               pointerEvents="none"
               data-testid="chess-target"
               data-square={square}
@@ -349,7 +420,7 @@ export function ChessBoard({
               aria-label={tapLabel(state.board, square, isTarget, isSelectable)}
               aria-disabled={live ? undefined : true}
               tabIndex={live ? 0 : -1}
-              className={live ? "group cursor-pointer focus:outline-none" : "outline-none"}
+              className={live ? "chess-tap-live group cursor-pointer focus:outline-none" : "outline-none"}
               onClick={live ? () => choose(square) : undefined}
               onKeyDown={
                 live
@@ -380,7 +451,7 @@ export function ChessBoard({
 
         {check && (
           <g data-testid="chess-check" role="status">
-            <rect x={BOARD / 2 - 34} y={PAD - 13} width={68} height={15} rx={7.5} fill="#c0392b" />
+            <rect x={BOARD / 2 - 34} y={PAD - 13} width={68} height={15} rx={7.5} fill="#c0392b" className="chess-check-pulse" />
             <text x={BOARD / 2} y={PAD - 2.5} textAnchor="middle" className="fill-white text-[9.5px] font-black tracking-wide">
               CHECK
             </text>
@@ -391,7 +462,7 @@ export function ChessBoard({
       {/* The promotion picker: one square, four legal answers. */}
       {promotion && (
         <div
-          className="mt-2 flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-black/40 p-2"
+          className="chess-pop-in mt-2 flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-black/40 p-2"
           data-testid="chess-promotion"
           role="group"
           aria-label="Choose a promotion piece"
@@ -447,6 +518,11 @@ export function ChessBoard({
                       {taken.map((t) => GLYPH[t]).join("")}
                     </span>
                   )}
+                  {(seat === 0 ? balance : -balance) > 0 && (
+                    <span className="text-[10px] font-bold text-accent" aria-label="ahead on material">
+                      +{seat === 0 ? balance : -balance}
+                    </span>
+                  )}
                 </span>
               );
             })}
@@ -454,7 +530,7 @@ export function ChessBoard({
       )}
 
       {verdict && (
-        <p className="mt-2 text-center text-[12px] font-bold text-ink" data-testid="chess-verdict" role="status">
+        <p className="chess-pop-in mt-2 text-center text-[12px] font-bold text-ink" data-testid="chess-verdict" role="status">
           {verdict}
         </p>
       )}
@@ -495,6 +571,8 @@ function Piece({
   square,
   opacity = 1,
   seatAttr,
+  className,
+  from,
 }: {
   piece: number;
   x: number;
@@ -504,6 +582,15 @@ function Piece({
   opacity?: number;
   /** The owning seat, for tests and for anyone styling by side. */
   seatAttr?: Seat | null;
+  className?: string;
+  /**
+   * Where this piece came from, when it just moved. The glyph is keyed by
+   * square, so a move mounts a NEW element and there is nothing to transition —
+   * instead the landing animation starts it at the old square's offset and
+   * brings it here, which reads as the same slide without a piece identity the
+   * engine would have to carry.
+   */
+  from?: { x: number; y: number } | null;
 }) {
   const seat = pieceColor(piece);
   const white = seat === 0;
@@ -517,7 +604,12 @@ function Piece({
       fill={white ? IVORY : INK}
       stroke={white ? INK : IVORY}
       strokeWidth={0.9}
-      style={{ paintOrder: "stroke" }}
+      className={className}
+      style={
+        from
+          ? ({ paintOrder: "stroke", ["--chess-dx" as string]: `${from.x - x}px`, ["--chess-dy" as string]: `${from.y - y}px` } as React.CSSProperties)
+          : { paintOrder: "stroke" }
+      }
       opacity={opacity}
       pointerEvents="none"
       aria-hidden

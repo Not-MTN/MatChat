@@ -49,7 +49,10 @@ import { getSfxEnabled, getSfxEnabledServer, poolSfx, subscribeSfx } from "./poo
  *    on a portrait phone it can rotate the table 90° so a 2:1 landscape game
  *    gets the long axis of the screen — the single biggest playability win on
  *    a phone, and the reason a fullscreen button alone was not enough: iOS
- *    Safari has no element fullscreen to press.
+ *    Safari has no element fullscreen to press. Theatre is an overlay, so the
+ *    controls live INSIDE the shell with the felt (one set of buttons, arranged
+ *    for the glass) and the table is sized against the screen minus them: a
+ *    fullscreen board you have to leave fullscreen to shoot is not a fix.
  *
  * 3. AIMING DOES NOT NEED A PRECISE FINGER. A drag anywhere on the table aims
  *    the stick (pull back from the cue ball, the way a real stroke works) and
@@ -73,6 +76,29 @@ const POCKET_R = PHYS_POCKET_R;
 const PULL_FULL = 460;
 /** Shorter than this a drag is a tap, not a shot. */
 const TAP_SLOP = 12;
+
+/**
+ * Theatre: the shell's padding plus the gap between felt and chrome, i.e. the
+ * part of the screen the table can never have. The chrome's own height is
+ * measured at runtime (it changes when the rotate button appears); this is
+ * only the fixed gutter around it.
+ */
+const THEATRE_GUTTER = 28;
+/**
+ * What the chrome is assumed to cost on the very first fullscreen frame,
+ * before a measurement exists — one floor per arrangement, because the two
+ * differ by a spin picker and a rotate button. Deliberately on the high side:
+ * a table sized a little small corrects itself a frame later, while one sized
+ * too big pushes the Shoot button off the glass until the measurement lands.
+ */
+const THEATRE_CHROME_FLOOR_WIDE = 124;
+const THEATRE_CHROME_FLOOR_STACKED = 216;
+/**
+ * Below this viewport height a 2:1 table and its controls cannot both be on
+ * screen, so the inline board offers fullscreen instead of making the player
+ * scroll from the felt to the Shoot button and back for every shot.
+ */
+const CRAMPED_VIEWPORT_H = 620;
 
 /**
  * Shot playback speed. The simulation's own clock is real — a hard shot takes
@@ -255,7 +281,14 @@ export function EightBallBoard(props: PoolBoardProps) {
   const [theatre, setTheatre] = useState(false);
   const [rotated, setRotated] = useState(false);
   const soundOn = useSyncExternalStore(subscribeSfx, getSfxEnabled, getSfxEnabledServer);
-  const [portrait, setPortrait] = useState(false);
+  /**
+   * The theatre shell's own box, and the height of the chrome inside it. Both
+   * are measured rather than derived from `window`, because the shell — not
+   * the window — is what fullscreen actually shows.
+   */
+  const [shellBox, setShellBox] = useState({ w: 0, h: 0 });
+  const [measuredChromeH, setMeasuredChromeH] = useState(0);
+  const chromeRef = useRef<HTMLDivElement | null>(null);
 
   /** Live viewport, so theatre mode can size the table to fit both axes. */
   const [vp, setVp] = useState({ w: 1024, h: 768 });
@@ -269,18 +302,6 @@ export function EightBallBoard(props: PoolBoardProps) {
       window.removeEventListener("resize", read);
       window.removeEventListener("orientationchange", read);
     };
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return;
-    const mq = window.matchMedia("(orientation: portrait)");
-    const apply = () => setPortrait(mq.matches);
-    apply();
-    if (typeof mq.addEventListener === "function") {
-      mq.addEventListener("change", apply);
-      return () => mq.removeEventListener("change", apply);
-    }
-    return undefined;
   }, []);
 
   useEffect(() => {
@@ -309,6 +330,80 @@ export function EightBallBoard(props: PoolBoardProps) {
       return next;
     });
   }, []);
+
+  /*
+   * Measure the theatre while it is up: the shell's box (what fullscreen is
+   * really showing — on iOS `window.innerHeight` counts the area under the URL
+   * bar, which would size a table whose controls then hang off the bottom) and
+   * the chrome inside it (status line + controls), which is what the table has
+   * to leave room for. ResizeObserver, because the chrome's height changes
+   * under us when the rotate button appears on a portrait screen.
+   */
+  useLayoutEffect(() => {
+    /*
+     * Nothing to measure outside theatre — the inline table is sized by its
+     * container. A box left over from the previous fullscreen session is kept:
+     * as a first-frame estimate it beats the window's own size, and the
+     * measurement below replaces it a moment later.
+     */
+    if (typeof window === "undefined" || !theatre) return;
+    const measure = () => {
+      const shell = shellRef.current;
+      if (shell) {
+        const r = shell.getBoundingClientRect();
+        setShellBox((prev) =>
+          Math.abs(prev.w - r.width) < 1 && Math.abs(prev.h - r.height) < 1
+            ? prev
+            : { w: Math.round(r.width), h: Math.round(r.height) }
+        );
+      }
+      const chrome = chromeRef.current;
+      if (chrome) {
+        const h = Math.round(chrome.getBoundingClientRect().height);
+        setMeasuredChromeH((prev) => (prev === h ? prev : h));
+      }
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        window.removeEventListener("resize", measure);
+        window.removeEventListener("orientationchange", measure);
+      };
+    }
+    const ro = new ResizeObserver(measure);
+    if (shellRef.current) ro.observe(shellRef.current);
+    if (chromeRef.current) ro.observe(chromeRef.current);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("orientationchange", measure);
+    };
+  }, [theatre]);
+
+  /*
+   * Leaving fullscreen has to leave theatre, whichever way it happens. A
+   * browser with element fullscreen exits on its own Esc and says so through
+   * `fullscreenchange`; a browser without one (iOS Safari) has no event to
+   * fire, so the overlay listens for Esc itself. Without this the overlay
+   * outlived the fullscreen it was imitating.
+   */
+  useEffect(() => {
+    if (!theatre || typeof document === "undefined") return;
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement) setTheatre(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !document.fullscreenElement) setTheatre(false);
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [theatre]);
 
   /* ── Interaction state ──────────────────────────────────────────────── */
   const animRef = useRef<{ player: ShotPlayer } | null>(null);
@@ -805,30 +900,364 @@ export function EightBallBoard(props: PoolBoardProps) {
   });
 
   const RATIO = VIEW_W / VIEW_H;
-  // In theatre the table has to fit BOTH axes. Rotated, its long side runs down
-  // the screen, so the limits swap — that swap is the whole point of rotating.
+
+  /* ── Theatre geometry ────────────────────────────────────────────────────
+     Theatre is a `fixed` overlay, and where the browser allows it a real
+     element fullscreen — either way the shell IS the screen, so the shell's
+     own box is the honest measure of the space the table has. (`window
+     .innerHeight` on iOS includes the area under the URL bar, which would
+     push the controls off the bottom of the glass.) The chrome sharing that
+     screen is measured rather than guessed, because its height changes when
+     the rotate button appears or the spin picker is dropped for a row. */
+  const boxW = shellBox.w || vp.w;
+  const boxH = shellBox.h || vp.h;
+  /**
+   * Too short a screen for a 2:1 table AND its controls — the honest answer is
+   * fullscreen, so the inline board says so rather than making the player
+   * scroll from the felt to the Shoot button for every shot.
+   */
+  const cramped = vp.h < CRAMPED_VIEWPORT_H;
+  /**
+   * A landscape screen has width to spare and no height at all, so the whole
+   * control set shares ONE band there; portrait stacks it in two rows under
+   * the felt. Same controls, arranged for the glass they are on.
+   */
+  const wideTheatre = theatre && boxW >= boxH;
+  /** The measured chrome, with a per-arrangement floor for the first frame. */
+  const chromeH = theatre
+    ? Math.max(measuredChromeH, wideTheatre ? THEATRE_CHROME_FLOOR_WIDE : THEATRE_CHROME_FLOOR_STACKED)
+    : 0;
+  const availW = Math.max(220, boxW - THEATRE_GUTTER);
+  const availH = Math.max(140, boxH - THEATRE_GUTTER - chromeH);
+
+  // In theatre the table has to fit BOTH axes and leave room for the controls
+  // that live in there with it. Rotated, its long side runs down the screen,
+  // so the limits swap — that swap is the whole point of rotating.
   const tableStyle: React.CSSProperties = rotated
     ? {
-        width: Math.max(220, Math.min(vp.h - 40, (vp.w - 40) * RATIO)),
+        width: Math.max(220, Math.min(availH, availW * RATIO)),
         aspectRatio: `${VIEW_W} / ${VIEW_H}`,
       }
     : theatre
-      ? { maxWidth: Math.max(220, (vp.h - 150) * RATIO), aspectRatio: `${VIEW_W} / ${VIEW_H}` }
+      ? { maxWidth: Math.max(220, availH * RATIO), aspectRatio: `${VIEW_W} / ${VIEW_H}` }
       : { aspectRatio: `${VIEW_W} / ${VIEW_H}` };
+
+  /* ── The controls, defined once ──────────────────────────────────────────
+     Every control exists ONCE here and is then arranged. That placement is
+     not a detail: theatre mode is a fixed overlay (and, where the browser
+     supports it, a real element fullscreen), so a control rendered outside
+     the shell is a control the player cannot reach — going fullscreen used
+     to produce a beautiful big table with no Shoot button anywhere on the
+     screen. Three arrangements, one set of buttons: roomy under the inline
+     table, one band beside the felt in landscape theatre, two rows under it
+     in portrait theatre. */
+
+  const powerPct = Math.round((aim?.power ?? 0) * 100);
+  const power = aim?.power ?? 0;
+  /** The two states that take the shot controls away: not your turn, or a hand still to place. */
+  const controlsOff = !canPlay || needsPlacement;
+  const mustPlaceFirst = zone !== null && !placed && !canBreakFromSpot;
+
+  const powerSlider = (
+    <input
+      type="range"
+      min={5}
+      max={100}
+      step={1}
+      value={powerPct}
+      disabled={controlsOff}
+      onChange={(e) => setPower(Number(e.target.value) / 100)}
+      aria-label="Shot power"
+      className="pool-range h-8 min-h-8 flex-1 disabled:opacity-40"
+    />
+  );
+
+  /** The bar is the inline board's at-a-glance read; fullscreen gets a pill. */
+  const powerBar = (
+    <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-black/45 ring-1 ring-white/10">
+      <div
+        className="h-full rounded-full transition-[width] duration-75"
+        style={{ width: `${powerPct}%`, background: powerGradient(power) }}
+      />
+    </div>
+  );
+
+  const powerReadout = (
+    <span
+      className={
+        theatre
+          ? "w-11 shrink-0 rounded-md py-0.5 text-center text-[11px] font-bold tabular-nums text-white"
+          : "w-9 shrink-0 text-end text-[11px] font-bold tabular-nums text-white/75"
+      }
+      style={theatre ? { background: powerGradient(power) } : undefined}
+    >
+      {powerPct}%
+    </span>
+  );
+
+  const nudgeBtn = (dir: -1 | 1) => (
+    <button
+      type="button"
+      onClick={() => nudge(dir * 0.004)}
+      disabled={controlsOff || !aim}
+      aria-label={dir < 0 ? "Aim left" : "Aim right"}
+      className={`flex items-center justify-center rounded-xl bg-white/[0.07] text-[16px] text-white/80 ring-1 ring-white/10 transition active:scale-95 disabled:opacity-30 ${
+        theatre ? "h-10 w-10 shrink-0" : "h-11 min-h-11 w-11"
+      }`}
+    >
+      {dir < 0 ? "⟲" : "⟳"}
+    </button>
+  );
+
+  const shootBtn = (
+    <button
+      type="button"
+      onClick={() => {
+        if (aim) fire(aim.angle, aim.power);
+      }}
+      disabled={!canPlay || !aim || aim.power <= 0 || mustPlaceFirst}
+      className="flex h-11 min-h-11 min-w-[112px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-[14px] font-extrabold text-white shadow-[0_10px_30px_-12px_rgba(16,185,129,0.9)] transition active:scale-[0.98] disabled:bg-white/10 disabled:text-white/40 disabled:shadow-none"
+    >
+      🎯 {canBreakFromSpot && !placed ? "Break from the spot" : armed ? "Fire!" : "Shoot"}
+    </button>
+  );
+
+  const placeHint = (
+    <span
+      className={`flex items-center justify-center rounded-xl bg-sky-400/10 px-3 text-[12px] font-semibold text-sky-100 ring-1 ring-sky-300/25 ${
+        theatre ? "h-11 min-h-11 min-w-[112px] flex-1" : "h-11 min-h-11 flex-1"
+      }`}
+    >
+      {theatre
+        ? "Place the cue ball first"
+        : placing
+          ? placing.valid
+            ? "Release to place the cue ball"
+            : "Can't place the cue ball there"
+          : zone === "kitchen"
+            ? "Drag on the shaded kitchen to place the cue ball"
+            : "Drag on the table to place the cue ball"}
+    </span>
+  );
+
+  const moveCueBtn = (
+    <button
+      type="button"
+      onClick={() => {
+        setPlaced(null);
+        setAim(null);
+      }}
+      aria-label="Move the cue ball"
+      className={`flex items-center justify-center rounded-xl bg-white/[0.07] font-semibold text-white/75 ring-1 ring-white/10 transition active:scale-95 ${
+        theatre ? "h-11 w-11 shrink-0 text-[15px]" : "h-11 min-h-11 px-3 text-[12px]"
+      }`}
+    >
+      {theatre ? "↺" : "Move cue"}
+    </button>
+  );
+
+  const centerSpinBtn = (
+    <button
+      type="button"
+      onClick={() => setSpin({ x: 0, y: 0 })}
+      disabled={!canPlay || (spin.x === 0 && spin.y === 0)}
+      aria-label="Center cue ball spin"
+      className={`flex shrink-0 items-center justify-center rounded-lg bg-white/[0.07] font-bold text-white/70 ring-1 ring-white/10 transition active:scale-95 disabled:opacity-30 ${
+        theatre ? "h-10 w-10 text-[15px]" : "ms-auto h-9 min-h-9 px-2 text-[11px]"
+      }`}
+    >
+      {theatre ? "◎" : "Center"}
+    </button>
+  );
+
+  const soundBtn = (
+    <button
+      type="button"
+      onClick={() => poolSfx.toggle()}
+      aria-label={soundOn ? "Mute table sounds" : "Unmute table sounds"}
+      aria-pressed={soundOn}
+      className={`flex items-center justify-center rounded-xl bg-white/[0.07] text-white/80 ring-1 ring-white/10 transition active:scale-95 ${
+        theatre ? "h-10 w-10 shrink-0 text-[14px]" : "h-11 min-h-11 w-11 text-[15px]"
+      }`}
+    >
+      {soundOn ? "🔊" : "🔇"}
+    </button>
+  );
+
+  const fullscreenBtn = (
+    <button
+      type="button"
+      onClick={toggleTheatre}
+      aria-label={theatre ? "Exit full screen" : "Full screen"}
+      aria-pressed={theatre}
+      className="flex h-11 min-h-11 w-11 items-center justify-center rounded-xl bg-white/[0.07] text-[15px] text-white/80 ring-1 ring-white/10 transition active:scale-95"
+    >
+      {theatre ? "⤡" : "⛶"}
+    </button>
+  );
+
+  /** Portrait-phone nudge: the long way round is the big way round. */
+  const rotateBtn = (
+    <button
+      type="button"
+      onClick={() => setRotated((r) => !r)}
+      className="flex h-10 min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-sky-400/10 text-[12.5px] font-semibold text-sky-100 ring-1 ring-sky-300/25 transition active:scale-[0.99]"
+    >
+      🔄 {rotated ? "Turn the table back" : "Turn the table sideways — a much bigger table"}
+    </button>
+  );
+
+  const spinPicker = <SpinPicker value={spin} onChange={setSpin} disabled={controlsOff} />;
+
+  const controls = (
+    <div
+      className={theatre ? "flex w-full flex-col gap-1.5" : "mt-2 flex flex-col gap-2"}
+      data-pool-controls=""
+    >
+      {theatre ? (
+        wideTheatre ? (
+          /* One band: spin, fine aim, power, fire. A landscape phone has the
+             width for all of it side by side, and not the height for two rows. */
+          <div className="flex w-full items-center gap-1.5">
+            {spinPicker}
+            {centerSpinBtn}
+            {nudgeBtn(-1)}
+            {powerSlider}
+            {powerReadout}
+            {nudgeBtn(1)}
+            {mustPlaceFirst ? placeHint : shootBtn}
+            {zone !== null && placed ? moveCueBtn : null}
+            {size === "full" ? soundBtn : null}
+          </div>
+        ) : (
+          <>
+            <div className="flex w-full items-center gap-1.5">
+              {nudgeBtn(-1)}
+              {powerSlider}
+              {powerReadout}
+              {nudgeBtn(1)}
+            </div>
+            <div className="flex w-full items-center gap-1.5">
+              {spinPicker}
+              {mustPlaceFirst ? placeHint : shootBtn}
+              {zone !== null && placed ? moveCueBtn : null}
+              {centerSpinBtn}
+              {size === "full" ? soundBtn : null}
+            </div>
+          </>
+        )
+      ) : (
+        <>
+          {/* Power */}
+          <div className="flex items-center gap-2">
+            <span className="w-11 shrink-0 text-[10px] font-bold uppercase tracking-wider text-white/45">
+              Power
+            </span>
+            {powerBar}
+            {powerReadout}
+          </div>
+
+          <div className="flex items-center gap-1.5">{powerSlider}</div>
+
+          {/* English / spin */}
+          <div className="flex items-center gap-3 rounded-2xl bg-black/20 px-3 py-2 ring-1 ring-white/10">
+            {spinPicker}
+            <div className="min-w-0">
+              <div className="text-[11px] font-extrabold uppercase tracking-[0.16em] text-white/65">
+                English
+              </div>
+              <div className="mt-0.5 text-[12px] leading-4 text-white/55">{spinLabel(spin)}</div>
+            </div>
+            {centerSpinBtn}
+          </div>
+
+          {/* Aim + fire */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {nudgeBtn(-1)}
+            {nudgeBtn(1)}
+            {mustPlaceFirst ? (
+              placeHint
+            ) : (
+              <>
+                {shootBtn}
+                {zone !== null && placed ? moveCueBtn : null}
+              </>
+            )}
+            {size === "full" ? (
+              <>
+                {soundBtn}
+                {fullscreenBtn}
+              </>
+            ) : null}
+          </div>
+        </>
+      )}
+
+      {/* Portrait theatre: the long way round is the big way round. The
+          condition is the same measured box that chose the arrangement, not a
+          media query — a desktop window dragged into a portrait shape gets the
+          same honest answer as a phone. */}
+      {theatre && !wideTheatre ? rotateBtn : null}
+
+      {/* The rulebook is reading matter; fullscreen is for playing. */}
+      {theatre ? null : <Rules />}
+    </div>
+  );
+
+  /* The theatre chrome: one status line and the controls, wrapped together
+     because together they are exactly what the table has to leave room for.
+     Without the line a fullscreen player cannot see whose shot it is, or that
+     a foul just handed them ball in hand. */
+  const theatreChrome = (
+    <div
+      ref={chromeRef}
+      className="mt-2 flex w-full max-w-[720px] shrink-0 flex-col gap-1.5"
+      data-pool-theatre-chrome=""
+    >
+      <div
+        className="flex min-h-[28px] w-full items-center justify-center gap-2 rounded-lg bg-white/[0.06] px-2 py-1 text-center ring-1 ring-white/10"
+        aria-live="polite"
+        data-pool-theatre-status=""
+      >
+        {result ? (
+          <span className="text-[12.5px] font-extrabold text-white">
+            {result.winner === yourSeat
+              ? "🏆 You won!"
+              : result.winner === null
+                ? "🤝 Draw"
+                : "💥 You lost"}
+          </span>
+        ) : (
+          <>
+            <span
+              className={`shrink-0 text-[12px] font-bold ${canPlay ? "text-emerald-100" : "text-white/80"}`}
+            >
+              {status.headline}
+            </span>
+            {status.note ? <span className="truncate text-[11px] text-white/55">{status.note}</span> : null}
+          </>
+        )}
+      </div>
+      {controls}
+    </div>
+  );
 
   const table = (
     <div
       ref={shellRef}
       className={
         theatre
-          ? "fixed inset-0 z-50 flex flex-col items-center justify-center gap-2 overflow-hidden bg-[#05070f] p-3"
+          ? "fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-[#05070f] p-2"
           : "relative w-full"
       }
       data-pool-shell=""
     >
       <div
         ref={tableRef}
-        className={rotated ? "pool-rotated relative" : "relative w-full"}
+        /* shrink-0: the felt keeps its shape. If the chrome were ever taller
+           than measured, the shell clips rather than squashing the table into
+           an ellipse — a distorted table is a lie about where the balls are. */
+        className={rotated ? "pool-rotated relative shrink-0" : "relative w-full shrink-0"}
         style={tableStyle}
         data-pool-table=""
       >
@@ -851,12 +1280,15 @@ export function EightBallBoard(props: PoolBoardProps) {
         />
       </div>
 
+      {/* Inside the shell, so fullscreen takes the controls with it. */}
+      {theatre ? theatreChrome : controls}
+
       {theatre && (
         <button
           type="button"
           onClick={toggleTheatre}
           aria-label="Exit full screen"
-          className="absolute end-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-[15px] text-white/80 ring-1 ring-white/15 backdrop-blur transition hover:bg-white/20"
+          className="absolute end-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-[15px] text-white/80 ring-1 ring-white/15 backdrop-blur transition hover:bg-white/20"
         >
           ⤢
         </button>
@@ -952,166 +1384,21 @@ export function EightBallBoard(props: PoolBoardProps) {
         </span>
       </div>
 
+      {/* A screen too short to hold a 2:1 table AND its controls is a screen
+          where the player scrolls between the two halves of one shot. Say
+          what fixes it instead of leaving them to find the ⛶ by luck. */}
+      {!theatre && size === "full" && cramped && (
+        <button
+          type="button"
+          onClick={toggleTheatre}
+          className="mb-2 flex min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-sky-400/10 px-3 text-[12.5px] font-semibold text-sky-100 ring-1 ring-sky-300/25 transition active:scale-[0.99]"
+          data-pool-cramped-hint=""
+        >
+          ⛶ Bigger table — play full screen
+        </button>
+      )}
+
       {table}
-
-      {/* ── Controls: under the table, where a thumb already is ───────── */}
-      <div className="mt-2 flex flex-col gap-2">
-        {/* Power */}
-        <div className="flex items-center gap-2">
-          <span className="w-11 shrink-0 text-[10px] font-bold uppercase tracking-wider text-white/45">
-            Power
-          </span>
-          <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-black/45 ring-1 ring-white/10">
-            <div
-              className="h-full rounded-full transition-[width] duration-75"
-              style={{
-                width: `${Math.round((aim?.power ?? 0) * 100)}%`,
-                background:
-                  (aim?.power ?? 0) < 0.5
-                    ? "linear-gradient(90deg,#10b981,#84cc16)"
-                    : (aim?.power ?? 0) < 0.85
-                      ? "linear-gradient(90deg,#84cc16,#f59e0b)"
-                      : "linear-gradient(90deg,#f59e0b,#ef4444)",
-              }}
-            />
-          </div>
-          <span className="w-9 shrink-0 text-end text-[11px] font-bold tabular-nums text-white/75">
-            {Math.round((aim?.power ?? 0) * 100)}%
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <input
-            type="range"
-            min={5}
-            max={100}
-            step={1}
-            value={Math.round((aim?.power ?? 0) * 100)}
-            disabled={!canPlay || needsPlacement}
-            onChange={(e) => setPower(Number(e.target.value) / 100)}
-            aria-label="Shot power"
-            className="pool-range h-8 min-h-8 flex-1 disabled:opacity-40"
-          />
-        </div>
-
-        {/* English / spin */}
-        <div className="flex items-center gap-3 rounded-2xl bg-black/20 px-3 py-2 ring-1 ring-white/10">
-          <SpinPicker value={spin} onChange={setSpin} disabled={!canPlay || needsPlacement} />
-          <div className="min-w-0">
-            <div className="text-[11px] font-extrabold uppercase tracking-[0.16em] text-white/65">English</div>
-            <div className="mt-0.5 text-[12px] leading-4 text-white/55">
-              {spinLabel(spin)}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSpin({ x: 0, y: 0 })}
-            disabled={!canPlay || (spin.x === 0 && spin.y === 0)}
-            aria-label="Center cue ball spin"
-            className="ms-auto flex h-9 min-h-9 shrink-0 items-center justify-center rounded-lg bg-white/[0.07] px-2 text-[11px] font-bold text-white/70 ring-1 ring-white/10 transition active:scale-95 disabled:opacity-30"
-          >
-            Center
-          </button>
-        </div>
-
-        {/* Aim + fire */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => nudge(-0.004)}
-            disabled={!canPlay || needsPlacement || !aim}
-            aria-label="Aim left"
-            className="flex h-11 min-h-11 w-11 items-center justify-center rounded-xl bg-white/[0.07] text-[16px] text-white/80 ring-1 ring-white/10 transition active:scale-95 disabled:opacity-30"
-          >
-            ⟲
-          </button>
-          <button
-            type="button"
-            onClick={() => nudge(0.004)}
-            disabled={!canPlay || needsPlacement || !aim}
-            aria-label="Aim right"
-            className="flex h-11 min-h-11 w-11 items-center justify-center rounded-xl bg-white/[0.07] text-[16px] text-white/80 ring-1 ring-white/10 transition active:scale-95 disabled:opacity-30"
-          >
-            ⟳
-          </button>
-
-          {zone !== null && !placed && !canBreakFromSpot && (
-            <span className="flex h-11 min-h-11 flex-1 items-center justify-center rounded-xl bg-sky-400/10 px-3 text-[12px] font-semibold text-sky-100 ring-1 ring-sky-300/25">
-              {placing
-                ? placing.valid
-                  ? "Release to place the cue ball"
-                  : "Can't place the cue ball there"
-                : zone === "kitchen"
-                  ? "Drag on the shaded kitchen to place the cue ball"
-                  : "Drag on the table to place the cue ball"}
-            </span>
-          )}
-          {(zone === null || placed || canBreakFromSpot) && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  if (aim) fire(aim.angle, aim.power);
-                }}
-                disabled={
-                  !canPlay || !aim || aim.power <= 0 || (zone !== null && !placed && !canBreakFromSpot)
-                }
-                className="flex h-11 min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 text-[14px] font-extrabold text-white shadow-[0_10px_30px_-12px_rgba(16,185,129,0.9)] transition active:scale-[0.98] disabled:bg-white/10 disabled:text-white/40 disabled:shadow-none"
-              >
-                🎯 {canBreakFromSpot && !placed ? "Break from the spot" : armed ? "Fire!" : "Shoot"}
-              </button>
-              {zone !== null && placed && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPlaced(null);
-                    setAim(null);
-                  }}
-                  className="flex h-11 min-h-11 items-center justify-center rounded-xl bg-white/[0.07] px-3 text-[12px] font-semibold text-white/75 ring-1 ring-white/10 transition active:scale-95"
-                >
-                  Move cue
-                </button>
-              )}
-            </>
-          )}
-
-          {size === "full" && (
-            <>
-              <button
-                type="button"
-                onClick={() => poolSfx.toggle()}
-                aria-label={soundOn ? "Mute table sounds" : "Unmute table sounds"}
-                aria-pressed={soundOn}
-                className="flex h-11 min-h-11 w-11 items-center justify-center rounded-xl bg-white/[0.07] text-[15px] text-white/80 ring-1 ring-white/10 transition active:scale-95"
-              >
-                {soundOn ? "🔊" : "🔇"}
-              </button>
-              <button
-                type="button"
-                onClick={toggleTheatre}
-                aria-label={theatre ? "Exit full screen" : "Full screen"}
-                aria-pressed={theatre}
-                className="flex h-11 min-h-11 w-11 items-center justify-center rounded-xl bg-white/[0.07] text-[15px] text-white/80 ring-1 ring-white/10 transition active:scale-95"
-              >
-                {theatre ? "⤡" : "⛶"}
-              </button>
-            </>
-          )}
-        </div>
-
-        {/* Portrait-phone nudge: the long way round is the big way round. */}
-        {theatre && portrait && (
-          <button
-            type="button"
-            onClick={() => setRotated((r) => !r)}
-            className="flex h-10 min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-sky-400/10 text-[12.5px] font-semibold text-sky-100 ring-1 ring-sky-300/25 transition active:scale-[0.99]"
-          >
-            🔄 {rotated ? "Turn the table back" : "Turn the table sideways — a much bigger table"}
-          </button>
-        )}
-
-        <Rules />
-      </div>
 
       {ballsToRender && <BallTray balls={ballsToRender} myGroup={myGroup} />}
     </div>
@@ -1175,6 +1462,19 @@ function SpinPicker({
       </div>
     </div>
   );
+}
+
+/**
+ * The power ramp's colour, in one place: green is a soft shot, amber is a
+ * normal one, red is a break. Both the inline bar and the fullscreen pill read
+ * it, so the two cannot disagree about what a number means.
+ */
+function powerGradient(p: number): string {
+  return p < 0.5
+    ? "linear-gradient(90deg,#10b981,#84cc16)"
+    : p < 0.85
+      ? "linear-gradient(90deg,#84cc16,#f59e0b)"
+      : "linear-gradient(90deg,#f59e0b,#ef4444)";
 }
 
 function spinLabel(value: { x: number; y: number }): string {

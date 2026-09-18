@@ -29,6 +29,7 @@ import { useCurrentUserId } from "@/lib/current-user";
 import { useMainPaneBack } from "@/components/use-back-navigation";
 import { usePrefs } from "@/components/providers";
 import { DEFAULT_CHAT_PREFS, type ChatPrefs } from "@/lib/app-prefs";
+import { chatListClass } from "@/components/pane-layout";
 import {
   useMessageNotifications,
   useUnreadBadge,
@@ -219,6 +220,20 @@ export default function ChatApp() {
   const showMain = !!activeChatId || musicOpen || gamesOpen;
 
   /**
+   * Music and Games take the whole window, at every width — the chat list is
+   * not merely hidden on a phone but closed on a desktop too.
+   *
+   * Both panes are things you DO in there, not lists you glance at beside a
+   * conversation: a pool table is 2:1 and a phone held sideways is already
+   * ≥768px wide, so a 340px list left standing next to it cost the board a
+   * third of the screen exactly when every pixel of felt mattered. The panes
+   * keep their own back arrow (and the shell keeps its history entry), so
+   * closing the list traps nobody — and the width is what lets the two panes
+   * lay themselves out as the full-bleed surfaces they are.
+   */
+  const immersivePane = musicOpen || gamesOpen;
+
+  /**
    * Give that main pane a real history entry, so a phone's back button closes
    * the thread instead of leaving the app. Without this the pane was React
    * state only: the browser had nothing to pop, and back exited MatChat.
@@ -234,9 +249,7 @@ export default function ChatApp() {
   return (
     <>
       <div
-        className={`${
-          showList ? "flex w-full " : "hidden "
-        }md:flex md:w-[340px] h-full shrink-0 flex-col border-e border-line bg-panel`}
+        className={chatListClass({ showList, immersive: immersivePane })}
       >
         <ChatListSidebar
           chats={chats}

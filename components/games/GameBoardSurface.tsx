@@ -119,7 +119,7 @@ export function GameBoardSurface({
         </div>
       </header>
 
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 py-6">
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-3 py-3 sm:px-4 sm:py-6">
         {query.isError ? (
           <div className={t.errorBox}>
             <p className={t.errorText}>This game isn&apos;t available anymore.</p>

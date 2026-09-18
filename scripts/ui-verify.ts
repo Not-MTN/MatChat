@@ -12400,6 +12400,188 @@ async function main() {
       );
     }
 
+    /* ── FULLSCREEN KEEPS THE CONTROLS ────────────────────────────────────
+       Theatre is a `fixed` overlay, and where the browser allows it a real
+       element fullscreen — either way, anything rendered outside the shell is
+       not on the screen. The board used to leave Shoot, the power slider, the
+       spin picker and the aim nudges outside it, so tapping ⛶ produced a big
+       beautiful table with no way to play it: the single worst thing that
+       could happen to the one mode a phone needs. */
+    {
+      const { host } = await render(el(EightBallBoard, propsFor({ isBreak: false })));
+      const shell = () => host.querySelector("[data-pool-shell]") as HTMLElement | null;
+      const shellButtons = () =>
+        [...(shell()?.querySelectorAll("button") ?? [])] as HTMLElement[];
+      const inShell = (sel: string) => !!shell()?.querySelector(sel);
+
+      check(
+        inShell("[data-pool-controls]"),
+        "the controls live INSIDE the table shell — theatre is an overlay, so a control outside it is a control nobody can reach"
+      );
+
+      const fs = shellButtons().find((b) => /full screen/i.test(b.getAttribute("aria-label") ?? ""));
+      check(fs !== undefined, "the board offers the way in");
+      await act(async () => {
+        fs?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+
+      const cls = shell()?.getAttribute("class") ?? "";
+      check(
+        /(^|\s)fixed(\s|$)/.test(cls) && /inset-0/.test(cls),
+        "…⛶ makes the shell the thing that covers the screen",
+        cls
+      );
+      check(
+        shellButtons().some((b) => (b.textContent ?? "").includes("Shoot")),
+        "…and Shoot goes with it — fullscreen is where a phone plays, so the shot has to be fireable from there",
+        shellButtons().map((b) => b.textContent?.trim()).join(" | ")
+      );
+      check(
+        inShell("input[type='range'][aria-label='Shot power']"),
+        "…as does power…"
+      );
+      check(inShell("[data-pool-spin]"), "…the cue-ball picker…");
+      check(
+        shellButtons().filter((b) => /Aim (left|right)/.test(b.getAttribute("aria-label") ?? "")).length === 2,
+        "…and both fine-aim nudges — a fullscreen table with no aim controls is a screensaver"
+      );
+      check(
+        host.querySelectorAll("input[type='range']").length === 1 &&
+          ([...host.querySelectorAll("button")].filter((b) =>
+            /Aim (left|right)/.test(b.getAttribute("aria-label") ?? "")
+          ).length === 2),
+        "…once, not twice: one set of controls, arranged for the glass they are on"
+      );
+      const theatreStatus = shell()?.querySelector("[data-pool-theatre-status]");
+      check(
+        theatreStatus !== null && (theatreStatus?.textContent ?? "").includes("Your shot"),
+        "…and a status line comes too, because a fullscreen player still has to know whose shot it is",
+        theatreStatus?.textContent ?? ""
+      );
+      check(
+        !(shell()?.textContent ?? "").includes("Rules this table plays by"),
+        "…while the rulebook stays out — fullscreen is for playing, not reading"
+      );
+
+      // The table must be sized against the screen MINUS that chrome, or the
+      // felt simply pushes the controls off the bottom of the glass.
+      const style = host.querySelector("[data-pool-table]")?.getAttribute("style") ?? "";
+      const maxW = Number.parseFloat(/max-width:\s*([\d.]+)px/.exec(style)?.[1] ?? "NaN");
+      // No chrome reservation at all would be the full shell height, aspect
+      // and all: the gap between that and what the board actually asks for is
+      // the room it handed back to the controls.
+      const ungoverned = 768 * (2200 / 1200);
+      check(
+        Number.isFinite(maxW) && maxW < ungoverned - 200,
+        "…and the table gives the chrome its room back instead of taking the whole screen",
+        `max-width ${maxW.toFixed(0)}px vs ${ungoverned.toFixed(0)}px ungoverned`
+      );
+
+      // Leaving has to work with no element fullscreen to leave — iOS Safari
+      // has none, and there the CSS overlay IS the feature.
+      await act(async () => {
+        dom.window.document.dispatchEvent(
+          new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+        );
+      });
+      check(
+        !/(^|\s)fixed(\s|$)/.test(shell()?.getAttribute("class") ?? ""),
+        "Esc leaves theatre, which is the only way out on a browser with no element fullscreen",
+        shell()?.getAttribute("class") ?? ""
+      );
+    }
+
+    /* ── A SCREEN TOO SHORT FOR BOTH SAYS SO ──────────────────────────────
+       A 2:1 table plus its controls does not fit in 390px of height, and the
+       alternative to fullscreen there is scrolling between the felt and the
+       Shoot button for every single shot. The inline board offers the fix
+       instead of leaving the player to find the ⛶ by luck. */
+    {
+      const realH = dom.window.innerHeight;
+      Object.defineProperty(dom.window, "innerHeight", { value: 400, configurable: true });
+      try {
+        const { host } = await render(el(EightBallBoard, propsFor({ isBreak: false })));
+        const hint = host.querySelector("[data-pool-cramped-hint]") as HTMLElement | null;
+        check(
+          hint !== null,
+          "on a screen too short for table and controls, the board says what fixes it",
+          hint?.textContent ?? ""
+        );
+        await act(async () => {
+          hint?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        });
+        check(
+          /(^|\s)fixed(\s|$)/.test(
+            host.querySelector("[data-pool-shell]")?.getAttribute("class") ?? ""
+          ),
+          "…and one tap on it is the whole way into fullscreen"
+        );
+      } finally {
+        Object.defineProperty(dom.window, "innerHeight", { value: realH, configurable: true });
+      }
+    }
+
+    /* ── A PORTRAIT PHONE GETS TWO ROWS AND THE SIDEWAYS TABLE ────────────
+       The same controls, arranged for a screen with no width to spare: fine
+       aim and power on one row, spin and fire on the next, and the 90° turn
+       that is the actual playability win — a 2:1 table on the long axis of a
+       phone held upright. Neither can be reached from outside the overlay,
+       which is why both live in it. */
+    {
+      const realW = dom.window.innerWidth;
+      const realH = dom.window.innerHeight;
+      Object.defineProperty(dom.window, "innerWidth", { value: 390, configurable: true });
+      Object.defineProperty(dom.window, "innerHeight", { value: 844, configurable: true });
+      try {
+        const { host } = await render(el(EightBallBoard, propsFor({ isBreak: false })));
+        const shell = () => host.querySelector("[data-pool-shell]") as HTMLElement | null;
+        const controls = () => shell()?.querySelector("[data-pool-controls]") as HTMLElement | null;
+        await act(async () => {
+          [...host.querySelectorAll("button")]
+            .find((b) => /full screen/i.test(b.getAttribute("aria-label") ?? ""))
+            ?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        });
+        const rows = [...(controls()?.children ?? [])];
+        check(
+          rows.length >= 2,
+          "in portrait theatre the controls stack in rows rather than fighting for one line",
+          `${rows.length} rows`
+        );
+        check(
+          rows.every((r) => r.matches("button, input") || !!r.querySelector("button, input")),
+          "…and every row is controls, not decoration",
+          rows.map((r) => r.tagName).join(",")
+        );
+        const rotate = [...(shell()?.querySelectorAll("button") ?? [])].find((b) =>
+          (b.textContent ?? "").includes("Turn the table sideways")
+        ) as HTMLElement | undefined;
+        check(
+          rotate !== undefined,
+          "…the sideways-table turn is in there too — the one thing a fullscreen button cannot do on iOS, which has no element fullscreen"
+        );
+        await act(async () => {
+          rotate?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        });
+        check(
+          /pool-rotated/.test(
+            host.querySelector("[data-pool-table]")?.getAttribute("class") ?? ""
+          ),
+          "…and one tap on it turns the felt onto the long axis of the phone",
+          host.querySelector("[data-pool-table]")?.getAttribute("class") ?? ""
+        );
+        check(
+          !!shell()?.querySelector("input[type='range'][aria-label='Shot power']") &&
+            [...(shell()?.querySelectorAll("button") ?? [])].some((b) =>
+              (b.textContent ?? "").includes("Shoot")
+            ),
+          "…with power and Shoot still on screen after the turn — a bigger table you cannot shoot is not a fix"
+        );
+      } finally {
+        Object.defineProperty(dom.window, "innerWidth", { value: realW, configurable: true });
+        Object.defineProperty(dom.window, "innerHeight", { value: realH, configurable: true });
+      }
+    }
+
     /* ── BALL-IN-HAND SAYS WHICH BALL-IN-HAND ─────────────────────────────
        Two sizes exist: the kitchen after a foul on the break, the whole table
        after a foul in play. A board that does not say which is a board the
@@ -12467,6 +12649,46 @@ async function main() {
       /bihZone=\{eb\.bih\}/.test(gameBoardSrc),
       "…and hands the board the ball-in-hand ZONE, so the felt can shade the kitchen it is about to enforce"
     );
+
+    /* ── THE CHAT LIST GETS OUT OF THE WAY ────────────────────────────────
+       Music and Games are panes you DO things in, not lists you glance at
+       beside a conversation — and a pool table is 2:1 while a phone held
+       sideways is already ≥768px wide, so the 340px chat column the shell
+       keeps at `md:` cost the board a third of the felt exactly when every
+       pixel of it mattered. The shell closes the list for both panes now, at
+       every width; each pane keeps its own back arrow. */
+    {
+      const { chatListClass } = await import("../components/pane-layout");
+      const closed = chatListClass({ showList: false, immersive: true });
+      check(
+        /^hidden /.test(closed) && !/md:/.test(closed),
+        "Music or Games closes the chat list at EVERY width — no md: escape hatch, so the pane gets the whole window",
+        closed
+      );
+      const thread = chatListClass({ showList: false, immersive: false });
+      check(
+        /^hidden /.test(thread) && /md:flex md:w-\[340px\]/.test(thread),
+        "…and only while one is open: a thread still hides the list on a phone and keeps it as a column on a desktop",
+        thread
+      );
+      const list = chatListClass({ showList: true, immersive: false });
+      check(
+        /^flex w-full /.test(list) && /md:flex md:w-\[340px\]/.test(list),
+        "…and with nothing open the list is the pane on a phone and the column on a desktop, exactly as before",
+        list
+      );
+      const shellSrc = read("app/(app)/page.tsx");
+      check(
+        /const immersivePane = musicOpen \|\| gamesOpen;/.test(shellSrc) &&
+          /chatListClass\(\{ showList, immersive: immersivePane \}\)/.test(shellSrc),
+        "…which is the shell's own rule: Music or Games is the immersive pane, and the class comes from that helper"
+      );
+      const hubSrc = read("components/games/GameLibraryHub.tsx");
+      check(
+        /max-w-\[1080px\]/.test(hubSrc),
+        "the hub, now full-width, caps its own column rather than stretching rows across a desktop"
+      );
+    }
   }
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(

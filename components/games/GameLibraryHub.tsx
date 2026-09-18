@@ -119,7 +119,7 @@ export function GameLibraryHub({
         ref={topbarRef}
         className="relative z-10 shrink-0 px-4 pb-3 pt-3"
       >
-        <div className="flex items-center gap-2">
+        <div className="mx-auto flex w-full max-w-[1080px] items-center gap-2">
           <button
             type="button"
             onClick={onBack}
@@ -142,7 +142,7 @@ export function GameLibraryHub({
         </div>
 
         {/* Stats strip */}
-        <div className="mt-3 grid grid-cols-4 gap-2">
+        <div className="mx-auto mt-3 grid w-full max-w-[1080px] grid-cols-4 gap-2">
           <StatTile
             value={stats?.played ?? 0}
             label="Played"
@@ -166,7 +166,7 @@ export function GameLibraryHub({
         </div>
       </header>
 
-      <div className="relative z-10 min-h-0 flex-1 overflow-y-auto px-4 pb-8">
+      <div className="relative z-10 mx-auto min-h-0 w-full max-w-[1080px] flex-1 overflow-y-auto px-4 pb-8">
         {/* Loading */}
         {mine.isPending ? (
           <div className="mt-2 space-y-3">
@@ -189,7 +189,7 @@ export function GameLibraryHub({
           <>
             {/* Game library */}
             <Section title="Library" subtitle="Pick a game to start a new match">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {GAME_KINDS.map((kind, kindIdx) => {
                   const engine = ENGINES[kind];
                   const meta = KIND_META[kind] ?? {};

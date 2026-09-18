@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type { GamePlayerInfo } from "@/lib/games/client";
 import type { HokmCard } from "@/lib/games/hokm";
 
@@ -19,6 +19,7 @@ type HokmSnapshot = {
   score?: number[];
   tricks?: number[];
   ledSuit?: number | null;
+  result?: { winner?: number | null; team?: number; reason?: string } | null;
 };
 
 function playerLabel(player: GamePlayerInfo | undefined, seat: number) {
@@ -59,7 +60,23 @@ export function HokmBoard({ state, yourSeat, turnSeat, players, playable, onMove
   size?: "card" | "full";
 }) {
   const snapshot = state as HokmSnapshot;
+  const [event, setEvent] = useState<string | null>(null);
+  const historyLength = snapshot.history?.length ?? 0;
   const hand = yourSeat === null ? [] : snapshot.hands?.[yourSeat] ?? [];
+
+  useEffect(() => {
+    if (!historyLength || !snapshot.history?.length) return;
+    const last = snapshot.history[historyLength - 1];
+    const winner = players.find((player) => player.seat === last.winner);
+    const showTimer = window.setTimeout(() => {
+      setEvent(`${winner?.seat === yourSeat ? "You won" : winner?.displayName || winner?.name || `Player ${last.winner + 1} won`} the trick`);
+    }, 0);
+    const hideTimer = window.setTimeout(() => setEvent(null), 1800);
+    return () => {
+      window.clearTimeout(showTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, [historyLength, players, snapshot.history, yourSeat]);
   const trick = snapshot.trick ?? [];
   const ledSuit = snapshot.ledSuit ?? null;
   const chooseTrump = snapshot.phase === "choose-trump";
@@ -85,9 +102,10 @@ export function HokmBoard({ state, yourSeat, turnSeat, players, playable, onMove
           <div><p className="hokm-kicker">Persian trick-taking</p><h2 className="hokm-title">Hokm</h2></div>
         </div>
         <div className="hokm-scoreboard" aria-label={`Score ${snapshot.score?.[0] ?? 0} to ${snapshot.score?.[1] ?? 0}`}>
-          <span className={myTeam === 0 ? "hokm-score-active" : ""}>Team A <b>{snapshot.score?.[0] ?? 0}</b></span>
+          <span className={myTeam === 0 ? "hokm-score-active" : ""}>A <b>{snapshot.score?.[0] ?? 0}</b></span>
           <span className="hokm-score-divider">·</span>
-          <span className={myTeam === 1 ? "hokm-score-active" : ""}>Team B <b>{snapshot.score?.[1] ?? 0}</b></span>
+          <span className={myTeam === 1 ? "hokm-score-active" : ""}>B <b>{snapshot.score?.[1] ?? 0}</b></span>
+          <span className="hokm-score-goal">first to 7</span>
         </div>
       </header>
 
@@ -104,6 +122,13 @@ export function HokmBoard({ state, yourSeat, turnSeat, players, playable, onMove
             {!trick.length && <span className="hokm-empty-trick">{snapshot.trump === null || snapshot.trump === undefined ? "Choose trump to deal the full hand" : "The winner leads the next trick"}</span>}
           </div>
         </div>
+        {event && <div className="hokm-event-toast" role="status">✦ {event}</div>}
+        {snapshot.result && <div className="hokm-result-overlay" role="status">
+          <div className="hokm-result-medal">{snapshot.result.winner === yourSeat ? "♛" : "✦"}</div>
+          <p className="hokm-result-eyebrow">Match complete</p>
+          <h3>{snapshot.result.winner === yourSeat ? "You won the table" : snapshot.result.winner === null ? "A beautiful draw" : `Team ${snapshot.result.team === myTeam ? "A" : "B"} takes it`}</h3>
+          <p>Final score {snapshot.score?.[0] ?? 0} – {snapshot.score?.[1] ?? 0}</p>
+        </div>}
       </div>
 
       <div className={`hokm-status ${playable ? "hokm-status-live" : ""}`}>

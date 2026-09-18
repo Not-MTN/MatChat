@@ -141,9 +141,10 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   invited person can accept. A **Games hub** pane beside Music lists what is
   waiting on your move, your history and your lifetime record. Realtime rides
   the existing SSE stream — pointer frames, no polling, no new infrastructure.
-  Tic-Tac-Toe ships first on an engine registry built for Connect 4 and Chess;
-  see [`docs/GAMES.md`](docs/GAMES.md). Demo mode seeds one invite waiting for
-  you and one game you already won
+  Tic-Tac-Toe ships first on an engine registry built for Connect 4, 8-Ball Pool
+  and Chess; see [`docs/GAMES.md`](docs/GAMES.md). The 8-ball architecture/feasibility
+  study lives in [`docs/POOL_FEASIBILITY.md`](docs/POOL_FEASIBILITY.md). Demo mode seeds
+  one invite waiting for you and one game you already won
 - Sending **files, photos, videos, voice messages, video messages and songs/audio**
 - **Timed media (self-destructing)**: send a single photo, video or video message
   with a 5/10/30/60s timer. Recipients see a sealed "Timed photo" tile until they

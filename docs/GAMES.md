@@ -22,6 +22,10 @@ The design is built around one hard constraint and one hard rule:
 ride the same two tables, the same five routes, the same CAS, the same
 realtime frame and the same card. Connect 4 needed **no migration**.
 
+**In progress:** 8-Ball Pool (`eightball`). Physics core and rules engine
+landed; UI/animation/integration to follow. See
+[`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the design.
+
 **Still deferred:** Chess, and any game after it. The engine contract is ready
 for one — the work is a rules module and a board, not infrastructure.
 
@@ -36,7 +40,12 @@ for one — the work is a rules module and a board, not infrastructure.
   to keep honest on a free tier.
 - Hidden-information games (Battleship, card games): the state is one jsonb
   column both players read, so there is nowhere to keep a secret.
-- Physics or per-second games (Pool): the No-Polling Rule rules them out.
+- Per-second realtime games that require frame-by-frame server updates: the
+  No-Polling Rule forbids per-tick requests and per-frame SSE frames. Games
+  whose physical simulation can be resolved in ONE server-side shot (like
+  8-Ball Pool, one mutation per shot with client-side animation between
+  static authoritative snapshots) are in scope — see
+  [`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md).
 - Trivia: a question bank is content, not an engine, and belongs to its own
   MVP if it is ever wanted.
 - Spectators, move transcripts, replays: a game has two seats and one card,
@@ -226,9 +235,10 @@ derived from the live registry, so schema and code cannot drift.
 Direct chats only. A game is a session between exactly two people anchored to
 their conversation: groups, channels and secret chats get no attach-menu entry
 and the server refuses the challenge (a menu item that always fails is worse
-than an absent one — the poll rule). Turn-based only: the approved roadmap was
-Tic-Tac-Toe ✅ → Connect 4 ✅ → Chess (deferred); nothing with physics or
-per-second state (Pool) belongs on this infrastructure.
+than an absent one — the poll rule). The approved roadmap is Tic-Tac-Toe ✅ →
+Connect 4 ✅ → 8-Ball Pool (in progress) → Chess (deferred). A game qualifies
+if it fits the one-mutation-per-move model with no per-frame server traffic;
+see [`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the worked example.
 
 ## Demo and verification
 

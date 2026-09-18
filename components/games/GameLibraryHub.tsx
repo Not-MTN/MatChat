@@ -1,0 +1,679 @@
+"use client";
+import React, { useMemo, useState } from "react";
+import { toast } from "sonner";
+import { ArrowBack } from "@/components/chat/icons";
+import { Modal } from "@/components/ui/Modal";
+import { useOverlayBack } from "@/components/use-back-navigation";
+import { useTopbarHeight } from "@/components/use-topbar-height";
+import { userLabel, type ChatSummary } from "@/lib/chat-format";
+import { ENGINES, GAME_KINDS, kindIcon, kindLabel } from "@/lib/games";
+import {
+  gameKeys,
+  useGameChallenge,
+  useGameHistory,
+  useMyGames,
+} from "@/lib/games/client";
+import type { GameSummary } from "@/lib/games/client";
+import { useChats } from "@/lib/chat-queries";
+import { useQueryClient } from "@tanstack/react-query";
+import { GameBoardSurface } from "./GameBoardSurface";
+import { GameCardSkeleton, GameSpinner, LivePulse, StatTile } from "./GameChrome";
+
+/**
+ * The game library — the dedicated home for every game.
+ *
+ * Layout (top to bottom):
+ *   1. Hero: total record strip + fun tagline
+ *   2. Game library cards: one per registered kind (icon, blurb, "New game")
+ *   3. Your Turn (active games hot list — only games waiting on you)
+ *   4. In Progress (other active games)
+ *   5. Recent finished games
+ *
+ * A new game is started right here: tapping a library card opens an opponent
+ * picker populated with the player's recent DMs. Selecting an opponent issues
+ * a challenge server-side (same useGameChallenge as before) and navigates into
+ * the resulting board. Games are NOT rendered in the chat transcript anymore;
+ * the chat message that anchors the game becomes a thin link chip that opens
+ * this hub at the matching game.
+ */
+export function GameLibraryHub({
+  onBack,
+  initialGameId = null,
+}: {
+  onBack: () => void;
+  initialGameId?: string | null;
+}) {
+  const topbarRef = useTopbarHeight();
+  const [openGameId, setOpenGameId] = useState<string | null>(initialGameId);
+  const [newGameKind, setNewGameKind] = useState<string | null>(null);
+  const mine = useMyGames(true);
+  const history = useGameHistory(true);
+  const qc = useQueryClient();
+
+  const closeBoard = () => setOpenGameId(null);
+  useOverlayBack(!!openGameId || !!newGameKind, () => {
+    if (openGameId) closeBoard();
+    else setNewGameKind(null);
+  });
+
+  const stats = mine.data?.stats;
+  const allGames = useMemo(() => mine.data?.games ?? [], [mine.data?.games]);
+  const yourTurn = useMemo(() => allGames.filter((g) => g.status === "active" && g.yourTurn), [allGames]);
+  const waiting = useMemo(() => allGames.filter((g) => g.status === "active" && !g.yourTurn), [allGames]);
+  const invites = useMemo(() => allGames.filter((g) => g.status === "invited"), [allGames]);
+  const recent = useMemo(
+    () =>
+      (history.data?.pages?.flatMap((p) => p.games) ?? []).slice(0, 6),
+    [history.data]
+  );
+
+  // Per-kind win rate for the library cards (combines in-play + finished history).
+  const kindStats = useMemo(() => {
+    const byKind: Record<string, { played: number; wins: number; losses: number; draws: number }> = {};
+    const bump = (k: string, w: number, l: number, d: number) => {
+      const s = (byKind[k] ??= { played: 0, wins: 0, losses: 0, draws: 0 });
+      s.played += 1;
+      s.wins += w;
+      s.losses += l;
+      s.draws += d;
+    };
+    for (const g of allGames) {
+      if (g.status === "finished") {
+        const won = g.winnerSeat === g.yourSeat ? 1 : 0;
+        const lost = g.winnerSeat !== null && g.winnerSeat !== g.yourSeat ? 1 : 0;
+        const draw = g.winnerSeat === null ? 1 : 0;
+        bump(g.kind, won, lost, draw);
+      }
+    }
+    for (const g of history.data?.pages?.flatMap((p) => p.games) ?? []) {
+      if (g.status === "finished") {
+        const won = g.winnerSeat === g.yourSeat ? 1 : 0;
+        const lost = g.winnerSeat !== null && g.winnerSeat !== g.yourSeat ? 1 : 0;
+        const draw = g.winnerSeat === null ? 1 : 0;
+        bump(g.kind, won, lost, draw);
+      }
+    }
+    return byKind;
+  }, [allGames, history.data]);
+
+  if (openGameId) {
+    return <GameBoardSurface gameId={openGameId} onBack={closeBoard} />;
+  }
+
+  return (
+    <div
+      className="relative flex h-full min-h-0 flex-1 flex-col bg-gradient-to-b from-[#0a0f1f] via-[#0c1225] to-[#0a0f1f] text-white"
+      data-games-hub=""
+    >
+      {/* Decorative aurora */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 top-0 h-64 opacity-40"
+        style={{
+          background:
+            "radial-gradient(60% 80% at 20% 0%, rgba(139,92,246,0.35), transparent), radial-gradient(50% 80% at 80% 10%, rgba(16,185,129,0.25), transparent)",
+        }}
+      />
+
+      <header
+        ref={topbarRef}
+        className="relative z-10 shrink-0 px-4 pb-3 pt-3"
+      >
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5 text-white/70 transition-all hover:bg-white/10 hover:text-white active:scale-95"
+          >
+            <ArrowBack />
+          </button>
+          <div className="min-w-0 flex-1">
+            <h1 className="flex items-center gap-2 text-[22px] font-black leading-tight tracking-tight">
+              <span>🎮</span>
+              <span className="bg-gradient-to-br from-white via-white to-white/60 bg-clip-text text-transparent">
+                Games
+              </span>
+            </h1>
+            <p className="text-[12px] text-white/50">
+              Play with friends — one move at a time.
+            </p>
+          </div>
+        </div>
+
+        {/* Stats strip */}
+        <div className="mt-3 grid grid-cols-4 gap-2">
+          <StatTile
+            value={stats?.played ?? 0}
+            label="Played"
+            accent="from-sky-400 to-indigo-500"
+          />
+          <StatTile
+            value={stats?.wins ?? 0}
+            label="Wins"
+            accent="from-emerald-400 to-teal-500"
+          />
+          <StatTile
+            value={stats?.losses ?? 0}
+            label="Losses"
+            accent="from-rose-400 to-red-500"
+          />
+          <StatTile
+            value={stats?.draws ?? 0}
+            label="Draws"
+            accent="from-amber-300 to-orange-500"
+          />
+        </div>
+      </header>
+
+      <div className="relative z-10 min-h-0 flex-1 overflow-y-auto px-4 pb-8">
+        {/* Loading */}
+        {mine.isPending ? (
+          <div className="mt-2 space-y-3">
+            <GameCardSkeleton />
+            <GameCardSkeleton />
+            <GameCardSkeleton />
+          </div>
+        ) : mine.isError ? (
+          <div className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-5 text-center">
+            <p className="text-[14px] text-white/80">Couldn&apos;t load your games.</p>
+            <button
+              type="button"
+              onClick={() => void mine.refetch()}
+              className="mt-2 rounded-lg bg-accent px-4 py-1.5 text-[13px] font-semibold text-white hover:bg-accent-strong"
+            >
+              Try again
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Game library */}
+            <Section title="Library" subtitle="Pick a game to start a new match">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {GAME_KINDS.map((kind, kindIdx) => {
+                  const engine = ENGINES[kind];
+                  const meta = KIND_META[kind] ?? {};
+                  const ks = kindStats[kind];
+                  const winRate = ks && ks.played > 0 ? Math.round((ks.wins / ks.played) * 100) : null;
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => setNewGameKind(kind)}
+                      className="card-sheen group relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-white/[0.06] to-white/[0.02] p-4 text-start transition-all hover:-translate-y-0.5 hover:border-white/20 hover:from-white/[0.1]"
+                      style={{ ["--sheen-delay" as string]: `${kindIdx * 640}ms` }}
+                    >
+                      <div
+                        aria-hidden
+                        className={`pointer-events-none absolute -right-8 -top-8 h-24 w-24 rounded-full opacity-30 blur-2xl transition-opacity group-hover:opacity-60 ${meta.glow ?? "bg-fuchsia-500"}`}
+                      />
+                      <div className="flex items-start justify-between">
+                        <div className="text-[36px] leading-none drop-shadow">
+                          {kindIcon(kind)}
+                        </div>
+                        <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/70">
+                          1v1
+                        </span>
+                      </div>
+                      <h3 className="mt-3 text-[16px] font-bold text-white">
+                        {kindLabel(kind)}
+                      </h3>
+                      <p className="mt-0.5 text-[12px] leading-snug text-white/60">
+                        {meta.blurb ?? engine?.label}
+                      </p>
+                      {/* Per-kind record chip */}
+                      <div className="mt-3 flex items-center gap-2">
+                        {ks && ks.played > 0 ? (
+                          <>
+                            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10.5px] font-bold text-white/80">
+                              {ks.played} played
+                            </span>
+                            <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10.5px] font-bold text-emerald-200">
+                              {ks.wins}W
+                            </span>
+                            <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10.5px] font-bold text-rose-200">
+                              {ks.losses}L
+                            </span>
+                            {ks.draws > 0 && (
+                              <span className="rounded-full bg-amber-300/15 px-2 py-0.5 text-[10.5px] font-bold text-amber-200">
+                                {ks.draws}D
+                              </span>
+                            )}
+                            {winRate !== null && (
+                              <span className="ms-auto text-[11px] font-bold text-white/60">
+                                {winRate}% WR
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-[11px] text-white/40">No matches yet</span>
+                        )}
+                      </div>
+                      <div className="mt-3 flex items-center gap-2 text-[12px] font-semibold text-accent">
+                        New game
+                        <span className="transition-transform group-hover:translate-x-0.5">
+                          →
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </Section>
+
+            {/* Your turn */}
+            {yourTurn.length > 0 && (
+              <Section title="Your turn" badge={<LivePulse />} delay={80}>
+                <div className="space-y-2">
+                  {yourTurn.map((g) => (
+                    <HotRow key={g.id} game={g} onOpen={() => setOpenGameId(g.id)} />
+                  ))}
+                </div>
+              </Section>
+            )}
+
+            {/* Invites */}
+            {invites.length > 0 && (
+              <Section title="Invitations" delay={160}>
+                <div className="space-y-2">
+                  {invites.map((g) => (
+                    <InviteRow key={g.id} game={g} onOpen={() => setOpenGameId(g.id)} />
+                  ))}
+                </div>
+              </Section>
+            )}
+
+            {/* Waiting */}
+            {waiting.length > 0 && (
+              <Section title="In progress" subtitle="Waiting on opponent" delay={240}>
+                <div className="space-y-2">
+                  {waiting.map((g) => (
+                    <Row key={g.id} game={g} onOpen={() => setOpenGameId(g.id)} />
+                  ))}
+                </div>
+              </Section>
+            )}
+
+            {/* Recent */}
+            {recent.length > 0 && (
+              <Section title="Recently finished" delay={320}>
+                <div className="space-y-2">
+                  {recent.map((g) => (
+                    <Row key={g.id} game={g} onOpen={() => setOpenGameId(g.id)} />
+                  ))}
+                </div>
+              </Section>
+            )}
+
+            {/* Empty state */}
+            {yourTurn.length === 0 &&
+            waiting.length === 0 &&
+            invites.length === 0 &&
+            recent.length === 0 ? (
+              <div className="mt-8 flex flex-col items-center text-center">
+                <div className="float text-[48px]">🎱</div>
+                <p className="mt-2 text-[15px] font-bold text-white">No games yet</p>
+                <p className="mt-1 max-w-[260px] text-[12.5px] text-white/60">
+                  Pick a game from the library above and challenge someone to the
+                  first match.
+                </p>
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
+
+      {/* New game modal */}
+      <NewGameModal
+        kind={newGameKind}
+        onClose={() => setNewGameKind(null)}
+        onStarted={(gameId) => {
+          setNewGameKind(null);
+          setOpenGameId(gameId);
+          void qc.invalidateQueries({ queryKey: gameKeys.games });
+        }}
+      />
+    </div>
+  );
+}
+
+/* ── Per-kind marketing metadata ─────────────────────────────────────── */
+
+const KIND_META: Record<
+  string,
+  { blurb: string; glow: string }
+> = {
+  tictactoe: {
+    blurb: "The classic three-in-a-row. Quick, timeless, unforgiving.",
+    glow: "bg-sky-500",
+  },
+  connect4: {
+    blurb: "Drop four in a line before they do. Easy to learn, tricky to master.",
+    glow: "bg-rose-500",
+  },
+  eightball: {
+    blurb: "Sink your group, sink the 8. Drag to aim, let physics do the rest.",
+    glow: "bg-emerald-500",
+  },
+};
+
+/* ── Section wrapper ────────────────────────────────────────────────── */
+
+function Section({
+  title,
+  subtitle,
+  badge,
+  children,
+  delay = 0,
+}: {
+  title: string;
+  subtitle?: string;
+  badge?: React.ReactNode;
+  children: React.ReactNode;
+  /** Entrance cascade offset — the sections rise one after another. */
+  delay?: number;
+}) {
+  return (
+    <section className="fade-up mt-5" style={{ animationDelay: `${delay}ms` }}>
+      <div className="mb-2 flex items-center gap-2 px-0.5">
+        <h2 className="text-[13px] font-bold uppercase tracking-wider text-white/80">
+          {title}
+        </h2>
+        {badge}
+        {subtitle && (
+          <span className="text-[11px] text-white/40">— {subtitle}</span>
+        )}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/* ── Rows ───────────────────────────────────────────────────────────── */
+
+function Row({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
+  const opp = game.opponent
+    ? userLabel({
+        name: game.opponent.name,
+        displayName: game.opponent.displayName,
+        username: game.opponent.username,
+      })
+    : "Unknown";
+  const resultTag = finishTag(game);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="group flex w-full items-center gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2.5 text-start transition-all hover:-translate-y-0.5 hover:border-white/15 hover:bg-white/[0.07]"
+    >
+      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/40 text-[22px] shadow-inner">
+        {kindIcon(game.kind)}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-baseline gap-2">
+          <span className="truncate text-[14px] font-bold text-white">
+            {kindLabel(game.kind)}
+          </span>
+          <span className="truncate text-[12px] text-white/50">vs {opp}</span>
+        </span>
+        <span className="block truncate text-[12px] text-white/60">
+          {rowSub(game)}
+        </span>
+      </span>
+      {resultTag}
+    </button>
+  );
+}
+
+function HotRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
+  const opp = game.opponent
+    ? userLabel({
+        name: game.opponent.name,
+        displayName: game.opponent.displayName,
+        username: game.opponent.username,
+      })
+    : "Unknown";
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="hot-sweep group relative flex w-full items-center gap-3 overflow-hidden rounded-xl border border-emerald-400/30 bg-gradient-to-r from-emerald-500/15 via-emerald-400/5 to-transparent px-3 py-3 text-start transition-all hover:-translate-y-0.5 hover:border-emerald-400/60"
+    >
+      <span
+        aria-hidden
+        className="absolute inset-y-0 start-0 w-0.5 bg-emerald-400"
+      />
+      <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-black/40 text-[22px]">
+        {kindIcon(game.kind)}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2">
+          <span className="truncate text-[14px] font-bold text-white">Your turn</span>
+          <LivePulse />
+        </span>
+        <span className="block truncate text-[12px] text-white/70">
+          {kindLabel(game.kind)} · vs {opp}
+        </span>
+      </span>
+      <span className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white group-hover:bg-white/20">
+        Play →
+      </span>
+    </button>
+  );
+}
+
+function InviteRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
+  const opp = game.opponent
+    ? userLabel({
+        name: game.opponent.name,
+        displayName: game.opponent.displayName,
+        username: game.opponent.username,
+      })
+    : "Someone";
+  const fromThem = !game.invitedByYou;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="group flex w-full items-center gap-3 rounded-xl border border-amber-300/20 bg-amber-400/10 px-3 py-2.5 text-start hover:border-amber-300/40"
+    >
+      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/40 text-[22px]">
+        {kindIcon(game.kind)}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="truncate text-[14px] font-bold text-amber-100">
+          {fromThem ? `${opp} invited you` : `Waiting on ${opp}`}
+        </span>
+        <span className="block truncate text-[12px] text-amber-100/70">
+          {kindLabel(game.kind)} · {fromThem ? "Tap to answer" : "Invite sent"}
+        </span>
+      </span>
+      {fromThem && (
+        <span className="shrink-0 rounded-full bg-amber-300 px-2.5 py-1 text-[11px] font-black text-black">
+          Answer
+        </span>
+      )}
+    </button>
+  );
+}
+
+function finishTag(g: GameSummary): React.ReactNode {
+  if (g.status !== "finished") {
+    return <span className="text-[11px] text-white/40">{ago(g.updatedAt)}</span>;
+  }
+  const won = g.winnerSeat === g.yourSeat;
+  return (
+    <span
+      className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+        won
+          ? "bg-emerald-400/20 text-emerald-200"
+          : g.winnerSeat === null
+            ? "bg-white/10 text-white/70"
+            : "bg-rose-500/20 text-rose-200"
+      }`}
+    >
+      {won ? "W" : g.winnerSeat === null ? "D" : "L"}
+    </span>
+  );
+}
+
+function rowSub(g: GameSummary): string {
+  if (g.status === "invited") return g.invitedByYou ? "Invite sent" : "Invited you";
+  if (g.status === "active") return g.yourTurn ? "Your move" : "Their turn";
+  if (g.winnerSeat === null) return "Draw";
+  return g.winnerSeat === g.yourSeat ? "You won" : "You lost";
+}
+
+function ago(iso: string): string {
+  const d = new Date(iso).getTime();
+  const s = Math.max(1, Math.floor((Date.now() - d) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+/* ── New game (opponent picker) modal ───────────────────────────────── */
+
+function NewGameModal({
+  kind,
+  onClose,
+  onStarted,
+}: {
+  kind: string | null;
+  onClose: () => void;
+  onStarted: (gameId: string) => void;
+}) {
+  const open = kind !== null;
+  return (
+    <Modal open={open} onClose={onClose} size="sm">
+      {open && (
+        <NewGameBody kind={kind} onClose={onClose} onStarted={onStarted} />
+      )}
+    </Modal>
+  );
+}
+
+function NewGameBody({
+  kind,
+  onClose,
+  onStarted,
+}: {
+  kind: string;
+  onClose: () => void;
+  onStarted: (gameId: string) => void;
+}) {
+  const chatsQuery = useChats();
+  const challenge = useGameChallenge();
+  const [peerQuery, setPeerQuery] = useState("");
+
+  const opponents = useMemo(() => {
+    const chats = chatsQuery.data ?? [];
+    const withPeer = chats
+      .map((c) => (c.type === "direct" && c.peer ? c : null))
+      .filter((c): c is ChatSummary => !!c);
+    const q = peerQuery.trim().toLowerCase();
+    const filtered = q
+      ? withPeer.filter((c) => {
+          const peer = c.peer!;
+          const label = userLabel({
+            name: peer.name,
+            displayName: peer.displayName,
+            username: peer.username,
+          }).toLowerCase();
+          return label.includes(q) || (peer.username ?? "").toLowerCase().includes(q);
+        })
+      : withPeer;
+    return filtered.slice(0, 16);
+  }, [chatsQuery.data, peerQuery]);
+
+  const start = async (opponentId: string) => {
+    try {
+      // createGameChallenge already find-or-creates the direct chat server-side
+      // (see lib/games/queries.ts — findDirectChat + createDirectChat).
+      const res = await challenge.mutateAsync({ opponentId, kind });
+      toast.success("Challenge sent!");
+      window.dispatchEvent(
+        new CustomEvent("matchat:open-chat", { detail: { chatId: res.chatId } })
+      );
+      onStarted(res.game.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't send invite");
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-3 px-1 pb-1">
+        <span className="text-[28px]">{kindIcon(kind)}</span>
+        <div className="min-w-0">
+          <h2 className="text-[16px] font-bold text-ink">New {kindLabel(kind)} match</h2>
+          <p className="truncate text-[12px] text-mist">
+            Pick someone to play. They&apos;ll get an invite in your chat.
+          </p>
+        </div>
+      </div>
+
+      <input
+        type="text"
+        value={peerQuery}
+        onChange={(e) => setPeerQuery(e.target.value)}
+        placeholder="Search…"
+        className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-[13px] text-ink outline-none focus:border-accent"
+      />
+
+      <div className="max-h-[60vh] min-h-[180px] overflow-y-auto">
+        {chatsQuery.isPending ? (
+          <div className="grid place-items-center py-8">
+            <GameSpinner size={28} />
+          </div>
+        ) : opponents.length === 0 ? (
+          <p className="py-6 text-center text-[13px] text-mist">
+            Start a chat with someone first.
+          </p>
+        ) : (
+          <div className="flex flex-col">
+            {opponents.map((c) => {
+              const peer = c.peer!;
+              const name = userLabel({
+                name: peer.name,
+                displayName: peer.displayName,
+                username: peer.username,
+              });
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  disabled={challenge.isPending}
+                  onClick={() => start(peer.id)}
+                  className="flex items-center gap-3 rounded-lg px-2 py-2 text-start transition-colors hover:bg-hover disabled:opacity-50"
+                >
+                  <span className="grid h-10 w-10 place-items-center rounded-full bg-inset text-[13px] font-bold uppercase text-mist">
+                    {name.slice(0, 1)}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[14px] font-semibold text-ink">
+                      {name}
+                    </span>
+                    <span className="block truncate text-[11px] text-mist">
+                      @{peer.username}
+                    </span>
+                  </span>
+                  <span className="text-[12px] font-bold text-accent">Challenge →</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <button
+        type="button"
+        onClick={onClose}
+        className="mt-1 rounded-lg border border-line px-3 py-2 text-[13px] font-semibold text-mist hover:bg-hover"
+      >
+        Cancel
+      </button>
+    </div>
+  );
+}

@@ -2,8 +2,9 @@
 import React from "react";
 import type { GameView } from "@/lib/games/client";
 import { Connect4Board } from "./Connect4Board";
+import { EightBallBoard } from "./EightBallBoard";
 import { TicTacToeBoard } from "./TicTacToeBoard";
-import { c4FromState, tttFromState, useGameActions } from "./game-ui";
+import { c4FromState, ebFromState, tttFromState, useGameActions } from "./game-ui";
 
 /**
  * Which board a session draws — the ONE place a kind is named in the UI.
@@ -60,6 +61,31 @@ export function GameBoard({
         pendingColumn={actions.pendingColumn}
         onPlay={actions.playColumn}
         size={size}
+      />
+    );
+  }
+
+  if (view.kind === "eightball") {
+    const eb = ebFromState(view.state);
+    if (!eb) return null;
+    const mySeat = view.yourSeat;
+    const myGroup =
+      eb.groups && mySeat !== null
+        ? eb.groups.solids === mySeat ? "solids" : "stripes"
+        : null;
+    return (
+      <EightBallBoard
+        state={view.state}
+        playable={actions.playable && mySeat !== null && view.turnSeat === mySeat}
+        isMyTurn={mySeat !== null && view.turnSeat === mySeat}
+        myGroup={myGroup}
+        onShoot={actions.playPool}
+        pending={actions.poolPending}
+        lastFoul={eb.lastFoul}
+        ballInHand={eb.ballInHand}
+        isBreak={eb.isBreak}
+        result={eb.result}
+        yourSeat={mySeat}
       />
     );
   }

@@ -650,13 +650,18 @@ export async function applyGameMove(
     applied.finished && applied.winnerSeat !== null
       ? (ctx.players.find((p) => p.seat === applied.winnerSeat)?.userId ?? null)
       : null;
-  const nextTurnUserId = applied.finished
-    ? null
-    : (ctx.opponent && ctx.opponent.seat === otherSeat(ctx.mySeat)
-        ? ctx.opponent.userId
-        : null);
+  // The ENGINE decides who plays next — hard-alternating kinds always answer
+  // the other seat, but pool legally keeps the turn after a pot. Asking the
+  // engine (rather than flipping seats here) is what lets the same query
+  // serve both without learning either game's name.
+  const nextSeat = applied.finished ? null : engine.seatOf(applied.state);
+  const nextTurnUserId =
+    nextSeat === null
+      ? null
+      : (ctx.players.find((p) => p.seat === nextSeat)?.userId ?? null);
   if (!applied.finished && !nextTurnUserId) {
-    // No opponent to hand the turn to: the lazy expiry will abandon this game.
+    // The engine says someone plays next, but no player holds that seat:
+    // the lazy expiry will abandon this game.
     return { ok: false, reason: "conflict" };
   }
 

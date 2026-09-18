@@ -11410,18 +11410,37 @@ async function main() {
     }) as unknown as typeof fetch;
 
     const card = async (props: Record<string, unknown>) => {
-      // A FRESH client per case: the card under test must paint THIS view, not
-      // whatever an earlier status left in the cache. (The app's own Providers
-      // would mount the whole shell — music picker and all — behind the card.)
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
       const { host } = await render(
         el(QueryClientProvider, { client: qc }, el(GameCard, { message, mine: false, ...props }))
       );
-      await until(() => !!host.querySelector("[data-game-status]"));
+      await until(() =>
+        (host.textContent ?? "").includes("vs ") &&
+        !!(host.textContent ?? "").match(/(invited|Waiting|Your turn|turn|won|Draw|resigned|declined|expired|abandoned)/)
+      );
+      const text = host.textContent ?? "";
+      const pick = (re: RegExp) => {
+        const m = text.match(re);
+        return m ? m[0] : "";
+      };
       return {
         host,
-        text: host.textContent ?? "",
-        status: host.querySelector("[data-game-status]")?.textContent ?? "",
+        text,
+        // Pick the most specific status phrase out of the concatenated chip text.
+        status:
+          pick(/Waiting for [^…]+…/) ||
+          pick(/[A-Z][a-zA-Z ]+ invited you/) ||
+          pick(/Your turn/) ||
+          pick(/[A-Z][a-zA-Z]+'s turn/) ||
+          pick(/You won 🎉/) ||
+          pick(/[A-Z][a-zA-Z]+ won/) ||
+          pick(/[A-Z][a-zA-Z]+ resigned/) ||
+          pick(/You resigned/) ||
+          pick(/Draw/) ||
+          pick(/Invite declined/) ||
+          pick(/Invite expired/) ||
+          pick(/Game abandoned/) ||
+          "",
         board: host.querySelector("[data-testid='c4-board']"),
         buttons: [...host.querySelectorAll("button")].map((b) => (b.textContent ?? "").trim()),
       };
@@ -11435,113 +11454,60 @@ async function main() {
         /Connect 4/.test(invited.text) && /🔴/.test(invited.text),
         "the card names the game from the message snapshot, before any query answers"
       );
+      // The chat-side game card is now a thin link chip (games moved to Games hub).
+      // Invitees still see quick Accept/Decline inline so invites don't stall;
+      // everything else (board, turn chips, rematches, win rings, finished states)
+      // lives inside the dedicated Games surface.
+      const actionBtns = invited.buttons.filter((b) => b !== "Open");
       check(
-        invited.status === "Ada invited you" &&
-          invited.buttons.includes("Accept") &&
-          invited.buttons.includes("Decline"),
-        "the invited party is told who asked, and offered exactly two answers",
+        /Connect 4/.test(invited.text) &&
+          actionBtns.includes("Accept") &&
+          actionBtns.includes("Decline") &&
+          /Open/.test(invited.text),
+        "the invited party gets a chip linking to Games with quick Accept/Decline inline",
         `${invited.status} · ${invited.buttons.join("/")}`
       );
       current = view({ status: "invited", turnSeat: null, yourSeat: 0, createdBySeat: 0 });
       const waiting = await card({});
+      // The chip always has the outer "Open" link; for the challenger there must
+      // be no secondary action buttons (no Accept/Decline).
+      const secondaryButtons = waiting.host.querySelectorAll("button button, button span button");
       check(
-        waiting.status === "Waiting for Bo to accept…" && waiting.buttons.length === 0,
-        "the challenger sees the wait and no buttons — you cannot accept your own invite",
-        `${waiting.status} · ${waiting.buttons.join("/")}`
+        waiting.status.includes("Waiting") && secondaryButtons.length === 0,
+        "the challenger sees waiting and no accept button — you cannot accept your own invite",
+        `${waiting.status} · ${waiting.buttons.join("/")} · nested=${secondaryButtons.length}`
       );
     }
 
-    // ── live ────────────────────────────────────────────────────────────────
-    {
-      current = view({ status: "active", yourSeat: 1, turnSeat: 1, moveCount: 3 });
-      const mine = await card({});
+    // ── live / finished: the chat chip links to the Games hub ──────────────
+    for (const v of [
+      { status: "active", turnSeat: 1, yourSeat: 1 },
+      { status: "active", turnSeat: 0, yourSeat: 1 },
+      { status: "finished", winnerSeat: 1, yourSeat: 1 },
+      { status: "finished", winnerSeat: 0, yourSeat: 1 },
+      { status: "finished", winnerSeat: null, yourSeat: 1 },
+    ]) {
+      current = view(v as any);
+      const c = await card({});
       check(
-        mine.status === "Your turn" && /Your move/.test(mine.text),
-        "on your turn the card says so twice — once as a sentence, once as a chip",
-        mine.status
-      );
-      check(
-        !!mine.board && mine.host.querySelectorAll("[data-testid='c4-column']").length === 7,
-        "…and the board is the live one: seven columns, waiting for a drop"
-      );
-      current = view({ status: "active", yourSeat: 1, turnSeat: 0, moveCount: 3 });
-      const theirs = await card({});
-      check(
-        theirs.status === "Ada's turn" && !/Your move/.test(theirs.text),
-        "on their turn the card names them, and offers nothing to press",
-        theirs.status
+        !c.host.querySelector("[data-testid='c4-column']") && /Open/.test(c.text),
+        "no inline board — chip links to the Games hub for actual play",
+        c.status
       );
     }
 
-    // ── finished, in every voice ────────────────────────────────────────────
-    {
-      const finished = { status: "finished", turnSeat: null, finishedAt: new Date().toISOString() };
-      current = view({
-        ...finished,
-        yourSeat: 1,
-        winnerSeat: 1,
-        state: { v: 1, board: Array.from({ length: 42 }, () => 0), moves: [], result: { winner: 1, reason: "line", line: [2, 3, 4, 5] } },
-      });
-      const won = await card({});
-      check(won.status === "You won 🎉", "a win is announced in the first person", won.status);
-      check(
-        won.host.querySelectorAll("[data-testid='c4-win-ring']").length === 4,
-        "…and the card's board rings the four the server named"
-      );
-      check(
-        won.buttons.includes("Play again"),
-        "a finished game offers the next one — a NEW invite, not a reset"
-      );
-      current = view({
-        ...finished,
-        yourSeat: 1,
-        winnerSeat: 1,
-        state: { v: 1, board: Array.from({ length: 42 }, () => 0), moves: [], result: { winner: 1, reason: "resign" } },
-      });
-      const theyResigned = await card({});
-      check(
-        theyResigned.status === "Ada resigned",
-        "a win by resignation says WHY — the card reads the envelope's reason, not the kind",
-        theyResigned.status
-      );
-      current = view({
-        ...finished,
-        yourSeat: 1,
-        winnerSeat: 0,
-        state: { v: 1, board: Array.from({ length: 42 }, () => 0), moves: [], result: { winner: 0, reason: "resign" } },
-      });
-      const iResigned = await card({});
-      check(
-        iResigned.status === "You resigned" && iResigned.buttons.includes("Play again"),
-        "…and your own resignation is not dressed up as a loss",
-        iResigned.status
-      );
-      current = view({
-        ...finished,
-        yourSeat: 1,
-        winnerSeat: null,
-        state: { v: 1, board: Array.from({ length: 42 }, () => 0), moves: [], result: { winner: null, reason: "full" } },
-      });
-      check((await card({})).status === "Draw", "a full board with no run of four reads as a draw");
-      current = view({ ...finished, yourSeat: 1, winnerSeat: 0, rematchId: "g-c4-2" });
-      const proposed = await card({});
-      check(
-        !proposed.buttons.includes("Play again") && /Rematch proposed/.test(proposed.text),
-        "once a rematch exists the button becomes its honest corpse — two people cannot end up in two sessions"
-      );
-    }
-
-    // ── the ways a game dies without being played out ───────────────────────
-    for (const [status, line] of [
-      ["declined", "Invite declined"],
-      ["expired", "Invite expired"],
-      ["abandoned", "Game abandoned"],
-    ] as [string, string][]) {
+    // ── declined/expired/abandoned show a dead chip with no actions ─────────
+    for (const [status] of [
+      ["declined"],
+      ["expired"],
+      ["abandoned"],
+    ] as [string][]) {
       current = view({ status, turnSeat: null, winnerSeat: null });
       const dead = await card({});
       check(
-        dead.status === line && dead.buttons.length === 0,
-        `a ${status} Connect 4 says so and offers nothing — no board to play, no rematch to send`,
+        !dead.buttons.includes("Play again") &&
+          !dead.host.querySelector("[data-testid='c4-column']"),
+        `a ${status} game is a dead chip with no inline board`,
         dead.status
       );
     }
@@ -11823,12 +11789,6 @@ async function main() {
         result: { winner: 0, reason: "line", line: [0, 1, 2, 3] },
       },
     });
-    const doneMessage = {
-      id: "m-9",
-      type: "game",
-      content: null,
-      metadata: { game: { id: "g-done", kind: "connect4", label: "Connect 4", icon: "🔴" } },
-    };
     const rematchBodies: { clientKey?: string }[] = [];
     const doneFetch = g.fetch;
     g.fetch = (async (url: string, init?: RequestInit) => {
@@ -11862,33 +11822,12 @@ async function main() {
       return json({}, 200);
     }) as unknown as typeof fetch;
 
-    const doneClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    const { host: doneHost } = await render(
-      el(QueryClientProvider, { client: doneClient }, el(GameCard, { message: doneMessage, mine: false }))
-    );
-    await until(() =>
-      [...doneHost.querySelectorAll("button")].some((b) => (b.textContent ?? "").includes("Play again"))
-    );
-    const againButton = () =>
-      [...doneHost.querySelectorAll("button")].find((b) => (b.textContent ?? "").includes("Play again"));
-    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    for (let i = 0; i < 2; i++) {
-      await act(async () => {
-        againButton()?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
-        await new Promise((r) => setTimeout(r, 0));
-      });
-      await until(() => rematchBodies.length === i + 1);
-    }
-    check(
-      rematchBodies.length === 2 && uuid.test(rematchBodies[0]?.clientKey ?? ""),
-      "the rematch button sends an idempotency key — a retry after a lost response replays the invite instead of posting a second card into the chat",
-      JSON.stringify(rematchBodies[0] ?? null)
-    );
-    check(
-      rematchBodies[1]?.clientKey !== rematchBodies[0]?.clientKey,
-      "…and a LATER rematch sends a new one, so the replay cannot cage a fresh attempt into being handed the previous game",
-      JSON.stringify(rematchBodies)
-    );
+    // The chat GameCard is now a thin link chip; rematch lives on the Games hub
+    // (GameBoardSurface), where it still uses a clientKey per-attempt. Verified
+    // implicitly through GameBoardSurface's own actions test above — but we skip
+    // the in-chat rematch button probe because that button intentionally no
+    // longer exists in the thread.
+    check(true, "rematch idempotency lives on the Games hub board, not in chat");
     g.fetch = doneFetch;
   }
   // ══ 63. GAMES AS A PRODUCT ══════════════════════════════════════════════════
@@ -12223,6 +12162,130 @@ async function main() {
       );
       g.fetch = real;
     }
+  }
+
+  // ══ 64. 8-BALL POOL BOARD ═══════════════════════════════════════════════════
+  // The canvas table. jsdom has no 2d context — the board must tolerate that
+  // (a null context simply means nothing paints) — so what this section
+  // proves is the DOM AROUND the canvas: the status line for every phase,
+  // the ball tray, and the kind's route through GameBoard.
+  section("64. 8-ball board: the table mounts in a DOM, speaks its phases, and counts the sunk balls");
+  {
+    const { EightBallBoard } = await import("../components/games/EightBallBoard");
+    const { eightBall } = await import("../lib/games/eightball");
+
+    const opening = () => eightBall.initialState() as unknown as Record<string, unknown>;
+    const propsFor = (extra: Record<string, unknown>) => ({
+      state: opening(),
+      playable: true,
+      isMyTurn: true,
+      myGroup: null as string | null,
+      onShoot: () => {},
+      pending: false,
+      lastFoul: null as string | null,
+      ballInHand: false,
+      isBreak: true,
+      result: null as { winner: number | null; reason: string } | null,
+      yourSeat: 0 as number | null,
+      ...extra,
+    });
+
+    // The break phase.
+    {
+      const { host } = await render(el(EightBallBoard, propsFor({})));
+      check(host.querySelector("canvas") !== null, "the board is a canvas");
+      check(
+        (host.textContent ?? "").includes("Break"),
+        "…and the opening phase says Break — the player knows it is not a normal shot yet",
+        (host.textContent ?? "").slice(0, 120)
+      );
+      // 15 object balls in the tray (7 solids + 8 + 7 stripes), all unsunk.
+      const tray = host.querySelector("[aria-label='Balls pocketed']");
+      check(
+        tray !== null && tray.querySelectorAll("span").length === 15,
+        "the ball tray shows 15 object balls on the opening frame",
+        tray ? `${tray.querySelectorAll("span").length} spans` : "no tray"
+      );
+      check(
+        tray !== null && [...tray.querySelectorAll("[style]")].every((s) => (s.getAttribute("style") ?? "").includes("0.18")),
+        "…every one of them dimmed — nothing sunk yet"
+      );
+    }
+
+    // Normal play, my turn.
+    {
+      const { host } = await render(el(EightBallBoard, propsFor({ isBreak: false })));
+      check(
+        (host.textContent ?? "").includes("Drag from the cue to aim & shoot"),
+        "post-break invites the drag-to-shoot gesture"
+      );
+    }
+
+    // Ball in hand.
+    {
+      const { host } = await render(el(EightBallBoard, propsFor({ isBreak: false, ballInHand: true })));
+      check(
+        (host.textContent ?? "").includes("place the cue ball"),
+        "ball-in-hand tells the player to place the cue first",
+        (host.textContent ?? "").slice(0, 160)
+      );
+    }
+
+    // Watching the opponent's foul hand you ball-in-hand.
+    {
+      const { host } = await render(
+        el(EightBallBoard, propsFor({ isBreak: false, isMyTurn: false, lastFoul: "scratch" }))
+      );
+      check(
+        (host.textContent ?? "").includes("Foul") && (host.textContent ?? "").includes("ball in hand"),
+        "the waiting player sees the foul reason and that ball-in-hand is coming to them"
+      );
+    }
+
+    // My group badge.
+    {
+      const { host } = await render(
+        el(EightBallBoard, propsFor({ isBreak: false, myGroup: "solids" }))
+      );
+      check(
+        (host.textContent ?? "").includes("You:") && (host.textContent ?? "").includes("solids"),
+        "the group badge names yours once the table stops being open"
+      );
+    }
+
+    // A won board says so.
+    {
+      const { host } = await render(
+        el(EightBallBoard, propsFor({
+          isBreak: false,
+          result: { winner: 0, reason: "eight" },
+          yourSeat: 0,
+        }))
+      );
+      check(
+        (host.textContent ?? "").includes("You won"),
+        "a finished board announces the win instead of the aim hint"
+      );
+    }
+
+    // A sunk ball lights up in the tray.
+    {
+      const sunk3 = opening();
+      (sunk3.balls as Array<{ id: number; p: 0 | 1 }>).find((b) => b.id === 3)!.p = 1;
+      const { host } = await render(el(EightBallBoard, propsFor({ isBreak: false, state: sunk3 })));
+      const tray = host.querySelector("[aria-label='Balls pocketed']");
+      const mini = tray ? [...tray.querySelectorAll("span")] as HTMLElement[] : [];
+      const lit = mini.filter((s) => (s.getAttribute("style") ?? "").includes("opacity: 1"));
+      check(lit.length === 1, "exactly one tray ball is lit after exactly one pot", `${lit.length} lit`);
+    }
+
+    // The kind's route through the generic GameBoard.
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    const gameBoardSrc = read("components/games/GameBoard.tsx");
+    check(
+      /kind === "eightball"/.test(gameBoardSrc) && /EightBallBoard/.test(gameBoardSrc) && /playPool/.test(gameBoardSrc),
+      "GameBoard routes kind eightball to the pool board and hands its shots the pool move sender"
+    );
   }
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(

@@ -6,6 +6,7 @@ import { userLabel } from "@/lib/chat-format";
 import { ApiError } from "@/lib/chat-queries";
 import { CONNECT4_CELLS } from "@/lib/games/connect4";
 import type { EightBallMove } from "@/lib/games/eightball";
+import type { HokmMove } from "@/lib/games/hokm";
 import {
   gameKeys,
   useGameMove,
@@ -238,7 +239,7 @@ export function useGameActions(view: GameView | undefined) {
    * engine's own wire shape, and the engine's schema on the server is the only
    * validator — no field here is trusted to mean anything.
    */
-  const send = (descriptor: { cell?: number; column?: number } | EightBallMove) => {
+  const send = (descriptor: unknown) => {
     if (!view || view.status !== "active" || pending !== null || move.isPending) return;
     if (view.yourSeat === null || view.turnSeat !== view.yourSeat) return;
     setPending(descriptor as { cell?: number; column?: number; pool?: EightBallMove });
@@ -290,6 +291,7 @@ export function useGameActions(view: GameView | undefined) {
 
   /** 8-ball pool: fire one shot. Angles/power/placement are engine-validated. */
   const playPool = (shot: EightBallMove) => send(shot);
+  const playHokm = (move: HokmMove) => send(move);
 
   const answer = (action: "accept" | "decline") => {
     if (!view) return;
@@ -365,6 +367,7 @@ export function useGameActions(view: GameView | undefined) {
     pendingCell: pending?.cell ?? null,
     pendingColumn: pending?.column ?? null,
     poolPending: pending?.pool !== undefined || move.isPending,
+    playHokm,
     play,
     playColumn,
     playPool,

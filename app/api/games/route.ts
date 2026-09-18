@@ -76,12 +76,13 @@ export async function POST(req: NextRequest) {
 
   const parsed = await readBody(req, gameChallengeSchema);
   if (!parsed.ok) return parsed.response;
-  const { opponentId, kind, clientKey } = parsed.data;
+  const { opponentId, opponentIds, kind, clientKey } = parsed.data;
 
   try {
     const created = await createGameChallenge(db, {
       challengerId: user.id,
-      opponentId,
+      opponentId: opponentId ?? opponentIds?.[0],
+      opponentIds,
       kind,
       clientKey,
     });

@@ -181,7 +181,7 @@ type ChallengeResult = {
 export function useGameChallenge() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (fields: { opponentId: string; kind: string; clientKey?: string }) =>
+    mutationFn: (fields: { opponentId?: string; opponentIds?: string[]; kind: string; clientKey?: string }) =>
       postJson<ChallengeResult>(`/api/games`, fields),
     onSuccess: (result) => {
       queryClient.setQueryData(gameKeys.game(result.game.id), result.game);

@@ -6,6 +6,7 @@ import { gamePlayers, games, messages, users } from "@/db/schema";
 import { logger } from "@/lib/log";
 import { notifyChat } from "@/lib/realtime";
 import {
+  createGroupChat,
   canInteractWithUser,
   createDirectChat,
   createMessage,
@@ -227,6 +228,18 @@ export async function loadGameContext(
       image: row.oppImage ?? null,
     });
   }
+  // Party games have more than one opponent. Keep the two-player joined read
+  // above for the hot path, and hydrate Hokm's four seats in one bounded query.
+  if (row.game.kind === "hokm") {
+    const party = await db
+      .select({ userId: gamePlayers.userId, seat: gamePlayers.seat, name: users.name, displayName: users.displayName, username: users.username, image: users.image })
+      .from(gamePlayers)
+      .leftJoin(users, eq(users.id, gamePlayers.userId))
+      .where(eq(gamePlayers.gameId, gameId));
+    players.length = 0;
+    for (const p of party) players.push({ userId: p.userId, seat: p.seat, name: p.name ?? null, displayName: p.displayName ?? null, username: p.username ?? "", image: p.image ?? null });
+    opponent = players.find((p) => p.userId !== userId) ? { userId: players.find((p) => p.userId !== userId)!.userId, seat: players.find((p) => p.userId !== userId)!.seat as Seat } : null;
+  }
   players.sort((a, b) => a.seat - b.seat);
 
   return { game: row.game, mySeat: row.mySeat as Seat, players, opponent };
@@ -322,9 +335,15 @@ export async function hydrateGameView(
     rematchId = rematch?.id ?? null;
   }
 
-  const state = (typeof game.state === "object" && game.state !== null
+  const rawState = (typeof game.state === "object" && game.state !== null
     ? game.state
     : {}) as Record<string, unknown>;
+  // Hokm hands are private. Keep the authoritative full state in Postgres, but
+  // only expose the viewer's hand to the browser; the engine still applies the
+  // move against the unredacted snapshot on the next request.
+  const state = game.kind === "hokm" && Array.isArray(rawState.hands)
+    ? { ...rawState, hands: (rawState.hands as unknown[]).map((hand, seat) => seat === players.find((p) => p.userId === viewerId)?.seat ? hand : []) , stock: [] }
+    : rawState;
 
   return {
     id: game.id,
@@ -395,26 +414,31 @@ export async function createGameChallenge(
   db: Db,
   args: {
     challengerId: string;
-    opponentId: string;
+    opponentId?: string;
+    opponentIds?: string[];
     kind: string;
     clientKey?: string | null;
   }
 ): Promise<ChallengeSuccess | ChallengeFailure> {
   const engine = engineFor(args.kind);
   if (!engine) return { ok: false, reason: "unknown-kind" };
-  if (args.challengerId === args.opponentId) return { ok: false, reason: "self" };
-  if (!(await userExists(db, args.opponentId))) return { ok: false, reason: "no-user" };
+  const opponents = Array.from(new Set(args.opponentIds?.length ? args.opponentIds : args.opponentId ? [args.opponentId] : []));
+  const needed = args.kind === "hokm" ? 3 : 1;
+  if (opponents.length !== needed || opponents.some((id) => id === args.challengerId)) return { ok: false, reason: "self" };
+  for (const opponentId of opponents) if (!(await userExists(db, opponentId))) return { ok: false, reason: "no-user" };
 
   // Blocking stops a new line of contact — a challenge is a ping, and the ping
   // is the harassment vector. (An EXISTING game is deliberately unaffected:
   // see respondToGame/applyGameMove, which check membership, not blocking.)
-  const interaction = await canInteractWithUser(db, args.challengerId, args.opponentId);
-  if (interaction === "blocked") return { ok: false, reason: "blocked" };
-  if (interaction === "blocked-by") return { ok: false, reason: "blocked-by" };
+  for (const opponentId of opponents) {
+    const interaction = await canInteractWithUser(db, args.challengerId, opponentId);
+    if (interaction === "blocked") return { ok: false, reason: "blocked" };
+    if (interaction === "blocked-by") return { ok: false, reason: "blocked-by" };
+  }
 
-  const chatId =
-    (await findDirectChat(db, args.challengerId, args.opponentId)) ??
-    (await createDirectChat(db, args.challengerId, args.opponentId));
+  const chatId = opponents.length === 1
+    ? ((await findDirectChat(db, args.challengerId, opponents[0])) ?? await createDirectChat(db, args.challengerId, opponents[0]))
+    : await createGroupChat(db, args.challengerId, "Hokm match", opponents);
 
   // Idempotent replay: the same clientKey in the same DM by the same sender
   // returns the game the first request made. The game id rides in the card's
@@ -454,7 +478,7 @@ export async function createGameChallenge(
     });
     await db.insert(gamePlayers).values([
       { gameId, userId: args.challengerId, seat: 0 },
-      { gameId, userId: args.opponentId, seat: 1 },
+      ...opponents.map((userId, index) => ({ gameId, userId, seat: index + 1 })),
     ]);
   } catch (err) {
     // Compensation, createPollMessage's exact shape: withdraw the card, log

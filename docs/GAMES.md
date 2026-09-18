@@ -35,8 +35,17 @@ team taking seven tricks wins the hand (a sweep scores two); first to seven
 points wins. Match creation provisions a four-person group chat and four game
 seats.
 
-**Still deferred:** Chess, and any game after it. The engine contract is ready
-for one — the work is a rules module and a board, not infrastructure.
+**Implemented:** Chess (`chess`). The fifth kind and the first whose rules are
+a body of law: castling rights, en passant, promotion, check, mate, stalemate
+and three draws that are applied automatically because a chat card has nowhere
+to put a claim. Seat 0 is White, so the rematch's seat swap is also the colour
+swap. See [Chess](#chess) below for what the engine decides and what the board
+is allowed to know.
+
+**Still deferred:** nothing on the roadmap. The engine contract has now carried
+a cell grid, a gravity grid, a physics table, a four-seat card game and a rules
+engine — the work for any sixth kind is a rules module and a board, not
+infrastructure.
 
 **Still excluded** (deliberately, not merely unbuilt):
 
@@ -249,6 +258,63 @@ six short envelopes, no asset pipeline, mute switch persisted, and the switch
 is read through `useSyncExternalStore` so a stored preference cannot hydrate a
 different icon than the one the server painted.
 
+## Chess
+
+The fifth kind, and the first whose rules are a body of law rather than a
+shape. It arrived in the same four touches as Connect 4 — one literal, one
+engine module (`lib/games/chess.ts`), one registry line, one board plus its
+dispatcher branch — with no migration, no route, no session-schema change, no
+realtime frame, and not one `chess` string under `app/api/games/**` (§59 reads
+the tree to keep that true).
+
+- **Seat 0 is White.** The contract's rule ("seat 0 moves first, for every
+  kind") *is* the colour assignment, so a rematch — which swaps the seats —
+  alternates the first-move advantage the way chess players expect, with no
+  colour field anywhere in the schema.
+- **The board tips toward its viewer; the names do not.** Seat 1 sees rank 1 at
+  the bottom. The flip lives in exactly one function (`paintOf`) and the aria
+  labels keep the canonical square name, because "e4" is a fact about the
+  position and "top-left" is a fact about a viewer. That is §59's
+  three-mappings problem from tic-tac-toe, solved by giving the flip one home
+  and pinning both halves (§65).
+- **One move is two squares** — `{ from, to, promotion? }`, strict. `promotion`
+  is required on a move that promotes and refused on one that does not, so the
+  engine never picks a piece for you and a quiet move cannot smuggle one. There
+  is no algebraic-notation parser in the codebase and no reason to add one:
+  coordinates cannot be ambiguous. SAN is *written* by the engine at play time
+  (it is only unambiguous with the board in front of you) and stored beside the
+  coordinates purely so the score sheet can be read.
+- **The position is the state; the history is its tail.** `board` is the 64
+  squares; `moves` (coordinates) and `san` are append-only, so `initialState()`
+  plus `moves` replays byte-for-byte. `keys` holds one short hash per position
+  since the last pawn move or capture — the only window a repetition can live
+  in — which makes threefold detection a filter over at most 100 entries
+  instead of a replay of the game on every move.
+- **Draws are automatic, because a card has no claim button.** FIDE lets a
+  player *claim* a draw at 50 moves and at threefold repetition. MatChat
+  applies the 50-move clock, threefold repetition and dead material (K vs K, a
+  lone minor, or bishops of one colour) as results with reasons — `fifty`,
+  `repetition`, `material` — and the board says which one. The alternative is a
+  game that can only end by mate or resignation, which in a turn-based chat is
+  a way of never losing a drawn endgame.
+- **The en-passant square is published only when the capture is LEGAL** — not
+  merely when an enemy pawn stands beside it. FIDE counts a right nobody can
+  exercise as no right at all when it decides whether two positions are the
+  same, and a pawn pinned along its own rank is the classic case. Getting this
+  wrong changes no move list and every repetition count.
+- **Cost, measured.** ~0.05 ms of engine work per move, ~20 bytes of state per
+  ply: 400 random legal games (144k plies, every one replayed byte-for-byte)
+  topped out at 649 plies and 10 KB against the engine's 64 KB ceiling. The
+  engine is pure and dependency-free, so the client runs the SAME module to
+  light the target dots — one source of rules, two audiences, and no
+  possibility of the board offering a move the server would refuse.
+- **Correctness was measured, not asserted.** During development the move
+  generator was walked node-by-node against `chess.js` over six standard test
+  positions to depth three (including Kiwipete) until the two agreed everywhere;
+  that comparison is not part of the harness, which instead pins the published
+  perft move counts, every rule above, the byte budget and the server doors
+  (§59) and the board itself (§65).
+
 ## Lifecycle
 
 ```
@@ -314,7 +380,8 @@ budgeted around.
 
 The registry (`lib/games/index.ts`) is the ONLY place a kind is announced to
 the server; routes, schema, realtime plumbing and cards never name a kind.
-Connect 4 arrived in exactly four touches, and Chess needs the same four:
+Connect 4 arrived in exactly four touches, and chess — an engine an order of
+magnitude larger than the other four put together — arrived in the same four:
 
 1. One literal in `GameKind` (`lib/games/types.ts`).
 2. One engine module beside `tictactoe.ts` and `connect4.ts` —
@@ -336,23 +403,25 @@ Direct chats only. A game is a session between exactly two people anchored to
 their conversation: groups, channels and secret chats get no attach-menu entry
 and the server refuses the challenge (a menu item that always fails is worse
 than an absent one — the poll rule). The approved roadmap is Tic-Tac-Toe ✅ →
-Connect 4 ✅ → 8-Ball Pool ✅ → Chess (deferred). A game qualifies
+Connect 4 ✅ → 8-Ball Pool ✅ → Hokm ✅ → Chess ✅. A game qualifies
 if it fits the one-mutation-per-move model with no per-frame server traffic;
 see [`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the worked example.
 
 ## Demo and verification
 
-Demo mode seeds four games, one per card state and one per kind: a pending
+Demo mode seeds five games, one per card state and one per kind: a pending
 tic-tac-toe invite (Mira → you, Accept/Decline live in her chat), a live
 Connect 4 where it is your drop (Theo, in his chat — the board is playable the
-moment the demo boots), a finished tic-tac-toe (you beat Kenji on the diagonal,
-"Play again" waiting), and a live 8-ball game where it is your shot (Lina, in
-her chat — groups already assigned, you on stripes, three of them down). Every
-move in all four is played through the real engines at seed time, so demo
+moment the demo boots), a live 8-ball game where it is your shot (Lina, in her
+chat — groups already assigned, you on stripes, three of them down), a live
+chess game five plies into the Italian Game with you to move (Nora, in her
+chat — you hold seat 1, so that board ships the FLIPPED orientation too), and a
+finished tic-tac-toe (you beat Kenji on the diagonal, "Play again" waiting).
+Every move in all five is played through the real engines at seed time, so demo
 states are byte-identical to live ones — and an illegal seed move throws at
 boot rather than rendering a table that could never have existed.
 
-The harness pins the contract in §50–§58 of `npm run verify`: routes exist and
+The harness pins the contract in §50–§59 of `npm run verify`: routes exist and
 enforce their buckets (§50), membership-is-authorization and one-shot consent
 (§51), engine judgment + CAS serialization under a real race (§52), resign and
 seat-swapped rematch (§53), engine determinism and registry behavior (§54),
@@ -378,7 +447,16 @@ lands where the one-shot sim lands, and english replays deterministically;
 the wire schema refuses a smuggled winner; the engine owns whose turn it is;
 and the two sizes of ball-in-hand,
 the four-rail break, the kitchen breach and the spotted 8 are each pinned by a
-shot that produces them. §64 pins the table: the tray counts its balls, every
+shot that produces them. §59 is the chess contract: the published move counts,
+deterministic replay, mate and all four draws, castling rights and the checks a
+king may not cross, en passant and the square that must NOT be published,
+promotion's four moves to one square, a strict schema that cannot smuggle a
+winner, seven hostile envelopes each refused rather than thrown, and then the
+same challenge → accept → move → resign → rematch doors with a real row behind
+them. §65 pins the board: 64 squares named by coordinate, the ONE flip (paint
+moves, aria does not), the ten pieces that may move, the two squares the engine
+lists for a picked-up pawn, a keyboard that can play, the promotion picker, and
+a finished board that names its verdict. §64 pins the table: the tray counts its balls, every
 phase says which one it is, the status strip precedes the felt in the DOM, the
 table wrapper holds no overlay of its own, the win does not dim the winning
 position, and the phone controls — fullscreen, sound, a 32px power slider, a

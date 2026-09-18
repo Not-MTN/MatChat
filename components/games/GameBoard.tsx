@@ -1,11 +1,12 @@
 "use client";
 import React from "react";
 import type { GameView } from "@/lib/games/client";
+import { ChessBoard } from "./ChessBoard";
 import { Connect4Board } from "./Connect4Board";
 import { EightBallBoard } from "./EightBallBoard";
 import { TicTacToeBoard } from "./TicTacToeBoard";
 import { HokmBoard } from "./HokmBoard";
-import { c4FromState, ebFromState, tttFromState, useGameActions } from "./game-ui";
+import { c4FromState, chessFromState, ebFromState, tttFromState, useGameActions } from "./game-ui";
 
 /**
  * Which board a session draws — the ONE place a kind is named in the UI.
@@ -61,6 +62,23 @@ export function GameBoard({
         playable={actions.playable}
         pendingColumn={actions.pendingColumn}
         onPlay={actions.playColumn}
+        size={size}
+      />
+    );
+  }
+
+  if (view.kind === "chess") {
+    const chessState = chessFromState(view.state);
+    if (!chessState) return null;
+    return (
+      <ChessBoard
+        state={chessState}
+        yourSeat={view.yourSeat}
+        players={view.players}
+        turnSeat={view.turnSeat}
+        playable={actions.playable}
+        pending={actions.chessPending}
+        onMove={actions.playChess}
         size={size}
       />
     );

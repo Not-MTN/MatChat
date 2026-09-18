@@ -4,9 +4,12 @@ import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import { userLabel } from "@/lib/chat-format";
 import { ApiError } from "@/lib/chat-queries";
+import { CHESS_SQUARES } from "@/lib/games/chess";
+import type { ChessMove, ChessState } from "@/lib/games/chess";
 import { CONNECT4_CELLS } from "@/lib/games/connect4";
 import type { EightBallMove } from "@/lib/games/eightball";
 import type { HokmMove } from "@/lib/games/hokm";
+import { GAME_STATE_VERSION, type Seat } from "@/lib/games/types";
 import {
   gameKeys,
   useGameMove,
@@ -126,6 +129,45 @@ export function ebFromState(state: Record<string, unknown>): EBView | null {
 }
 
 /**
+ * The client-side read of a chess envelope (64 squares). Malformed → null → no
+ * board. Permissive by design, like the other readers: it checks the SHAPE the
+ * engine needs and hands the object over untouched, because the engine's own
+ * guard (which `chessLegalMoves` runs) is the authority on whether a position
+ * is readable — two validators here would only be a chance to disagree.
+ */
+export function chessFromState(state: Record<string, unknown>): ChessState | null {
+  if (!state || typeof state !== "object") return null;
+  if ((state as { v?: unknown }).v !== GAME_STATE_VERSION) return null;
+  const board = (state as { board?: unknown }).board;
+  if (!Array.isArray(board) || board.length !== CHESS_SQUARES) return null;
+  if (!board.every((p) => typeof p === "number" && Number.isInteger(p) && p >= 0 && p <= 12)) return null;
+  const turn = (state as { turn?: unknown }).turn;
+  if (turn !== 0 && turn !== 1) return null;
+  const castling = (state as { castling?: unknown }).castling;
+  if (typeof castling !== "number" || castling < 0 || castling > 15) return null;
+  const ep = (state as { ep?: unknown }).ep;
+  if (ep !== null && (typeof ep !== "number" || ep < 0 || ep > 63)) return null;
+  const halfmove = (state as { halfmove?: unknown }).halfmove;
+  if (typeof halfmove !== "number" || halfmove < 0) return null;
+  const moves = (state as { moves?: unknown }).moves;
+  const san = (state as { san?: unknown }).san;
+  if (!Array.isArray(moves) || !Array.isArray(san)) return null;
+  const result = (state as { result?: unknown }).result as ChessState["result"] | undefined;
+  return {
+    v: GAME_STATE_VERSION,
+    board: board as number[],
+    turn: turn as Seat,
+    castling,
+    ep: ep as number | null,
+    halfmove,
+    moves: moves.filter((m): m is string => typeof m === "string"),
+    san: san.filter((m): m is string => typeof m === "string"),
+    keys: [],
+    result: result ?? null,
+  };
+}
+
+/**
  * The envelope's own word for how the game ended ("line", "full", "resign").
  *
  * Read from `state.result` — part of EVERY state's envelope, whatever the kind
@@ -231,7 +273,7 @@ export function useGameActions(view: GameView | undefined) {
 
   /** The move in flight — painted now, reconciled by the answer (or a refetch). */
   const [pending, setPending] = useState<
-    { cell?: number; column?: number; pool?: EightBallMove } | null
+    { cell?: number; column?: number; pool?: EightBallMove; chess?: ChessMove } | null
   >(null);
 
   /**
@@ -242,7 +284,7 @@ export function useGameActions(view: GameView | undefined) {
   const send = (descriptor: unknown) => {
     if (!view || view.status !== "active" || pending !== null || move.isPending) return;
     if (view.yourSeat === null || view.turnSeat !== view.yourSeat) return;
-    setPending(descriptor as { cell?: number; column?: number; pool?: EightBallMove });
+    setPending(descriptor as { cell?: number; column?: number; pool?: EightBallMove; chess?: ChessMove });
     move.mutate(
       { gameId: view.id, move: descriptor as unknown as Record<string, unknown> },
       {
@@ -291,6 +333,14 @@ export function useGameActions(view: GameView | undefined) {
 
   /** 8-ball pool: fire one shot. Angles/power/placement are engine-validated. */
   const playPool = (shot: EightBallMove) => send(shot);
+
+  /**
+   * Chess: one move, as two squares (and a promotion piece when there is one).
+   * Legality is the engine's call on the server; the board only ever sends a
+   * move the same engine module already listed, so a refusal is a stale board
+   * and not a player error.
+   */
+  const playChess = (move: ChessMove) => send({ chess: move });
   const playHokm = (move: HokmMove) => send(move);
 
   const answer = (action: "accept" | "decline") => {
@@ -367,6 +417,9 @@ export function useGameActions(view: GameView | undefined) {
     pendingCell: pending?.cell ?? null,
     pendingColumn: pending?.column ?? null,
     poolPending: pending?.pool !== undefined || move.isPending,
+    /** The chess move in flight, so the board can paint one step ahead. */
+    chessPending: pending?.chess ?? null,
+    playChess,
     playHokm,
     play,
     playColumn,

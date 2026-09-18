@@ -359,6 +359,10 @@ const KIND_META: Record<
     blurb: "A four-player Persian trick-taking classic. Choose trump, follow suit, win seven.",
     glow: "bg-amber-500",
   },
+  chess: {
+    blurb: "The whole game: castling, en passant, promotion. Checkmate or a drawn endgame.",
+    glow: "bg-stone-400",
+  },
 };
 
 /* ── Section wrapper ────────────────────────────────────────────────── */

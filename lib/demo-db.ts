@@ -7,6 +7,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import * as schema from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
+import { chess } from "@/lib/games/chess";
 import { connect4 } from "@/lib/games/connect4";
 import { eightBall } from "@/lib/games/eightball";
 import { ticTacToe } from "@/lib/games/tictactoe";
@@ -260,13 +261,15 @@ export async function bootstrapDemo(): Promise<unknown> {
   }
 
   // ── Games seed ─────────────────────────────────────────────────────────────
-  // Three games, one per card state the UI has to survive: a pending invite
+  // Five games, one per card state the UI has to survive: a pending invite
   // (mira challenged `demo` two minutes ago — Accept/Decline waiting in her
   // chat), a live Connect 4 where it is `demo`'s drop (theo, in his chat — the
-  // board is playable the moment the demo boots), and a finished game (`demo`
-  // beat kenji on the diagonal three hours ago — result + Play again in his).
-  // The three together also make the hub show every section: Playing, Awaiting
-  // and History, in two kinds.
+  // board is playable the moment the demo boots), a live 8-ball table mid-run
+  // (lina), a live chess game with `demo` to move (nora — and because `demo`
+  // holds seat 1, that board is the FLIPPED one, so both orientations ship in
+  // the demo), and a finished game (`demo` beat kenji on the diagonal three
+  // hours ago — result + Play again in his). Together they make the hub show
+  // every section: Playing, Awaiting and History, in four kinds.
   //
   // The finished state is PLAYED through the real engine rather than written as
   // JSON: seeded rows come out byte-identical to what live games produce, and
@@ -478,6 +481,58 @@ export async function bootstrapDemo(): Promise<unknown> {
       .update(schema.chats)
       .set({ lastMessageAt: poolCreatedTs })
       .where(eq(schema.chats.id, linaChat));
+
+    // 5) Live chess: nora → demo, demo (Black, seat 1) to move. Five plies of
+    //    the Italian Game, played through the engine like every other seed, so
+    //    the position — castling rights intact, no piece hanging, a real
+    //    development race to play — is one chess could have produced. Demo
+    //    holds seat 1 here on purpose: the board tips toward its viewer, and
+    //    the demo should ship showing both orientations rather than only the
+    //    one the author was looking at.
+    const noraId = ids.get("nora")!;
+    const noraChat = chatIds.get("nora")!;
+    const chessId = randomUUID();
+    let chessState = chess.initialState();
+    for (const move of ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4"]) {
+      const from = (8 - Number(move[1])) * 8 + "abcdefgh".indexOf(move[0]);
+      const to = (8 - Number(move[3])) * 8 + "abcdefgh".indexOf(move[2]);
+      const played = chess.applyMove(chessState, { from, to }, chessState.turn);
+      if (!played.ok) throw new Error(`demo chess seed played an illegal move (${move}: ${played.reason})`);
+      chessState = played.state;
+    }
+    if (chessState.turn !== 1) throw new Error("demo chess seed must leave the demo user on move");
+    const chessCreatedTs = new Date(now - 42 * 60_000);
+    const chessStartedTs = new Date(now - 41 * 60_000);
+    const chessUpdatedTs = new Date(now - 4 * 60_000); // nora's Bc4
+    const [chessMsg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: noraChat, senderId: noraId, createdAt: chessCreatedTs, ...card(chessId, chess) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: chessId,
+      chatId: noraChat,
+      kind: chess.kind,
+      status: "active",
+      state: chessState as any,
+      moveCount: chessState.moves.length,
+      createdBy: noraId,
+      turnUserId: demoId,
+      winnerUserId: null,
+      challengeMessageId: chessMsg.id,
+      expiresAt: null,
+      startedAt: chessStartedTs,
+      finishedAt: null,
+      createdAt: chessCreatedTs,
+      updatedAt: chessUpdatedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: chessId, userId: noraId, seat: 0 },
+      { gameId: chessId, userId: demoId, seat: 1 },
+    ]);
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: chessCreatedTs })
+      .where(eq(schema.chats.id, noraChat));
   }
 
   // ── Music catalog seed ────────────────────────────────────────────────────

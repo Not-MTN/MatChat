@@ -12690,6 +12690,322 @@ async function main() {
       );
     }
   }
+  // ══ 65. CHESS BOARD ═══════════════════════════════════════════════════════════
+  // The fifth kind's board, checked against the real component in a DOM. §59
+  // pins the rules; this pins the three things a rules test cannot see: the ONE
+  // flip (paint moves, aria does not), which squares a press reports, and that
+  // the dots a player aims at come from the engine's own move list.
+  section("65. Chess board: one flip, canonical names, and targets the engine chose");
+  {
+    const { ChessBoard } = await import("../components/games/ChessBoard");
+    const { chess, chessMoveSchema } = await import("../lib/games/chess");
+    type Chess = ReturnType<typeof chess.initialState>;
+
+    const sq = (name: string) => (8 - Number(name[1])) * 8 + "abcdefgh".indexOf(name[0]);
+    const mv = (text: string) => {
+      const base: Record<string, unknown> = { from: sq(text.slice(0, 2)), to: sq(text.slice(2, 4)) };
+      if (text[4]) base.promotion = text[4];
+      return chessMoveSchema.parse(base);
+    };
+    const fold = (moves: string[]): Chess => {
+      let state = chess.initialState();
+      for (const text of moves) {
+        const applied = chess.applyMove(state, mv(text), state.turn);
+        if (!applied.ok) throw new Error(`harness: illegal fixture move ${text} (${applied.reason})`);
+        state = applied.state;
+      }
+      return state;
+    };
+
+    const players = [
+      { userId: "u-ada", seat: 0, name: "Ada", displayName: null, username: "ada", image: null },
+      { userId: "u-bo", seat: 1, name: "Bo", displayName: null, username: "bo", image: null },
+    ];
+
+    const paint = async (props: Record<string, unknown>) => {
+      const { host } = await render(
+        el(ChessBoard, { yourSeat: 0, players, playable: true, size: "card", ...props })
+      );
+      const cells = [...host.querySelectorAll("[role='gridcell']")];
+      const taps = [...host.querySelectorAll("[data-testid='chess-square']")];
+      return {
+        host,
+        cells,
+        taps,
+        /** The painted origin of a canonical square (its first rect). */
+        rect: (square: number) =>
+          cells.find((c) => c.getAttribute("data-square") === String(square))?.querySelector("rect"),
+        tap: (square: number) =>
+          taps.find((t) => t.getAttribute("data-square") === String(square)) as HTMLElement | undefined,
+        /**
+         * Press a square. The press mutates local UI state (which piece is
+         * picked up), so it has to run inside act() or the assertion that
+         * follows reads the DOM from before the tap landed.
+         */
+        click: async (square: number) => {
+          await act(async () => {
+            (taps.find((t) => t.getAttribute("data-square") === String(square)) as HTMLElement | undefined)
+              ?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+          });
+        },
+        /** The same press, from the keyboard. */
+        press: async (square: number, key: string) => {
+          await act(async () => {
+            (taps.find((t) => t.getAttribute("data-square") === String(square)) as HTMLElement | undefined)
+              ?.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+          });
+        },
+        targets: () =>
+          [...host.querySelectorAll("[data-testid='chess-target']")].map((t) =>
+            Number(t.getAttribute("data-square"))
+          ),
+      };
+    };
+
+    // ── the grid: 64 squares, named by the board's own coordinates ──────────
+    {
+      const opening = chess.initialState() as unknown as Record<string, unknown>;
+      const { cells } = await paint({ state: opening });
+      check(cells.length === 64, "the board draws all 64 squares");
+      const label = (square: number) =>
+        cells.find((c) => c.getAttribute("data-square") === String(square))?.getAttribute("aria-label");
+      check(
+        label(0) === "a8: black rook" && label(60) === "e1: white king" && label(36) === "e4: empty",
+        "a square is named by its chess coordinate and what stands on it — never by an index",
+        `${label(0)} / ${label(60)} / ${label(36)}`
+      );
+      check(
+        cells.filter((c) => (c.getAttribute("aria-label") ?? "").endsWith(": empty")).length === 32,
+        "…and 32 of the 64 are empty, because the opening has 32 pieces"
+      );
+    }
+
+    // ── ONE flip: the paint moves, the names do not ─────────────────────────
+    {
+      const opening = chess.initialState() as unknown as Record<string, unknown>;
+      const white = await paint({ state: opening, yourSeat: 0 });
+      const black = await paint({ state: opening, yourSeat: 1 });
+      check(
+        white.rect(0)?.getAttribute("x") === "16" && white.rect(0)?.getAttribute("y") === "16",
+        "seat 0 (White) paints a8 in the top-left corner",
+        `x=${white.rect(0)?.getAttribute("x")} y=${white.rect(0)?.getAttribute("y")}`
+      );
+      check(
+        black.rect(0)?.getAttribute("x") === "296" && black.rect(0)?.getAttribute("y") === "296",
+        "…and seat 1 (Black) paints the SAME square bottom-right — the board tips toward its viewer",
+        `x=${black.rect(0)?.getAttribute("x")} y=${black.rect(0)?.getAttribute("y")}`
+      );
+      const aria = (board: Awaited<ReturnType<typeof paint>>, square: number) =>
+        board.cells
+          .find((c) => c.getAttribute("data-square") === String(square))
+          ?.getAttribute("aria-label");
+      check(
+        aria(white, 0) === aria(black, 0) && aria(white, 63) === aria(black, 63),
+        "the aria name does not move with the paint: h1 is h1 from both seats — one flip, and the two mappings agree"
+      );
+      check(
+        white.host.querySelector("[data-testid='chess-board']")?.getAttribute("data-flip") === "0" &&
+          black.host.querySelector("[data-testid='chess-board']")?.getAttribute("data-flip") === "1",
+        "…and the board says which way it is facing"
+      );
+    }
+
+    // ── shape and weight, not a palette per surface ─────────────────────────
+    {
+      const opening = chess.initialState() as unknown as Record<string, unknown>;
+      const { host } = await paint({ state: opening });
+      const pieceAt = (square: number) => host.querySelector(`[data-testid='chess-piece'][data-square='${square}']`);
+      check(
+        pieceAt(52)?.getAttribute("data-seat") === "0" && pieceAt(12)?.getAttribute("data-seat") === "1",
+        "the pawn on e2 belongs to seat 0 and the one on e7 to seat 1"
+      );
+      check(
+        pieceAt(52)?.getAttribute("data-piece") === pieceAt(12)?.getAttribute("data-piece"),
+        "…both drawn with the SAME solid glyph, so the sides differ by fill and weight rather than by two different shapes for one piece"
+      );
+      check(
+        [...host.querySelectorAll("[data-testid='chess-piece']")].length === 32,
+        "32 pieces are painted, one per occupied square"
+      );
+    }
+
+    // ── whose move it is decides what a press can do ────────────────────────
+    {
+      const opening = chess.initialState() as unknown as Record<string, unknown>;
+      const mine = await paint({ state: opening, yourSeat: 0, playable: true });
+      const selectable = mine.taps.filter((t) => t.getAttribute("data-selectable") === "1");
+      check(
+        selectable.length === 10,
+        "on your turn the board offers exactly the ten pieces that can move — eight pawns and two knights",
+        `${selectable.length} selectable`
+      );
+      check(
+        mine.tap(sq("e2"))?.getAttribute("data-playable") === "1" &&
+          mine.tap(sq("e2"))?.getAttribute("tabindex") === "0" &&
+          mine.tap(sq("e8"))?.getAttribute("data-playable") === "0" &&
+          mine.tap(sq("e8"))?.getAttribute("tabindex") === "-1",
+        "a square you may press is in the tab order; one you may not is out of it"
+      );
+      check(mine.targets().length === 0, "nothing is targeted before a piece is picked up");
+
+      const theirs = await paint({ state: opening, yourSeat: 1, playable: true });
+      check(
+        theirs.taps.every((t) => t.getAttribute("data-playable") === "0"),
+        "…and when it is not your turn, no square on the board is pressable"
+      );
+    }
+
+    // ── a press reports a move, and the dots are the engine's list ──────────
+    {
+      const opening = chess.initialState() as unknown as Record<string, unknown>;
+      /** A holder, not a `let`: a move arrives from inside an event handler,
+          and control-flow analysis would otherwise narrow the variable to the
+          `null` it was initialised with and call every later read `never`. */
+      const sent: { move: { from: number; to: number; promotion?: string } | null } = { move: null };
+      const board = await paint({
+        state: opening,
+        yourSeat: 0,
+        playable: true,
+        onMove: (move: { from: number; to: number; promotion?: string }) => {
+          sent.move = move;
+        },
+      });
+      await board.click(sq("e2"));
+      check(
+        board.targets().sort((a, b) => a - b).join(",") === [sq("e3"), sq("e4")].sort((a, b) => a - b).join(","),
+        "picking up the e2 pawn lights e3 and e4 — the two squares the engine lists, not the two the board guessed",
+        board.targets().join(",")
+      );
+      await board.click(sq("e4"));
+      check(
+        sent.move !== null && sent.move.from === sq("e2") && sent.move.to === sq("e4") && sent.move.promotion === undefined,
+        "and pressing a lit square sends the move as two squares — the server decides whether it is legal",
+        JSON.stringify(sent.move)
+      );
+
+      // The same tap, from the keyboard.
+      const keyed: { move: { from: number; to: number } | null } = { move: null };
+      const keyboard = await paint({
+        state: opening,
+        yourSeat: 0,
+        playable: true,
+        onMove: (move: { from: number; to: number }) => {
+          keyed.move = move;
+        },
+      });
+      await keyboard.press(sq("g1"), "Enter");
+      await keyboard.press(sq("f3"), " ");
+      check(
+        keyed.move !== null && keyed.move.from === sq("g1") && keyed.move.to === sq("f3"),
+        "Enter picks up a piece and Space plays the move — an SVG board is keyboard-playable or it is not playable",
+        JSON.stringify(keyed.move)
+      );
+    }
+
+    // ── promotion: one square, four legal answers ───────────────────────────
+    {
+      const board = chess.initialState().board.map((piece, index) =>
+        index === sq("a2") || index === sq("a8") ? 0 : index === sq("a7") ? 1 : piece
+      );
+      const promoting = { ...chess.initialState(), board } as unknown as Record<string, unknown>;
+      const sent: { move: { from: number; to: number; promotion?: string } | null } = { move: null };
+      const view = await paint({
+        state: promoting,
+        yourSeat: 0,
+        playable: true,
+        onMove: (move: { from: number; to: number; promotion?: string }) => {
+          sent.move = move;
+        },
+      });
+      await view.click(sq("a7"));
+      await view.click(sq("a8"));
+      const options = [...view.host.querySelectorAll("[data-testid='chess-promotion-option']")];
+      check(
+        options.length === 4 && options.map((o) => o.getAttribute("data-piece")).join(",") === "q,r,b,n",
+        "a pawn reaching the last rank opens the picker instead of quietly promoting to a queen",
+        options.map((o) => o.getAttribute("data-piece")).join(",")
+      );
+      check(sent.move === null, "…and sends nothing until the player chooses");
+      await act(async () => {
+        (options.find((o) => o.getAttribute("data-piece") === "n") as HTMLElement | undefined)
+          ?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+      check(
+        sent.move !== null && sent.move.promotion === "n" && sent.move.to === sq("a8"),
+        "under-promotion is sent as the piece the player named",
+        JSON.stringify(sent.move)
+      );
+    }
+
+    // ── the board says what the position is ─────────────────────────────────
+    {
+      const opening = chess.initialState() as unknown as Record<string, unknown>;
+      const quiet = await paint({ state: opening, playable: false });
+      check(
+        quiet.host.querySelector("[data-testid='chess-check']") === null,
+        "no check banner on a quiet position"
+      );
+      const checked = fold(["e2e4", "e7e5", "d1h5", "b8c6", "h5e5"]) as unknown as Record<string, unknown>;
+      const inCheckView = await paint({ state: checked, yourSeat: 1, playable: true });
+      check(
+        inCheckView.host.querySelector("[data-testid='chess-check']") !== null,
+        "a king in check is told so on the board itself — the one thing worth interrupting a chat for"
+      );
+      const mated = fold(["f2f3", "e7e5", "g2g4", "d8h4"]) as unknown as Record<string, unknown>;
+      const mateView = await paint({ state: mated, yourSeat: 0, playable: false });
+      check(
+        (mateView.host.querySelector("[data-testid='chess-verdict']")?.textContent ?? "").includes("Checkmate"),
+        "…and a finished board names the verdict in the game's own word",
+        mateView.host.querySelector("[data-testid='chess-verdict']")?.textContent ?? ""
+      );
+      const drawn = fold(["b1c3", "g8f6", "c3b1", "f6g8", "b1c3", "g8f6", "c3b1", "f6g8"]) as unknown as Record<
+        string,
+        unknown
+      >;
+      const drawView = await paint({ state: drawn, yourSeat: 0, playable: false });
+      check(
+        (drawView.host.querySelector("[data-testid='chess-verdict']")?.textContent ?? "").includes("repetition"),
+        "…including a draw's REASON, which is the part a plain 'Draw' cannot say",
+        drawView.host.querySelector("[data-testid='chess-verdict']")?.textContent ?? ""
+      );
+    }
+
+    // ── room for the score sheet only where there is room ───────────────────
+    {
+      const played = fold(["e2e4", "e7e5", "g1f3"]) as unknown as Record<string, unknown>;
+      const full = await paint({ state: played, playable: false, size: "full" });
+      const card = await paint({ state: played, playable: false, size: "card" });
+      check(
+        (full.host.querySelector("[data-testid='chess-moves']")?.textContent ?? "").includes("1. e4 e5") &&
+          (full.host.querySelector("[data-testid='chess-moves']")?.textContent ?? "").includes("Nf3"),
+        "the full surface keeps the score sheet, in the notation the engine wrote",
+        full.host.querySelector("[data-testid='chess-moves']")?.textContent?.slice(0, 40) ?? ""
+      );
+      check(
+        card.host.querySelector("[data-testid='chess-moves']") === null,
+        "…and a card in a bubble does not try to fit one"
+      );
+    }
+
+    // ── the kind's route through the generic dispatcher ─────────────────────
+    {
+      const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+      const dispatch = read("components/games/GameBoard.tsx");
+      check(
+        /kind === "chess"/.test(dispatch) && /ChessBoard/.test(dispatch) && /playChess/.test(dispatch),
+        "GameBoard routes kind chess to the chess board and hands it the chess move sender"
+      );
+      check(
+        /chessFromState\(view\.state\)/.test(dispatch) && /if \(!chessState\) return null;/.test(dispatch),
+        "…through the client's own envelope read, so a state this build cannot parse draws no board instead of a crash"
+      );
+      const boardSrc = read("components/games/ChessBoard.tsx");
+      check(
+        /squareName\(square\)/.test(boardSrc) && !/flip \? `/.test(boardSrc),
+        "the aria labels come from the canonical square name — the flip never reaches a label"
+      );
+    }
+  }
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

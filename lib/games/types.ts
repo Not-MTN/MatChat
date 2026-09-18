@@ -48,10 +48,13 @@ export type Seat = 0 | 1;
 
 /**
  * The registry's keys. Adding a game adds one literal here, one engine module,
- * one registry line — and nothing else (no route, schema, realtime or card
- * changes; that invariant is what §50-§55 of the verify harness police).
+ * one registry line, one board component — and nothing else (no route, schema,
+ * realtime or card changes; that invariant is what §50-§56 of the verify
+ * harness police). Connect 4 was added exactly that way in Phase 2: the two
+ * literals below are the only kinds the server can be asked for, and both come
+ * from the same registry the routes, hub and cards read.
  */
-export type GameKind = "tictactoe";
+export type GameKind = "tictactoe" | "connect4";
 
 /** Lifecycle of a session. Every arrow is one conditional UPDATE (CAS). */
 export type GameStatus =

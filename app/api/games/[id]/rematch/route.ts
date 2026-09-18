@@ -46,6 +46,23 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     const outcome = await rematchGame(db, id, user.id, parsed.data.clientKey);
     if (!outcome.ok) {
       if (outcome.reason === "not-found") return notFound("Game");
+      // The two blocked verdicts stay distinguishable for the same reason they
+      // do in POST /api/chats and POST /api/games: one is actionable (unblock
+      // to play), the other deliberately says nothing about the other side's
+      // block list. A rematch is a fresh invite, so it is gated like one —
+      // "Play again" is not a way around a block.
+      if (outcome.reason === "blocked") {
+        return NextResponse.json(
+          { error: "You have blocked this person. Unblock them to start a game." },
+          { status: 403 }
+        );
+      }
+      if (outcome.reason === "blocked-by") {
+        return NextResponse.json(
+          { error: "This game can't be started right now." },
+          { status: 403 }
+        );
+      }
       const message =
         outcome.reason === "unknown-kind"
           ? "This game is no longer available."

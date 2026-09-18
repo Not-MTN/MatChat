@@ -11,6 +11,7 @@ import {
   createMessage,
   findDirectChat,
   findMessageByClientKey,
+  mayPostInChat,
   userExists,
 } from "@/lib/queries";
 import type { MessageRow } from "@/lib/chat-format";
@@ -748,7 +749,16 @@ export async function resignGame(
 
 export type RematchFailure = {
   ok: false;
-  reason: "not-found" | "conflict" | "unknown-kind";
+  /**
+   * `blocked`/`blocked-by` are here because a rematch WRITES A MESSAGE: the new
+   * card lands in the DM and pushes to the other phone, which is exactly the
+   * ping the block was drawn to stop. The challenge path already refused on the
+   * same relation; leaving rematch ungated meant "Play again" on an old game
+   * was a way to talk to someone you had blocked (or who had blocked you) —
+   * a message the send route would have rejected, arriving through a door that
+   * never asked.
+   */
+  reason: "not-found" | "conflict" | "unknown-kind" | "blocked" | "blocked-by";
 };
 
 /**
@@ -778,6 +788,18 @@ export async function rematchGame(
   if (!ctx.opponent) return { ok: false, reason: "conflict" };
 
   const chatId = game.chatId;
+
+  // The SAME gate every other route that creates a message goes through
+  // (POST /api/messages, POST /api/chats/[id]/polls): if you cannot post in
+  // this chat, you cannot drop a game card into it either — and the block may
+  // well have been drawn after the game this rematch continues was finished.
+  // An EXISTING game stays playable through a block (the reason the challenge
+  // check and this one are two different checks); what is refused is opening a
+  // NEW line of contact, which is what a rematch is.
+  const post = await mayPostInChat(db, chatId, userId);
+  if (post === "blocked") return { ok: false, reason: "blocked" };
+  if (post === "blocked-by") return { ok: false, reason: "blocked-by" };
+  if (post !== "ok") return { ok: false, reason: "conflict" };
 
   // Idempotent replay, same mechanism as the challenge: the clientKey scopes to
   // (chat, sender), and the new card is the message that carries it.

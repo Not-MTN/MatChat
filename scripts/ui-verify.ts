@@ -11044,8 +11044,8 @@ async function main() {
         g.getAttribute("aria-label")
       );
       check(
-        cells[0] === "Row 1, column 1: O",
-        "seat 0 paints cell 0 first, labelled by its own coordinates"
+        cells[0] === "Row 1, column 1: their O",
+        "seat 0 paints cell 0 first, labelled by its own coordinates — and by whose mark it is"
       );
       const d = host.querySelector("[data-testid='ttt-win-line']")?.getAttribute("d") ?? "";
       // centers (28,28)→(140,28) with the 10px overshoot: a horizontal stroke.
@@ -11068,8 +11068,8 @@ async function main() {
         "flipped paint order opens on the far row (cell 6)"
       );
       check(
-        cells[6] === "Row 3, column 1: O",
-        "flipped aria coordinates agree with where cell 0 is painted"
+        cells[6] === "Row 3, column 1: your O",
+        "flipped aria coordinates agree with where cell 0 is painted — and the same cell is theirs from the other seat"
       );
       const d = host.querySelector("[data-testid='ttt-win-line']")?.getAttribute("d") ?? "";
       // flipped centers: cell 0 → (28,140), cell 2 → (140,140) — the stroke
@@ -11081,6 +11081,1149 @@ async function main() {
     }
   }
 
+  // ══ 60. CONNECT 4 BOARD ══════════════════════════════════════════════════════
+  // The second board, checked against the real component in a DOM: what gets
+  // painted, what a screen reader hears, and — the part that cannot be seen in
+  // a screenshot — which column a press reports and which columns refuse to be
+  // pressed. Rules are not re-tested here (§56 does that); what is tested is
+  // that the component holds none of them.
+  section("60. Connect 4 board: one grid, seven columns, and the server's gravity");
+  {
+    const { Connect4Board } = await import("../components/games/Connect4Board");
+
+    /** 42 empty cells, indexed bottom-row first — the engine's own layout. */
+    const blanks = () => Array.from({ length: 42 }, () => 0);
+    const put = (b: number[], row: number, column: number, value: number) => {
+      b[row * 7 + column] = value;
+      return b;
+    };
+
+    // Seat 0 owns the bottom row's columns 2–5 (the winning run); seat 1 sits
+    // on top of column 3; column 6 is full to the brim.
+    const board = blanks();
+    for (const c of [2, 3, 4, 5]) put(board, 0, c, 1);
+    put(board, 1, 3, 2);
+    for (let row = 0; row < 6; row++) put(board, row, 6, row % 2 === 0 ? 2 : 1);
+    const line = [2, 3, 4, 5];
+    const players = [
+      { userId: "u-ada", seat: 0, name: "Ada", displayName: null, username: "ada", image: null },
+      { userId: "u-bo", seat: 1, name: "Bo", displayName: null, username: "bo", image: null },
+    ];
+
+    const paint = async (props: Record<string, unknown>) => {
+      const { host } = await render(el(Connect4Board, props));
+      const cells = [...host.querySelectorAll("[role='gridcell']")];
+      const cols = [...host.querySelectorAll("[data-testid='c4-column']")];
+      return {
+        host,
+        cells,
+        cols,
+        /** A cell's disc — the board draws one per filled cell. */
+        disc: (idx: number) => cells[idx].querySelector("[data-testid='c4-disc']"),
+        /** cy from a disc's path: the second number of `M cx-r cy a …`. */
+        cy: (idx: number) => {
+          const d = cells[idx].querySelector("[data-testid='c4-disc']")?.getAttribute("d") ?? "";
+          return Number(d.match(/-?\d+(?:\.\d+)?/g)?.[1] ?? NaN);
+        },
+      };
+    };
+
+    // ── the grid: 42 cells, named by column and by height off the floor ──────
+    {
+      const { cells } = await paint({ board, yourSeat: 0, playable: false });
+      check(cells.length === 42, "the board draws all 42 cells — 7 columns × 6 rows");
+      check(
+        cells[0]?.getAttribute("aria-label") === "Column 1, row 1 from the bottom: empty",
+        "a cell is named by its column and its height off the floor, not by an index",
+        cells[0]?.getAttribute("aria-label") ?? ""
+      );
+      check(
+        cells[2]?.getAttribute("aria-label") === "Column 3, row 1 from the bottom: your disc" &&
+          cells[10]?.getAttribute("aria-label") === "Column 4, row 2 from the bottom: their disc",
+        "…and each disc is announced as yours or theirs, from the viewer's seat",
+        `${cells[2]?.getAttribute("aria-label")} / ${cells[10]?.getAttribute("aria-label")}`
+      );
+      const filled = board.filter((v) => v !== 0).length;
+      check(
+        cells.filter((c) => c.querySelector("[data-testid='c4-disc']")).length === filled,
+        `only the ${filled} filled cells carry a disc — the other 42 − ${filled} are holes`
+      );
+    }
+
+    // ── no flip: both viewers stand on the same floor ───────────────────────
+    {
+      const me = await paint({ board, yourSeat: 0, playable: false });
+      const them = await paint({ board, yourSeat: 1, playable: false });
+      check(
+        me.cy(2) === them.cy(2) && me.cy(10) === them.cy(10),
+        "the board does NOT tip toward the viewer — both seats see the same grid, so §59's three mappings stay one",
+        `seat 0 cy=${me.cy(2)} / seat 1 cy=${them.cy(2)}`
+      );
+      // Row 0 is the floor, and the floor is at the BOTTOM of the SVG (y grows
+      // downward). This is the whole reason there is no flip: gravity fixes it.
+      check(
+        me.cy(2) > me.cy(34) && me.cy(2) > me.cy(10) && me.cy(10) > me.cy(34),
+        "the floor row is painted at the bottom and later rows stack upward — the board agrees with the engine's gravity",
+        `row0 cy=${me.cy(2)} row1 cy=${me.cy(10)} row4 cy=${me.cy(34)}`
+      );
+      check(
+        them.cells[2]?.getAttribute("aria-label") === "Column 3, row 1 from the bottom: their disc" &&
+          them.cells[10]?.getAttribute("aria-label") === "Column 4, row 2 from the bottom: your disc",
+        "…and the same cell is 'yours' to the other player — the wording is seat-relative, the geometry is not"
+      );
+    }
+
+    // ── shape, not colour ───────────────────────────────────────────────────
+    {
+      const { disc } = await paint({ board, yourSeat: 0, playable: false });
+      check(
+        disc(2)?.getAttribute("data-seat") === "0" && disc(2)?.getAttribute("fill-rule") === null,
+        "seat 0's disc is solid"
+      );
+      check(
+        disc(10)?.getAttribute("data-seat") === "1" && disc(10)?.getAttribute("fill-rule") === "evenodd",
+        "seat 1's is a ring (even-odd) — the two players stay apart without a palette per bubble"
+      );
+    }
+
+    // ── the winning run ─────────────────────────────────────────────────────
+    {
+      const won = await paint({ board, yourSeat: 0, winningLine: line, playable: false });
+      const rings = [...won.host.querySelectorAll("[data-testid='c4-win-ring']")];
+      check(
+        rings.length === 4 && rings.map((r) => r.getAttribute("data-cell")).join(",") === "2,3,4,5",
+        "the winning four wear exactly one ring each, on the cells the SERVER named",
+        rings.map((r) => r.getAttribute("data-cell")).join(",")
+      );
+      const plain = await paint({ board, yourSeat: 0, playable: false });
+      check(
+        plain.host.querySelectorAll("[data-testid='c4-win-ring']").length === 0,
+        "…and no ring at all when there is no line"
+      );
+    }
+
+    // ── seven columns, and only seven ───────────────────────────────────────
+    {
+      const { cols } = await paint({ board, yourSeat: 0, playable: true });
+      check(cols.length === 7, "seven hit targets — one per column, not one per cell");
+      check(
+        cols.every((c, i) => c.getAttribute("data-column") === String(i)),
+        "…numbered 0–6 in the engine's own order"
+      );
+      check(
+        cols.every((c, i) => c.getAttribute("data-column") === String(i) && cols.filter((x) => x.getAttribute("data-column") === String(i)).length === 1),
+        "…exactly one each, with no column doubled or missing"
+      );
+      check(
+        cols[0]?.getAttribute("aria-label") === "Play column 1" && cols[0]?.getAttribute("tabindex") === "0",
+        "a playable column is announced as an action and stays in the tab order"
+      );
+      check(
+        cols[6]?.getAttribute("aria-label") === "Column 7" &&
+          cols[6]?.getAttribute("data-playable") === "0" &&
+          cols[6]?.getAttribute("tabindex") === "-1",
+        "a FULL column is not a control: unplayable, not announced as an action, and out of the tab order"
+      );
+      const blocked = await paint({ board, yourSeat: 0, playable: false });
+      check(
+        blocked.cols.every((c) => c.getAttribute("data-playable") === "0" && c.getAttribute("tabindex") === "-1"),
+        "…and neither is any column when it is not your turn — the block is in the board, not in a dialog"
+      );
+    }
+
+    // ── a press names a column, and nothing else ────────────────────────────
+    {
+      let played: number | null = null;
+      const { cols } = await paint({
+        board,
+        yourSeat: 0,
+        playable: true,
+        onPlay: (column: number) => {
+          played = column;
+        },
+      });
+      const press = (i: number) =>
+        cols[i].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      press(0);
+      check(played === 0, "pressing a column reports the COLUMN — the landing row is the server's to decide");
+      played = null;
+      press(6);
+      check(played === null, "…and pressing a full column reports nothing at all");
+      played = null;
+      cols[1].dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      check(played === 1, "Enter plays the focused column — an SVG board is keyboard-playable or it is not playable");
+      played = null;
+      cols[2].dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: " ", bubbles: true }));
+      check(played === 2, "…and so does Space, which is what a button owes a keyboard user");
+
+      // The second tap of a double-tap: while a drop is in flight, nothing is
+      // pressable, so one impatience cannot become two discs.
+      const inFlight = await paint({
+        board,
+        yourSeat: 0,
+        playable: true,
+        pendingColumn: 1,
+        onPlay: (column: number) => {
+          played = column;
+        },
+      });
+      played = null;
+      inFlight.cols[0].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      check(
+        inFlight.cols.every((c) => c.getAttribute("data-playable") === "0") && played === null,
+        "while a drop is in flight, no column is pressable — the client's own guard against a double-tap"
+      );
+    }
+
+    // ── the optimistic disc, painted by the engine ──────────────────────────
+    {
+      const emptyCol = await paint({ board, yourSeat: 0, playable: true, pendingColumn: 0 });
+      const ghost = emptyCol.host.querySelector("[data-testid='c4-pending']");
+      check(
+        ghost?.getAttribute("data-row") === "0" && ghost?.getAttribute("data-column") === "0",
+        "a drop into an empty column is painted on the FLOOR — the engine's answer, not the component's guess",
+        `row=${ghost?.getAttribute("data-row")}`
+      );
+      const stackedCol = await paint({ board, yourSeat: 0, playable: true, pendingColumn: 3 });
+      check(
+        stackedCol.host.querySelector("[data-testid='c4-pending']")?.getAttribute("data-row") === "2",
+        "…and one into a column holding two discs is painted at row 3 — the same gravity the server will apply"
+      );
+      check(
+        stackedCol.host.querySelector("[data-testid='c4-pending-disc']")?.getAttribute("data-seat") === "0" &&
+          emptyCol.host.querySelector("[data-testid='c4-pending']")?.getAttribute("opacity") === "0.6",
+        "…in your own shape, and faint: an assumption until the server answers"
+      );
+      const theirs = await paint({ board, yourSeat: 1, playable: true, pendingColumn: 0 });
+      check(
+        theirs.host.querySelector("[data-testid='c4-pending-disc']")?.getAttribute("data-seat") === "1",
+        "…their shape for the other seat"
+      );
+    }
+
+    // ── the legend ──────────────────────────────────────────────────────────
+    {
+      const { host } = await paint({
+        board,
+        yourSeat: 0,
+        players,
+        turnSeat: 1,
+        playable: false,
+      });
+      const legend = host.querySelector("[data-testid='c4-legend']");
+      check(
+        !!legend && /You/.test(legend.textContent ?? "") && /Bo/.test(legend.textContent ?? ""),
+        "the legend says which disc is whose, using the viewer's own name for themselves",
+        legend?.textContent ?? ""
+      );
+      check(
+        (legend?.querySelector("[aria-current='true']")?.textContent ?? "").includes("Bo"),
+        "…and marks the player to move — the board never decides that itself"
+      );
+      const noPlayers = await paint({ board, yourSeat: 0, playable: false });
+      check(
+        !noPlayers.host.querySelector("[data-testid='c4-legend']"),
+        "…and no legend is drawn when the card has no players to name"
+      );
+    }
+
+    // ── one component, two sizes ────────────────────────────────────────────
+    {
+      const card = await paint({ board, yourSeat: 0, playable: false });
+      const full = await paint({ board, yourSeat: 0, playable: false, size: "full" });
+      check(
+        card.host.querySelector("svg")?.getAttribute("width") === "250" &&
+          full.host.querySelector("svg")?.getAttribute("width") === "330",
+        "the same board renders at card size in a bubble and full size in the sheet — one component, not two"
+      );
+    }
+
+    // ── the board holds no rules ────────────────────────────────────────────
+    {
+      const src = readFileSync(join(process.cwd(), "components/games/Connect4Board.tsx"), "utf8");
+      check(
+        /landingRow\(board, /.test(src) && !/for \(let row = 5/.test(src),
+        "the board asks the shared engine where a disc would land, rather than recomputing gravity"
+      );
+      check(
+        !/winnerSeat|state\.result|\.status\b/.test(src),
+        "…and decides nothing: no winner, no turn, no status — it draws what the server sent"
+      );
+      const dispatch = readFileSync(join(process.cwd(), "components/games/GameBoard.tsx"), "utf8");
+      check(
+        /"connect4"[\s\S]*Connect4Board/.test(dispatch) && /"tictactoe"[\s\S]*TicTacToeBoard/.test(dispatch),
+        "the dispatcher is the only place either board is chosen, so a third game has one place to appear"
+      );
+    }
+  }
+
+  // ══ 61. THE CARD AT EVERY AGE ════════════════════════════════════════════════
+  // The chat card is one component over one session, whichever kind it is
+  // holding and whatever age that session is at. These render the REAL card
+  // against a stubbed answer for each status, because the thing that breaks
+  // here is not the board — it is a card that says "You won" about a game you
+  // resigned, or offers Play again on an abandoned one.
+  section("61. Game card: one Connect 4 session at every age");
+  {
+    const { GameCard } = await import("../components/games/GameCard");
+    const seats = [
+      { userId: "u-ada", seat: 0, name: "Ada", displayName: null, username: "ada", image: null },
+      { userId: "u-bo", seat: 1, name: "Bo", displayName: null, username: "bo", image: null },
+    ];
+    /** A Connect 4 view, with only what the case under test needs changed. */
+    const view = (extra: Record<string, unknown>) => ({
+      id: "g-c4",
+      kind: "connect4",
+      status: "active",
+      state: { v: 1, board: Array.from({ length: 42 }, () => 0), moves: [], result: null },
+      moveCount: 0,
+      yourSeat: 1,
+      createdBySeat: 0,
+      turnSeat: 0,
+      winnerSeat: null,
+      players: seats,
+      chatId: "c-1",
+      challengeMessageId: "m-1",
+      rematchOf: null,
+      rematchId: null,
+      expiresAt: null,
+      startedAt: null,
+      finishedAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      ...extra,
+    });
+    // The card's identity comes from the message row's snapshot, not from the
+    // query — so it is correct before (and without) an answer.
+    const message = {
+      id: "m-1",
+      type: "game",
+      content: null,
+      metadata: { game: { id: "g-c4", kind: "connect4", label: "Connect 4", icon: "🔴" } },
+    };
+
+    let current: Record<string, unknown> = view({});
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string) => {
+      const body = String(url).startsWith("/api/games/g-c4") ? { game: current } : {};
+      return { ok: true, status: 200, json: async () => body };
+    }) as unknown as typeof fetch;
+
+    const card = async (props: Record<string, unknown>) => {
+      // A FRESH client per case: the card under test must paint THIS view, not
+      // whatever an earlier status left in the cache. (The app's own Providers
+      // would mount the whole shell — music picker and all — behind the card.)
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const { host } = await render(
+        el(QueryClientProvider, { client: qc }, el(GameCard, { message, mine: false, ...props }))
+      );
+      await until(() => !!host.querySelector("[data-game-status]"));
+      return {
+        host,
+        text: host.textContent ?? "",
+        status: host.querySelector("[data-game-status]")?.textContent ?? "",
+        board: host.querySelector("[data-testid='c4-board']"),
+        buttons: [...host.querySelectorAll("button")].map((b) => (b.textContent ?? "").trim()),
+      };
+    };
+
+    // ── invite ──────────────────────────────────────────────────────────────
+    {
+      current = view({ status: "invited", turnSeat: null, yourSeat: 1, createdBySeat: 0 });
+      const invited = await card({});
+      check(
+        /Connect 4/.test(invited.text) && /🔴/.test(invited.text),
+        "the card names the game from the message snapshot, before any query answers"
+      );
+      check(
+        invited.status === "Ada invited you" &&
+          invited.buttons.includes("Accept") &&
+          invited.buttons.includes("Decline"),
+        "the invited party is told who asked, and offered exactly two answers",
+        `${invited.status} · ${invited.buttons.join("/")}`
+      );
+      current = view({ status: "invited", turnSeat: null, yourSeat: 0, createdBySeat: 0 });
+      const waiting = await card({});
+      check(
+        waiting.status === "Waiting for Bo to accept…" && waiting.buttons.length === 0,
+        "the challenger sees the wait and no buttons — you cannot accept your own invite",
+        `${waiting.status} · ${waiting.buttons.join("/")}`
+      );
+    }
+
+    // ── live ────────────────────────────────────────────────────────────────
+    {
+      current = view({ status: "active", yourSeat: 1, turnSeat: 1, moveCount: 3 });
+      const mine = await card({});
+      check(
+        mine.status === "Your turn" && /Your move/.test(mine.text),
+        "on your turn the card says so twice — once as a sentence, once as a chip",
+        mine.status
+      );
+      check(
+        !!mine.board && mine.host.querySelectorAll("[data-testid='c4-column']").length === 7,
+        "…and the board is the live one: seven columns, waiting for a drop"
+      );
+      current = view({ status: "active", yourSeat: 1, turnSeat: 0, moveCount: 3 });
+      const theirs = await card({});
+      check(
+        theirs.status === "Ada's turn" && !/Your move/.test(theirs.text),
+        "on their turn the card names them, and offers nothing to press",
+        theirs.status
+      );
+    }
+
+    // ── finished, in every voice ────────────────────────────────────────────
+    {
+      const finished = { status: "finished", turnSeat: null, finishedAt: new Date().toISOString() };
+      current = view({
+        ...finished,
+        yourSeat: 1,
+        winnerSeat: 1,
+        state: { v: 1, board: Array.from({ length: 42 }, () => 0), moves: [], result: { winner: 1, reason: "line", line: [2, 3, 4, 5] } },
+      });
+      const won = await card({});
+      check(won.status === "You won 🎉", "a win is announced in the first person", won.status);
+      check(
+        won.host.querySelectorAll("[data-testid='c4-win-ring']").length === 4,
+        "…and the card's board rings the four the server named"
+      );
+      check(
+        won.buttons.includes("Play again"),
+        "a finished game offers the next one — a NEW invite, not a reset"
+      );
+      current = view({
+        ...finished,
+        yourSeat: 1,
+        winnerSeat: 1,
+        state: { v: 1, board: Array.from({ length: 42 }, () => 0), moves: [], result: { winner: 1, reason: "resign" } },
+      });
+      const theyResigned = await card({});
+      check(
+        theyResigned.status === "Ada resigned",
+        "a win by resignation says WHY — the card reads the envelope's reason, not the kind",
+        theyResigned.status
+      );
+      current = view({
+        ...finished,
+        yourSeat: 1,
+        winnerSeat: 0,
+        state: { v: 1, board: Array.from({ length: 42 }, () => 0), moves: [], result: { winner: 0, reason: "resign" } },
+      });
+      const iResigned = await card({});
+      check(
+        iResigned.status === "You resigned" && iResigned.buttons.includes("Play again"),
+        "…and your own resignation is not dressed up as a loss",
+        iResigned.status
+      );
+      current = view({
+        ...finished,
+        yourSeat: 1,
+        winnerSeat: null,
+        state: { v: 1, board: Array.from({ length: 42 }, () => 0), moves: [], result: { winner: null, reason: "full" } },
+      });
+      check((await card({})).status === "Draw", "a full board with no run of four reads as a draw");
+      current = view({ ...finished, yourSeat: 1, winnerSeat: 0, rematchId: "g-c4-2" });
+      const proposed = await card({});
+      check(
+        !proposed.buttons.includes("Play again") && /Rematch proposed/.test(proposed.text),
+        "once a rematch exists the button becomes its honest corpse — two people cannot end up in two sessions"
+      );
+    }
+
+    // ── the ways a game dies without being played out ───────────────────────
+    for (const [status, line] of [
+      ["declined", "Invite declined"],
+      ["expired", "Invite expired"],
+      ["abandoned", "Game abandoned"],
+    ] as [string, string][]) {
+      current = view({ status, turnSeat: null, winnerSeat: null });
+      const dead = await card({});
+      check(
+        dead.status === line && dead.buttons.length === 0,
+        `a ${status} Connect 4 says so and offers nothing — no board to play, no rematch to send`,
+        dead.status
+      );
+    }
+
+    g.fetch = realFetch;
+  }
+
+  // ══ 62. TWO CLIENTS, ONE BOARD ═══════════════════════════════════════════════
+  // The audit's realtime question is not "does a frame arrive" (§57 pins that
+  // at the source) but "what does the LOSING client look like one second
+  // later". Two people, one board: B's screen still says "Your turn" while A
+  // has already moved. B taps. The server refuses. Nothing about B may break —
+  // no ghost disc, no stuck board, no reload — and when A's frame lands, B must
+  // be showing A's position.
+  //
+  // The second half is the narrow-screen contract: the card and the board are
+  // FLUID (a share of the viewport, then max-w-full), which is the reason
+  // nothing scrolls sideways at 320px. jsdom has no layout engine, so what is
+  // asserted is the contract that PRODUCES the layout — the one that breaks the
+  // moment somebody hard-codes a pixel width or forgets to truncate a name.
+  section("62. Games: a stale move, the conflict that answers it, and a fluid board");
+  {
+    const { GameBoardSurface } = await import("../components/games/GameBoardSurface");
+    const { GameCard } = await import("../components/games/GameCard");
+    const { Connect4Board } = await import("../components/games/Connect4Board");
+    const { TicTacToeBoard } = await import("../components/games/TicTacToeBoard");
+    const { ThemedToaster } = await import("../components/ThemedToaster");
+
+    const seat = (id: string, name: string, s: 0 | 1) => ({
+      userId: id,
+      seat: s,
+      name,
+      displayName: null,
+      username: name.toLowerCase(),
+      image: null,
+    });
+    /** B's view: seat 1, and B's own stale copy still says it is B's turn. */
+    const view = (extra: Record<string, unknown>) => ({
+      id: "g-c4",
+      kind: "connect4",
+      status: "active",
+      state: { v: 1, board: Array.from({ length: 42 }, () => 0), moves: [], result: null },
+      moveCount: 0,
+      yourSeat: 1,
+      createdBySeat: 0,
+      turnSeat: 1,
+      winnerSeat: null,
+      players: [seat("u-ada", "Ada", 0), seat("u-bo", "Bo", 1)],
+      chatId: "c-1",
+      challengeMessageId: "m-1",
+      rematchOf: null,
+      rematchId: null,
+      expiresAt: null,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      ...extra,
+    });
+    const message = {
+      id: "m-1",
+      type: "game",
+      content: null,
+      metadata: { game: { id: "g-c4", kind: "connect4", label: "Connect 4", icon: "🔴" } },
+    };
+
+    // The position as the SERVER holds it: A (seat 0) has already dropped into
+    // column 4, so it is A's turn and nobody else's. B does not know yet.
+    const board = Array.from({ length: 42 }, () => 0);
+    board[0 * 7 + 3] = 1; // A's disc, resting on the floor of column 4
+    const authoritative = view({
+      turnSeat: 0,
+      moveCount: 1,
+      state: { v: 1, board, moves: [3], result: null },
+    });
+
+    let current: Record<string, unknown> = view({});
+    const realFetch = g.fetch;
+    const posts: string[] = [];
+    g.fetch = (async (url: string) => {
+      const u = String(url);
+      if (u.includes("/move")) {
+        posts.push(u);
+        // The CAS lost: B's move was built from a read that predates A's.
+        return new Response(
+          JSON.stringify({
+            error: "The game has moved on — refetching the latest position.",
+            code: "game-conflict",
+            gameId: "g-c4",
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (u.startsWith("/api/games/")) {
+        return new Response(JSON.stringify({ game: current }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const { host } = await render(
+      el(
+        QueryClientProvider,
+        { client: qc },
+        el(ThemedToaster, {}),
+        el(GameBoardSurface, { gameId: "g-c4", onBack: () => {} })
+      )
+    );
+    await until(() => !!host.querySelector("[data-testid='c4-board']"));
+
+    const statusText = () => host.querySelector("[data-game-status]")?.textContent ?? "";
+    const discs = () => host.querySelectorAll("[data-testid='c4-disc']").length;
+    const columns = () => [...host.querySelectorAll("[data-testid='c4-column']")];
+    const toasts = () =>
+      [...dom.window.document.querySelectorAll("[data-sonner-toast]")].map((n) => n.textContent ?? "");
+
+    check(statusText() === "Your turn", "B's screen says it is B's turn — the board is live", statusText());
+    check(discs() === 0, "…and shows an empty board, because that is what B's last read said");
+    check(
+      columns().length === 7 && columns()[0]?.getAttribute("tabindex") === "0",
+      "all seven columns are live controls while it is B's turn"
+    );
+
+    // ── B taps, and the server says no ──────────────────────────────────────
+    await act(async () => {
+      columns()[3]?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await until(() => posts.length === 1);
+    check(posts.length === 1, "the tap sent exactly one move — one write in flight per session", `posts=${posts.length}`);
+
+    await until(() => toasts().length > 0);
+    check(
+      toasts().some((t) => t.includes("moved on")),
+      "the refusal reaches the person: the server's own sentence, not a silent no-op",
+      JSON.stringify(toasts())
+    );
+    check(
+      discs() === 0,
+      "…and no ghost disc is left behind — the optimism is dropped with the refusal",
+      `discs=${discs()}`
+    );
+    check(
+      columns()[3]?.getAttribute("tabindex") === "0",
+      "…and the board is not stuck: the column is still a live control, so B can play again without reloading",
+      `tabindex=${columns()[3]?.getAttribute("tabindex")}`
+    );
+
+    // ── A's frame lands: the same two invalidations §57 pins at the source ──
+    current = authoritative;
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ["game", "g-c4"] });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await until(() => discs() === 1);
+    check(
+      discs() === 1,
+      "A's frame brings A's disc — B repaints the authoritative position with no reload and no extra tap",
+      `discs=${discs()}`
+    );
+    check(
+      statusText() === "Ada's turn",
+      "…and the status line agrees with it: whose turn it is, named",
+      statusText()
+    );
+    check(
+      columns().every((c) => c.getAttribute("tabindex") === "-1"),
+      "…with the columns standing down as controls, because it is not B's move any more"
+    );
+    check(
+      host.querySelector("[data-game-status]")?.getAttribute("aria-live") === "polite",
+      "the sentence that says whose turn it is, is a polite live region — a turn that changes underneath you is announced, not just repainted"
+    );
+    g.fetch = realFetch;
+
+    /* ── narrow screens: fluid, never fixed ─────────────────────────────────── */
+    const cardClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const { host: card } = await render(
+      el(QueryClientProvider, { client: cardClient }, el(GameCard, { message, mine: false }))
+    );
+    await until(() => !!card.querySelector("[data-game-status]"));
+    const cardRoot = card.querySelector("[data-game]");
+    const widthClass = /w-\[min\((\d+)px,(\d+)vw\)\]/.exec(cardRoot?.className ?? "");
+    check(
+      !!widthClass,
+      "the card's width is a min() of a pixel cap and a share of the viewport — never a fixed width",
+      cardRoot?.className ?? ""
+    );
+    if (widthClass) {
+      const cap = Number(widthClass[1]);
+      const share = Number(widthClass[2]);
+      const rows = [320, 360, 390, 430].map((vw) => ({
+        vw,
+        card: Math.round(Math.min(cap, (vw * share) / 100)),
+      }));
+      check(
+        rows.every((r) => r.card <= r.vw - 24),
+        "…so at 320, 360, 390 and 430 px it fits the viewport with room for the bubble's gutter — no sideways scroll",
+        rows.map((r) => `${r.vw}→${r.card}px`).join(" ")
+      );
+    }
+    for (const [label, Board, extra] of [
+      ["Connect 4", Connect4Board, { board: Array.from({ length: 42 }, () => 0) }],
+      ["tic-tac-toe", TicTacToeBoard, { board: Array.from({ length: 9 }, () => 0) }],
+    ] as [string, unknown, Record<string, unknown>][]) {
+      const { host: boardHost } = await render(
+        el(Board as never, { yourSeat: 0, playable: true, size: "card", ...extra })
+      );
+      const box = boardHost.firstElementChild;
+      const svg = boardHost.querySelector("svg");
+      check(
+        /max-w-full/.test(box?.className ?? "") &&
+          /w-full/.test(svg?.getAttribute("class") ?? "") &&
+          /h-auto/.test(svg?.getAttribute("class") ?? ""),
+        `the ${label} board is fluid inside whatever it is given — a max-w-full box around a width-driven SVG, so it shrinks with the card instead of overflowing it`,
+        `${box?.className} | ${svg?.getAttribute("class")}`
+      );
+    }
+
+    // A name long enough to break a fixed-width row: it truncates instead.
+    const longName = "Bartholomew Featherstonehaugh-Windermere the Third";
+    const longClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const longFetch = g.fetch;
+    // The stub goes up BEFORE the render: the query fires on mount, and a
+    // fetch swapped in afterwards would only be picked up by a refetch.
+    g.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          game: view({
+            id: "g-long",
+            players: [seat("u-ada", longName, 0), seat("u-bo", "Bo", 1)],
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+    const { host: longHost } = await render(
+      el(
+        QueryClientProvider,
+        { client: longClient },
+        el(GameBoardSurface, { gameId: "g-long", onBack: () => {} })
+      )
+    );
+    // `data-game-board` is on the root, which paints before the answer lands —
+    // the line to wait for is the one under test.
+    await until(() =>
+      [...longHost.querySelectorAll("p")].some((p) => (p.textContent ?? "").startsWith("vs "))
+    );
+    const nameLine = [...longHost.querySelectorAll("p")].find((p) =>
+      (p.textContent ?? "").startsWith("vs ")
+    );
+    check(
+      /truncate/.test(nameLine?.className ?? "") &&
+        /min-w-0/.test(nameLine?.parentElement?.className ?? ""),
+      "a 49-character opponent truncates inside a min-w-0 parent — the header cannot be widened by someone's name",
+      `${nameLine?.className} | ${nameLine?.parentElement?.className}`
+    );
+    g.fetch = longFetch;
+
+    /* ── a rematch carries its own idempotency key ────────────────────────────
+     * The route replays a clientKey (the same messages.client_key mechanism a
+     * challenge uses), so a retry after a lost response cannot post a second
+     * card into the chat — but only if the button SENDS one. The key is
+     * per-attempt: a deliberate rematch later must not be handed the old game
+     * back.
+     */
+    const doneView = view({
+      id: "g-done",
+      status: "finished",
+      turnSeat: null,
+      winnerSeat: 0,
+      moveCount: 4,
+      state: {
+        v: 1,
+        board: Array.from({ length: 42 }, () => 0).map((_, i) => (i < 4 ? 1 : 0)),
+        moves: [0, 1, 2, 3],
+        result: { winner: 0, reason: "line", line: [0, 1, 2, 3] },
+      },
+    });
+    const doneMessage = {
+      id: "m-9",
+      type: "game",
+      content: null,
+      metadata: { game: { id: "g-done", kind: "connect4", label: "Connect 4", icon: "🔴" } },
+    };
+    const rematchBodies: { clientKey?: string }[] = [];
+    const doneFetch = g.fetch;
+    g.fetch = (async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      const json = (body: unknown, status: number) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        });
+      if (u.includes("/rematch")) {
+        rematchBodies.push(JSON.parse(String(init?.body ?? "{}")) as { clientKey?: string });
+        return json(
+          {
+            ok: true,
+            chatId: "c-1",
+            game: {
+              ...doneView,
+              id: "g-next",
+              status: "invited",
+              rematchOf: "g-done",
+              winnerSeat: null,
+              moveCount: 0,
+            },
+            message: { id: "m-10" },
+            existed: false,
+          },
+          201
+        );
+      }
+      if (u.startsWith("/api/games/")) return json({ game: doneView }, 200);
+      return json({}, 200);
+    }) as unknown as typeof fetch;
+
+    const doneClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const { host: doneHost } = await render(
+      el(QueryClientProvider, { client: doneClient }, el(GameCard, { message: doneMessage, mine: false }))
+    );
+    await until(() =>
+      [...doneHost.querySelectorAll("button")].some((b) => (b.textContent ?? "").includes("Play again"))
+    );
+    const againButton = () =>
+      [...doneHost.querySelectorAll("button")].find((b) => (b.textContent ?? "").includes("Play again"));
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        againButton()?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      await until(() => rematchBodies.length === i + 1);
+    }
+    check(
+      rematchBodies.length === 2 && uuid.test(rematchBodies[0]?.clientKey ?? ""),
+      "the rematch button sends an idempotency key — a retry after a lost response replays the invite instead of posting a second card into the chat",
+      JSON.stringify(rematchBodies[0] ?? null)
+    );
+    check(
+      rematchBodies[1]?.clientKey !== rematchBodies[0]?.clientKey,
+      "…and a LATER rematch sends a new one, so the replay cannot cage a fresh attempt into being handed the previous game",
+      JSON.stringify(rematchBodies)
+    );
+    g.fetch = doneFetch;
+  }
+  // ══ 63. GAMES AS A PRODUCT ══════════════════════════════════════════════════
+  // Phase 3 proved the Games system is CORRECT. This section is about whether
+  // it is usable: the hub's three states, a keyboard focus you can actually see,
+  // and a stale move that reports itself as news instead of as a failure.
+  //
+  // Every check here is a regression net for something the Phase 4 audit found
+  // — a failed list that showed "Nothing in play", an empty state with no way
+  // to start, focus rings that never painted on SVG, a 409 dressed as an error,
+  // and a board that never said who the other player was.
+  section("63. Games as a product: three hub states, a visible focus, and a conflict told as news");
+  {
+    const { GamesSurface } = await import("../components/games/GamesSurface");
+    const { GameCard } = await import("../components/games/GameCard");
+    const { GameBoardSurface } = await import("../components/games/GameBoardSurface");
+    const { Connect4Board } = await import("../components/games/Connect4Board");
+    const { TicTacToeBoard } = await import("../components/games/TicTacToeBoard");
+    const { ThemedToaster } = await import("../components/ThemedToaster");
+
+    const seat = (id: string, name: string, s: 0 | 1) => ({
+      userId: id,
+      seat: s,
+      name,
+      displayName: null,
+      username: name.toLowerCase(),
+      image: null,
+    });
+    const players = [seat("u-ada", "Ada", 0), seat("u-bo", "Bo", 1)];
+    const blank4 = () => Array.from({ length: 42 }, () => 0);
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    const view = (extra: Record<string, unknown>) => ({
+      id: "g-p4",
+      kind: "connect4",
+      status: "active",
+      state: { v: 1, board: blank4(), moves: [], result: null },
+      moveCount: 0,
+      yourSeat: 1,
+      createdBySeat: 0,
+      turnSeat: 1,
+      winnerSeat: null,
+      players,
+      chatId: "c-1",
+      challengeMessageId: "m-1",
+      rematchOf: null,
+      rematchId: null,
+      expiresAt: null,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      ...extra,
+    });
+    const message = {
+      id: "m-1",
+      type: "game",
+      content: null,
+      metadata: { game: { id: "g-p4", kind: "connect4", label: "Connect 4", icon: "🔴" } },
+    };
+
+    /** Mount GamesSurface against a fetch the caller controls. */
+    const hub = async (fetchImpl: (url: string) => Promise<Response>, onStartChat?: () => void) => {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      // The stub goes up BEFORE the render: the hub's query fires on mount, and
+      // a fetch swapped in afterwards is only ever seen by a refetch.
+      const real = g.fetch;
+      g.fetch = fetchImpl as unknown as typeof fetch;
+      const { host } = await render(
+        el(
+          QueryClientProvider,
+          { client },
+          el(GamesSurface, { onBack: () => {}, onStartChat })
+        )
+      );
+      return { host, restore: () => { g.fetch = real; } };
+    };
+    const emptyHub = () =>
+      json({ games: [], stats: { played: 0, wins: 0, losses: 0, draws: 0 } });
+
+    // ── the empty hub: what Games is, and the one action that can start it ──
+    {
+      let started = 0;
+      const { host, restore } = await hub(async () => emptyHub(), () => started++);
+      await until(() => (host.textContent ?? "").includes("Nothing in play"));
+      const text = host.textContent ?? "";
+      check(
+        text.includes("Tic-Tac-Toe") &&
+          text.includes("Connect 4") &&
+          text.includes("two-player") &&
+          text.includes("direct chat"),
+        "the empty hub says what Games IS — both kinds, named by the registry, played by two people in a direct chat",
+        text.slice(text.indexOf("Nothing in play"), text.indexOf("Nothing in play") + 150)
+      );
+      const cta = [...host.querySelectorAll("button")].find(
+        (b) => (b.textContent ?? "").trim() === "Start a chat"
+      );
+      check(!!cta, "…and it offers an action, because 'open a chat and find the attach menu' is not an action", `buttons=${[...host.querySelectorAll("button")].map((b) => b.textContent).join("|")}`);
+      if (cta) {
+        await act(async () => {
+          cta.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 0));
+        });
+        check(started === 1, "…and that action opens the app's own new-chat flow — the only place a challenge can begin");
+      }
+      restore();
+    }
+
+    // ── loading keeps the list's shape instead of jumping ────────────────────
+    {
+      // A holder, not a bare `let`: the assignment happens inside the promise
+      // executor, which TypeScript cannot see, and a plain variable is narrowed
+      // to null at the call site.
+      const pending: { release: (() => void) | null } = { release: null };
+      const { host, restore } = await hub(
+        () =>
+          new Promise<Response>((res) => {
+            pending.release = () => res(emptyHub());
+          })
+      );
+      const placeholders = host.querySelectorAll(".animate-pulse").length;
+      check(
+        placeholders >= 3 && !(host.textContent ?? "").includes("Nothing in play"),
+        "a hub that is still loading shows row-shaped placeholders — not the empty state, which would read as 'you have no games'",
+        `placeholders=${placeholders}`
+      );
+      pending.release?.();
+      restore();
+    }
+
+    // ── a failed hub is not an empty hub ─────────────────────────────────────
+    {
+      let failing = true;
+      const { host, restore } = await hub(async () =>
+        failing ? json({ error: "Failed to load games" }, 500) : emptyHub()
+      );
+      await until(() => (host.textContent ?? "").includes("Couldn't load your games"));
+      check(
+        !(host.textContent ?? "").includes("Nothing in play"),
+        "a failed hub says it failed — it does not tell someone their games are gone"
+      );
+      const retry = [...host.querySelectorAll("button")].find(
+        (b) => (b.textContent ?? "").trim() === "Try again"
+      );
+      check(!!retry, "…and it offers the retry");
+      if (retry) {
+        failing = false;
+        await act(async () => {
+          retry.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 0));
+        });
+        await until(() => (host.textContent ?? "").includes("Nothing in play"));
+        check(
+          (host.textContent ?? "").includes("Nothing in play"),
+          "…and the retry actually reloads: one press later the hub is showing games again"
+        );
+      }
+      restore();
+    }
+
+    // ── focus you can see, on both boards ────────────────────────────────────
+    // The app's global [role="button"] ring is a CSS outline, and outlines do
+    // not paint on SVG children — both boards opted out of it with
+    // focus:outline-none and replaced it with nothing.
+    {
+      const { host } = await render(
+        el(Connect4Board, { board: blank4(), yourSeat: 0, playable: true })
+      );
+      const col = host.querySelector("[data-testid='c4-column']");
+      const colRect = col?.querySelector("rect");
+      check(
+        (col?.getAttribute("class") ?? "").includes("group") &&
+          /group-focus-visible:stroke-accent/.test(colRect?.getAttribute("class") ?? ""),
+        "a Connect 4 column draws its own focus ring inside the SVG — a keyboard player can see which column is selected",
+        `${col?.getAttribute("class")} | ${colRect?.getAttribute("class")}`
+      );
+    }
+    {
+      const { host } = await render(
+        el(TicTacToeBoard, {
+          board: Array.from({ length: 9 }, () => 0),
+          yourSeat: 0,
+          playable: true,
+        })
+      );
+      const cell = host.querySelector("[role='gridcell']");
+      const cellRect = cell?.querySelector("rect");
+      check(
+        (cell?.getAttribute("class") ?? "").includes("group") &&
+          /group-focus-visible:stroke-accent/.test(cellRect?.getAttribute("class") ?? ""),
+        "…and so does a tic-tac-toe cell, which is a gridcell and never matched the global button rule at all",
+        `${cell?.getAttribute("class")} | ${cellRect?.getAttribute("class")}`
+      );
+    }
+
+    // ── a stale move is news, not an error ───────────────────────────────────
+    {
+      const current: Record<string, unknown> = view({});
+      let gets = 0;
+      let posts = 0;
+      const real = g.fetch;
+      g.fetch = (async (url: string) => {
+        const u = String(url);
+        if (u.includes("/move")) {
+          posts++;
+          return json(
+            {
+              error: "The game has moved on — refetching the latest position.",
+              code: "game-conflict",
+              gameId: "g-p4",
+            },
+            409
+          );
+        }
+        gets++;
+        return json({ game: current });
+      }) as unknown as typeof fetch;
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const { host } = await render(
+        el(
+          QueryClientProvider,
+          { client },
+          el(ThemedToaster, {}),
+          el(GameBoardSurface, { gameId: "g-p4", onBack: () => {} })
+        )
+      );
+      await until(() => !!host.querySelector("[data-testid='c4-board']"));
+      await act(async () => {
+        host
+          .querySelector("[data-testid='c4-column']")
+          ?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      await until(() => posts === 1);
+      const toast = () => dom.window.document.querySelector("[data-sonner-toast]");
+      await until(() => !!toast());
+      check(
+        (toast()?.getAttribute("data-type") ?? "") !== "error" &&
+          (toast()?.textContent ?? "").includes("moved on"),
+        "a move the server refused because the board had changed is reported as what it is — the game moved on — not as something that went wrong",
+        `${toast()?.getAttribute("data-type")}: ${toast()?.textContent ?? ""}`
+      );
+      await until(() => gets >= 2);
+      check(
+        gets >= 2,
+        "…and the board is refetched on the spot, so it heals even when the frame that would have healed it never arrives",
+        `gets=${gets}`
+      );
+      g.fetch = real;
+    }
+
+    // ── the card says who it is against ──────────────────────────────────────
+    {
+      const drawn = view({
+        status: "finished",
+        turnSeat: null,
+        winnerSeat: null,
+        moveCount: 42,
+        state: { v: 1, board: blank4(), moves: [], result: { winner: null, reason: "full" } },
+      });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const real = g.fetch;
+      g.fetch = (async () => json({ game: drawn })) as unknown as typeof fetch;
+      const { host } = await render(
+        el(QueryClientProvider, { client }, el(GameCard, { message, mine: false }))
+      );
+      await until(() => (host.textContent ?? "").includes("Draw"));
+      check(
+        (host.textContent ?? "").includes("vs Ada"),
+        "a finished card still names the other player — 'Draw' alone tells you nothing about who you drew with",
+        host.textContent ?? ""
+      );
+      g.fetch = real;
+    }
+
+    // ── resigning says what it costs, before it takes it ─────────────────────
+    {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const real = g.fetch;
+      g.fetch = (async () => json({ game: view({}) })) as unknown as typeof fetch;
+      const { host } = await render(
+        el(QueryClientProvider, { client }, el(GameBoardSurface, { gameId: "g-p4", onBack: () => {} }))
+      );
+      await until(() =>
+        [...host.querySelectorAll("button")].some((b) => (b.textContent ?? "").trim() === "Resign")
+      );
+      const resign = [...host.querySelectorAll("button")].find(
+        (b) => (b.textContent ?? "").trim() === "Resign"
+      );
+      await act(async () => {
+        resign?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      const armed = [...host.querySelectorAll("button")].find(
+        (b) => (b.textContent ?? "").trim() === "Tap again to resign"
+      );
+      check(
+        !!armed && (host.textContent ?? "").includes("counts as a loss"),
+        "arming resign names the consequence — a second tap that ends the game should say so before it is tapped",
+        host.textContent ?? ""
+      );
+      g.fetch = real;
+    }
+
+    // ── the sheet's controls are thumb-sized on a phone ──────────────────────
+    {
+      const invited = view({
+        status: "invited",
+        turnSeat: null,
+        startedAt: null,
+        expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const real = g.fetch;
+      g.fetch = (async () => json({ game: invited })) as unknown as typeof fetch;
+      const { host } = await render(
+        el(QueryClientProvider, { client }, el(GameBoardSurface, { gameId: "g-p4", onBack: () => {} }))
+      );
+      await until(() =>
+        [...host.querySelectorAll("button")].some((b) => (b.textContent ?? "").trim() === "Accept")
+      );
+      const accept = [...host.querySelectorAll("button")].find(
+        (b) => (b.textContent ?? "").trim() === "Accept"
+      );
+      check(
+        /min-h-11/.test(accept?.getAttribute("class") ?? ""),
+        "the sheet's Accept is a 44px target on a phone, the way every Music sheet's primary control is",
+        accept?.getAttribute("class") ?? ""
+      );
+      g.fetch = real;
+    }
+  }
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

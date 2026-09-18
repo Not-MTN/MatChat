@@ -1,3 +1,4 @@
+import { connect4 } from "./connect4";
 import { ticTacToe } from "./tictactoe";
 import type { AnyGameEngine, GameKind } from "./types";
 
@@ -10,15 +11,22 @@ import type { AnyGameEngine, GameKind } from "./types";
  * must not touch infrastructure": the route files, the schema, the realtime
  * plumbing and the card never mention a kind by name.
  *
- * Adding Connect 4 later is: one literal in GameKind (lib/games/types.ts), one
- * engine module, one line here, one board component. The verify harness (§50)
- * fails if a registered engine breaks the contract those four pieces assume.
+ * Connect 4 proved the claim: it arrived as one literal in GameKind, one engine
+ * module (lib/games/connect4.ts), one line here, one board component — and zero
+ * changes to any route, query, table, migration, realtime frame or card. The
+ * verify harness (§50, §54) fails if a registered engine breaks the contract
+ * those four pieces assume, so the registry cannot quietly rot.
  */
 export const ENGINES: Record<GameKind, AnyGameEngine> = {
   tictactoe: ticTacToe,
+  connect4,
 };
 
-/** Every kind this deployment can play — the zod enum source for the API. */
+/**
+ * The order kinds are OFFERED in (the challenge picker), which is independent
+ * of the object's own key order — presentation, not identity. `engineFor`
+ * below reads the object, so a reorder here changes a menu and nothing else.
+ */
 export const GAME_KINDS = Object.keys(ENGINES) as GameKind[];
 
 /**

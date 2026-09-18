@@ -263,6 +263,11 @@ export default function ChatApp() {
         ) : gamesOpen ? (
           <GamesSurface
             onBack={() => setGamesOpen(false)}
+            // The empty state's "Start a chat" opens the app's own new-chat
+            // modal: a challenge needs a direct chat, and the hub is a pane,
+            // not a place that owns overlays (the drawer hands out the same
+            // modal for the same reason).
+            onStartChat={() => setShowNew(true)}
           />
         ) : (
           <>

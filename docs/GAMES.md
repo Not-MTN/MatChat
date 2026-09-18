@@ -16,6 +16,32 @@ The design is built around one hard constraint and one hard rule:
   the existing SSE event stream. Everything else is a read that happens when a
   surface opens.
 
+## Status
+
+**Implemented:** Tic-Tac-Toe (`tictactoe`) and Connect 4 (`connect4`). Both
+ride the same two tables, the same five routes, the same CAS, the same
+realtime frame and the same card. Connect 4 needed **no migration**.
+
+**Still deferred:** Chess, and any game after it. The engine contract is ready
+for one — the work is a rules module and a board, not infrastructure.
+
+**Still excluded** (deliberately, not merely unbuilt):
+
+- Group games, secret-chat games, channel games — a game is two people in
+  their DM.
+- Matchmaking, lobbies, "playing now", finding opponents: you challenge
+  someone you are already talking to.
+- Ratings, Elo, XP, leaderboards, rankings, achievements. There is no
+  scoreboard in this app, and each of these adds a write path plus a ranking
+  to keep honest on a free tier.
+- Hidden-information games (Battleship, card games): the state is one jsonb
+  column both players read, so there is nowhere to keep a secret.
+- Physics or per-second games (Pool): the No-Polling Rule rules them out.
+- Trivia: a question bank is content, not an engine, and belongs to its own
+  MVP if it is ever wanted.
+- Spectators, move transcripts, replays: a game has two seats and one card,
+  and a move changes no message row.
+
 ## The two-table model
 
 | Piece | Where | Rule |
@@ -23,13 +49,14 @@ The design is built around one hard constraint and one hard rule:
 | Sessions | `games` | One row per game: `kind`, `status`, `state` (jsonb), `move_count` (the CAS token), seat pointers (`turn_user_id`, `winner_user_id`), `created_by` (the accept-authority), lifecycle stamps. **The state contains the move history** — there is no `game_moves` table. |
 | Seats | `game_players` | `(game_id, user_id)` primary key + `seat` (0/1). Membership IS authorization: every read joins through this table, and a game you are not in is indistinguishable from a game that does not exist (both answer 404). |
 
-Why no move table: a finished tic-tac-toe state is ~150 bytes. Splitting moves
-into rows would multiply every game into N statements to write and N+1 to read,
-on a database whose free budget is compute-hours — to gain nothing the MVP
-needs. The engine's state carries an append-only `moves` array instead, so
+Why no move table: a finished tic-tac-toe state is ~150 bytes, and a *full*
+Connect 4 board — 42 drops, the worst case — is 245. Splitting moves into rows
+would multiply every game into N statements to write and N+1 to read, on a
+database whose free budget is compute-hours — to gain nothing the MVP needs.
+The engine's state carries an append-only `moves` array instead, so
 `initialState()` + recorded moves replay to the recorded state byte-for-byte
-(the verify harness pins this in §54), and a future move-scrubber has its data
-without a migration.
+(the verify harness pins this in §54 and §56), and a future move-scrubber has
+its data without a migration.
 
 Account deletion is the schema's honesty test: `game_players` rows **cascade**
 (the game is no longer theirs to see), `turn_user_id`/`winner_user_id` **set
@@ -58,22 +85,60 @@ the final result, because they are one session at different ages:
 The client may paint one step ahead (the in-flight cell) for instant feel;
 nothing else is trusted.
 
-- **Engines own rules.** `lib/games/tictactoe.ts` is a pure module — strict
-  zod move schema, `applyMove(state, move, seat)` returning a verdict and a
-  successor. The server runs it as the authority; the client runs the same
-  module for optimism. One source of rules, two audiences.
+- **Engines own rules.** `lib/games/tictactoe.ts` and `lib/games/connect4.ts`
+  are pure modules — strict zod move schema, `applyMove(state, move, seat)`
+  returning a verdict and a successor. The server runs them as the authority;
+  the client runs the same module for optimism. One source of rules, two
+  audiences. A move is validated by the engine that has to apply it: no route
+  in `app/api/games/**` holds a move schema, and no board re-derives a rule.
 - **The session layer owns turns.** Every transition is ONE compare-and-swap
   `UPDATE … WHERE move_count = <read> AND status = <expected> AND
   turn_user_id = <mover>`: a duplicate submission, a double-tap and a genuine
   race all collapse to "zero rows updated" → `409 game-conflict` → the client
   refetches. There is no read-modify-write anywhere (the Neon HTTP driver has
   no transactions; the CAS is the serialization).
+- **A state the engine cannot read is refused, not repaired.** `games.state` is
+  jsonb, so a row can hold a shape no engine ever wrote. Each `applyMove`
+  checks the envelope before it touches the board — the format version, the
+  board's shape, the move list — and answers `invalid-move`; it never throws
+  (an unreadable state used to reach the route as a 500) and never rewrites the
+  row, because editing a board the server did not write would hide whatever put
+  it there.
 - **The server crowns the winner.** `winnerSeat` is computed from the engine's
   result and written in the same CAS. A client cannot modify the winner
   because no request carries one.
 - Resignation is infrastructure (`active → finished`, winner = other seat,
   `result.reason = "resign"`) — it needs no engine cooperation, which is the
   point: a game's exit doors cannot depend on its rules module.
+
+## Connect 4 (Phase 2)
+
+Connect 4 is the second kind, and the evidence that "four touches" was a real
+claim and not a hope: no migration, no new route, no new table, no new
+realtime event, no new permission logic, and not one `connect4` branch anywhere
+under `app/api/games/**` (`npm run verify` reads the tree to keep that true, in
+§56).
+
+- **Engine** `lib/games/connect4.ts`: 7 columns × 6 rows, bottom-row-first
+  (`board[row * 7 + column]`, row 0 is the floor), a strict `{column: 0..6}`
+  move schema, and one exported `landingRow(board, column)` as the single
+  gravity answer — exported precisely so the board paints its in-flight disc
+  with the engine's answer instead of guessing one. A win is found by walking
+  outward from the dropped disc in all four directions, so edge fours,
+  interior fours and runs of five are all the same code. A full board with no
+  run is a draw (`reason: "full"`, `winner: null`).
+- **A client names a column, never a row.** The landing row is the server's
+  decision, so a body that supplies one (`{column: 0, row: 5}`) is rejected by
+  the strict schema rather than politely ignored.
+- **State budget:** 245 bytes at worst against a 2 KB ceiling, same envelope
+  (`{v, result, …}`), turn/status/winner still outside the game state.
+- **The board adds no flip.** Tic-tac-toe tilts its rows toward the viewer
+  (§59); this one cannot — gravity fixes the floor and both players stand on
+  it. Cell index, paint order and aria coordinates are therefore one canonical
+  grid for both seats. Discs are **shape**-coded (solid for seat 0, ring for
+  seat 1), not colour-coded: the board has to stay legible on an incoming
+  bubble, on the outgoing teal gradient and in day mode without a palette per
+  surface, and accent-coloured pieces measured 1.4:1 against that gradient.
 
 ## Lifecycle
 
@@ -90,10 +155,13 @@ frame), so a card on screen is always current without a cron. The cleanup job
 (`sweepGames` in `lib/jobs.ts`, batched 200-row passes) is only the backstop
 for games nobody opens again.
 
-Blocking prevents **new challenges** in both directions (the two verdicts stay
-distinguishable, like `POST /api/chats`) and deliberately does nothing to
-games already in flight — a block is not a pause button on someone else's
-finished record.
+Blocking prevents **new challenges and rematches** in both directions (the two
+verdicts stay distinguishable, like `POST /api/chats`) and deliberately does
+nothing to games already in flight — a block is not a pause button on someone
+else's finished record. A rematch is gated because it is a challenge under
+another name: it writes a card into the DM and pushes to the other phone,
+which is the ping the block exists to stop, so it goes through the same
+`mayPostInChat` gate every other message-creating route uses.
 
 ## Realtime: pointer frames, no payloads
 
@@ -118,7 +186,7 @@ not the mover:
 | `GET /api/games` | Hub: `scope=mine` (your-turn-first) / `scope=history` (keyset) / `stats=1` | — (a mount is not an attack) |
 | `GET /api/games/[id]` | The per-viewer view; runs lazy expiry | — |
 | `POST /api/games/[id]/respond` | `{action: accept\|decline}` | `gameRespond` 30/10min |
-| `POST /api/games/[id]/move` | Body IS the raw move (`{cell:4}`); the engine's schema validates | `gameMove` 60/min |
+| `POST /api/games/[id]/move` | Body IS the raw move (`{cell:4}`, `{column:3}`); the engine's schema validates | `gameMove` 60/min |
 | `POST /api/games/[id]/rematch` | Finished games only; new invite, seats swapped | `gameRematch` 10/10min |
 | `POST /api/games/[id]/resign` | `{}` → finished, other seat wins | shares `gameRespond` |
 
@@ -137,14 +205,16 @@ budgeted around.
 
 The registry (`lib/games/index.ts`) is the ONLY place a kind is announced to
 the server; routes, schema, realtime plumbing and cards never name a kind.
-Adding Connect 4 later is exactly four touches:
+Connect 4 arrived in exactly four touches, and Chess needs the same four:
 
 1. One literal in `GameKind` (`lib/games/types.ts`).
-2. One engine module beside `tictactoe.ts` — `initialState`, strict
-   `moveSchema`, pure `applyMove`, `maxStateBytes`.
+2. One engine module beside `tictactoe.ts` and `connect4.ts` —
+   `initialState`, strict `moveSchema`, pure `applyMove`, `maxStateBytes`.
 3. One line in `ENGINES`.
-4. One board component (and a `view.kind === "connect4"` branch where boards
-   are dispatched).
+4. One board component, plus one branch in `components/games/GameBoard.tsx` —
+   the single dispatcher, and the only file that names either board. (The card
+   in the thread and the sheet in the hub are two windows on one session, so
+   they render through it rather than each keeping a branch honest.)
 
 An unregistered kind resolves to `null`, never a throw: a retired game must
 not 500 someone's history page — its cards keep rendering from their metadata
@@ -156,19 +226,37 @@ derived from the live registry, so schema and code cannot drift.
 Direct chats only. A game is a session between exactly two people anchored to
 their conversation: groups, channels and secret chats get no attach-menu entry
 and the server refuses the challenge (a menu item that always fails is worse
-than an absent one — the poll rule). Turn-based only: the approved roadmap is
-Tic-Tac-Toe → Connect 4 → Chess; nothing with physics or per-second state
-(Pool) belongs on this infrastructure.
+than an absent one — the poll rule). Turn-based only: the approved roadmap was
+Tic-Tac-Toe ✅ → Connect 4 ✅ → Chess (deferred); nothing with physics or
+per-second state (Pool) belongs on this infrastructure.
 
 ## Demo and verification
 
-Demo mode seeds one pending invite (Mira → you, Accept/Decline live in her
-chat) and one finished game (you beat Kenji on the diagonal, "Play again"
-waiting) — both played through the real engine at seed time, so demo states
-are byte-identical to live ones.
+Demo mode seeds three games, one per card state: a pending tic-tac-toe invite
+(Mira → you, Accept/Decline live in her chat), a live Connect 4 where it is
+your drop (Theo, in his chat — the board is playable the moment the demo
+boots), and a finished tic-tac-toe (you beat Kenji on the diagonal, "Play
+again" waiting). Every move in all three is played through the real engines at
+seed time, so demo states are byte-identical to live ones.
 
-The harness pins the contract in §50–§55 of `npm run verify`: routes exist and
+The harness pins the contract in §50–§57 of `npm run verify`: routes exist and
 enforce their buckets (§50), membership-is-authorization and one-shot consent
 (§51), engine judgment + CAS serialization under a real race (§52), resign and
 seat-swapped rematch (§53), engine determinism and registry behavior (§54),
-hub ordering, records, sweep and the realtime pins (§55).
+hub ordering, records, sweep and the realtime pins (§55). §56 replays the
+whole Connect 4 story through those same five query functions — every win
+direction, the draw, a full column, a forged landing row, the CAS race, the
+rematch seat swap, the hub and the record — and then reads the tree to prove
+the infrastructure never learned the kind: no `/api/connect4`, no kind named
+under `app/api/games/**`, no `game_moves` table in `information_schema`, no
+interval or `refetchInterval` in the Games surfaces. `npm run verify:ui` pins
+the board itself in §60: the 42 cells and their aria, the no-flip floor, the
+seven column hit targets, which ones refuse to be pressed, and the in-flight
+disc painted by the engine's own gravity. §61 renders the real chat card
+against a Connect 4 session at every age — invited, live, won, resigned, drawn,
+declined, expired, abandoned — because the card is one component over one
+session, and what breaks there is never the board. §62 is the two-client story:
+a stale move, the conflict the server answers with, and the frame that heals
+the losing board without a reload. §63 holds the product surface — the hub's
+empty, loading and failed states, a focus ring a keyboard player can see on
+either board, and a refused move reported as news rather than as an error.

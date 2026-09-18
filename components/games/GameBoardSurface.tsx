@@ -2,10 +2,10 @@
 import React, { useEffect, useState } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { ArrowBack, Spinner } from "@/components/chat/icons";
-import { kindIcon, kindLabel } from "@/lib/games";
+import { engineFor, kindIcon, kindLabel } from "@/lib/games";
 import { useGame } from "@/lib/games/client";
-import { TicTacToeBoard } from "./TicTacToeBoard";
-import { opponentName, statusLine, tttFromState, useGameActions } from "./game-ui";
+import { GameBoard } from "./GameBoard";
+import { opponentName, statusLine, useGameActions } from "./game-ui";
 
 /**
  * One game, full size — the sheet the hub opens.
@@ -26,9 +26,6 @@ export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: (
   const view = query.data;
   const actions = useGameActions(view);
   const topbarRef = useTopbarHeight();
-
-  const ttt = view ? tttFromState(view.state) : null;
-  const boardKind = view?.kind === "tictactoe";
 
   const openChat = () => {
     if (!view) return;
@@ -93,23 +90,27 @@ export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: (
           </p>
         ) : (
           <>
-            {boardKind && ttt ? (
+            {/* An unregistered kind (a retired engine) draws no board — the
+                status line above still says what the game was and how it ended. */}
+            {engineFor(view.kind) ? (
               <div className="text-ink">
-                <TicTacToeBoard
-                  board={ttt.board}
-                  yourSeat={view.yourSeat}
-                  winningLine={ttt.line}
-                  playable={actions.playable}
-                  pendingCell={actions.pendingCell}
-                  onPlay={actions.play}
-                  size="full"
-                />
+                <GameBoard view={view} actions={actions} size="full" />
               </div>
             ) : (
               <p className="text-[13px] text-mist">No board to draw for this game.</p>
             )}
 
-            <p className="mt-4 text-[15px] font-semibold text-ink" data-game-status="">
+            {/*
+              The board sheet's verdict line, and its only sentence about whose
+              move it is. Polite live region for the same reason as the card's:
+              the turn can change under you (a frame lands, the opponent has
+              moved) and "Ada's turn" becomes "Your turn" with no interaction.
+            */}
+            <p
+              className="mt-4 text-[15px] font-semibold text-ink"
+              data-game-status=""
+              aria-live="polite"
+            >
               {statusLine(view)}
             </p>
 
@@ -126,7 +127,7 @@ export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: (
                   type="button"
                   onClick={() => actions.answer("accept")}
                   disabled={actions.respond.isPending}
-                  className="rounded-lg bg-accent px-4 py-2 text-[14px] font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
+                  className="flex min-h-11 items-center rounded-lg bg-accent px-4 text-[14px] font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50 sm:min-h-0 sm:py-2"
                 >
                   {actions.respond.isPending ? "…" : "Accept"}
                 </button>
@@ -134,7 +135,7 @@ export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: (
                   type="button"
                   onClick={() => actions.answer("decline")}
                   disabled={actions.respond.isPending}
-                  className="rounded-lg border border-line px-4 py-2 text-[14px] font-semibold text-ink transition-colors hover:bg-black/10 disabled:opacity-50"
+                  className="flex min-h-11 items-center rounded-lg border border-line px-4 text-[14px] font-semibold text-ink transition-colors hover:bg-black/10 disabled:opacity-50 sm:min-h-0 sm:py-2"
                 >
                   Decline
                 </button>
@@ -149,7 +150,7 @@ export function GameBoardSurface({ gameId, onBack }: { gameId: string; onBack: (
                   type="button"
                   onClick={actions.proposeRematch}
                   disabled={actions.rematch.isPending}
-                  className="mt-3 rounded-lg bg-accent px-4 py-2 text-[14px] font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
+                  className="mt-3 flex min-h-11 items-center rounded-lg bg-accent px-4 text-[14px] font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50 sm:min-h-0 sm:py-2"
                 >
                   {actions.rematch.isPending ? "Sending…" : "Play again"}
                 </button>
@@ -176,20 +177,31 @@ function ResignButton({ pending, onResign }: { pending: boolean; onResign: () =>
     return () => clearTimeout(t);
   }, [armed]);
   return (
-    <button
-      type="button"
-      disabled={pending}
-      onClick={() => {
-        if (armed) onResign();
-        else setArmed(true);
-      }}
-      className={`mt-3 rounded-lg border px-3 py-1.5 text-[13px] font-semibold transition-colors disabled:opacity-50 ${
-        armed
-          ? "border-danger/50 text-danger hover:bg-danger/10"
-          : "border-line text-mist hover:bg-black/10 hover:text-ink"
-      }`}
-    >
-      {pending ? "…" : armed ? "Tap again to resign" : "Resign"}
-    </button>
+    <div className="flex flex-col items-center">
+      <button
+        type="button"
+        disabled={pending}
+        onClick={() => {
+          if (armed) onResign();
+          else setArmed(true);
+        }}
+        /* min-h-11 on phones, the app's own rule for a control a thumb has to
+           hit (Music's sheets do the same, then relax with sm:min-h-0). */
+        className={`mt-3 flex min-h-11 items-center rounded-lg border px-4 text-[13px] font-semibold transition-colors disabled:opacity-50 sm:min-h-0 sm:py-1.5 ${
+          armed
+            ? "border-danger/50 text-danger hover:bg-danger/10"
+            : "border-line text-mist hover:bg-black/10 hover:text-ink"
+        }`}
+      >
+        {pending ? "…" : armed ? "Tap again to resign" : "Resign"}
+      </button>
+      {/* Arming is the moment to say what happens: the first tap only asks,
+          and a question that does not name the consequence is not consent. */}
+      {armed && !pending ? (
+        <p className="mt-1.5 max-w-[280px] text-center text-[12px] text-mist">
+          Resigning ends this game now and counts as a loss.
+        </p>
+      ) : null}
+    </div>
   );
 }

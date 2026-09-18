@@ -3,8 +3,8 @@ import React from "react";
 import { gameRefFromMessage, type MessageRow } from "@/lib/chat-format";
 import { useGame } from "@/lib/games/client";
 import { Spinner } from "@/components/chat/icons";
-import { TicTacToeBoard } from "./TicTacToeBoard";
-import { statusLine, tttFromState, useGameActions } from "./game-ui";
+import { GameBoard } from "./GameBoard";
+import { opponentName, statusLine, useGameActions } from "./game-ui";
 
 /**
  * The one game surface inside a chat: challenge, live status and final result
@@ -39,17 +39,24 @@ export function GameCard({ message, mine }: { message: MessageRow; mine: boolean
 
   const icon = ref.icon ?? "🎮";
   const label = ref.label ?? "Game";
-  const ttt = view ? tttFromState(view.state) : null;
-  const boardKind = view?.kind === "tictactoe";
 
   return (
     <div className="flex w-[min(290px,78vw)] flex-col gap-2" data-game={ref.gameId}>
-      {/* Identity line: the snapshot icon+label and the live status beside it. */}
-      <div className="flex items-baseline gap-1.5">
+      {/* Identity line: the snapshot icon+label, and who it is against.
+          The status sentence names the opponent where it naturally can
+          ("Ada's turn", "Ada won"), but a draw, an expiry or an abandoned
+          game names nobody — and a card sitting in a thread months later
+          should still say who the other player was. */}
+      <div className="flex min-w-0 items-baseline gap-1.5">
         <span aria-hidden className="text-[15px] leading-none">
           {icon}
         </span>
-        <p className="text-[15px] font-semibold leading-snug text-inherit">{label}</p>
+        <p className="truncate text-[15px] font-semibold leading-snug text-inherit">{label}</p>
+        {view && view.players.length > 0 ? (
+          <span className={`truncate text-[12.5px] ${mine ? "text-out-meta" : "text-mist/80"}`}>
+            vs {opponentName(view)}
+          </span>
+        ) : null}
       </div>
 
       {query.isError ? (
@@ -72,22 +79,30 @@ export function GameCard({ message, mine }: { message: MessageRow; mine: boolean
       ) : (
         <>
           {/* The board, when the kind has one we can draw. An unknown kind
-              renders as a status card — retired engines stay readable. */}
-          {boardKind && ttt && (
+              renders as a status card — retired engines stay readable. The
+              wrapper's colour IS the board's ink: every piece draws in
+              currentColor, so one board is legible on an outgoing bubble and
+              on an incoming one alike. */}
+          {view && (
             <div className={mine ? "text-white/90" : "text-ink"}>
-              <TicTacToeBoard
-                board={ttt.board}
-                yourSeat={view.yourSeat}
-                winningLine={ttt.line}
-                playable={actions.playable}
-                pendingCell={actions.pendingCell}
-                onPlay={actions.play}
-              />
+              <GameBoard view={view} actions={actions} />
             </div>
           )}
 
           <div className="flex items-center gap-2 text-[11px] leading-none">
-            <span className={mine ? "text-out-meta" : "text-mist/80"} data-game-status="">
+            {/*
+              Polite live region: the sentence is the only thing on the card
+              that says whose move it is, and it changes without the person
+              touching anything — the opponent's move arrives as a frame and
+              "Ada's turn" becomes "Your turn". Announcing it is what makes the
+              card usable without watching it. (The app's precedent is the
+              typing indicator; polite, because a move is not an emergency.)
+            */}
+            <span
+              className={mine ? "text-out-meta" : "text-mist/80"}
+              data-game-status=""
+              aria-live="polite"
+            >
               {statusLine(view)}
             </span>
             {view.status === "active" && view.turnSeat === view.yourSeat && (

@@ -12,6 +12,8 @@ import { connect4 } from "@/lib/games/connect4";
 import { eightBall } from "@/lib/games/eightball";
 import { hokm2 } from "@/lib/games/hokm";
 import { ticTacToe } from "@/lib/games/tictactoe";
+import { uno, uno2, unoMayPlay, UNO_WILD_COLOR, type UnoState } from "@/lib/games/uno";
+import { backgammon, backgammonLegalMoves, type BackgammonState } from "@/lib/games/backgammon";
 import { GAME_INVITE_TTL_MS } from "@/lib/games/types";
 
 /**
@@ -262,15 +264,18 @@ export async function bootstrapDemo(): Promise<unknown> {
   }
 
   // ── Games seed ─────────────────────────────────────────────────────────────
-  // Five games, one per card state the UI has to survive: a pending invite
+  // Seven games, one per card state the UI has to survive: a pending invite
   // (mira challenged `demo` two minutes ago — Accept/Decline waiting in her
   // chat), a live Connect 4 where it is `demo`'s drop (theo, in his chat — the
   // board is playable the moment the demo boots), a live 8-ball table mid-run
   // (lina), a live chess game with `demo` to move (nora — and because `demo`
   // holds seat 1, that board is the FLIPPED one, so both orientations ship in
-  // the demo), and a finished game (`demo` beat kenji on the diagonal three
-  // hours ago — result + Play again in his). Together they make the hub show
-  // every section: Playing, Awaiting and History, in four kinds.
+  // the demo), a finished game (`demo` beat kenji on the diagonal three
+  // hours ago — result + Play again in his), a hokm duel that opens on the
+  // draw, and a four-player UNO table in the group chat its challenge would
+  // have provisioned. Together they make the hub show every section — Playing,
+  // Awaiting and History — and every board shape: one opponent, three
+  // opponents, a hidden hand, a flipped table.
   //
   // The finished state is PLAYED through the real engine rather than written as
   // JSON: seeded rows come out byte-identical to what live games produce, and
@@ -598,6 +603,228 @@ export async function bootstrapDemo(): Promise<unknown> {
       .update(schema.chats)
       .set({ lastMessageAt: hokmCreatedTs })
       .where(eq(schema.chats.id, hokmChat));
+
+    // 7) UNO at the classic four-seat table: kenji, theo, `demo` and lina in
+    //    the group chat a four-chair challenge provisions, mid-round with the
+    //    demo user to move. It is the only seeded game with three opponents
+    //    and the only one whose state hides cards from every seat at once, so
+    //    the party path and the redaction both ship exercised. The round is
+    //    played by the ENGINE from a fixed seed with one flat policy — first
+    //    card that fits, otherwise draw and pass — which keeps the table short
+    //    and deterministic: seven moves in, eight cards on the pile, and it is
+    //    seat 2's turn.
+    const unoId = randomUUID();
+    const unoSeat = 2;
+    let table = uno.initialState(20260919);
+    const unoApply = (state: UnoState, move: Parameters<typeof uno.applyMove>[1]) => {
+      const played = uno.applyMove(state, move, state.turn);
+      if (!played.ok) throw new Error(`demo uno seed played an illegal move (${played.reason})`);
+      return played.state;
+    };
+    const unoNext = (state: UnoState): Parameters<typeof uno.applyMove>[1] => {
+      if (state.phase === "color") return { action: "color", color: 2 };
+      const hand = state.hands[state.turn];
+      const top = state.discard[state.discard.length - 1];
+      const offered = state.drawn ? [state.drawn] : hand;
+      const pick = offered.find((card) => unoMayPlay(hand, card, top, state.color));
+      if (pick) {
+        return pick.color === UNO_WILD_COLOR
+          ? { action: "play", card: pick, color: (state.turn + 1) % 4 }
+          : { action: "play", card: pick };
+      }
+      return state.drawn ? { action: "pass" } : { action: "draw" };
+    };
+    let unoGuard = 0;
+    while (unoGuard++ < 60 && !table.result && !(table.turn === unoSeat && table.discard.length >= 4)) {
+      table = unoApply(table, unoNext(table));
+    }
+    if (table.result || table.turn !== unoSeat || table.discard.length < 4) {
+      throw new Error(
+        `demo uno seed must leave the demo user on move (turn ${table.turn}, ${table.discard.length} cards played)`
+      );
+    }
+    const unoCreatedTs = new Date(now - 18 * 60_000);
+    const unoStartedTs = new Date(now - 17 * 60_000);
+    const unoUpdatedTs = new Date(now - 4 * 60_000);
+    const [unoChatRow] = await raw
+      .insert(schema.chats)
+      .values({ type: "group", name: "UNO match", createdBy: kenjiId })
+      .returning({ id: schema.chats.id });
+    const unoChat = unoChatRow.id;
+    await raw.insert(schema.chatParticipants).values([
+      { chatId: unoChat, userId: kenjiId, role: "owner" },
+      { chatId: unoChat, userId: theoId, role: "member" },
+      { chatId: unoChat, userId: demoId, role: "member" },
+      { chatId: unoChat, userId: linaId, role: "member" },
+    ]);
+    const [unoMsg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: unoChat, senderId: kenjiId, createdAt: unoCreatedTs, ...card(unoId, uno) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: unoId,
+      chatId: unoChat,
+      kind: uno.kind,
+      status: "active",
+      state: table as any,
+      moveCount: table.moves.length,
+      createdBy: kenjiId,
+      turnUserId: demoId,
+      winnerUserId: null,
+      challengeMessageId: unoMsg.id,
+      expiresAt: null,
+      startedAt: unoStartedTs,
+      finishedAt: null,
+      createdAt: unoCreatedTs,
+      updatedAt: unoUpdatedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: unoId, userId: kenjiId, seat: 0 },
+      { gameId: unoId, userId: theoId, seat: 1 },
+      { gameId: unoId, userId: demoId, seat: 2 },
+      { gameId: unoId, userId: linaId, seat: 3 },
+    ]);
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: unoCreatedTs })
+      .where(eq(schema.chats.id, unoChat));
+
+    // 8) Backgammon: kenji → demo in the same DM the hokm duel uses, caught
+    //    with the demo user ON THE BAR — a checker of theirs was just hit and
+    //    put back where it has to come in through kenji's home board, which is
+    //    the one rule in the library nothing else has. It is also the only
+    //    seeded game nobody dealt: the position was rolled into existence from
+    //    a fixed seed by the engine and one flat policy (a legal move picked by
+    //    position in the list), so the same 28 moves land every time.
+    const backgammonId = randomUUID();
+    let board = backgammon.initialState(20260920);
+    const play = (state: BackgammonState, move: Parameters<typeof backgammon.applyMove>[1]) => {
+      const played = backgammon.applyMove(state, move, state.turn);
+      if (!played.ok) throw new Error(`demo backgammon seed played an illegal move (${played.reason})`);
+      return played.state;
+    };
+    let bgGuard = 0;
+    while (
+      bgGuard++ < 40 &&
+      !board.result &&
+      !(board.turn === 1 && board.bar[1] > 0 && board.moves.length >= 20)
+    ) {
+      const legal = backgammonLegalMoves(board, board.turn);
+      const step = legal[(bgGuard * 7) % legal.length];
+      board = play(
+        board,
+        legal.length === 0 ? { action: "pass" } : { action: "play", from: step.from, die: step.die }
+      );
+    }
+    if (board.result || board.turn !== 1 || board.bar[1] === 0 || board.moves.length < 20) {
+      throw new Error(
+        `demo backgammon seed must leave the demo user entering from the bar (turn ${board.turn}, ` +
+          `bar [${board.bar}], ${board.moves.length} moves)`
+      );
+    }
+    const bgCreatedTs = new Date(now - 14 * 60_000);
+    const bgStartedTs = new Date(now - 13 * 60_000);
+    const bgUpdatedTs = new Date(now - 2 * 60_000);
+    const [bgMsg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: hokmChat, senderId: kenjiId, createdAt: bgCreatedTs, ...card(backgammonId, backgammon) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: backgammonId,
+      chatId: hokmChat,
+      kind: backgammon.kind,
+      status: "active",
+      state: board as any,
+      moveCount: board.moves.length,
+      createdBy: kenjiId,
+      turnUserId: demoId,
+      winnerUserId: null,
+      challengeMessageId: bgMsg.id,
+      expiresAt: null,
+      startedAt: bgStartedTs,
+      finishedAt: null,
+      createdAt: bgCreatedTs,
+      updatedAt: bgUpdatedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: backgammonId, userId: kenjiId, seat: 0 },
+      { gameId: backgammonId, userId: demoId, seat: 1 },
+    ]);
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: bgCreatedTs })
+      .where(eq(schema.chats.id, hokmChat));
+
+    // 9) the UNO duel: mira → demo in her own DM, caught mid-round with the
+    //    demo user to play. UNO ships TWICE (four chairs and two) and the demo
+    //    should show both: the party table in the group chat proves the ring of
+    //    four seats and the redaction that hides three hands at once, and this
+    //    one proves the duel's own reading of Reverse — with two seats a
+    //    Reverse is a SKIP, so it comes back to the player who played it — plus
+    //    the row in the hub that names ONE opponent with no "+2" on it. Same
+    //    engine, same deal, same flat policy: first card that fits, otherwise
+    //    draw and pass.
+    const duelUnoId = randomUUID();
+    let cardDuel = uno2.initialState(20260921);
+    const duelApply = (state: UnoState, move: Parameters<typeof uno2.applyMove>[1]) => {
+      const played = uno2.applyMove(state, move, state.turn);
+      if (!played.ok) throw new Error(`demo uno2 seed played an illegal move (${played.reason})`);
+      return played.state;
+    };
+    const duelNext = (state: UnoState): Parameters<typeof uno2.applyMove>[1] => {
+      if (state.phase === "color") return { action: "color", color: 1 };
+      const hand = state.hands[state.turn];
+      const top = state.discard[state.discard.length - 1];
+      const offered = state.drawn ? [state.drawn] : hand;
+      const pick = offered.find((card) => unoMayPlay(hand, card, top, state.color));
+      if (pick) {
+        return pick.color === UNO_WILD_COLOR
+          ? { action: "play", card: pick, color: (state.turn + 1) % 2 }
+          : { action: "play", card: pick };
+      }
+      return state.drawn ? { action: "pass" } : { action: "draw" };
+    };
+    let duelGuard = 0;
+    while (duelGuard++ < 60 && !cardDuel.result && !(cardDuel.turn === 1 && cardDuel.discard.length >= 5)) {
+      cardDuel = duelApply(cardDuel, duelNext(cardDuel));
+    }
+    if (cardDuel.result || cardDuel.turn !== 1 || cardDuel.discard.length < 5) {
+      throw new Error(
+        `demo uno2 seed must leave the demo user on move (turn ${cardDuel.turn}, ${cardDuel.discard.length} cards played)`
+      );
+    }
+    const uno2CreatedTs = new Date(now - 9 * 60_000);
+    const uno2StartedTs = new Date(now - 8 * 60_000);
+    const uno2UpdatedTs = new Date(now - 3 * 60_000);
+    const [uno2Msg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: miraChat, senderId: miraId, createdAt: uno2CreatedTs, ...card(duelUnoId, uno2) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: duelUnoId,
+      chatId: miraChat,
+      kind: uno2.kind,
+      status: "active",
+      state: cardDuel as any,
+      moveCount: cardDuel.moves.length,
+      createdBy: miraId,
+      turnUserId: demoId,
+      winnerUserId: null,
+      challengeMessageId: uno2Msg.id,
+      expiresAt: null,
+      startedAt: uno2StartedTs,
+      finishedAt: null,
+      createdAt: uno2CreatedTs,
+      updatedAt: uno2UpdatedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: duelUnoId, userId: miraId, seat: 0 },
+      { gameId: duelUnoId, userId: demoId, seat: 1 },
+    ]);
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: uno2CreatedTs })
+      .where(eq(schema.chats.id, miraChat));
   }
 
   // ── Music catalog seed ────────────────────────────────────────────────────

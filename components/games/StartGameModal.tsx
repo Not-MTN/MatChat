@@ -3,7 +3,7 @@ import React, { useState } from "react";
 import { toast } from "sonner";
 import { Modal } from "@/components/ui/Modal";
 import { userLabel, type ChatSummary } from "@/lib/chat-format";
-import { GAME_KINDS, kindIcon, kindLabel } from "@/lib/games";
+import { GAME_KINDS, engineFor, kindIcon, kindLabel } from "@/lib/games";
 import { useGameChallenge } from "@/lib/games/client";
 
 /**
@@ -76,6 +76,17 @@ function Body({
   const [clientKey] = useState(() => crypto.randomUUID());
   const [picked, setPicked] = useState<string | null>(null);
 
+  /**
+   * WHO THIS SHEET CAN CHALLENGE. It is anchored to a direct chat, so it can
+   * name exactly ONE opponent — and a challenge to a game that seats more is a
+   * request the server refuses. That is why the four-seat kinds are not listed
+   * here: a menu item that always fails is worse than an absent one, and the
+   * hub's "New game" sheet, which knows how many people a kind needs, is where
+   * those games start. The list still comes from the registry (`GAME_KINDS`),
+   * so a new 1v1 game appears here without an edit.
+   */
+  const offered = GAME_KINDS.filter((kind) => (engineFor(kind)?.seats ?? 2) === 2);
+
   const send = (kind: string) => {
     if (challenge.isPending) return;
     setPicked(kind);
@@ -104,7 +115,7 @@ function Body({
       <p className="px-1 pb-2 text-[12.5px] text-mist">
         They&apos;ll get an invite in this chat. Nothing starts until they accept.
       </p>
-      {GAME_KINDS.map((kind) => (
+      {offered.map((kind) => (
         <button
           key={kind}
           type="button"

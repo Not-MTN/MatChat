@@ -3,10 +3,10 @@ import React, { useCallback, useState } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { useOverlayBack } from "@/components/use-back-navigation";
 import { ArrowBack } from "@/components/chat/icons";
-import { formatWhen, userLabel } from "@/lib/chat-format";
+import { formatWhen } from "@/lib/chat-format";
 import { GAME_KINDS, kindIcon, kindLabel } from "@/lib/games";
 import { useGameHistory, useMyGames, type GameSummary } from "@/lib/games/client";
-import { summaryStatus } from "./game-ui";
+import { summaryStatus, summaryVersus } from "./game-ui";
 import { GameBoardSurface } from "./GameBoardSurface";
 
 /**
@@ -233,13 +233,7 @@ function historyPages(
 }
 
 function GameRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
-  const opponent = game.opponent
-    ? userLabel({
-        name: game.opponent.name,
-        displayName: game.opponent.displayName,
-        username: game.opponent.username,
-      })
-    : "Unknown player";
+  const versus = summaryVersus(game);
   const status = summaryStatus(game);
   const hot = game.status === "active" && game.yourTurn;
   return (
@@ -257,7 +251,7 @@ function GameRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-1.5">
           <span className="truncate text-[14px] font-semibold text-ink">{kindLabel(game.kind)}</span>
-          <span className="truncate text-[12.5px] text-mist">vs {opponent}</span>
+          <span className="truncate text-[12.5px] text-mist">{versus}</span>
         </span>
         <span className={`block truncate text-[12px] ${hot ? "font-semibold text-accent" : "text-mist"}`}>
           {status}

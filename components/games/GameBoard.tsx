@@ -6,7 +6,18 @@ import { Connect4Board } from "./Connect4Board";
 import { EightBallBoard } from "./EightBallBoard";
 import { TicTacToeBoard } from "./TicTacToeBoard";
 import { HokmBoard } from "./HokmBoard";
-import { c4FromState, chessFromState, ebFromState, hokmFromState, tttFromState, useGameActions } from "./game-ui";
+import { UnoBoard } from "./UnoBoard";
+import { BackgammonBoard } from "./BackgammonBoard";
+import {
+  c4FromState,
+  chessFromState,
+  ebFromState,
+  hokmFromState,
+  tttFromState,
+  unoFromState,
+  backgammonFromState,
+  useGameActions,
+} from "./game-ui";
 
 /**
  * Which board a session draws — the ONE place a kind is named in the UI.
@@ -97,6 +108,43 @@ export function GameBoard({
         players={view.players}
         playable={actions.playable}
         onMove={actions.playHokm as (move: Record<string, unknown>) => void}
+        size={size}
+      />
+    );
+  }
+
+  // One board for both UNO variants: the same table, the same deck, and a felt
+  // that seats four or two depending on what the state says.
+  if (view.kind === "uno" || view.kind === "uno2") {
+    const uno = unoFromState(view.state);
+    if (!uno) return null;
+    return (
+      <UnoBoard
+        game={uno}
+        yourSeat={view.yourSeat}
+        turnSeat={view.turnSeat}
+        players={view.players}
+        playable={actions.playable}
+        onMove={actions.playUno as (move: Record<string, unknown>) => void}
+        size={size}
+      />
+    );
+  }
+
+  // Backgammon: one board, twenty-four points, and a bar. The reader hides
+  // nothing (the dice already thrown are public) but it does hand the board the
+  // bar and bear-off counts it would otherwise have to recount from the points.
+  if (view.kind === "backgammon") {
+    const table = backgammonFromState(view.state);
+    if (!table) return null;
+    return (
+      <BackgammonBoard
+        game={table}
+        yourSeat={view.yourSeat}
+        turnSeat={view.turnSeat}
+        players={view.players}
+        playable={actions.playable}
+        onMove={actions.playBackgammon as (move: Record<string, unknown>) => void}
         size={size}
       />
     );

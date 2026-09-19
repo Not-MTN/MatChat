@@ -2,7 +2,7 @@
 import React from "react";
 import { gameRefFromMessage, type MessageRow } from "@/lib/chat-format";
 import { useGame } from "@/lib/games/client";
-import { opponentName, statusLine, useGameActions } from "./game-ui";
+import { statusLine, useGameActions, versusLine } from "./game-ui";
 import { LivePulse } from "./GameChrome";
 
 /**
@@ -82,8 +82,13 @@ export function GameCard({ message, mine }: { message: MessageRow; mine: boolean
   const detail = (() => {
     if (!view) return "Tap to open in Games";
     const line = statusLine(view);
-    const other = opponentName(view);
-    return other && !line.includes(other) ? `vs ${other} · ${line}` : line;
+    const versus = versusLine(view);
+    if (!versus) return line;
+    // A duel that already names the other player stays ONE sentence
+    // ("Mira's turn"). A party table is different: its line can name at most
+    // one of three opponents, so the table leads — "vs Mira +2 · Sam's turn".
+    const single = view.players.filter((p) => p.seat !== view.yourSeat).length === 1;
+    return single && line.includes(versus.slice(3)) ? line : `${versus} · ${line}`;
   })();
 
   // ── Palette ────────────────────────────────────────────────────────────────

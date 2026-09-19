@@ -9,6 +9,12 @@ import type { ChessMove, ChessState } from "@/lib/games/chess";
 import { CONNECT4_CELLS } from "@/lib/games/connect4";
 import type { EightBallMove } from "@/lib/games/eightball";
 import type { HandRecord, Hokm2Move, HokmCard, HokmMove } from "@/lib/games/hokm";
+import { isUnoCard, type UnoCard, type UnoEvent, type UnoMove } from "@/lib/games/uno";
+import {
+  BACKGAMMON_POINTS,
+  type BackgammonEvent,
+  type BackgammonMove,
+} from "@/lib/games/backgammon";
 import { GAME_STATE_VERSION, type Seat } from "@/lib/games/types";
 import {
   gameKeys,
@@ -276,6 +282,133 @@ export function hokmFromState(state: Record<string, unknown>): HokmView | null {
 }
 
 /**
+ * The client-side read of a UNO envelope — one reader for BOTH variants, which
+ * differ only in how many hands there are (four at the classic table, two in
+ * the duel). Malformed → null → no board, the same contract as every other
+ * reader here.
+ *
+ * What it reads is the REDACTED state: every hand but the viewer's arrives as
+ * an empty array, the draw pile arrives as a count, and the card the viewer
+ * just drew arrives only to the viewer. That is not malformation — it is the
+ * engine's `redact` doing its job — so `handSizes` (public table information,
+ * and what an UNO call is made of) is what says how many cards are really
+ * behind each empty array.
+ *
+ * `top` is lifted out of the discard because it is the card every decision is
+ * made against; the pile behind it is history the board draws as a stack.
+ */
+export interface UnoView {
+  seats: 2 | 4;
+  hands: UnoCard[][];
+  handSizes: number[];
+  drawCount: number;
+  discard: UnoCard[];
+  top: UnoCard;
+  /** The colour in play; null only while an opening Wild waits to be called. */
+  color: number | null;
+  dir: 1 | -1;
+  turn: number;
+  phase: "play" | "color";
+  drawn: UnoCard | null;
+  lastEvent: UnoEvent | null;
+  result: { winner: number | null; reason?: string; points?: number[] } | null;
+}
+
+export function unoFromState(state: Record<string, unknown>): UnoView | null {
+  if (!state || typeof state !== "object") return null;
+  if ((state as { v?: unknown }).v !== GAME_STATE_VERSION) return null;
+  const hands = (state as { hands?: unknown }).hands;
+  if (!Array.isArray(hands) || (hands.length !== 2 && hands.length !== 4)) return null;
+  if (!hands.every((hand) => Array.isArray(hand) && hand.every(isUnoCard))) return null;
+  const discard = (state as { discard?: unknown }).discard;
+  if (!Array.isArray(discard) || discard.length === 0 || !discard.every(isUnoCard)) return null;
+  const phase = (state as { phase?: unknown }).phase;
+  if (phase !== "play" && phase !== "color") return null;
+  const num = (value: unknown, fallback: number) => (typeof value === "number" ? value : fallback);
+  const top = discard[discard.length - 1] as UnoCard;
+  const color = (state as { color?: unknown }).color;
+  const sizes = (state as { handSizes?: unknown }).handSizes;
+  return {
+    seats: hands.length as 2 | 4,
+    hands: hands as UnoCard[][],
+    handSizes: Array.isArray(sizes) ? (sizes as number[]) : (hands as UnoCard[][]).map((h) => h.length),
+    drawCount: num((state as { drawCount?: unknown }).drawCount, 0),
+    discard: discard as UnoCard[],
+    top,
+    color:
+      typeof color === "number" && color >= 0 && color <= 3
+        ? color
+        : top.color === 4
+          ? null
+          : top.color,
+    dir: (state as { dir?: unknown }).dir === -1 ? -1 : 1,
+    turn: num((state as { turn?: unknown }).turn, 0),
+    phase,
+    drawn: isUnoCard((state as { drawn?: unknown }).drawn) ? ((state as { drawn: UnoCard }).drawn) : null,
+    lastEvent:
+      (state as { lastEvent?: unknown }).lastEvent && typeof (state as { lastEvent: unknown }).lastEvent === "object"
+        ? ((state as { lastEvent: UnoEvent }).lastEvent)
+        : null,
+    result: (state as { result?: UnoView["result"] }).result ?? null,
+  };
+}
+
+/**
+ * The client-side read of a backgammon envelope. Malformed → null → no board,
+ * the same contract as every other reader here.
+ *
+ * Backgammon hides nothing but the future: the points, both bars, both
+ * bear-off counts, the dice on the table and the last event are all public, so
+ * this reader is closer to chess's than to UNO's. What it DOES do is hand the
+ * board the two facts it cannot derive from an array of signed counts without
+ * re-implementing geometry: how many checkers each seat has on the bar, and
+ * how many it has borne off (the win condition is one of those reaching
+ * fifteen, and the board should be able to say so without an engine call).
+ */
+export interface BackgammonView {
+  /** Twenty-four signed counts: positive is seat 0's, negative is seat 1's. */
+  points: number[];
+  bar: [number, number];
+  off: [number, number];
+  /** The dice still to be played this turn — four of them after a double. */
+  dice: number[];
+  turn: number;
+  /** Consecutive passes: the run that ends in the deadlock draw. */
+  passed: number;
+  lastEvent: BackgammonEvent | null;
+  result: { winner: number | null; reason?: string; points?: number[] } | null;
+}
+
+export function backgammonFromState(state: Record<string, unknown>): BackgammonView | null {
+  if (!state || typeof state !== "object") return null;
+  if ((state as { v?: unknown }).v !== GAME_STATE_VERSION) return null;
+  const points = (state as { points?: unknown }).points;
+  if (!Array.isArray(points) || points.length !== BACKGAMMON_POINTS) return null;
+  if (!points.every((count) => typeof count === "number" && Number.isInteger(count))) return null;
+  const bar = (state as { bar?: unknown }).bar;
+  const off = (state as { off?: unknown }).off;
+  if (!Array.isArray(bar) || bar.length !== 2 || !bar.every((count) => typeof count === "number")) return null;
+  if (!Array.isArray(off) || off.length !== 2 || !off.every((count) => typeof count === "number")) return null;
+  const dice = (state as { dice?: unknown }).dice;
+  if (!Array.isArray(dice) || !dice.every((die) => typeof die === "number" && die >= 1 && die <= 6)) return null;
+  const turn = (state as { turn?: unknown }).turn;
+  if (turn !== 0 && turn !== 1) return null;
+  return {
+    points: points as number[],
+    bar: bar as [number, number],
+    off: off as [number, number],
+    dice: dice as number[],
+    turn,
+    passed: typeof (state as { passed?: unknown }).passed === "number" ? ((state as { passed: number }).passed) : 0,
+    lastEvent:
+      (state as { lastEvent?: unknown }).lastEvent && typeof (state as { lastEvent: unknown }).lastEvent === "object"
+        ? ((state as { lastEvent: BackgammonEvent }).lastEvent)
+        : null,
+    result: (state as { result?: BackgammonView["result"] }).result ?? null,
+  };
+}
+
+/**
  * The envelope's own word for how the game ended ("line", "full", "resign").
  *
  * Read from `state.result` — part of EVERY state's envelope, whatever the kind
@@ -300,10 +433,84 @@ export function playerName(view: GameView, seat: number | null): string {
   });
 }
 
-/** The opponent of the viewer (or null-safe fallbacks when seats are unknown). */
+/**
+ * The one other player in a DUEL. This is deliberately not "the opponent of a
+ * game": a four-seat table has three, and picking seat 0 or 1 to represent them
+ * was a bug — the card called the wrong person the opponent, and told you it
+ * was their turn when the seat on turn was somebody else entirely.
+ *
+ *   named by the turn   → `playerName(view, view.turnSeat)`
+ *   named as the winner → `playerName(view, view.winnerSeat)`
+ *   the whole table     → `versusLine(view)`
+ */
 export function opponentName(view: GameView): string {
   const me = view.yourSeat;
   return playerName(view, me === null ? null : me === 0 ? 1 : 0);
+}
+
+/** Everybody but the viewer, lowest seat first — the order play moves in. */
+export function otherPlayers(view: GameView) {
+  return view.players
+    .filter((player) => player.seat !== view.yourSeat)
+    .sort((a, b) => a.seat - b.seat);
+}
+
+/** True when this session has more than one other player. */
+export function isParty(view: GameView): boolean {
+  return otherPlayers(view).length > 1;
+}
+
+/**
+ * "vs Mira" at two seats, "vs Mira +2" at four — the one line a surface needs
+ * to say who this game is against without pretending there is only one of
+ * them. A party table names the player whose turn it is when it can: the row
+ * is read while waiting, and the person you are waiting FOR is the useful name.
+ */
+export function versusLine(view: GameView): string {
+  const others = otherPlayers(view);
+  if (others.length === 0) return "";
+  if (others.length === 1) return `vs ${playerName(view, others[0]!.seat)}`;
+  const onTurn = others.find((player) => player.seat === view.turnSeat) ?? others[0]!;
+  return `vs ${playerName(view, onTurn.seat)} +${others.length - 1}`;
+}
+
+/**
+ * A summary's representative opponent, named — the ONE other player a hub row
+ * can name at all (a summary carries one of them; `playerCount` says how many
+ * there really are). "Unknown" is a deleted account, not an absent one.
+ */
+export function summaryOpponentName(summary: SummaryNames): string {
+  return summary.opponent
+    ? userLabel({
+        name: summary.opponent.name,
+        displayName: summary.opponent.displayName,
+        username: summary.opponent.username,
+      })
+    : "Unknown";
+}
+
+/** The subsets of a summary these three helpers read. */
+type SummaryNames = {
+  opponent: { seat: number; name: string | null; displayName: string | null; username: string } | null;
+  playerCount: number;
+  yourSeat: number;
+  turnSeat: number | null;
+};
+
+/** "vs Mira" at two seats, "vs Mira +2" at four — for a row with no state. */
+export function summaryVersus(summary: SummaryNames): string {
+  const more = Math.max(0, summary.playerCount - 2);
+  return more > 0 ? `vs ${summaryOpponentName(summary)} +${more}` : `vs ${summaryOpponentName(summary)}`;
+}
+
+/** Who the summary is waiting on, when the row's one opponent IS that player. */
+export function summaryTurnName(summary: SummaryNames): string | null {
+  if (summary.turnSeat === null) return null;
+  if (summary.turnSeat === summary.yourSeat) return "you";
+  if (summary.opponent && summary.opponent.seat === summary.turnSeat) {
+    return summaryOpponentName(summary);
+  }
+  return null;
 }
 
 /** The one status sentence for a full view: whose turn, who won, what died. */
@@ -312,17 +519,27 @@ export function statusLine(view: GameView): string {
   const other = opponentName(view);
   switch (view.status) {
     case "invited":
-      return view.createdBySeat === me
-        ? `Waiting for ${other} to accept…`
-        : `${playerName(view, view.createdBySeat)} invited you`;
+      if (view.createdBySeat !== me) return `${playerName(view, view.createdBySeat)} invited you`;
+      // A party invite goes to several people in ONE group card, and the game
+      // opens when the first of them answers — so "waiting for Mira" would be
+      // a promise about a specific person that the table does not make.
+      return isParty(view) ? "Waiting for someone to accept…" : `Waiting for ${other} to accept…`;
     case "active":
-      return view.turnSeat === me ? "Your turn" : `${other}'s turn`;
+      // The seat that is really on turn, not "the other player": at four seats
+      // those are different people, and naming the wrong one is worse than
+      // saying nothing.
+      if (view.turnSeat === me) return "Your turn";
+      return view.turnSeat === null ? "Waiting…" : `${playerName(view, view.turnSeat)}'s turn`;
     case "finished": {
       const resigned = resultReason(view) === "resign";
       if (view.winnerSeat === null) return "Draw";
       const iWon = view.winnerSeat === me;
-      if (resigned) return iWon ? `${other} resigned` : "You resigned";
-      return iWon ? "You won 🎉" : `${other} won`;
+      const won = playerName(view, view.winnerSeat);
+      if (iWon) return resigned && view.players.length <= 2 ? `${other} resigned` : "You won 🎉";
+      // A concession records the WINNER, not the conceder. At two seats those
+      // are the same fact; at four, "You resigned" would be a lie whenever
+      // somebody else walked out, so the party game names the winner instead.
+      return resigned && view.players.length <= 2 ? "You resigned" : `${won} won${resigned ? " — conceded" : ""}`;
     }
     case "declined":
       return "Invite declined";
@@ -339,9 +556,12 @@ export function statusLine(view: GameView): string {
 export function summaryStatus(s: GameSummary): string {
   switch (s.status) {
     case "invited":
-      return s.invitedByYou ? "Awaiting reply" : "New invite";
-    case "active":
-      return s.yourTurn ? "Your turn" : "Waiting on them";
+      return s.invitedByYou ? (s.playerCount > 2 ? "Awaiting a reply" : "Awaiting reply") : "New invite";
+    case "active": {
+      if (s.yourTurn) return "Your turn";
+      const waitingOn = summaryTurnName(s);
+      return waitingOn && waitingOn !== "you" ? `${waitingOn}'s turn` : "Waiting on them";
+    }
     case "finished":
       return s.winnerSeat === null ? "Draw" : s.winnerSeat === s.yourSeat ? "Won" : "Lost";
     case "declined":
@@ -379,20 +599,29 @@ export function useGameActions(view: GameView | undefined) {
   const rematch = useGameRematch();
   const resign = useGameResign();
 
-  /** The move in flight — painted now, reconciled by the answer (or a refetch). */
-  const [pending, setPending] = useState<
-    { cell?: number; column?: number; pool?: EightBallMove; chess?: ChessMove } | null
-  >(null);
+  /**
+   * The move in flight — painted now, reconciled by the answer (or a refetch).
+   *
+   * The descriptor and the SLOT it is remembered in are two different things,
+   * and conflating them once cost chess its moves: the body sent to the server
+   * must be the engine's own wire shape (`{ from, to }`), while the pending
+   * paint needs to know which kind it is holding (`{ chess: … }`). Wrapping the
+   * move to satisfy the second sent a body the chess engine's strict schema
+   * refused. `slot` says where to remember it; the descriptor travels un-wrapped.
+   */
+  const [pending, setPending] = useState<{ slot: "cell" | "column" | "chess" | "uno" | "backgammon" | null; value: unknown } | null>(
+    null
+  );
 
   /**
    * Send one move. The descriptor goes to the server verbatim: it is the
    * engine's own wire shape, and the engine's schema on the server is the only
    * validator — no field here is trusted to mean anything.
    */
-  const send = (descriptor: unknown) => {
+  const send = (descriptor: unknown, slot: "cell" | "column" | "chess" | "uno" | "backgammon" | null = null) => {
     if (!view || view.status !== "active" || pending !== null || move.isPending) return;
     if (view.yourSeat === null || view.turnSeat !== view.yourSeat) return;
-    setPending(descriptor as { cell?: number; column?: number; pool?: EightBallMove; chess?: ChessMove });
+    setPending({ slot, value: descriptor });
     move.mutate(
       { gameId: view.id, move: descriptor as unknown as Record<string, unknown> },
       {
@@ -429,7 +658,7 @@ export function useGameActions(view: GameView | undefined) {
   };
 
   /** Tic-tac-toe: play a cell. */
-  const play = (cell: number) => send({ cell });
+  const play = (cell: number) => send({ cell }, "cell");
 
   /**
    * Connect 4: drop into a column. The CLIENT's job ends at naming the column —
@@ -437,7 +666,7 @@ export function useGameActions(view: GameView | undefined) {
    * optimistic disc from the shared engine purely as a guess that the next
    * authoritative view replaces.
    */
-  const playColumn = (column: number) => send({ column });
+  const playColumn = (column: number) => send({ column }, "column");
 
   /** 8-ball pool: fire one shot. Angles/power/placement are engine-validated. */
   const playPool = (shot: EightBallMove) => send(shot);
@@ -446,11 +675,21 @@ export function useGameActions(view: GameView | undefined) {
    * Chess: one move, as two squares (and a promotion piece when there is one).
    * Legality is the engine's call on the server; the board only ever sends a
    * move the same engine module already listed, so a refusal is a stale board
-   * and not a player error.
+   * and not a player error. The move travels as itself — see the slot note on
+   * `send` for the bug that wrapping it once caused.
    */
-  const playChess = (move: ChessMove) => send({ chess: move });
+  const playChess = (move: ChessMove) => send(move, "chess");
   /** Hokm, either variant: the descriptor is the engine's own wire shape. */
   const playHokm = (move: HokmMove | Hokm2Move) => send(move);
+  /** UNO, either variant: likewise — `{action:"play", card, color?}` is the move. */
+  const playUno = (move: UnoMove) => send(move, "uno");
+  /**
+   * Backgammon: a checker move (`{action:"play", from, die}`) or the pass a
+   * player with nothing to play has to make. The board never computes where a
+   * checker lands — the engine owns the geometry, so a destination the board
+   * painted and the destination the server used cannot disagree.
+   */
+  const playBackgammon = (move: BackgammonMove) => send(move, "backgammon");
 
   const answer = (action: "accept" | "decline") => {
     if (!view) return;
@@ -530,13 +769,17 @@ export function useGameActions(view: GameView | undefined) {
     move,
     rematch,
     resign,
-    pendingCell: pending?.cell ?? null,
-    pendingColumn: pending?.column ?? null,
-    poolPending: pending?.pool !== undefined || move.isPending,
+    pendingCell: pending?.slot === "cell" ? (pending.value as number) : null,
+    pendingColumn: pending?.slot === "column" ? (pending.value as number) : null,
+    /** A shot is remembered as itself (it has no single key), so any un-slotted
+        pending move belongs to the pool board. */
+    poolPending: (pending !== null && pending.slot === null) || move.isPending,
     /** The chess move in flight, so the board can paint one step ahead. */
-    chessPending: pending?.chess ?? null,
+    chessPending: pending?.slot === "chess" ? (pending.value as ChessMove) : null,
     playChess,
     playHokm,
+    playUno,
+    playBackgammon,
     play,
     playColumn,
     playPool,

@@ -13546,6 +13546,1344 @@ async function main() {
     }
   }
 
+  // ══ 67. THE UNO TABLE ═══════════════════════════════════════════════════════
+  // The seventh board, and the second whose state hides cards. What can break
+  // here is not the felt: it is a board that shows a card nobody can see, greys
+  // a card the server would take, or sends a Wild without the colour that makes
+  // it a move. Every fixture below is the engine's own redacted state, so what
+  // is asserted is exactly what a browser receives.
+  section("67. UNO board: your hand face up, theirs face down, and the colour a Wild asks for");
+  {
+    const { UnoBoard } = await import("../components/games/UnoBoard");
+    const { uno, uno2, unoMoveSchema } = await import("../lib/games/uno");
+    const { unoFromState, useGameActions } = await import("../components/games/game-ui");
+    const { GameBoard } = await import("../components/games/GameBoard");
+    type S = 0 | 1 | 2 | 3;
+    type U = ReturnType<typeof uno.initialState>;
+    const C = (color: 0 | 1 | 2 | 3 | 4, value: number) => ({ color, value });
+    const NAMES = ["Ada", "Bo", "Cy", "Dee"];
+    const four = [0, 1, 2, 3].map((seat) => ({
+      userId: `u-${seat}`,
+      seat,
+      name: NAMES[seat]!,
+      displayName: null,
+      username: NAMES[seat]!.toLowerCase(),
+      image: null,
+    }));
+    const two = four.slice(0, 2);
+    /** A chosen table: the deal's envelope, with the hands and pile the test wants. */
+    const pos = (engine: typeof uno | typeof uno2, over: Partial<U>) =>
+      ({ ...engine.initialState(1234), ...over }) as U;
+    /** A state as the browser receives it: engine → redact → the client reader. */
+    const asView = (engine: typeof uno | typeof uno2, state: U, seat: number | null) =>
+      unoFromState(engine.redact!(state as never, seat as S | null) as unknown as Record<string, unknown>)!;
+
+    const paint = async (props: Record<string, unknown>) => {
+      const sent: Record<string, unknown>[] = [];
+      const { host } = await render(
+        el(UnoBoard, {
+          yourSeat: 0,
+          players: four,
+          turnSeat: 0,
+          playable: true,
+          size: "full",
+          onMove: (move: Record<string, unknown>) => sent.push(move),
+          ...props,
+        })
+      );
+      const click = async (selector: string) => {
+        await act(async () => {
+          host.querySelector(selector)?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        });
+      };
+      const seats = [...host.querySelectorAll("[data-testid='uno-seat']")];
+      return {
+        host,
+        sent,
+        click,
+        seats,
+        text: host.textContent ?? "",
+        seat: (seat: number) => seats.find((s) => s.getAttribute("data-seat") === String(seat)),
+        place: (place: string) => seats.find((s) => s.getAttribute("data-place") === place)?.getAttribute("data-seat") ?? null,
+        hand: () => [...host.querySelectorAll("[data-testid='uno-hand'] .uno-card")],
+        live: () => [...host.querySelectorAll("[data-testid='uno-hand'] button.uno-card")],
+        dim: () => [...host.querySelectorAll("[data-testid='uno-hand'] .uno-card-dim")],
+        disabled: (id: string) => (host.querySelector(`[data-testid='${id}']`) as HTMLButtonElement | null)?.disabled ?? null,
+      };
+    };
+
+    /* ── the table turns with the viewer ─────────────────────────────────── */
+    {
+      const state = pos(uno, {});
+      for (const seat of [0, 1, 2, 3] as const) {
+        const board = await paint({ game: asView(uno, state, seat), yourSeat: seat, turnSeat: state.turn, players: four });
+        check(
+          board.place("bottom") === String(seat) &&
+            board.place("right") === String((seat + 1) % 4) &&
+            board.place("top") === String((seat + 2) % 4) &&
+            board.place("left") === String((seat + 3) % 4),
+          `seat ${seat} sits at the bottom of their own table, with the next in play order on their right`,
+          `bottom=${board.place("bottom")} right=${board.place("right")}`
+        );
+      }
+      const duel = await paint({ game: asView(uno2, uno2.initialState(4242), 1), yourSeat: 1, turnSeat: 0, players: two });
+      check(
+        duel.host.querySelector("[data-uno-board]")?.getAttribute("data-uno-seats") === "2" &&
+          duel.seats.length === 2 &&
+          duel.place("bottom") === "1" &&
+          duel.place("top") === "0",
+        "the duel seats two: the viewer at the bottom, the opponent across, and no empty side chairs"
+      );
+    }
+
+    /* ── hidden information is absent, not blurred ───────────────────────── */
+    {
+      const state = pos(uno, {
+        hands: [[C(2, 1), C(2, 2)], [C(0, 3)], [C(1, 4), C(1, 5), C(1, 6)], [C(3, 7)]],
+        draw: [C(0, 1), C(0, 2), C(0, 3)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 2,
+        dir: 1,
+      } as Partial<U>);
+      const board = await paint({ game: asView(uno, state, 2), yourSeat: 2, turnSeat: 2, players: four });
+      check(board.hand().length === 3, "your own hand is on screen, face up — three cards for this fixture");
+      const others = board.seats.filter((s) => s.getAttribute("data-seat") !== "2");
+      check(
+        others.every((s) => s.querySelectorAll(".uno-card-back").length > 0) &&
+          others.every((s) => s.querySelectorAll(".uno-card:not(.uno-card-back)").length === 0),
+        "every other seat shows card BACKS: the redaction emptied those hands, and the board never invents them"
+      );
+      check(
+        others.some((s) => (s.textContent ?? "").includes("2 cards")) && others.some((s) => (s.textContent ?? "").includes("1 card")),
+        "…with each seat's COUNT on the table, which is what an UNO call is made of"
+      );
+      check(
+        board.seat(1)?.querySelector("[data-testid='uno-badge']")?.textContent?.includes("UNO") === true &&
+          board.seats.filter((s) => s.querySelector("[data-testid='uno-badge']")).length === 2,
+        "…and a seat holding one card wears the UNO badge — the call is automatic, because there is no timer to make it in"
+      );
+      check(
+        (board.host.querySelector("[data-testid='uno-draw-count']")?.textContent ?? "").trim() === "3",
+        "the draw pile is a NUMBER, not a stack: its order is a key to every card still to come"
+      );
+      const top = board.host.querySelector("[data-testid='uno-top']");
+      check(
+        top?.getAttribute("data-color") === "2" &&
+          top?.getAttribute("data-value") === "5" &&
+          (board.host.querySelector("[data-testid='uno-color-name']")?.textContent ?? "").includes("Green"),
+        "the top card and the colour in play are public, and the board names the colour"
+      );
+    }
+
+    /* ── the hint is the engine's, and the descriptor is the engine's ────── */
+    {
+      const state = pos(uno, {
+        hands: [[], [], [C(2, 1), C(0, 2)], []],
+        draw: [C(3, 9)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 2,
+        dir: 1,
+      } as Partial<U>);
+      const board = await paint({ game: asView(uno, state, 2), yourSeat: 2, turnSeat: 2, players: four });
+      check(
+        board.live().length === 1 && board.dim().length === 1,
+        "of two cards, one fits the pile and one does not — the board hints exactly that",
+        `${board.live().length} live, ${board.dim().length} dim`
+      );
+      check(board.live()[0]?.getAttribute("aria-label") === "Green 1", "…and the live card is named the way the engine names it");
+      await board.click("[data-testid='uno-hand'] button.uno-card");
+      check(
+        JSON.stringify(board.sent) === JSON.stringify([{ action: "play", card: { color: 2, value: 1 } }]),
+        "tapping it sends the engine's own play descriptor — verbatim, and nothing else",
+        JSON.stringify(board.sent)
+      );
+    }
+
+    /* ── on somebody else's turn nothing is pressable ─────────────────────── */
+    {
+      const state = pos(uno, {
+        hands: [[], [], [C(2, 1)], []],
+        draw: [C(3, 9)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 3,
+        dir: 1,
+      } as Partial<U>);
+      const board = await paint({ game: asView(uno, state, 2), yourSeat: 2, turnSeat: 3, players: four, playable: false });
+      check(
+        board.live().length === 0 && board.disabled("uno-draw") === true && board.disabled("uno-pass") === true,
+        "on somebody else's turn nothing is pressable: no live card, and both buttons closed"
+      );
+      check((board.host.querySelector("[data-testid='uno-status']")?.textContent ?? "").includes("turn"), "…and the board says whose turn it is instead");
+    }
+
+    /* ── draw, pass, and the card that is the only offer ─────────────────── */
+    {
+      const fits = pos(uno, {
+        hands: [[], [], [C(2, 1)], []],
+        draw: [C(3, 9)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 2,
+        dir: 1,
+      } as Partial<U>);
+      const fitting = await paint({ game: asView(uno, fits, 2), yourSeat: 2, turnSeat: 2, players: four });
+      check(
+        fitting.disabled("uno-draw") === true && fitting.disabled("uno-pass") === true,
+        "while something in hand fits, Draw is closed — drawing is not a free action"
+      );
+
+      const stuckState = pos(uno, {
+        hands: [[], [], [C(0, 1)], []],
+        draw: [C(3, 9)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 2,
+        dir: 1,
+      } as Partial<U>);
+      const stuck = await paint({ game: asView(uno, stuckState, 2), yourSeat: 2, turnSeat: 2, players: four });
+      check(
+        stuck.disabled("uno-draw") === false && stuck.disabled("uno-pass") === true,
+        "…and with nothing that fits, Draw opens while Pass waits for a card to be on the table"
+      );
+      check(
+        (stuck.host.querySelector("[data-testid='uno-status']")?.textContent ?? "").includes("nothing fits"),
+        "…with the board saying why, rather than leaving a player to guess",
+        stuck.host.querySelector("[data-testid='uno-status']")?.textContent ?? ""
+      );
+      await stuck.click("[data-testid='uno-draw']");
+      check(JSON.stringify(stuck.sent) === JSON.stringify([{ action: "draw" }]), "tapping Draw sends exactly `{action:\"draw\"}`");
+
+      const fresh = pos(uno, {
+        hands: [[], [], [C(0, 1), C(2, 7)], []],
+        draw: [C(3, 9)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 2,
+        dir: 1,
+        drawn: C(2, 7),
+      } as Partial<U>);
+      const after = await paint({ game: asView(uno, fresh, 2), yourSeat: 2, turnSeat: 2, players: four });
+      check(
+        (after.host.querySelector("[data-testid='uno-draw-note']")?.textContent ?? "").includes("Green 7") &&
+          after.live().length === 1 &&
+          (after.live()[0]?.className ?? "").includes("uno-card-fresh"),
+        "a drawn card that fits is the ONLY offer — the board marks it and says so"
+      );
+      check(
+        after.disabled("uno-pass") === false && after.disabled("uno-draw") === true,
+        "…and Pass is the way out, while Draw stays closed"
+      );
+      await after.click("[data-testid='uno-pass']");
+      check(JSON.stringify(after.sent) === JSON.stringify([{ action: "pass" }]), "passing sends exactly that — the gamble is the drawer's");
+    }
+
+    /* ── a Wild is a move only once it names a colour ────────────────────── */
+    {
+      const state = pos(uno, {
+        hands: [[], [], [C(4, 13)], []],
+        draw: [C(3, 9)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 2,
+        dir: 1,
+      } as Partial<U>);
+      const board = await paint({ game: asView(uno, state, 2), yourSeat: 2, turnSeat: 2, players: four });
+      await board.click("[data-testid='uno-hand'] button.uno-card");
+      check(board.sent.length === 0, "tapping a Wild does not play it: the colour is part of the move");
+      check(
+        !!board.host.querySelector("[data-testid='uno-picker']") && board.host.querySelectorAll("[data-testid='uno-color']").length === 4,
+        "…it opens the colour picker, with the four colours in it"
+      );
+      await board.click("[data-testid='uno-color'][data-color='3']");
+      check(
+        JSON.stringify(board.sent) === JSON.stringify([{ action: "play", card: { color: 4, value: 13 }, color: 3 }]),
+        "…and the colour tap sends the whole move, card and colour together",
+        JSON.stringify(board.sent)
+      );
+
+      // An opening Wild is the one time the game waits on a colour with an
+      // empty piece of table history — so the picker is up before any play.
+      const opened = pos(uno, {
+        hands: [[C(0, 1)], [], [], []],
+        draw: [C(3, 9)],
+        discard: [C(4, 13)],
+        color: null,
+        phase: "color",
+        turn: 0,
+        dir: 1,
+      } as Partial<U>);
+      const opener = await paint({ game: asView(uno, opened, 0), yourSeat: 0, turnSeat: 0, players: four });
+      check(
+        !!opener.host.querySelector("[data-testid='uno-picker']") && opener.text.includes("Call the colour"),
+        "an opening Wild puts the colour question to seat 0 as their FIRST move"
+      );
+      await opener.click("[data-testid='uno-color'][data-color='1']");
+      check(
+        JSON.stringify(opener.sent) === JSON.stringify([{ action: "color", color: 1 }]),
+        "…and calling it sends the call alone — naming a colour is not playing a card"
+      );
+      const watcher = await paint({ game: asView(uno, opened, 1), yourSeat: 1, turnSeat: 0, players: four, playable: false });
+      check(!watcher.host.querySelector("[data-testid='uno-picker']"), "nobody else gets the picker: the call is seat 0's alone");
+    }
+
+    /* ── direction, history and the verdict ──────────────────────────────── */
+    {
+      const leftwards = pos(uno, {
+        hands: [[], [], [C(2, 1)], []],
+        draw: [C(3, 9)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 2,
+        dir: -1,
+        lastEvent: { kind: "reverse", seat: 1, card: C(0, 11), dir: -1 },
+      } as Partial<U>);
+      const board = await paint({ game: asView(uno, leftwards, 2), yourSeat: 2, turnSeat: 2, players: four });
+      check(
+        board.host.querySelector("[data-testid='uno-direction']")?.getAttribute("data-dir") === "-1" &&
+          (board.host.querySelector("[data-testid='uno-direction']")?.textContent ?? "").includes("play left"),
+        "Reverse is a fact about the TABLE: the arrow flips and the board says which way play runs"
+      );
+      check(
+        (board.host.querySelector("[data-testid='uno-event']")?.textContent ?? "").includes("reversed"),
+        "…and the last event is one sentence of public history"
+      );
+      const duel = await paint({ game: asView(uno2, pos(uno2, { turn: 0 }), 0), yourSeat: 0, turnSeat: 0, players: two });
+      check(
+        (duel.host.querySelector("[data-testid='uno-direction']")?.textContent ?? "").includes("two seats"),
+        "in the duel the direction is stated the way it actually works: two seats, and a Reverse is a Skip"
+      );
+
+      const finishedState = pos(uno, {
+        hands: [[], [C(0, 1), C(0, 2)], [], [C(4, 14)]],
+        draw: [C(3, 9)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 0,
+        dir: 1,
+        result: { winner: 0, reason: "hand", points: [0, 3, 0, 50] },
+      } as Partial<U>);
+      const winner = await paint({ game: asView(uno, finishedState, 0), yourSeat: 0, turnSeat: null, players: four, playable: false });
+      const overlay = winner.host.querySelector("[data-testid='uno-result']")?.textContent ?? "";
+      check(
+        overlay.includes("You went out") && overlay.includes("53"),
+        "the winner's overlay says who went out and what the round was worth — 3 + 50 for this hand",
+        overlay
+      );
+      check(
+        winner.host.querySelectorAll("[data-testid='uno-score']").length === 4 &&
+          (winner.host.querySelector("[data-testid='uno-score'][data-seat='3']")?.textContent ?? "").includes("50"),
+        "…with every seat's score listed, so a one-round table still has a full ranking"
+      );
+      check(!winner.host.querySelector("[data-testid='uno-hand']"), "and the hand is gone: there is nothing left to play");
+      const loser = await paint({ game: asView(uno, finishedState, 3), yourSeat: 3, turnSeat: null, players: four, playable: false });
+      check(
+        (loser.host.querySelector("[data-testid='uno-result']")?.textContent ?? "").includes("Ada went out"),
+        "from another seat it names the winner instead of saying 'you'"
+      );
+      const concededState = pos(uno, { ...finishedState, result: { winner: 0, reason: "resign", points: [0, 3, 0, 50] } } as Partial<U>);
+      const conceded = await paint({ game: asView(uno, concededState, 3), yourSeat: 3, turnSeat: null, players: four, playable: false });
+      check(
+        (conceded.host.querySelector("[data-testid='uno-result']")?.textContent ?? "").includes("Conceded"),
+        "…and a resignation is reported as one, not as a hand that was shed"
+      );
+    }
+
+    /* ── the send path: the engine's descriptor, unwrapped ───────────────── */
+    {
+      let probe: ReturnType<typeof useGameActions> | null = null;
+      const Probe = (props: { view: unknown }) => {
+        probe = useGameActions(props.view as never);
+        return el("span", { "data-testid": "probe" }, "probe");
+      };
+      const view = (kind: string) => ({
+        id: "g-uno",
+        kind,
+        status: "active",
+        state: {},
+        moveCount: 1,
+        yourSeat: 0,
+        createdBySeat: 0,
+        turnSeat: 0,
+        winnerSeat: null,
+        players: two,
+        chatId: "c-1",
+        challengeMessageId: "m-1",
+        rematchOf: null,
+        rematchId: null,
+        expiresAt: null,
+        startedAt: null,
+        finishedAt: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      const realFetch = g.fetch;
+      const posted: { url: string; body: unknown }[] = [];
+      g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        posted.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        return new Response(JSON.stringify({ ok: true, game: view("uno") }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+      try {
+        const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } });
+        await render(el(QueryClientProvider, { client: qc }, el(Probe, { view: view("uno") })));
+        const unoMove = unoMoveSchema.parse({ action: "play", card: { color: 0, value: 3 } });
+        await act(async () => {
+          probe!.playUno(unoMove);
+        });
+        await until(() => posted.length > 0);
+        check(
+          posted.length === 1 && posted[0]!.url.endsWith("/api/games/g-uno/move"),
+          "a UNO move goes to the same generic move route every other kind uses",
+          posted[0]?.url
+        );
+        check(
+          JSON.stringify(posted[0]?.body) === JSON.stringify({ action: "play", card: { color: 0, value: 3 } }),
+          "…carrying the engine's own descriptor, verbatim — no envelope its strict schema would refuse",
+          JSON.stringify(posted[0]?.body)
+        );
+        check(
+          unoMoveSchema.safeParse(posted[0]?.body).success,
+          "…and the body the board produced parses against the engine's own schema"
+        );
+
+        // The same rule caught chess: a move wrapped to suit a pending slot is
+        // a body the strict schema refuses, so the wrapper may never be the
+        // thing on the wire.
+        await act(async () => {
+          probe!.playChess({ from: 0, to: 18 } as never);
+        });
+        await until(() => posted.length > 1);
+        check(
+          JSON.stringify(posted[1]?.body) === JSON.stringify({ from: 0, to: 18 }),
+          "a chess move travels as `{from,to}` too — the wrapper that once broke it lives in no request body",
+          JSON.stringify(posted[1]?.body)
+        );
+      } finally {
+        g.fetch = realFetch;
+      }
+    }
+
+    /* ── through the dispatcher ──────────────────────────────────────────── */
+    {
+      const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+      check(
+        /view\.kind === "uno" \|\| view\.kind === "uno2"/.test(read("components/games/GameBoard.tsx")) &&
+          /unoFromState\(view\.state\)/.test(read("components/games/GameBoard.tsx")),
+        "both UNO kinds route to the one board through the dispatcher"
+      );
+      const actions = { playable: false, chessPending: null, pendingCell: null, pendingColumn: null, poolPending: false } as never;
+      const state = pos(uno2, { turn: 0 });
+      const good = { id: "g-uno", kind: "uno2", status: "active", state: uno2.redact!(state as never, 0), players: two, yourSeat: 0, turnSeat: state.turn };
+      const { host } = await render(el(GameBoard, { view: good as never, actions, size: "full" }));
+      check(
+        host.querySelector("[data-uno-board]")?.getAttribute("data-uno-seats") === "2",
+        "the dispatcher hands a well-formed envelope to the board, which says how many seats it is holding"
+      );
+      const junk = {
+        id: "g-uno",
+        kind: "uno",
+        status: "active",
+        state: { v: 1, hands: [[]], discard: [], phase: "nope" },
+        players: four,
+        yourSeat: 0,
+        turnSeat: 0,
+      };
+      const { host: empty } = await render(el(GameBoard, { view: junk as never, actions, size: "full" }));
+      check(!empty.querySelector("[data-uno-board]"), "…and a state this build cannot read draws no board rather than an empty table");
+    }
+  }
+
+  // ══ 68. THE BACKGAMMON TABLE ═══════════════════════════════════════════════
+  // The eighth board, and the first one whose dice nobody chose. What can go
+  // wrong here is the geometry: a point drawn on the wrong side of the bar, an
+  // entry offered into the viewer's OWN home board, a target the server would
+  // refuse, or a selection that survives a turn that ended. The fixtures below
+  // are the engine's own redacted states, so what is on screen is what a
+  // browser receives, and the legality painted is compared against the engine's
+  // own function rather than against a rule this file restates.
+  section("68. Backgammon table: two halves of twelve, a bar, and targets the engine chose");
+  {
+    const { BackgammonBoard } = await import("../components/games/BackgammonBoard");
+    const { backgammon, backgammonLegalMoves, backgammonMoveSchema, BACKGAMMON_BAR, BACKGAMMON_POINTS } =
+      await import("../lib/games/backgammon");
+    const { backgammonFromState, useGameActions } = await import("../components/games/game-ui");
+    const { GameBoard } = await import("../components/games/GameBoard");
+    type B = ReturnType<typeof backgammon.initialState>;
+    type S = 0 | 1 | 2 | 3;
+
+    const NAMES = ["Ada", "Bo"];
+    const players = [0, 1].map((seat) => ({
+      userId: `u-${seat}`,
+      seat,
+      name: NAMES[seat]!,
+      displayName: null,
+      username: NAMES[seat]!.toLowerCase(),
+      image: null,
+    }));
+
+    /** A position, from a sparse map of point → signed count. */
+    const board = (counts: Record<number, number>, over: Partial<B> = {}) => {
+      const points = Array.from({ length: BACKGAMMON_POINTS }, () => 0);
+      for (const [index, count] of Object.entries(counts)) points[Number(index)] = count;
+      return { ...backgammon.initialState(20260920), ...over, points } as B;
+    };
+    /** The published opening, with the dice and turn a fixture wants. */
+    const opening = (over: Partial<B> = {}) => ({ ...backgammon.initialState(20260920), ...over }) as B;
+    /** A state as the browser receives it: engine → redact → the client reader. */
+    const asView = (state: B, seat: number | null) =>
+      backgammonFromState(backgammon.redact!(state as never, seat as S | null) as unknown as Record<string, unknown>)!;
+
+    const paint = async (props: Record<string, unknown>) => {
+      const sent: Record<string, unknown>[] = [];
+      const { host } = await render(
+        el(BackgammonBoard, {
+          yourSeat: 0,
+          players,
+          turnSeat: 0,
+          playable: true,
+          size: "full",
+          onMove: (move: Record<string, unknown>) => sent.push(move),
+          ...props,
+        })
+      );
+      const click = async (selector: string, nth = 0) => {
+        await act(async () => {
+          host.querySelectorAll(selector)[nth]?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        });
+      };
+      const points = () => [...host.querySelectorAll("[data-testid='bg-point']")];
+      const last = () => host.lastElementChild;
+      return {
+        host,
+        sent,
+        click,
+        points,
+        text: host.textContent ?? "",
+        at: (index: number) => points().find((p) => p.getAttribute("data-index") === String(index)),
+        place: (index: number) => {
+          const point = host.querySelector(`[data-testid='bg-point'][data-index='${index}']`);
+          return `${point?.getAttribute("data-row") ?? "?"}/${point?.getAttribute("data-column") ?? "?"}`;
+        },
+        mine: () => [...host.querySelectorAll("[data-testid='bg-point'][data-mine='1']")],
+        targets: () => [...host.querySelectorAll("[data-testid='bg-target']")],
+        shown: () =>
+          host.querySelectorAll("[data-testid='bg-target']").length
+            ? [...host.querySelectorAll("[data-testid='bg-target']")]
+                .map((t) => `${t.getAttribute("data-from")}/${t.getAttribute("data-die")}→${t.getAttribute("data-to")}`)
+                .sort()
+                .join(",")
+            : "",
+        target: (from: number, die: number) =>
+          host.querySelector(`[data-testid='bg-target'][data-from='${from}'][data-die='${die}']`),
+        checking: (index: number) =>
+          host.querySelector(`[data-testid='bg-checker'][data-index='${index}']`) as HTMLButtonElement | null,
+        id: (id: string) => host.querySelector(`[data-testid='${id}']`),
+        attr: (selector: string, name: string) => host.querySelector(selector)?.getAttribute(name) ?? null,
+        disabled: (selector: string) => (host.querySelector(selector) as HTMLButtonElement | null)?.disabled ?? null,
+        buttons: (selector: string) => [...host.querySelectorAll(selector)] as HTMLButtonElement[],
+        last,
+      };
+    };
+
+    /* ── the board turns with the viewer, and the numbers follow ─────────── */
+    {
+      const state = board({ 23: 2, 12: 5, 7: 3, 5: 5, 0: -2, 11: -5, 16: -3, 18: -5 }, { dice: [4, 2], turn: 0 });
+      const draw = await paint({ game: asView(state, 0), yourSeat: 0, turnSeat: 0, players });
+      check(
+        draw.points().length === 24 && draw.attr("[data-bg-board]", "data-bg-viewer") === "0",
+        "twenty-four points, one div each, tagged with which seat is looking at them",
+        `${draw.points().length} points`
+      );
+      check(
+        draw.place(0) === "bottom/11" && draw.place(5) === "bottom/6" && draw.place(6) === "bottom/5" && draw.place(11) === "bottom/0",
+        "seat 0's own 1-point is the bottom-RIGHT corner and their home board runs right to left along the bottom — the way a board sits in front of the player"
+      );
+      check(
+        draw.place(12) === "top/0" && draw.place(18) === "top/6" && draw.place(23) === "top/11",
+        "…and the far half continues up the left edge and back along the top, finishing at the top-right"
+      );
+      const other = await paint({ game: asView(state, 1), yourSeat: 1, turnSeat: 0, players });
+      check(
+        other.place(0) === "top/11" && other.place(23) === "bottom/11" && other.place(18) === "bottom/6",
+        "…and seat 1 sees the SAME board the other way round: their 1-point is where their corner is, and their home board is the bottom row"
+      );
+      check(
+        draw.place(0) === "bottom/11" && draw.place(5) === "bottom/6" && other.place(18) === "bottom/6" && other.place(23) === "bottom/11",
+        "the two views are mirrors of one array — no point is drawn twice and none is missing"
+      );
+      check(
+        draw.mine().length > 0 &&
+          draw.mine().every((p) => p.getAttribute("data-owner") === "a") &&
+          [...draw.host.querySelectorAll("[data-testid='bg-point'][data-owner='b']")].every((p) => p.getAttribute("data-mine") === "0"),
+        "the viewer's own checkers are tagged as theirs, so the board can style them without counting anything"
+      );
+      check(
+        draw.at(0)?.getAttribute("data-count") === "2" && draw.at(23)?.getAttribute("data-owner") === "a",
+        "…and each point carries who owns it and how many are on it — the signed count in the state, read out loud"
+      );
+      check(draw.attr("[data-testid='bg-status']", "aria-live") === "polite", "the sentence of the moment is announced politely rather than shouted");
+      check(
+        draw.at(0)?.querySelector("[data-testid='bg-checker']") !== null && draw.at(24) === undefined,
+        "a checker on a point is its own button with a name, and there is no 25th point"
+      );
+    }
+
+    /* ── the bar, the trays, and the dice on the table ──────────────────── */
+    {
+      const state = board({ 0: 14, 20: -1, 21: -14 }, { bar: [1, 0], dice: [4, 2], turn: 0, off: [0, 0] });
+      const draw = await paint({ game: asView(state, 0), yourSeat: 0, turnSeat: 0, players });
+      check(
+        draw.attr("[data-testid='bg-bar']", "data-seat") === "0" && draw.attr("[data-testid='bg-bar']", "data-count") === "1",
+        "the viewer's checker on the bar is shown as a count on the bar, which is where it has to come in from"
+      );
+      check(
+        (draw.id("bg-status")?.textContent ?? "").includes("bar") &&
+          (draw.id("bg-status")?.textContent ?? "").includes("21-point") &&
+          (draw.id("bg-status")?.textContent ?? "").includes("23-point"),
+        "…and the board names the entry points in the VIEWER's own numbering: dice 4 and 2, so their 21 and 23",
+        draw.id("bg-status")?.textContent ?? ""
+      );
+      check(
+        draw.checking(BACKGAMMON_BAR)?.disabled === false && draw.checking(0)?.disabled === true,
+        "the bar is the only pressable checker while one is on it — the rule is the engine's, and the board paints it"
+      );
+      await draw.click("[data-testid='bg-checker'][data-index='24']");
+      check(
+        draw.shown() === "24/2→22,24/4→20",
+        "picking it up offers exactly the two entries the engine computed — nothing into the viewer's own home board",
+        draw.shown()
+      );
+      check(
+        draw.targets().every((t) => t.getAttribute("data-die") === "4" || t.getAttribute("data-die") === "2"),
+        "…one target per die, and the die is ON the target rather than in a legend"
+      );
+
+      const trays = await paint({
+        game: asView(board({ 1: 1, 5: 14, 23: -15 }, { dice: [2, 6], turn: 0, off: [4, 7] }), 0),
+        yourSeat: 0,
+        turnSeat: 0,
+        players,
+      });
+      const offs = [...trays.host.querySelectorAll("[data-testid='bg-off']")];
+      check(
+        offs.length === 2 &&
+          offs.map((o) => o.getAttribute("data-seat")).sort().join() === "0,1" &&
+          offs.map((o) => o.getAttribute("data-count")).sort().join() === "4,7",
+        "both bear-off trays are on the table with their real counts — the winner is whoever reaches fifteen"
+      );
+      check(
+        (trays.id("bg-dice")?.querySelectorAll("[data-testid='bg-die']").length ?? 0) === 2,
+        "two dice are on the table, as thrown"
+      );
+      const empty = await paint({
+        game: asView(board({ 1: 1, 5: 14, 23: -15 }, { dice: [], turn: 1 }), 0),
+        yourSeat: 0,
+        turnSeat: 1,
+        players,
+        playable: false,
+      });
+      check(
+        empty.id("bg-dice-empty") !== null,
+        "…and a turn that has not been rolled yet shows an empty tray rather than two dice nobody threw"
+      );
+    }
+
+    /* ── the hints are the engine's, and the move travels unwrapped ──────── */
+    {
+      const state = board({ 12: 2, 6: 13, 23: -15 }, { dice: [1, 2], turn: 0 });
+      const draw = await paint({ game: asView(state, 0), yourSeat: 0, turnSeat: 0, players });
+      const legal = backgammonLegalMoves(state, 0);
+      const offered: string[] = [];
+      for (const from of [6, 12]) {
+        await draw.click(`[data-testid='bg-checker'][data-index='${from}']`);
+        offered.push(...draw.targets().map((t) => `${t.getAttribute("data-from")}/${t.getAttribute("data-die")}`));
+        await draw.click(`[data-testid='bg-checker'][data-index='${from}']`);
+      }
+      check(
+        offered.sort().join() === legal.map((step) => `${step.from}/${step.die}`).sort().join(),
+        "picking up each of the viewer's checkers offers EXACTLY the moves backgammonLegalMoves says the server will take",
+        `board ${offered.sort().join()} vs engine ${legal.map((step) => `${step.from}/${step.die}`).join()}`
+      );
+      await draw.click("[data-testid='bg-checker'][data-index='6']");
+      check(
+        draw.shown() === "6/1→5,6/2→4",
+        "a checker that can take either die offers both: the pair is playable in either order, lower one first",
+        draw.shown()
+      );
+      await draw.click("[data-testid='bg-target'][data-from='6'][data-die='2']");
+      check(
+        JSON.stringify(draw.sent) === JSON.stringify([{ action: "play", from: 6, die: 2 }]),
+        "tapping a target sends the engine's own descriptor verbatim — `{action,from,die}`, with no destination in it",
+        JSON.stringify(draw.sent)
+      );
+      check(draw.targets().length === 0, "…and the selection clears: the targets go away the moment the move is on its way");
+      const refused = await paint({ game: asView(state, 0), yourSeat: 0, turnSeat: 0, players, playable: false });
+      await refused.click("[data-testid='bg-checker'][data-index='6']");
+      check(
+        refused.targets().length === 0 && refused.buttons("[data-testid='bg-checker']").every((c) => c.disabled === true),
+        "when the server says not playable, no checker can be picked up and no target is drawn at all"
+      );
+      const bo = await paint({ game: asView(state, 1), yourSeat: 1, turnSeat: 0, players, playable: true });
+      check(
+        bo.buttons("[data-testid='bg-checker']").every((c) => c.disabled === true) &&
+          (bo.id("bg-status")?.textContent ?? "").includes("Ada"),
+        "…and on the opponent's turn the table says whose turn it is rather than offering the viewer anything"
+      );
+    }
+
+    /* ── the dice rules, drawn ───────────────────────────────────────────── */
+    {
+      const oneDie = board({ 1: 2, 3: 2, 5: 1, 16: 10, 20: -14 }, { bar: [0, 1], dice: [4, 6], turn: 1, off: [0, 0] });
+      const draw = await paint({ game: asView(oneDie, 1), yourSeat: 1, turnSeat: 1, players });
+      await draw.click(`[data-testid='bg-checker'][data-index='${BACKGAMMON_BAR}']`);
+      check(
+        draw.shown() === "24/6→5",
+        "the board offers only the 6 when only the 6 can be played — the higher-die clause, painted rather than explained",
+        draw.shown()
+      );
+      check(
+        draw.target(BACKGAMMON_BAR, 4) === null,
+        "…and the 4 is simply not on the table: a target the server would refuse is a lie the board must not tell"
+      );
+      const squander = board(
+        { 0: 4, 2: -3, 3: 4, 5: -1, 8: -3, 9: -2, 10: -1, 14: -1, 21: -2, 22: -1, 23: -1 },
+        { bar: [1, 0], off: [6, 0], dice: [1, 2], turn: 0 }
+      );
+      const thrifty = await paint({ game: asView(squander, 0), yourSeat: 0, turnSeat: 0, players });
+      await thrifty.click(`[data-testid='bg-checker'][data-index='${BACKGAMMON_BAR}']`);
+      check(
+        thrifty.shown() === "24/1→23",
+        "neither is a squandering entry offered: the 2 would strand the 1, so only the 1 is on the table",
+        thrifty.shown()
+      );
+      const dup = board({ 10: 1, 6: 1, 3: 14, 23: -15 }, { dice: [4, 4, 4, 4], turn: 0 });
+      const doubled = await paint({ game: asView(dup, 0), yourSeat: 0, turnSeat: 0, players });
+      check(
+        (doubled.id("bg-dice")?.querySelectorAll("[data-testid='bg-die']").length ?? 0) === 4,
+        "a double is FOUR dice on the table, because that is four moves to play"
+      );
+      await doubled.click("[data-testid='bg-checker'][data-index='10']");
+      check(
+        doubled.shown() === "10/4→6" && doubled.targets().length === 1,
+        "…and a pick offers the die that reaches, with three more copies of it still to be played",
+        doubled.shown()
+      );
+      await doubled.click("[data-testid='bg-target'][data-from='10'][data-die='4']");
+      check(
+        JSON.stringify(doubled.sent) === JSON.stringify([{ action: "play", from: 10, die: 4 }]),
+        "…and spending one copy sends one plain move; the server knows three are left",
+        JSON.stringify(doubled.sent)
+      );
+    }
+
+    /* ── bearing off: the target is the tray ─────────────────────────────── */
+    {
+      const state = board({ 1: 13, 3: 2, 23: -15 }, { dice: [5, 3], turn: 0, off: [0, 0] });
+      const draw = await paint({ game: asView(state, 0), yourSeat: 0, turnSeat: 0, players });
+      await draw.click("[data-testid='bg-checker'][data-index='3']");
+      check(
+        draw.shown() === "3/3→0,3/5→off",
+        "bearing off draws its target INSIDE the tray, because a checker that leaves the board needs somewhere to go",
+        draw.shown()
+      );
+      check(
+        draw.target(1, 5) === null && draw.target(1, 3) === null,
+        "…and the overshoot is offered from the highest occupied point only — the 2-point cannot bear off on a 5 while the 4-point holds checkers"
+      );
+      await draw.click("[data-testid='bg-target'][data-to='off'][data-die='5']");
+      check(
+        JSON.stringify(draw.sent) === JSON.stringify([{ action: "play", from: 3, die: 5 }]),
+        "and its descriptor is a plain checker move: the ENGINE decides that this one leaves the board"
+      );
+      const winning = board({ 2: 1, 23: -15 }, { dice: [4, 5], turn: 0, off: [14, 0] });
+      const last = await paint({ game: asView(winning, 0), yourSeat: 0, turnSeat: 0, players });
+      await last.click("[data-testid='bg-checker'][data-index='2']");
+      check(
+        last.shown() === "2/4→off,2/5→off",
+        "with one checker left, every die that can make the win is offered — the last bear-off is nobody's squander",
+        last.shown()
+      );
+    }
+
+    /* ── the pass, when there is nothing else ───────────────────────────── */
+    {
+      const state = board({ 0: 2, 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 3 }, { bar: [0, 15], dice: [3, 5], turn: 1, off: [0, 0] });
+      const draw = await paint({ game: asView(state, 1), yourSeat: 1, turnSeat: 1, players });
+      check(
+        draw.disabled("[data-testid='bg-pass']") === false &&
+          draw.buttons("[data-testid='bg-checker']").every((c) => c.disabled === true),
+        "a player who cannot move gets a Pass button and not a single playable checker"
+      );
+      check(
+        (draw.id("bg-status")?.textContent ?? "").toLowerCase().includes("no legal move"),
+        "…and the board says why, rather than leaving an empty table to be puzzled over",
+        draw.id("bg-status")?.textContent ?? ""
+      );
+      await draw.click("[data-testid='bg-pass']");
+      check(
+        JSON.stringify(draw.sent) === JSON.stringify([{ action: "pass" }]),
+        "the pass travels as `{action:\"pass\"}` — a move like any other, through the same route"
+      );
+      const live = board({ 0: 12, 6: 3, 23: -15 }, { dice: [3, 5], turn: 0 });
+      const moving = await paint({ game: asView(live, 0), yourSeat: 0, turnSeat: 0, players });
+      check(moving.id("bg-pass") === null, "…and nobody may duck a bad roll: with a checker to play there is no Pass button at all");
+    }
+
+    /* ── the result, said from the viewer's seat ────────────────────────── */
+    {
+      const over = backgammon.applyMove(
+        board({ 1: 1, 3: -4, 17: -8 }, { dice: [2, 1], turn: 0, off: [14, 3] }),
+        { action: "play", from: 1, die: 2 },
+        0
+      );
+      if (!over.ok) throw new Error("harness: the winning fixture was refused");
+      const winner = await paint({ game: asView(over.state, 0), yourSeat: 0, turnSeat: null, players, playable: false });
+      const won = winner.id("bg-result")?.textContent ?? "";
+      check(
+        won.includes("You won") && won.includes("Single"),
+        "the winner reads it in the second person, with what the win was worth",
+        won
+      );
+      check(
+        won.includes("1") && winner.host.querySelectorAll("[data-testid='bg-score']").length === 2,
+        "…and both scores are on the card, so a gammon is visibly a gammon"
+      );
+      const loser = await paint({ game: asView(over.state, 1), yourSeat: 1, turnSeat: null, players, playable: false });
+      const lost = loser.id("bg-result")?.textContent ?? "";
+      check(
+        lost.includes("Ada won") && !lost.includes("You won"),
+        "…and the same envelope reads as a loss on the other seat — one verdict, two second persons",
+        lost
+      );
+      const drawn = board(
+        { 0: 2, 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 18: -2, 19: -2, 20: -2, 21: -2, 22: -2, 23: -2 },
+        { bar: [3, 3], dice: [], turn: 0, passed: 12, result: { winner: null, reason: "deadlock", points: [0, 0] } }
+      );
+      const drawless = await paint({ game: asView(drawn, 0), yourSeat: 0, turnSeat: null, players, playable: false });
+      check(
+        (drawless.id("bg-result")?.textContent ?? "").toLowerCase().includes("drawn"),
+        "a deadlocked table is reported as drawn, not as somebody's win with nobody's name on it",
+        drawless.id("bg-result")?.textContent ?? ""
+      );
+      check(
+        drawless.id("bg-pass") === null && drawless.targets().length === 0,
+        "…and a finished table offers nothing at all"
+      );
+    }
+
+    /* ── the board never mutates the view it was handed ─────────────────── */
+    {
+      const state = board({ 12: 2, 6: 13, 23: -15 }, { dice: [1, 2], turn: 0 });
+      const view = asView(state, 0);
+      const before = JSON.stringify(view);
+      const draw = await paint({ game: view, yourSeat: 0, turnSeat: 0, players });
+      await draw.click("[data-testid='bg-checker'][data-index='6']");
+      await draw.click("[data-testid='bg-target'][data-from='6'][data-die='2']");
+      check(
+        JSON.stringify(view) === before,
+        "moving a checker does not touch the state it was read from: the board is a view of the position, never the position"
+      );
+      check(
+        draw.attr("[data-bg-board]", "data-bg-turn") === "0" && draw.attr("[data-testid='bg-dice']", "data-turn") === "0",
+        "…and the turn the table paints is the view's own, not a number it computed for itself"
+      );
+    }
+
+    /* ── the send path: the descriptor, unwrapped ──────────────────────── */
+    {
+      let probe: ReturnType<typeof useGameActions> | null = null;
+      const Probe = (props: { view: unknown }) => {
+        probe = useGameActions(props.view as never);
+        return el("span", { "data-testid": "probe" }, "probe");
+      };
+      const settings = {
+        id: "g-bg",
+        kind: "backgammon",
+        status: "active",
+        state: {},
+        moveCount: 1,
+        yourSeat: 0,
+        createdBySeat: 0,
+        turnSeat: 0,
+        winnerSeat: null,
+        players,
+        chatId: "c-1",
+        challengeMessageId: "m-1",
+        rematchOf: null,
+        rematchId: null,
+        expiresAt: null,
+        startedAt: null,
+        finishedAt: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const realFetch = g.fetch;
+      const posted: { url: string; body: unknown }[] = [];
+      g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        posted.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        return new Response(JSON.stringify({ ok: true, game: settings }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+      try {
+        const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } });
+        await render(el(QueryClientProvider, { client: qc }, el(Probe, { view: settings })));
+        await act(async () => {
+          probe!.playBackgammon({ action: "play", from: 12, die: 3 });
+        });
+        await until(() => posted.length > 0);
+        check(
+          posted.length === 1 && posted[0]!.url.endsWith("/api/games/g-bg/move"),
+          "a backgammon move goes to the same generic move route every other kind uses",
+          posted[0]?.url
+        );
+        check(
+          JSON.stringify(posted[0]?.body) === JSON.stringify({ action: "play", from: 12, die: 3 }),
+          "…carrying the engine's own descriptor, verbatim — no destination, no wrapper its strict schema would refuse",
+          JSON.stringify(posted[0]?.body)
+        );
+        check(backgammonMoveSchema.safeParse(posted[0]?.body).success, "…and the body the board produced parses against the engine's own schema");
+        await act(async () => {
+          probe!.playBackgammon({ action: "pass" });
+        });
+        await until(() => posted.length > 1);
+        check(
+          JSON.stringify(posted[1]?.body) === JSON.stringify({ action: "pass" }) && backgammonMoveSchema.safeParse(posted[1]?.body).success,
+          "the pass takes the same route and passes the same schema",
+          JSON.stringify(posted[1]?.body)
+        );
+      } finally {
+        g.fetch = realFetch;
+      }
+    }
+
+    /* ── through the dispatcher, and through the tree ──────────────────── */
+    {
+      const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+      check(
+        /view\.kind === "backgammon"/.test(read("components/games/GameBoard.tsx")) &&
+          /backgammonFromState\(view\.state\)/.test(read("components/games/GameBoard.tsx")) &&
+          /playBackgammon/.test(read("components/games/GameBoard.tsx")),
+        "the dispatcher routes the kind to its ONE board, through the shared reader, with the backgammon sender"
+      );
+      const actions = { playable: false, pendingCell: null, pendingColumn: null, poolPending: false } as never;
+      const state = opening({ dice: [4, 2], turn: 0 });
+      const good = {
+        id: "g-bg",
+        kind: "backgammon",
+        status: "active",
+        state: backgammon.redact!(state as never, 0),
+        players,
+        yourSeat: 0,
+        turnSeat: 0,
+      };
+      const { host } = await render(el(GameBoard, { view: good as never, actions, size: "full" }));
+      check(
+        host.querySelector("[data-bg-board]")?.getAttribute("data-bg-viewer") === "0",
+        "the dispatcher hands a well-formed envelope to the table, which says which seat is holding it"
+      );
+      const junk = { id: "g-bg", kind: "backgammon", status: "active", state: { v: 1, points: [1, 2] }, players, yourSeat: 0, turnSeat: 0 };
+      const { host: empty } = await render(el(GameBoard, { view: junk as never, actions, size: "full" }));
+      check(!empty.querySelector("[data-bg-board]"), "…and a state this build cannot read draws no board rather than a two-point table");
+    }
+  }
+
+  // ══ 69. THE FOURTH CHAIR ════════════════════════════════════════════════════
+  // UNO ships twice — four chairs (`uno`) and a duel (`uno2`) — and the felt was
+  // never the problem: §67 pins both tables seat by seat. Everything AROUND the
+  // felt was written when every game had exactly one opponent, so a party table
+  // was described as a duel: "vs Ada" named one of three people, "Ada's turn"
+  // named whoever sat at seat 1 whatever the state said, and a party invite you
+  // sent claimed to be waiting on one friend. This section renders the REAL card
+  // and the REAL picker, because a two-seat assumption is invisible until it
+  // misnames somebody — and the picker is the only place a four-chair game can
+  // be started from, so what it sends per chair has to be right.
+  section("69. The fourth chair: a party table named truly, and the picker that starts one");
+  {
+    const { GameCard } = await import("../components/games/GameCard");
+    const { NewGameBody } = await import("../components/games/GameLibraryHub");
+    const {
+      statusLine,
+      summaryOpponentName,
+      summaryStatus,
+      summaryTurnName,
+      summaryVersus,
+      versusLine,
+    } = await import("../components/games/game-ui");
+
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    const players = ["Ada", "Bo", "Cy", "Dee"].map((name, seat) => ({
+      userId: `u-${name.toLowerCase()}`,
+      seat,
+      name,
+      displayName: null,
+      username: name.toLowerCase(),
+      image: null,
+    }));
+
+    /** A four-chair UNO table, as the card receives it, with one thing changed. */
+    const table = (extra: Record<string, unknown> = {}) => ({
+      id: "g-party",
+      kind: "uno",
+      status: "active",
+      state: { v: 1, result: null },
+      moveCount: 7,
+      yourSeat: 0,
+      createdBySeat: 0,
+      turnSeat: 3,
+      winnerSeat: null,
+      players,
+      chatId: "c-party",
+      challengeMessageId: "m-party",
+      rematchOf: null,
+      rematchId: null,
+      expiresAt: null,
+      startedAt: null,
+      finishedAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      ...extra,
+    });
+    /** The same session two-handed: seat 0 against seat 1, nobody else. */
+    const duel = (extra: Record<string, unknown> = {}) =>
+      table({ kind: "uno2", players: players.slice(0, 2), turnSeat: 1, ...extra });
+
+    /* ── who the table is against, and whose it is ───────────────────────── */
+    {
+      const party = table() as never;
+      check(
+        versusLine(party) === "vs Dee +2",
+        "a four-chair row names the player ON TURN plus how many others there are — 'vs Ada' was one of three",
+        versusLine(party)
+      );
+      check(
+        statusLine(party) === "Dee's turn",
+        "…and the sentence about whose move it is names the seat the state points at, not seat 1",
+        statusLine(party)
+      );
+      check(
+        statusLine(table({ turnSeat: 0 }) as never) === "Your turn",
+        "the viewer's own turn still reads as theirs"
+      );
+      const two = duel() as never;
+      check(
+        versusLine(two) === "vs Bo" && statusLine(two) === "Bo's turn",
+        "at two seats nothing changed: one name, no counter, and the same sentence as before",
+        `${versusLine(two)} · ${statusLine(two)}`
+      );
+
+      // A concession records the WINNER, and at four seats the winner is
+      // usually not the person who walked out — "You resigned" would be a lie.
+      const concededParty = table({
+        status: "finished",
+        turnSeat: null,
+        winnerSeat: 3,
+        state: { v: 1, result: { winner: 3, reason: "resign" } },
+      }) as never;
+      check(
+        statusLine(concededParty) === "Dee won — conceded",
+        "a party table that somebody conceded says who WON, because three people did not resign",
+        statusLine(concededParty)
+      );
+      const concededDuel = duel({
+        status: "finished",
+        turnSeat: null,
+        winnerSeat: 1,
+        state: { v: 1, result: { winner: 1, reason: "resign" } },
+      }) as never;
+      check(
+        statusLine(concededDuel) === "You resigned",
+        "…and the duel keeps the sentence it always had: with two seats the winner IS the other player",
+        statusLine(concededDuel)
+      );
+      const drawn = table({
+        status: "finished",
+        turnSeat: null,
+        winnerSeat: null,
+        state: { v: 1, result: { winner: null, reason: "exhausted" } },
+      }) as never;
+      check(versusLine(drawn) === "vs Bo +2", "a finished party table still says who it was against", versusLine(drawn));
+
+      // An invite is a promise about a person. A party invite goes to several
+      // people in one group card and opens when the FIRST of them answers.
+      const partyInvite = table({ status: "invited", turnSeat: null, winnerSeat: null, moveCount: 0 }) as never;
+      check(
+        statusLine(partyInvite) === "Waiting for someone to accept…",
+        "a party invite waits on whoever answers first, and says so instead of naming one friend",
+        statusLine(partyInvite)
+      );
+      check(
+        statusLine(duel({ status: "invited", turnSeat: null, winnerSeat: null, moveCount: 0 }) as never) ===
+          "Waiting for Bo to accept…",
+        "…while the duel still names the one person who has to answer"
+      );
+      const received = table({ status: "invited", createdBySeat: 2, turnSeat: null, moveCount: 0 }) as never;
+      check(
+        statusLine(received) === "Cy invited you",
+        "an invite you RECEIVED names its sender — the seat that created it, not the lowest seat",
+        statusLine(received)
+      );
+    }
+
+    /* ── the same facts in a hub row, which has only a summary ───────────── */
+    {
+      const bo = { seat: 1, name: "Bo", displayName: null, username: "bo" };
+      const row = { opponent: bo, playerCount: 4, yourSeat: 0, turnSeat: 3 };
+      check(
+        summaryOpponentName(row) === "Bo",
+        "a summary can be asked for the person ALONE — 'Bo', not 'Bo +2' — because that name heads a sentence ('Bo invited you')",
+        summaryOpponentName(row)
+      );
+      check(
+        summaryVersus(row) === "vs Bo +2" && summaryVersus({ ...row, playerCount: 2 }) === "vs Bo",
+        "…while the versus line is where the size of the table belongs",
+        summaryVersus(row)
+      );
+      const hubSrc = readFileSync(new URL("../components/games/GameLibraryHub.tsx", import.meta.url), "utf8");
+      check(
+        /const opp = summaryOpponentName\(game\);/.test(hubSrc) &&
+          /\$\{opp\} invited you/.test(hubSrc) &&
+          !/\$\{opp\} inv/.test(hubSrc.replace(/\$\{opp\} invited you/g, "")),
+        "the invite row's headline is built from that plain name, so a party invite says 'Bo invited you' and not 'Bo +2 invited you'"
+      );
+      check(
+        summaryVersus({ opponent: bo, playerCount: 4, yourSeat: 0, turnSeat: 3 }) === "vs Bo +2" &&
+          summaryVersus({ opponent: bo, playerCount: 2, yourSeat: 0, turnSeat: 1 }) === "vs Bo",
+        "a hub row states the size of the table: 'vs Bo +2' at four chairs, 'vs Bo' at two",
+        summaryVersus({ opponent: bo, playerCount: 4, yourSeat: 0, turnSeat: 3 })
+      );
+      const summary = (extra: Record<string, unknown>) => ({
+        opponent: bo,
+        playerCount: 4,
+        yourSeat: 0,
+        turnSeat: 3,
+        status: "active",
+        yourTurn: false,
+        invitedByYou: true,
+        winnerSeat: null,
+        ...extra,
+      });
+      check(
+        summaryStatus(summary({}) as never) === "Waiting on them",
+        "a row whose turn belongs to somebody it cannot name says so plainly rather than guessing"
+      );
+      check(
+        summaryStatus(summary({ turnSeat: 1 }) as never) === "Bo's turn",
+        "…and names the player when the row's opponent is the one holding the table up",
+        summaryStatus(summary({ turnSeat: 1 }) as never)
+      );
+      check(
+        summaryStatus(summary({ yourTurn: true }) as never) === "Your turn" &&
+          summaryStatus(summary({ status: "invited" }) as never) === "Awaiting a reply",
+        "…with your own turn and a party invite that is waiting on several replies covered too"
+      );
+      check(
+        summaryTurnName(summary({}) as never) === null &&
+          summaryTurnName(summary({ turnSeat: 1 }) as never) === "Bo",
+        "the name is only offered when the row actually knows it"
+      );
+    }
+
+    /* ── the card the two of you read ────────────────────────────────────── */
+    {
+      const message = {
+        id: "m-party",
+        type: "game",
+        content: null,
+        metadata: { game: { id: "g-party", kind: "uno", label: "UNO", icon: "🌈" } },
+      };
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const real = g.fetch;
+      g.fetch = (async () => json({ game: table() })) as unknown as typeof fetch;
+      const { host } = await render(
+        el(QueryClientProvider, { client }, el(GameCard, { message, mine: false }))
+      );
+      await until(() => (host.textContent ?? "").includes("turn"));
+      const text = host.textContent ?? "";
+      check(
+        text.includes("vs Dee +2") && text.includes("Dee's turn"),
+        "the chat card says which of the four is holding the table up, and that there are four",
+        text
+      );
+      check(
+        !text.includes("vs Ada") && !text.includes("Bo's turn"),
+        "…and never prints the old lie: the lowest seat as 'the opponent', or seat 1 as the one on turn"
+      );
+      g.fetch = real;
+    }
+
+    /* ── the arrow turns the way the seats run ───────────────────────────── */
+    // The direction glyph and the sentence beside it have to agree with the
+    // RING, and the ring is drawn viewer-relative: you at the bottom, the next
+    // seat in play order on your right. The old arrow was the same clockwise
+    // glyph for both directions — pointing one way while the words under it
+    // said the other.
+    {
+      const { UnoBoard } = await import("../components/games/UnoBoard");
+      const { uno } = await import("../lib/games/uno");
+      const { unoFromState } = await import("../components/games/game-ui");
+      for (const dir of [1, -1] as const) {
+        const state = { ...uno.initialState(99), dir };
+        const game = unoFromState(uno.redact!(state as never, 0 as never) as unknown as Record<string, unknown>)!;
+        const { host } = await render(
+          el(UnoBoard, {
+            game,
+            yourSeat: 0,
+            players,
+            turnSeat: 0,
+            playable: true,
+            size: "full",
+            onMove: () => {},
+          })
+        );
+        const nextSeat = (0 + dir + 4) % 4;
+        const place = [...host.querySelectorAll("[data-testid='uno-seat']")].find(
+          (s) => s.getAttribute("data-seat") === String(nextSeat)
+        )?.getAttribute("data-place");
+        const direction = host.querySelector("[data-testid='uno-direction']");
+        const glyph = direction?.querySelector(".uno-arrow")?.textContent ?? "";
+        check(
+          place === (dir === 1 ? "right" : "left") &&
+            glyph === (dir === 1 ? "↺" : "↻") &&
+            (direction?.textContent ?? "").includes(dir === 1 ? "play right" : "play left"),
+          `dir ${dir}: the next seat is drawn ${dir === 1 ? "right" : "left"} of you, the arrow points that way round the ring, and the words say so`,
+          `next=seat ${nextSeat} at ${place}, glyph ${glyph}`
+        );
+      }
+    }
+
+    /* ── the picker: seats - 1 opponents, in ONE request ─────────────────── */
+    {
+      const chats = players.map((p) => ({
+        id: `c-${p.username}`,
+        type: "direct",
+        peer: { id: p.userId, name: p.name, displayName: null, username: p.username, image: null },
+      }));
+      const posted: Record<string, unknown>[] = [];
+      const real = g.fetch;
+      const starts: string[] = [];
+      g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/chats") return json(chats);
+        if (url === "/api/games") {
+          posted.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return json({ game: { id: "g-new" }, message: { id: "m-new" }, chatId: "c-new", existed: false });
+        }
+        return json({});
+      }) as unknown as typeof fetch;
+
+      const open = async (kind: string) => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+        const { host } = await render(
+          el(
+            QueryClientProvider,
+            { client: queryClient },
+            el(NewGameBody, { kind, onClose: () => {}, onStarted: (id: string) => starts.push(id) })
+          )
+        );
+        await until(() => host.querySelectorAll("[data-testid='hub-opponent']").length === 4);
+        const rows = [...host.querySelectorAll("[data-testid='hub-opponent']")] as HTMLElement[];
+        const click = async (selector: string, index = 0) => {
+          await act(async () => {
+            const target =
+              index === 0 && selector.startsWith("[")
+                ? host.querySelector(selector)
+                : [...host.querySelectorAll(selector)][index];
+            target?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+          });
+          await flush();
+        };
+        return {
+          host,
+          rows,
+          click,
+          start: () => host.querySelector("[data-testid='hub-start-party']") as HTMLButtonElement | null,
+          count: () => host.querySelector("[data-testid='hub-seat-count']")?.textContent ?? "",
+          rowText: (i: number) => rows[i]?.textContent ?? "",
+        };
+      };
+
+      const party = await open("uno");
+      check(
+        party.rows.length === 4 &&
+          party.count().includes("0/3") &&
+          (party.start()?.disabled ?? false) === true &&
+          (party.host.textContent ?? "").includes("Pick 3 players"),
+        "a four-chair kind asks for THREE opponents, starts disabled, and says how many are left",
+        party.count()
+      );
+      check(
+        party.rows.every((row) => /Add$/.test(row.textContent ?? "")) &&
+          !(party.host.textContent ?? "").includes("Challenge →"),
+        "…and its rows toggle a seat — they do not offer to send anything, because tapping one sends nothing yet"
+      );
+      await party.click("[data-testid='hub-opponent']", 0);
+      await party.click("[data-testid='hub-opponent']", 1);
+      check(
+        party.count().includes("2/3") && (party.start()?.disabled ?? false) === true,
+        "two of three is still not a table: the button stays shut",
+        party.count()
+      );
+      await party.click("[data-testid='hub-opponent']", 2);
+      check(
+        party.count().includes("3/3") &&
+          (party.start()?.disabled ?? false) === false &&
+          (party.start()?.textContent ?? "").includes("3 in") &&
+          /✓ In/.test(party.rowText(0)) &&
+          /Table full/.test(party.rowText(3)),
+        "…a full table opens the button, counts the three seats in it, and shows the fourth row that it is out",
+        party.start()?.textContent ?? ""
+      );
+      await party.click("[data-testid='hub-start-party']");
+      await until(() => posted.length === 1, 40);
+      check(
+        posted.length === 1 &&
+          JSON.stringify(posted[0]?.opponentIds) === JSON.stringify(["u-ada", "u-bo", "u-cy"]) &&
+          posted[0]?.kind === "uno",
+        "starting a party sends ONE request naming all three opponents — seats - 1 ids, in tap order",
+        JSON.stringify(posted[0])
+      );
+      check(
+        posted[0]?.opponentId === undefined,
+        "…and no single-opponent field rides along, because the server counts chairs against the list it gets"
+      );
+
+      const two = await open("uno2");
+      check(
+        !two.host.querySelector("[data-testid='hub-start-party']") &&
+          !two.host.querySelector("[data-testid='hub-seat-count']") &&
+          (two.host.textContent ?? "").includes("Pick someone") &&
+          /Challenge →$/.test(two.rowText(0)),
+        "the duel has no table to fill: one tap offers the challenge and sends it, exactly as before",
+        two.rowText(0)
+      );
+      await two.click("[data-testid='hub-opponent']", 1);
+      await until(() => posted.length === 2, 40);
+      check(
+        posted.length === 2 &&
+          posted[1]?.opponentId === "u-bo" &&
+          posted[1]?.kind === "uno2" &&
+          posted[1]?.opponentIds === undefined,
+        "…sending the duel's own wire shape: one opponentId, no list",
+        JSON.stringify(posted[1])
+      );
+      g.fetch = real;
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

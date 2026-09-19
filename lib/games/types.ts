@@ -57,7 +57,16 @@ export type Seat = 0 | 1 | 2 | 3;
  * literals below are the only kinds the server can be asked for, and both come
  * from the same registry the routes, hub and cards read.
  */
-export type GameKind = "tictactoe" | "connect4" | "eightball" | "hokm" | "hokm2" | "chess";
+export type GameKind =
+  | "tictactoe"
+  | "connect4"
+  | "eightball"
+  | "hokm"
+  | "hokm2"
+  | "chess"
+  | "uno"
+  | "uno2"
+  | "backgammon";
 
 /** Lifecycle of a session. Every arrow is one conditional UPDATE (CAS). */
 export type GameStatus =

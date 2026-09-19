@@ -3,6 +3,8 @@ import { connect4 } from "./connect4";
 import { eightBall } from "./eightball";
 import { ticTacToe } from "./tictactoe";
 import { hokm, hokm2 } from "./hokm";
+import { uno, uno2 } from "./uno";
+import { backgammon } from "./backgammon";
 import type { AnyGameEngine, GameKind } from "./types";
 
 /**
@@ -26,6 +28,14 @@ import type { AnyGameEngine, GameKind } from "./types";
  * any route, table or frame, because the queries layer asks the engine how many
  * seats it fills (`seats`) and how to redact a state (`redact`) instead of
  * naming a kind.
+ *
+ * UNO arrived the same way, one game later: the 108-card deck, the matching,
+ * the effects and the scoring live in lib/games/uno.ts, and the classic
+ * four-player table and the two-player duel are two lines here.
+ *
+ * Backgammon is the eighth kind and the first one that ROLLS: the dice come
+ * out of the same stored seed the dealt games use, so a game whose moves are
+ * all recorded replays byte for byte even though nobody can predict it twice.
  */
 export const ENGINES: Record<GameKind, AnyGameEngine> = {
   tictactoe: ticTacToe,
@@ -34,6 +44,9 @@ export const ENGINES: Record<GameKind, AnyGameEngine> = {
   hokm,
   hokm2,
   chess,
+  uno,
+  uno2,
+  backgammon,
 };
 
 /**

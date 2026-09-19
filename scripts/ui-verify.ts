@@ -14496,6 +14496,394 @@ async function main() {
     }
   }
 
+  // ══ 69. THE FOURTH CHAIR ════════════════════════════════════════════════════
+  // UNO ships twice — four chairs (`uno`) and a duel (`uno2`) — and the felt was
+  // never the problem: §67 pins both tables seat by seat. Everything AROUND the
+  // felt was written when every game had exactly one opponent, so a party table
+  // was described as a duel: "vs Ada" named one of three people, "Ada's turn"
+  // named whoever sat at seat 1 whatever the state said, and a party invite you
+  // sent claimed to be waiting on one friend. This section renders the REAL card
+  // and the REAL picker, because a two-seat assumption is invisible until it
+  // misnames somebody — and the picker is the only place a four-chair game can
+  // be started from, so what it sends per chair has to be right.
+  section("69. The fourth chair: a party table named truly, and the picker that starts one");
+  {
+    const { GameCard } = await import("../components/games/GameCard");
+    const { NewGameBody } = await import("../components/games/GameLibraryHub");
+    const {
+      statusLine,
+      summaryOpponentName,
+      summaryStatus,
+      summaryTurnName,
+      summaryVersus,
+      versusLine,
+    } = await import("../components/games/game-ui");
+
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    const players = ["Ada", "Bo", "Cy", "Dee"].map((name, seat) => ({
+      userId: `u-${name.toLowerCase()}`,
+      seat,
+      name,
+      displayName: null,
+      username: name.toLowerCase(),
+      image: null,
+    }));
+
+    /** A four-chair UNO table, as the card receives it, with one thing changed. */
+    const table = (extra: Record<string, unknown> = {}) => ({
+      id: "g-party",
+      kind: "uno",
+      status: "active",
+      state: { v: 1, result: null },
+      moveCount: 7,
+      yourSeat: 0,
+      createdBySeat: 0,
+      turnSeat: 3,
+      winnerSeat: null,
+      players,
+      chatId: "c-party",
+      challengeMessageId: "m-party",
+      rematchOf: null,
+      rematchId: null,
+      expiresAt: null,
+      startedAt: null,
+      finishedAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      ...extra,
+    });
+    /** The same session two-handed: seat 0 against seat 1, nobody else. */
+    const duel = (extra: Record<string, unknown> = {}) =>
+      table({ kind: "uno2", players: players.slice(0, 2), turnSeat: 1, ...extra });
+
+    /* ── who the table is against, and whose it is ───────────────────────── */
+    {
+      const party = table() as never;
+      check(
+        versusLine(party) === "vs Dee +2",
+        "a four-chair row names the player ON TURN plus how many others there are — 'vs Ada' was one of three",
+        versusLine(party)
+      );
+      check(
+        statusLine(party) === "Dee's turn",
+        "…and the sentence about whose move it is names the seat the state points at, not seat 1",
+        statusLine(party)
+      );
+      check(
+        statusLine(table({ turnSeat: 0 }) as never) === "Your turn",
+        "the viewer's own turn still reads as theirs"
+      );
+      const two = duel() as never;
+      check(
+        versusLine(two) === "vs Bo" && statusLine(two) === "Bo's turn",
+        "at two seats nothing changed: one name, no counter, and the same sentence as before",
+        `${versusLine(two)} · ${statusLine(two)}`
+      );
+
+      // A concession records the WINNER, and at four seats the winner is
+      // usually not the person who walked out — "You resigned" would be a lie.
+      const concededParty = table({
+        status: "finished",
+        turnSeat: null,
+        winnerSeat: 3,
+        state: { v: 1, result: { winner: 3, reason: "resign" } },
+      }) as never;
+      check(
+        statusLine(concededParty) === "Dee won — conceded",
+        "a party table that somebody conceded says who WON, because three people did not resign",
+        statusLine(concededParty)
+      );
+      const concededDuel = duel({
+        status: "finished",
+        turnSeat: null,
+        winnerSeat: 1,
+        state: { v: 1, result: { winner: 1, reason: "resign" } },
+      }) as never;
+      check(
+        statusLine(concededDuel) === "You resigned",
+        "…and the duel keeps the sentence it always had: with two seats the winner IS the other player",
+        statusLine(concededDuel)
+      );
+      const drawn = table({
+        status: "finished",
+        turnSeat: null,
+        winnerSeat: null,
+        state: { v: 1, result: { winner: null, reason: "exhausted" } },
+      }) as never;
+      check(versusLine(drawn) === "vs Bo +2", "a finished party table still says who it was against", versusLine(drawn));
+
+      // An invite is a promise about a person. A party invite goes to several
+      // people in one group card and opens when the FIRST of them answers.
+      const partyInvite = table({ status: "invited", turnSeat: null, winnerSeat: null, moveCount: 0 }) as never;
+      check(
+        statusLine(partyInvite) === "Waiting for someone to accept…",
+        "a party invite waits on whoever answers first, and says so instead of naming one friend",
+        statusLine(partyInvite)
+      );
+      check(
+        statusLine(duel({ status: "invited", turnSeat: null, winnerSeat: null, moveCount: 0 }) as never) ===
+          "Waiting for Bo to accept…",
+        "…while the duel still names the one person who has to answer"
+      );
+      const received = table({ status: "invited", createdBySeat: 2, turnSeat: null, moveCount: 0 }) as never;
+      check(
+        statusLine(received) === "Cy invited you",
+        "an invite you RECEIVED names its sender — the seat that created it, not the lowest seat",
+        statusLine(received)
+      );
+    }
+
+    /* ── the same facts in a hub row, which has only a summary ───────────── */
+    {
+      const bo = { seat: 1, name: "Bo", displayName: null, username: "bo" };
+      const row = { opponent: bo, playerCount: 4, yourSeat: 0, turnSeat: 3 };
+      check(
+        summaryOpponentName(row) === "Bo",
+        "a summary can be asked for the person ALONE — 'Bo', not 'Bo +2' — because that name heads a sentence ('Bo invited you')",
+        summaryOpponentName(row)
+      );
+      check(
+        summaryVersus(row) === "vs Bo +2" && summaryVersus({ ...row, playerCount: 2 }) === "vs Bo",
+        "…while the versus line is where the size of the table belongs",
+        summaryVersus(row)
+      );
+      const hubSrc = readFileSync(new URL("../components/games/GameLibraryHub.tsx", import.meta.url), "utf8");
+      check(
+        /const opp = summaryOpponentName\(game\);/.test(hubSrc) &&
+          /\$\{opp\} invited you/.test(hubSrc) &&
+          !/\$\{opp\} inv/.test(hubSrc.replace(/\$\{opp\} invited you/g, "")),
+        "the invite row's headline is built from that plain name, so a party invite says 'Bo invited you' and not 'Bo +2 invited you'"
+      );
+      check(
+        summaryVersus({ opponent: bo, playerCount: 4, yourSeat: 0, turnSeat: 3 }) === "vs Bo +2" &&
+          summaryVersus({ opponent: bo, playerCount: 2, yourSeat: 0, turnSeat: 1 }) === "vs Bo",
+        "a hub row states the size of the table: 'vs Bo +2' at four chairs, 'vs Bo' at two",
+        summaryVersus({ opponent: bo, playerCount: 4, yourSeat: 0, turnSeat: 3 })
+      );
+      const summary = (extra: Record<string, unknown>) => ({
+        opponent: bo,
+        playerCount: 4,
+        yourSeat: 0,
+        turnSeat: 3,
+        status: "active",
+        yourTurn: false,
+        invitedByYou: true,
+        winnerSeat: null,
+        ...extra,
+      });
+      check(
+        summaryStatus(summary({}) as never) === "Waiting on them",
+        "a row whose turn belongs to somebody it cannot name says so plainly rather than guessing"
+      );
+      check(
+        summaryStatus(summary({ turnSeat: 1 }) as never) === "Bo's turn",
+        "…and names the player when the row's opponent is the one holding the table up",
+        summaryStatus(summary({ turnSeat: 1 }) as never)
+      );
+      check(
+        summaryStatus(summary({ yourTurn: true }) as never) === "Your turn" &&
+          summaryStatus(summary({ status: "invited" }) as never) === "Awaiting a reply",
+        "…with your own turn and a party invite that is waiting on several replies covered too"
+      );
+      check(
+        summaryTurnName(summary({}) as never) === null &&
+          summaryTurnName(summary({ turnSeat: 1 }) as never) === "Bo",
+        "the name is only offered when the row actually knows it"
+      );
+    }
+
+    /* ── the card the two of you read ────────────────────────────────────── */
+    {
+      const message = {
+        id: "m-party",
+        type: "game",
+        content: null,
+        metadata: { game: { id: "g-party", kind: "uno", label: "UNO", icon: "🌈" } },
+      };
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const real = g.fetch;
+      g.fetch = (async () => json({ game: table() })) as unknown as typeof fetch;
+      const { host } = await render(
+        el(QueryClientProvider, { client }, el(GameCard, { message, mine: false }))
+      );
+      await until(() => (host.textContent ?? "").includes("turn"));
+      const text = host.textContent ?? "";
+      check(
+        text.includes("vs Dee +2") && text.includes("Dee's turn"),
+        "the chat card says which of the four is holding the table up, and that there are four",
+        text
+      );
+      check(
+        !text.includes("vs Ada") && !text.includes("Bo's turn"),
+        "…and never prints the old lie: the lowest seat as 'the opponent', or seat 1 as the one on turn"
+      );
+      g.fetch = real;
+    }
+
+    /* ── the arrow turns the way the seats run ───────────────────────────── */
+    // The direction glyph and the sentence beside it have to agree with the
+    // RING, and the ring is drawn viewer-relative: you at the bottom, the next
+    // seat in play order on your right. The old arrow was the same clockwise
+    // glyph for both directions — pointing one way while the words under it
+    // said the other.
+    {
+      const { UnoBoard } = await import("../components/games/UnoBoard");
+      const { uno } = await import("../lib/games/uno");
+      const { unoFromState } = await import("../components/games/game-ui");
+      for (const dir of [1, -1] as const) {
+        const state = { ...uno.initialState(99), dir };
+        const game = unoFromState(uno.redact!(state as never, 0 as never) as unknown as Record<string, unknown>)!;
+        const { host } = await render(
+          el(UnoBoard, {
+            game,
+            yourSeat: 0,
+            players,
+            turnSeat: 0,
+            playable: true,
+            size: "full",
+            onMove: () => {},
+          })
+        );
+        const nextSeat = (0 + dir + 4) % 4;
+        const place = [...host.querySelectorAll("[data-testid='uno-seat']")].find(
+          (s) => s.getAttribute("data-seat") === String(nextSeat)
+        )?.getAttribute("data-place");
+        const direction = host.querySelector("[data-testid='uno-direction']");
+        const glyph = direction?.querySelector(".uno-arrow")?.textContent ?? "";
+        check(
+          place === (dir === 1 ? "right" : "left") &&
+            glyph === (dir === 1 ? "↺" : "↻") &&
+            (direction?.textContent ?? "").includes(dir === 1 ? "play right" : "play left"),
+          `dir ${dir}: the next seat is drawn ${dir === 1 ? "right" : "left"} of you, the arrow points that way round the ring, and the words say so`,
+          `next=seat ${nextSeat} at ${place}, glyph ${glyph}`
+        );
+      }
+    }
+
+    /* ── the picker: seats - 1 opponents, in ONE request ─────────────────── */
+    {
+      const chats = players.map((p) => ({
+        id: `c-${p.username}`,
+        type: "direct",
+        peer: { id: p.userId, name: p.name, displayName: null, username: p.username, image: null },
+      }));
+      const posted: Record<string, unknown>[] = [];
+      const real = g.fetch;
+      const starts: string[] = [];
+      g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/chats") return json(chats);
+        if (url === "/api/games") {
+          posted.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return json({ game: { id: "g-new" }, message: { id: "m-new" }, chatId: "c-new", existed: false });
+        }
+        return json({});
+      }) as unknown as typeof fetch;
+
+      const open = async (kind: string) => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+        const { host } = await render(
+          el(
+            QueryClientProvider,
+            { client: queryClient },
+            el(NewGameBody, { kind, onClose: () => {}, onStarted: (id: string) => starts.push(id) })
+          )
+        );
+        await until(() => host.querySelectorAll("[data-testid='hub-opponent']").length === 4);
+        const rows = [...host.querySelectorAll("[data-testid='hub-opponent']")] as HTMLElement[];
+        const click = async (selector: string, index = 0) => {
+          await act(async () => {
+            const target =
+              index === 0 && selector.startsWith("[")
+                ? host.querySelector(selector)
+                : [...host.querySelectorAll(selector)][index];
+            target?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+          });
+          await flush();
+        };
+        return {
+          host,
+          rows,
+          click,
+          start: () => host.querySelector("[data-testid='hub-start-party']") as HTMLButtonElement | null,
+          count: () => host.querySelector("[data-testid='hub-seat-count']")?.textContent ?? "",
+          rowText: (i: number) => rows[i]?.textContent ?? "",
+        };
+      };
+
+      const party = await open("uno");
+      check(
+        party.rows.length === 4 &&
+          party.count().includes("0/3") &&
+          (party.start()?.disabled ?? false) === true &&
+          (party.host.textContent ?? "").includes("Pick 3 players"),
+        "a four-chair kind asks for THREE opponents, starts disabled, and says how many are left",
+        party.count()
+      );
+      check(
+        party.rows.every((row) => /Add$/.test(row.textContent ?? "")) &&
+          !(party.host.textContent ?? "").includes("Challenge →"),
+        "…and its rows toggle a seat — they do not offer to send anything, because tapping one sends nothing yet"
+      );
+      await party.click("[data-testid='hub-opponent']", 0);
+      await party.click("[data-testid='hub-opponent']", 1);
+      check(
+        party.count().includes("2/3") && (party.start()?.disabled ?? false) === true,
+        "two of three is still not a table: the button stays shut",
+        party.count()
+      );
+      await party.click("[data-testid='hub-opponent']", 2);
+      check(
+        party.count().includes("3/3") &&
+          (party.start()?.disabled ?? false) === false &&
+          (party.start()?.textContent ?? "").includes("3 in") &&
+          /✓ In/.test(party.rowText(0)) &&
+          /Table full/.test(party.rowText(3)),
+        "…a full table opens the button, counts the three seats in it, and shows the fourth row that it is out",
+        party.start()?.textContent ?? ""
+      );
+      await party.click("[data-testid='hub-start-party']");
+      await until(() => posted.length === 1, 40);
+      check(
+        posted.length === 1 &&
+          JSON.stringify(posted[0]?.opponentIds) === JSON.stringify(["u-ada", "u-bo", "u-cy"]) &&
+          posted[0]?.kind === "uno",
+        "starting a party sends ONE request naming all three opponents — seats - 1 ids, in tap order",
+        JSON.stringify(posted[0])
+      );
+      check(
+        posted[0]?.opponentId === undefined,
+        "…and no single-opponent field rides along, because the server counts chairs against the list it gets"
+      );
+
+      const two = await open("uno2");
+      check(
+        !two.host.querySelector("[data-testid='hub-start-party']") &&
+          !two.host.querySelector("[data-testid='hub-seat-count']") &&
+          (two.host.textContent ?? "").includes("Pick someone") &&
+          /Challenge →$/.test(two.rowText(0)),
+        "the duel has no table to fill: one tap offers the challenge and sends it, exactly as before",
+        two.rowText(0)
+      );
+      await two.click("[data-testid='hub-opponent']", 1);
+      await until(() => posted.length === 2, 40);
+      check(
+        posted.length === 2 &&
+          posted[1]?.opponentId === "u-bo" &&
+          posted[1]?.kind === "uno2" &&
+          posted[1]?.opponentIds === undefined,
+        "…sending the duel's own wire shape: one opponentId, no list",
+        JSON.stringify(posted[1])
+      );
+      g.fetch = real;
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

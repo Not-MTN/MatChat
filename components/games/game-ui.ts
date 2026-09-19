@@ -433,10 +433,84 @@ export function playerName(view: GameView, seat: number | null): string {
   });
 }
 
-/** The opponent of the viewer (or null-safe fallbacks when seats are unknown). */
+/**
+ * The one other player in a DUEL. This is deliberately not "the opponent of a
+ * game": a four-seat table has three, and picking seat 0 or 1 to represent them
+ * was a bug — the card called the wrong person the opponent, and told you it
+ * was their turn when the seat on turn was somebody else entirely.
+ *
+ *   named by the turn   → `playerName(view, view.turnSeat)`
+ *   named as the winner → `playerName(view, view.winnerSeat)`
+ *   the whole table     → `versusLine(view)`
+ */
 export function opponentName(view: GameView): string {
   const me = view.yourSeat;
   return playerName(view, me === null ? null : me === 0 ? 1 : 0);
+}
+
+/** Everybody but the viewer, lowest seat first — the order play moves in. */
+export function otherPlayers(view: GameView) {
+  return view.players
+    .filter((player) => player.seat !== view.yourSeat)
+    .sort((a, b) => a.seat - b.seat);
+}
+
+/** True when this session has more than one other player. */
+export function isParty(view: GameView): boolean {
+  return otherPlayers(view).length > 1;
+}
+
+/**
+ * "vs Mira" at two seats, "vs Mira +2" at four — the one line a surface needs
+ * to say who this game is against without pretending there is only one of
+ * them. A party table names the player whose turn it is when it can: the row
+ * is read while waiting, and the person you are waiting FOR is the useful name.
+ */
+export function versusLine(view: GameView): string {
+  const others = otherPlayers(view);
+  if (others.length === 0) return "";
+  if (others.length === 1) return `vs ${playerName(view, others[0]!.seat)}`;
+  const onTurn = others.find((player) => player.seat === view.turnSeat) ?? others[0]!;
+  return `vs ${playerName(view, onTurn.seat)} +${others.length - 1}`;
+}
+
+/**
+ * A summary's representative opponent, named — the ONE other player a hub row
+ * can name at all (a summary carries one of them; `playerCount` says how many
+ * there really are). "Unknown" is a deleted account, not an absent one.
+ */
+export function summaryOpponentName(summary: SummaryNames): string {
+  return summary.opponent
+    ? userLabel({
+        name: summary.opponent.name,
+        displayName: summary.opponent.displayName,
+        username: summary.opponent.username,
+      })
+    : "Unknown";
+}
+
+/** The subsets of a summary these three helpers read. */
+type SummaryNames = {
+  opponent: { seat: number; name: string | null; displayName: string | null; username: string } | null;
+  playerCount: number;
+  yourSeat: number;
+  turnSeat: number | null;
+};
+
+/** "vs Mira" at two seats, "vs Mira +2" at four — for a row with no state. */
+export function summaryVersus(summary: SummaryNames): string {
+  const more = Math.max(0, summary.playerCount - 2);
+  return more > 0 ? `vs ${summaryOpponentName(summary)} +${more}` : `vs ${summaryOpponentName(summary)}`;
+}
+
+/** Who the summary is waiting on, when the row's one opponent IS that player. */
+export function summaryTurnName(summary: SummaryNames): string | null {
+  if (summary.turnSeat === null) return null;
+  if (summary.turnSeat === summary.yourSeat) return "you";
+  if (summary.opponent && summary.opponent.seat === summary.turnSeat) {
+    return summaryOpponentName(summary);
+  }
+  return null;
 }
 
 /** The one status sentence for a full view: whose turn, who won, what died. */
@@ -445,17 +519,27 @@ export function statusLine(view: GameView): string {
   const other = opponentName(view);
   switch (view.status) {
     case "invited":
-      return view.createdBySeat === me
-        ? `Waiting for ${other} to accept…`
-        : `${playerName(view, view.createdBySeat)} invited you`;
+      if (view.createdBySeat !== me) return `${playerName(view, view.createdBySeat)} invited you`;
+      // A party invite goes to several people in ONE group card, and the game
+      // opens when the first of them answers — so "waiting for Mira" would be
+      // a promise about a specific person that the table does not make.
+      return isParty(view) ? "Waiting for someone to accept…" : `Waiting for ${other} to accept…`;
     case "active":
-      return view.turnSeat === me ? "Your turn" : `${other}'s turn`;
+      // The seat that is really on turn, not "the other player": at four seats
+      // those are different people, and naming the wrong one is worse than
+      // saying nothing.
+      if (view.turnSeat === me) return "Your turn";
+      return view.turnSeat === null ? "Waiting…" : `${playerName(view, view.turnSeat)}'s turn`;
     case "finished": {
       const resigned = resultReason(view) === "resign";
       if (view.winnerSeat === null) return "Draw";
       const iWon = view.winnerSeat === me;
-      if (resigned) return iWon ? `${other} resigned` : "You resigned";
-      return iWon ? "You won 🎉" : `${other} won`;
+      const won = playerName(view, view.winnerSeat);
+      if (iWon) return resigned && view.players.length <= 2 ? `${other} resigned` : "You won 🎉";
+      // A concession records the WINNER, not the conceder. At two seats those
+      // are the same fact; at four, "You resigned" would be a lie whenever
+      // somebody else walked out, so the party game names the winner instead.
+      return resigned && view.players.length <= 2 ? "You resigned" : `${won} won${resigned ? " — conceded" : ""}`;
     }
     case "declined":
       return "Invite declined";
@@ -472,9 +556,12 @@ export function statusLine(view: GameView): string {
 export function summaryStatus(s: GameSummary): string {
   switch (s.status) {
     case "invited":
-      return s.invitedByYou ? "Awaiting reply" : "New invite";
-    case "active":
-      return s.yourTurn ? "Your turn" : "Waiting on them";
+      return s.invitedByYou ? (s.playerCount > 2 ? "Awaiting a reply" : "Awaiting reply") : "New invite";
+    case "active": {
+      if (s.yourTurn) return "Your turn";
+      const waitingOn = summaryTurnName(s);
+      return waitingOn && waitingOn !== "you" ? `${waitingOn}'s turn` : "Waiting on them";
+    }
     case "finished":
       return s.winnerSeat === null ? "Draw" : s.winnerSeat === s.yourSeat ? "Won" : "Lost";
     case "declined":

@@ -549,6 +549,31 @@ dispatcher branch — with no migration, no route, no schema change, and not one
   `engineFor(kind).seats`, not from a list of kind names: a new 1v1 kind appears
   there without an edit, and a menu item that would always be refused never
   ships.
+- **A four-chair table is described by four chairs.** The felt was never the
+  problem — one board draws both tables and §67 walks the ring for each of the
+  four seats — but every surface AROUND it was written for a duel, and a party
+  table showed it: a hub row said "vs Mira" (one of three opponents, and the
+  player on turn was as likely to be somebody else), the status line announced
+  "Mira's turn" whenever anybody but the viewer was up, a concession by a third
+  player read "You resigned", a party invite you sent claimed to be waiting on
+  one person, and the picker asked for its opponents by index
+  (`start(selected[seats - 2])` — the last of the list it had just built, passed
+  as an argument). The summary now carries `playerCount` and `turnSeat` —
+  resolved through the fan-out that already resolves the winner, because the
+  representative opponent is not always the seat the state points at — and the
+  surfaces name the seat on turn, count the table in the row ("vs Mira +2"), say
+  "waiting for someone to accept" on a party invite (the game opens when the
+  FIRST of them answers, which is a promise about nobody in particular), and ask
+  for exactly `seats - 1` opponents in ONE `opponentIds` request, showing which
+  rows are chosen and how many are still missing. §61 pins the summary fields
+  against real rows, including a turn pointer moved to seat 2 by hand — the case
+  the old single-join mapping reported as seat 1 — and §69 renders the real card,
+  the real rows and the real picker at both sizes.
+- **The arrow points the way the seats run.** The direction glyph was the same
+  clockwise arrow for both directions and contradicted the sentence beside it:
+  the ring is drawn viewer-relative (you at the bottom, the next seat in play
+  order on your right), so `dir: 1` runs anticlockwise on screen. §69 asserts the
+  glyph, the words, and the seat the ring puts next, together.
 - **Cost, measured.** A long round of four-player UNO — nearly two hundred
   moves, every one replayed byte-for-byte — measures a few kilobytes of jsonb
   against the engine's 64 KB ceiling (§61 prints the worst of sixty playouts).

@@ -5,7 +5,7 @@ import { ArrowBack, Spinner } from "@/components/chat/icons";
 import { engineFor, kindIcon, kindLabel } from "@/lib/games";
 import { useGame } from "@/lib/games/client";
 import { GameBoard } from "./GameBoard";
-import { opponentName, statusLine, useGameActions } from "./game-ui";
+import { statusLine, useGameActions, versusLine } from "./game-ui";
 
 /**
  * One game, full size — the sheet the hub opens.
@@ -108,7 +108,7 @@ export function GameBoardSurface({
               <span className="truncate">{view ? kindLabel(view.kind) : "Game"}</span>
             </h1>
             <p className={`truncate text-[11px] ${t.sub}`}>
-              {view ? `vs ${opponentName(view)}` : "Loading…"}
+              {view ? versusLine(view) : "Loading…"}
             </p>
           </div>
           {view && (

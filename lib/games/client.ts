@@ -69,12 +69,27 @@ export type GameSummary = {
   kind: string;
   status: GameStatus;
   moveCount: number;
-  yourSeat: Seat;
   yourTurn: boolean;
   invitedByYou: boolean;
   winnerSeat: Seat | null;
   chatId: string;
-  opponent: Omit<GamePlayerInfo, "seat"> | null;
+  /**
+   * The seat the viewer is on this session — 0-3, not just 0/1: a party table
+   * seats four, which is exactly why the summary also carries a count.
+   */
+  yourSeat: Seat;
+  /** How many seats the session has: 2 for a duel, 4 for a party table. */
+  playerCount: number;
+  /** Whose turn it is, AS A SEAT. Null when nobody's (invite, finished). */
+  turnSeat: Seat | null;
+  /** The seat that created the session (the viewer's, on an invite they sent). */
+  inviterSeat: Seat | null;
+  /**
+   * ONE other player, representative rather than exclusive: a four-seat table
+   * has three opponents and a summary row names the first of them (the lowest
+   * other seat, deterministic). `playerCount` is what says there are more.
+   */
+  opponent: (Omit<GamePlayerInfo, "seat"> & { seat: Seat }) | null;
   expiresAt: string | null;
   createdAt: string;
   updatedAt: string;

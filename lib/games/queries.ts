@@ -109,8 +109,18 @@ export type GameSummary = {
   invitedByYou: boolean;
   winnerSeat: Seat | null;
   chatId: string;
-  /** Null when the opponent's account was deleted (the row survives for you). */
-  opponent: Omit<GamePlayerInfo, "seat"> | null;
+  /** How many chairs the session has: 2 for a duel, 4 for a party table. */
+  playerCount: number;
+  /** Whose turn it is, AS A SEAT. Null when nobody's (invite, finished). */
+  turnSeat: Seat | null;
+  /** The seat that created the session (the viewer's, on an invite they sent). */
+  inviterSeat: Seat | null;
+  /**
+   * The representative other player — the lowest other seat at a four-seat
+   * table. Null when the opponent's account was deleted (the row survives for
+   * you). `playerCount` is what says there are more opponents than this one.
+   */
+  opponent: (Omit<GamePlayerInfo, "seat"> & { seat: Seat }) | null;
   expiresAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1043,7 +1053,7 @@ async function listGamesForUser(
   // viewer.
   type OppInfo = {
     userId: string;
-    seat: number;
+    seat: Seat;
     name: string | null;
     displayName: string | null;
     username: string;
@@ -1055,7 +1065,7 @@ async function listGamesForUser(
     if (row.oppUserId && row.oppSeat !== null) {
       entry.opponents.push({
         userId: row.oppUserId,
-        seat: row.oppSeat,
+        seat: row.oppSeat as Seat,
         name: row.oppName ?? null,
         displayName: row.oppDisplayName ?? null,
         username: row.oppUsername ?? "",
@@ -1074,8 +1084,23 @@ async function listGamesForUser(
         ? mySeat
         : ((opponents.find((o) => o.userId === base.winnerUserId)?.seat ?? null) as Seat | null)
       : null;
+    // One other player stands for the row. It is the lowest other seat —
+    // deterministic, and the same face every time you look at the game — EXCEPT
+    // on an invite that came to you, where it is the INVITER: the row's one
+    // sentence is "Mira invited you", and that has to name Mira.
+    const inviterSeat: Seat | null = base.createdBy === userId ? mySeat : null;
     const representative = opponents.length
-      ? opponents.reduce((best, o) => (o.seat < best.seat ? o : best))
+      ? (base.status === "invited" && inviterSeat === null
+          ? opponents.find((o) => o.userId === base.createdBy)
+          : undefined) ?? opponents.reduce((best, o) => (o.seat < best.seat ? o : best))
+      : null;
+    // The seat on turn, resolved through the fan-out like the winner is: it is
+    // not always the representative opponent (the lowest seat), so reading it
+    // off that one row would name a bystander.
+    const turnSeat: Seat | null = base.turnUserId
+      ? base.turnUserId === userId
+        ? mySeat
+        : (opponents.find((o) => o.userId === base.turnUserId)?.seat ?? null)
       : null;
     out.push({
       id: base.id,
@@ -1087,6 +1112,13 @@ async function listGamesForUser(
       invitedByYou: base.createdBy === userId,
       winnerSeat,
       chatId: base.chatId,
+      // How many chairs the session has, and whose it is: a four-seat table
+      // has three opponents, and a row that says "vs Mira" about it is only
+      // telling a third of the truth.
+      playerCount: opponents.length + 1,
+      turnSeat,
+      /** Whose idea it was — the seat to thank or blame. */
+      inviterSeat: inviterSeat ?? (opponents.find((o) => o.userId === base.createdBy)?.seat ?? null),
       opponent: representative,
       expiresAt: iso(base.expiresAt),
       createdAt: iso(base.createdAt) ?? "",

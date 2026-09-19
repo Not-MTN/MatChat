@@ -329,8 +329,16 @@ export function UnoBoard({
             </div>
 
             <div className="uno-direction" data-testid="uno-direction" data-dir={game.dir}>
-              <span aria-hidden className={game.dir === -1 ? "uno-arrow uno-arrow-back" : "uno-arrow"}>
-                ↻
+              {/*
+                The glyph has to agree with the seat ring, not with a table seen
+                from above. You are at the bottom and the next seat in play order
+                is drawn on your RIGHT, so `dir: 1` runs bottom → right → top →
+                left: anticlockwise as this board is painted. The old arrow was
+                ↻ for both directions, which pointed one way while the sentence
+                underneath said the other.
+              */}
+              <span aria-hidden className={game.dir === 1 ? "uno-arrow uno-arrow-back" : "uno-arrow"}>
+                {game.dir === 1 ? "↺" : "↻"}
               </span>
               <small>{seats === 2 ? "two seats" : game.dir === 1 ? "play right" : "play left"}</small>
             </div>

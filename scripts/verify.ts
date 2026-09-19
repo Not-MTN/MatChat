@@ -17285,6 +17285,7 @@ async function main() {
       respondToGame,
       applyGameMove,
       gameViewForUser,
+      listMyGames,
       resignGame,
       rematchGame,
     } = await import("../lib/games/queries");
@@ -17873,6 +17874,74 @@ async function main() {
         (await gameViewForUser(db, table.view.id, outsider.id)) === null,
         "a fifth person gets the same 404 as a stranger — membership is still the only authorization"
       );
+
+      // A LIST ROW ABOUT A FOUR-CHAIR TABLE. The summary carries one `opponent`
+      // because a row names one face, and the fan-out behind it sees every seat
+      // — so the two facts a row cannot read off that one opponent have to be
+      // resolved through the fan-out: how many chairs there are, and whose turn
+      // it is. Reading the turn off the representative named a bystander
+      // whenever the state pointed at any other seat, which at four chairs is
+      // three times out of four.
+      {
+        const summaries = await listMyGames(db, pa.id);
+        const row = summaries.find((g) => g.id === table.view.id);
+        check(
+          row?.playerCount === 4 && row?.opponent?.seat === 1,
+          "a party row says it seats four and still names ONE opponent — the lowest seat, the same face every time",
+          `count=${row?.playerCount} seat=${row?.opponent?.seat}`
+        );
+        const view = await gameViewForUser(db, table.view.id, pa.id);
+        check(
+          row?.turnSeat === view?.turnSeat && view?.turnSeat !== null,
+          "…and whose turn it is travels as a SEAT, saying the same thing the board says",
+          `row=${row?.turnSeat} view=${view?.turnSeat}`
+        );
+
+        // The pointer is moved by hand to a seat that is NOT the representative:
+        // seat 1 is the named opponent, seat 2 is on turn. A summary that read
+        // the turn off the one opponent it joined would report seat 1 here.
+        await db.update(schema.games).set({ turnUserId: pc.id }).where(eq(schema.games.id, table.view.id));
+        const moved = (await listMyGames(db, pa.id)).find((g) => g.id === table.view.id);
+        check(
+          moved?.turnSeat === 2 && moved?.opponent?.seat === 1,
+          "with seat 2 on turn and seat 1 as the named opponent the row says seat 2 — the bug the fan-out fix exists for",
+          `turnSeat=${moved?.turnSeat} rep=${moved?.opponent?.seat}`
+        );
+        const theirs = (await listMyGames(db, pb.id)).find((g) => g.id === table.view.id);
+        check(
+          theirs?.playerCount === 4 && theirs?.yourSeat === 1 && theirs?.opponent?.seat === 0,
+          "every seat of the table gets its own row, with its own seat number and its own representative opponent"
+        );
+
+        // The inviter is always seat 0 (the challenge writes it), so an invite
+        // that came to you is represented by the person who sent it — and the
+        // row can say "Cy invited you" and mean it.
+        const invited = await createGameChallenge(db, {
+          challengerId: pc.id,
+          opponentIds: [pa.id, pb.id, pd.id],
+          kind: "uno",
+        });
+        if (!invited.ok) throw new Error("harness: party invite refused");
+        const invitedView = await gameViewForUser(db, invited.view.id, pa.id);
+        const received = (await listMyGames(db, pa.id)).find((g) => g.id === invited.view.id);
+        check(
+          received?.status === "invited" &&
+            received?.inviterSeat === invitedView?.createdBySeat &&
+            received?.opponent?.seat === invitedView?.createdBySeat,
+          "an invite you RECEIVED is represented by its SENDER, so the row can say who invited you and be right",
+          `inviter=${received?.inviterSeat} rep=${received?.opponent?.seat}`
+        );
+        check(
+          received?.playerCount === 4 && received?.turnSeat === null,
+          "…and an invite names four chairs with nobody on turn — there is no turn until somebody accepts"
+        );
+        const sent = (await listMyGames(db, pc.id)).find((g) => g.id === invited.view.id);
+        check(
+          sent?.inviterSeat === sent?.yourSeat && sent?.opponent?.seat === 1,
+          "…while the row of the person who SENT it is anchored to the lowest seat, not to themselves"
+        );
+        await respondToGame(db, invited.view.id, pd.id, "decline");
+      }
 
       // Infrastructure the engine knows nothing about still works.
       const conceded = await resignGame(db, duel.view.id, pb.id);
@@ -18514,9 +18583,17 @@ async function main() {
       await respondToGame(db, duel.view.id, pb.id, "accept");
       const [storedRow] = await db.select({ state: schema.games.state }).from(schema.games).where(eq(schema.games.id, duel.view.id));
       const stored = storedRow?.state as unknown as B;
+      // The opening roll happens AT ACCEPT, and it is the engine's own first
+      // roll for the seed the row stores: two dice, or FOUR when they match —
+      // "length === 2" was a one-in-six flake, because a double is a real
+      // result and both of its pairs are played.
       check(
-        stored.dice.length === 2 && stored.turn === 0 && stored.seed !== null,
-        "accepting the challenge starts the game WITH the dice already thrown for seat 0 — nobody has to tap Roll"
+        stored.seed !== null &&
+          stored.turn === 0 &&
+          stored.rolls === 1 &&
+          JSON.stringify(stored.dice) === JSON.stringify(rollDice(stored.seed, 0)),
+        "accepting the challenge starts the game WITH the dice already thrown for seat 0 — nobody has to tap Roll",
+        `dice=${stored.dice?.join()} of seed ${stored.seed}`
       );
       const mine = await gameViewForUser(db, duel.view.id, pa.id);
       const theirs = await gameViewForUser(db, duel.view.id, pb.id);

@@ -19,6 +19,7 @@ import { useChats } from "@/lib/chat-queries";
 import { useQueryClient } from "@tanstack/react-query";
 import { GameBoardSurface } from "./GameBoardSurface";
 import { GameCardSkeleton, GameSpinner, LivePulse, StatTile } from "./GameChrome";
+import { summaryOpponentName, summaryTurnName, summaryVersus } from "./game-ui";
 
 /**
  * The game library — the dedicated home for every game.
@@ -417,13 +418,7 @@ function Section({
 /* ── Rows ───────────────────────────────────────────────────────────── */
 
 function Row({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
-  const opp = game.opponent
-    ? userLabel({
-        name: game.opponent.name,
-        displayName: game.opponent.displayName,
-        username: game.opponent.username,
-      })
-    : "Unknown";
+  const versus = summaryVersus(game);
   const resultTag = finishTag(game);
   return (
     <button
@@ -439,7 +434,7 @@ function Row({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
           <span className="truncate text-[14px] font-bold text-white">
             {kindLabel(game.kind)}
           </span>
-          <span className="truncate text-[12px] text-white/50">vs {opp}</span>
+          <span className="truncate text-[12px] text-white/50">{versus}</span>
         </span>
         <span className="block truncate text-[12px] text-white/60">
           {rowSub(game)}
@@ -451,13 +446,7 @@ function Row({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
 }
 
 function HotRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
-  const opp = game.opponent
-    ? userLabel({
-        name: game.opponent.name,
-        displayName: game.opponent.displayName,
-        username: game.opponent.username,
-      })
-    : "Unknown";
+  const versus = summaryVersus(game);
   return (
     <button
       type="button"
@@ -477,7 +466,7 @@ function HotRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
           <LivePulse />
         </span>
         <span className="block truncate text-[12px] text-white/70">
-          {kindLabel(game.kind)} · vs {opp}
+          {kindLabel(game.kind)} · {versus}
         </span>
       </span>
       <span className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white group-hover:bg-white/20">
@@ -503,13 +492,14 @@ function HotRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
  */
 function InviteRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
   const respond = useGameRespond();
-  const opp = game.opponent
-    ? userLabel({
-        name: game.opponent.name,
-        displayName: game.opponent.displayName,
-        username: game.opponent.username,
-      })
-    : "Someone";
+  // The PLAIN name: this string heads a sentence about a person ("Mira invited
+  // you"), so the table size stays in the versus line and the subtitle.
+  const opp = summaryOpponentName(game);
+  // A party invite is sent to several people at once, and the game starts when
+  // they have ALL answered — "Waiting on Mira" was only ever a third of the
+  // truth. A received invite still names its sender: the query picks the
+  // inviter, not the lowest seat, as the representative on an invited game.
+  const party = game.playerCount > 2;
   const fromThem = !game.invitedByYou;
   const cancel = () => {
     respond.mutate(
@@ -537,10 +527,16 @@ function InviteRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) 
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[14px] font-bold text-amber-100">
-            {fromThem ? `${opp} invited you` : `Waiting on ${opp}`}
+            {fromThem
+              ? `${opp} invited you`
+              : party
+                ? `Invite sent to ${game.playerCount - 1} players`
+                : `Waiting on ${opp}`}
           </span>
           <span className="block truncate text-[12px] text-amber-100/70">
-            {kindLabel(game.kind)} · {fromThem ? "Tap to answer" : "Invite sent"}
+            {kindLabel(game.kind)}
+            {party ? ` · ${game.playerCount} players` : ""} ·{" "}
+            {fromThem ? "Tap to answer" : party ? "Waiting for replies" : "Invite sent"}
           </span>
         </span>
         {fromThem && (
@@ -587,7 +583,13 @@ function finishTag(g: GameSummary): React.ReactNode {
 
 function rowSub(g: GameSummary): string {
   if (g.status === "invited") return g.invitedByYou ? "Invite sent" : "Invited you";
-  if (g.status === "active") return g.yourTurn ? "Your move" : "Their turn";
+  if (g.status === "active") {
+    if (g.yourTurn) return "Your move";
+    // At four seats "Their turn" is ambiguous — say whose, when the row's
+    // opponent is the one holding the table up.
+    const waiting = summaryTurnName(g);
+    return waiting && waiting !== "you" ? `Waiting on ${waiting}` : "Their turn";
+  }
   if (g.winnerSeat === null) return "Draw";
   return g.winnerSeat === g.yourSeat ? "You won" : "You lost";
 }
@@ -622,7 +624,14 @@ function NewGameModal({
   );
 }
 
-function NewGameBody({
+/**
+ * The opponent picker, and the ONE place a four-seat kind is started from.
+ *
+ * Exported for the harness: what this sends (one id per chair, in a single
+ * `opponentIds` request) is worth a real render rather than a regex over this
+ * file — the seat count decides both the list and the wire shape.
+ */
+export function NewGameBody({
   kind,
   onClose,
   onStarted,
@@ -662,11 +671,28 @@ function NewGameBody({
   const seats = engineFor(kind)?.seats ?? 2;
   const party = seats > 2;
 
-  const start = async (opponentId: string) => {
-    const opponentIds = party ? [...selected, opponentId].filter((id, i, all) => all.indexOf(id) === i) : [];
-    if (party && opponentIds.length !== seats - 1) { toast(`Choose ${seats - 1} players for ${kindLabel(kind)}.`); return; }
+  /**
+   * Send ONE challenge to the WHOLE table: `opponentIds` is every opponent the
+   * game needs (one for a duel, `seats - 1` for a party), and the wire shape is
+   * chosen here from the seat count.
+   *
+   * This used to take a single id and, for a party, glue it back onto the
+   * selection — leaving the caller to reach into the list it had just built
+   * (`start(selected[seats - 2])`) purely to satisfy the argument. Reading
+   * `seats - 2` as an index looked like an off-by-one in the seat count, and it
+   * was only harmless because the button is disabled until the selection is
+   * exactly full.
+   */
+  const start = async (opponentIds: string[]) => {
+    const ids = Array.from(new Set(opponentIds));
+    if (ids.length !== seats - 1) {
+      toast(`Choose ${seats - 1} ${seats - 1 === 1 ? "player" : "players"} for ${kindLabel(kind)}.`);
+      return;
+    }
     try {
-      const res = await challenge.mutateAsync(party ? { opponentIds, kind } : { opponentId, kind });
+      const res = await challenge.mutateAsync(
+        party ? { opponentIds: ids, kind } : { opponentId: ids[0]!, kind }
+      );
       toast.success("Challenge sent!");
       window.dispatchEvent(
         new CustomEvent("matchat:open-chat", { detail: { chatId: res.chatId } })
@@ -683,13 +709,19 @@ function NewGameBody({
         <span className="text-[28px]">{kindIcon(kind)}</span>
         <div className="min-w-0">
           <h2 className="text-[16px] font-bold text-ink">New {kindLabel(kind)} match</h2>
-          <p className="truncate text-[12px] text-mist">
-            Pick someone to play. They&apos;ll get an invite in your chat.
+          <p className="truncate text-[12px] text-mist" data-testid="hub-new-sub">
+            {party
+              ? `Pick ${seats - 1} players — they'll all get the invite in one group chat.`
+              : "Pick someone to play. They'll get an invite in your chat."}
           </p>
         </div>
       </div>
 
-      {party && <p className="text-center text-xs font-semibold text-accent">{selected.length}/{seats - 1} selected</p>}
+      {party && (
+        <p className="text-center text-xs font-semibold text-accent" data-testid="hub-seat-count">
+          {selected.length}/{seats - 1} selected
+        </p>
+      )}
 
       <input
         type="text"
@@ -722,10 +754,30 @@ function NewGameBody({
                   key={c.id}
                   type="button"
                   disabled={challenge.isPending}
-                  onClick={() => party ? setSelected((current) => current.includes(peer.id) ? current.filter((id) => id !== peer.id) : current.length < seats - 1 ? [...current, peer.id] : current) : start(peer.id)}
-                  className={`flex items-center gap-3 rounded-lg px-2 py-2 text-start transition-colors hover:bg-hover disabled:opacity-50 ${selected.includes(peer.id) ? "bg-accent/10" : ""}`}
+                  onClick={() =>
+                    party
+                      ? setSelected((current) =>
+                          current.includes(peer.id)
+                            ? current.filter((id) => id !== peer.id)
+                            : current.length < seats - 1
+                              ? [...current, peer.id]
+                              : current
+                        )
+                      : void start([peer.id])
+                  }
+                  aria-pressed={party ? selected.includes(peer.id) : undefined}
+                  data-testid="hub-opponent"
+                  data-selected={party ? selected.includes(peer.id) : undefined}
+                  data-full={party && !selected.includes(peer.id) && selected.length >= seats - 1 ? "" : undefined}
+                  className={`flex items-center gap-3 rounded-lg px-2 py-2 text-start transition-colors hover:bg-hover disabled:opacity-50 ${
+                    party && selected.includes(peer.id) ? "bg-accent/10 ring-1 ring-inset ring-accent/40" : ""
+                  }`}
                 >
-                  <span className="grid h-10 w-10 place-items-center rounded-full bg-inset text-[13px] font-bold uppercase text-mist">
+                  <span
+                    className={`grid h-10 w-10 place-items-center rounded-full text-[13px] font-bold uppercase ${
+                      party && selected.includes(peer.id) ? "bg-accent text-white" : "bg-inset text-mist"
+                    }`}
+                  >
                     {name.slice(0, 1)}
                   </span>
                   <span className="min-w-0 flex-1">
@@ -736,7 +788,28 @@ function NewGameBody({
                       @{peer.username}
                     </span>
                   </span>
-                  <span className="text-[12px] font-bold text-accent">Challenge →</span>
+                  {party ? (
+                    // A party row TOGGLES — it never sends. It used to read
+                    // "Challenge →", the same words the duel row uses to mean
+                    // "send it now", which promised a challenge on every tap.
+                    <span
+                      className={`shrink-0 text-[12px] font-bold ${
+                        selected.includes(peer.id)
+                          ? "text-accent"
+                          : selected.length >= seats - 1
+                            ? "text-mist"
+                            : "text-accent"
+                      }`}
+                    >
+                      {selected.includes(peer.id)
+                        ? "✓ In"
+                        : selected.length >= seats - 1
+                          ? "Table full"
+                          : "Add"}
+                    </span>
+                  ) : (
+                    <span className="shrink-0 text-[12px] font-bold text-accent">Challenge →</span>
+                  )}
                 </button>
               );
             })}
@@ -748,10 +821,15 @@ function NewGameBody({
         <button
           type="button"
           disabled={selected.length !== seats - 1 || challenge.isPending}
-          onClick={() => void start(selected[seats - 2])}
+          onClick={() => void start(selected)}
+          data-testid="hub-start-party"
           className="mt-2 rounded-lg bg-accent px-3 py-2 text-[13px] font-semibold text-white disabled:opacity-40"
         >
-          {challenge.isPending ? "Creating match…" : `Start ${kindLabel(kind)}`}
+          {challenge.isPending
+            ? "Creating match…"
+            : selected.length === seats - 1
+              ? `Start ${kindLabel(kind)} · ${selected.length} in`
+              : `Start ${kindLabel(kind)} · pick ${seats - 1 - selected.length} more`}
         </button>
       )}
 

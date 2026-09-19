@@ -65,7 +65,8 @@ export type GameKind =
   | "hokm2"
   | "chess"
   | "uno"
-  | "uno2";
+  | "uno2"
+  | "backgammon";
 
 /** Lifecycle of a session. Every arrow is one conditional UPDATE (CAS). */
 export type GameStatus =

@@ -10,6 +10,11 @@ import { CONNECT4_CELLS } from "@/lib/games/connect4";
 import type { EightBallMove } from "@/lib/games/eightball";
 import type { HandRecord, Hokm2Move, HokmCard, HokmMove } from "@/lib/games/hokm";
 import { isUnoCard, type UnoCard, type UnoEvent, type UnoMove } from "@/lib/games/uno";
+import {
+  BACKGAMMON_POINTS,
+  type BackgammonEvent,
+  type BackgammonMove,
+} from "@/lib/games/backgammon";
 import { GAME_STATE_VERSION, type Seat } from "@/lib/games/types";
 import {
   gameKeys,
@@ -349,6 +354,61 @@ export function unoFromState(state: Record<string, unknown>): UnoView | null {
 }
 
 /**
+ * The client-side read of a backgammon envelope. Malformed → null → no board,
+ * the same contract as every other reader here.
+ *
+ * Backgammon hides nothing but the future: the points, both bars, both
+ * bear-off counts, the dice on the table and the last event are all public, so
+ * this reader is closer to chess's than to UNO's. What it DOES do is hand the
+ * board the two facts it cannot derive from an array of signed counts without
+ * re-implementing geometry: how many checkers each seat has on the bar, and
+ * how many it has borne off (the win condition is one of those reaching
+ * fifteen, and the board should be able to say so without an engine call).
+ */
+export interface BackgammonView {
+  /** Twenty-four signed counts: positive is seat 0's, negative is seat 1's. */
+  points: number[];
+  bar: [number, number];
+  off: [number, number];
+  /** The dice still to be played this turn — four of them after a double. */
+  dice: number[];
+  turn: number;
+  /** Consecutive passes: the run that ends in the deadlock draw. */
+  passed: number;
+  lastEvent: BackgammonEvent | null;
+  result: { winner: number | null; reason?: string; points?: number[] } | null;
+}
+
+export function backgammonFromState(state: Record<string, unknown>): BackgammonView | null {
+  if (!state || typeof state !== "object") return null;
+  if ((state as { v?: unknown }).v !== GAME_STATE_VERSION) return null;
+  const points = (state as { points?: unknown }).points;
+  if (!Array.isArray(points) || points.length !== BACKGAMMON_POINTS) return null;
+  if (!points.every((count) => typeof count === "number" && Number.isInteger(count))) return null;
+  const bar = (state as { bar?: unknown }).bar;
+  const off = (state as { off?: unknown }).off;
+  if (!Array.isArray(bar) || bar.length !== 2 || !bar.every((count) => typeof count === "number")) return null;
+  if (!Array.isArray(off) || off.length !== 2 || !off.every((count) => typeof count === "number")) return null;
+  const dice = (state as { dice?: unknown }).dice;
+  if (!Array.isArray(dice) || !dice.every((die) => typeof die === "number" && die >= 1 && die <= 6)) return null;
+  const turn = (state as { turn?: unknown }).turn;
+  if (turn !== 0 && turn !== 1) return null;
+  return {
+    points: points as number[],
+    bar: bar as [number, number],
+    off: off as [number, number],
+    dice: dice as number[],
+    turn,
+    passed: typeof (state as { passed?: unknown }).passed === "number" ? ((state as { passed: number }).passed) : 0,
+    lastEvent:
+      (state as { lastEvent?: unknown }).lastEvent && typeof (state as { lastEvent: unknown }).lastEvent === "object"
+        ? ((state as { lastEvent: BackgammonEvent }).lastEvent)
+        : null,
+    result: (state as { result?: BackgammonView["result"] }).result ?? null,
+  };
+}
+
+/**
  * The envelope's own word for how the game ended ("line", "full", "resign").
  *
  * Read from `state.result` — part of EVERY state's envelope, whatever the kind
@@ -462,7 +522,7 @@ export function useGameActions(view: GameView | undefined) {
    * move to satisfy the second sent a body the chess engine's strict schema
    * refused. `slot` says where to remember it; the descriptor travels un-wrapped.
    */
-  const [pending, setPending] = useState<{ slot: "cell" | "column" | "chess" | "uno" | null; value: unknown } | null>(
+  const [pending, setPending] = useState<{ slot: "cell" | "column" | "chess" | "uno" | "backgammon" | null; value: unknown } | null>(
     null
   );
 
@@ -471,7 +531,7 @@ export function useGameActions(view: GameView | undefined) {
    * engine's own wire shape, and the engine's schema on the server is the only
    * validator — no field here is trusted to mean anything.
    */
-  const send = (descriptor: unknown, slot: "cell" | "column" | "chess" | "uno" | null = null) => {
+  const send = (descriptor: unknown, slot: "cell" | "column" | "chess" | "uno" | "backgammon" | null = null) => {
     if (!view || view.status !== "active" || pending !== null || move.isPending) return;
     if (view.yourSeat === null || view.turnSeat !== view.yourSeat) return;
     setPending({ slot, value: descriptor });
@@ -536,6 +596,13 @@ export function useGameActions(view: GameView | undefined) {
   const playHokm = (move: HokmMove | Hokm2Move) => send(move);
   /** UNO, either variant: likewise — `{action:"play", card, color?}` is the move. */
   const playUno = (move: UnoMove) => send(move, "uno");
+  /**
+   * Backgammon: a checker move (`{action:"play", from, die}`) or the pass a
+   * player with nothing to play has to make. The board never computes where a
+   * checker lands — the engine owns the geometry, so a destination the board
+   * painted and the destination the server used cannot disagree.
+   */
+  const playBackgammon = (move: BackgammonMove) => send(move, "backgammon");
 
   const answer = (action: "accept" | "decline") => {
     if (!view) return;
@@ -625,6 +692,7 @@ export function useGameActions(view: GameView | undefined) {
     playChess,
     playHokm,
     playUno,
+    playBackgammon,
     play,
     playColumn,
     playPool,

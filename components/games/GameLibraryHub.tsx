@@ -376,6 +376,10 @@ const KIND_META: Record<
     blurb: "UNO for two: same deck, same Wilds, and a Reverse that skips straight back to you.",
     glow: "bg-yellow-500",
   },
+  backgammon: {
+    blurb: "Race fifteen checkers home, hit what you can, and bear off before they do.",
+    glow: "bg-teal-600",
+  },
 };
 
 /* ── Section wrapper ────────────────────────────────────────────────── */

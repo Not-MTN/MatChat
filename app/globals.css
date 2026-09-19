@@ -3781,3 +3781,342 @@ body.day-mode .music-card-glow::before {
     transition: none;
   }
 }
+
+/* ══ BACKGAMMON ══════════════════════════════════════════════════════════════
+   The table is a wooden board seen from above: two halves of twelve points
+   each, a bar down the middle, and the bearing-off trays at either end. The
+   board NAMES one direction only — the player's own 1-point is the bottom-right
+   corner — and `placeOf()` in BackgammonBoard.tsx is what maps the state's
+   point numbers onto it. Nothing in this file knows which seat is looking.
+
+   The checker is a disc with a bevel, the top of a stack gets a highlight, and
+   the two colours are light wood and dark wood rather than two arbitrary hues,
+   so a full board reads as a board. Everything animated here is a hint (the
+   targets pulse) or a reward (a borne-off checker files into the tray) — all of
+   it off under prefers-reduced-motion at the foot of this block. */
+
+.bg-shell {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 118px;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px;
+  border-radius: 18px;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(255, 255, 255, 0.08), transparent 60%),
+    linear-gradient(160deg, #3b2a1c 0%, #2a1d13 55%, #1d140d 100%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  color: #f4ece2;
+}
+
+.bg-shell-card {
+  grid-template-columns: minmax(0, 1fr) 96px;
+  padding: 8px;
+  border-radius: 14px;
+}
+
+/* ── the felt: two rows of twelve points and the bar between them ─────────── */
+
+.bg-table {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px 4px;
+  padding: 8px;
+  border-radius: 12px;
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.12)),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.02) 0 1px, transparent 1px 42px),
+    linear-gradient(180deg, #1f4a3d, #16362d);
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.55);
+}
+
+.bg-half {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 2px;
+  min-height: 0;
+}
+
+.bg-half-top { grid-column: 2; grid-row: 1; }
+.bg-half-bottom { grid-column: 2; grid-row: 2; }
+
+/* The bar carries the checkers waiting to enter — the one column the rules
+   single out, so it gets a strip rather than a line. */
+.bg-bar {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #2a1d13, #493322 50%, #2a1d13);
+  border: 1px solid rgba(0, 0, 0, 0.45);
+}
+
+.bg-bar-mine {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.bg-bar-mine:disabled { cursor: default; opacity: 0.55; }
+.bg-bar-empty { display: block; width: 18px; height: 18px; border-radius: 999px; border: 1px dashed rgba(255, 255, 255, 0.14); }
+
+/* ── points ───────────────────────────────────────────────────────────────── */
+
+.bg-point {
+  position: relative;
+  display: flex;
+  min-height: 46px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+/* A point is a wedge: its colour comes from the triangle drawn in the
+   pseudo-element, so an empty point still looks like a point. */
+.bg-point::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 5px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.02));
+  clip-path: polygon(50% 100%, 8% 0, 92% 0);
+  opacity: 0.9;
+}
+
+.bg-point-up { flex-direction: column-reverse; }
+.bg-point-down { flex-direction: column; }
+.bg-point-open::before { opacity: 0.55; }
+
+/* The five-odd points are shaded so the eye can count them off the edge. */
+.bg-point[data-column="0"]::before,
+.bg-point[data-column="2"]::before,
+.bg-point[data-column="4"]::before,
+.bg-point[data-column="6"]::before,
+.bg-point[data-column="8"]::before,
+.bg-point[data-column="10"]::before {
+  clip-path: polygon(50% 100%, 8% 0, 92% 0);
+  background: linear-gradient(180deg, rgba(196, 122, 74, 0.34), rgba(196, 122, 74, 0.08));
+}
+
+.bg-point-target {
+  background: rgba(56, 189, 248, 0.16);
+  box-shadow: inset 0 0 0 2px rgba(56, 189, 248, 0.75);
+  animation: bg-beacon 1.5s ease-in-out infinite;
+}
+
+/* ── checkers ─────────────────────────────────────────────────────────────── */
+
+.bg-checker {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding: 2px 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.bg-checker:disabled { cursor: default; }
+
+.bg-stack { position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; }
+
+.bg-disc {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.55);
+}
+
+.bg-stack-a .bg-disc { background: radial-gradient(circle at 34% 28%, #fffdf8, #e6d5bf 55%, #b99a76); }
+.bg-stack-b .bg-disc { background: radial-gradient(circle at 34% 28%, #6d5b4a, #3b2d22 55%, #1a120c); }
+
+.bg-stack-picked .bg-disc { outline: 2px solid #38bdf8; outline-offset: -2px; }
+.bg-stack-picked { animation: bg-lift 0.9s ease-in-out infinite; }
+
+.bg-stack-count {
+  position: absolute;
+  bottom: -2px;
+  right: -10px;
+  min-width: 16px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #f8fafc;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+
+.bg-target {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid rgba(8, 47, 73, 0.9);
+  background: linear-gradient(180deg, #7dd3fc, #0ea5e9);
+  color: #062e45;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 3px 8px -2px rgba(2, 132, 199, 0.9);
+}
+
+.bg-point-up .bg-target { bottom: 3px; }
+.bg-point-down .bg-target { top: 3px; }
+.bg-target:hover { transform: translateY(-1px); }
+
+/* ── the rack: dice, the sentence of the moment, and the trays ────────────── */
+
+.bg-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+
+.bg-dice { display: flex; flex-wrap: wrap; gap: 6px; min-height: 34px; }
+
+/* The viewer's own turn, said in one place: the shell warms up and the dice
+   tray gets a rim, so "is it me?" is answerable without reading a sentence. */
+.bg-dice-mine { border-radius: 8px; box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45); padding: 3px; }
+.bg-shell-mine { border-color: rgba(56, 189, 248, 0.4); }
+
+.bg-dice-empty { color: rgba(244, 236, 226, 0.45); font-size: 20px; line-height: 34px; }
+
+.bg-die {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  gap: 2px;
+  width: 32px;
+  height: 32px;
+  padding: 4px;
+  border-radius: 7px;
+  background: linear-gradient(160deg, #fffdf9, #e8ddcd);
+  box-shadow: 0 3px 6px -2px rgba(0, 0, 0, 0.7), inset 0 -2px 0 rgba(0, 0, 0, 0.08);
+}
+
+.bg-die i { border-radius: 999px; }
+.bg-die i.bg-pip { background: #2b2b2b; }
+.bg-die-spent { opacity: 0.4; }
+
+.bg-status { margin: 0; font-size: 12px; font-weight: 600; line-height: 1.4; color: #bae6fd; }
+.bg-event { margin: 0; font-size: 11px; line-height: 1.4; color: rgba(244, 236, 226, 0.62); }
+
+.bg-pass {
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  background: rgba(14, 165, 233, 0.18);
+  color: #e0f2fe;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.bg-pass:hover { background: rgba(14, 165, 233, 0.3); }
+
+.bg-tray {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 11px;
+}
+
+.bg-tray small { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(244, 236, 226, 0.7); }
+.bg-tray b { font-size: 16px; font-weight: 800; line-height: 1; color: #fde68a; }
+.bg-tray span { color: rgba(244, 236, 226, 0.5); }
+.bg-tray-mine { border-color: rgba(56, 189, 248, 0.35); position: relative; }
+.bg-tray-foe { opacity: 0.85; }
+
+.bg-bar-note {
+  width: 100%;
+  margin-top: 3px;
+  color: #fca5a5;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.bg-target-off { position: static; margin-inline-end: auto; }
+
+/* ── the result ───────────────────────────────────────────────────────────── */
+
+.bg-result {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 14px;
+  border-radius: 18px;
+  background: rgba(10, 7, 4, 0.72);
+  backdrop-filter: blur(3px);
+  animation: bg-fade 0.3s ease-out both;
+}
+
+.bg-result-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 16px 20px;
+  border-radius: 14px;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.03));
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  text-align: center;
+}
+
+.bg-result-medal { font-size: 26px; line-height: 1; }
+.bg-result-card > b { font-size: 14px; }
+.bg-result-row { display: flex; gap: 16px; margin-top: 4px; }
+.bg-result-row span { display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 10px; color: rgba(244, 236, 226, 0.7); }
+.bg-result-row span b { font-size: 18px; color: #fde68a; }
+.bg-result-row span em { font-style: normal; font-size: 9px; opacity: 0.7; }
+
+@keyframes bg-beacon {
+  0%, 100% { box-shadow: inset 0 0 0 2px rgba(56, 189, 248, 0.75); }
+  50% { box-shadow: inset 0 0 0 2px rgba(56, 189, 248, 0.3), 0 0 12px rgba(56, 189, 248, 0.55); }
+}
+
+@keyframes bg-lift {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes bg-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (max-width: 560px) {
+  .bg-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .bg-side { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .bg-table { grid-template-columns: 20px minmax(0, 1fr); }
+  .bg-point { min-height: 34px; }
+  .bg-disc { width: 17px; height: 17px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bg-point-target,
+  .bg-stack-picked,
+  .bg-result { animation: none; }
+  .bg-target,
+  .bg-pass { transition: none; }
+}

@@ -13,6 +13,7 @@ import { eightBall } from "@/lib/games/eightball";
 import { hokm2 } from "@/lib/games/hokm";
 import { ticTacToe } from "@/lib/games/tictactoe";
 import { uno, unoMayPlay, UNO_WILD_COLOR, type UnoState } from "@/lib/games/uno";
+import { backgammon, backgammonLegalMoves, type BackgammonState } from "@/lib/games/backgammon";
 import { GAME_INVITE_TTL_MS } from "@/lib/games/types";
 
 /**
@@ -687,6 +688,72 @@ export async function bootstrapDemo(): Promise<unknown> {
       .update(schema.chats)
       .set({ lastMessageAt: unoCreatedTs })
       .where(eq(schema.chats.id, unoChat));
+
+    // 8) Backgammon: kenji → demo in the same DM the hokm duel uses, caught
+    //    with the demo user ON THE BAR — a checker of theirs was just hit and
+    //    put back where it has to come in through kenji's home board, which is
+    //    the one rule in the library nothing else has. It is also the only
+    //    seeded game nobody dealt: the position was rolled into existence from
+    //    a fixed seed by the engine and one flat policy (a legal move picked by
+    //    position in the list), so the same 28 moves land every time.
+    const backgammonId = randomUUID();
+    let board = backgammon.initialState(20260920);
+    const play = (state: BackgammonState, move: Parameters<typeof backgammon.applyMove>[1]) => {
+      const played = backgammon.applyMove(state, move, state.turn);
+      if (!played.ok) throw new Error(`demo backgammon seed played an illegal move (${played.reason})`);
+      return played.state;
+    };
+    let bgGuard = 0;
+    while (
+      bgGuard++ < 40 &&
+      !board.result &&
+      !(board.turn === 1 && board.bar[1] > 0 && board.moves.length >= 20)
+    ) {
+      const legal = backgammonLegalMoves(board, board.turn);
+      const step = legal[(bgGuard * 7) % legal.length];
+      board = play(
+        board,
+        legal.length === 0 ? { action: "pass" } : { action: "play", from: step.from, die: step.die }
+      );
+    }
+    if (board.result || board.turn !== 1 || board.bar[1] === 0 || board.moves.length < 20) {
+      throw new Error(
+        `demo backgammon seed must leave the demo user entering from the bar (turn ${board.turn}, ` +
+          `bar [${board.bar}], ${board.moves.length} moves)`
+      );
+    }
+    const bgCreatedTs = new Date(now - 14 * 60_000);
+    const bgStartedTs = new Date(now - 13 * 60_000);
+    const bgUpdatedTs = new Date(now - 2 * 60_000);
+    const [bgMsg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: hokmChat, senderId: kenjiId, createdAt: bgCreatedTs, ...card(backgammonId, backgammon) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: backgammonId,
+      chatId: hokmChat,
+      kind: backgammon.kind,
+      status: "active",
+      state: board as any,
+      moveCount: board.moves.length,
+      createdBy: kenjiId,
+      turnUserId: demoId,
+      winnerUserId: null,
+      challengeMessageId: bgMsg.id,
+      expiresAt: null,
+      startedAt: bgStartedTs,
+      finishedAt: null,
+      createdAt: bgCreatedTs,
+      updatedAt: bgUpdatedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: backgammonId, userId: kenjiId, seat: 0 },
+      { gameId: backgammonId, userId: demoId, seat: 1 },
+    ]);
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: bgCreatedTs })
+      .where(eq(schema.chats.id, hokmChat));
   }
 
   // ── Music catalog seed ────────────────────────────────────────────────────

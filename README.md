@@ -141,15 +141,17 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   invited person can accept. A **Games hub** pane beside Music lists what is
   waiting on your move, your history and your lifetime record. Realtime rides
   the existing SSE stream — pointer frames, no polling, no new infrastructure.
-  Eight registry kinds ride one engine contract — Tic-Tac-Toe, Connect 4,
-  8-Ball Pool, Hokm (four-player and duel), Chess, and UNO (four-player and
-  duel), whose other hands, draw-pile order and open Wild are redacted per
-  viewer; each one added a rules module, a board and a registry line rather than
-  infrastructure. See [`docs/GAMES.md`](docs/GAMES.md); the 8-ball
-  architecture/feasibility study lives in
-  [`docs/POOL_FEASIBILITY.md`](docs/POOL_FEASIBILITY.md). Demo mode seeds seven
+  Nine registry kinds ride one engine contract — Tic-Tac-Toe, Connect 4,
+  8-Ball Pool, Hokm (four-player and duel), Chess, UNO (four-player and duel),
+  whose other hands, draw-pile order and open Wild are redacted per viewer, and
+  Backgammon, whose dice are rolled from the same stored seed the dealt games
+  use for their deals; each one added a rules module, a board and a registry
+  line rather than infrastructure. See [`docs/GAMES.md`](docs/GAMES.md); the
+  8-ball architecture/feasibility study lives in
+  [`docs/POOL_FEASIBILITY.md`](docs/POOL_FEASIBILITY.md). Demo mode seeds eight
   games, including an invite waiting for you, live boards to move on (Connect 4,
-  8-ball, chess, a hokm duel and a four-seat UNO table) and one you already won
+  8-ball, chess, a hokm duel, a four-seat UNO table and a backgammon race with
+  you on the bar) and one you already won
 - Sending **files, photos, videos, voice messages, video messages and songs/audio**
 - **Timed media (self-destructing)**: send a single photo, video or video message
   with a 5/10/30/60s timer. Recipients see a sealed "Timed photo" tile until they

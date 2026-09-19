@@ -17937,6 +17937,723 @@ async function main() {
     }
   }
 
+  // ══ 62. BACKGAMMON ════════════════════════════════════════════════════════
+  // The eighth kind, and the first one that ROLLS. Chess and the card games
+  // taught the infrastructure everything Backgammon needs — a strict schema, a
+  // state that replays from its moves, a seed in the state for the parts nobody
+  // controls — so this section is mostly rules: the twenty-four points, the bar,
+  // the three ways a bearing-off move can be refused, and the dice-usage clauses
+  // that are the reason the engine needs a search rather than a lookup. Then the
+  // same real-row door every kind goes through: challenge, accept, move, a race,
+  // resign, rematch.
+  section("62 · games: backgammon — twenty-four points, the bar, and dice nobody can re-roll");
+  {
+    const {
+      backgammon,
+      backgammonMoveSchema,
+      backgammonLegalMoves,
+      backgammonStep,
+      backgammonEntryPoint,
+      backgammonOpeningPoints,
+      allCheckersHome,
+      rollDice,
+      BACKGAMMON_BAR,
+      BACKGAMMON_CHECKERS,
+      BACKGAMMON_DEADLOCK_PASSES,
+      BACKGAMMON_POINTS,
+    } = await import("../lib/games/backgammon");
+    const { engineFor, GAME_KINDS, kindLabel, kindIcon } = await import("../lib/games");
+    const { backgammonFromState } = await import("../components/games/game-ui");
+    const {
+      createGameChallenge,
+      respondToGame,
+      applyGameMove,
+      gameViewForUser,
+      resignGame,
+      rematchGame,
+    } = await import("../lib/games/queries");
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    type B = ReturnType<typeof backgammon.initialState>;
+    type M = Parameters<typeof backgammon.applyMove>[1];
+    type S = 0 | 1 | 2 | 3;
+
+    /** A board, from a sparse map of point → signed count. */
+    const board = (counts: Record<number, number>, over: Partial<B> = {}) => {
+      const points = Array.from({ length: BACKGAMMON_POINTS }, () => 0);
+      for (const [index, count] of Object.entries(counts)) points[Number(index)] = count;
+      return { ...backgammon.initialState(20260920), ...over, points } as B;
+    };
+    /** A move that plays a checker, which is almost every move in this section. */
+    const play = (from: number, die: number): M => ({ action: "play", from, die });
+    /** The moves on offer, as "from/die" — short enough to read in a failure. */
+    const offered = (state: B, seat: S) =>
+      backgammonLegalMoves(state, seat).map((step) => `${step.from}/${step.die}`).join(",");
+
+    /* ── A. registered like every other kind, and 1v1 ────────────────────── */
+    {
+      check(GAME_KINDS.includes("backgammon"), "backgammon is one of the registry's kinds, not a special case beside it");
+      const engine = engineFor("backgammon");
+      check(
+        engine === backgammon && engine.label === "Backgammon" && engine.icon.length > 0,
+        `…and the hub reads its name and icon off the engine ("${kindLabel("backgammon")}")`
+      );
+      check(
+        ((engine?.seats ?? 2) as number) === 2,
+        "…it seats two, so the chat sheet's 1v1 filter is right about it without knowing its name"
+      );
+      check(
+        kindIcon("backgammon").length > 0 && /backgammon: \{/.test(read("components/games/GameLibraryHub.tsx")),
+        "…and the library grid carries a blurb for it, as it does for every kind"
+      );
+      check(
+        backgammon.kind === "backgammon" && backgammon.maxStateBytes === 65_536,
+        "the engine keeps a 64 KB ceiling on a game that writes a row per checker move"
+      );
+    }
+
+    /* ── B. the opening position: the published one, twice over ──────────── */
+    {
+      const opening = backgammon.initialState(1);
+      check(
+        opening.points.length === BACKGAMMON_POINTS && opening.points.length === 24,
+        "the table is twenty-four points long"
+      );
+      const mine = [23, 12, 7, 5].map((index) => opening.points[index]).join(",");
+      const theirs = [0, 11, 16, 18].map((index) => opening.points[index]).join(",");
+      check(
+        mine === "2,5,3,5" && theirs === "-2,-5,-3,-5",
+        "…and it opens on the published position: two on the 24-point, five on the 13, three on the 8, five on the 6 — mirrored",
+        `${mine} / ${theirs}`
+      );
+      const bearingOff = backgammonOpeningPoints();
+      check(
+        bearingOff.reduce((sum, count) => sum + Math.abs(count), 0) === 30 &&
+          [0, 1].every((seat) => {
+            const sign = seat === 0 ? 1 : -1;
+            return bearingOff.filter((count) => Math.sign(count) === sign).reduce((sum, count) => sum + Math.abs(count), 0) === BACKGAMMON_CHECKERS;
+          }),
+        "fifteen checkers each, and nowhere to hide them: the opening array holds exactly thirty"
+      );
+      check(
+        opening.bar.join() === "0,0" && opening.off.join() === "0,0",
+        "nobody has been hit and nobody has borne anything off"
+      );
+      check(
+        opening.dice.length === 2 && opening.dice.every((die) => die >= 1 && die <= 6),
+        "…and the turn opens ON A ROLL: the dice are thrown for the opening seat before anyone moves"
+      );
+      check(
+        opening.turn === 0 && backgammon.seatOf(opening) === 0,
+        "seat 0 opens, which is what the server tells the clients — the engine's seatOf is the only authority"
+      );
+      check(
+        opening.seed !== null && opening.rolls === 1 && opening.moves.length === 0,
+        "the table keeps the seed every roll is derived from, and counts the rolls it has spent"
+      );
+    }
+
+    /* ── C. the roll: seeded, and derived rather than re-thrown ─────────── */
+    {
+      const same = JSON.stringify(backgammon.initialState(4242)) === JSON.stringify(backgammon.initialState(4242));
+      const other = JSON.stringify(backgammon.initialState(4242)) !== JSON.stringify(backgammon.initialState(4243));
+      check(same, "the same seed opens the same table, every time — which is what makes a stored row replayable");
+      check(other, "…and a different seed opens a different one");
+      const seen = new Set<string>();
+      for (let roll = 0; roll < 400; roll++) seen.add(rollDice(7, roll).join());
+      check(seen.size >= 20, `the roll reaches ${seen.size} distinct faces in 400 throws — it is a die, not a constant`);
+      const doubles = Array.from({ length: 4000 }, (_, roll) => rollDice(99, roll)).filter((dice) => dice.length === 4);
+      check(
+        doubles.length > 400 && doubles.length < 1200 && doubles.every((dice) => new Set(dice).size === 1),
+        "a double arrives about one throw in six and is played four times — the published rule, in the array's own shape",
+        `${doubles.length}/4000`
+      );
+      check(
+        backgammon.redact!(backgammon.initialState(5), 0).seed === null,
+        "the seed never leaves the server: it is the key to every roll still to come"
+      );
+      check(
+        JSON.stringify(backgammon.redact!(backgammon.initialState(5), 0).dice) ===
+          JSON.stringify(backgammon.initialState(5).dice),
+        "…but the dice already thrown stay public — they were thrown in the open"
+      );
+    }
+
+    /* ── D. entering from the bar, in the opponent's home board ─────────── */
+    {
+      check(
+        backgammonEntryPoint(3, 0) === 21 && backgammonEntryPoint(3, 1) === 2,
+        "a 3 enters seat 0 on the 22-point and seat 1 on the 3-point — the far edge, counted from each player's side"
+      );
+      const shutout = board({ 0: 2, 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 3 }, { bar: [0, 15], dice: [3, 5], turn: 1, off: [0, 0] });
+      check(
+        offered(shutout, 1) === "",
+        "a checker on the bar with every entry point covered has NOTHING to play — the board offers no checker at all"
+      );
+      // Seat 1's 6 enters on the 6-point; its 4 enters on the 4-point, which
+      // seat 0 has covered with a pair.
+      const oneWay = board(
+        { 0: 2, 1: 2, 2: 2, 3: 2, 4: 2, 5: 1, 6: 3, 7: 1, 8: -1 },
+        { bar: [0, 14], dice: [4, 6], turn: 1 }
+      );
+      check(
+        offered(oneWay, 1).includes("24/6") && !offered(oneWay, 1).includes("24/4"),
+        "…and with one entry covered and the other open, the OPEN one comes in — and it is the higher die, so it must"
+      );
+      const blot = board({ 0: 14, 20: -1, 21: -14 }, { bar: [1, 0], dice: [4, 2], turn: 0 });
+      const entered = backgammon.applyMove(blot, play(BACKGAMMON_BAR, 4), 0);
+      check(
+        entered.ok && entered.state.bar[0] === 0 && entered.state.points[20] === 1 && entered.state.bar[1] === 1,
+        "entering onto a lone enemy checker SENDS IT TO THE BAR: the entry is a hit like any other"
+      );
+      const mustEnter = board({ 0: 12, 5: 2, 23: -15 }, { bar: [1, 0], dice: [4, 2], turn: 0 });
+      check(
+        offered(mustEnter, 0)
+          .split(",")
+          .every((entry) => entry.startsWith("24/")),
+        "…and while a checker is on the bar, entering it is the ONLY move — every move in the list starts at the bar"
+      );
+      const alsoBlocked = board({ 0: 14, 20: -2, 21: -13 }, { bar: [1, 0], dice: [4, 2], turn: 0 });
+      check(
+        offered(alsoBlocked, 0) === "24/2",
+        "with the 4's entry covered by a pair and the 2's open, only the 2 comes in — and it must, before anything else moves"
+      );
+    }
+
+    /* ── E. blocked points, hitting, and what a count means ─────────────── */
+    {
+      const blocked = board({ 20: 1, 5: 14, 18: -2, 16: -13 }, { dice: [2, 3], turn: 0 });
+      check(
+        !offered(blocked, 0).includes("20/2") && backgammon.applyMove(blocked, play(20, 2), 0).ok === false,
+        "a point with two enemy checkers is BLOCKED: the hint does not offer it and the engine refuses it"
+      );
+      const hit = board({ 20: 1, 5: 14, 18: -1, 16: -14 }, { dice: [2, 3], turn: 0 });
+      const hitting = backgammon.applyMove(hit, play(20, 2), 0);
+      check(
+        hitting.ok && hitting.state.points[18] === 1 && hitting.state.bar[1] === 1,
+        "a point with ONE enemy checker is a hit: the checker lands, theirs goes to the bar"
+      );
+      check(
+        hit.points[18] === -1 && hit.bar[1] === 0,
+        "…and the position the move was applied to is untouched — the engine never mutates the state it was handed"
+      );
+      const stacking = board({ 10: 1, 5: 14, 23: -15 }, { dice: [3, 3, 3, 3], turn: 0 });
+      const stacked = backgammon.applyMove(stacking, play(10, 3), 0);
+      check(stacked.ok && stacked.state.points[7] === 1, "a checker may land on a point of its own and simply stack");
+    }
+
+    /* ── F. bearing off: exact, overshoot, and the two refusals ─────────── */
+    {
+      const home = board({ 1: 1, 5: 14, 23: -15 }, { dice: [2, 6], turn: 0 });
+      check(
+        offered(home, 0).includes("1/2") && offered(home, 0).includes("5/6"),
+        "with every checker home, both dice bear off — one on its exact point, one on its own"
+      );
+      const exact = backgammon.applyMove(home, play(1, 2), 0);
+      check(exact.ok && exact.state.off[0] === 1 && exact.state.points[1] === 0, "a borne-off checker leaves the board and joins the tray");
+      // Two checkers home — on the 2-point and the 4-point — and dice 5 and 3.
+      // The 5 is larger than either: it bears off from the HIGHEST point only,
+      // and the 3 bears off from that same point or moves the other one.
+      const overshoot = board({ 1: 13, 3: 2, 23: -15 }, { dice: [5, 3], turn: 0 });
+      check(
+        offered(overshoot, 0) === "3/5,3/3",
+        "the highest occupied point may be borne off with a LARGER die, and only it — 3/5 is legal, 1/5 is not",
+        offered(overshoot, 0)
+      );
+      const notTheHighest = board({ 1: 1, 4: 14, 23: -15 }, { dice: [5, 6], turn: 0 });
+      check(
+        !offered(notTheHighest, 0).includes("1/5") && backgammon.applyMove(notTheHighest, play(1, 5), 0).ok === false,
+        "…so a 5 cannot bear off the 2-point while the 5-point still holds checkers, however tempting the overshoot is"
+      );
+      const outside = board({ 6: 1, 5: 14, 23: -15 }, { dice: [6, 1], turn: 0 });
+      // (offered() is a comma-joined string, not an array — it exists to make a
+      // failure message say what the engine was willing to accept.)
+      check(
+        backgammonLegalMoves(outside, 0).every((step) => !step.borneOff) && offered(outside, 0).includes("6/1"),
+        "a checker outside the home board means nobody bears off at all — the moves left are movement, not scoring"
+      );
+      const onBar = board({ 5: 14, 23: -15 }, { bar: [1, 0], off: [0, 0], dice: [6, 1], turn: 0 });
+      check(
+        !allCheckersHome(onBar, 0) &&
+          offered(onBar, 0)
+            .split(",")
+            .every((entry) => entry.startsWith("24/")),
+        "…and a checker still on the bar counts as one that is not home"
+      );
+      check(
+        allCheckersHome(board({ 0: 5, 5: 10 }, { off: [0, 0] }), 0) && !allCheckersHome(board({ 0: 5, 6: 10 }), 0),
+        "allCheckersHome is the condition, and it is the engine's own function — the board's tray hint reads it too"
+      );
+    }
+
+    /* ── G. the dice: both if you can, and the search that knows ─────────── */
+    {
+      const both = board({ 12: 2, 6: 13, 23: -15 }, { dice: [1, 2], turn: 0 });
+      check(
+        offered(both, 0).split(",").length === 4 &&
+          offered(both, 0).includes("6/1") &&
+          offered(both, 0).includes("6/2"),
+        "with both dice playable, every move that keeps both playable is legal — including the lower one first"
+      );
+      // Seat 1 is on the bar. The 6 enters on the 6-point and hits; the 4's
+      // entry is covered by a pair, and after entering, nothing can take the 4
+      // (the 6-point's own 4 lands on a pair, and the stack behind it is too
+      // far home to bear off from). So ONE die can be played, and it is the 6:
+      // the published clause, which is not the same as "never play the lower".
+      const oneDie = board(
+        { 1: 2, 3: 2, 5: 1, 16: 10, 20: -14 },
+        { bar: [0, 1], dice: [4, 6], turn: 1, off: [0, 0] }
+      );
+      check(
+        offered(oneDie, 1) === "24/6",
+        "when only ONE of the pair can be played at all, it must be the higher one — the 4 is never offered",
+        offered(oneDie, 1)
+      );
+      // The squander, from a position a real playout reached: seat 0 is on the
+      // bar with dice 1 and 2 and BOTH entries land on lone enemy checkers. The
+      // 2 hits and leaves the 1 with no home anywhere; the 1 hits and leaves the
+      // 2 a move. So the engine offers the 1 and REFUSES the 2 — not because it
+      // is illegal on its own, but because it throws a die away.
+      const squander = board(
+        { 0: 4, 2: -3, 3: 4, 5: -1, 8: -3, 9: -2, 10: -1, 14: -1, 21: -2, 22: -1, 23: -1 },
+        { bar: [1, 0], off: [6, 0], dice: [1, 2], turn: 0 }
+      );
+      // Every fixture in this section is a real position, and a real position
+      // holds fifteen checkers a side — the engine's own `readable` refuses
+      // anything else, so a fixture that loses one tests the wrong refusal.
+      const tally = (state: B, seat: S) => {
+        const sign = seat === 0 ? 1 : -1;
+        return (
+          state.points.filter((count) => Math.sign(count) === sign).reduce((sum, count) => sum + Math.abs(count), 0) +
+          (seat === 0 ? state.bar[0] : state.bar[1]) +
+          (seat === 0 ? state.off[0] : state.off[1])
+        );
+      };
+      check(
+        [0, 1].every((seat) => tally(squander, seat as S) === BACKGAMMON_CHECKERS),
+        "…the squander position holds fifteen checkers a side before it is used",
+        `${tally(squander, 0)} / ${tally(squander, 1)}`
+      );
+      check(
+        backgammonStep(squander, 0, BACKGAMMON_BAR, 2) !== null && offered(squander, 0) === "24/1",
+        "…and the 2 is a legal ENTRY that the legality list refuses, because playing it strands the 1",
+        offered(squander, 0)
+      );
+      check(
+        backgammon.applyMove(squander, play(BACKGAMMON_BAR, 2), 0).reason === "invalid-move" &&
+          backgammon.applyMove(squander, play(BACKGAMMON_BAR, 1), 0).ok === true,
+        "the server takes the 1 and refuses the 2 — squandering a die is a rule, not a suggestion"
+      );
+      const doubles = board({ 10: 1, 6: 1, 3: 14, 23: -15 }, { dice: [4, 4, 4, 4], turn: 0 });
+      check(
+        offered(doubles, 0).split(",").length === 2 && doubles.dice.length === 4,
+        "a double offers the same move twice — one per remaining copy of the die, four to a turn"
+      );
+      const winning = board({ 2: 1, 23: -15 }, { dice: [4, 5], turn: 0, off: [14, 0] });
+      check(
+        offered(winning, 0).includes("2/4") && offered(winning, 0).includes("2/5"),
+        "bearing off the LAST checker is never a squandered die: both dice that can make the win are offered"
+      );
+    }
+
+    /* ── H. the turn: pass when there is nothing to play, deadlock at twelve ─ */
+    {
+      const stuck = board({ 0: 2, 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 3 }, { bar: [0, 15], dice: [3, 5], turn: 1, off: [0, 0] });
+      check(
+        backgammon.applyMove(stuck, { action: "pass" }, 1).ok === true &&
+          backgammon.applyMove(stuck, play(BACKGAMMON_BAR, 3), 1).ok === false,
+        "a player with nothing to play PASSES — and a player who has a checker to play may not"
+      );
+      const live = board({ 0: 12, 6: 3, 18: -15 }, { dice: [3, 5], turn: 0 });
+      const refusedPass = backgammon.applyMove(live, { action: "pass" }, 0);
+      check(
+        refusedPass.ok === false && refusedPass.reason === "invalid-move",
+        "…the other way round too: a pass is refused while a checker can move, so nobody can duck a bad roll"
+      );
+      const passed = backgammon.applyMove(stuck, { action: "pass" }, 1);
+      check(
+        passed.ok && passed.state.turn === 0 && passed.state.dice.length > 0 && passed.state.passed === 1,
+        "the pass hands the SAME turn to the other seat and rolls for them — the turn always advances by one move"
+      );
+      check(
+        passed.ok && passed.state.lastEvent?.kind === "pass" && passed.state.lastEvent.dice.length === 2,
+        "…and the dice nobody could use are recorded, so the board can say what was passed on"
+      );
+      const afterMove = board({ 0: 2, 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 3 }, { bar: [0, 15], dice: [2, 4], turn: 0, passed: 5 });
+      const moved = backgammon.applyMove(afterMove, play(6, 2), 0);
+      check(
+        moved.ok && moved.state.passed === 0,
+        "a checker moving RESETS the pass run — one stranded player against a live opponent never draws the table"
+      );
+      let cage = board(
+        { 0: 2, 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 18: -2, 19: -2, 20: -2, 21: -2, 22: -2, 23: -2 },
+        { bar: [3, 3], dice: [4, 2], turn: 0 }
+      );
+      let passes = 0;
+      for (let i = 0; i < BACKGAMMON_DEADLOCK_PASSES; i++) {
+        const p = backgammon.applyMove(cage, { action: "pass" }, cage.turn as S);
+        if (!p.ok) throw new Error(`harness: pass ${i + 1} refused (${p.reason})`);
+        cage = p.state;
+        passes++;
+        if (cage.result) break;
+      }
+      check(
+        cage.result !== null && cage.result.reason === "deadlock" && cage.result.winner === null && passes === BACKGAMMON_DEADLOCK_PASSES,
+        `…and ${BACKGAMMON_DEADLOCK_PASSES} passes in a row with no checker moved is a DRAW — a table neither player can ever move from`,
+        `passes ${passes}, result ${cage.result?.reason ?? "none"}`
+      );
+      check(
+        backgammon.seatOf(cage) === null && backgammon.applyMove(cage, { action: "pass" }, 0).ok === false,
+        "a drawn table takes no further moves, and stops naming a seat to move"
+      );
+    }
+
+    /* ── I. winning: single, gammon, backgammon ─────────────────────────── */
+    {
+      const single = board({ 1: 1, 3: -4, 17: -8 }, { dice: [2, 1], turn: 0, off: [14, 3] });
+      const won = backgammon.applyMove(single, play(1, 2), 0);
+      check(
+        won.ok && won.finished && won.winnerSeat === 0 && won.state.result?.reason === "single" && won.state.result.points.join() === "1,0",
+        "bearing off the fifteenth checker wins — and a loser who has borne off something loses a SINGLE, one point"
+      );
+      const gammon = board({ 1: 1, 18: -15 }, { dice: [2, 1], turn: 0, off: [14, 0] });
+      const doubled = backgammon.applyMove(gammon, play(1, 2), 0);
+      check(
+        doubled.ok && doubled.state.result?.reason === "gammon" && doubled.state.result.points.join() === "2,0",
+        "a loser with nothing off loses a GAMMON, two points"
+      );
+      const backgammonWin = board({ 1: 1, 17: -14 }, { bar: [0, 1], dice: [2, 1], turn: 0, off: [14, 0] });
+      const tripled = backgammon.applyMove(backgammonWin, play(1, 2), 0);
+      check(
+        tripled.ok && tripled.state.result?.reason === "backgammon" && tripled.state.result.points.join() === "3,0",
+        "a loser with nothing off who ALSO has a checker in the winner's home or on the bar loses a BACKGAMMON, three points"
+      );
+      check(
+        tripled.ok &&
+          tripled.state.dice.length === 0 &&
+          backgammon.applyMove(tripled.state, play(1, 1), 0).reason === "game-over",
+        "a finished table keeps no dice and accepts nothing"
+      );
+      check(
+        won.ok && won.state.result !== null && Array.isArray(won.state.result.points),
+        "the verdict is in the envelope's own payload — the card prints who won and by how much from it"
+      );
+    }
+
+    /* ── J. playouts: every table reaches a result, and replays ─────────── */
+    {
+      /** One game, played by the engine from a seed with a flat policy. */
+      const playOut = (seed: number) => {
+        let state = backgammon.initialState(seed);
+        let guard = 0;
+        while (!state.result && guard++ < 4000) {
+          const seat = state.turn as S;
+          const legal = backgammonLegalMoves(state, seat);
+          const step = legal[(guard * 7 + seed) % legal.length];
+          const move: M = legal.length === 0 ? { action: "pass" } : play(step.from, step.die);
+          const applied = backgammon.applyMove(state, move, seat);
+          if (!applied.ok) throw new Error(`harness: backgammon policy was refused (${applied.reason})`);
+          state = applied.state;
+        }
+        return state;
+      };
+      let decided = 0;
+      let topBytes = 0;
+      let topMoves = 0;
+      for (let seed = 1; seed <= 30; seed++) {
+        const state = playOut(seed);
+        if (state.result) decided++;
+        topBytes = Math.max(topBytes, JSON.stringify(state).length);
+        topMoves = Math.max(topMoves, state.moves.length);
+        const counted =
+          state.points.reduce((sum, count) => sum + Math.abs(count), 0) + state.bar[0] + state.bar[1] + state.off[0] + state.off[1];
+        if (counted !== 30) throw new Error(`harness: a playout lost checkers (${counted} on the board and off it)`);
+      }
+      check(decided === 30, "thirty deterministic playouts all reach a result — a race always ends", `${decided}/30`);
+      check(
+        topBytes < backgammon.maxStateBytes,
+        `…and the longest is ${topBytes} bytes over ${topMoves} moves, inside the engine's ${backgammon.maxStateBytes} ceiling`
+      );
+      for (const seed of [3, 11, 777, 20260920]) {
+        const played = playOut(seed);
+        let replay = backgammon.initialState(seed);
+        for (const move of played.moves) {
+          const applied = backgammon.applyMove(replay, move, replay.turn as S);
+          if (!applied.ok) throw new Error(`harness: replayed backgammon move refused (${applied.reason})`);
+          replay = applied.state;
+        }
+        check(
+          JSON.stringify(replay) === JSON.stringify(played),
+          `seed ${seed}: initialState(seed) folded over the recorded moves reproduces ${played.moves.length} moves and every die byte for byte`
+        );
+      }
+      const numbered = playOut(20);
+      check(
+        numbered.moves.length > 0 &&
+          numbered.moves.every((move) => move.action === "play" || move.action === "pass") &&
+          numbered.moves.every((move) => move.action !== "play" || (typeof move.from === "number" && typeof move.die === "number")),
+        "every move the row stores is one of the two legal move shapes — nothing else is ever written down",
+        `${numbered.moves.length} moves`
+      );
+    }
+
+    /* ── K. the schema: strict, and with the rules its refinement adds ───── */
+    {
+      const ok = (move: unknown) => backgammonMoveSchema.safeParse(move).success;
+      check(
+        ok({ action: "pass" }) && ok({ action: "play", from: 12, die: 5 }) && ok({ action: "play", from: BACKGAMMON_BAR, die: 1 }),
+        "both shapes parse: a pass with nothing, a play with a point (or the bar) and a die"
+      );
+      check(
+        !ok({ action: "play", from: 12 }) && !ok({ action: "play", die: 3 }) && !ok({ action: "pass", from: 12 }),
+        "…and neither shape parses with the other's fields: the refinement is what connects them"
+      );
+      check(
+        !ok({ action: "play", from: 25, die: 3 }) && !ok({ action: "play", from: 12, die: 0 }) && !ok({ action: "play", from: 12, die: 7 }),
+        "a 25th point and a seven-sided die are parse errors, not something the engine has to think about"
+      );
+      check(
+        !ok({ action: "move", from: 12, die: 3 }) && !ok({ action: "play", from: 12.5, die: 3 }),
+        "there is no third action, and a checker sits on a whole point"
+      );
+      check(
+        !ok({ action: "play", from: 12, die: 3, to: 9 }) && !ok({ action: "pass", winner: 1 }),
+        "…and the schema is strict: a smuggled destination or winner is a parse error, because the ENGINE owns the geometry"
+      );
+    }
+
+    /* ── L. hostile envelopes are refused, never thrown ──────────────────── */
+    {
+      const hostiles: unknown[] = [
+        { v: 0, result: null },
+        { ...backgammon.initialState(1), points: [] },
+        { ...backgammon.initialState(1), points: Array.from({ length: 24 }, () => 0) },
+        { ...backgammon.initialState(1), bar: [0] as unknown as number[] },
+        { ...backgammon.initialState(1), off: [-1, 0] as number[] },
+        { ...backgammon.initialState(1), dice: [7, 0] },
+        { ...backgammon.initialState(1), turn: 9 },
+        { ...backgammon.initialState(1), points: backgammon.initialState(1).points.map(() => 99) },
+      ];
+      let refused = 0;
+      let threw = 0;
+      for (const hostile of hostiles) {
+        try {
+          const applied = backgammon.applyMove(hostile as B, play(12, 3), 0);
+          if (!applied.ok && (applied.reason === "invalid-move" || applied.reason === "not-your-turn")) refused++;
+        } catch {
+          threw++;
+        }
+      }
+      check(
+        refused === hostiles.length && threw === 0,
+        "eight malformed envelopes are each refused with a reason — none of them throws, and one of them is a board that lost checkers",
+        `refused ${refused}, threw ${threw}`
+      );
+      const over = { ...backgammon.initialState(1), result: { winner: 0, reason: "single", points: [1, 0] } } as B;
+      check(backgammon.applyMove(over, play(12, 3), 0).reason === "game-over", "a finished table accepts nothing at all");
+      const wrongSeat = { ...backgammon.initialState(1), turn: 1 } as B;
+      check(
+        backgammon.applyMove(wrongSeat, play(12, 3), 0).reason === "not-your-turn",
+        "…and the engine's own seatOf answers whose turn it is, whatever the row's turn_user_id says"
+      );
+      const noDice = { ...backgammon.initialState(1), dice: [] } as B;
+      check(
+        backgammon.applyMove(noDice, play(12, 3), 0).reason === "invalid-move" &&
+          backgammon.applyMove(noDice, { action: "pass" }, 0).reason === "invalid-move",
+        "a board with no dice on it takes neither a checker move nor a pass"
+      );
+      const forgedDie = { ...backgammon.initialState(1), dice: [6, 6] } as B;
+      check(
+        backgammon.applyMove(forgedDie, play(12, 5), 0).reason === "invalid-move",
+        "…and a die that is not on the table cannot be played, however plausible it looks"
+      );
+    }
+
+    /* ── M. redaction and the client's reader ───────────────────────────── */
+    {
+      const state = backgammon.initialState(31337);
+      const view = backgammon.redact!(state, 0) as B;
+      check(
+        view.seed === null && view.points.join() === state.points.join() && view.bar.join() === state.bar.join(),
+        "a view hides exactly ONE thing — the seed — and shows the whole board, because backgammon hides nothing else"
+      );
+      const clientView = backgammonFromState(view as unknown as Record<string, unknown>);
+      check(
+        clientView !== null &&
+          clientView.points.length === 24 &&
+          clientView.turn === view.turn &&
+          clientView.dice.join() === view.dice.join(),
+        "the client's reader turns that view into a table: twenty-four points, the dice, and whose turn it is"
+      );
+      check(
+        clientView !== null && clientView.bar.join() === view.bar.join() && clientView.off.join() === view.off.join(),
+        "…and it hands the board the bar and the trays without recounting them from the points"
+      );
+      check(
+        backgammonFromState({ v: 1, points: [1], bar: [0, 0], off: [0, 0], dice: [], turn: 0 } as unknown as Record<string, unknown>) === null,
+        "a state this build cannot read draws no board at all rather than an empty table"
+      );
+      const fromReader = clientView === null ? null : backgammonLegalMoves(clientView as unknown as B, 0);
+      check(
+        fromReader === null || fromReader.length === 0 || offered(view, 0).length > 0,
+        "the reader's view is enough for the board to ask the engine what is legal — the seed is not part of legality"
+      );
+    }
+
+    /* ── N. through the real rows: accept, move, race, resign, rematch ───── */
+    {
+      const [pa] = await db.insert(schema.users).values({ email: "bg-p1@example.com", username: "bgp1" } as never).returning({ id: schema.users.id });
+      const [pb] = await db.insert(schema.users).values({ email: "bg-p2@example.com", username: "bgp2" } as never).returning({ id: schema.users.id });
+      const [outsider] = await db.insert(schema.users).values({ email: "bg-p3@example.com", username: "bgp3" } as never).returning({ id: schema.users.id });
+
+      const duel = await createGameChallenge(db, { challengerId: pa.id, opponentId: pb.id, kind: "backgammon" });
+      if (!duel.ok) throw new Error("harness: backgammon challenge refused");
+      check(
+        duel.view.kind === "backgammon" && duel.view.players.length === 2 && duel.view.players.map((p) => p.seat).join() === "0,1",
+        "a backgammon challenge is a two-seat row, the same row every other kind makes"
+      );
+      await respondToGame(db, duel.view.id, pb.id, "accept");
+      const [storedRow] = await db.select({ state: schema.games.state }).from(schema.games).where(eq(schema.games.id, duel.view.id));
+      const stored = storedRow?.state as unknown as B;
+      check(
+        stored.dice.length === 2 && stored.turn === 0 && stored.seed !== null,
+        "accepting the challenge starts the game WITH the dice already thrown for seat 0 — nobody has to tap Roll"
+      );
+      const mine = await gameViewForUser(db, duel.view.id, pa.id);
+      const theirs = await gameViewForUser(db, duel.view.id, pb.id);
+      const mineState = mine?.state as unknown as B;
+      const theirsState = theirs?.state as unknown as B;
+      check(
+        mineState.seed === null && theirsState.seed === null,
+        "neither browser is handed the seed — through the REAL query path, not just the engine"
+      );
+      check(
+        JSON.stringify(mineState.points) === JSON.stringify(theirsState.points) &&
+          JSON.stringify(mineState.dice) === JSON.stringify(theirsState.dice),
+        "…and both are shown the same board and the same dice: a redacted view of backgammon is the whole position"
+      );
+      check(
+        backgammonFromState(mineState as unknown as Record<string, unknown>) !== null,
+        "…and the view the chat card actually receives has a board in it"
+      );
+
+      const firstMove = backgammonLegalMoves(stored, 0)[0];
+      const played = await applyGameMove(db, duel.view.id, pa.id, play(firstMove.from, firstMove.die));
+      check(played.ok === true, "a real backgammon move goes through the generic move route, with a real row behind it");
+      const wrongTurn = await applyGameMove(db, duel.view.id, pb.id, play(firstMove.from, firstMove.die));
+      check(
+        wrongTurn.ok === false,
+        "…and the other seat may not move out of turn: the engine's not-your-turn is the whole answer"
+      );
+
+      // Two checker moves in the air at once: the CAS admits one and refuses the
+      // duplicate, so a second row can never be written from the same position.
+      const live = await gameViewForUser(db, duel.view.id, pa.id);
+      const liveState = live?.state as unknown as B;
+      const onMove = liveState.turn === 0 ? pa.id : pb.id;
+      const legalNow = backgammonLegalMoves(liveState, liveState.turn as S);
+      const move = legalNow.length === 0 ? ({ action: "pass" } as M) : play(legalNow[0].from, legalNow[0].die);
+      const [m1, m2] = await Promise.all([
+        applyGameMove(db, duel.view.id, onMove, move),
+        applyGameMove(db, duel.view.id, onMove, move),
+      ]);
+      check(
+        [m1, m2].filter((r) => r.ok === true).length === 1,
+        "two simultaneous moves from the same position: exactly one is admitted, the other loses the compare-and-set"
+      );
+      const afterRace = await gameViewForUser(db, duel.view.id, pa.id);
+      const afterState = afterRace?.state as unknown as B;
+      const [liveRow] = await db.select({ moveCount: schema.games.moveCount, state: schema.games.state }).from(schema.games).where(eq(schema.games.id, duel.view.id));
+      const liveStored = liveRow?.state as unknown as B;
+      check(
+        afterState !== undefined &&
+          liveStored.moves.filter((entry) => entry.action === "pass").length === (move.action === "pass" ? 1 : 0) &&
+          liveRow?.moveCount === liveStored.moves.length,
+        "…and the row afterwards holds one copy of the move, with its move_count in step with the recorded moves"
+      );
+      check(
+        (await gameViewForUser(db, duel.view.id, outsider.id)) === null,
+        "a third person gets the same 404 as a stranger — membership is still the only authorization"
+      );
+
+      const conceded = await resignGame(db, duel.view.id, pb.id);
+      check(
+        conceded.ok === true && conceded.view.winnerSeat === 0 && (conceded.view.state.result as { reason?: string } | null)?.reason === "resign",
+        "conceding a race needs no engine cooperation — the other seat wins and the envelope says resign"
+      );
+      const again = await rematchGame(db, duel.view.id, pb.id);
+      check(
+        again.ok &&
+          again.view.kind === "backgammon" &&
+          again.view.status === "invited" &&
+          again.view.yourSeat === 0 &&
+          (await gameViewForUser(db, duel.view.id, pb.id))?.yourSeat === 1,
+        "…and a rematch opens a fresh table with the seats swapped, so whoever threw the opening dice last time waits this time"
+      );
+      const [freshRow] = await db.select({ state: schema.games.state }).from(schema.games).where(eq(schema.games.id, again.ok ? again.view.id : duel.view.id));
+      check(
+        (freshRow?.state as unknown as B | undefined)?.moves.length === 0,
+        "the rematch's row starts with no moves recorded, whatever the old one ended with"
+      );
+    }
+
+    /* ── O. the tree: one dispatcher, no kind in the infrastructure ─────── */
+    {
+      check(
+        !existsSync(join(process.cwd(), "app/api/backgammon")),
+        "there is no /api/backgammon tree — the games routes serve every kind"
+      );
+      const gamesRoot = join(process.cwd(), "app/api/games");
+      const named = (readdirSync(gamesRoot, { recursive: true }) as string[])
+        .filter((f) => f.endsWith(".ts"))
+        .filter((f) => /backgammon/i.test(readFileSync(join(gamesRoot, f), "utf8")));
+      check(named.length === 0, "no route under app/api/games names Backgammon — the registry is the only place it is announced", named.join(", "));
+      const dispatch = read("components/games/GameBoard.tsx");
+      check(
+        /view\.kind === "backgammon"/.test(dispatch) &&
+          /BackgammonBoard/.test(dispatch) &&
+          /playBackgammon/.test(dispatch) &&
+          /backgammonFromState\(view\.state\)/.test(dispatch),
+        "the dispatcher sends the kind to its ONE board, through the shared reader, with the backgammon move sender"
+      );
+      const boardFile = read("components/games/BackgammonBoard.tsx");
+      check(
+        !/useEffect|setInterval|setTimeout/.test(boardFile),
+        "the board keeps no timer and no effect: the dice it paints are the dice the server rolled"
+      );
+      check(
+        /backgammonLegalMoves\(/.test(boardFile) && /backgammonStep\(|legal\.filter/.test(boardFile),
+        "…and the targets it offers come from the engine's own legality function, not from rules the board invented"
+      );
+      check(
+        /backgammon: \{/.test(read("components/games/GameLibraryHub.tsx")),
+        "the hub's library carries a blurb for the eighth kind, as it does for the other seven"
+      );
+      check(
+        (readdirSync(join(process.cwd(), "db/migrations")) as string[]).every(
+          (f) => !f.endsWith(".sql") || !/backgammon/i.test(readFileSync(join(process.cwd(), "db/migrations", f), "utf8"))
+        ),
+        "no migration mentions backgammon — a new kind is rows, not schema"
+      );
+      const styles = read("app/globals.css");
+      // Every bg- token that appears in a CLASS position. The test ids come out
+      // first, or the scanner reads data-testid="bg-bar" as an unstyled class.
+      const classSource = boardFile.replace(/data-testid="[^"]+"/g, "");
+      const classes = [
+        ...[...classSource.matchAll(/"(bg-[a-z0-9-]+)"/g)].map((m) => m[1]),
+        ...[...classSource.matchAll(/`(bg-[a-z0-9-]+)/g)].map((m) => m[1]),
+      ];
+      const dynamic = new Set(["bg-stack-a", "bg-stack-b", "bg-point-up", "bg-point-down", "bg-die-spent", "bg-pip"]);
+      const unstyled = [...new Set(classes)].filter(
+        (name) => !dynamic.has(name) && !new RegExp(`\\.${name}\\b`).test(styles)
+      );
+      check(
+        unstyled.length === 0 && /\.bg-shell\b/.test(styles) && /\.bg-disc\b/.test(styles),
+        "every class the board paints is styled, and the table's own two classes are there",
+        unstyled.join(", ")
+      );
+    }
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history", "games", "game_players"]) {

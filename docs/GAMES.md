@@ -73,10 +73,65 @@ module and one board:
 See [UNO](#uno) below for the rules as implemented, the four deliberate calls,
 and the three secrets one `redact` has to keep.
 
+**Implemented:** Backgammon (`backgammon`). The eighth kind and the first one
+that **rolls**: twenty-four points, a bar, fifteen checkers a side, and two dice
+every turn. It needed no new infrastructure either — but it is the first kind
+whose randomness is neither a deal nor a shuffle of cards, so the seed-and-state
+machinery the card games use for their deals is now doing real work on every
+turn: the roll is derived from the stored seed, `moves` replays a whole game
+byte-for-byte, and `redact` hides the one secret backgammon has, which is the
+rest of the dice.
+
+- **The board**: twenty-four points and one signing convention. A point holds a
+  positive count when it belongs to seat 0 and a negative one when it belongs to
+  seat 1, so "who owns this point" is a sign test and every rule below asks it.
+  Seat 0 moves toward lower indexes, seat 1 toward higher ones, and both bear
+  off their own way — one array, two directions, no mirrored board to keep in
+  step.
+- **The roll**: two dice, and a double is played four times. Both are decided by
+  the state's own seed the moment a turn begins, so a table nobody can predict is
+  still a table that replays exactly. There is no Roll button: a roll can never
+  be a mistake, and a tap that cannot be wrong is a tap not worth asking for.
+- **A move is one checker**, up to four requests a turn, which is what the
+  one-mutation-per-move model expects — the same CAS, the same 409 when two
+  views race. The board paints the dice the server would accept for each checker,
+  computed by the engine's own `backgammonLegalMoves`, so a target on screen is
+  a move the server takes.
+- **The rules the engine enforces rather than trusting**: a point with two enemy
+  checkers is blocked; a lone one is hit and goes to the bar; a player with a
+  checker on the bar enters it before anything else and enters in the
+  OPPONENT's home board; nothing bears off until all fifteen are home (and none
+  on the bar); a die larger than a home point's distance bears off from the
+  highest occupied point only; both dice must be played when both CAN be played;
+  and when only one of a pair can be played it must be the higher one. That last
+  pair is why legality needs a small search rather than a lookup, and it is the
+  same search the board uses to grey a die out.
+- **A player who cannot move passes**, as a move: `{action:"pass"}`, legal only
+  while nothing else can be played. So the turn always advances by exactly one
+  applied move, the board can say *why* it is offering nothing, and whose turn
+  it is never has to be inferred from a skipped seat.
+- **Four deliberate calls**, each written beside the code that makes it: there is
+  **no doubling cube** (a staking negotiation is three more round-trips between
+  two people trying to play a game in a chat, and nothing in this app keeps a
+  match score anyway — one game per session, and the result still carries the
+  margin); **the roll is automatic**; **a move is one checker, not one turn**;
+  and **twelve consecutive passes with no checker moved is a draw** — a position
+  neither player can ever move from again, declared rather than left as a row
+  that can never finish. A checker moving resets the count, so one stranded
+  player against a live opponent never triggers it.
+- **Gammon and backgammon are scored, not folded into a win.** The loser who has
+  borne nothing off loses two points; one who is also still on the bar or in the
+  winner's home board loses three. The result envelope carries both scores, so
+  the card can say *how* the game was won.
+- **One secret, and it is the future.** Both players see the whole board, so
+  `redact` does exactly one thing: the seed goes out as `null`. The dice already
+  thrown stay public — they were thrown in the open — but the seed recomputes
+  every roll still to come.
+
 **Still deferred:** nothing on the roadmap. The engine contract has now carried
 a cell grid, a gravity grid, a physics table, a four-seat card game, a rules
-engine and a hidden-information card game — the work for any further kind is a
-rules module and a board, not infrastructure.
+engine, a hidden-information card game and a dice race — the work for any
+further kind is a rules module and a board, not infrastructure.
 
 **Still excluded** (deliberately, not merely unbuilt):
 
@@ -498,6 +553,74 @@ dispatcher branch — with no migration, no route, no schema change, and not one
   moves, every one replayed byte-for-byte — measures a few kilobytes of jsonb
   against the engine's 64 KB ceiling (§61 prints the worst of sixty playouts).
 
+## Backgammon
+
+The eighth kind, and the first whose randomness is a ROLL rather than a deal.
+It arrived in the same four touches — one registry line, one engine module
+(`lib/games/backgammon.ts`), one board (`components/games/BackgammonBoard.tsx`)
+and one dispatcher branch — with no migration, no route, no schema change, and
+not one `backgammon` string under `app/api/games/**` (§62 reads the tree to keep
+that true). What it did need is the one thing no earlier kind did: a die.
+
+- **One array, two directions.** The state is twenty-four signed counts: positive
+  is seat 0's checkers, negative is seat 1's, zero is empty. `placeOf()` in the
+  board maps a point into the viewer's own view, so both seats see their own home
+  board at the bottom-right the way a real board sits in front of them, and the
+  bar and both bear-off trays are read straight off the state rather than
+  recounted. This is chess's "one flip, one home" rule applied to a board with a
+  bar in the middle of it.
+- **The seed is doing real work now.** Hokm and UNO kept a seed so their deals
+  could be reproduced; Backgammon rolls from one on every turn. `rollDice(seed,
+  rolls)` derives the turn's dice from the table's seed and how many rolls it has
+  spent, which makes a game nobody can predict exactly as replayable as a game
+  nobody can influence: `initialState(seed)` folded over `moves` is byte-for-byte
+  the state the row holds (§62 soaks thirty playouts and replays four of them).
+- **Two numbered dice, and a double counted four times.** The published rules
+  play a double twice over, so `dice` is an ARRAY of moves still to make rather
+  than a pair of numbers: four entries after a double, and a die leaves it as it
+  is spent.
+- **The dice-usage rules are enforced, not trusted.** "Both dice must be played
+  if both can be" and "if only one of a pair can be played it must be the higher"
+  are the two clauses every casual implementation drops, and they are the reason
+  legality needs `maxUsableDice` — a depth-first search over the dice still in
+  hand, bounded twice over by a four-deep depth and by stopping the moment a full
+  sequence is found. It is the same function the board calls, so the hint a
+  player sees and the judgment the server makes cannot disagree. Two refinements
+  fell out of testing it: the clause about a single playable die is *not* "never
+  play the lower one first" (with a 6 and a 2 and a checker that can take either,
+  playing the 2 first and the 6 after is a legal turn), and bearing off the
+  FIFTEENTH checker is exempt from both — a move that ends the game can never be
+  a squandered die, because there is no turn left to spend it in.
+- **Bearing off is three separate rules.** Only with every checker home and the
+  bar clear; an exact die bears the checker under it off; a LARGER die bears off
+  from the highest occupied point only, and nowhere else. Each is checked
+  separately because each is refused separately — the overshoot rule is the one
+  players misremember, and it is the reason a bearing-off move can be illegal
+  while a movement move from the same point is fine.
+- **A pass is a move, and the deadlock guard is reachable.** A player with
+  nothing to play passes (`{action:"pass"}`), which is refused while anything CAN
+  be played — nobody ducks a bad roll. The pass hands the same turn to the other
+  seat with fresh dice, and a checker move resets the run. Twelve passes in a row
+  with no checker moved is a position neither player can ever move from again:
+  that is a draw, which backgammon does not normally have, declared instead of
+  leaving a row that can never finish. (The first draft skipped a stuck player
+  inside the engine and could therefore never fire the guard at all — the pass
+  made it reachable, and §62 walks the twelve.)
+- **The board never computes a destination.** A target sends
+  `{action:"play", from, die}` and the engine works out where the checker lands,
+  so a client cannot disagree with the rules about geometry. The board's targets
+  come from `backgammonLegalMoves` — the engine's own function — which means the
+  dice-usage clauses above are visible on screen instead of being enforced
+  against the player's expectations.
+- **The result carries the margin.** Bearing off the fifteenth checker wins; the
+  loser who has borne nothing off loses a gammon (two points) and one who is also
+  on the bar or in the winner's home board loses a backgammon (three). The
+  envelope carries both scores, so the card says what kind of win it was.
+- **Cost, measured.** A long game — upwards of five hundred recorded moves —
+  measures about 20 KB of jsonb against the engine's 64 KB ceiling, and §62
+  prints the worst of thirty playouts (the loser's fifteen checkers each add a
+  `moves` entry, and nothing prunes them: the state is the record).
+
 ## Lifecycle
 
 ```
@@ -609,14 +732,14 @@ two, because a direct chat can name exactly one opponent; a kind that seats four
 is started from the hub's New-game sheet, and the challenge provisions the group
 chat its table needs. The approved roadmap is Tic-Tac-Toe ✅ → Connect 4 ✅ →
 8-Ball Pool ✅ → Hokm ✅ (four-player and two-player) → Chess ✅ → UNO ✅
-(four-player and two-player).
+(four-player and two-player) → Backgammon ✅.
 A game qualifies
 if it fits the one-mutation-per-move model with no per-frame server traffic;
 see [`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the worked example.
 
 ## Demo and verification
 
-Demo mode seeds seven games, covering every card state and every board shape
+Demo mode seeds eight games, covering every card state and every board shape
 the UI has to survive: a pending tic-tac-toe invite (Mira → you,
 Accept/Decline live in her chat), a live Connect 4 where it is your drop
 (Theo, in his chat — the board is playable the moment the demo boots), a live
@@ -627,9 +750,12 @@ board ships the FLIPPED orientation too), a finished tic-tac-toe (you beat
 Kenji on the diagonal, "Play again" waiting), a hokm duel opening on the draw,
 and a four-player UNO table in the group chat a four-chair challenge would have
 provisioned — seven moves in, eight cards on the pile, your turn, three
-opponents, and every other hand redacted to a count. Every move in all seven is
-played through the real engines at seed time, so demo states are byte-identical
-to live ones — and an illegal seed move throws at boot rather than rendering a
+opponents, and every other hand redacted to a count — and a backgammon game
+twenty-eight moves into a race with you on the BAR and the dice saying 4 and 3,
+so the one rule nothing else in the library has (a checker that can only come
+back in through the opponent's home board) is on screen the moment the demo
+boots. Every move in all eight is played through the real engines at seed time,
+so demo states are byte-identical to live ones — and an illegal seed move throws at boot rather than rendering a
 table that could never have existed.
 
 The harness pins the contract in §50–§59 of `npm run verify`: routes exist and
@@ -678,7 +804,22 @@ a DM, and the group chat it provisions. §67 pins the board: the table turning
 with its viewer, card backs and counts for everybody else, the draw pile as a
 number, hints produced by the engine's own `unoMayPlay`, the Wild's colour
 picker (and the opening Wild's own call), the arrow a Reverse flips, the
-verdict, and the request body a move really sends. §64 pins the table: the tray counts its balls, every
+verdict, and the request body a move really sends. §62 is the backgammon
+contract: the published opening mirrored across one signed array, a seeded roll
+(and a double landing in one throw in six), entry from the bar in the
+OPPONENT's home board, blocked points and hits, all three bearing-off rules, the
+dice-usage clauses — including the position a playout really reached, where
+playing the 2 strands the 1 and the server refuses it — the pass and the twelve
+that draw a deadlocked table, gammon and backgammon scoring, thirty playouts
+replayed byte-for-byte, a strict schema that cannot smuggle a destination,
+eight hostile envelopes refused rather than thrown, the seed redacted and
+nothing else, and then the real doors: challenge, accept (with the opening dice
+already thrown), move, the CAS race, resign, rematch. §68 pins the table: the
+board turning with its viewer point by point, the bar and both trays, targets
+that are exactly `backgammonLegalMoves`, the higher-die clause drawn rather
+than explained, the overshoot drawn only from the highest point, the pass
+button, the verdict from both seats, and the request bodies a move and a pass
+really send. §64 pins the table: the tray counts its balls, every
 phase says which one it is, the status strip precedes the felt in the DOM, the
 table wrapper holds no overlay of its own, the win does not dim the winning
 position, and the phone controls — fullscreen, sound, a 32px power slider, a

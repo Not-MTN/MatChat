@@ -7,6 +7,7 @@ import { EightBallBoard } from "./EightBallBoard";
 import { TicTacToeBoard } from "./TicTacToeBoard";
 import { HokmBoard } from "./HokmBoard";
 import { UnoBoard } from "./UnoBoard";
+import { BackgammonBoard } from "./BackgammonBoard";
 import {
   c4FromState,
   chessFromState,
@@ -14,6 +15,7 @@ import {
   hokmFromState,
   tttFromState,
   unoFromState,
+  backgammonFromState,
   useGameActions,
 } from "./game-ui";
 
@@ -124,6 +126,25 @@ export function GameBoard({
         players={view.players}
         playable={actions.playable}
         onMove={actions.playUno as (move: Record<string, unknown>) => void}
+        size={size}
+      />
+    );
+  }
+
+  // Backgammon: one board, twenty-four points, and a bar. The reader hides
+  // nothing (the dice already thrown are public) but it does hand the board the
+  // bar and bear-off counts it would otherwise have to recount from the points.
+  if (view.kind === "backgammon") {
+    const table = backgammonFromState(view.state);
+    if (!table) return null;
+    return (
+      <BackgammonBoard
+        game={table}
+        yourSeat={view.yourSeat}
+        turnSeat={view.turnSeat}
+        players={view.players}
+        playable={actions.playable}
+        onMove={actions.playBackgammon as (move: Record<string, unknown>) => void}
         size={size}
       />
     );

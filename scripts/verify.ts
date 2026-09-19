@@ -13728,7 +13728,7 @@ async function main() {
 
     // Wire schema, before any row exists.
     check(gameChallengeSchema.safeParse({ opponentId: crypto.randomUUID(), kind: "tictactoe" }).success, "a tic-tac-toe challenge parses");
-    check(!gameChallengeSchema.safeParse({ opponentId: crypto.randomUUID(), kind: "chess" }).success, "an unregistered kind is refused at the wire — the enum is the LIVE registry");
+    check(!gameChallengeSchema.safeParse({ opponentId: crypto.randomUUID(), kind: "checkers" }).success, "an unregistered kind is refused at the wire — the enum is the LIVE registry");
     check(!gameChallengeSchema.safeParse({ kind: "tictactoe" }).success, "an opponent is required");
     check(!gameChallengeSchema.safeParse({ opponentId: "not-a-uuid", kind: "tictactoe" }).success, "…and must be a uuid");
     check(!gameChallengeSchema.safeParse({ opponentId: crypto.randomUUID(), kind: "tictactoe", clientKey: "nope" }).success, "a clientKey that is not a uuid is refused");
@@ -13776,7 +13776,7 @@ async function main() {
     check(!selfChallenge.ok && selfChallenge.reason === "self", "you cannot challenge yourself");
     const ghost = await createGameChallenge(db, { challengerId: aliceId, opponentId: crypto.randomUUID(), kind: "tictactoe" });
     check(!ghost.ok && ghost.reason === "no-user", "you cannot challenge an account that does not exist");
-    const retired = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "chess" });
+    const retired = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "checkers" });
     check(!retired.ok && retired.reason === "unknown-kind", "you cannot challenge someone to a game the registry does not know");
 
     // The blocking matrix — on a fresh pair, so alice and bob stay playable for
@@ -14012,7 +14012,7 @@ async function main() {
 
     // The registry: the one place a kind is announced to the server.
     check(engineFor("tictactoe")?.kind === "tictactoe", "the registry resolves tic-tac-toe");
-    check(engineFor("chess") === null, "an unregistered kind resolves to null — never a throw; a retired game must not 500 someone's history page");
+    check(engineFor("checkers") === null, "an unregistered kind resolves to null — never a throw; a retired game must not 500 someone's history page");
     check(GAME_KINDS.includes("tictactoe"), "GAME_KINDS is derived from the registry — the wire enum's source");
     check(kindLabel("tictactoe") === "Tic-Tac-Toe" && kindIcon("tictactoe") === "⭕", "the display helpers read the engine");
     check(kindLabel("nope") === "Game" && kindIcon("nope") === "🎮", "…and fall back safely for kinds they do not know");
@@ -14708,7 +14708,7 @@ async function main() {
       f.endsWith(".ts")
     );
     const kindNamed = gamesApiFiles.filter((f) =>
-      /tictactoe|connect4/i.test(readFileSync(join(gamesApiRoot, f), "utf8"))
+      /tictactoe|connect4|eightball|hokm|chess/i.test(readFileSync(join(gamesApiRoot, f), "utf8"))
     );
     check(
       gamesApiFiles.length >= 6 && kindNamed.length === 0,
@@ -15113,7 +15113,7 @@ async function main() {
 
     /* ── C. kinds: the registry is the only authority ─────────────────────── */
     for (const kind of [
-      "chess",
+      "checkers",
       "",
       "null",
       "undefined",
@@ -15136,7 +15136,7 @@ async function main() {
       engineFor("tictactoe")?.kind === "tictactoe" && engineFor("connect4")?.kind === "connect4",
       "…while the two registered kinds still resolve — no future kind is pre-approved and none is half-supported"
     );
-    for (const kind of ["chess", "", "TICTACTOE", "checkers"]) {
+    for (const kind of ["checkers", "", "TICTACTOE", "go"]) {
       const refusedGame = await createGameChallenge(db, { challengerId: me, opponentId: you, kind });
       check(
         !refusedGame.ok && refusedGame.reason === "unknown-kind",
@@ -15145,9 +15145,9 @@ async function main() {
     }
     // A row can outlive its engine: history must survive, play must not.
     const retiredId = await active("tictactoe");
-    await db.update(schema.games).set({ kind: "chess" }).where(eq(schema.games.id, retiredId));
+    await db.update(schema.games).set({ kind: "checkers" }).where(eq(schema.games.id, retiredId));
     check(
-      (await gameViewForUser(db, retiredId, me))?.kind === "chess",
+      (await gameViewForUser(db, retiredId, me))?.kind === "checkers",
       "a retired kind still draws its row — a game does not vanish from history with the engine that played it"
     );
     check(
@@ -15922,6 +15922,1040 @@ async function main() {
       "…and seat 0 cannot shoot out of turn through the server either — the CAS column said so first"
     );
   }
+  // §50–§55 exercised tic-tac-toe, §56 Connect 4, §57 the hostile pass, §58
+  // 8-ball. §59 is chess: the fifth kind, and the first whose rules are a body
+  // of law — castling rights, en passant, promotion, and three draws that FIDE
+  // lets a player CLAIM but that must be automatic here, because a chat card
+  // has nowhere to put a claim. It arrived as four touches (a literal, an
+  // engine module, a registry line, a board + its dispatcher branch) and the
+  // checks below are the receipt: the engine's own verdicts first, then the
+  // SAME server doors every other kind walks through.
+  section("59 · games: chess — castling, en passant, promotion, and the draws nobody has to claim");
+  {
+    const {
+      chess,
+      chessLegalMoves,
+      chessMoveSchema,
+      positionKey,
+      squareName,
+      inCheck,
+      CHESS_SQUARES,
+    } = await import("../lib/games/chess");
+    const { engineFor, GAME_KINDS, kindLabel, kindIcon } = await import("../lib/games");
+    const { GAME_STATE_VERSION } = await import("../lib/games/types");
+    const { chessFromState } = await import("../components/games/game-ui");
+    type Chess = ReturnType<typeof chess.initialState>;
+
+    /* ── Fixtures ────────────────────────────────────────────────────────────
+       The engine has no FEN loader — nothing in the product needs one — so a
+       test position is written the way a FEN would and folded into the
+       engine's own envelope. No rule is re-implemented here: these are boards,
+       and every verdict below is the engine's. */
+    const GLYPH: Record<string, number> = {
+      P: 1, N: 2, B: 3, R: 4, Q: 5, K: 6, p: 7, n: 8, b: 9, r: 10, q: 11, k: 12,
+    };
+    const position = (rows: string, turn: 0 | 1 = 0, castling = 0, ep: number | null = null, halfmove = 0): Chess => {
+      const board: number[] = [];
+      for (const row of rows.split("/")) {
+        for (const ch of row) {
+          if (/\d/.test(ch)) for (let i = 0; i < Number(ch); i++) board.push(0);
+          else board.push(GLYPH[ch]!);
+        }
+      }
+      if (board.length !== CHESS_SQUARES) throw new Error("harness: bad fixture placement");
+      return {
+        ...chess.initialState(),
+        board,
+        turn,
+        castling,
+        ep,
+        halfmove,
+        moves: [],
+        san: [],
+        keys: [positionKey(board, turn, castling, ep)],
+      };
+    };
+    const sq = (name: string) => (8 - Number(name[1])) * 8 + "abcdefgh".indexOf(name[0]);
+    /** "e2e4" / "e7e8q" → the wire shape the board sends. */
+    const mv = (text: string) => {
+      const base: Record<string, unknown> = { from: sq(text.slice(0, 2)), to: sq(text.slice(2, 4)) };
+      if (text[4]) base.promotion = text[4];
+      return chessMoveSchema.parse(base);
+    };
+    const fold = (start: Chess, moves: string[]): Chess => {
+      let state = start;
+      for (const text of moves) {
+        const applied = chess.applyMove(state, mv(text), state.turn);
+        if (!applied.ok) throw new Error(`harness: illegal fixture move ${text} (${applied.reason})`);
+        state = applied.state;
+      }
+      return state;
+    };
+    const at = (state: Chess, name: string) => state.board[sq(name)];
+    /** The verdict word of a refusal, or null when the move was accepted. */
+    const why = (applied: ReturnType<typeof chess.applyMove>) => (applied.ok ? null : applied.reason);
+
+    /* ── A. the registry, the opening position, the envelope ────────────── */
+    check(engineFor("chess")?.kind === "chess", "the registry resolves chess");
+    check(
+      GAME_KINDS.includes("chess") && kindLabel("chess") === "Chess" && kindIcon("chess") === "♟️",
+      "…and the picker names it Chess with the pawn — the wire enum is derived from the same registry"
+    );
+
+    const opening = chess.initialState();
+    check(
+      opening.v === GAME_STATE_VERSION &&
+        opening.board.length === CHESS_SQUARES &&
+        opening.turn === 0 &&
+        opening.castling === 15 &&
+        opening.ep === null &&
+        opening.halfmove === 0 &&
+        opening.moves.length === 0 &&
+        opening.san.length === 0 &&
+        opening.keys.length === 1 &&
+        opening.result === null,
+      "the opening is a versioned envelope: 64 squares, all four castling rights, seat 0 to move, no history"
+    );
+    check(
+      at(opening, "a1") === 4 && at(opening, "e1") === 6 && at(opening, "h8") === 10 && at(opening, "e8") === 12 &&
+        at(opening, "e2") === 1 && at(opening, "e7") === 7 && at(opening, "e4") === 0,
+      "…with the pieces where chess puts them: white rook a1, white king e1, black rook h8, black king e8"
+    );
+    check(
+      opening.board.filter((p) => p >= 1 && p <= 6).length === 16 &&
+        opening.board.filter((p) => p >= 7).length === 16,
+      "sixteen pieces a side, and seat 0 is White — so seat 0 moving first IS white moving first"
+    );
+    check(JSON.stringify(opening).length <= chess.maxStateBytes, "the opening fits the engine's byte ceiling");
+    check(chess.seatOf(opening) === 0, "seat 0 moves first");
+    check(chess.seatOf(fold(opening, ["e2e4"])) === 1, "…then seat 1");
+
+    /* ── B. move counts — the cheap perft: legal-move counts at known depths ── */
+    check(chessLegalMoves(opening).length === 20, "20 legal moves from the opening");
+    check(chessLegalMoves(fold(opening, ["e2e4"])).length === 20, "…20 answers to 1.e4");
+    check(chessLegalMoves(fold(opening, ["e2e4", "e7e5"])).length === 29, "…and 29 replies after 1.e4 e5");
+    // Kiwipete: the position every move-generator is measured on, because it
+    // holds both castles, an ep-capturable pawn and a pinned-pawn trap at once.
+    const kiwipete = position("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R", 0, 15);
+    check(chessLegalMoves(kiwipete).length === 48, "kiwipete offers 48 moves — both castles, the pins and all");
+
+    /* ── C. one source of rules, deterministic replay ─────────────────────── */
+    const scholars = fold(opening, ["e2e4", "e7e5", "f1c4", "b8c6", "d1h5", "g8f6", "h5f7"]);
+    check(
+      JSON.stringify(fold(opening, scholars.moves)) === JSON.stringify(scholars),
+      "the engine is deterministic: the state's own history replays to itself byte-for-byte"
+    );
+
+    /* ── D. checkmate ─────────────────────────────────────────────────────── */
+    check(
+      scholars.result?.winner === 0 && scholars.result?.reason === "checkmate",
+      "scholar's mate is checkmate for seat 0 — the engine crowns, not the client"
+    );
+    check(
+      scholars.san.join(" ") === "e4 e5 Bc4 Nc6 Qh5 Nf6 Qxf7#" &&
+        scholars.moves.join(" ") === "e2e4 e7e5 f1c4 b8c6 d1h5 g8f6 h5f7",
+      "…recorded in both notations: SAN for the score sheet, coordinates for the replay",
+      scholars.san.join(" ")
+    );
+    check(inCheck(scholars.board, 1) === true, "the mated king really is in check");
+    check(chess.seatOf(scholars) === null, "…and a finished game has nobody to move");
+    check(
+      chessLegalMoves(fold(opening, ["e2e4", "e7e5", "d1h5", "b8c6", "f1c4", "g8f6"])).length > 0,
+      "a move that is merely bad is still legal — the engine judges legality, not quality"
+    );
+
+    /* ── E. the four draws, none of which needs a claim ───────────────────── */
+    const stalemated = fold(position("7k/8/6K1/8/8/8/8/5Q2"), ["f1f7"]);
+    check(
+      stalemated.result?.winner === null && stalemated.result?.reason === "stalemate",
+      "stalemate is a draw with no winner — Qf7 leaves the black king nothing to do and nothing to answer"
+    );
+    check(
+      chessLegalMoves(position("7k/5Q2/6K1/8/8/8/8/8", 1)).length === 0 &&
+        inCheck(position("7k/5Q2/6K1/8/8/8/8/8", 1).board, 1) === false,
+      "…and that position is what it says: no legal move, and not in check"
+    );
+
+    const clocked = { ...opening, halfmove: 99, keys: [positionKey(opening.board, 0, 15, null)] };
+    const clockDraw = chess.applyMove(clocked, mv("b1c3"), 0);
+    check(
+      clockDraw.ok && clockDraw.state.result?.winner === null && clockDraw.state.result?.reason === "fifty",
+      "100 plies without a pawn move or a capture draws — automatically, because a card has no claim button"
+    );
+    const clockReset = chess.applyMove(clocked, mv("a2a3"), 0);
+    check(
+      clockReset.ok && clockReset.state.result === null && clockReset.state.halfmove === 0,
+      "…and a pawn move resets the clock instead of ending the game"
+    );
+
+    const shuffled = fold(opening, [
+      "b1c3", "g8f6", "c3b1", "f6g8", "b1c3", "g8f6", "c3b1", "f6g8",
+    ]);
+    check(
+      shuffled.result?.winner === null && shuffled.result?.reason === "repetition",
+      "threefold repetition draws on the eighth shuffle"
+    );
+    check(
+      fold(opening, ["b1c3", "g8f6", "c3b1", "f6g8", "b1c3", "g8f6", "c3b1"]).result === null,
+      "…and not on the seventh: the count is of positions, not of moves"
+    );
+
+    check(
+      fold(position("4k3/8/8/8/8/8/8/3BK3"), ["e1e2"]).result?.reason === "material" &&
+        fold(position("4k3/8/8/8/8/8/8/3NK3"), ["e1e2"]).result?.reason === "material" &&
+        fold(position("4k3/8/8/8/8/8/8/4K3"), ["e1e2"]).result?.reason === "material",
+      "K+B, K+N and bare K vs K are dead positions — no mate is possible even with help"
+    );
+    check(
+      fold(position("4k3/8/8/8/8/8/4P3/4K3"), ["e2e3"]).result === null &&
+        fold(position("4k3/8/8/8/8/8/8/2B1K2b"), ["e1d2"]).result === null,
+      "…while a pawn, and opposite-coloured bishops, are still a game to be played"
+    );
+
+    /* ── F. castling: rights, path, and the checks it may not cross ──────── */
+    const castling = position("r3k2r/8/8/8/8/8/8/R3K2R", 0, 15);
+    const kingside = fold(castling, ["e1g1"]);
+    check(
+      at(kingside, "g1") === 6 && at(kingside, "f1") === 4 && at(kingside, "h1") === 0 && at(kingside, "e1") === 0,
+      "castling king-side moves the rook too: king g1, rook f1, e1 and h1 empty"
+    );
+    check(kingside.san[0] === "O-O", "…and is written O-O");
+    check(kingside.castling === 12, "white's rights are spent; black keeps both");
+    const queenside = fold(castling, ["e1c1"]);
+    check(
+      at(queenside, "c1") === 6 && at(queenside, "d1") === 4 && at(queenside, "a1") === 0 && queenside.san[0] === "O-O-O",
+      "queen-side castling: king c1, rook d1, written O-O-O"
+    );
+    const throughCheck = position("4k3/8/8/8/8/8/4r3/R3K2R", 0, 3);
+    const kingMoves = chessLegalMoves(throughCheck)
+      .filter((m) => m.from === sq("e1"))
+      .map((m) => squareName(m.to));
+    check(
+      !kingMoves.includes("g1") && !kingMoves.includes("c1"),
+      "a king may not castle out of, through or into check",
+      kingMoves.join(",")
+    );
+    const spentRights = fold(castling, ["a1a2", "h8h7", "a2a1"]);
+    check(
+      spentRights.castling === 9 &&
+        !chessLegalMoves(spentRights).some((m) => m.from === sq("e8") && m.to === sq("g8")) &&
+        chessLegalMoves(spentRights).some((m) => m.from === sq("e8") && m.to === sq("c8")),
+      "a rook that has moved loses its right for good — even when it comes home — and only that side's"
+    );
+
+    /* ── G. en passant, and the square that must NOT be published ─────────── */
+    const epTaken = fold(position("4k3/8/8/3pP3/8/8/8/4K3", 0, 0, sq("d6")), ["e5d6"]);
+    check(
+      at(epTaken, "d6") === 1 && at(epTaken, "d5") === 0 && epTaken.san[0] === "exd6",
+      "en passant lands on the skipped square and lifts the pawn beside it"
+    );
+    const epPublished = fold(position("8/2p5/8/KP6/7k/8/8/8", 1), ["c7c5"]);
+    check(
+      epPublished.ep === sq("c6"),
+      "a double push beside a pawn that can take it publishes the square it skipped"
+    );
+    const epPinned = fold(position("8/2p5/8/KP5r/7k/8/8/8", 1), ["c7c5"]);
+    check(
+      epPinned.ep === null,
+      "…and one beside a PINNED pawn does not: a right nobody can exercise is not a difference between positions"
+    );
+
+    /* ── H. promotion is four legal moves to one square ───────────────────── */
+    const promoting = position("4k3/P7/8/8/8/8/8/4K3");
+    check(chessLegalMoves(promoting).filter((m) => m.to === sq("a8")).length === 4, "a pawn on the seventh has four moves to the eighth");
+    const promoted = fold(promoting, ["a7a8q"]);
+    check(at(promoted, "a8") === 5 && promoted.san[0] === "a8=Q+", "promotion to a queen is recorded as a8=Q+");
+    const under = fold(promoting, ["a7a8n"]);
+    check(at(under, "a8") === 2 && under.san[0] === "a8=N", "…and under-promotion to a knight is a real move, not a mistake to be corrected");
+    check(
+      chess.applyMove(promoting, { from: sq("a7"), to: sq("a8") }, 0).ok === false,
+      "promotion with no piece named is refused — the engine will not pick one for you"
+    );
+    check(
+      chessMoveSchema.safeParse({ from: sq("a7"), to: sq("a8"), promotion: "k" }).success === false,
+      "…and a promotion to a king never even parses"
+    );
+    check(
+      chess.applyMove(position("4k3/8/8/8/8/8/8/R3K3"), { from: sq("a1"), to: sq("a2"), promotion: "q" }, 0).ok === false,
+      "a promotion field on a move that does not promote is refused, not ignored"
+    );
+
+    /* ── I. the wire schema is strict, and a bad envelope is refused ──────── */
+    check(chessMoveSchema.safeParse({ from: 52, to: 36 }).success, "a coordinate move parses");
+    check(
+      !chessMoveSchema.safeParse({ from: 52, to: 36, winner: 0 }).success &&
+        !chessMoveSchema.safeParse({ from: 64, to: 36 }).success &&
+        !chessMoveSchema.safeParse({ from: 52.5, to: 36 }).success &&
+        !chessMoveSchema.safeParse({ from: "52", to: 36 }).success,
+      "strict: an unknown key, an off-board square, a fraction and a string are all refusals — a move body cannot smuggle a verdict"
+    );
+    const hostile: { label: string; state: unknown }[] = [
+      { label: "a future format version", state: { ...opening, v: GAME_STATE_VERSION + 1 } },
+      { label: "a truncated board", state: { ...opening, board: [1, 2, 3] } },
+      { label: "a board with no kings", state: { ...opening, board: new Array(CHESS_SQUARES).fill(0) } },
+      { label: "castling rights out of range", state: { ...opening, castling: 99 } },
+      { label: "a move list that is not a list", state: { ...opening, moves: "e2e4" } },
+      { label: "a turn that is not a seat", state: { ...opening, turn: 5 } },
+      { label: "nothing at all", state: null },
+    ];
+    for (const { label, state } of hostile) {
+      const refused = chess.applyMove(state as Chess, mv("e2e4"), 0);
+      check(
+        !refused.ok && refused.reason === "invalid-move",
+        `${label} is refused as invalid-move — never thrown, and never answered with a lifecycle verdict`
+      );
+    }
+    check(
+      why(chess.applyMove(opening, mv("e7e5"), 1)) === "not-your-turn",
+      "black cannot open, and the engine says whose turn it is"
+    );
+    check(
+      why(chess.applyMove(scholars, mv("a7a6"), 1)) === "game-over",
+      "a finished game refuses moves"
+    );
+
+    /* ── J. the client's read of the same envelope ────────────────────────── */
+    const viewState = scholars as unknown as Record<string, unknown>;
+    const clientRead = chessFromState(viewState);
+    check(
+      clientRead !== null && clientRead.board.length === CHESS_SQUARES && clientRead.san.length === scholars.san.length,
+      "chessFromState lifts a server envelope into the board's shape"
+    );
+    check(
+      chessFromState({ ...viewState, board: [1, 2, 3] }) === null &&
+        chessFromState({ ...viewState, v: 2 }) === null &&
+        chessFromState({} as Record<string, unknown>) === null,
+      "…and a malformed one reads as null, so a retired format draws no board instead of a crash"
+    );
+
+    /* ── K. the same five doors, unchanged ────────────────────────────────── */
+    const {
+      createGameChallenge,
+      respondToGame,
+      applyGameMove,
+      resignGame,
+      rematchGame,
+      gameViewForUser,
+      readGameIdFromMetadata,
+    } = await import("../lib/games/queries");
+
+    const [ca] = await db
+      .insert(schema.users)
+      .values({ email: "chess-a@example.com", username: "chessalice" } as any)
+      .returning({ id: schema.users.id });
+    const [cb] = await db
+      .insert(schema.users)
+      .values({ email: "chess-b@example.com", username: "chessbob" } as any)
+      .returning({ id: schema.users.id });
+    const chessChat = await createDirectChat(db, ca.id, cb.id);
+
+    const cc = await createGameChallenge(db, { challengerId: ca.id, opponentId: cb.id, kind: "chess" });
+    check(cc.ok === true, "a chess challenge is created by the same challenge call — there is no chess endpoint");
+    if (!cc.ok) throw new Error("harness: chess challenge failed");
+    check(
+      cc.chatId === chessChat && cc.view.kind === "chess" && cc.view.status === "invited" && cc.view.turnSeat === null,
+      "…anchored to the existing DM, invited, nobody to move until it is accepted"
+    );
+    check(
+      readGameIdFromMetadata(cc.message) === cc.view.id && cc.message.type === "game",
+      "…with a server-minted card whose metadata names its session"
+    );
+    const invited = chessFromState(cc.view.state);
+    check(
+      invited !== null && invited.board.length === 64 && invited.turn === 0 && invited.moves.length === 0,
+      "the stored state is the opening position, seat 0 to move"
+    );
+
+    const accepted = await respondToGame(db, cc.view.id, cb.id, "accept");
+    check(
+      accepted.ok === true && accepted.view.status === "active" && accepted.view.turnSeat === 0,
+      "the invite is accepted by the same respond path — active, White (seat 0) on move"
+    );
+
+    const first = await applyGameMove(db, cc.view.id, ca.id, { from: sq("e2"), to: sq("e4") });
+    check(first.ok === true, "1.e4 goes through the same move CAS that serves tic-tac-toe");
+    if (!first.ok) throw new Error("harness: chess move failed");
+    check(
+      first.view.moveCount === 1 && first.view.turnSeat === 1,
+      "…advancing the CAS token and handing the turn to seat 1"
+    );
+    const afterFirst = chessFromState(first.view.state);
+    check(
+      afterFirst !== null && afterFirst.moves.join() === "e2e4" && afterFirst.san.join() === "e4",
+      "the server's view carries the move in both notations",
+      afterFirst?.moves.join()
+    );
+
+    const outOfTurn = await applyGameMove(db, cc.view.id, ca.id, { from: sq("g1"), to: sq("f3") });
+    check(
+      !outOfTurn.ok && outOfTurn.reason === "conflict",
+      "seat 0 cannot move twice — the CAS column said so before the engine was asked"
+    );
+    const smuggled = await applyGameMove(db, cc.view.id, cb.id, {
+      from: sq("e7"),
+      to: sq("e5"),
+      winner: 1,
+    });
+    check(
+      !smuggled.ok && smuggled.reason === "invalid-move",
+      "a smuggled `winner` in the move body is rejected by the engine's strict schema"
+    );
+    const illegal = await applyGameMove(db, cc.view.id, cb.id, { from: sq("e7"), to: sq("e6"), promotion: "q" });
+    check(!illegal.ok && illegal.reason === "invalid-move", "…and so is a promotion on a move that does not promote");
+
+    // Play the rest of scholar's mate through the server: the engine must end
+    // the row, crown seat 0, and leave the card saying so.
+    const rest = ["e7e5", "f1c4", "b8c6", "d1h5", "g8f6", "h5f7"];
+    let last = first;
+    for (const [i, text] of rest.entries()) {
+      const mover = i % 2 === 0 ? cb.id : ca.id;
+      const played = await applyGameMove(db, cc.view.id, mover, mv(text));
+      if (!played.ok) throw new Error(`harness: chess game move ${text} failed (${played.reason})`);
+      last = played;
+    }
+    check(
+      last.view.status === "finished" && last.view.winnerSeat === 0 && last.view.moveCount === 7,
+      "the server crowns the winner in the same CAS that wrote the move — seven plies, seat 0"
+    );
+    check(
+      (await db.select({ winnerUserId: schema.games.winnerUserId }).from(schema.games).where(eq(schema.games.id, cc.view.id)))[0]
+        ?.winnerUserId === ca.id,
+      "…and the row's winner_user_id is the person, resolved from the seat by the queries layer"
+    );
+
+    // Resignation and rematch are infrastructure: they must work on a kind
+    // whose rules they know nothing about.
+    const rc = await createGameChallenge(db, { challengerId: ca.id, opponentId: cb.id, kind: "chess" });
+    if (!rc.ok) throw new Error("harness: second chess challenge failed");
+    await respondToGame(db, rc.view.id, cb.id, "accept");
+    await applyGameMove(db, rc.view.id, ca.id, mv("e2e4"));
+    const resigned = await resignGame(db, rc.view.id, cb.id);
+    if (!resigned.ok) throw new Error(`harness: chess resign failed (${resigned.reason})`);
+    check(
+      resigned.view.status === "finished" && resigned.view.winnerSeat === 0,
+      "resigning a chess game needs no engine cooperation — the other seat wins, reason recorded"
+    );
+    check(
+      (resigned.view.state.result as { reason?: string } | null)?.reason === "resign",
+      "…and the envelope says resign, a word no rules module owns"
+    );
+    const rematch = await rematchGame(db, rc.view.id, cb.id, crypto.randomUUID());
+    check(
+      rematch.ok === true && rematch.view.kind === "chess" && rematch.view.status === "invited",
+      "a rematch is a new chess session…"
+    );
+    check(
+      rematch.ok && rematch.view.yourSeat === 0 && (await gameViewForUser(db, rc.view.id, cb.id))?.yourSeat === 1,
+      "…with the seats swapped, so the first-move advantage alternates — in chess that is the colour"
+    );
+
+    /* ── L. the infrastructure still does not know the kind ───────────────── */
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    check(!existsSync(join(process.cwd(), "app/api/chess")), "there is no /api/chess tree — the generic routes serve it");
+    const gamesRoot = join(process.cwd(), "app/api/games");
+    const chessNamed = (readdirSync(gamesRoot, { recursive: true }) as string[])
+      .filter((f) => f.endsWith(".ts"))
+      .filter((f) => /chess/i.test(readFileSync(join(gamesRoot, f), "utf8")));
+    check(chessNamed.length === 0, "no route under app/api/games names chess — the registry is the only place it is announced", chessNamed.join(", "));
+    const dispatch = read("components/games/GameBoard.tsx");
+    check(
+      /view\.kind === "chess"/.test(dispatch) && /ChessBoard/.test(dispatch) && /playChess/.test(dispatch),
+      "the UI names chess in exactly one place — the board dispatcher — and hands it the chess move sender"
+    );
+    check(
+      !/refetchInterval/.test(read("components/games/ChessBoard.tsx")) &&
+        !/setInterval/.test(read("components/games/ChessBoard.tsx")),
+      "the chess board polls nothing: a frame is still the only reason to refetch"
+    );
+    check(
+      /chessLegalMoves\(state\)/.test(read("components/games/ChessBoard.tsx")),
+      "…and its target dots come from the engine's own legal-move list, not from a rule the board invented"
+    );
+    check(
+      /chess: \{/.test(read("components/games/GameLibraryHub.tsx")),
+      "the hub's library card carries a chess blurb, as every kind does"
+    );
+  }
+  // ══ 60. HOKM ═══════════════════════════════════════════════════════════════
+  // The rules section. Hokm was in the library before this harness had a
+  // section for it, and three of its rules were wrong in ways no test could
+  // see: the kot bonus tested for thirteen tricks in a hand that ends at seven
+  // (so it could never fire), every deal came from one fixed shuffle rotated by
+  // the hand number (so every game ever created opened with the same hand), and
+  // the hâkem rank passed to the next seat every hand instead of following the
+  // "keep it if you win, pass it right if you lose" rule. There was also only
+  // the four-player game. Everything below is checked against the published
+  // rules — pagat.com/whist/hokm.html for both variants.
+  section("60 · games: hokm — the hâkem, the kot, and a duel that shares one engine");
+  {
+    const { hokm, hokm2 } = await import("../lib/games/hokm");
+    const { engineFor, GAME_KINDS, kindLabel, kindIcon } = await import("../lib/games");
+    const { hokmFromState } = await import("../components/games/game-ui");
+    const { createGameChallenge, respondToGame, applyGameMove, gameViewForUser, resignGame, rematchGame } = await import("../lib/games/queries");
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    /** `redact` is optional on the contract; both hokm engines declare it. */
+    const redact4 = hokm.redact!;
+    const redact2 = hokm2.redact!;
+    type Hokm = ReturnType<typeof hokm.initialState>;
+    type Duel = ReturnType<typeof hokm2.initialState>;
+    const C = (suit: number, rank: number) => ({ suit: suit as 0 | 1 | 2 | 3, rank });
+
+    /* ── registry: one module, two kinds ─────────────────────────────────── */
+    check(
+      GAME_KINDS.includes("hokm") && GAME_KINDS.includes("hokm2"),
+      "both variants are registered — the four-player table and the duel"
+    );
+    check(
+      kindLabel("hokm") === "Hokm" && kindIcon("hokm") === "🃏" && kindLabel("hokm2") === "Hokm 2P" && kindIcon("hokm2") === "🎴",
+      "…each with its own name and glyph on the cards that carry them"
+    );
+    check(
+      engineFor("hokm")?.seats === 4 && (engineFor("hokm2")?.seats ?? 2) === 2,
+      "the four-player game declares four seats and the duel declares none — two is the default"
+    );
+    check(
+      !/kind === "hokm"/.test(read("lib/games/queries.ts")) &&
+        /engine\.seats/.test(read("lib/games/queries.ts")) &&
+        /\.redact\(/.test(read("lib/games/queries.ts")),
+      "…and the queries layer sizes a party and redacts a state by asking the ENGINE, never by naming a kind"
+    );
+
+    /* ── the deal ────────────────────────────────────────────────────────── */
+    const a = hokm.initialState(1234);
+    check(
+      JSON.stringify(a) === JSON.stringify(hokm.initialState(1234)) &&
+        JSON.stringify(a) !== JSON.stringify(hokm.initialState(99)),
+      "a deal comes from a seed the state keeps: same seed, same hand; different seed, different hand"
+    );
+    check(
+      JSON.stringify(hokm.initialState()) !== JSON.stringify(hokm.initialState()),
+      "…and two fresh games are NOT the same deal — the fixed shuffle this engine used to carry dealt one hand forever"
+    );
+    check(
+      a.hands.every((h) => h.length === 5) && a.stock.length === 32,
+      "five cards each and a 32-card stock, before trump is named"
+    );
+    {
+      const cards = [...a.hands.flat(), ...a.stock];
+      check(
+        cards.length === 52 && new Set(cards.map((c) => `${c.suit}-${c.rank}`)).size === 52,
+        "all fifty-two cards are dealt exactly once"
+      );
+    }
+    // The hâkem hunt, witnessed by an independent rebuild of the flip.
+    {
+      const witness = (seed: number) => {
+        let x = seed >>> 0;
+        const rand = () => {
+          x = (x + 0x6d2b79f5) >>> 0;
+          let t = Math.imul(x ^ (x >>> 15), 1 | x);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+        const deck: { suit: number; rank: number }[] = [];
+        for (const suit of [0, 1, 2, 3]) for (let rank = 2; rank <= 14; rank++) deck.push({ suit, rank });
+        for (let i = deck.length - 1; i > 0; i--) {
+          const j = Math.floor(rand() * (i + 1));
+          [deck[i], deck[j]] = [deck[j], deck[i]];
+        }
+        return deck.findIndex((c) => c.rank === 14) % 4;
+      };
+      const seeds = [1, 7, 1234, 99991, 424242];
+      check(
+        seeds.every((seed) => hokm.initialState(seed).hakem === witness(seed)),
+        "the hâkem is the seat the first Ace is flipped to — not always seat 0"
+      );
+    }
+    check(a.dealer === ((a.hakem + 1) % 4), "…and the dealer is the player to the hâkem's left");
+
+    const called = hokm.applyMove(a, { action: "trump", suit: 2 }, a.hakem);
+    if (!called.ok) throw new Error("harness: trump refused");
+    check(
+      called.state.hands.every((h) => h.length === 13) && called.state.stock.length === 0,
+      "naming trump finishes the deal: thirteen each, stock gone"
+    );
+    check(
+      called.state.turn === a.hakem && called.state.ledSuit === null,
+      "the hâkem leads the first trick"
+    );
+    check(
+      !hokm.applyMove(a, { action: "trump", suit: 2 }, ((a.hakem + 1) % 4) as 0 | 1 | 2 | 3).ok,
+      "nobody else may call trump, and it cannot be called twice"
+    );
+
+    /* ── trick rules, on chosen positions ────────────────────────────────── */
+    const position = (partial: Partial<Hokm>): Hokm => ({
+      ...hokm.initialState(5),
+      hands: [[], [], [], []],
+      phase: "play",
+      trump: 0,
+      turn: 0,
+      trick: [],
+      ledSuit: null,
+      tricks: [0, 0],
+      score: [0, 0],
+      ...partial,
+    });
+    {
+      // Trump is clubs. 2♣ takes a trick the king of the suit led is in.
+      let s = position({ hands: [[C(2, 5)], [C(2, 9)], [C(0, 2)], [C(2, 13)]] });
+      for (const [seat, card] of [[0, C(2, 5)], [1, C(2, 9)], [2, C(0, 2)], [3, C(2, 13)]] as const) {
+        const r = hokm.applyMove(s, { action: "play", card }, seat);
+        if (!r.ok) throw new Error(`harness: trick play refused (${r.reason})`);
+        s = r.state;
+      }
+      check(
+        s.lastTrick?.winner === 2 && s.turn === 2 && s.tricks[0] === 1,
+        "the lowest trump beats the king of the suit led, and leads the next trick"
+      );
+    }
+    {
+      const s = position({ hands: [[C(2, 5), C(1, 14)], [C(2, 9)], [C(2, 2)], [C(2, 3)]] });
+      const led = hokm.applyMove(s, { action: "play", card: C(2, 5) }, 0);
+      if (!led.ok) throw new Error("harness: lead refused");
+      const cheat = hokm.applyMove(led.state, { action: "play", card: C(1, 14) }, 1);
+      check(
+        !cheat.ok && cheat.reason === "invalid-move",
+        "following suit is compulsory: an off-suit card is refused while you hold the suit led"
+      );
+    }
+    {
+      // 0 leads 2♦; 1 and 2 are void and discard; 3 follows with 4♦.
+      let s = position({ hands: [[C(1, 2)], [C(2, 3)], [C(3, 14)], [C(1, 4)]] });
+      for (const [seat, card] of [[0, C(1, 2)], [1, C(2, 3)], [2, C(3, 14)], [3, C(1, 4)]] as const) {
+        const r = hokm.applyMove(s, { action: "play", card }, seat);
+        if (!r.ok) throw new Error(`harness: discard refused (${r.reason})`);
+        s = r.state;
+      }
+      check(s.lastTrick?.winner === 3, "a discard can never win: the trick goes to the highest card of the suit led");
+    }
+
+    /* ── kot, hâkem koti, and the rotation of the rank ───────────────────── */
+    // Drive a hand to a chosen winner: everybody plays the suit led, the
+    // chosen seat plays the ace of it.
+    const playHand = (start: Hokm, winners: readonly number[]): Hokm => {
+      let s = start;
+      for (const w of winners) {
+        const order = [0, 1, 2, 3];
+        const from = order.indexOf(s.turn);
+        for (const seat of [...order.slice(from), ...order.slice(0, from)]) {
+          const card = C(1, seat === w ? 14 : 2 + ((seat * 3) % 8));
+          s = { ...s, hands: s.hands.map((h, i) => (i === seat ? [card] : h)) };
+          const r = hokm.applyMove(s, { action: "play", card }, seat as 0 | 1 | 2 | 3);
+          if (!r.ok) throw new Error(`harness: hand play refused (${r.reason})`);
+          s = r.state;
+        }
+        if (s.lastTrick?.winner !== w) throw new Error(`harness: seat ${w} did not take the trick`);
+        if (s.result || s.phase === "choose-trump") break;
+      }
+      return s;
+    };
+    {
+      const dealer = position({}).dealer;
+      const swept = playHand({ ...position({}), hakem: 0 }, [0, 2, 0, 2, 0, 2, 0]);
+      check(
+        swept.score[0] === 2 && swept.handLog.at(-1)?.kot === "kot",
+        "a kot — the hâkem's team takes the first seven and the others none — scores two, not one"
+      );
+      check(
+        swept.hakem === 0 && swept.dealer === dealer,
+        "…and a hâkem who wins keeps the rank, with the same dealer dealing again"
+      );
+    }
+    {
+      const swept = playHand({ ...position({}), hakem: 0 }, [1, 3, 1, 3, 1, 3, 1]);
+      check(
+        swept.score[1] === 3 && swept.handLog.at(-1)?.kot === "koti",
+        "hâkem koti — the defenders sweeping the hâkem — scores three"
+      );
+      check(
+        swept.hakem === 3 && swept.dealer === 0,
+        "…and losing the hand passes the rank to the hâkem's RIGHT and makes the hâkem deal"
+      );
+    }
+    {
+      const close = playHand({ ...position({}), hakem: 0, tricks: [0, 1] }, [0, 2, 0, 2, 0, 2, 0]);
+      check(
+        close.score[0] === 1 && close.handLog.at(-1)?.kot === "none",
+        "7–6 is a plain hand: one point, and no kot, because the sweep was not clean"
+      );
+    }
+    {
+      const won = playHand({ ...position({}), hakem: 2, score: [5, 6] }, [1, 3, 1, 3, 1, 3, 1]);
+      check(
+        won.result?.winner !== null && won.result?.reason === "game" && hokm.seatOf(won) === null,
+        "the first side to seven points wins the match, and nobody is left to move"
+      );
+    }
+
+    /* ── hidden information ──────────────────────────────────────────────── */
+    {
+      let leak = false;
+      for (const seat of [0, 1, 2, 3] as const) {
+        const view = redact4(a, seat);
+        const sizes = view.hands.map((h) => h.length);
+        if (sizes.some((n, i) => (i === seat && seat === a.hakem ? n !== 5 : n !== 0))) leak = true;
+        if (view.stock.length !== 0) leak = true;
+        if (view.handSizes?.join() !== "5,5,5,5") leak = true;
+      }
+      check(!leak, "before trump, only the hâkem sees five cards — the others have not picked theirs up — and the stock is nobody's");
+      const open = redact4(called.state, 1);
+      check(
+        open.hands[1].length === 13 && open.hands.every((h, i) => i === 1 || h.length === 0) && open.handSizes?.join() === "13,13,13,13",
+        "after trump, everybody sees their own thirteen and everybody else's COUNT"
+      );
+      check(
+        redact4(a, null).hands.every((h) => h.length === 0),
+        "a viewer with no seat at the table sees no cards at all"
+      );
+    }
+
+    /* ── soak: whole matches, and the replay the seed makes possible ─────── */
+    {
+      let rng = 987654321;
+      const rnd = () => ((rng = (rng * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+      const legal = (hand: { suit: number; rank: number }[], led: number | null) => {
+        if (led === null) return hand;
+        const following = hand.filter((c) => c.suit === led);
+        return following.length ? following : hand;
+      };
+      let hands = 0, longest = 0, biggest = 0, kots = 0, mismatches = 0, badScore = 0;
+      for (let game = 0; game < 24; game++) {
+        let s = hokm.initialState((game * 7919 + 13) >>> 0);
+        const seed = s.seed;
+        let guard = 0;
+        while (!s.result && guard++ < 20000) {
+          const seat = hokm.seatOf(s);
+          if (seat === null) throw new Error("harness: nobody to move mid-match");
+          const options = legal(s.hands[seat], s.ledSuit);
+          const move =
+            s.phase === "choose-trump"
+              ? { action: "trump" as const, suit: Math.floor(rnd() * 4) }
+              : { action: "play" as const, card: options[Math.floor(rnd() * options.length)] };
+          const r = hokm.applyMove(s, move, seat);
+          if (!r.ok) throw new Error(`harness: soak move refused (${r.reason})`);
+          s = r.state;
+        }
+        if (!s.result) throw new Error("harness: a soaked match never finished");
+        hands += s.handNo;
+        longest = Math.max(longest, s.handNo);
+        biggest = Math.max(biggest, JSON.stringify(s).length);
+        for (const record of s.handLog) {
+          const top = Math.max(...record.tricks), bottom = Math.min(...record.tricks);
+          if (top !== 7 || bottom > 6) badScore++;
+          const expected = record.kot === "kot" ? 2 : record.kot === "koti" ? 3 : 1;
+          if (record.points !== expected || (record.kot !== "none" && bottom !== 0)) badScore++;
+          if (record.kot !== "none") kots++;
+        }
+        let replay = hokm.initialState(seed);
+        for (const move of s.moves) {
+          const seat = hokm.seatOf(replay);
+          if (seat === null) throw new Error("harness: replay ran out of turns");
+          const r = hokm.applyMove(replay, move, seat);
+          if (!r.ok) throw new Error(`harness: replay refused (${r.reason})`);
+          replay = r.state;
+        }
+        if (JSON.stringify(replay) !== JSON.stringify(s)) mismatches++;
+      }
+      check(mismatches === 0, "every soaked match replays from its stored seed, move for move, byte for byte");
+      check(badScore === 0, "every soaked hand ended with somebody on seven tricks, scored 1 / 2 for kot / 3 for hâkem koti");
+      check(kots > 0, `random play does produce sweeps (${kots} across 24 matches) — the bonus is reachable, which it was not before`);
+      check(
+        longest <= 13 && biggest <= hokm.maxStateBytes,
+        `${hands} hands dealt across 24 matches; the longest was ${longest} and the largest state ${biggest} bytes — inside the engine's ${hokm.maxStateBytes}-byte ceiling`
+      );
+    }
+
+    /* ── the wire schemas ────────────────────────────────────────────────── */
+    check(
+      hokm.moveSchema.safeParse({ action: "trump", suit: 2 }).success &&
+        !hokm.moveSchema.safeParse({ action: "trump" }).success &&
+        !hokm.moveSchema.safeParse({ action: "play" }).success,
+      "a trump call needs a suit and a play needs a card"
+    );
+    check(
+      !hokm.moveSchema.safeParse({ action: "play", card: { suit: 0, rank: 14 }, winner: 3 }).success &&
+        !hokm.moveSchema.safeParse({ action: "play", card: { suit: 0, rank: 15 } }).success,
+      "…and a smuggled winner, or a card that does not exist, is a rejection"
+    );
+    check(
+      !hokm.moveSchema.safeParse({ action: "take" }).success &&
+        hokm2.moveSchema.safeParse({ action: "take" }).success &&
+        hokm2.moveSchema.safeParse({ action: "pass" }).success,
+      "the draw phase belongs to the duel alone"
+    );
+    check(
+      !hokm2.moveSchema.safeParse({ action: "discard", cards: [{ suit: 0, rank: 2 }] }).success,
+      "…and its discard is three cards or two, never one"
+    );
+
+    /* ── the duel: five each, discard, then the stock ────────────────────── */
+    {
+      const duel = hokm2.initialState(777);
+      check(
+        duel.hands.length === 2 && duel.hands.every((h) => h.length === 5) && duel.stock.length === 42,
+        "the duel deals five each from a 52-card deck, leaving a 42-card stock"
+      );
+      const trumped2 = hokm2.applyMove(duel, { action: "trump", suit: 3 }, duel.hakem);
+      if (!trumped2.ok) throw new Error("harness: duel trump refused");
+      check(
+        trumped2.state.phase === "discard" && trumped2.state.turn === duel.hakem,
+        "the hâkem names trump and discards first — three cards, where the opponent throws two"
+      );
+      const short = hokm2.applyMove(trumped2.state, { action: "discard", cards: trumped2.state.hands[duel.hakem].slice(0, 2) }, duel.hakem);
+      check(!short.ok, "…and a two-card discard from the hâkem is refused");
+      const thrown = hokm2.applyMove(trumped2.state, { action: "discard", cards: trumped2.state.hands[duel.hakem].slice(0, 3) }, duel.hakem);
+      if (!thrown.ok) throw new Error("harness: hâkem discard refused");
+      const foe = (1 - duel.hakem) as 0 | 1;
+      const notHeld = hokm2.applyMove(thrown.state, { action: "discard", cards: [C(0, 2), C(0, 3)] }, foe);
+      check(!notHeld.ok, "you cannot discard cards you are not holding");
+      const both = hokm2.applyMove(thrown.state, { action: "discard", cards: thrown.state.hands[foe].slice(0, 2) }, foe);
+      if (!both.ok) throw new Error("harness: defender discard refused");
+      check(
+        both.state.phase === "draw" && both.state.turn === duel.hakem && both.state.offer !== null && both.state.discarded === 5,
+        "then the hâkem starts drawing and sees exactly one card, with five already face down"
+      );
+      check(
+        redact2(both.state, foe).offer === null && redact2(both.state, duel.hakem).offer !== null,
+        "…and the card on offer is shown to the drawer and to nobody else"
+      );
+      let drawing = both.state;
+      let turns = 0;
+      while (drawing.phase === "draw") {
+        const seat = hokm2.seatOf(drawing);
+        if (seat === null) throw new Error("harness: no drawer");
+        const r = hokm2.applyMove(drawing, { action: turns % 3 === 0 ? "pass" : "take" }, seat);
+        if (!r.ok) throw new Error(`harness: draw refused (${r.reason})`);
+        drawing = r.state;
+        turns++;
+      }
+      check(
+        turns === 21 && drawing.hands.every((h) => h.length === 13) && drawing.stock.length === 0,
+        "the stock is drawn out in 21 turns and both hands end at thirteen"
+      );
+      check(
+        drawing.phase === "play" && drawing.turn === drawing.hakem,
+        "…and the hâkem leads the first trick"
+      );
+      // A full duel, played at random, to a verdict.
+      let rng = 24680;
+      const rnd = () => ((rng = (rng * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+      let s = drawing;
+      let guard = 0;
+      while (!s.result && guard++ < 5000) {
+        const seat = hokm2.seatOf(s);
+        if (seat === null) throw new Error("harness: duel stalled");
+        let move;
+        if (s.phase === "choose-trump") move = { action: "trump" as const, suit: Math.floor(rnd() * 4) };
+        else if (s.phase === "discard") move = { action: "discard" as const, cards: s.hands[seat].slice(0, seat === s.hakem ? 3 : 2) };
+        else if (s.phase === "draw") move = { action: (rnd() < 0.5 ? "take" : "pass") as "take" | "pass" };
+        else {
+          const led = s.ledSuit;
+          const following = led === null ? s.hands[seat] : s.hands[seat].filter((c) => c.suit === led);
+          const options = following.length ? following : s.hands[seat];
+          move = { action: "play" as const, card: options[Math.floor(rnd() * options.length)] };
+        }
+        const r = hokm2.applyMove(s, move, seat);
+        if (!r.ok) throw new Error(`harness: duel move refused (${r.reason})`);
+        s = r.state;
+      }
+      check(!!s.result && Math.max(...s.score) >= 7, "a duel runs to a verdict at seven points");
+      check(
+        s.handLog.every((record) => {
+          const sweep = Math.min(...record.tricks) === 0;
+          return record.points === (sweep ? (record.winner === record.hakem ? 2 : 3) : 1);
+        }),
+        "…scoring a duel's sweep as two for the hâkem and three against"
+      );
+      check(
+        JSON.stringify(s).length <= hokm2.maxStateBytes,
+        `a whole duel fits the ceiling (${JSON.stringify(s).length} bytes)`
+      );
+      let replay = hokm2.initialState(s.seed);
+      for (const move of s.moves) {
+        const seat = hokm2.seatOf(replay);
+        if (seat === null) throw new Error("harness: duel replay stalled");
+        const r = hokm2.applyMove(replay, move, seat);
+        if (!r.ok) throw new Error(`harness: duel replay refused (${r.reason})`);
+        replay = r.state;
+      }
+      check(JSON.stringify(replay) === JSON.stringify(s), "…and a duel replays from its seed byte for byte");
+    }
+
+    /* ── the client's read ───────────────────────────────────────────────── */
+    check(
+      hokmFromState(called.state as unknown as Record<string, unknown>)?.seats === 4 &&
+        hokmFromState(hokm2.initialState(3) as unknown as Record<string, unknown>)?.seats === 2,
+      "one reader serves both variants, telling them apart by how many hands arrived"
+    );
+    check(
+      hokmFromState({ v: 1, hands: [[], [], []], phase: "play" }) === null &&
+        hokmFromState({ v: 0, hands: [[], []], phase: "play" }) === null &&
+        hokmFromState({ v: 1, hands: [[], []], phase: "dealing" }) === null,
+      "…and a state this build cannot read draws no board instead of crashing"
+    );
+
+    /* ── through the server: a duel is a 1v1, a table needs three ────────── */
+    {
+      const [ha] = await db
+        .insert(schema.users)
+        .values({ email: "hokm-a@example.com", username: "hokmaalice" } as never)
+        .returning({ id: schema.users.id });
+      const [hb] = await db
+        .insert(schema.users)
+        .values({ email: "hokm-b@example.com", username: "hokmbob" } as never)
+        .returning({ id: schema.users.id });
+      const [hc] = await db
+        .insert(schema.users)
+        .values({ email: "hokm-c@example.com", username: "hokmcarol" } as never)
+        .returning({ id: schema.users.id });
+
+      const duel = await createGameChallenge(db, { challengerId: ha.id, opponentId: hb.id, kind: "hokm2" });
+      if (!duel.ok) throw new Error("harness: duel challenge refused");
+      check(
+        duel.view.kind === "hokm2" && duel.view.status === "invited" && duel.view.players.length === 2,
+        "the duel is an ordinary 1v1 challenge — one opponent, two seats"
+      );
+      check(
+        (await db.select({ chatId: schema.chats.id, type: schema.chats.type }).from(schema.chats).where(eq(schema.chats.id, duel.chatId)))[0]?.type === "direct",
+        "…anchored in the DM, like every other two-player game"
+      );
+      const short = await createGameChallenge(db, {
+        challengerId: ha.id,
+        opponentIds: [hb.id, hc.id],
+        kind: "hokm",
+      });
+      check(
+        !short.ok,
+        "the four-player table still refuses two opponents — the count comes from the engine's own `seats`"
+      );
+      const accepted = await respondToGame(db, duel.view.id, hb.id, "accept");
+      if (!accepted.ok) throw new Error("harness: duel accept refused");
+      const state = duel.view.state as unknown as Duel;
+      const hâkem = state.hakem;
+      const caller = hâkem === 0 ? ha.id : hb.id;
+      const trump = await applyGameMove(db, duel.view.id, caller, { action: "trump", suit: 1 });
+      check(trump.ok === true, "the hâkem's trump call goes through the same move CAS as every other kind");
+      if (!trump.ok) throw new Error("harness: duel trump move failed");
+      const mine = await gameViewForUser(db, duel.view.id, caller);
+      const theirs = await gameViewForUser(db, duel.view.id, hâkem === 0 ? hb.id : ha.id);
+      const mineState = mine?.state as unknown as Duel | undefined;
+      const theirsState = theirs?.state as unknown as Duel | undefined;
+      check(
+        !!mineState && mineState.phase === "discard" && mineState.hands[hâkem].length === 5 && mineState.hands[1 - hâkem].length === 0 && mineState.stock.length === 0,
+        "the server's answer to the hâkem carries their own five cards, no stock, and the discard phase"
+      );
+      check(
+        !!theirsState && theirsState.hands[1 - hâkem].length === 5 && theirsState.hands[hâkem].length === 0,
+        "…and once trump is called the defender may look at their own five — but never at the hâkem's"
+      );
+      check(
+        !!theirsState && theirsState.stock.length === 0 && theirsState.stockSize === 42 && theirsState.offer === null,
+        "…the stock arrives as a COUNT for both of them, and the card on offer belongs to whoever is drawing"
+      );
+      const outOfTurn = await applyGameMove(db, duel.view.id, hâkem === 0 ? hb.id : ha.id, { action: "trump", suit: 2 });
+      check(
+        !outOfTurn.ok && outOfTurn.reason === "conflict",
+        "the defender cannot call trump — the CAS column said so before the engine was asked"
+      );
+    }
+
+    /* ── three ways a four-seat / dealt game breaks infrastructure ─────────
+       The hâkem is chosen by a deal, so the opening seat is not always 0 — and
+       the accept path, the rematch seat swap and the resign verdict all used to
+       assume it was. Each of these is a game nobody could play, or a win paid
+       to the wrong person. */
+    {
+      const [pa] = await db.insert(schema.users).values({ email: "hokm-p1@example.com", username: "hokmp1" } as never).returning({ id: schema.users.id });
+      const [pb] = await db.insert(schema.users).values({ email: "hokm-p2@example.com", username: "hokmp2" } as never).returning({ id: schema.users.id });
+      const [pc] = await db.insert(schema.users).values({ email: "hokm-p3@example.com", username: "hokmp3" } as never).returning({ id: schema.users.id });
+      const [pd] = await db.insert(schema.users).values({ email: "hokm-p4@example.com", username: "hokmp4" } as never).returning({ id: schema.users.id });
+      const people = [pa, pb, pc, pd];
+
+      // ── the opener is the engine's, not seat 0's ────────────────────────
+      let openingSeat: number | null = null;
+      for (let attempt = 0; attempt < 12 && openingSeat === null; attempt++) {
+        const challenge = await createGameChallenge(db, { challengerId: pa.id, opponentId: pb.id, kind: "hokm2" });
+        if (!challenge.ok) throw new Error("harness: duel challenge refused");
+        const hâkemSeat = (challenge.view.state as unknown as Duel).hakem;
+        if (hâkemSeat === 0) {
+          // Seat 0 happens to be the hâkem: the old code would pass by luck.
+          await respondToGame(db, challenge.view.id, pb.id, "decline");
+          continue;
+        }
+        const opened = await respondToGame(db, challenge.view.id, pb.id, "accept");
+        if (!opened.ok) throw new Error("harness: duel accept refused");
+        check(
+          opened.view.turnSeat === hâkemSeat,
+          "accepting hands the turn to the seat the ENGINE opened on — the hâkem, who is not always seat 0"
+        );
+        const bySeat0 = await applyGameMove(db, challenge.view.id, pa.id, { action: "trump", suit: 0 });
+        check(
+          !bySeat0.ok && bySeat0.reason === "conflict",
+          "…and seat 0 cannot move in a game it does not open — the pair of refusals that used to strand the row"
+        );
+        const byHâkem = await applyGameMove(db, challenge.view.id, people[hâkemSeat].id, { action: "trump", suit: 0 });
+        check(byHâkem.ok === true, "…while the hâkem's own call goes straight through");
+        openingSeat = hâkemSeat;
+      }
+      check(openingSeat !== null, "a dealt game really does open on a seat other than 0 sometimes (12 attempts)");
+
+      // ── a rematch of a four-seat table rotates the seats ────────────────
+      const table = await createGameChallenge(db, {
+        challengerId: pa.id,
+        opponentIds: [pb.id, pc.id, pd.id],
+        kind: "hokm",
+      });
+      if (!table.ok) throw new Error("harness: four-player challenge refused");
+      check(
+        table.view.players.length === 4 && table.view.players.map((p) => p.seat).join() === "0,1,2,3",
+        "a four-player table seats four people, one to a chair"
+      );
+      await respondToGame(db, table.view.id, pb.id, "accept");
+      // Seat 2 concedes. Seat 0 is their PARTNER, so the win must not go there.
+      const conceded = await resignGame(db, table.view.id, pc.id);
+      if (!conceded.ok) throw new Error("harness: four-player resign refused");
+      const winnerSeat = conceded.view.winnerSeat;
+      check(
+        winnerSeat !== null && winnerSeat % 2 === 1,
+        "conceding a partnership game pays the win to the other SIDE — not to the partner, who is the context's 'other player'",
+        `winner seat ${winnerSeat}`
+      );
+      check(
+        (conceded.view.state.result as { reason?: string })?.reason === "resign",
+        "…and the envelope still says resign, a word no rules module owns"
+      );
+      const again = await rematchGame(db, table.view.id, pa.id);
+      check(again.ok === true, "a four-seat table can be rematched at all");
+      if (again.ok) {
+        check(
+          again.view.players.length === 4 &&
+            [...again.view.players.map((p) => p.seat)].sort().join() === "0,1,2,3",
+          "…and the rematch ROTATES the seats instead of swapping 0 and 1, which sent three players to one chair"
+        );
+      }
+    }
+
+    /* ── the tree ────────────────────────────────────────────────────────── */
+    check(
+      /"hokm2"[\s\S]{0,200}HokmBoard/.test(read("components/games/GameBoard.tsx")) ||
+        (/view\.kind === "hokm2"/.test(read("components/games/GameBoard.tsx")) && /HokmBoard/.test(read("components/games/GameBoard.tsx"))),
+      "the dispatcher names both kinds and hands them to the ONE hokm board"
+    );
+    check(
+      /hokmFromState\(view\.state\)/.test(read("components/games/GameBoard.tsx")),
+      "…through the shared reader, so an unreadable state draws no board"
+    );
+    check(
+      /hokm2: \{/.test(read("components/games/GameLibraryHub.tsx")),
+      "the hub's library carries a blurb for the duel, as every kind does"
+    );
+    check(
+      !/useEffect/.test(read("components/games/HokmBoard.tsx")),
+      "the board keeps no timer and no effect: what it shows is what the server sent"
+    );
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history", "games", "game_players"]) {

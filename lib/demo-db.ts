@@ -7,8 +7,10 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import * as schema from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
+import { chess } from "@/lib/games/chess";
 import { connect4 } from "@/lib/games/connect4";
 import { eightBall } from "@/lib/games/eightball";
+import { hokm2 } from "@/lib/games/hokm";
 import { ticTacToe } from "@/lib/games/tictactoe";
 import { GAME_INVITE_TTL_MS } from "@/lib/games/types";
 
@@ -260,13 +262,15 @@ export async function bootstrapDemo(): Promise<unknown> {
   }
 
   // ── Games seed ─────────────────────────────────────────────────────────────
-  // Three games, one per card state the UI has to survive: a pending invite
+  // Five games, one per card state the UI has to survive: a pending invite
   // (mira challenged `demo` two minutes ago — Accept/Decline waiting in her
   // chat), a live Connect 4 where it is `demo`'s drop (theo, in his chat — the
-  // board is playable the moment the demo boots), and a finished game (`demo`
-  // beat kenji on the diagonal three hours ago — result + Play again in his).
-  // The three together also make the hub show every section: Playing, Awaiting
-  // and History, in two kinds.
+  // board is playable the moment the demo boots), a live 8-ball table mid-run
+  // (lina), a live chess game with `demo` to move (nora — and because `demo`
+  // holds seat 1, that board is the FLIPPED one, so both orientations ship in
+  // the demo), and a finished game (`demo` beat kenji on the diagonal three
+  // hours ago — result + Play again in his). Together they make the hub show
+  // every section: Playing, Awaiting and History, in four kinds.
   //
   // The finished state is PLAYED through the real engine rather than written as
   // JSON: seeded rows come out byte-identical to what live games produce, and
@@ -478,6 +482,122 @@ export async function bootstrapDemo(): Promise<unknown> {
       .update(schema.chats)
       .set({ lastMessageAt: poolCreatedTs })
       .where(eq(schema.chats.id, linaChat));
+
+    // 5) Live chess: nora → demo, demo (Black, seat 1) to move. Five plies of
+    //    the Italian Game, played through the engine like every other seed, so
+    //    the position — castling rights intact, no piece hanging, a real
+    //    development race to play — is one chess could have produced. Demo
+    //    holds seat 1 here on purpose: the board tips toward its viewer, and
+    //    the demo should ship showing both orientations rather than only the
+    //    one the author was looking at.
+    const noraId = ids.get("nora")!;
+    const noraChat = chatIds.get("nora")!;
+    const chessId = randomUUID();
+    let chessState = chess.initialState();
+    for (const move of ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4"]) {
+      const from = (8 - Number(move[1])) * 8 + "abcdefgh".indexOf(move[0]);
+      const to = (8 - Number(move[3])) * 8 + "abcdefgh".indexOf(move[2]);
+      const played = chess.applyMove(chessState, { from, to }, chessState.turn);
+      if (!played.ok) throw new Error(`demo chess seed played an illegal move (${move}: ${played.reason})`);
+      chessState = played.state;
+    }
+    if (chessState.turn !== 1) throw new Error("demo chess seed must leave the demo user on move");
+    const chessCreatedTs = new Date(now - 42 * 60_000);
+    const chessStartedTs = new Date(now - 41 * 60_000);
+    const chessUpdatedTs = new Date(now - 4 * 60_000); // nora's Bc4
+    const [chessMsg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: noraChat, senderId: noraId, createdAt: chessCreatedTs, ...card(chessId, chess) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: chessId,
+      chatId: noraChat,
+      kind: chess.kind,
+      status: "active",
+      state: chessState as any,
+      moveCount: chessState.moves.length,
+      createdBy: noraId,
+      turnUserId: demoId,
+      winnerUserId: null,
+      challengeMessageId: chessMsg.id,
+      expiresAt: null,
+      startedAt: chessStartedTs,
+      finishedAt: null,
+      createdAt: chessCreatedTs,
+      updatedAt: chessUpdatedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: chessId, userId: noraId, seat: 0 },
+      { gameId: chessId, userId: demoId, seat: 1 },
+    ]);
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: chessCreatedTs })
+      .where(eq(schema.chats.id, noraChat));
+
+    // 6) Live Hokm duel: kenji → demo, caught in the phase only the two-player
+    //    game has. Trump is called, both players have discarded, and the stock
+    //    is being drawn one card at a time with the demo user looking at the
+    //    offer — keep it or throw it and take the next. Everything is played
+    //    through the engine from a fixed seed, so the demo opens on the same
+    //    table every time.
+    const hokmChat = kenjiChat;
+    const hokmId = randomUUID();
+    let duel = hokm2.initialState(20260918);
+    const apply = (state: typeof duel, move: Parameters<typeof hokm2.applyMove>[1], seat: 0 | 1 | 2 | 3) => {
+      const played = hokm2.applyMove(state, move, seat);
+      if (!played.ok) throw new Error(`demo hokm seed played an illegal move (${played.reason})`);
+      return played.state;
+    };
+    // The hâkem names a trump, then throws their three weakest; the defender
+    // throws two. "Weakest" = lowest ranks, which is what a player discarding
+    // blind would keep out of their hand.
+    const weakest = (hand: { suit: number; rank: number }[], n: number) =>
+      [...hand].sort((a, b) => a.rank - b.rank).slice(0, n) as typeof duel.hands[number];
+    duel = apply(duel, { action: "trump", suit: 3 }, duel.hakem);
+    duel = apply(duel, { action: "discard", cards: weakest(duel.hands[duel.hakem], 3) }, duel.hakem);
+    const foe = (1 - duel.hakem) as 0 | 1;
+    duel = apply(duel, { action: "discard", cards: weakest(duel.hands[foe], 2) }, foe);
+    // Draw until the offer is the demo user's to answer.
+    let guard = 0;
+    while (duel.phase === "draw" && duel.turn !== 1 && guard++ < 40) {
+      duel = apply(duel, { action: duel.turn === duel.hakem ? "take" : "pass" }, duel.turn);
+    }
+    if (duel.phase !== "draw" || duel.turn !== 1) {
+      throw new Error(`demo hokm seed must leave the demo user drawing (phase ${duel.phase}, turn ${duel.turn})`);
+    }
+    const hokmCreatedTs = new Date(now - 26 * 60_000);
+    const hokmStartedTs = new Date(now - 25 * 60_000);
+    const hokmUpdatedTs = new Date(now - 90_000);
+    const [hokmMsg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: hokmChat, senderId: kenjiId, createdAt: hokmCreatedTs, ...card(hokmId, hokm2) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: hokmId,
+      chatId: hokmChat,
+      kind: hokm2.kind,
+      status: "active",
+      state: duel as any,
+      moveCount: duel.moves.length,
+      createdBy: kenjiId,
+      turnUserId: demoId,
+      winnerUserId: null,
+      challengeMessageId: hokmMsg.id,
+      expiresAt: null,
+      startedAt: hokmStartedTs,
+      finishedAt: null,
+      createdAt: hokmCreatedTs,
+      updatedAt: hokmUpdatedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: hokmId, userId: kenjiId, seat: 0 },
+      { gameId: hokmId, userId: demoId, seat: 1 },
+    ]);
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: hokmCreatedTs })
+      .where(eq(schema.chats.id, hokmChat));
   }
 
   // ── Music catalog seed ────────────────────────────────────────────────────

@@ -18,18 +18,30 @@ import { GAME_KINDS } from "@/lib/games";
 /** `kind` is validated against the LIVE registry, not a frozen literal list. */
 const gameKindEnum = z.enum(GAME_KINDS as unknown as [string, ...string[]]);
 
-export const gameChallengeSchema = z.object({
-  opponentId: z.uuid("opponentId must be a valid user id").optional(),
-  /** Hokm is a four-seat partnership game; the other games remain 1v1. */
-  opponentIds: z.array(z.uuid()).min(1).max(3).optional(),
-  kind: gameKindEnum,
+export const gameChallengeSchema = z
+  .object({
+    opponentId: z.uuid("opponentId must be a valid user id").optional(),
+    /** Hokm is a four-seat partnership game; the other games remain 1v1. */
+    opponentIds: z.array(z.uuid()).min(1).max(3).optional(),
+    kind: gameKindEnum,
+    /**
+     * Idempotency key for ONE challenge attempt (the messages.client_key
+     * mechanism, scoped to chat+sender): a lost response must not turn a retry
+     * into a second invite card.
+     */
+    clientKey: z.uuid("clientKey must be a uuid").optional(),
+  })
   /**
-   * Idempotency key for ONE challenge attempt (the messages.client_key
-   * mechanism, scoped to chat+sender): a lost response must not turn a retry
-   * into a second invite card.
+   * A challenge names somebody. `opponentId` became optional when Hokm's
+   * `opponentIds` arrived beside it, and the pair quietly made "a challenge
+   * against nobody" a body the wire would accept — the query layer refuses it
+   * anyway (an empty opponent list fails its own count), but the schema is the
+   * layer that says what a challenge IS, so it says so here too.
    */
-  clientKey: z.uuid("clientKey must be a uuid").optional(),
-});
+  .refine(
+    (challenge) => challenge.opponentId !== undefined || (challenge.opponentIds?.length ?? 0) > 0,
+    { message: "an opponent is required" }
+  );
 
 export const gameRespondSchema = z.object({
   action: z.enum(["accept", "decline"]),

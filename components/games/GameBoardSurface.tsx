@@ -174,6 +174,25 @@ export function GameBoardSurface({
               </div>
             )}
 
+            {actions.isInviter && (
+              /**
+               * The creator's way out. An invite only ends when the other side
+               * answers it, so without this the person who sent one is stuck
+               * watching "Waiting for …" until the 7-day TTL runs out. It is the
+               * same one-shot consent the invitee uses — the queries layer reads
+               * a decline from the creator as a withdrawal of their own offer.
+               */
+              <button
+                type="button"
+                data-testid="game-cancel"
+                onClick={() => actions.answer("decline")}
+                disabled={actions.respond.isPending}
+                className={`mt-3 ${t.decline}`}
+              >
+                {actions.respond.isPending ? "…" : "Cancel invite"}
+              </button>
+            )}
+
             {view.status === "finished" &&
               (view.rematchId ? (
                 <p className={t.rematchNote}>Rematch proposed</p>

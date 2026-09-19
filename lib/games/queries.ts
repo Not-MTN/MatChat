@@ -229,8 +229,9 @@ export async function loadGameContext(
     });
   }
   // Party games have more than one opponent. Keep the two-player joined read
-  // above for the hot path, and hydrate Hokm's four seats in one bounded query.
-  if (row.game.kind === "hokm") {
+  // above for the hot path, and hydrate a bigger table in one bounded query.
+  // HOW BIG is the engine's answer (`seats`), not a kind name in this file.
+  if ((engineFor(row.game.kind)?.seats ?? 2) > 2) {
     const party = await db
       .select({ userId: gamePlayers.userId, seat: gamePlayers.seat, name: users.name, displayName: users.displayName, username: users.username, image: users.image })
       .from(gamePlayers)
@@ -338,11 +339,16 @@ export async function hydrateGameView(
   const rawState = (typeof game.state === "object" && game.state !== null
     ? game.state
     : {}) as Record<string, unknown>;
-  // Hokm hands are private. Keep the authoritative full state in Postgres, but
-  // only expose the viewer's hand to the browser; the engine still applies the
-  // move against the unredacted snapshot on the next request.
-  const state = game.kind === "hokm" && Array.isArray(rawState.hands)
-    ? { ...rawState, hands: (rawState.hands as unknown[]).map((hand, seat) => seat === players.find((p) => p.userId === viewerId)?.seat ? hand : []) , stock: [] }
+  // Hidden information stays in Postgres. The authoritative full state is what
+  // the engine applies the next move against; what the browser gets is that
+  // state through the ENGINE's own `redact` — it is the only code that knows
+  // which fields are private (Hokm's hands, its undealt stock, the card on
+  // offer to one drawer), and a viewer who is not seated at all sees the public
+  // skeleton. Games of perfect information have no `redact` and pass through.
+  const viewerSeat = seatOfUser(players, viewerId);
+  const engine = engineFor(game.kind);
+  const state = engine?.redact
+    ? (engine.redact(fromWire(rawState), viewerSeat) as unknown as Record<string, unknown>)
     : rawState;
 
   return {
@@ -423,7 +429,10 @@ export async function createGameChallenge(
   const engine = engineFor(args.kind);
   if (!engine) return { ok: false, reason: "unknown-kind" };
   const opponents = Array.from(new Set(args.opponentIds?.length ? args.opponentIds : args.opponentId ? [args.opponentId] : []));
-  const needed = args.kind === "hokm" ? 3 : 1;
+  // The engine says how many seats it fills, so a challenge names that many
+  // opponents minus the challenger. Four-player Hokm needs three; every 1v1
+  // kind needs one; nothing here has to know which kind is which.
+  const needed = (engine.seats ?? 2) - 1;
   if (opponents.length !== needed || opponents.some((id) => id === args.challengerId)) return { ok: false, reason: "self" };
   for (const opponentId of opponents) if (!(await userExists(db, opponentId))) return { ok: false, reason: "no-user" };
 
@@ -438,7 +447,7 @@ export async function createGameChallenge(
 
   const chatId = opponents.length === 1
     ? ((await findDirectChat(db, args.challengerId, opponents[0])) ?? await createDirectChat(db, args.challengerId, opponents[0]))
-    : await createGroupChat(db, args.challengerId, "Hokm match", opponents);
+    : await createGroupChat(db, args.challengerId, `${engine.label} match`, opponents);
 
   // Idempotent replay: the same clientKey in the same DM by the same sender
   // returns the game the first request made. The game id rides in the card's
@@ -556,12 +565,27 @@ export async function respondToGame(
   if (game.status !== "invited") return { ok: false, reason: "conflict" };
 
   if (action === "accept") {
-    if (!engineFor(game.kind)) return { ok: false, reason: "unknown-kind" };
+    const engine = engineFor(game.kind);
+    if (!engine) return { ok: false, reason: "unknown-kind" };
     if (!game.createdBy || game.createdBy === userId) {
       return { ok: false, reason: "not-invited-party" };
     }
-    // Seat 0 moves first — for every kind, by contract (lib/games/types.ts).
-    const first = ctx.players.find((p) => p.seat === 0);
+    /**
+     * Who opens comes from the ENGINE, not from a seat number.
+     *
+     * This used to be `players.find(p => p.seat === 0)`, which is right for
+     * every kind whose opening position has no first player of its own — and
+     * wrong the moment one does. Hokm deals: its opening position names a hâkem
+     * chosen by flipping for an Ace, and that seat may not be 0. Writing seat 0
+     * into `turn_user_id` then leaves the row pointing at a player the engine
+     * will refuse ("not-your-turn") while the player the engine IS waiting for
+     * is refused by the CAS ("conflict") — a game nobody can move, forever.
+     * `seatOf` is the authority on whose turn it is; asking it costs one call
+     * over the state that is already in hand.
+     */
+    const openingSeat = engine.seatOf(fromWire(game.state));
+    if (openingSeat === null) return { ok: false, reason: "conflict" };
+    const first = ctx.players.find((p) => p.seat === openingSeat);
     if (!first) return { ok: false, reason: "conflict" };
 
     const now = new Date();
@@ -741,12 +765,27 @@ export async function resignGame(
   if (game.status !== "active") return { ok: false, reason: "conflict" };
   if (!ctx.opponent) return { ok: false, reason: "conflict" };
 
+  const engine = engineFor(game.kind);
+  const wire = fromWire(game.state);
   const state = (typeof game.state === "object" && game.state !== null
     ? game.state
     : {}) as Record<string, unknown>;
+  /**
+   * Conceding hands the game to the other SIDE. For two players that is the
+   * other seat, which is what this used to assume; on a four-seat table the
+   * "other player" in the context can be your own PARTNER, so the win has to be
+   * awarded by side — and which seats share a side is the engine's business,
+   * not this file's.
+   */
+  const sideOf = engine?.sideOf ?? ((_state: typeof wire, seat: Seat) => seat);
+  const mySide = sideOf(wire, ctx.mySeat);
+  const winner =
+    ctx.players.find((p) => p.seat !== ctx.mySeat && sideOf(wire, p.seat as Seat) !== mySide) ??
+    ctx.players.find((p) => p.seat === otherSeat(ctx.mySeat));
+  if (!winner) return { ok: false, reason: "conflict" };
   const resigned = {
     ...state,
-    result: { winner: otherSeat(ctx.mySeat), reason: "resign" },
+    result: { winner: winner.seat as Seat, reason: "resign" },
   };
 
   const now = new Date();
@@ -755,7 +794,7 @@ export async function resignGame(
     .set({
       state: resigned,
       status: "finished",
-      winnerUserId: ctx.opponent.userId,
+      winnerUserId: winner.userId,
       turnUserId: null,
       finishedAt: now,
       updatedAt: now,
@@ -793,8 +832,9 @@ export type RematchFailure = {
 /**
  * Propose a rematch of a FINISHED game: a new invite (never an auto-start —
  * the opponent may have walked away, and consent is the same consent), in the
- * same DM, with the seats SWAPPED so the first move alternates without any
- * RNG. Either player may propose; the other accepts. The chain lives on the
+ * same DM, with the seats ROTATED so the first move alternates without any RNG
+ * (an engine that deals, like Hokm, chooses its own opener instead). Either
+ * player may propose; the other accepts. The chain lives on the
  * new row's rematch_of, and the old row's view grows a rematchId so the card's
  * button can say "Rematch sent".
  */
@@ -850,10 +890,15 @@ export async function rematchGame(
     metadata: { game: { id: newGameId, kind: engine.kind, label: engine.label, icon: engine.icon } },
   });
 
-  // Seats swap: whoever sat at 0 sits at 1, so the other player opens.
+  // Seats ROTATE one place up the table, so whoever opened last time does not
+  // open this time. For two players a rotation IS the swap; the old
+  // `seat === 0 ? 1 : 0` was that swap hard-coded, and on a four-seat table it
+  // sends seats 2 and 3 to seat 0 as well — three players claiming one chair,
+  // which the players table refuses.
+  const seatCount = ctx.players.length || 2;
   const swapped = ctx.players.map((p) => ({
     userId: p.userId,
-    seat: p.seat === 0 ? 1 : 0,
+    seat: ((p.seat + 1) % seatCount) as Seat,
   }));
 
   try {

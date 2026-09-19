@@ -6,7 +6,7 @@ import { Modal } from "@/components/ui/Modal";
 import { useOverlayBack } from "@/components/use-back-navigation";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { userLabel, type ChatSummary } from "@/lib/chat-format";
-import { ENGINES, GAME_KINDS, kindIcon, kindLabel } from "@/lib/games";
+import { ENGINES, GAME_KINDS, engineFor, kindIcon, kindLabel } from "@/lib/games";
 import {
   gameKeys,
   useGameChallenge,
@@ -212,7 +212,7 @@ export function GameLibraryHub({
                           {kindIcon(kind)}
                         </div>
                         <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/70">
-                          {kind === "hokm" ? "4 players" : "1v1"}
+                          {(ENGINES[kind]?.seats ?? 2) > 2 ? `${ENGINES[kind]?.seats} players` : "1v1"}
                         </span>
                       </div>
                       <h3 className="mt-3 text-[16px] font-bold text-white">
@@ -356,8 +356,16 @@ const KIND_META: Record<
     glow: "bg-emerald-500",
   },
   hokm: {
-    blurb: "A four-player Persian trick-taking classic. Choose trump, follow suit, win seven.",
+    blurb: "The four-player Persian classic, in partnerships. Call trump, follow suit, take seven.",
     glow: "bg-amber-500",
+  },
+  hokm2: {
+    blurb: "Hokm for two: call trump, discard, then draw from the stock. Same kot, no partner.",
+    glow: "bg-orange-500",
+  },
+  chess: {
+    blurb: "The whole game: castling, en passant, promotion. Checkmate or a drawn endgame.",
+    glow: "bg-stone-400",
   },
 };
 
@@ -592,11 +600,17 @@ function NewGameBody({
     return filtered.slice(0, 16);
   }, [chatsQuery.data, peerQuery]);
 
+  // How many people this game seats, straight from the registry: a party game
+  // gets a multi-select list, a 1v1 starts on the first tap. Nothing here has
+  // to know which kind is which.
+  const seats = engineFor(kind)?.seats ?? 2;
+  const party = seats > 2;
+
   const start = async (opponentId: string) => {
-    const opponentIds = kind === "hokm" ? [...selected, opponentId].filter((id, i, all) => all.indexOf(id) === i) : [];
-    if (kind === "hokm" && opponentIds.length !== 3) { toast("Choose three players for Hokm."); return; }
+    const opponentIds = party ? [...selected, opponentId].filter((id, i, all) => all.indexOf(id) === i) : [];
+    if (party && opponentIds.length !== seats - 1) { toast(`Choose ${seats - 1} players for ${kindLabel(kind)}.`); return; }
     try {
-      const res = await challenge.mutateAsync(kind === "hokm" ? { opponentIds, kind } : { opponentId, kind });
+      const res = await challenge.mutateAsync(party ? { opponentIds, kind } : { opponentId, kind });
       toast.success("Challenge sent!");
       window.dispatchEvent(
         new CustomEvent("matchat:open-chat", { detail: { chatId: res.chatId } })
@@ -619,7 +633,7 @@ function NewGameBody({
         </div>
       </div>
 
-      {kind === "hokm" && <p className="text-center text-xs font-semibold text-accent">{selected.length}/3 selected</p>}
+      {party && <p className="text-center text-xs font-semibold text-accent">{selected.length}/{seats - 1} selected</p>}
 
       <input
         type="text"
@@ -652,7 +666,7 @@ function NewGameBody({
                   key={c.id}
                   type="button"
                   disabled={challenge.isPending}
-                  onClick={() => kind === "hokm" ? setSelected((current) => current.includes(peer.id) ? current.filter((id) => id !== peer.id) : current.length < 3 ? [...current, peer.id] : current) : start(peer.id)}
+                  onClick={() => party ? setSelected((current) => current.includes(peer.id) ? current.filter((id) => id !== peer.id) : current.length < seats - 1 ? [...current, peer.id] : current) : start(peer.id)}
                   className={`flex items-center gap-3 rounded-lg px-2 py-2 text-start transition-colors hover:bg-hover disabled:opacity-50 ${selected.includes(peer.id) ? "bg-accent/10" : ""}`}
                 >
                   <span className="grid h-10 w-10 place-items-center rounded-full bg-inset text-[13px] font-bold uppercase text-mist">
@@ -674,14 +688,14 @@ function NewGameBody({
         )}
       </div>
 
-      {kind === "hokm" && (
+      {party && (
         <button
           type="button"
-          disabled={selected.length !== 3 || challenge.isPending}
-          onClick={() => void start(selected[2])}
+          disabled={selected.length !== seats - 1 || challenge.isPending}
+          onClick={() => void start(selected[seats - 2])}
           className="mt-2 rounded-lg bg-accent px-3 py-2 text-[13px] font-semibold text-white disabled:opacity-40"
         >
-          {challenge.isPending ? "Creating match…" : "Start four-player Hokm"}
+          {challenge.isPending ? "Creating match…" : `Start ${kindLabel(kind)}`}
         </button>
       )}
 

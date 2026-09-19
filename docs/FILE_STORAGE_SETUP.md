@@ -143,6 +143,69 @@ store and re-point the catalog rows — a separate, deliberate operation.
 
 ---
 
+## Several stores: one pool per purpose, filled in order
+
+The songs split generalises. Stores are grouped into **pools** by what they
+hold, and a pool can have **several stores that fill up in order**: when the
+first is full, new uploads go to the second, then the third. A pool with no
+store of its own keeps using the original store, so you can add pools one at
+a time and nothing changes until a token is set.
+
+| Pool      | Holds                                   | Key prefix          | Env family                     |
+|-----------|-----------------------------------------|---------------------|--------------------------------|
+| `primary` | everything written before pools existed; the fallback for any pool without a store | `attachments/` | `BLOB_READ_WRITE_TOKEN` |
+| `photos`  | photos, stickers, GIFs, avatars         | `photos/`, `photos2/`… | `PHOTOS_BLOB_READ_WRITE_TOKEN` |
+| `videos`  | videos, video messages                  | `videos/`, `videos2/`… | `VIDEOS_BLOB_READ_WRITE_TOKEN` |
+| `audio`   | voice notes, audio attachments          | `audio/`, `audio2/`…   | `AUDIO_BLOB_READ_WRITE_TOKEN`  |
+| `files`   | documents and anything else             | `files/`, `files2/`…   | `FILES_BLOB_READ_WRITE_TOKEN`  |
+| `songs`   | the music catalog (opt-in, capability-gated as above) | `songs/`, `songs2/`… | `SONGS_BLOB_READ_WRITE_TOKEN` |
+
+A pool's second, third … store is the same variable with a numeric suffix,
+and every companion variable follows the same rule:
+
+```bash
+VIDEOS_BLOB_READ_WRITE_TOKEN=<store "matchat-videos-1">
+VIDEOS_BLOB_READ_WRITE_TOKEN_2=<store "matchat-videos-2">
+VIDEOS_BLOB_ACCESS=private          # optional, per store: VIDEOS_BLOB_ACCESS_2 for the second
+VIDEOS_BLOB_CAPACITY_MB_2=950       # optional, per store; BLOB_STORE_CAPACITY_MB sets the default
+```
+
+What *"full"* means and how the next store is chosen:
+
+- **Decided before the bytes move.** Vercel has no cheap "how full is this
+  store" call, so the app keeps its own ledger (`blob_store_usage`, one row per
+  store): every write adds its size, every delete subtracts, and the nightly
+  cleanup job replaces the estimate with the store's own `list()` count. At
+  upload time the first store in the pool whose remaining room fits the file
+  wins. The budget is `<POOL>_BLOB_CAPACITY_MB[_n]`, else
+  `BLOB_STORE_CAPACITY_MB`, else **950 MB** (a Hobby store is 1 GB). Set it to
+  `0` for a Pro store, where "full" is a bill rather than a failure.
+- **Refusals overflow too.** If a store refuses a write anyway, the write moves
+  on to the next store in the pool (then down the ordinary chain), the store is
+  marked full in the ledger when the error says so, and it is skipped for a
+  while otherwise. A browser whose presigned PUT was refused asks
+  `/api/uploads/init` again with `retryOf`, and gets a URL for the next store.
+- **Keys name their store.** `photos2/photo/<uploader>/<uuid>.jpg` lives in
+  the photos pool's second store; reads, deletes and URL minting follow the
+  prefix, and a read walks the rest of the pool (then the original store) if
+  the object is not where its key says — the overflow case. Not one existing
+  key or URL changes meaning.
+- **Nothing moves.** This is a new-upload split. The original store stops
+  growing once every pool it used to serve has a store of its own.
+- **See how full each store is:** `GET /api/health` (with `HEALTH_REPORT_TOKEN`
+  in production) lists every configured store with its used MB, budget and
+  whether it is marked full.
+
+> **Vercel quota reality check.** On the Hobby plan the 1 GB of Blob storage
+> is an *account-wide* allowance shared by all your stores — creating more
+> stores does not create more free space. Splitting still buys you isolation
+> (a video burst cannot block avatars) and a clean overflow path, but genuine
+> extra capacity comes from the Pro plan (usage-billed, `BLOB_STORE_CAPACITY_MB=0`),
+> from stores that belong to another Vercel account (their tokens work the
+> same way), or from an S3-compatible bucket such as Cloudflare R2 (below).
+
+---
+
 ## Recommended: Cloudflare R2 (free tier, S3-compatible)
 
 1. Create a Cloudflare account → **R2 Object Storage** → **Create bucket**

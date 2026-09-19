@@ -7,16 +7,23 @@ import {
 } from "./queries";
 import {
   activeBackend,
+  chooseBlobStore,
   deleteObject,
   isValidObjectKey,
   maxObjectBytes,
   newObjectKey,
+  noteBlobStoreFailure,
   objectUrl,
+  poolConfigured,
+  poolForKind,
+  recordBlobWrite,
   songsBlobConfigured,
   storeForKey,
+  storeRefForKey,
   type BlobStoreId,
   type StorageBackend,
 } from "./storage";
+import { KEY_PREFIX_PATTERN, isAvatarKey } from "./blob-stores";
 import {
   directUploadAvailable,
   presignUploadUrl,
@@ -139,7 +146,13 @@ export async function authorizeUploadStore(params: {
   kind: AttachmentKind;
   requested: BlobStoreId | null;
 }): Promise<BlobStoreId> {
-  if (params.requested !== "songs") return "primary";
+  if (params.requested !== "songs") {
+    // Ordinary uploads are filed by KIND into their pool (photos, videos,
+    // audio, files) — never by what the client names — and a pool with no
+    // store of its own is the primary chain, exactly as before pools existed.
+    const pool = poolForKind(params.kind);
+    return poolConfigured(pool) ? pool : "primary";
+  }
   if (!SONGS_STORE_KINDS.includes(params.kind)) {
     throw new UploadError(400, "Only audio and cover-image uploads can target the songs store", "bad_store_kind");
   }
@@ -245,6 +258,13 @@ export async function beginUpload(params: {
    * without the music.catalog capability is refused, never granted a key.
    */
   store?: BlobStoreId | null;
+  /**
+   * The intent whose presigned PUT the store just refused. Its store is
+   * skipped for this and the next few minutes of uploads, so a full (or
+   * broken) store overflows to the next one in its pool instead of failing
+   * the same user twice. Owner-checked; anything else is ignored.
+   */
+  retryOf?: string | null;
 }): Promise<{ intent: UploadIntentRow; grant: UploadGrant; maxBytes: number }> {
   const { db, userId, kind } = params;
 
@@ -253,10 +273,10 @@ export async function beginUpload(params: {
   const store = await authorizeUploadStore({ db, userId, kind, requested: params.store ?? null });
 
   const declared = Number(params.declaredSize ?? 0);
-  // A songs-store object lives in a real object store, so the product ceiling
+  // A pool-store object lives in a real object store, so the product ceiling
   // stands on its own; the 4 MB Postgres cap applies only to the fallback
-  // chain, where the bytes actually land when no songs store is connected.
-  const limit = store === "songs" ? maxBytesFor(kind) : await ceilingFor(kind);
+  // chain, where the bytes actually land when no pool store is connected.
+  const limit = store === "primary" ? await ceilingFor(kind) : maxBytesFor(kind);
   if (Number.isFinite(declared) && declared > 0 && declared > limit) {
     throw new UploadError(
       413,
@@ -273,11 +293,20 @@ export async function beginUpload(params: {
     if (!member) throw new UploadError(403, "You are not a member of this chat", "not_a_member");
   }
 
+  const refused = await refusedStoreOf(db, userId, params.retryOf ?? null);
+
   const contentType = (params.declaredType || "").split(";")[0].trim().toLowerCase();
-  // The key extension follows the *kind*, matching the proxied route, so both
-  // paths produce keys of the same shape — and the key's first segment names
-  // the store the bytes are addressed to (songs/ vs attachments/).
-  const objectKey = newObjectKey(contentType || "application/octet-stream", kind, userId, store);
+  // Which store of the pool has room for `declared` bytes — decided here, once,
+  // because the presigned URL below can only ever point at one store. The key
+  // extension follows the *kind*, matching the proxied route, so both paths
+  // produce keys of the same shape — and the key's first segment names the
+  // exact store the bytes are addressed to (photos/, videos2/, attachments/).
+  const target =
+    (await chooseBlobStore(store, Number.isFinite(declared) && declared > 0 ? declared : 0, {
+      db,
+      exclude: refused ? [refused] : undefined,
+    })) ?? store;
+  const objectKey = newObjectKey(contentType || "application/octet-stream", kind, userId, target);
 
   const now = Date.now();
   const [intent] = await db
@@ -289,7 +318,7 @@ export async function beginUpload(params: {
       maxSize: limit,
       expectedType: contentType || null,
       status: "pending",
-      storage: store === "songs" ? "songs" : (await activeStorageName()),
+      storage: store === "songs" ? "songs" : store !== "primary" ? "blob" : await activeStorageName(),
       expiresAt: new Date(now + PENDING_UPLOAD_TTL_MS),
       updatedAt: new Date(now),
     })
@@ -311,6 +340,28 @@ export async function beginUpload(params: {
 }
 
 const activeStorageName = activeBackend;
+
+/**
+ * The store behind a presigned PUT the browser reports as refused. The intent
+ * is retired (its bytes never arrived, so the cleanup sweep has nothing to
+ * wait for) and its store is put on cooldown for this process, so the
+ * replacement key — and everyone else's next uploads — go to the next store
+ * in the pool. Only the intent's owner can say so, and only about a pending
+ * one; every other case is ignored rather than trusted.
+ */
+async function refusedStoreOf(db: Db, userId: string, intentId: string | null) {
+  if (!intentId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(intentId)) return null;
+  const [row] = await db.select().from(uploadIntents).where(eq(uploadIntents.id, intentId)).limit(1);
+  if (!row || row.userId !== userId || row.status !== "pending") return null;
+  await markFailed(db, row.id);
+  const ref = storeRefForKey(row.objectKey);
+  noteBlobStoreFailure(ref, "error");
+  logger.warn("presigned upload was refused by its store — routing the retry to the next store", {
+    code: "upload_store_refused",
+    store: `${ref.pool}#${ref.index}`,
+  });
+  return ref;
+}
 
 /**
  * Step 2 — verify what landed, and only then call it an upload.
@@ -410,8 +461,15 @@ export async function completeUpload(params: {
       expiresAt: new Date(now.getTime() + COMPLETED_UPLOAD_TTL_MS),
       updatedAt: now,
     })
-    .where(eq(uploadIntents.id, intent.id))
+    // Still pending: a racing duplicate call finds nothing to flip and does not
+    // charge the store's usage ledger a second time.
+    .where(and(eq(uploadIntents.id, intent.id), eq(uploadIntents.status, "pending")))
     .returning();
+
+  // A presigned upload never passed through putObject, so this is where the
+  // usage ledger learns what actually landed in the store (measured, not
+  // declared). Advisory: the response does not wait on it.
+  if (updated && backend === "blob") void recordBlobWrite(storeRefForKey(intent.objectKey), stat.size, db);
 
   return metadataFor(updated ?? { ...intent, status: "completed", actualSize: stat.size, detectedType: contentType }, contentType);
 }
@@ -447,7 +505,7 @@ export async function proxiedUploadTarget(params: {
   });
   const limit = intent
     ? intent.maxSize
-    : store === "songs"
+    : store !== "primary"
       ? maxBytesFor(params.effKind)
       : await maxObjectBytes(maxBytesFor(params.effKind));
   if (params.size > limit) {
@@ -470,9 +528,13 @@ export async function proxiedUploadTarget(params: {
     }
     return { ok: true, key: intent.objectKey, limit, intentId: intent.id };
   }
+  // The exact size is known here, so the store with room for it is chosen
+  // before a byte is written; putObject still walks the rest of the pool if
+  // that store refuses after all.
+  const target = (await chooseBlobStore(store, params.size, { db: params.db })) ?? store;
   return {
     ok: true,
-    key: newObjectKey(params.contentType, params.effKind, params.userId, store),
+    key: newObjectKey(params.contentType, params.effKind, params.userId, target),
     limit,
     intentId: null,
   };
@@ -514,8 +576,10 @@ function metadataFor(intent: UploadIntentRow, contentType: string) {
   };
 }
 
+const INTENT_KIND_RE = new RegExp(`^${KEY_PREFIX_PATTERN}\\/([a-z_]+)\\/`);
+
 function intentKind(intent: UploadIntentRow): AttachmentKind {
-  const m = /^(?:attachments|songs)\/([a-z_]+)\//.exec(intent.objectKey);
+  const m = INTENT_KIND_RE.exec(intent.objectKey);
   const found = m ? (UPLOAD_KINDS as readonly string[]).find((k) => k === m[1]) : undefined;
   return (found as AttachmentKind | undefined) ?? "document";
 }
@@ -688,7 +752,7 @@ export async function assertAttachmentsReferenceable(
     .from(uploadIntents)
     .where(and(inArray(uploadIntents.objectKey, missing), eq(uploadIntents.userId, userId)));
   const covered = new Set(readable.map((r) => r.key));
-  const stillMissing = missing.filter((k) => !covered.has(k) && !k.startsWith("attachments/avatar/"));
+  const stillMissing = missing.filter((k) => !covered.has(k) && !isAvatarKey(k));
   if (stillMissing.length === 0) return;
 
   const { canReadObjectKey } = await import("./queries");

@@ -16,7 +16,7 @@ import {
 // music_play_history is pruned via lib/music/queries.prunePlayHistory — imported
 // lazily inside the sweep so the jobs module does not pull provider code.
 import { expireTimedMedia, unreferencedObjectKeys } from "./queries";
-import { deleteObject } from "./storage";
+import { anyBlobStoreConfigured, deleteObject, reconcileBlobStores } from "./storage";
 import { notifyChat } from "./realtime";
 import { increment, logger } from "./log";
 import {
@@ -522,7 +522,21 @@ export const CLEANUP_SWEEPS = [
   sweepMusicHistory,
   sweepUploadIntents,
   sweepOrphanObjects,
+  sweepBlobUsage,
 ] as const;
+
+/**
+ * Replace every Vercel Blob store's estimated byte count with the store's own
+ * answer (lib/blob-usage.ts), so the "which store has room" decision at upload
+ * time is made from the truth and not from a drifted ledger. Last on purpose:
+ * it is the one sweep that talks to the storage API (one `list()` page per
+ * 1,000 objects per store), and it must run AFTER the orphan sweep has done
+ * its deleting. A deployment with no blob store pays nothing.
+ */
+async function sweepBlobUsage(db: Db, now: Date): Promise<Record<string, number>> {
+  if (!anyBlobStoreConfigured()) return { blob_stores_reconciled: 0 };
+  return reconcileBlobStores(db, now);
+}
 
 export const CLEANUP_JOB_NAME = "cleanup";
 

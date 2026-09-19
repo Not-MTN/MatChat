@@ -73,32 +73,37 @@ export function AttachMenu({
       width={240}
       zIndex={66}
     >
-      <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-2xl">
-        <MenuGroup>
-          <MenuItem icon={<PhotoIcon />} onClick={run(onPhoto)}>
-            Photo or video
-          </MenuItem>
-          <MenuItem icon={<VideoIcon />} onClick={run(onRecordVideo)}>
-            Record video message
-          </MenuItem>
-          <MenuItem icon={<FileBoxIcon />} onClick={run(onDocument)}>
-            Document / file
-          </MenuItem>
-          <MenuItem icon={<MusicIcon />} onClick={run(onMusic)}>
-            Music / audio
-          </MenuItem>
-          {onPoll && (
-            <MenuItem icon={<PollIcon />} onClick={run(onPoll)}>
-              Poll
+      {/* Items only while open: the closed menu is re-rendered with the
+          composer on every keystroke, and a closed Popover discards its
+          children anyway. */}
+      {open && anchor && (
+        <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-2xl">
+          <MenuGroup>
+            <MenuItem icon={<PhotoIcon />} onClick={run(onPhoto)}>
+              Photo or video
             </MenuItem>
-          )}
-          {onGame && (
-            <MenuItem icon={<GameIcon />} onClick={run(onGame)}>
-              Game
+            <MenuItem icon={<VideoIcon />} onClick={run(onRecordVideo)}>
+              Record video message
             </MenuItem>
-          )}
-        </MenuGroup>
-      </div>
+            <MenuItem icon={<FileBoxIcon />} onClick={run(onDocument)}>
+              Document / file
+            </MenuItem>
+            <MenuItem icon={<MusicIcon />} onClick={run(onMusic)}>
+              Music / audio
+            </MenuItem>
+            {onPoll && (
+              <MenuItem icon={<PollIcon />} onClick={run(onPoll)}>
+                Poll
+              </MenuItem>
+            )}
+            {onGame && (
+              <MenuItem icon={<GameIcon />} onClick={run(onGame)}>
+                Game
+              </MenuItem>
+            )}
+          </MenuGroup>
+        </div>
+      )}
     </Popover>
   );
 }

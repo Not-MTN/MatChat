@@ -354,6 +354,62 @@ input.mc-chat-text {
 }
 
 /*
+ * The composer grows with the draft. Browsers that can do this natively do
+ * (no JavaScript, no forced layout per keystroke); the effect in ChatWindow
+ * only steps in where `field-sizing` is unsupported. The minimum keeps an
+ * empty box one line tall — the same height `rows=1` gives — and the maximum
+ * matches the `max-h-[132px]` utility so both paths cap at the same point.
+ */
+@supports (field-sizing: content) {
+  textarea.composer-field {
+    field-sizing: content;
+    min-height: calc(1lh + 18px);
+    max-height: 132px;
+  }
+}
+
+/*
+ * Time + ticks of a text bubble ride the LAST LINE of the text, Telegram
+ * style: the pill is the final inline child of the paragraph and floats to
+ * the inline end, so a short message becomes one line ("hi  10:20 ✓") and a
+ * long one keeps the pill tucked after its last words — or, when the last
+ * line is full, on a line of its own, still right-aligned. It used to be a
+ * float placed AFTER the paragraph, which the browser lays out below the
+ * paragraph, outside the bubble's painted box: every bubble was a bar with
+ * its time hanging underneath.
+ *
+ * `float: inline-end` (with a physical fallback) follows the paragraph's
+ * resolved direction, so a Persian message gets its time at the bottom-left
+ * where an RTL reader expects it. The pill is one text line tall so it sits on
+ * the line box rather than above it; `flow-root` on the paragraph makes it
+ * contain the float when the pill wraps to its own line.
+ */
+.msg-text {
+  display: flow-root;
+}
+.msg-meta {
+  float: right;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: calc(var(--mc-text-size, 15px) * 1.375);
+  margin-inline-start: 0.5rem;
+  padding-bottom: 0.1875rem;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.025em;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+@supports (float: inline-end) {
+  .msg-meta {
+    float: inline-end;
+  }
+}
+
+/*
  * Direction-sensitive glyphs — back arrows, reply/forward, the send plane,
  * play/skip, "more" chevrons — flip horizontally when the interface language
  * is Persian. The class is applied to the GLYPH itself, so it flips wherever

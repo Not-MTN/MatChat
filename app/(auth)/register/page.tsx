@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { describeAuthError, signUp } from "@/lib/auth-client";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
+import { USERNAME_MAX, USERNAME_MIN, normalizeUsername, usernameProblem } from "@/lib/username-rules";
 
 /**
  * The shell CSP mints a fresh nonce per request (proxy.ts → lib/csp.ts), and
@@ -31,8 +32,13 @@ export default function RegisterPage() {
     setError("");
     setLoading(true);
 
-    if (username.includes(" ")) {
-      setError("Usernames can't contain spaces.");
+    // The same rule the server applies (lib/signup-precheck.ts), asked here
+    // first so a too-short handle is a sentence next to the field and not a
+    // round trip.
+    const handle = normalizeUsername(username);
+    const problem = usernameProblem(handle);
+    if (problem) {
+      setError(problem);
       setLoading(false);
       return;
     }
@@ -43,9 +49,9 @@ export default function RegisterPage() {
       const result = await signUp.email({
         email,
         password,
-        name: displayName.trim() || username,
+        name: displayName.trim() || handle,
         ...{
-          username: username.toLowerCase().trim(),
+          username: handle,
           bio: bio.trim(),
         },
       });
@@ -97,11 +103,22 @@ export default function RegisterPage() {
               <input
                 id={id}
                 value={username}
-                onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase())}
+                onChange={(e) =>
+                  setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase().slice(0, USERNAME_MAX))
+                }
                 required
+                minLength={USERNAME_MIN}
+                maxLength={USERNAME_MAX}
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-describedby={`${id}-hint`}
                 className="mc-input ps-7"
                 placeholder="yourname"
               />
+              <p id={`${id}-hint`} className="mt-1 text-xs text-mist">
+                {USERNAME_MIN}–{USERNAME_MAX} characters: letters, numbers, dots or underscores.
+              </p>
             </div>
           )}
         </AuthField>

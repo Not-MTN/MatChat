@@ -33,48 +33,52 @@ export function EditHistoryModal({
 
   return (
     <Modal open={open} onClose={onClose} size="sm">
-      <div className="p-4">
-        <h2 className="mb-3 text-sm font-semibold text-ink">Edit history</h2>
+      {/* Body only while open — see ForwardModal: it sits under every chat
+          and would otherwise be rebuilt on each keystroke in the composer. */}
+      {open && (
+        <div className="p-4">
+          <h2 className="mb-3 text-sm font-semibold text-ink">Edit history</h2>
 
-        {isLoading ? (
-          <div className="flex items-center justify-center py-6 text-mist">
-            <Spinner />
-          </div>
-        ) : (
-          <ol className="max-h-[60vh] space-y-2 overflow-y-auto pe-1">
-            {rows.map((row) => (
-              <li
-                key={row.id}
-                className="rounded-xl border border-line/60 bg-pop/80 p-3"
-              >
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium uppercase tracking-wide text-mist">
-                    {row.current ? "Current" : row.at ? formatStamp(row.at) : ""}
-                  </span>
-                  {!row.current && canRestore && (
-                    <button
-                      type="button"
-                      onClick={() => restore.mutate(row.id)}
-                      disabled={restore.isPending}
-                      className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-accent transition-colors hover:bg-hover-2 disabled:opacity-50"
-                    >
-                      {restore.isPending && <Spinner />}
-                      Restore
-                    </button>
-                  )}
-                </div>
-                <p className="whitespace-pre-wrap break-words text-[13px] leading-snug text-ink">
-                  {row.content || <span className="text-mist">(empty)</span>}
-                </p>
-              </li>
-            ))}
-          </ol>
-        )}
+          {isLoading ? (
+            <div className="flex items-center justify-center py-6 text-mist">
+              <Spinner />
+            </div>
+          ) : (
+            <ol className="max-h-[60vh] space-y-2 overflow-y-auto pe-1">
+              {rows.map((row) => (
+                <li
+                  key={row.id}
+                  className="rounded-xl border border-line/60 bg-pop/80 p-3"
+                >
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium uppercase tracking-wide text-mist">
+                      {row.current ? "Current" : row.at ? formatStamp(row.at) : ""}
+                    </span>
+                    {!row.current && canRestore && (
+                      <button
+                        type="button"
+                        onClick={() => restore.mutate(row.id)}
+                        disabled={restore.isPending}
+                        className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-accent transition-colors hover:bg-hover-2 disabled:opacity-50"
+                      >
+                        {restore.isPending && <Spinner />}
+                        Restore
+                      </button>
+                    )}
+                  </div>
+                  <p className="whitespace-pre-wrap break-words text-[13px] leading-snug text-ink">
+                    {row.content || <span className="text-mist">(empty)</span>}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          )}
 
-        {!isLoading && rows.length === 1 && !rows[0].content && (
-          <p className="py-3 text-center text-xs text-mist">This message has no edit history.</p>
-        )}
-      </div>
+          {!isLoading && rows.length === 1 && !rows[0].content && (
+            <p className="py-3 text-center text-xs text-mist">This message has no edit history.</p>
+          )}
+        </div>
+      )}
     </Modal>
   );
 }

@@ -42,6 +42,31 @@ export const fileObjects = pgTable("file_objects", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+/**
+ * Running byte count per Vercel Blob store, so an upload can be routed to a
+ * store that still has room BEFORE the bytes move (see lib/blob-usage.ts).
+ *
+ * Vercel exposes no "how full is this store" call that is cheap enough to make
+ * per upload, so the app keeps its own ledger: +size on every write it makes,
+ * −size on every delete, and a nightly `list()` reconciliation that replaces
+ * the estimate with the truth. One row per store, keyed "pool#index"
+ * ("photos#1", "songs#2"). Purely advisory — a missing or stale row never
+ * blocks an upload, it only makes the routing less clever.
+ */
+export const blobStoreUsage = pgTable("blob_store_usage", {
+  /** "pool#index", e.g. "primary#1", "videos#2" (lib/blob-stores.ts storeId). */
+  store: text("store").primaryKey(),
+  /** Bytes believed to be stored right now. */
+  bytes: bigint("bytes", { mode: "number" }).default(0).notNull(),
+  /** Objects believed to be stored right now. */
+  objects: integer("objects").default(0).notNull(),
+  /** Set when the store refused a write for lack of room; cleared by reconciliation. */
+  fullAt: timestamp("full_at", { withTimezone: true }),
+  /** Last time bytes/objects were recomputed from the store itself. */
+  reconciledAt: timestamp("reconciled_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
   email: text("email").notNull().unique(),

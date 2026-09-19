@@ -11854,7 +11854,10 @@ async function main() {
     );
     const chatWindow = readAt("components/chat/ChatWindow.tsx");
     check(
-      /sendMessage\.mutate\(\{[^}]*noUndo: true/.test(chatWindow),
+      // `sendMessageMutate` is the stable `.mutate` the retry handler is keyed
+      // on (so the memoised bubbles do not re-render per keystroke); either
+      // spelling is the same call.
+      /sendMessage(?:\.mutate|Mutate)\(\{[^}]*noUndo: true/.test(chatWindow),
       "retrying a failed bubble opts out of the window",
       "a resend is the same thought fighting the network, not a new one to reconsider"
     );

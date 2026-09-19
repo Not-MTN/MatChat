@@ -184,7 +184,7 @@ export async function POST(req: NextRequest) {
   let backend: StorageBackend;
   let url: string;
   try {
-    const stored = await putObject({ key, body: bytes, contentType });
+    const stored = await putObject({ key, body: bytes, contentType, db });
     backend = stored.backend;
     url = stored.url;
   } catch (err) {

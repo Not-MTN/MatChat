@@ -98,82 +98,90 @@ export function ForwardModal({
 
   return (
     <Modal open={open} onClose={close}>
-      <div className="flex max-h-[80vh] flex-col">
-        <div className="border-b border-line/60 px-4 py-3">
-          <h2 className="text-[17px] font-bold text-ink">
-            Forward {messages.length > 1 ? `${messages.length} messages` : "message"}
-          </h2>
-          <p className="mt-0.5 text-xs text-mist">Choose where to send a copy.</p>
-        </div>
+      {/* Built only while open. This modal is mounted (closed) under every
+          chat, and the composer re-renders the window on each keystroke: the
+          full target list — one row per chat, avatar and all — was being
+          rebuilt and thrown away by <Modal> on every character typed. <Modal>
+          itself stays mounted so its back-button and focus bookkeeping still
+          sees the open→closed edge. */}
+      {open && (
+        <div className="flex max-h-[80vh] flex-col">
+          <div className="border-b border-line/60 px-4 py-3">
+            <h2 className="text-[17px] font-bold text-ink">
+              Forward {messages.length > 1 ? `${messages.length} messages` : "message"}
+            </h2>
+            <p className="mt-0.5 text-xs text-mist">Choose where to send a copy.</p>
+          </div>
 
-        <div className="px-4 pt-3">
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            dir="auto" placeholder="Search chats"
-            aria-label="Search chats to forward to"
-            className="w-full rounded-xl bg-panel-2 px-3.5 py-2.5 text-[15px] text-ink placeholder:text-fog transition-shadow focus:outline-none focus:ring-2 focus:ring-accent/40 focus:shadow-sm"
-          />
-        </div>
+          <div className="px-4 pt-3">
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              dir="auto" placeholder="Search chats"
+              aria-label="Search chats to forward to"
+              className="w-full rounded-xl bg-panel-2 px-3.5 py-2.5 text-[15px] text-ink placeholder:text-fog transition-shadow focus:outline-none focus:ring-2 focus:ring-accent/40 focus:shadow-sm"
+            />
+          </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-          {!chats ? (
-            <div className="px-4 py-10 text-center text-sm text-fog">Loading chats…</div>
-          ) : targets.length === 0 ? (
-            <div className="px-4 py-10 text-center text-sm text-fog">
-              {q ? `No chats match “${query}”.` : "No chats you can post in."}
-            </div>
-          ) : (
-            <ul>
-              {targets.map((chat) => {
-                const title = chatTitle(chat);
-                const isOn = selected.has(chat.id);
-                return (
-                  <li key={chat.id}>
-                    <button
-                      role="checkbox"
-                      aria-checked={isOn}
-                      onClick={() => toggle(chat.id)}
-                      className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-start transition-colors hover:bg-hover"
-                    >
-                      <Avatar label={title} src={chat.peer?.image ?? chat.image} size={40} />
-                      <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">
-                        {title}
-                      </span>
-                      <span
-                        aria-hidden
-                        className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full border transition-colors ${
-                          isOn ? "border-accent bg-accent text-white" : "border-line text-transparent"
-                        }`}
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+            {!chats ? (
+              <div className="px-4 py-10 text-center text-sm text-fog">Loading chats…</div>
+            ) : targets.length === 0 ? (
+              <div className="px-4 py-10 text-center text-sm text-fog">
+                {q ? `No chats match “${query}”.` : "No chats you can post in."}
+              </div>
+            ) : (
+              <ul>
+                {targets.map((chat) => {
+                  const title = chatTitle(chat);
+                  const isOn = selected.has(chat.id);
+                  return (
+                    <li key={chat.id}>
+                      <button
+                        role="checkbox"
+                        aria-checked={isOn}
+                        onClick={() => toggle(chat.id)}
+                        className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-start transition-colors hover:bg-hover"
                       >
-                        <TickGlyph />
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
+                        <Avatar label={title} src={chat.peer?.image ?? chat.image} size={40} />
+                        <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">
+                          {title}
+                        </span>
+                        <span
+                          aria-hidden
+                          className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full border transition-colors ${
+                            isOn ? "border-accent bg-accent text-white" : "border-line text-transparent"
+                          }`}
+                        >
+                          <TickGlyph />
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-line/60 px-4 py-3">
-          <button
-            onClick={close}
-            className="rounded-xl px-3.5 py-2 text-sm font-semibold text-mist transition hover:text-ink"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={submit}
-            disabled={selected.size === 0 || forward.isPending}
-            className="rounded-xl bg-gradient-to-r from-accent to-accent-strong px-3.5 py-2 text-sm font-semibold text-white shadow-md transition hover:shadow-lg hover:brightness-110 disabled:opacity-50"
-          >
-            {forward.isPending
-              ? "Sending…"
-              : `Send${selected.size ? ` (${selected.size})` : ""}`}
-          </button>
+          <div className="flex items-center justify-end gap-2 border-t border-line/60 px-4 py-3">
+            <button
+              onClick={close}
+              className="rounded-xl px-3.5 py-2 text-sm font-semibold text-mist transition hover:text-ink"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={submit}
+              disabled={selected.size === 0 || forward.isPending}
+              className="rounded-xl bg-gradient-to-r from-accent to-accent-strong px-3.5 py-2 text-sm font-semibold text-white shadow-md transition hover:shadow-lg hover:brightness-110 disabled:opacity-50"
+            >
+              {forward.isPending
+                ? "Sending…"
+                : `Send${selected.size ? ` (${selected.size})` : ""}`}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </Modal>
   );
 }

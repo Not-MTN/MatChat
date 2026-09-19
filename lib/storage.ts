@@ -47,31 +47,96 @@
  *   STORAGE_PUBLIC_URL         = optional public base URL for the bucket
  *   STORAGE_FORCE_PATH_STYLE   = true for MinIO
  *
- * Two Vercel Blob stores may be connected at once:
+ * Several Vercel Blob stores may be connected at once, grouped by purpose into
+ * POOLS, each pool holding one or more stores that fill up in order
+ * (lib/blob-stores.ts has the full table and the env-var grammar):
  *
- *   BLOB_READ_WRITE_TOKEN       = the original "blob" store — every chat
- *                                 attachment, voice note, avatar, and every
- *                                 song that already exists
- *   SONGS_BLOB_READ_WRITE_TOKEN = the "songs" store — NEW catalog audio and
- *                                 album covers only (SONGS_BLOB_ACCESS pairs
- *                                 with BLOB_ACCESS for that store)
+ *   BLOB_READ_WRITE_TOKEN          = the original store — every attachment,
+ *                                    voice note, avatar and song that already
+ *                                    exists; the fallback for any pool that
+ *                                    has no store of its own
+ *   PHOTOS_BLOB_READ_WRITE_TOKEN   = photos, stickers, GIFs, avatars
+ *   VIDEOS_BLOB_READ_WRITE_TOKEN   = videos and video messages
+ *   AUDIO_BLOB_READ_WRITE_TOKEN    = voice notes and audio attachments
+ *   FILES_BLOB_READ_WRITE_TOKEN    = documents and everything else
+ *   SONGS_BLOB_READ_WRITE_TOKEN    = NEW catalog audio and album covers only
+ *   <POOL>_BLOB_READ_WRITE_TOKEN_2 = the pool's second store, used once the
+ *                                    first is full (…_3, …_4 likewise)
+ *   <POOL>_BLOB_ACCESS[_n]         = optional public|private per store
+ *   <POOL>_BLOB_CAPACITY_MB[_n]    = optional per-store budget (default 950;
+ *                                    BLOB_STORE_CAPACITY_MB sets it globally)
  *
- * A key's first segment names its home: "songs/…" objects live in the songs
- * store, everything else ("attachments/…") in the original one. That single
- * rule routes writes, reads, deletes and URL minting — which is what lets new
- * songs move to a second store while every existing URL keeps working
- * untouched. With the songs token unset the app behaves exactly as before.
+ * A key's first segment names its store: "songs/…" objects live in the songs
+ * pool's first store, "videos2/…" in the videos pool's second, and everything
+ * else ("attachments/…") in the original one. That single rule routes writes,
+ * reads, deletes and URL minting — which is what lets new uploads spread over
+ * new stores while every existing URL keeps working untouched. With only the
+ * original token set the app behaves exactly as before.
+ *
+ * "Full" is decided before the bytes move: lib/blob-usage.ts keeps a per-store
+ * byte ledger (reconciled nightly from the store itself) and the upload path
+ * asks it which store of a pool still has room. A store that refuses a write
+ * anyway is skipped for the next writes, and the write moves on to the next
+ * store, then down the ordinary chain.
  */
 
-// Type-only: erased at runtime, so the SDK stays a lazy server-side import.
 import { increment, logger } from "@/lib/log";
+import {
+  KEY_PREFIX_PATTERN,
+  keyPrefixFor,
+  parseStoreId,
+  poolConfigured,
+  poolForKey,
+  poolStores,
+  sameStore,
+  storeAccessEnv,
+  storeId,
+  storeIdEnv,
+  storeRefForKey,
+  storeToken,
+  writableStoresFor,
+  type BlobPool,
+  type BlobStoreRef,
+} from "@/lib/blob-stores";
+import {
+  isBlobQuotaError,
+  markBlobStoreFull,
+  noteBlobStoreFailure,
+  recordBlobDelete,
+  recordBlobWrite,
+  reconcileBlobUsage,
+  __resetBlobUsageCache,
+} from "@/lib/blob-usage";
+// Type-only: erased at runtime, so the SDK stays a lazy server-side import.
 import type {
   DeleteCommandOptions,
   GetBlobResult,
   GetCommandOptions,
+  ListBlobResult,
+  ListCommandOptions,
   PutBlobResult,
   PutCommandOptions,
 } from "@vercel/blob";
+import type { Db } from "@/lib/db";
+
+export {
+  BLOB_POOLS,
+  allBlobStores,
+  anyBlobStoreConfigured,
+  blobEnvName,
+  keyPrefixFor,
+  poolConfigured,
+  poolForKey,
+  poolForKind,
+  poolStores,
+  storeCapacityBytes,
+  storeId,
+  storeRefForKey,
+  storeToken,
+  type BlobPool,
+  type BlobStoreRef,
+} from "@/lib/blob-stores";
+export { blobUsageReport, chooseBlobStore, noteBlobStoreFailure, readBlobUsage, recordBlobWrite } from "@/lib/blob-usage";
 
 /** Which backend a key was written to. */
 export type StorageBackend = "s3" | "blob" | "local" | "db";
@@ -111,40 +176,38 @@ function readS3Config(): S3Config | null {
 }
 
 function readBlobToken(): string | null {
-  const token = process.env.BLOB_READ_WRITE_TOKEN;
-  return token && token.trim() ? token.trim() : null;
+  return storeToken({ pool: "primary", index: 1 });
 }
 
-function readSongsBlobToken(): string | null {
-  const token = process.env.SONGS_BLOB_READ_WRITE_TOKEN;
-  return token && token.trim() ? token.trim() : null;
-}
-
-/** True when the second Vercel Blob store for the song catalog is configured. */
+/** True when the songs pool has a Vercel Blob store of its own. */
 export function songsBlobConfigured(): boolean {
-  return readSongsBlobToken() !== null;
+  return poolConfigured("songs");
 }
 
-/** The two Vercel Blob stores an object key can belong to. */
-export type BlobStoreId = "primary" | "songs";
+/**
+ * The pool an object key is addressed to. Kept under its historical name: for
+ * callers the interesting question is still "songs or not", and every other
+ * pool answers it the same way the primary store always did.
+ */
+export type BlobStoreId = BlobPool;
 
-/** Key prefix that marks an object as belonging to the songs store. */
+/** Key prefix that marks an object as belonging to the songs pool's first store. */
 export const SONGS_KEY_PREFIX = "songs/";
 
 /**
- * Which store a key belongs to. The prefix is the routing rule for the whole
+ * Which pool a key belongs to. The prefix is the routing rule for the whole
  * storage layer — read, write, delete, URL minting — so a key alone answers
  * "where do these bytes live?" without a database lookup. Every key written
- * before the songs store existed (and every chat attachment, forever) stays
- * in the original store, byte for byte.
+ * before pools existed (and every chat attachment written since, under
+ * `attachments/…`) stays in the original store, byte for byte.
  */
 export function storeForKey(key: string): BlobStoreId {
-  return key.startsWith(SONGS_KEY_PREFIX) ? "songs" : "primary";
+  return poolForKey(key);
 }
 
 /** The read-write token that owns the store a key belongs to. */
 export function blobTokenFor(key: string): string | null {
-  return storeForKey(key) === "songs" ? readSongsBlobToken() : readBlobToken();
+  return storeToken(storeRefForKey(key));
 }
 
 function blobApiBase(): string {
@@ -166,21 +229,20 @@ function blobApiBase(): string {
 type BlobAccess = "public" | "private";
 
 /**
- * One pinned mode per store: the two stores were created independently, so
- * the songs store can be public while the original is private (or vice
- * versa), and a probe that settled one must never leak into the other.
+ * One pinned mode per store: every store was created independently, so the
+ * songs store can be public while the original is private (or vice versa),
+ * and a probe that settled one must never leak into another. Keyed by
+ * storeId ("photos#2").
  */
-const blobAccessCache: Record<BlobStoreId, BlobAccess | null> = { primary: null, songs: null };
+const blobAccessCache = new Map<string, BlobAccess>();
 
-function readBlobAccessEnv(store: BlobStoreId): BlobAccess | null {
-  const raw = store === "songs" ? process.env.SONGS_BLOB_ACCESS : process.env.BLOB_ACCESS;
-  const v = (raw || "").trim().toLowerCase();
-  return v === "public" || v === "private" ? v : null;
+function readBlobAccessEnv(ref: BlobStoreRef): BlobAccess | null {
+  return storeAccessEnv(ref);
 }
 
 /** Access mode considered correct right now (env override always wins). */
-function knownBlobAccess(store: BlobStoreId): BlobAccess | null {
-  return readBlobAccessEnv(store) ?? blobAccessCache[store];
+function knownBlobAccess(ref: BlobStoreRef): BlobAccess | null {
+  return readBlobAccessEnv(ref) ?? blobAccessCache.get(storeId(ref)) ?? null;
 }
 
 /** Whether an SDK error is the store access-mode mismatch we can probe around. */
@@ -195,23 +257,68 @@ function isBlobAccessMismatch(err: unknown): boolean {
 /**
  * The store id is the 4th '_'-segment of the read-write token — the same
  * parsing the official @vercel/blob client uses. BLOB_STORE_ID (set
- * automatically by Vercel when a store is connected) is the fallback.
+ * automatically by Vercel when a store is connected; `<POOL>_BLOB_STORE_ID_n`
+ * for the others) is the fallback.
  */
-function blobStoreId(token: string, store: BlobStoreId): string {
+function blobStoreId(token: string, ref: BlobStoreRef): string {
   let id = token.split("_")[3]?.trim() ?? "";
   if (id.startsWith("store_")) id = id.slice(6);
   if (id) return id;
-  const raw = store === "songs" ? process.env.SONGS_BLOB_STORE_ID : process.env.BLOB_STORE_ID;
-  const env = (raw || "").trim();
+  const env = (storeIdEnv(ref) || "").trim();
   return env.startsWith("store_") ? env.slice(6) : env;
 }
 
 /** The real object URL on Vercel's CDN (private URLs need a bearer token). */
-function blobStorageUrl(key: string, access: BlobAccess, store: BlobStoreId): string {
-  const token = store === "songs" ? readSongsBlobToken() : readBlobToken();
-  const storeId = token ? blobStoreId(token, store) : "";
-  if (storeId) return `https://${storeId}.${access}.blob.vercel-storage.com/${key}`;
+function blobStorageUrl(key: string, access: BlobAccess, ref: BlobStoreRef): string {
+  const token = storeToken(ref);
+  const id = token ? blobStoreId(token, ref) : "";
+  if (id) return `https://${id}.${access}.blob.vercel-storage.com/${key}`;
   return `${blobApiBase()}/${key}`;
+}
+
+/**
+ * The blob stores a key may be found in, most likely first: the store its
+ * prefix names, then the rest of that store's pool (a write that could not
+ * reach its intended store overflows to a sibling), then the primary pool
+ * (the last resort of every write chain). Each store appears once.
+ */
+function blobStoresForKey(key: string): BlobStoreRef[] {
+  const own = storeRefForKey(key);
+  const out: BlobStoreRef[] = [];
+  const push = (ref: BlobStoreRef) => {
+    if (!storeToken(ref)) return;
+    if (!out.some((x) => sameStore(x, ref))) out.push(ref);
+  };
+  push(own);
+  for (const ref of poolStores(own.pool)) push(ref);
+  for (const ref of poolStores("primary")) push(ref);
+  return out;
+}
+
+/** The blob stores a write addressed to `pool` may use, in fill order. */
+function blobStoresForWrite(key: string, pool: BlobPool): BlobStoreRef[] {
+  const own = storeRefForKey(key);
+  const out: BlobStoreRef[] = [];
+  const push = (ref: BlobStoreRef) => {
+    if (!storeToken(ref)) return;
+    if (!out.some((x) => sameStore(x, ref))) out.push(ref);
+  };
+  // The key's own store first — it is the one the intent (and any presigned
+  // URL already handed out) was built against — then its pool in fill order.
+  if (own.pool === pool) push(own);
+  for (const ref of writableStoresFor(pool)) push(ref);
+  return out;
+}
+
+/** A write/read target: a classic backend, or one specific blob store. */
+type StorageTarget = StorageBackend | `blob:${string}`;
+
+function blobTarget(ref: BlobStoreRef): StorageTarget {
+  return `blob:${storeId(ref)}`;
+}
+
+function targetStore(target: StorageTarget): BlobStoreRef | null {
+  return target.startsWith("blob:") ? parseStoreId(target.slice(5)) : null;
 }
 
 /**
@@ -277,27 +384,33 @@ export function newObjectKey(
   mime: string,
   kind?: string,
   uploaderId?: string,
-  store: BlobStoreId = "primary"
+  store: BlobStoreId | BlobStoreRef = "primary"
 ): string {
   const folder = kind && /^[a-z_]+$/.test(kind) ? kind : "document";
   const id = crypto.randomUUID();
   const owner = uploaderId && /^[0-9a-f-]{36}$/i.test(uploaderId) ? `${uploaderId.toLowerCase()}/` : "";
-  const prefix = store === "songs" ? "songs" : "attachments";
-  return `${prefix}/${folder}/${owner}${id}.${extFor(mime)}`;
+  // A bare pool name means its first store (the shape every key had before
+  // pools existed); a ref names one exact store, chosen by chooseBlobStore.
+  const ref: BlobStoreRef = typeof store === "string" ? { pool: store, index: 1 } : store;
+  return `${keyPrefixFor(ref)}/${folder}/${owner}${id}.${extFor(mime)}`;
 }
 
 /**
  * The uploader encoded in a key by newObjectKey, or null for keys written
  * before that was introduced (those are authorized purely by attachment
- * ownership; see the /api/files route). Both key shapes count: a songs-store
- * key must still resolve its uploader, or the uploader-only read rule that
- * lets an admin preview a fresh song before the catalog row exists stops
- * applying to it.
+ * ownership; see the /api/files route). Every key shape counts — a songs-store
+ * or photos-pool key must still resolve its uploader, or the uploader-only
+ * read rule that lets an admin preview a fresh song before the catalog row
+ * exists (and a member see their own photo before the send) stops applying.
  */
 export function objectKeyUploader(key: string): string | null {
-  const m = /^(?:attachments|songs)\/[a-z_]+\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//.exec(key);
+  const m = OBJECT_KEY_UPLOADER_RE.exec(key);
   return m ? m[1] : null;
 }
+
+const OBJECT_KEY_UPLOADER_RE = new RegExp(
+  `^${KEY_PREFIX_PATTERN}\\/[a-z_]+\\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\/`
+);
 
 /** Whether a key looks like one of ours (no traversal / path surprises). */
 export function isValidObjectKey(key: string): boolean {
@@ -386,31 +499,36 @@ async function writeBackends(): Promise<StorageBackend[]> {
  * temporarily down. Trying local/db first also keeps old `/api/files/...` URLs
  * working after a later deployment connects Blob or S3.
  *
- * A songs key checks the songs store first — that is where a new catalog
- * upload was told to go — and, because a songs write can fall back into the
- * primary chain when the songs store is down, reads of a songs key keep
- * walking the full primary chain after the songs store misses. Every other
- * key takes exactly the chain this function always returned, so a chat-media
- * read pays nothing for the second store.
+ * A key addressed to a pool store (songs/, photos/, videos2/ …) checks that
+ * store first — that is where the upload was told to go — then the rest of its
+ * pool, and, because such a write can fall back into the primary chain when
+ * its store is down, keeps walking the full primary chain after those miss.
+ * A legacy `attachments/` key takes exactly the chain this function always
+ * returned, so a read of old chat media pays nothing for the new stores.
  *
- * A FORCED `blob` backend means "the Blob family, not db/local/S3"; for a
- * songs key that resolves to the songs store when it is configured.
+ * A FORCED `blob` backend means "the Blob family, not db/local/S3": the same
+ * store order, with no local/db/S3 entries.
  */
-function readBackendsForKey(key: string): (StorageBackend | "songs-blob")[] {
+function readBackendsForKey(key: string): StorageTarget[] {
   const forced = readForcedBackend();
+  const stores = blobStoresForKey(key);
   if (forced) {
-    if (forced === "blob" && storeForKey(key) === "songs" && readSongsBlobToken()) {
-      return ["songs-blob"];
-    }
+    if (forced === "blob") return stores.length ? stores.map(blobTarget) : ["blob"];
     return [forced];
   }
 
-  const backends: (StorageBackend | "songs-blob")[] = [];
-  if (storeForKey(key) === "songs" && readSongsBlobToken()) backends.push("songs-blob");
-  backends.push("local", "db");
-  if (readS3Config()) backends.push("s3");
-  if (readBlobToken()) backends.push("blob");
-  return backends;
+  const own = storeRefForKey(key);
+  const legacy = own.pool === "primary" && own.index === 1;
+  const targets: StorageTarget[] = [];
+  // Pool keys: their own store(s) first. Legacy keys: local/db first, as ever.
+  if (!legacy) for (const ref of stores) if (ref.pool !== "primary") targets.push(blobTarget(ref));
+  targets.push("local", "db");
+  if (readS3Config()) targets.push("s3");
+  for (const ref of stores) {
+    const t = blobTarget(ref);
+    if (!targets.includes(t)) targets.push(t);
+  }
+  return targets;
 }
 
 /**
@@ -422,8 +540,8 @@ export function __resetStorageCache(): void {
   backendCache = null;
   localUsableProbe = null;
   dbStorageReady = null;
-  blobAccessCache.primary = null;
-  blobAccessCache.songs = null;
+  blobAccessCache.clear();
+  __resetBlobUsageCache();
 }
 
 export function activeBackend(): Promise<StorageBackend> {
@@ -461,7 +579,7 @@ export class ObjectTooLargeError extends Error {
 }
 
 /** Persist an object. Returns the backend used and a browser-loadable URL. */
-export async function putObject(opts: ObjectWrite & { store?: BlobStoreId }): Promise<PutResult> {
+export async function putObject(opts: ObjectWrite & { store?: BlobStoreId; db?: Db }): Promise<PutResult> {
   if (!isValidObjectKey(opts.key)) throw new Error("Invalid object key");
 
   const forced = readForcedBackend();
@@ -469,33 +587,67 @@ export async function putObject(opts: ObjectWrite & { store?: BlobStoreId }): Pr
   // (the proxied path writes with the intent's key and no store argument).
   const wanted = opts.store ?? storeForKey(opts.key);
   const failures: string[] = [];
-  const backends: (StorageBackend | "songs-blob")[] = [];
+  const targets: StorageTarget[] = [];
+  // The stores of the pool this write is addressed to, in fill order, the
+  // key's own store first. A pool with no store of its own is the primary
+  // pool; a forced non-blob backend ignores them altogether.
+  const poolTargets = blobStoresForWrite(opts.key, wanted).map(blobTarget);
   if (forced) {
-    backends.push(forced === "blob" && wanted === "songs" && readSongsBlobToken() ? "songs-blob" : forced);
+    if (forced === "blob" && poolTargets.length) {
+      // The blob FAMILY is forced: the pool's stores, then the original one.
+      targets.push(...poolTargets);
+      for (const ref of poolStores("primary")) {
+        const t = blobTarget(ref);
+        if (!targets.includes(t)) targets.push(t);
+      }
+    } else {
+      targets.push(forced);
+    }
   } else {
-    // A write addressed to the songs store checks that store FIRST, then falls
+    // A write addressed to a pool checks that pool's stores FIRST, then falls
     // through to the normal chain — the same "the chain, not the first
-    // backend, owns the answer" rule as everywhere else in this file.
-    if (wanted === "songs" && readSongsBlobToken()) backends.push("songs-blob");
-    for (const backend of await writeBackends()) backends.push(backend);
+    // backend, owns the answer" rule as everywhere else in this file. The
+    // chain's own "blob" entry is the primary pool, so it is skipped here when
+    // the pool targets already cover it.
+    targets.push(...poolTargets);
+    for (const backend of await writeBackends()) {
+      if (backend === "blob") {
+        for (const ref of poolStores("primary")) {
+          const t = blobTarget(ref);
+          if (!targets.includes(t)) targets.push(t);
+        }
+        continue;
+      }
+      targets.push(backend);
+    }
   }
 
-  for (const backend of backends) {
+  const lastBlob = [...targets].reverse().find((t) => t.startsWith("blob:"));
+  for (const target of targets) {
+    const ref = targetStore(target);
     try {
-      if (backend === "songs-blob") {
-        const url = await putBlob(opts, "songs");
+      if (ref) {
+        const url = await putBlob(opts, ref);
         return { backend: "blob", url };
       }
-      return await putObjectToBackend(backend, opts);
+      return await putObjectToBackend(target as StorageBackend, opts);
     } catch (err) {
       if (err instanceof ObjectTooLargeError) throw err;
-      if (forced) throw err;
+      if (ref) {
+        // A store that refused us is skipped by the next writes: for lack of
+        // room, until the ledger says otherwise; for anything else, briefly.
+        if (isBlobQuotaError(err)) void markBlobStoreFull(ref, opts.db);
+        else noteBlobStoreFailure(ref, "error");
+      }
+      // Under a forced backend the FAMILY is forced, not one store: a full
+      // store still overflows to its siblings, and only the last one throws.
+      if (forced && (!ref || target === lastBlob)) throw err;
       // The chain, not just the top message: a wrapped driver error would
       // otherwise report a useless "Failed query: insert into ..." and hide
       // the reason the backend actually rejected the write.
-      failures.push(`${backend}: ${errorChainText(err)}`);
-      increment(`storage.write_fallback:${backend}`);
-      logger.warn(`${backend} write failed — trying the next backend`, { code: "storage_write_fallback", error: err });
+      failures.push(`${target}: ${errorChainText(err)}`);
+      increment(`storage.write_fallback:${ref ? "blob" : target}`);
+      logger.warn(`${target} write failed — trying the next backend`, { code: "storage_write_fallback", error: err });
     }
   }
 
@@ -511,9 +663,7 @@ export async function getObject(key: string): Promise<StoredObject | null> {
   const forced = readForcedBackend();
   for (const backend of readBackendsForKey(key)) {
     try {
-      // "songs-blob" is the blob backend talking to the songs store: getBlob
-      // picks the token from the key's prefix, so the dispatch is the same.
-      const found = await getObjectFromBackend(backend === "songs-blob" ? "blob" : backend, key);
+      const found = await getObjectFromBackend(backend, key);
       if (found) return found;
     } catch (err) {
       if (forced) {
@@ -569,12 +719,7 @@ export async function getObjectSlice(
   const forced = readForcedBackend();
   for (const backend of readBackendsForKey(key)) {
     try {
-      const found = await getSliceFromBackend(
-        backend === "songs-blob" ? "blob" : backend,
-        key,
-        start,
-        length
-      );
+      const found = await getSliceFromBackend(backend, key, start, length);
       if (found) return found;
     } catch (err) {
       if (forced) {
@@ -601,12 +746,13 @@ function rowsOf(res: unknown): Array<Record<string, unknown>> {
 }
 
 async function getSliceFromBackend(
-  keyBackend: StorageBackend,
+  target: StorageTarget,
   key: string,
   start: number,
   length: number | null
 ): Promise<ObjectSlice | null> {
-  switch (keyBackend) {
+  const ref = targetStore(target) ?? (target === "blob" ? { pool: "primary" as const, index: 1 } : null);
+  switch (ref ? "blob" : (target as StorageBackend)) {
     case "db": {
       try {
         const { db } = await import("./db");
@@ -689,7 +835,7 @@ async function getSliceFromBackend(
     case "blob": {
       // No range form on the SDK's get(): full read, then slice. See the note
       // on getObjectSlice — this is the one backend that cannot push down.
-      const found = await getBlob(key);
+      const found = await getBlob(key, ref ?? { pool: "primary", index: 1 });
       if (!found) return null;
       const total = found.body.byteLength;
       const avail = Math.max(0, total - start);
@@ -717,8 +863,7 @@ export function objectUrl(key: string): string {
   const forced = readForcedBackend();
   if (forced) return objectUrlForBackend(key, forced);
   if (readS3Config()) return objectUrlForBackend(key, "s3");
-  if (storeForKey(key) === "songs" && readSongsBlobToken()) return objectUrlForBackend(key, "blob");
-  if (readBlobToken()) return objectUrlForBackend(key, "blob");
+  if (blobStoresForKey(key).length) return objectUrlForBackend(key, "blob");
   return objectUrlForBackend(key, "db");
 }
 
@@ -729,7 +874,7 @@ export async function deleteObject(key: string): Promise<void> {
   const forced = readForcedBackend();
   for (const backend of readBackendsForKey(key)) {
     try {
-      await deleteObjectFromBackend(backend === "songs-blob" ? "blob" : backend, key);
+      await deleteObjectFromBackend(backend, key);
     } catch (err) {
       if (forced) break;
       logger.warn(`${backend} delete failed — trying the next backend`, { code: "storage_delete_fallback", error: err });
@@ -746,10 +891,9 @@ async function putObjectToBackend(backend: StorageBackend, opts: ObjectWrite): P
       return { backend, url: objectUrlForBackend(opts.key, backend) };
     }
     case "blob": {
-      // The primary store: this entry of the chain is reached for keys that
-      // are not songs objects (or as a fallback for songs keys whose songs
-      // store was unavailable at write time).
-      const url = await putBlob(opts, "primary");
+      // The original store — reached only under a forced "blob" backend with
+      // no store configured, where the error message is the point.
+      const url = await putBlob(opts, { pool: "primary", index: 1 });
       return { backend, url };
     }
     case "local": {
@@ -764,8 +908,10 @@ async function putObjectToBackend(backend: StorageBackend, opts: ObjectWrite): P
   }
 }
 
-async function getObjectFromBackend(keyBackend: StorageBackend, key: string): Promise<StoredObject | null> {
-  switch (keyBackend) {
+async function getObjectFromBackend(target: StorageTarget, key: string): Promise<StoredObject | null> {
+  const ref = targetStore(target);
+  if (ref) return getBlob(key, ref);
+  switch (target as StorageBackend) {
     case "local": {
       const fs = await import("node:fs/promises");
       const abs = localPathOf(key);
@@ -794,12 +940,12 @@ async function getObjectFromBackend(keyBackend: StorageBackend, key: string): Pr
       }
     }
     case "s3": {
-      const res = await fetch(objectUrlForBackend(key, keyBackend), { cache: "no-store" });
+      const res = await fetch(objectUrlForBackend(key, "s3"), { cache: "no-store" });
       if (!res.ok) return null;
       return { body: new Uint8Array(await res.arrayBuffer()), contentType: contentTypeForKey(key) };
     }
     case "blob":
-      return getBlob(key);
+      return getBlob(key, { pool: "primary", index: 1 });
   }
 }
 
@@ -833,7 +979,7 @@ function objectUrlForBackend(key: string, backend: StorageBackend): string {
        * public while the original is private (or the reverse), so the lookup
        * is per key, not global.
        */
-      return knownBlobAccess(storeForKey(key)) === "public"
+      return knownBlobAccess(storeRefForKey(key)) === "public"
         ? `${blobApiBase()}/${key}`
         : `/api/files/${encodeURIComponent(key)}`;
     case "local":
@@ -865,8 +1011,10 @@ export function servingUrlFor(key: string | null, storedUrl: string): string {
   return minted.startsWith("/") ? minted : storedUrl;
 }
 
-async function deleteObjectFromBackend(backend: StorageBackend, key: string): Promise<void> {
-  switch (backend) {
+async function deleteObjectFromBackend(target: StorageTarget, key: string): Promise<void> {
+  const ref = targetStore(target);
+  if (ref) return deleteBlob(key, ref);
+  switch (target as StorageBackend) {
     case "s3": {
       const s3 = readS3Config();
       if (!s3) return;
@@ -876,7 +1024,7 @@ async function deleteObjectFromBackend(backend: StorageBackend, key: string): Pr
       return;
     }
     case "blob":
-      await deleteBlob(key);
+      await deleteBlob(key, { pool: "primary", index: 1 });
       return;
     case "local": {
       const fs = await import("node:fs/promises");
@@ -992,6 +1140,9 @@ type BlobSdkClient = {
   put: (pathname: string, body: Buffer, options: PutCommandOptions) => Promise<PutBlobResult>;
   get: (pathname: string, options: GetCommandOptions) => Promise<GetBlobResult | null>;
   del: (urls: string[], options: DeleteCommandOptions) => Promise<void>;
+  /** Optional in the seam: only reconciliation and delete accounting use them. */
+  head?: (url: string, options: { token: string }) => Promise<{ size: number }>;
+  list?: (options: ListCommandOptions) => Promise<ListBlobResult>;
 };
 
 let blobSdkOverride: BlobSdkClient | null = null;
@@ -1025,16 +1176,16 @@ async function blobSdk(): Promise<BlobSdkClient> {
  * bytes here and streams them — chat-participant checks still run per request.
  */
 async function putBlob(
-  opts: { key: string; body: Uint8Array; contentType: string },
-  store: BlobStoreId
+  opts: { key: string; body: Uint8Array; contentType: string; db?: Db },
+  ref: BlobStoreRef
 ): Promise<string> {
-  const token = store === "songs" ? readSongsBlobToken() : readBlobToken();
-  if (!token) throw new Error(`Vercel Blob store "${store}" is not configured`);
+  const token = storeToken(ref);
+  if (!token) throw new Error(`Vercel Blob store "${storeId(ref)}" is not configured`);
 
-  const preferred = knownBlobAccess(store) ?? "public";
+  const preferred = knownBlobAccess(ref) ?? "public";
   const attempts: BlobAccess[] = [preferred];
-  // An explicit BLOB_ACCESS / SONGS_BLOB_ACCESS is authoritative — never probe around it.
-  if (!readBlobAccessEnv(store)) attempts.push(preferred === "public" ? "private" : "public");
+  // An explicit <POOL>_BLOB_ACCESS is authoritative — never probe around it.
+  if (!readBlobAccessEnv(ref)) attempts.push(preferred === "public" ? "private" : "public");
 
   const sdk = await blobSdk();
   let lastErr: unknown;
@@ -1048,7 +1199,10 @@ async function putBlob(
         contentType: opts.contentType,
         cacheControlMaxAge: 31536000,
       });
-      blobAccessCache[store] = access;
+      blobAccessCache.set(storeId(ref), access);
+      // The ledger learns about the bytes right away; it is advisory, so the
+      // upload does not wait on it.
+      void recordBlobWrite(ref, opts.body.byteLength, opts.db);
       // Private URLs need a bearer token, so the browser gets our authorized
       // route; public stores keep the CDN URL the SDK returned.
       return access === "private" ? `/api/files/${encodeURIComponent(opts.key)}` : res.url;
@@ -1062,95 +1216,104 @@ async function putBlob(
 }
 
 /**
- * Read bytes from a blob store. The SDK derives the store-specific URL (and,
+ * Read bytes from one blob store. The SDK derives the store-specific URL (and,
  * for private stores, the required bearer token) from the read-write token.
  *
  * While the mode is unknown both variants are probed in order; the wrong one
  * answers 404/403 from a host that does not exist for this store, and the
- * first success pins the mode for the rest of the process.
+ * first success pins the mode for the rest of the process. Which stores a
+ * key is looked up in, and in what order, is readBackendsForKey's business.
  */
-async function getBlob(key: string): Promise<StoredObject | null> {
-  // A songs key answers from the songs store first. It also keeps walking to
-  // the primary store after a miss, because a songs write whose store was
-  // down at the time may have landed in the primary chain — a file that
-  // "fell back" is still a file the music route must be able to play.
-  // Primary keys have exactly one candidate: the original store, as always.
-  const candidates: BlobStoreId[] =
-    storeForKey(key) === "songs"
-      ? readSongsBlobToken()
-        ? ["songs", "primary"]
-        : ["primary"]
-      : ["primary"];
+async function getBlob(key: string, ref: BlobStoreRef): Promise<StoredObject | null> {
+  const token = storeToken(ref);
+  if (!token) return null;
 
   const sdk = await blobSdk();
-  for (const store of candidates) {
-    const token = store === "songs" ? readSongsBlobToken() : readBlobToken();
-    if (!token) continue;
-
-    const known = knownBlobAccess(store);
-    const attempts: BlobAccess[] = known ? [known] : ["public", "private"];
-    for (const access of attempts) {
-      try {
-        const found = await sdk.get(key, {
-          access,
-          token,
-          // Private blobs are cached by the edge between the function and the
-          // store; bypassing that cache guarantees the latest bytes.
-          useCache: access === "private" ? false : undefined,
-        });
-        if (found?.statusCode === 200 && found.stream) {
-          blobAccessCache[store] = access;
-          const body = new Uint8Array(await new Response(found.stream).arrayBuffer());
-          return {
-            body,
-            contentType: found.blob?.contentType || contentTypeForKey(key),
-          };
-        }
-        // 404 from the wrong host while probing — try the other mode.
-      } catch {
-        // 403/network error from the wrong host while probing — try the other.
+  const known = knownBlobAccess(ref);
+  const attempts: BlobAccess[] = known ? [known] : ["public", "private"];
+  for (const access of attempts) {
+    try {
+      const found = await sdk.get(key, {
+        access,
+        token,
+        // Private blobs are cached by the edge between the function and the
+        // store; bypassing that cache guarantees the latest bytes.
+        useCache: access === "private" ? false : undefined,
+      });
+      if (found?.statusCode === 200 && found.stream) {
+        blobAccessCache.set(storeId(ref), access);
+        const body = new Uint8Array(await new Response(found.stream).arrayBuffer());
+        return {
+          body,
+          contentType: found.blob?.contentType || contentTypeForKey(key),
+        };
       }
+      // 404 from the wrong host while probing — try the other mode.
+    } catch {
+      // 403/network error from the wrong host while probing — try the other.
     }
   }
   return null;
 }
 
 /**
- * Best-effort deletion. The control API wants the real object URL; while the
- * mode is unknown both host forms are attempted. The mode is deliberately NOT
- * pinned here: a delete answer proves nothing about which store is live, and a
- * wrong pin would silently break later reads in a warm process.
+ * Best-effort deletion from one blob store. The control API wants the real
+ * object URL; while the mode is unknown both host forms are attempted. The
+ * mode is deliberately NOT pinned here: a delete answer proves nothing about
+ * which store is live, and a wrong pin would silently break later reads in a
+ * warm process.
  *
- * A songs key is removed from the songs store first, then — because a songs
- * write may have fallen back into the primary chain — from the primary store.
- * Deleting an already-absent object is a no-op, so trying both is harmless; a
- * primary key only ever touches the primary store, as before.
+ * The object's size is read first (one cheap `head`) so the usage ledger can
+ * give the room back; an object that is not there costs one call and no
+ * ledger change. Deleting an already-absent object is a no-op, so the
+ * multi-store walk in deleteObject is harmless.
  */
-async function deleteBlob(key: string): Promise<void> {
-  const candidates: BlobStoreId[] =
-    storeForKey(key) === "songs"
-      ? readSongsBlobToken()
-        ? ["songs", "primary"]
-        : ["primary"]
-      : ["primary"];
+async function deleteBlob(key: string, ref: BlobStoreRef): Promise<void> {
+  const token = storeToken(ref);
+  if (!token) return;
 
   const sdk = await blobSdk();
+  let size: number | null = null;
+  if (sdk.head) {
+    try {
+      size = Number((await sdk.head(key, { token })).size) || 0;
+    } catch {
+      // Not there (or not answerable): nothing to give back to the ledger.
+    }
+  }
+
+  const known = knownBlobAccess(ref);
+  const attempts: BlobAccess[] = known ? [known] : ["public", "private"];
   let lastErr: unknown;
-  for (const store of candidates) {
-    const token = store === "songs" ? readSongsBlobToken() : readBlobToken();
-    if (!token) continue;
-    const known = knownBlobAccess(store);
-    const attempts: BlobAccess[] = known ? [known] : ["public", "private"];
-    for (const access of attempts) {
-      try {
-        await sdk.del([blobStorageUrl(key, access, store)], { token });
-        return;
-      } catch (err) {
-        lastErr = err;
-      }
+  for (const access of attempts) {
+    try {
+      await sdk.del([blobStorageUrl(key, access, ref)], { token });
+      if (size !== null && size > 0) void recordBlobDelete(ref, size);
+      return;
+    } catch (err) {
+      lastErr = err;
     }
   }
   if (lastErr) logger.warn("Vercel Blob delete failed", { code: "storage_blob_delete_failed", error: lastErr });
+}
+
+/**
+ * Recompute every store's byte count from the store itself and write it to
+ * the usage ledger — the maintenance job's sweep (lib/jobs.ts). One `list()`
+ * page per 1,000 objects per store; nothing at upload time.
+ */
+export async function reconcileBlobStores(db: Db, now: Date = new Date()): Promise<Record<string, number>> {
+  const sdk = await blobSdk();
+  if (!sdk.list) return { blob_stores_reconciled: 0 };
+  const list = sdk.list;
+  return reconcileBlobUsage(
+    db,
+    async (options) => {
+      const page = await list({ token: options.token, cursor: options.cursor, limit: options.limit });
+      return { blobs: page.blobs.map((b) => ({ size: b.size })), cursor: page.cursor, hasMore: page.hasMore };
+    },
+    now
+  );
 }
 
 /* ── Local backend ─────────────────────────────────────────────────────────── */

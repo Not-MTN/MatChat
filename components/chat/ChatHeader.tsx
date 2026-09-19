@@ -1,4 +1,5 @@
 "use client";
+import { memo } from "react";
 import type { ChatSummary } from "@/lib/chat-format";
 import { lastSeenText } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
@@ -41,16 +42,7 @@ export function headerSubtitle(chat: ChatSummary | null): { text: string; online
   return { text: `@${p.username}`, online: false };
 }
 
-export function ChatHeader({
-  chat,
-  title,
-  subtitle,
-  onBack,
-  onOpenProfile,
-  onNotAvailable,
-  onSearchInChat,
-  searching,
-}: {
+type ChatHeaderProps = {
   chat: ChatSummary | null;
   title: string;
   subtitle: { text: string; online: boolean } | null;
@@ -61,7 +53,18 @@ export function ChatHeader({
   onSearchInChat?: () => void;
   /** True while that panel is open, so the button reads as active. */
   searching?: boolean;
-}) {
+};
+
+function ChatHeaderView({
+  chat,
+  title,
+  subtitle,
+  onBack,
+  onOpenProfile,
+  onNotAvailable,
+  onSearchInChat,
+  searching,
+}: ChatHeaderProps) {
   // The mini player docks under this bar and lives outside the chat, so it
   // reads the height from here rather than guessing at it.
   const headerRef = useTopbarHeight();
@@ -135,6 +138,26 @@ export function ChatHeader({
     </header>
   );
 }
+
+/**
+ * Memoised on what the bar shows rather than on the subtitle object's identity.
+ * ChatWindow re-renders on every keystroke in the composer and builds a fresh
+ * subtitle object each time; comparing its text and flag instead keeps a
+ * "last seen 5 minutes ago" line ticking (it is recomputed by the parent on
+ * every render) while sparing the header — avatar, title, five icon buttons —
+ * a rebuild per character typed.
+ */
+export const ChatHeader = memo(ChatHeaderView, (a, b) =>
+  a.chat === b.chat &&
+  a.title === b.title &&
+  a.subtitle?.text === b.subtitle?.text &&
+  a.subtitle?.online === b.subtitle?.online &&
+  a.onBack === b.onBack &&
+  a.onOpenProfile === b.onOpenProfile &&
+  a.onNotAvailable === b.onNotAvailable &&
+  a.onSearchInChat === b.onSearchInChat &&
+  a.searching === b.searching
+);
 
 function SearchGlyph() {
   return (

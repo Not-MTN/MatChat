@@ -45,6 +45,13 @@ export function useTimedOpen(
 } {
   const queryClient = useQueryClient();
   const openTimed = useOpenTimedMessage(chatId);
+  // Depend on the mutation's `mutate`/`mutateAsync` (stable for the life of
+  // the hook), never on the mutation object: React Query hands out a fresh
+  // result object every render, and a callback keyed on it is re-created per
+  // keystroke — which, passed down as a prop, re-renders every memoized bubble
+  // in the thread each time the composer's text changes.
+  const openTimedMutate = openTimed.mutate;
+  const openTimedAsync = openTimed.mutateAsync;
 
   /**
    * A revealed timed message just hit zero: drop it locally at once so the
@@ -84,7 +91,7 @@ export function useTimedOpen(
       // own copy, or a reveal that raced in) has nothing to prepare — open it
       // directly.
       if (target.attachments.length > 0) {
-        openTimed.mutate(messageId, {
+        openTimedMutate(messageId, {
           onError: (err) => {
             if ((err as { status?: number })?.status === 410) expireTimedLocally();
           },
@@ -127,7 +134,7 @@ export function useTimedOpen(
         // The whole file is local: NOW start (or join) the shared clock. The
         // confirmed row lands in the cache via useOpenTimedMessage.onSuccess
         // and renders instantly from the local copy.
-        await openTimed.mutateAsync(messageId);
+        await openTimedAsync(messageId);
       } catch (err) {
         const status = (err as { status?: number })?.status;
         if (status === 410) {
@@ -143,7 +150,7 @@ export function useTimedOpen(
         setTimedOpening(null);
       }
     },
-    [timedOpening, messages, openTimed, expireTimedLocally, chatId]
+    [timedOpening, messages, openTimedMutate, openTimedAsync, expireTimedLocally, chatId]
   );
 
   /**
@@ -161,12 +168,12 @@ export function useTimedOpen(
     (messageId: string) => {
       if (!chatId || startingRef.current.has(messageId)) return;
       startingRef.current.add(messageId);
-      void openTimed.mutateAsync(messageId).catch((err: unknown) => {
+      void openTimedAsync(messageId).catch((err: unknown) => {
         const status = (err as { status?: number })?.status;
         if (status === 410) expireTimedLocally();
       });
     },
-    [chatId, openTimed, expireTimedLocally]
+    [chatId, openTimedAsync, expireTimedLocally]
   );
 
   return { timedOpening, openTimedFlow, expireTimedLocally, startTimedClock };

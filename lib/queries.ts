@@ -109,6 +109,7 @@ import {
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
 import { deleteObject, errorChainText, objectKeyUploader, servingUrlFor } from "@/lib/storage";
+import { isAvatarKey } from "@/lib/blob-stores";
 import { computeSafetyNumber } from "@/lib/secret-fingerprint";
 import { buildSecretAttachmentEnvelope, type SecretAttachmentEnvelope } from "@/lib/secret-attachment";
 
@@ -3586,15 +3587,16 @@ export async function sharedChatUserIds(
  *     user who uploaded it (encoded in the key by newObjectKey). This covers
  *     the upload-preview window before the message is sent.
  *   • Avatars are public by design — they are shown next to every message and
- *     in search results — so `attachments/avatar/...` is readable by any signed
- *     in user. This is the one intentional exception, not an oversight.
+ *     in search results — so an `avatar/` key (`attachments/avatar/...`,
+ *     `photos/avatar/...`) is readable by any signed in user. This is the one
+ *     intentional exception, not an oversight.
  */
 export async function canReadObjectKey(
   db: Db,
   viewerId: string,
   key: string
 ): Promise<boolean> {
-  if (key.startsWith("attachments/avatar/")) return true;
+  if (isAvatarKey(key)) return true;
 
   const rows = await db
     .select({ chatId: messages.chatId })

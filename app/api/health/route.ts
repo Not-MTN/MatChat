@@ -2,6 +2,30 @@ import { currentRequestId, enterRequestScope, logger, metricsSnapshot } from "@/
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { emailStatus } from "@/lib/email";
+import { blobEnvName, blobUsageReport } from "@/lib/storage";
+
+async function blobStoreLines(): Promise<
+  Array<{ store: string; env: string; usedMb: number; capacityMb: number | null; percent: number | null; full: boolean; reconciledAt: string | null }>
+> {
+  try {
+    const report = await blobUsageReport();
+    return report.map((r) => {
+      const capacityMb = Number.isFinite(r.capacityBytes) ? Math.round(r.capacityBytes / 1024 / 1024) : null;
+      const usedMb = Math.round((r.bytes / 1024 / 1024) * 10) / 10;
+      return {
+        store: r.store,
+        env: blobEnvName({ pool: r.pool, index: r.index }, "READ_WRITE_TOKEN"),
+        usedMb,
+        capacityMb,
+        percent: capacityMb ? Math.round((usedMb / capacityMb) * 100) : null,
+        full: !!r.fullAt,
+        reconciledAt: r.reconciledAt ? r.reconciledAt.toISOString() : null,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
 
 // Environment-dependent response: must never be pre-rendered at build time.
 export const dynamic = "force-dynamic";
@@ -125,6 +149,10 @@ export async function GET(req: NextRequest) {
         blob: !!process.env.BLOB_READ_WRITE_TOKEN,
         // Presence only, like `blob` above — never the token value.
         songsBlob: !!process.env.SONGS_BLOB_READ_WRITE_TOKEN,
+        // One line per configured Vercel Blob store: how full the app believes
+        // it is (lib/blob-usage.ts ledger), against its budget. Answers "which
+        // store is about to fill up" without opening the Vercel dashboard.
+        blobStores: await blobStoreLines(),
       },
       // Per-instance counters, in-process only (see lib/log.ts): two calls to this
       // route on two instances are not a sum, and they reset on every deploy. That

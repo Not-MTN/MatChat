@@ -9,6 +9,7 @@ import type { ChessMove, ChessState } from "@/lib/games/chess";
 import { CONNECT4_CELLS } from "@/lib/games/connect4";
 import type { EightBallMove } from "@/lib/games/eightball";
 import type { HandRecord, Hokm2Move, HokmCard, HokmMove } from "@/lib/games/hokm";
+import { isUnoCard, type UnoCard, type UnoEvent, type UnoMove } from "@/lib/games/uno";
 import { GAME_STATE_VERSION, type Seat } from "@/lib/games/types";
 import {
   gameKeys,
@@ -276,6 +277,78 @@ export function hokmFromState(state: Record<string, unknown>): HokmView | null {
 }
 
 /**
+ * The client-side read of a UNO envelope — one reader for BOTH variants, which
+ * differ only in how many hands there are (four at the classic table, two in
+ * the duel). Malformed → null → no board, the same contract as every other
+ * reader here.
+ *
+ * What it reads is the REDACTED state: every hand but the viewer's arrives as
+ * an empty array, the draw pile arrives as a count, and the card the viewer
+ * just drew arrives only to the viewer. That is not malformation — it is the
+ * engine's `redact` doing its job — so `handSizes` (public table information,
+ * and what an UNO call is made of) is what says how many cards are really
+ * behind each empty array.
+ *
+ * `top` is lifted out of the discard because it is the card every decision is
+ * made against; the pile behind it is history the board draws as a stack.
+ */
+export interface UnoView {
+  seats: 2 | 4;
+  hands: UnoCard[][];
+  handSizes: number[];
+  drawCount: number;
+  discard: UnoCard[];
+  top: UnoCard;
+  /** The colour in play; null only while an opening Wild waits to be called. */
+  color: number | null;
+  dir: 1 | -1;
+  turn: number;
+  phase: "play" | "color";
+  drawn: UnoCard | null;
+  lastEvent: UnoEvent | null;
+  result: { winner: number | null; reason?: string; points?: number[] } | null;
+}
+
+export function unoFromState(state: Record<string, unknown>): UnoView | null {
+  if (!state || typeof state !== "object") return null;
+  if ((state as { v?: unknown }).v !== GAME_STATE_VERSION) return null;
+  const hands = (state as { hands?: unknown }).hands;
+  if (!Array.isArray(hands) || (hands.length !== 2 && hands.length !== 4)) return null;
+  if (!hands.every((hand) => Array.isArray(hand) && hand.every(isUnoCard))) return null;
+  const discard = (state as { discard?: unknown }).discard;
+  if (!Array.isArray(discard) || discard.length === 0 || !discard.every(isUnoCard)) return null;
+  const phase = (state as { phase?: unknown }).phase;
+  if (phase !== "play" && phase !== "color") return null;
+  const num = (value: unknown, fallback: number) => (typeof value === "number" ? value : fallback);
+  const top = discard[discard.length - 1] as UnoCard;
+  const color = (state as { color?: unknown }).color;
+  const sizes = (state as { handSizes?: unknown }).handSizes;
+  return {
+    seats: hands.length as 2 | 4,
+    hands: hands as UnoCard[][],
+    handSizes: Array.isArray(sizes) ? (sizes as number[]) : (hands as UnoCard[][]).map((h) => h.length),
+    drawCount: num((state as { drawCount?: unknown }).drawCount, 0),
+    discard: discard as UnoCard[],
+    top,
+    color:
+      typeof color === "number" && color >= 0 && color <= 3
+        ? color
+        : top.color === 4
+          ? null
+          : top.color,
+    dir: (state as { dir?: unknown }).dir === -1 ? -1 : 1,
+    turn: num((state as { turn?: unknown }).turn, 0),
+    phase,
+    drawn: isUnoCard((state as { drawn?: unknown }).drawn) ? ((state as { drawn: UnoCard }).drawn) : null,
+    lastEvent:
+      (state as { lastEvent?: unknown }).lastEvent && typeof (state as { lastEvent: unknown }).lastEvent === "object"
+        ? ((state as { lastEvent: UnoEvent }).lastEvent)
+        : null,
+    result: (state as { result?: UnoView["result"] }).result ?? null,
+  };
+}
+
+/**
  * The envelope's own word for how the game ended ("line", "full", "resign").
  *
  * Read from `state.result` — part of EVERY state's envelope, whatever the kind
@@ -379,20 +452,29 @@ export function useGameActions(view: GameView | undefined) {
   const rematch = useGameRematch();
   const resign = useGameResign();
 
-  /** The move in flight — painted now, reconciled by the answer (or a refetch). */
-  const [pending, setPending] = useState<
-    { cell?: number; column?: number; pool?: EightBallMove; chess?: ChessMove } | null
-  >(null);
+  /**
+   * The move in flight — painted now, reconciled by the answer (or a refetch).
+   *
+   * The descriptor and the SLOT it is remembered in are two different things,
+   * and conflating them once cost chess its moves: the body sent to the server
+   * must be the engine's own wire shape (`{ from, to }`), while the pending
+   * paint needs to know which kind it is holding (`{ chess: … }`). Wrapping the
+   * move to satisfy the second sent a body the chess engine's strict schema
+   * refused. `slot` says where to remember it; the descriptor travels un-wrapped.
+   */
+  const [pending, setPending] = useState<{ slot: "cell" | "column" | "chess" | "uno" | null; value: unknown } | null>(
+    null
+  );
 
   /**
    * Send one move. The descriptor goes to the server verbatim: it is the
    * engine's own wire shape, and the engine's schema on the server is the only
    * validator — no field here is trusted to mean anything.
    */
-  const send = (descriptor: unknown) => {
+  const send = (descriptor: unknown, slot: "cell" | "column" | "chess" | "uno" | null = null) => {
     if (!view || view.status !== "active" || pending !== null || move.isPending) return;
     if (view.yourSeat === null || view.turnSeat !== view.yourSeat) return;
-    setPending(descriptor as { cell?: number; column?: number; pool?: EightBallMove; chess?: ChessMove });
+    setPending({ slot, value: descriptor });
     move.mutate(
       { gameId: view.id, move: descriptor as unknown as Record<string, unknown> },
       {
@@ -429,7 +511,7 @@ export function useGameActions(view: GameView | undefined) {
   };
 
   /** Tic-tac-toe: play a cell. */
-  const play = (cell: number) => send({ cell });
+  const play = (cell: number) => send({ cell }, "cell");
 
   /**
    * Connect 4: drop into a column. The CLIENT's job ends at naming the column —
@@ -437,7 +519,7 @@ export function useGameActions(view: GameView | undefined) {
    * optimistic disc from the shared engine purely as a guess that the next
    * authoritative view replaces.
    */
-  const playColumn = (column: number) => send({ column });
+  const playColumn = (column: number) => send({ column }, "column");
 
   /** 8-ball pool: fire one shot. Angles/power/placement are engine-validated. */
   const playPool = (shot: EightBallMove) => send(shot);
@@ -446,11 +528,14 @@ export function useGameActions(view: GameView | undefined) {
    * Chess: one move, as two squares (and a promotion piece when there is one).
    * Legality is the engine's call on the server; the board only ever sends a
    * move the same engine module already listed, so a refusal is a stale board
-   * and not a player error.
+   * and not a player error. The move travels as itself — see the slot note on
+   * `send` for the bug that wrapping it once caused.
    */
-  const playChess = (move: ChessMove) => send({ chess: move });
+  const playChess = (move: ChessMove) => send(move, "chess");
   /** Hokm, either variant: the descriptor is the engine's own wire shape. */
   const playHokm = (move: HokmMove | Hokm2Move) => send(move);
+  /** UNO, either variant: likewise — `{action:"play", card, color?}` is the move. */
+  const playUno = (move: UnoMove) => send(move, "uno");
 
   const answer = (action: "accept" | "decline") => {
     if (!view) return;
@@ -530,13 +615,16 @@ export function useGameActions(view: GameView | undefined) {
     move,
     rematch,
     resign,
-    pendingCell: pending?.cell ?? null,
-    pendingColumn: pending?.column ?? null,
-    poolPending: pending?.pool !== undefined || move.isPending,
+    pendingCell: pending?.slot === "cell" ? (pending.value as number) : null,
+    pendingColumn: pending?.slot === "column" ? (pending.value as number) : null,
+    /** A shot is remembered as itself (it has no single key), so any un-slotted
+        pending move belongs to the pool board. */
+    poolPending: (pending !== null && pending.slot === null) || move.isPending,
     /** The chess move in flight, so the board can paint one step ahead. */
-    chessPending: pending?.chess ?? null,
+    chessPending: pending?.slot === "chess" ? (pending.value as ChessMove) : null,
     playChess,
     playHokm,
+    playUno,
     play,
     playColumn,
     playPool,

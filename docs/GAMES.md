@@ -53,25 +53,47 @@ to put a claim. Seat 0 is White, so the rematch's seat swap is also the colour
 swap. See [Chess](#chess) below for what the engine decides and what the board
 is allowed to know.
 
+**Implemented:** UNO (`uno`, `uno2`). The seventh kind and the second dealt
+game, in the classic four-player form and the two-player duel from one rules
+module and one board:
+
+- **The deck** — the published 108 cards, seven each, a starter turned over, and
+  the starter's own effect applied by the deal (a Skip takes seat 0's first
+  turn, a Draw Two costs them two cards, a Wild leaves the colour for them to
+  call, and a Wild Draw Four is never a starter at all).
+- **The turn** — match the pile by colour, number or symbol; a Wild fits any
+  pile; a player who cannot play draws one and may then keep it (the turn is
+  theirs) or pass (the turn moves on). A Wild Draw Four is refused while the
+  player still holds the colour in play, judged by the server rather than
+  challenged across the table, and there is no stacking.
+- **The round** — first hand empty wins and scores what everybody else still
+  holds: face value, 20 for the three actions, 50 for either Wild. A rematch is
+  a new round with the seats rotated.
+
+See [UNO](#uno) below for the rules as implemented, the four deliberate calls,
+and the three secrets one `redact` has to keep.
+
 **Still deferred:** nothing on the roadmap. The engine contract has now carried
-a cell grid, a gravity grid, a physics table, a four-seat card game and a rules
-engine — the work for any sixth kind is a rules module and a board, not
-infrastructure.
+a cell grid, a gravity grid, a physics table, a four-seat card game, a rules
+engine and a hidden-information card game — the work for any further kind is a
+rules module and a board, not infrastructure.
 
 **Still excluded** (deliberately, not merely unbuilt):
 
-- Secret-chat games and channel games — Hokm is the exception to the DM
-  model: it creates a regular four-person group chat for its match.
+- Secret-chat games and channel games — Hokm and four-player UNO are the
+  exceptions to the DM model: they create a regular group chat for their match.
 - Matchmaking, lobbies, "playing now", finding opponents: you challenge
   someone you are already talking to.
 - Ratings, Elo, XP, leaderboards, rankings, achievements. There is no
   scoreboard in this app, and each of these adds a write path plus a ranking
   to keep honest on a free tier.
-- Hidden-information games (Battleship): Hokm is the supported exception. Its
-  server snapshot keeps all cards authoritative while the ENGINE's own `redact`
-  hook decides what a viewer may see — their hand, the count of everybody
-  else's, and (in the duel) the single card on offer to whoever is drawing.
-  More elaborate hidden-information games are outside this MVP.
+- Hidden-information games (Battleship): Hokm and UNO are the supported
+  exceptions. Their server snapshots keep every card authoritative while the
+  ENGINE's own `redact` hook decides what a viewer may see — their own hand, the
+  count of everybody else's, the draw pile's thickness rather than its order,
+  the seed that would recompute the whole deal, and the single card on offer to
+  whoever is drawing. More elaborate hidden-information games are outside this
+  MVP.
 - Per-second realtime games that require frame-by-frame server updates: the
   No-Polling Rule forbids per-tick requests and per-frame SSE frames. Games
   whose physical simulation can be resolved in ONE server-side shot (like
@@ -418,6 +440,64 @@ the tree to keep that true).
   perft move counts, every rule above, the byte budget and the server doors
   (§59) and the board itself (§65).
 
+## UNO
+
+The seventh kind, and the first whose hidden information is the game rather
+than a hand of cards somebody could simply be told about. It arrived in the same
+four touches as everything before it — one registry line per variant, one engine
+module (`lib/games/uno.ts`), one board (`components/games/UnoBoard.tsx`) and one
+dispatcher branch — with no migration, no route, no schema change, and not one
+`uno` string under `app/api/games/**` (§61 reads the tree to keep that true).
+
+- **Two kinds from one module.** `uno` is the classic four-seat table and `uno2`
+  is the duel. They differ in how many hands the deal fills and in the published
+  two-player reading of Reverse (it acts as a Skip, so the player goes again);
+  the deck, the matching, the effects, the scoring and the redaction are one
+  code path, so the variants cannot drift apart the way two copied engines
+  would. The direction of play is state (`dir`), not a board convention: at four
+  seats a Reverse really turns the table, and the board draws the arrow rather
+  than moving people — a player who teleported across the felt when somebody
+  played a card would be a board lying about where their friends are sitting.
+- **A round is the match.** The published game is a race to 500 points over
+  however many rounds it takes, which in a chat is a game that outlives the
+  conversation. MatChat plays one round, and puts the scoring in the result
+  envelope: `points` carries what every remaining hand was worth, so a
+  four-player table has a full ranking without asking anyone for another twenty
+  minutes. "Play again" is a new round with the seats rotated — which is what it
+  means at a real card table.
+- **Four deliberate rule calls**, each written down beside the code that makes
+  it: there is **no stacking** (a house rule, not the published game — a Draw
+  Two is drawn by the next player and the turn moves on, always); the **Wild
+  Draw Four is judged, not challenged** (the engine refuses it while the player
+  still holds a card of the colour in play, because a challenge is a social
+  mechanism and a server has a better one); **drawing is not a free action**
+  (you may draw only when nothing in hand fits, and the drawn card is then the
+  only card you may play — or you pass); and the **UNO call is automatic**
+  (everybody can already see a hand's size, and a penalty window would be a
+  timer, which this app does not have).
+- **A stuck table still ends.** When the draw pile and the discard both run dry
+  and nobody can play, the round settles by points — lowest hand wins, an exact
+  tie is a draw — instead of stranding a game nobody can finish.
+- **Three secrets, one redaction.** The stored state holds the whole table:
+  four hands, the draw pile in order, the card just drawn, and the seed. `redact`
+  publishes the viewer's own hand, everybody else's as an empty array with
+  `handSizes` carrying the public count, the draw pile as `drawCount`, and
+  `drawn` only to the seat on turn. The seed travels as `null` — it recomputes
+  the deal, so a browser holding it would know every hand before the first move.
+  The discard is deliberately public: every card in it was played in the open.
+  (§61 checks each of these twice: through the engine, and through a real row
+  read back for each of two signed-in players.)
+- **`seats` is what keeps the chat sheet honest.** A challenge anchored to a
+  direct chat can name exactly one opponent, so the sheet lists only the kinds
+  that seat two — `uno2`, never `uno` — and the four-chair table is started from
+  the hub, which provisions the group chat it needs. The filter is derived from
+  `engineFor(kind).seats`, not from a list of kind names: a new 1v1 kind appears
+  there without an edit, and a menu item that would always be refused never
+  ships.
+- **Cost, measured.** A long round of four-player UNO — nearly two hundred
+  moves, every one replayed byte-for-byte — measures a few kilobytes of jsonb
+  against the engine's 64 KB ceiling (§61 prints the worst of sixty playouts).
+
 ## Lifecycle
 
 ```
@@ -484,7 +564,8 @@ budgeted around.
 The registry (`lib/games/index.ts`) is the ONLY place a kind is announced to
 the server; routes, schema, realtime plumbing and cards never name a kind.
 Connect 4 arrived in exactly four touches, and chess — an engine an order of
-magnitude larger than the other four put together — arrived in the same four:
+magnitude larger than the other four put together — and UNO, with a deck, two
+variants and three secrets to keep, arrived in the same four:
 
 1. One literal in `GameKind` (`lib/games/types.ts`).
 2. One engine module beside `tictactoe.ts` and `connect4.ts` —
@@ -508,6 +589,11 @@ magnitude larger than the other four put together — arrived in the same four:
    in the thread and the sheet in the hub are two windows on one session, so
    they render through it rather than each keeping a branch honest.)
 
+UNO was the same four touches a seventh time — two registry lines (`uno` and
+`uno2`), one engine module, one board — and the first kind where the optional
+`seats` declaration changed a surface: it is what keeps a four-chair table off
+the one-opponent chat sheet.
+
 An unregistered kind resolves to `null`, never a throw: a retired game must
 not 500 someone's history page — its cards keep rendering from their metadata
 snapshot. Contract constants live in `lib/games/types.ts`; the wire enum is
@@ -515,28 +601,36 @@ derived from the live registry, so schema and code cannot drift.
 
 ## Where games are — and are not
 
-Direct chats only. A game is a session between exactly two people anchored to
-their conversation: groups, channels and secret chats get no attach-menu entry
-and the server refuses the challenge (a menu item that always fails is worse
-than an absent one — the poll rule). The approved roadmap is Tic-Tac-Toe ✅ →
-Connect 4 ✅ → 8-Ball Pool ✅ → Hokm ✅ (four-player and two-player) → Chess ✅.
+Direct chats only. A challenge anchors a session to a conversation: groups,
+channels and secret chats get no attach-menu entry and the server refuses the
+challenge sent at one (a menu item that always fails is worse than an absent
+one — the poll rule). The attach sheet further lists only the kinds that seat
+two, because a direct chat can name exactly one opponent; a kind that seats four
+is started from the hub's New-game sheet, and the challenge provisions the group
+chat its table needs. The approved roadmap is Tic-Tac-Toe ✅ → Connect 4 ✅ →
+8-Ball Pool ✅ → Hokm ✅ (four-player and two-player) → Chess ✅ → UNO ✅
+(four-player and two-player).
 A game qualifies
 if it fits the one-mutation-per-move model with no per-frame server traffic;
 see [`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the worked example.
 
 ## Demo and verification
 
-Demo mode seeds six games, one per card state and one per kind: a pending
-tic-tac-toe invite (Mira → you, Accept/Decline live in her chat), a live
-Connect 4 where it is your drop (Theo, in his chat — the board is playable the
-moment the demo boots), a live 8-ball game where it is your shot (Lina, in her
-chat — groups already assigned, you on stripes, three of them down), a live
-chess game five plies into the Italian Game with you to move (Nora, in her
-chat — you hold seat 1, so that board ships the FLIPPED orientation too), and a
-finished tic-tac-toe (you beat Kenji on the diagonal, "Play again" waiting).
-Every move in all five is played through the real engines at seed time, so demo
-states are byte-identical to live ones — and an illegal seed move throws at
-boot rather than rendering a table that could never have existed.
+Demo mode seeds seven games, covering every card state and every board shape
+the UI has to survive: a pending tic-tac-toe invite (Mira → you,
+Accept/Decline live in her chat), a live Connect 4 where it is your drop
+(Theo, in his chat — the board is playable the moment the demo boots), a live
+8-ball game where it is your shot (Lina, in her chat — groups already assigned,
+you on stripes, three of them down), a live chess game five plies into the
+Italian Game with you to move (Nora, in her chat — you hold seat 1, so that
+board ships the FLIPPED orientation too), a finished tic-tac-toe (you beat
+Kenji on the diagonal, "Play again" waiting), a hokm duel opening on the draw,
+and a four-player UNO table in the group chat a four-chair challenge would have
+provisioned — seven moves in, eight cards on the pile, your turn, three
+opponents, and every other hand redacted to a count. Every move in all seven is
+played through the real engines at seed time, so demo states are byte-identical
+to live ones — and an illegal seed move throws at boot rather than rendering a
+table that could never have existed.
 
 The harness pins the contract in §50–§59 of `npm run verify`: routes exist and
 enforce their buckets (§50), membership-is-authorization and one-shot consent
@@ -573,7 +667,18 @@ same challenge → accept → move → resign → rematch doors with a real row 
 them. §65 pins the board: 64 squares named by coordinate, the ONE flip (paint
 moves, aria does not), the ten pieces that may move, the two squares the engine
 lists for a picked-up pawn, a keyboard that can play, the promotion picker, and
-a finished board that names its verdict. §64 pins the table: the tray counts its balls, every
+a finished board that names its verdict. §61 is the UNO contract: the 108 cards counted card by card, the deal and
+every starter effect, colour/number matching, the Wild Draw Four's gate, the
+draw-then-play-or-pass cycle, Skip and Reverse in both seat counts, the scoring
+a forced draw lands in, the stuck table's exit, sixty deterministic playouts
+replayed byte-for-byte, eight hostile envelopes refused rather than thrown, and
+then the real path — two players' views of one row, each holding their own cards
+and an empty array where the other's were, the four-chair challenge that refuses
+a DM, and the group chat it provisions. §67 pins the board: the table turning
+with its viewer, card backs and counts for everybody else, the draw pile as a
+number, hints produced by the engine's own `unoMayPlay`, the Wild's colour
+picker (and the opening Wild's own call), the arrow a Reverse flips, the
+verdict, and the request body a move really sends. §64 pins the table: the tray counts its balls, every
 phase says which one it is, the status strip precedes the felt in the DOM, the
 table wrapper holds no overlay of its own, the win does not dim the winning
 position, and the phone controls — fullscreen, sound, a 32px power slider, a

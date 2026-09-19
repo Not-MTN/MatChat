@@ -368,6 +368,14 @@ const KIND_META: Record<
     blurb: "The whole game: castling, en passant, promotion. Checkmate or a drawn endgame.",
     glow: "bg-stone-400",
   },
+  uno: {
+    blurb: "The card game everyone knows: match colour or number, and call UNO at your last card.",
+    glow: "bg-red-500",
+  },
+  uno2: {
+    blurb: "UNO for two: same deck, same Wilds, and a Reverse that skips straight back to you.",
+    glow: "bg-yellow-500",
+  },
 };
 
 /* ── Section wrapper ────────────────────────────────────────────────── */

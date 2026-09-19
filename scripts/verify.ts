@@ -14737,9 +14737,11 @@ async function main() {
       (f) => f.endsWith(".sql") && /game_moves/i.test(readFileSync(join(migrationDir, f), "utf8"))
     );
     check(moveTables.length === 0, "…and no migration has ever created one", moveTables.join(", "));
+    const picker = read("components/games/StartGameModal.tsx");
     check(
-      /GAME_KINDS\.map/.test(read("components/games/StartGameModal.tsx")),
-      "the picker offers every registry kind — Connect 4 appeared there without an edit"
+      /GAME_KINDS\.filter/.test(picker) && /engineFor\(/.test(picker) && !/\b(tictactoe|connect4|eightball|hokm|hokm2|chess|uno2?)\b/.test(picker),
+      "the picker's list comes from the registry, filtered by how many chairs a kind wants — and names no kind itself",
+      picker.includes("GAME_KINDS.map") ? "still mapping GAME_KINDS directly" : ""
     );
     const dispatch = read("components/games/GameBoard.tsx");
     check(
@@ -17244,6 +17246,695 @@ async function main() {
       !/useEffect/.test(read("components/games/HokmBoard.tsx")),
       "the board keeps no timer and no effect: what it shows is what the server sent"
     );
+  }
+
+  // ══ 61. UNO ════════════════════════════════════════════════════════════════
+  // The rules section for the seventh kind, and the second dealt game. Hokm
+  // taught the infrastructure that a state can hold cards nobody may see; UNO
+  // is the first kind that hides THREE things at once — the other hands, the
+  // draw pile's ORDER, and the card just drawn — and the first whose turn order
+  // is itself state (a Reverse moves the arrow, not a seat). Everything below
+  // is checked against the published rules, then against the two doors the
+  // server actually uses: the engine's strict schema, and the queries layer's
+  // redaction of a real row.
+  section("61 · games: uno — the 108-card deck, the matching, and the hands nobody else sees");
+  {
+    const {
+      uno,
+      uno2,
+      unoDeck,
+      unoMoveSchema,
+      UNO_HAND_SIZE,
+      UNO_WILD_COLOR,
+      UNO_SKIP,
+      UNO_REVERSE,
+      UNO_DRAW_TWO,
+      UNO_WILD,
+      UNO_WILD_DRAW_FOUR,
+      isUnoCard,
+      unoPlayable,
+      unoMayPlay,
+      unoPoints,
+      unoCardName,
+      unoCardGlyph,
+    } = await import("../lib/games/uno");
+    const { engineFor, GAME_KINDS, kindLabel, kindIcon } = await import("../lib/games");
+    const { unoFromState } = await import("../components/games/game-ui");
+    const {
+      createGameChallenge,
+      respondToGame,
+      applyGameMove,
+      gameViewForUser,
+      resignGame,
+      rematchGame,
+    } = await import("../lib/games/queries");
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    type U = ReturnType<typeof uno.initialState>;
+    type M = Parameters<typeof uno.applyMove>[1];
+    type S = 0 | 1 | 2 | 3;
+    /** A card, in the two plain numbers the jsonb state stores. */
+    const C = (color: 0 | 1 | 2 | 3 | 4, value: number) => ({ color, value });
+    /** A chosen table: the deal's envelope, with the hands and pile the test wants. */
+    const pos = (engine: typeof uno | typeof uno2, over: Partial<U>) =>
+      ({ ...engine.initialState(1234), ...over }) as U;
+
+    /* ── A. the registry ─────────────────────────────────────────────────── */
+    check(
+      GAME_KINDS.includes("uno") && GAME_KINDS.includes("uno2"),
+      "both UNO kinds are registered — the wire enum is derived from the registry, so both doors opened by two lines"
+    );
+    check(
+      kindLabel("uno") === "UNO" &&
+        kindIcon("uno") === "🌈" &&
+        kindLabel("uno2") === "UNO 2P" &&
+        kindIcon("uno2") === "🟥",
+      "the classic table and the duel carry their own labels and icons"
+    );
+    check(engineFor("uno")?.seats === 4, "the classic table declares its four chairs — the challenges layer counts opponents against it");
+    check(
+      (engineFor("uno2")?.seats ?? 2) === 2,
+      "…and the duel leaves `seats` off, which the contract reads as two"
+    );
+    check(
+      uno.maxStateBytes === 65_536 && typeof uno.redact === "function" && typeof uno.seatOf === "function",
+      "the engine declares a byte budget, a per-viewer redaction and its own authority on whose turn it is"
+    );
+
+    /* ── B. the deck ─────────────────────────────────────────────────────── */
+    {
+      const deck = unoDeck();
+      const count = (color: number, value: number) => deck.filter((c) => c.color === color && c.value === value).length;
+      check(deck.length === 108, "the deck is the published 108 cards", `${deck.length}`);
+      check(
+        [0, 1, 2, 3].every((color) => deck.filter((c) => c.color === color).length === 25),
+        "25 per colour: one 0, two each of 1-9, two each of Skip, Reverse and Draw Two"
+      );
+      check(
+        [0, 1, 2, 3].every((color) => count(color, 0) === 1 && count(color, 7) === 2 && count(color, UNO_DRAW_TWO) === 2),
+        "…counted card by card, not just summed"
+      );
+      check(
+        count(UNO_WILD_COLOR, UNO_WILD) === 4 && count(UNO_WILD_COLOR, UNO_WILD_DRAW_FOUR) === 4,
+        "four Wild and four Wild Draw Four — the pair the stand-in-the-way rules are about"
+      );
+      check(deck.every(isUnoCard), "every card passes the exported guard the client reader shares, so both ends agree what a card is");
+      check(
+        unoPoints(C(0, 7)) === 7 &&
+          unoPoints(C(0, UNO_SKIP)) === 20 &&
+          unoPoints(C(0, UNO_REVERSE)) === 20 &&
+          unoPoints(C(0, UNO_DRAW_TWO)) === 20 &&
+          unoPoints(C(4, UNO_WILD)) === 50 &&
+          unoPoints(C(4, UNO_WILD_DRAW_FOUR)) === 50,
+        "scoring: face value for numbers, 20 for the three actions, 50 for either Wild"
+      );
+      check(
+        unoCardName(C(0, 7)) === "Red 7" &&
+          unoCardName(C(4, UNO_WILD_DRAW_FOUR)) === "Wild Draw Four" &&
+          unoCardGlyph(C(0, 0)) === "0" &&
+          unoCardGlyph(C(0, UNO_DRAW_TWO)) === "+2" &&
+          unoCardGlyph(C(4, UNO_WILD_DRAW_FOUR)) === "+4",
+        "a card can name itself and paint itself — the two facts the board and its aria labels share"
+      );
+    }
+
+    /* ── C. the deal ─────────────────────────────────────────────────────── */
+    {
+      const a = uno.initialState(4242);
+      check(
+        JSON.stringify(a) === JSON.stringify(uno.initialState(4242)),
+        "one seed, one deal: `initialState(seed)` is a pure function of it"
+      );
+      check(
+        a.seed === 4242 && a.moves.length === 0 && a.result === null,
+        "the seed is STORED in the state — a deal nobody can re-derive is still replayable from its moves"
+      );
+      check(
+        a.hands.length === 4 && a.hands.every((hand) => hand.length === UNO_HAND_SIZE),
+        "four hands of seven, dealt in seat order"
+      );
+      check(
+        [...a.hands.flat(), ...a.draw, ...a.discard].length === 108,
+        "the whole deck is accounted for — every hand, the draw pile and the starter: none minted, none lost"
+      );
+      check(
+        a.discard.length === 1 &&
+          !(a.discard[0].color === UNO_WILD_COLOR && a.discard[0].value === UNO_WILD_DRAW_FOUR),
+        "the starter is turned over, and a Wild Draw Four is never it — the published rule, applied by rotating it under"
+      );
+      const duel = uno2.initialState(7);
+      check(
+        duel.hands.length === 2 && duel.hands.every((hand) => hand.length === UNO_HAND_SIZE),
+        "the duel deals seven each to two seats"
+      );
+
+      // The starter's own effect is applied by the DEAL, witnessed on a real
+      // deal rather than assembled by hand: a Wild opens the colour question
+      // before anybody has played.
+      let wild: U | null = null;
+      let wildSeed = 0;
+      for (let seed = 1; seed <= 3000 && wild === null; seed++) {
+        const state = uno.initialState(seed);
+        if (state.discard[0].color === UNO_WILD_COLOR && state.discard[0].value === UNO_WILD) {
+          wild = state;
+          wildSeed = seed;
+        }
+      }
+      check(wild !== null, "some deal really does open on a Wild (a witnessed seed out of 3000)", `seed ${wildSeed}`);
+      if (wild) {
+        check(
+          wild.phase === "color" && wild.color === null && wild.turn === 0,
+          "…and then the colour question IS seat 0's first move: no colour is in play until they call one"
+        );
+        const tooEarly = uno.applyMove(wild, { action: "play", card: wild.hands[0][0] } as M, 0);
+        check(
+          !tooEarly.ok && tooEarly.reason === "invalid-move",
+          "…and nobody may play a card before the colour is called"
+        );
+        const called = uno.applyMove(wild, { action: "color", color: 2 } as M, 0);
+        check(
+          called.ok && called.state.phase === "play" && called.state.color === 2 && called.state.turn === 0,
+          "calling it opens the round, with seat 0 then free to play"
+        );
+        const view = unoFromState(uno.redact!(wild, 0) as unknown as Record<string, unknown>);
+        check(
+          view?.color === null,
+          "…and the board shows the colour as open rather than guessing the Wild's own — a Wild has none"
+        );
+      }
+    }
+
+    /* ── D. the matching, the effects and the one gate that needs a hand ──── */
+    {
+      const at = (over: Partial<U>) => pos(uno2, over);
+      const start = at({
+        hands: [[C(0, 5), C(1, 1)], [C(2, 2)]],
+        draw: [C(3, 9), C(3, 8)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 0,
+        dir: 1,
+      });
+      check(
+        unoPlayable(C(0, 5), C(2, 5), 2) && unoPlayable(C(1, 5), C(2, 5), 2),
+        "a card matches by colour or by number"
+      );
+      check(
+        !unoPlayable(C(0, 1), C(2, 5), 2) && unoPlayable(C(4, UNO_WILD), C(2, 5), 2),
+        "…and a card matching neither is unplayable, while a Wild always fits"
+      );
+      const matchedByColour = uno2.applyMove(start, { action: "play", card: C(0, 5) } as M, 0);
+      check(
+        matchedByColour.ok &&
+          matchedByColour.state.color === 0 &&
+          matchedByColour.state.turn === 1 &&
+          matchedByColour.state.discard.length === 2,
+        "playing a colour match puts the card on the pile and hands the turn on"
+      );
+      const numberMatch = at({
+        hands: [[C(1, 5)], [C(2, 2)]],
+        draw: [C(3, 9)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 0,
+        dir: 1,
+      });
+      const byNumber = uno2.applyMove(numberMatch, { action: "play", card: C(1, 5) } as M, 0);
+      check(byNumber.ok && byNumber.state.color === 1, "…and a number match on another colour takes the pile's colour from the card played");
+      const mismatched = uno2.applyMove(start, { action: "play", card: C(0, 1) } as M, 0);
+      check(
+        !mismatched.ok && mismatched.reason === "invalid-move",
+        "a card that matches nothing is refused — the engine, not the board, is the gate"
+      );
+      const notMine = uno2.applyMove(start, { action: "play", card: C(2, 2) } as M, 1);
+      check(!notMine.ok && notMine.reason === "not-your-turn", "the seat that is not on turn cannot move at all");
+
+      /* drawing: not a free action, and the drawn card is the only offer */
+      const free = at({ hands: [[C(2, 1)], [C(2, 2)]], draw: [C(2, 7)], discard: [C(2, 5)], color: 2, turn: 0, dir: 1 });
+      const refused = uno2.applyMove(free, { action: "draw" } as M, 0);
+      check(
+        !refused.ok && refused.reason === "invalid-move",
+        "drawing is not a free action: it is refused while something in hand fits"
+      );
+      const stuck = at({ hands: [[C(0, 1), C(0, 2)], [C(2, 2)]], draw: [C(2, 7), C(3, 8)], discard: [C(2, 5)], color: 2, turn: 0, dir: 1 });
+      const drew = uno2.applyMove(stuck, { action: "draw" } as M, 0);
+      check(
+        drew.ok && drew.state.hands[0].length === 3 && drew.state.turn === 0 && drew.state.drawn !== null,
+        "a player who cannot play draws one — and when it fits, the turn stays theirs with the card ON OFFER"
+      );
+      const notOffered = uno2.applyMove((drew.ok ? drew.state : stuck) as U, { action: "play", card: C(0, 1) } as M, 0);
+      check(
+        !notOffered.ok && notOffered.reason === "invalid-move",
+        "…and the drawn card is the only card they may then play"
+      );
+      const passed = uno2.applyMove((drew.ok ? drew.state : stuck) as U, { action: "pass" } as M, 0);
+      check(
+        passed.ok && passed.state.turn === 1 && passed.state.drawn === null && passed.state.hands[0].length === 3,
+        "passing keeps the card and gives the turn away — the gamble is the drawer's"
+      );
+      const premature = uno2.applyMove(stuck, { action: "pass" } as M, 0);
+      check(!premature.ok && premature.reason === "invalid-move", "and nobody may pass without having drawn");
+      const dead = at({ hands: [[C(0, 1)], [C(2, 2)]], draw: [C(0, 9), C(3, 8)], discard: [C(2, 5)], color: 2, turn: 0, dir: 1 });
+      const deadDraw = uno2.applyMove(dead, { action: "draw" } as M, 0);
+      check(
+        deadDraw.ok && deadDraw.state.drawn === null && deadDraw.state.turn === 1 && deadDraw.state.hands[0].length === 2,
+        "…while a drawn card that does not fit ends the turn on the spot — nothing left to decide"
+      );
+
+      /* Skip, Reverse, Draw Two — and the two-seat reading of Reverse */
+      const skip = at({ hands: [[C(0, UNO_SKIP)], [C(2, 2)]], draw: [C(3, 9)], discard: [C(0, 5)], color: 0, turn: 0, dir: 1 });
+      const skipped = uno2.applyMove(skip, { action: "play", card: C(0, UNO_SKIP) } as M, 0);
+      check(
+        skipped.ok && skipped.state.turn === 0 && skipped.state.lastEvent?.kind === "skip",
+        "a Skip takes the next seat's turn — in a duel it comes straight back to the player who played it"
+      );
+      const reverse = at({ hands: [[C(0, UNO_REVERSE)], [C(2, 2)]], draw: [C(3, 9)], discard: [C(0, 5)], color: 0, turn: 0, dir: 1 });
+      const reversed = uno2.applyMove(reverse, { action: "play", card: C(0, UNO_REVERSE) } as M, 0);
+      check(
+        reversed.ok && reversed.state.turn === 0 && reversed.state.dir === 1 && reversed.state.lastEvent?.kind === "skip",
+        "with two seats a Reverse is a Skip (the published reading): the direction cannot flip, so the player goes again"
+      );
+      const hit = at({
+        hands: [[C(0, UNO_DRAW_TWO)], [C(2, 2), C(3, 3)]],
+        draw: [C(1, 1), C(1, 2), C(1, 3)],
+        discard: [C(0, 5)],
+        color: 0,
+        turn: 0,
+        dir: 1,
+      });
+      const drewTwo = uno2.applyMove(hit, { action: "play", card: C(0, UNO_DRAW_TWO) } as M, 0);
+      check(
+        drewTwo.ok && drewTwo.state.hands[1].length === 4 && drewTwo.state.turn === 0,
+        "a Draw Two hits the next seat for two AND skips them — no stacking, no answering"
+      );
+
+      /* the Wild Draw Four's gate */
+      const holding = at({
+        hands: [[C(2, 1), C(4, UNO_WILD_DRAW_FOUR)], [C(2, 2)]],
+        draw: [C(3, 9)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 0,
+        dir: 1,
+      });
+      const refusedFour = uno2.applyMove(holding, { action: "play", card: C(4, UNO_WILD_DRAW_FOUR), color: 1 } as M, 0);
+      check(
+        !refusedFour.ok && refusedFour.reason === "invalid-move",
+        "a Wild Draw Four is refused while the player still holds the colour in play — judged by the server, not challenged across the table"
+      );
+      check(
+        unoMayPlay([C(2, 1)], C(4, UNO_WILD_DRAW_FOUR), C(2, 5), 2) === false &&
+          unoMayPlay([C(0, 1)], C(4, UNO_WILD_DRAW_FOUR), C(2, 5), 2) === true,
+        "…and the board is told the same thing by the same function, so it greys exactly the card the server would refuse"
+      );
+      const clean = at({
+        hands: [[C(0, 1), C(4, UNO_WILD_DRAW_FOUR)], [C(2, 2)]],
+        draw: [C(3, 9), C(3, 8), C(3, 7), C(1, 4), C(1, 5)],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 0,
+        dir: 1,
+      });
+      const four = uno2.applyMove(clean, { action: "play", card: C(4, UNO_WILD_DRAW_FOUR), color: 1 } as M, 0);
+      check(
+        four.ok && four.state.color === 1 && four.state.hands[1].length === 5 && four.state.turn === 0,
+        "…and when it is legal it costs the next seat four cards, names the colour, and skips them"
+      );
+    }
+
+    /* ── E. a Reverse at four seats really turns the table ───────────────── */
+    {
+      const base = pos(uno, {
+        hands: [[C(0, UNO_REVERSE)], [C(1, 1)], [C(1, 2)], [C(1, 3)]],
+        draw: [C(3, 9)],
+        discard: [C(0, 5)],
+        color: 0,
+        turn: 0,
+        dir: 1,
+      });
+      const flipped = uno.applyMove(base, { action: "play", card: C(0, UNO_REVERSE) } as M, 0);
+      check(
+        flipped.ok && flipped.state.dir === -1 && flipped.state.turn === 3 && flipped.state.lastEvent?.kind === "reverse",
+        "at four seats a Reverse turns the table around: play runs to the OTHER neighbour, and the last seat is next"
+      );
+      if (flipped.ok) {
+        const after = pos(uno, {
+          ...flipped.state,
+          // …and a fresh round, because that Reverse emptied seat 0's hand.
+          result: null,
+          hands: [[], [C(1, 1)], [C(1, 2)], [C(0, 9)]],
+          discard: [C(0, 5)],
+          color: 0,
+          turn: 3,
+          dir: -1,
+        });
+        const next = uno.applyMove(after, { action: "play", card: C(0, 9) } as M, 3);
+        check(
+          next.ok && next.state.turn === 2,
+          "…and the direction stays in the state: the seat after 3 is 2, not 0, until somebody reverses it back"
+        );
+      }
+    }
+
+    /* ── F. going out, scoring, and the stuck table's exit ──────────────── */
+    {
+      const out = uno2.initialState(5);
+      const last = { ...out, hands: [[C(0, 9)], [C(2, 1), C(2, UNO_DRAW_TWO), C(4, UNO_WILD)]], draw: [C(3, 7), C(3, 8)], discard: [C(0, 5)], color: 0, turn: 0, drawn: null } as U;
+      const won = uno2.applyMove(last, { action: "play", card: C(0, 9) } as M, 0);
+      check(
+        won.ok && won.finished && won.winnerSeat === 0 && won.reason === "hand",
+        "an empty hand ends the round and crowns the seat that shed it"
+      );
+      const points = (won.ok ? won.state.result?.points : undefined) ?? [];
+      check(
+        points[0] === 0 && points[1] === 1 + 20 + 50,
+        "the winner scores what the others still hold — 1 + 20 + 50 = 71 for this hand",
+        JSON.stringify(points)
+      );
+      const hitOut = {
+        ...out,
+        hands: [[C(0, UNO_DRAW_TWO)], [C(2, 1), C(3, 3)]],
+        draw: [C(1, 1), C(1, 2)],
+        discard: [C(0, 5)],
+        color: 0,
+        turn: 0,
+        drawn: null,
+      } as U;
+      const paid = uno2.applyMove(hitOut, { action: "play", card: C(0, UNO_DRAW_TWO) } as M, 0);
+      check(
+        paid.ok && paid.finished && paid.winnerSeat === 0 && paid.state.hands[1].length === 4,
+        "going out on a Draw Two still makes the next seat draw — the forced cards land before anybody counts"
+      );
+      check(
+        (paid.ok ? paid.state.result?.points?.[1] : 0) === 1 + 3 + 1 + 2,
+        "…and they are in the score: 1 + 3 held, plus the two drawn = 7"
+      );
+      const dry = {
+        ...out,
+        hands: [[C(0, 1)], [C(0, 2)]],
+        draw: [],
+        discard: [C(2, 5)],
+        color: 2,
+        turn: 0,
+        drawn: null,
+      } as U;
+      const exhausted = uno2.applyMove(dry, { action: "draw" } as M, 0);
+      check(
+        exhausted.ok && exhausted.finished && exhausted.reason === "exhausted" && exhausted.winnerSeat === 0,
+        "with nothing left to draw and nothing playable the round ends by POINTS — the one exit a stuck table has"
+      );
+      const tie = { ...dry, hands: [[C(0, 1)], [C(0, 1)]] } as U;
+      const drawnGame = uno2.applyMove(tie, { action: "draw" } as M, 0);
+      check(
+        drawnGame.ok && drawnGame.finished && drawnGame.winnerSeat === null && drawnGame.state.result?.points?.join() === "1,1",
+        "…and a tie on points is a draw, not a win for whoever happened to be asked first"
+      );
+    }
+
+    /* ── G. deterministic playouts, byte-for-byte replay, and the budget ──── */
+    {
+      /** A deterministic policy: play the first card that fits, else draw, else pass. */
+      const playOut = (engine: typeof uno | typeof uno2, seed: number) => {
+        let state = engine.initialState(seed);
+        let guard = 0;
+        while (!state.result && guard++ < 3000) {
+          const seat = state.turn as S;
+          if (state.phase === "color") {
+            const called = engine.applyMove(state, { action: "color", color: (seat + 1) % 4 } as M, seat);
+            if (!called.ok) throw new Error(`harness: UNO colour call refused (${called.reason})`);
+            state = called.state;
+            continue;
+          }
+          const top = state.discard[state.discard.length - 1];
+          const hand = state.hands[seat];
+          const offered = state.drawn ? [state.drawn] : hand;
+          const pick = offered.find((card) => unoMayPlay(hand, card, top, state.color));
+          const move = pick
+            ? pick.color === UNO_WILD_COLOR
+              ? ({ action: "play", card: pick, color: (seat + 1) % 4 } as M)
+              : ({ action: "play", card: pick } as M)
+            : state.drawn
+              ? ({ action: "pass" } as M)
+              : ({ action: "draw" } as M);
+          const applied = engine.applyMove(state, move, seat);
+          if (!applied.ok) throw new Error(`harness: UNO policy was refused (${applied.reason})`);
+          state = applied.state;
+        }
+        return state;
+      };
+
+      let finished = 0;
+      let topBytes = 0;
+      for (const engine of [uno, uno2] as const) {
+        for (let seed = 1; seed <= 30; seed++) {
+          const state = playOut(engine, seed);
+          if (state.result) finished++;
+          topBytes = Math.max(topBytes, JSON.stringify(state).length);
+        }
+      }
+      check(finished === 60, "sixty deterministic playouts across both variants all reach a result — the round always ends", `${finished}/60`);
+      check(
+        topBytes < uno.maxStateBytes,
+        `…and the longest of them is ${topBytes} bytes, inside the engine's ${uno.maxStateBytes} ceiling`
+      );
+
+      for (const [name, engine] of [["uno", uno], ["uno2", uno2]] as const) {
+        for (const seed of [1, 7, 4242, 99991]) {
+          const played = playOut(engine, seed);
+          let replay = engine.initialState(seed);
+          for (const move of played.moves) {
+            const applied = engine.applyMove(replay, move, replay.turn as S);
+            if (!applied.ok) throw new Error(`harness: replayed ${name} move refused (${applied.reason})`);
+            replay = applied.state;
+          }
+          check(
+            JSON.stringify(replay) === JSON.stringify(played),
+            `${name} seed ${seed}: initialState(seed) folded over the recorded moves reproduces the table byte for byte`
+          );
+        }
+      }
+    }
+
+    /* ── H. the schema: strict, and with the rules its refinement adds ───── */
+    {
+      const ok = (move: unknown) => unoMoveSchema.safeParse(move).success;
+      check(ok({ action: "draw" }) && ok({ action: "pass" }) && ok({ action: "color", color: 2 }), "the three payload-free moves parse");
+      check(
+        ok({ action: "play", card: { color: 0, value: 9 } }) && ok({ action: "play", card: { color: 4, value: 13 }, color: 0 }),
+        "playing a card parses — and a Wild parses with the colour it names"
+      );
+      check(!ok({ action: "play" }), "playing without a card does not");
+      check(!ok({ action: "play", card: { color: 4, value: 13 } }), "a Wild without a colour does not — the board must ask before it sends");
+      check(!ok({ action: "play", card: { color: 0, value: 3 }, color: 1 }), "a colour on a card that is not a Wild does not");
+      check(!ok({ action: "color" }), "a colour call without a colour does not");
+      check(!ok({ action: "draw", card: { color: 0, value: 1 } }), "a draw carrying a card does not");
+      check(
+        !ok({ action: "play", card: { color: 0, value: 1 }, winner: 1 }),
+        "…and the schema is strict: a smuggled `winner` is a parse error, not a field the engine might read"
+      );
+    }
+
+    /* ── I. hostile envelopes are refused, never thrown ─────────────────── */
+    {
+      const hostiles: unknown[] = [
+        { v: 0, result: null },
+        { ...uno2.initialState(1), hands: [[]] },
+        { ...uno2.initialState(1), hands: [[], [], []] },
+        { ...uno2.initialState(1), hands: [[{ color: 9, value: 1 }], []] },
+        { ...uno2.initialState(1), discard: [] },
+        { ...uno2.initialState(1), dir: 2 },
+        { ...uno2.initialState(1), phase: "nope" },
+        { ...uno2.initialState(1), turn: 9 },
+      ];
+      let refused = 0;
+      let threw = 0;
+      for (const hostile of hostiles) {
+        try {
+          const applied = uno2.applyMove(hostile as U, { action: "draw" } as M, 0);
+          // A envelope whose turn field is the corruption answers either way;
+          // what matters is that every one of them is REFUSED, by reason.
+          if (!applied.ok && (applied.reason === "invalid-move" || applied.reason === "not-your-turn")) refused++;
+        } catch {
+          threw++;
+        }
+      }
+      check(
+        refused === hostiles.length && threw === 0,
+        "eight malformed envelopes are each refused with a reason — none of them throws",
+        `refused ${refused}, threw ${threw}`
+      );
+      const over = { ...uno2.initialState(1), result: { winner: 0, reason: "hand", points: [0, 4] } } as U;
+      const afterOver = uno2.applyMove(over, { action: "draw" } as M, 0);
+      check(!afterOver.ok && afterOver.reason === "game-over", "a finished table accepts nothing at all");
+      const wrongSeat = uno2.applyMove(pos(uno2, { turn: 0, phase: "play" }), { action: "draw" } as M, 1);
+      check(
+        !wrongSeat.ok && wrongSeat.reason === "not-your-turn",
+        "…and the engine's own seatOf answers whose turn it is, whatever the row's turn_user_id says"
+      );
+    }
+
+    /* ── J. redaction: three secrets, and the one that is the viewer's ───── */
+    {
+      const state = uno.initialState(31337);
+      const view = uno.redact!(state, 2) as U;
+      check(view.seed === null, "a view carries no seed — it is the key to every hand and the whole draw pile");
+      check(view.hands.map((hand) => hand.length).join() === "0,0,7,0", "…and every hand but the viewer's arrives empty");
+      check(
+        view.handSizes?.join() === state.hands.map((hand) => hand.length).join(),
+        "…with the public COUNT kept, which is exactly what an UNO call is made of"
+      );
+      check(
+        view.draw.length === 0 && view.drawCount === state.draw.length,
+        "the draw pile's ORDER never leaves the process — only how thick it is"
+      );
+      check(view.discard.length === state.discard.length, "the discard stays public: every card in it was played in the open");
+      const drawnOn = { ...state, drawn: state.hands[state.turn][0] } as U;
+      check(
+        uno.redact!(drawnOn, state.turn).drawn !== null && uno.redact!(drawnOn, 0).drawn === null,
+        "the card just drawn is the drawer's alone — the board would be showing a card nobody else can see"
+      );
+      const view2 = unoFromState(view as unknown as Record<string, unknown>);
+      check(
+        view2 !== null && view2.seats === 4 && view2.drawCount === state.draw.length && view2.top.value === state.discard[state.discard.length - 1].value,
+        "…and the client's reader turns that view into a table: four seats, the pile's top card, and a count instead of a pile"
+      );
+      check(
+        unoFromState({ v: 1, hands: [[]], discard: [], phase: "play" } as unknown as Record<string, unknown>) === null,
+        "a state this build cannot read draws no board at all rather than an empty table"
+      );
+    }
+
+    /* ── K. through the real rows: privacy, the party, and the doors ─────── */
+    {
+      const [pa] = await db.insert(schema.users).values({ email: "uno-p1@example.com", username: "unop1" } as never).returning({ id: schema.users.id });
+      const [pb] = await db.insert(schema.users).values({ email: "uno-p2@example.com", username: "unop2" } as never).returning({ id: schema.users.id });
+      const [pc] = await db.insert(schema.users).values({ email: "uno-p3@example.com", username: "unop3" } as never).returning({ id: schema.users.id });
+      const [pd] = await db.insert(schema.users).values({ email: "uno-p4@example.com", username: "unop4" } as never).returning({ id: schema.users.id });
+      const [outsider] = await db.insert(schema.users).values({ email: "uno-p5@example.com", username: "unop5" } as never).returning({ id: schema.users.id });
+
+      // The duel: a direct chat names one opponent, which is the only shape the
+      // chat sheet can offer.
+      const duel = await createGameChallenge(db, { challengerId: pa.id, opponentId: pb.id, kind: "uno2" });
+      if (!duel.ok) throw new Error("harness: uno2 challenge refused");
+      await respondToGame(db, duel.view.id, pb.id, "accept");
+      const [storedRow] = await db.select({ state: schema.games.state }).from(schema.games).where(eq(schema.games.id, duel.view.id));
+      const dealt = storedRow?.state as unknown as U;
+      const openingSeat = dealt.turn as S;
+      const topCard = dealt.discard[dealt.discard.length - 1];
+      const openingHand = dealt.hands[openingSeat];
+      const pick = openingHand.find((card) => unoMayPlay(openingHand, card, topCard, dealt.color));
+      const opening = dealt.phase === "color"
+        ? { action: "color", color: 0 }
+        : pick
+          ? pick.color === UNO_WILD_COLOR
+            ? { action: "play", card: pick, color: 0 }
+            : { action: "play", card: pick }
+          : { action: "draw" };
+      const played = await applyGameMove(db, duel.view.id, openingSeat === 0 ? pa.id : pb.id, opening);
+      check(played.ok === true, "a real UNO move goes through the generic move route, with a real row behind it");
+      const mine = await gameViewForUser(db, duel.view.id, pa.id);
+      const theirs = await gameViewForUser(db, duel.view.id, pb.id);
+      const mineState = mine?.state as unknown as U;
+      const theirsState = theirs?.state as unknown as U;
+      const mySeat = mine?.yourSeat as S;
+      const theirSeat = theirs?.yourSeat as S;
+      check(
+        mineState.seed === null && theirsState.seed === null && mineState.draw.length === 0 && theirsState.draw.length === 0,
+        "neither browser is handed the seed or the draw pile's order — through the REAL query path, not just the engine"
+      );
+      check(
+        mineState.hands[mySeat].length > 0 &&
+          mineState.hands[theirSeat].length === 0 &&
+          theirsState.hands[theirSeat].length > 0 &&
+          theirsState.hands[mySeat].length === 0,
+        "each player sees their own cards and an empty array where the other's were"
+      );
+      check(
+        mineState.handSizes?.[theirSeat] === theirsState.hands[theirSeat].length &&
+          theirsState.handSizes?.[mySeat] === mineState.hands[mySeat].length,
+        "…while the count still says how many are really there, because the table can see a hand's size"
+      );
+
+      // The classic table: four chairs, and the chat it provisions for them.
+      const refused = await createGameChallenge(db, { challengerId: pa.id, opponentId: pb.id, kind: "uno" });
+      check(
+        refused.ok === false,
+        "the four-chair table cannot be started from a direct chat that names ONE opponent — the server counts chairs and refuses"
+      );
+      const table = await createGameChallenge(db, { challengerId: pa.id, opponentIds: [pb.id, pc.id, pd.id], kind: "uno" });
+      if (!table.ok) throw new Error("harness: four-chair UNO challenge refused");
+      check(
+        table.view.kind === "uno" && table.view.players.length === 4 && table.view.players.map((p) => p.seat).join() === "0,1,2,3",
+        "…and with three opponents it seats four, one to a chair"
+      );
+      const [chatRow] = await db.select({ type: schema.chats.type }).from(schema.chats).where(eq(schema.chats.id, table.view.chatId));
+      check(chatRow?.type === "group", "…anchored to the group chat the challenge provisions, because a direct chat holds two people");
+      await respondToGame(db, table.view.id, pb.id, "accept");
+      check(
+        (await gameViewForUser(db, table.view.id, outsider.id)) === null,
+        "a fifth person gets the same 404 as a stranger — membership is still the only authorization"
+      );
+
+      // Infrastructure the engine knows nothing about still works.
+      const conceded = await resignGame(db, duel.view.id, pb.id);
+      check(
+        conceded.ok === true && conceded.view.winnerSeat === 0 && (conceded.view.state.result as { reason?: string } | null)?.reason === "resign",
+        "conceding a card game needs no engine cooperation — the other seat wins and the envelope says resign"
+      );
+      const again = await rematchGame(db, duel.view.id, pb.id);
+      check(
+        again.ok &&
+          again.view.kind === "uno2" &&
+          again.view.status === "invited" &&
+          again.view.yourSeat === 0 &&
+          (await gameViewForUser(db, duel.view.id, pb.id))?.yourSeat === 1,
+        "…and a rematch re-deals with the seats swapped, so the first-move advantage alternates in a game where it is real"
+      );
+    }
+
+    /* ── L. the tree: one dispatcher, no kind in the infrastructure ──────── */
+    {
+      check(
+        !existsSync(join(process.cwd(), "app/api/uno")) && !existsSync(join(process.cwd(), "app/api/uno2")),
+        "there is no /api/uno tree — the same routes serve both kinds"
+      );
+      const gamesRoot = join(process.cwd(), "app/api/games");
+      const unoNamed = (readdirSync(gamesRoot, { recursive: true }) as string[])
+        .filter((f) => f.endsWith(".ts"))
+        .filter((f) => /\bunos?\b/i.test(readFileSync(join(gamesRoot, f), "utf8")));
+      check(unoNamed.length === 0, "no route under app/api/games names UNO — the registry is the only place it is announced", unoNamed.join(", "));
+      const dispatch = read("components/games/GameBoard.tsx");
+      check(
+        /view\.kind === "uno" \|\| view\.kind === "uno2"/.test(dispatch) &&
+          /UnoBoard/.test(dispatch) &&
+          /playUno/.test(dispatch) &&
+          /unoFromState\(view\.state\)/.test(dispatch),
+        "the dispatcher sends both UNO kinds to the ONE board, through the shared reader, with the uno move sender"
+      );
+      const board = read("components/games/UnoBoard.tsx");
+      check(
+        !/useEffect|setInterval|setTimeout/.test(board),
+        "the UNO board keeps no timer and no effect: what it shows is what the server sent"
+      );
+      check(
+        /unoMayPlay\(/.test(board) && /unoCardName\(/.test(board),
+        "…and its playable hints and aria labels come from the engine's own functions, not rules the board invented"
+      );
+      check(
+        /uno: \{/.test(read("components/games/GameLibraryHub.tsx")) && /uno2: \{/.test(read("components/games/GameLibraryHub.tsx")),
+        "the hub's library carries a blurb for both kinds, as every kind does"
+      );
+      const picker = read("components/games/StartGameModal.tsx");
+      check(
+        /offered\.map/.test(picker) && /\(engineFor\(kind\)\?\.seats \?\? 2\) === 2/.test(picker),
+        "the chat sheet lists only the kinds a direct chat can seat — a four-chair kind offered there would always be refused"
+      );
+      check(
+        (readdirSync(join(process.cwd(), "db/migrations")) as string[]).every(
+          (f) => !f.endsWith(".sql") || !/\buno\b/i.test(readFileSync(join(process.cwd(), "db/migrations", f), "utf8"))
+        ),
+        "no migration mentions UNO — a new kind is rows, not schema"
+      );
+    }
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

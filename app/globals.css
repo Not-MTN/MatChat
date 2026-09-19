@@ -3206,3 +3206,578 @@ body.day-mode .music-card-glow::before {
     transition: none;
   }
 }
+
+/* ══ UNO — the table ════════════════════════════════════════════════════════
+   A felt in the middle, seats around it, a hand you can scroll. Everything is
+   composited (transform/opacity) and keyed off state classes, the way the Hokm
+   table is: a repaint of the same state repaints a settled board, and no
+   animation is load-bearing. The card faces are pure CSS — the classic look is
+   a coloured face, a white oval and one big glyph, and none of it needs an
+   asset pipeline. */
+.uno-shell {
+  --uno-red: #e03127;
+  --uno-yellow: #f2b40c;
+  --uno-green: #1f9e5f;
+  --uno-blue: #2a63d8;
+  --uno-ink: #f7f6f1;
+  --uno-felt-1: #14513f;
+  --uno-felt-2: #0c352c;
+  position: relative;
+  isolation: isolate;
+  width: min(100%, 780px);
+  margin-inline: auto;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 28px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent 90px),
+    linear-gradient(150deg, #141a2f 0%, #0b0f1e 55%, #111730 100%);
+  box-shadow:
+    0 30px 80px -30px rgba(0, 0, 0, 0.85),
+    inset 0 1px rgba(255, 255, 255, 0.09);
+  color: var(--uno-ink);
+  padding: 14px 14px 16px;
+}
+.uno-shell-card {
+  border-radius: 20px;
+  padding: 10px 10px 12px;
+}
+.uno-aurora {
+  position: absolute;
+  inset: -30%;
+  z-index: -1;
+  opacity: 0.22;
+  background:
+    radial-gradient(circle at 20% 15%, #e03127, transparent 30%),
+    radial-gradient(circle at 82% 20%, #2a63d8, transparent 28%),
+    radial-gradient(circle at 60% 90%, #1f9e5f, transparent 30%);
+  filter: blur(38px);
+  pointer-events: none;
+  animation: unoAurora 16s ease-in-out infinite alternate;
+}
+@keyframes unoAurora {
+  from { transform: translate3d(-2%, -1%, 0) scale(1); }
+  to { transform: translate3d(3%, 2%, 0) scale(1.07); }
+}
+
+/* ── the table: a seat grid with the felt in the middle ───────────────────── */
+.uno-table {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(70px, 1fr) minmax(0, 2.4fr) minmax(70px, 1fr);
+  grid-template-areas:
+    ".    top    ."
+    "left felt   right"
+    ".    bottom .";
+  gap: 8px;
+  align-items: center;
+}
+.uno-place-top { grid-area: top; justify-self: center; }
+.uno-place-left { grid-area: left; justify-self: start; }
+.uno-place-right { grid-area: right; justify-self: end; }
+.uno-place-bottom { grid-area: bottom; justify-self: center; }
+
+.uno-seat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.03);
+  transition: border-color 200ms ease, background 200ms ease, transform 200ms ease;
+}
+.uno-seat-active {
+  border-color: rgba(122, 227, 208, 0.6);
+  background: rgba(122, 227, 208, 0.1);
+  animation: unoSeatBreathe 2.4s ease-in-out infinite;
+}
+/* The viewer's own chip reads as home rather than as a fourth opponent. */
+.uno-seat-you {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+@keyframes unoSeatBreathe {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+.uno-seat-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.uno-seat-head b {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 90px;
+}
+.uno-seat-count {
+  font-size: 10.5px;
+  color: rgba(247, 246, 241, 0.55);
+  letter-spacing: 0.02em;
+}
+.uno-seat-fan {
+  display: flex;
+}
+.uno-seat-fan .uno-card + .uno-card {
+  margin-inline-start: -22px;
+}
+.uno-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--uno-yellow);
+  color: #201a00;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  animation: unoBadgePop 320ms cubic-bezier(0.2, 1.6, 0.4, 1) backwards;
+}
+@keyframes unoBadgePop {
+  from { transform: scale(0.4); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+
+/* ── the felt ─────────────────────────────────────────────────────────────── */
+.uno-felt {
+  position: relative;
+  grid-area: felt;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 208px;
+  padding: 16px 10px;
+  border-radius: 22px;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(255, 255, 255, 0.07), transparent 60%),
+    radial-gradient(80% 70% at 50% 50%, var(--uno-felt-1), var(--uno-felt-2));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06), inset 0 18px 40px -20px rgba(0, 0, 0, 0.7);
+  transition: background 260ms ease;
+}
+.uno-tint-red { background: radial-gradient(120% 90% at 50% 0%, rgba(224, 49, 39, 0.35), transparent 60%), radial-gradient(80% 70% at 50% 50%, var(--uno-felt-1), var(--uno-felt-2)); }
+.uno-tint-yellow { background: radial-gradient(120% 90% at 50% 0%, rgba(242, 180, 12, 0.3), transparent 60%), radial-gradient(80% 70% at 50% 50%, var(--uno-felt-1), var(--uno-felt-2)); }
+.uno-tint-green { background: radial-gradient(120% 90% at 50% 0%, rgba(31, 158, 95, 0.35), transparent 60%), radial-gradient(80% 70% at 50% 50%, var(--uno-felt-1), var(--uno-felt-2)); }
+.uno-tint-blue { background: radial-gradient(120% 90% at 50% 0%, rgba(42, 99, 216, 0.38), transparent 60%), radial-gradient(80% 70% at 50% 50%, var(--uno-felt-1), var(--uno-felt-2)); }
+
+.uno-piles {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+.uno-pile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  position: relative;
+}
+/* The felt's two piles: the face-down stock, and the pile every decision is
+   made against — raised, so its colour ring sits over the felt rather than
+   under the stock beside it. */
+.uno-pile-draw { opacity: 0.92; }
+.uno-pile-discard { z-index: 1; }
+.uno-pile b {
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1;
+}
+.uno-pile small {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: rgba(247, 246, 241, 0.55);
+}
+.uno-pile-stack {
+  position: relative;
+  display: inline-block;
+  width: 54px;
+  height: 80px;
+}
+.uno-pile-stack .uno-card {
+  position: absolute;
+  inset: 0;
+}
+.uno-pile-stack .uno-card + .uno-card {
+  transform: translate(3px, -3px) rotate(2deg);
+}
+.uno-ring {
+  position: absolute;
+  inset: -10px;
+  border-radius: 50%;
+  opacity: 0.75;
+  filter: blur(6px);
+  pointer-events: none;
+  animation: unoRingPulse 2.8s ease-in-out infinite;
+}
+.uno-tint-ring-red { background: radial-gradient(circle, rgba(224, 49, 39, 0.85), transparent 70%); }
+.uno-tint-ring-yellow { background: radial-gradient(circle, rgba(242, 180, 12, 0.8), transparent 70%); }
+.uno-tint-ring-green { background: radial-gradient(circle, rgba(31, 158, 95, 0.85), transparent 70%); }
+.uno-tint-ring-blue { background: radial-gradient(circle, rgba(42, 99, 216, 0.85), transparent 70%); }
+.uno-tint-ring-none { background: radial-gradient(circle, rgba(255, 255, 255, 0.35), transparent 70%); }
+@keyframes unoRingPulse {
+  0%, 100% { opacity: 0.5; transform: scale(0.98); }
+  50% { opacity: 0.85; transform: scale(1.04); }
+}
+.uno-direction {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: rgba(247, 246, 241, 0.7);
+}
+.uno-direction small {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.uno-arrow {
+  font-size: 26px;
+  line-height: 1;
+  animation: unoSpin 9s linear infinite;
+}
+.uno-arrow-back {
+  animation-direction: reverse;
+}
+@keyframes unoSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.uno-event,
+.uno-status {
+  margin: 0;
+  text-align: center;
+  font-size: 12.5px;
+}
+.uno-event {
+  color: rgba(247, 246, 241, 0.62);
+}
+.uno-status {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--uno-ink);
+}
+
+/* ── the cards ────────────────────────────────────────────────────────────── */
+.uno-card {
+  --uno-face: #333;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 54px;
+  height: 80px;
+  border: 0;
+  border-radius: 10px;
+  padding: 0;
+  background: var(--uno-face);
+  box-shadow:
+    0 6px 14px -8px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 3px #fff,
+    inset 0 0 0 4px rgba(0, 0, 0, 0.18);
+  color: #fff;
+  font-family: inherit;
+  overflow: hidden;
+  transition: transform 160ms ease, box-shadow 160ms ease, opacity 160ms ease, filter 160ms ease;
+}
+.uno-card-small { width: 34px; height: 50px; border-radius: 7px; box-shadow: inset 0 0 0 2px #fff, inset 0 0 0 3px rgba(0, 0, 0, 0.18); }
+.uno-card-red { --uno-face: var(--uno-red); }
+.uno-card-yellow { --uno-face: var(--uno-yellow); }
+.uno-card-green { --uno-face: var(--uno-green); }
+.uno-card-blue { --uno-face: var(--uno-blue); }
+.uno-card-wild { --uno-face: #2b2b36; background: conic-gradient(from 210deg, var(--uno-red), var(--uno-yellow), var(--uno-green), var(--uno-blue), var(--uno-red)); }
+.uno-card-oval {
+  position: absolute;
+  inset: 12% 9%;
+  border-radius: 50%;
+  background: #fff;
+  transform: rotate(-22deg);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+.uno-card-small .uno-card-oval { inset: 10% 8%; }
+.uno-card-pip {
+  position: relative;
+  z-index: 1;
+  font-size: 26px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  color: var(--uno-face);
+  font-family: "Inter", system-ui, sans-serif;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.uno-card-wild .uno-card-pip { color: #1c1c22; }
+.uno-card-small .uno-card-pip { font-size: 13px; }
+.uno-card-corner {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #fff;
+  z-index: 1;
+}
+.uno-card-small .uno-card-corner { display: none; }
+
+.uno-card-back {
+  background: #1b1b24;
+  box-shadow: inset 0 0 0 2px #fff, inset 0 0 0 3px rgba(0, 0, 0, 0.25);
+}
+.uno-card-back .uno-card-oval { background: var(--uno-red); transform: rotate(-14deg); }
+.uno-card-back .uno-card-pip {
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #fff;
+  font-style: italic;
+}
+.uno-card-small.uno-card-back .uno-card-pip { font-size: 8px; }
+
+.uno-card-live {
+  cursor: pointer;
+}
+.uno-card-live:hover,
+.uno-card-live:focus-visible {
+  transform: translateY(-8px) scale(1.03);
+  box-shadow: 0 14px 22px -10px rgba(0, 0, 0, 0.95), inset 0 0 0 3px #fff, inset 0 0 0 4px rgba(0, 0, 0, 0.18), 0 0 0 2px rgba(122, 227, 208, 0.8);
+  outline: none;
+}
+.uno-card-dim {
+  opacity: 0.42;
+  filter: saturate(0.6);
+}
+.uno-card-fresh {
+  animation: unoDealIn 360ms cubic-bezier(0.2, 1.3, 0.3, 1) backwards;
+  box-shadow: 0 0 0 2px var(--uno-yellow), 0 10px 20px -10px rgba(0, 0, 0, 0.95), inset 0 0 0 3px #fff, inset 0 0 0 4px rgba(0, 0, 0, 0.18);
+}
+@keyframes unoDealIn {
+  from { transform: translateY(26px) rotate(-6deg); opacity: 0; }
+  to { transform: translateY(0) rotate(0deg); opacity: 1; }
+}
+
+/* ── your hand ────────────────────────────────────────────────────────────── */
+.uno-hand-panel {
+  margin-top: 12px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.035);
+  padding: 10px 12px 12px;
+}
+.uno-hand-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.uno-hand-heading b { font-size: 12.5px; }
+.uno-hand-hint {
+  font-size: 11px;
+  color: rgba(247, 246, 241, 0.55);
+}
+.uno-hand-actions {
+  margin-inline-start: auto;
+  display: flex;
+  gap: 6px;
+}
+.uno-action {
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--uno-ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  font-family: inherit;
+  transition: background 160ms ease, transform 120ms ease, opacity 160ms ease;
+}
+.uno-action:not(:disabled) { cursor: pointer; }
+.uno-action:not(:disabled):hover { background: rgba(255, 255, 255, 0.16); }
+.uno-action:not(:disabled):active { transform: scale(0.96); }
+.uno-action:disabled { opacity: 0.35; cursor: default; }
+.uno-action-draw:not(:disabled) {
+  background: var(--uno-yellow);
+  border-color: transparent;
+  color: #211a00;
+  animation: unoSeatBreathe 2.2s ease-in-out infinite;
+}
+/* Pass only opens after a draw — so when it is live it is the decision the
+   table is waiting on, and it says so. */
+.uno-action-pass:not(:disabled) {
+  border-color: rgba(122, 227, 208, 0.55);
+}
+.uno-hand {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 10px 2px 12px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scroll-snap-type: x proximity;
+}
+.uno-hand::-webkit-scrollbar { height: 6px; }
+.uno-hand::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 999px; }
+.uno-hand .uno-card { flex: 0 0 auto; scroll-snap-align: start; }
+.uno-draw-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--uno-yellow);
+}
+
+/* ── naming a colour ──────────────────────────────────────────────────────── */
+.uno-picker {
+  margin-top: 12px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.32);
+  padding: 10px 12px 12px;
+  animation: unoPickerIn 220ms ease-out backwards;
+}
+@keyframes unoPickerIn {
+  from { transform: translateY(8px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.uno-picker-title {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.uno-picker-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.uno-color-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 14px 0 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--uno-ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-transform: capitalize;
+  transition: transform 120ms ease, background 160ms ease;
+}
+.uno-color-button span {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.65);
+}
+.uno-color-button:hover { background: rgba(255, 255, 255, 0.14); }
+.uno-color-button:active { transform: scale(0.96); }
+.uno-color-red span { background: var(--uno-red); }
+.uno-color-yellow span { background: var(--uno-yellow); }
+.uno-color-green span { background: var(--uno-green); }
+.uno-color-blue span { background: var(--uno-blue); }
+
+/* ── the verdict ──────────────────────────────────────────────────────────── */
+.uno-result {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  border-radius: 28px;
+  background: radial-gradient(60% 60% at 50% 45%, rgba(6, 8, 18, 0.72), rgba(6, 8, 18, 0.92));
+  animation: unoResultIn 260ms ease-out backwards;
+}
+@keyframes unoResultIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.uno-result-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 22px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(14, 18, 34, 0.92);
+  box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.9);
+  animation: unoResultRise 300ms cubic-bezier(0.2, 1.2, 0.3, 1) backwards;
+}
+@keyframes unoResultRise {
+  from { transform: translateY(14px) scale(0.96); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+.uno-result-medal { font-size: 34px; line-height: 1; }
+.uno-result-card > b { font-size: 16px; }
+.uno-result-row {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+}
+.uno-result-row span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 52px;
+}
+.uno-result-row i {
+  font-style: normal;
+  font-size: 11px;
+  color: rgba(247, 246, 241, 0.6);
+}
+.uno-result-row b { font-size: 15px; }
+
+/* ── phones ───────────────────────────────────────────────────────────────── */
+@media (max-width: 560px) {
+  .uno-shell {
+    padding: 10px 10px 12px;
+    border-radius: 22px;
+  }
+  .uno-table {
+    grid-template-columns: minmax(54px, 1fr) minmax(0, 2fr) minmax(54px, 1fr);
+    gap: 6px;
+  }
+  .uno-felt {
+    min-height: 168px;
+    padding: 12px 8px;
+    border-radius: 18px;
+  }
+  .uno-piles { gap: 12px; }
+  .uno-card { width: 44px; height: 66px; border-radius: 8px; }
+  .uno-card-pip { font-size: 21px; }
+  .uno-card-small { width: 28px; height: 42px; }
+  .uno-seat-head b { font-size: 11.5px; max-width: 66px; }
+  .uno-seat-fan .uno-card + .uno-card { margin-inline-start: -19px; }
+  .uno-direction small,
+  .uno-arrow { display: none; }
+  .uno-hand { padding-bottom: 10px; }
+  .uno-action { min-height: 40px; }
+}
+
+/* Nothing here hides state — only the movement goes. */
+@media (prefers-reduced-motion: reduce) {
+  .uno-aurora,
+  .uno-seat-active,
+  .uno-badge,
+  .uno-ring,
+  .uno-arrow,
+  .uno-action-draw:not(:disabled),
+  .uno-card-fresh,
+  .uno-picker,
+  .uno-result,
+  .uno-result-card {
+    animation: none;
+  }
+  .uno-seat,
+  .uno-card,
+  .uno-action,
+  .uno-color-button {
+    transition: none;
+  }
+}

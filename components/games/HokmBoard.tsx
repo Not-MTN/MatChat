@@ -29,6 +29,13 @@ import type { HokmView } from "./game-ui";
  * engine's `redact` removed them before the response was built. What the board
  * can still show is public table information: how many cards each seat holds,
  * how thick the stock is, and how many have gone to the pile.
+ *
+ * ── MOTION IS CSS, STATE IS SERVER ───────────────────────────────────────────
+ * Nothing here runs a timer or an effect. Cards land, pips pop, the turn ring
+ * breathes and the hand toast plays — all of it is keyframed in the
+ * stylesheet, keyed off classes the state puts on the tree, so a render that
+ * repaints the same state repaints a settled table, and a render that changes
+ * the state plays the animation exactly once.
  */
 
 const SUITS = ["♣", "♦", "♥", "♠"] as const;
@@ -58,17 +65,22 @@ function visualSeat(seat: number, yourSeat: number | null, seats: 2 | 4): number
   return (((me - seat + 2) % 4) + 4) % 4;
 }
 
+type CardSize = "full" | "small" | "mini";
+
 function CardFace({
   card,
-  small = false,
+  size = "full",
   selected = false,
   disabled = false,
+  highlight = false,
   onClick,
 }: {
   card: HokmCard;
-  small?: boolean;
+  size?: CardSize;
   selected?: boolean;
   disabled?: boolean;
+  /** The winning card of the last trick: it keeps the gold. */
+  highlight?: boolean;
   onClick?: () => void;
 }) {
   const Tag = onClick ? "button" : "div";
@@ -79,15 +91,24 @@ function CardFace({
       onClick={onClick}
       aria-label={cardName(card)}
       aria-pressed={onClick && selected ? true : undefined}
-      className={`hokm-card ${small ? "hokm-card-small" : ""} ${redSuit(card.suit) ? "hokm-card-red" : ""} ${
-        disabled ? "hokm-card-disabled" : ""
-      } ${selected ? "hokm-card-picked" : ""}`}
+      className={[
+        "hokm-card",
+        `hokm-card-${size}`,
+        redSuit(card.suit) ? "hokm-card-red" : "hokm-card-black",
+        disabled ? "hokm-card-disabled" : "",
+        selected ? "hokm-card-picked" : "",
+        highlight ? "hokm-card-winner" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
     >
       <span className="hokm-card-corner">
         <b>{rankLabel(card.rank)}</b>
         <i>{SUITS[card.suit]}</i>
       </span>
-      <span className="hokm-card-center">{SUITS[card.suit]}</span>
+      <span className="hokm-card-pip" aria-hidden>
+        {SUITS[card.suit]}
+      </span>
       <span className="hokm-card-corner hokm-card-corner-bottom">
         <b>{rankLabel(card.rank)}</b>
         <i>{SUITS[card.suit]}</i>
@@ -100,7 +121,23 @@ function CardFace({
 function CardBack({ label }: { label: string }) {
   return (
     <span className="hokm-card-back" aria-label={label}>
-      <span aria-hidden>🂠</span>
+      <span className="hokm-card-back-medal" aria-hidden>
+        ♠
+      </span>
+    </span>
+  );
+}
+
+/**
+ * Seven points to win. A pip fills the moment a side's score crosses it, and
+ * the fill is a CSS transition on the class change — no bookkeeping needed.
+ */
+function Pips({ count, team }: { count: number; team: 0 | 1 }) {
+  return (
+    <span className={`hokm-pips hokm-pips-team${team}`} aria-hidden>
+      {Array.from({ length: 7 }, (_, i) => (
+        <i key={i} className={i < count ? "hokm-pip-on" : ""} />
+      ))}
     </span>
   );
 }
@@ -131,9 +168,26 @@ export function HokmBoard({
   const discarding = game.phase === "discard";
   const drawing = game.phase === "draw";
   const playing = game.phase === "play";
-  const teamOf = (seat: number) => seat % 2;
+  // The four-player teams come from the SERVER: the second Ace named the
+  // hâkem's partner, and {hâkem, partner} is team 0 for the whole match — not
+  // necessarily the fixed seats. `null` (the duel, or a pre-hunt state) falls
+  // back to the legacy fixed-seat read, which is all such a state contains.
+  const teamOf = (seat: number): 0 | 1 =>
+    game.team0 ? (game.team0.includes(seat) ? 0 : 1) : ((seat % 2) as 0 | 1);
   const mySide = duel ? (mySeat ?? 0) : teamOf(mySeat ?? 0);
-  const sideName = (side: number) => (duel ? playerLabel(players.find((p) => p.seat === side), side) : `Team ${side === 0 ? "A" : "B"}`);
+
+  /** Which SIDE a score row belongs to — the duel scores by seat. */
+  const sideLabel = (side: number) =>
+    duel
+      ? side === (mySeat ?? 0)
+        ? "You"
+        : playerLabel(players.find((p) => p.seat === 1 - (mySeat ?? 0)), 1 - (mySeat ?? 0))
+      : side === 0
+        ? "A"
+        : "B";
+  /** Which side a SEAT plays for, named. */
+  const seatSideName = (seat: number) =>
+    duel ? playerLabel(players.find((p) => p.seat === seat), seat) : `Team ${teamOf(seat) === 0 ? "A" : "B"}`;
 
   const ledSuit = game.ledSuit;
   const mustFollow = playing && ledSuit !== null && hand.some((card) => card.suit === ledSuit);
@@ -161,6 +215,7 @@ export function HokmBoard({
   const iWon =
     !!result && result.winner !== null && mySeat !== null && (duel ? result.winner === mySeat : teamOf(result.winner) === teamOf(mySeat));
   const drawResult = !!result && result.winner === null;
+  const lastLog = game.handLog.length ? game.handLog[game.handLog.length - 1] : null;
 
   const seatOrder = Array.from({ length: seats }, (_, i) => ((mySeat ?? 0) + (seats - i)) % seats);
 
@@ -175,7 +230,7 @@ export function HokmBoard({
       <div className="hokm-aurora" aria-hidden />
 
       <header className="hokm-header">
-        <div className="flex items-center gap-2">
+        <div className="hokm-brand">
           <span className="hokm-logo" aria-hidden>
             ♠
           </span>
@@ -189,20 +244,28 @@ export function HokmBoard({
           aria-label={`Score ${game.score[0]} to ${game.score[1]}`}
           data-testid="hokm-score"
         >
-          <span className={mySide === 0 ? "hokm-score-active" : ""}>
-            {duel ? "You" : "A"} <b>{game.score[0]}</b>
+          <span className={`hokm-score-side ${mySide === 0 ? "hokm-score-active" : ""}`}>
+            <small>{sideLabel(0)}</small>
+            <b>{game.score[0]}</b>
+            <Pips count={game.score[0]} team={0} />
           </span>
-          <span className="hokm-score-divider">·</span>
-          <span className={mySide === 1 ? "hokm-score-active" : ""}>
-            {duel ? playerLabel(players.find((p) => p.seat === 1 - (mySeat ?? 0)), 1 - (mySeat ?? 0)) : "B"}{" "}
+          <span className="hokm-score-divider" aria-hidden>
+            :
+          </span>
+          <span className={`hokm-score-side ${mySide === 1 ? "hokm-score-active" : ""}`}>
+            <small>{sideLabel(1)}</small>
             <b>{game.score[1]}</b>
+            <Pips count={game.score[1]} team={1} />
           </span>
-          <span className="hokm-score-goal">first to 7</span>
+          <span className="hokm-score-goal">
+            Hand {game.handNo} · first to 7
+          </span>
         </div>
       </header>
 
       <div className="hokm-table" data-hokm-table="">
         <div className="hokm-table-glow" aria-hidden />
+        <div className="hokm-table-medallion" aria-hidden />
 
         {seatOrder.map((seat) => {
           const visual = visualSeat(seat, yourSeat, seats);
@@ -223,6 +286,7 @@ export function HokmBoard({
               cards={game.handSizes[seat] ?? 0}
               hakem={seat === game.hakem}
               dealer={seat === game.dealer && !chooseTrump}
+              team={duel ? null : teamOf(seat)}
               dataSeat={seat}
             />
           );
@@ -239,8 +303,10 @@ export function HokmBoard({
                 className="hokm-trick-card"
                 style={{ gridArea: PLACES[visualSeat(entry.seat, yourSeat, seats)] }}
               >
-                <CardFace card={entry.card} small />
-                <span>{entry.seat === yourSeat ? "you" : playerLabel(players.find((p) => p.seat === entry.seat), entry.seat).split(" ")[0]}</span>
+                <CardFace card={entry.card} size="small" />
+                <span className="hokm-trick-owner">
+                  {entry.seat === yourSeat ? "you" : playerLabel(players.find((p) => p.seat === entry.seat), entry.seat).split(" ")[0]}
+                </span>
               </div>
             ))}
             {!game.trick.length && (
@@ -257,14 +323,29 @@ export function HokmBoard({
               </span>
             )}
           </div>
+
+          {/* A fresh hand announces itself: the toast mounts when the table
+              is bare and plays once — no timer, no effect, one keyframe. */}
+          {chooseTrump && <div className="hokm-event-toast">Hand {game.handNo} — the flip has spoken</div>}
+
           {duel && (
             <div className="hokm-stock" data-testid="hokm-stock">
-              <CardBack label={`${game.stockSize} cards left in the stock`} />
-              <span>
-                <b>{game.stockSize}</b> stock
+              <span className="hokm-stock-stack" aria-hidden>
+                <i />
+                <i />
+                <i />
               </span>
-              <span>
-                <b>{game.discarded}</b> discarded
+              <span className="hokm-stock-label">
+                <b>{game.stockSize}</b> in stock
+              </span>
+              <span className="hokm-pile">
+                <span className="hokm-pile-stack" aria-hidden>
+                  <i />
+                  <i />
+                </span>
+                <span>
+                  <b>{game.discarded}</b> face down
+                </span>
               </span>
             </div>
           )}
@@ -272,27 +353,45 @@ export function HokmBoard({
 
         {result && (
           <div className="hokm-result-overlay" role="status" data-testid="hokm-result">
-            <div className="hokm-result-medal">{iWon ? "♛" : "✦"}</div>
-            <p className="hokm-result-eyebrow">Match complete</p>
-            <h3>
-              {drawResult ? "A drawn match" : iWon ? (duel ? "You won the match" : "Your team takes it") : `${sideName(duel ? (result.winner ?? 0) : teamOf(result.winner ?? 0))} takes it`}
-            </h3>
-            <p>
-              Final score {game.score[0]} – {game.score[1]}
-            </p>
+            <div className="hokm-result-rays" aria-hidden />
+            <div className="hokm-result-card">
+              <div className="hokm-result-medal">{iWon ? "♛" : drawResult ? "◈" : "✦"}</div>
+              <p className="hokm-result-eyebrow">Match complete</p>
+              <h3>
+                {drawResult
+                  ? "A drawn match"
+                  : iWon
+                    ? duel
+                      ? "You won the match"
+                      : "Your team takes it"
+                    : `${sideLabel(duel ? (result.winner ?? 0) : result.team ?? teamOf(result.winner ?? 0))} takes it`}
+              </h3>
+              <p className="hokm-result-score">
+                Final score {game.score[0]} – {game.score[1]}
+              </p>
+              {lastLog && (
+                <p className="hokm-result-hand">
+                  {duel
+                    ? `${seatSideName(lastLog.winner)} took the final hand ${lastLog.tricks[0]}–${lastLog.tricks[1]}`
+                    : `Team ${lastLog.winner === 0 ? "A" : "B"} took the final hand ${lastLog.tricks[0]}–${lastLog.tricks[1]}`}
+                  {lastLog.kot !== "none" && <em> {lastLog.kot === "kot" ? "kot +2" : "hâkem koti +3"}</em>}
+                </p>
+              )}
+            </div>
           </div>
         )}
       </div>
 
       <div className={`hokm-status ${playable ? "hokm-status-live" : ""}`} data-testid="hokm-status">
         <span className="hokm-status-dot" aria-hidden />
-        <span>{status}</span>
+        <span className="hokm-status-text">{status}</span>
         {game.trump !== null && (
           <span className="hokm-trump-pill" data-testid="hokm-trump">
-            <span className={redSuit(game.trump) ? "text-red-300" : "text-white"}>{SUITS[game.trump]}</span> Trump
+            <i className={redSuit(game.trump) ? "hokm-trump-red" : "hokm-trump-black"}>{SUITS[game.trump]}</i>
+            Trump
           </span>
         )}
-        <span className="ms-auto text-white/50" data-testid="hokm-tricks">
+        <span className="hokm-tricks" data-testid="hokm-tricks">
           {duel
             ? `Tricks ${game.tricks[0]}–${game.tricks[1]}`
             : `Tricks A ${game.tricks[0]} · B ${game.tricks[1]}`}
@@ -315,10 +414,12 @@ export function HokmBoard({
                     type="button"
                     data-testid="hokm-suit"
                     data-suit={index}
-                    className={`hokm-suit-button ${redSuit(index) ? "hokm-suit-red" : ""}`}
+                    className={`hokm-suit-button ${redSuit(index) ? "hokm-suit-red" : "hokm-suit-black"}`}
                     onClick={() => onMove({ action: "trump", suit: index })}
                   >
-                    <span>{suit}</span>
+                    <span className="hokm-suit-glyph" aria-hidden>
+                      {suit}
+                    </span>
                     <small>{SUIT_NAMES[index]}</small>
                   </button>
                 ))}
@@ -339,7 +440,7 @@ export function HokmBoard({
           <div className="hokm-hand-panel">
             <div className="hokm-hand-heading">
               <span>Your cards</span>
-              <span className="text-white/45">Face down until the hâkem calls trump</span>
+              <span className="hokm-hand-hint">Face down until the hâkem calls trump</span>
             </div>
             <div className="hokm-hand hokm-hand-fanned" role="group" aria-label="Your face-down cards">
               {Array.from({ length: Math.min(game.handSizes[mySeat ?? 0] ?? 0, 5) }, (_, i) => (
@@ -356,7 +457,7 @@ export function HokmBoard({
         />
       ) : drawing && turnSeat === mySeat ? (
         <div className="hokm-draw-panel" data-testid="hokm-draw">
-          <div>
+          <div className="hokm-draw-text">
             <p className="hokm-picker-title">Take it, or let it go</p>
             <p className="hokm-picker-copy">
               Keep this card and the next one goes face down to the pile — or throw this one and the next is yours, no
@@ -364,12 +465,26 @@ export function HokmBoard({
             </p>
           </div>
           <div className="hokm-offer">
-            {game.offer ? <CardFace card={game.offer} /> : <CardBack label="The stock is empty" />}
+            <div className="hokm-offer-card">
+              {game.offer ? <CardFace card={game.offer} /> : <CardBack label="The stock is empty" />}
+            </div>
             <div className="hokm-draw-actions">
-              <button type="button" data-testid="hokm-take" className="hokm-draw-take" onClick={() => onMove({ action: "take" })} disabled={!game.offer}>
+              <button
+                type="button"
+                data-testid="hokm-take"
+                className="hokm-draw-take mc-press"
+                onClick={() => onMove({ action: "take" })}
+                disabled={!game.offer}
+              >
                 Keep {game.offer ? cardName(game.offer) : "it"}
               </button>
-              <button type="button" data-testid="hokm-pass" className="hokm-draw-pass" onClick={() => onMove({ action: "pass" })} disabled={!game.offer || game.stockSize < 2}>
+              <button
+                type="button"
+                data-testid="hokm-pass"
+                className="hokm-draw-pass mc-press"
+                onClick={() => onMove({ action: "pass" })}
+                disabled={!game.offer || game.stockSize < 2}
+              >
                 Pass — take the next
               </button>
             </div>
@@ -395,13 +510,20 @@ export function HokmBoard({
 
       {lastTrick && !game.trick.length && !result && (
         <div className="hokm-last-result" data-testid="hokm-last-trick">
-          <span>Last trick</span>
+          <span className="hokm-last-label">Last trick</span>
+          <span className="hokm-last-cards" aria-hidden>
+            {lastTrick.cards.map((entry) => (
+              <CardFace key={`${entry.seat}-${entry.card.suit}-${entry.card.rank}`} card={entry.card} size="mini" highlight={entry.seat === lastTrick.winner} />
+            ))}
+          </span>
           <b>
             {lastTrick.winner === yourSeat
               ? "You took it"
               : `${playerLabel(players.find((p) => p.seat === lastTrick.winner), lastTrick.winner)} took it`}
           </b>
-          <span>· {duel ? `trick ${game.trickNo}` : `Team ${teamOf(lastTrick.winner) === 0 ? "A" : "B"}`}</span>
+          <span className="hokm-last-side">
+            · {duel ? `trick ${game.trickNo}` : `Team ${teamOf(lastTrick.winner) === 0 ? "A" : "B"}`}
+          </span>
         </div>
       )}
 
@@ -422,7 +544,7 @@ export function HokmBoard({
       <footer className="hokm-footer">
         <span>{duel ? "Two players, thirteen tricks" : "Partners sit opposite"}</span>
         <span>First to 7 points</span>
-        <span className="hidden sm:inline">A 7–0 sweep is kot</span>
+        <span className="hokm-footer-extra">A 7–0 sweep is kot</span>
       </footer>
     </section>
   );
@@ -461,7 +583,7 @@ function HandPanel({
           Your hand <b>{hand.length}</b>
         </span>
         {ledSuit !== null && (
-          <span className="text-white/45">
+          <span className={`hokm-hand-hint ${mustFollow ? "hokm-hand-hint-strong" : ""}`}>
             Must follow {SUITS[ledSuit]}
             {mustFollow ? "" : " · you are void"}
           </span>
@@ -515,14 +637,14 @@ function DiscardPanel({
         </span>
         <button
           type="button"
-          className="hokm-discard-confirm"
+          className="hokm-discard-confirm mc-press"
           disabled={picked.length !== count}
           onClick={() => onConfirm(picked)}
         >
           {picked.length === count ? "Throw them away" : `${picked.length}/${count} chosen`}
         </button>
       </div>
-      <p className="hokm-picker-copy">They go face down — your opponent never sees them.</p>
+      <p className="hokm-picker-copy hokm-discard-note">They go face down — your opponent never sees them.</p>
       <div className="hokm-hand" role="group" aria-label="Cards to discard">
         {hand.map((card) => (
           <CardFace
@@ -545,6 +667,7 @@ function PlayerSeat({
   cards,
   hakem,
   dealer,
+  team,
   dataSeat,
 }: {
   place: string;
@@ -554,18 +677,29 @@ function PlayerSeat({
   cards: number;
   hakem: boolean;
   dealer: boolean;
+  /** 0/1 in the four-player game, null in the duel — teams are the game's own. */
+  team: 0 | 1 | null;
   dataSeat: number;
 }) {
   return (
     <div
-      className={`hokm-player hokm-place-${place} ${active ? "hokm-player-active" : ""}`}
+      className={[
+        "hokm-player",
+        `hokm-place-${place}`,
+        team !== null ? `hokm-team-${team}` : "",
+        active ? "hokm-player-active" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       data-seat={dataSeat}
       data-testid="hokm-seat"
     >
-      <span className="hokm-avatar">{name.slice(0, 1).toUpperCase()}</span>
-      <span className="min-w-0">
-        <b className="block max-w-28 truncate">{name}</b>
-        <small>
+      <span className="hokm-avatar" aria-hidden>
+        {name.slice(0, 1).toUpperCase()}
+      </span>
+      <span className="hokm-player-name">
+        <b className="hokm-player-title">{name}</b>
+        <small className="hokm-player-sub">
           {subtitle}
           {active ? " · playing" : ""}
         </small>

@@ -185,6 +185,13 @@ export interface HokmView {
   phase: "choose-trump" | "discard" | "draw" | "play";
   hakem: number;
   dealer: number;
+  /**
+   * The four-player match's two teams, as the server minted them (the first
+   * hâkem plus the partner the second Ace named). Null in the duel — there
+   * are no teams — and null on four-player states minted before the partner
+   * hunt existed, where seats are fixed 0+2 against 1+3.
+   */
+  team0: [number, number] | null;
   trump: number | null;
   hands: HokmCard[][];
   handSizes: number[];
@@ -225,11 +232,21 @@ export function hokmFromState(state: Record<string, unknown>): HokmView | null {
   const trick = (state as { trick?: unknown }).trick;
   const entries = Array.isArray(trick) ? trick : [];
   const reveal = (state as { lastReveal?: unknown }).lastReveal as HokmView["lastReveal"] | null | undefined;
+  // The match's teams, when the server minted them: two numbers, in any order
+  // (the board only ever asks "is this seat on team0"). Anything else — the
+  // duel, or a pre-hunt state — is null, which the board reads as the legacy
+  // fixed seats.
+  const team0Raw = (state as { team0?: unknown }).team0;
+  const team0 =
+    Array.isArray(team0Raw) && team0Raw.length === 2 && team0Raw.every((n) => typeof n === "number")
+      ? ([team0Raw[0], team0Raw[1]] as [number, number])
+      : null;
   return {
     seats: hands.length as 2 | 4,
     phase: phase as HokmView["phase"],
     hakem: num((state as { hakem?: unknown }).hakem, 0),
     dealer: num((state as { dealer?: unknown }).dealer, 0),
+    team0,
     trump: typeof (state as { trump?: unknown }).trump === "number" ? ((state as { trump: number }).trump) : null,
     hands: hands as HokmCard[][],
     handSizes: Array.isArray((state as { handSizes?: unknown }).handSizes)

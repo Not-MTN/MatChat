@@ -13500,20 +13500,27 @@ async function main() {
     /* ── the verdict knows about partners ────────────────────────────────── */
     {
       const base = hokm.initialState(2024);
+      // The match's teams come from the partner hunt — the verdict test must
+      // pick its winner and its ally from the ACTUAL team0, not assume the
+      // legacy fixed 0+2 seats, or it would test the old board read.
+      const team0 = base.team0 ?? ([0, 2] as [Seat, Seat]);
+      const winnerSeat = team0[0];
+      const allySeat = team0[1];
+      const rivalSeat = (team0.includes(0 as Seat) ? 1 : 0) as Seat;
       const finished = {
         ...base,
         phase: "play" as const,
         trump: 0 as const,
         score: [7, 3] as [number, number],
-        result: { winner: 2 as Seat, reason: "game", team: 0, score: [7, 3] as [number, number] },
+        result: { winner: winnerSeat, reason: "game", team: 0, score: [7, 3] as [number, number] },
       };
-      const partner = await paint({ game: view4(finished, 0), yourSeat: 0, turnSeat: null, playable: false });
+      const partner = await paint({ game: view4(finished, allySeat), yourSeat: allySeat, turnSeat: null, playable: false });
       check(
         partner.text.includes("Your team takes it"),
         "a partner's win reads as your own — the verdict is the side's, not the seat's",
         partner.text.slice(0, 160)
       );
-      const rivals = await paint({ game: view4(finished, 1), yourSeat: 1, turnSeat: null, playable: false });
+      const rivals = await paint({ game: view4(finished, rivalSeat), yourSeat: rivalSeat, turnSeat: null, playable: false });
       check(
         !rivals.text.includes("Your team takes it") && rivals.text.includes("takes it"),
         "…and from the other side of the table it says who took it"

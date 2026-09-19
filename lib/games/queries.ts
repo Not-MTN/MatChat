@@ -1033,39 +1033,68 @@ async function listGamesForUser(
     )
     .limit(opts.limit);
 
-  return rows.map((row) => {
-    const mySeat = row.mySeat as Seat;
-    const winnerSeat =
-      row.winnerUserId && row.oppUserId === row.winnerUserId
-        ? (row.oppSeat as Seat)
-        : row.winnerUserId
-          ? mySeat
-          : null;
-    return {
-      id: row.id,
-      kind: row.kind,
-      status: row.status as GameStatus,
-      moveCount: row.moveCount,
+  // A party game's opponent join fans ONE ROW OUT PER OTHER SEAT: a four-seat
+  // table yields three rows for the same game, one per opponent. Collapse each
+  // fan-out into a single summary: the representative opponent is the lowest
+  // other seat (deterministic, and the row reads "vs {first opponent}" the way
+  // a 1v1 row reads), and the winner is resolved THROUGH the fan-out itself —
+  // it carries every opponent's seat, which the old single-join mapping lacked
+  // and so called any winner that wasn't the one joined opponent a win for the
+  // viewer.
+  type OppInfo = {
+    userId: string;
+    seat: number;
+    name: string | null;
+    displayName: string | null;
+    username: string;
+    image: string | null;
+  };
+  const byGame = new Map<string, { base: (typeof rows)[number]; opponents: OppInfo[] }>();
+  for (const row of rows) {
+    const entry = byGame.get(row.id) ?? { base: row, opponents: [] };
+    if (row.oppUserId && row.oppSeat !== null) {
+      entry.opponents.push({
+        userId: row.oppUserId,
+        seat: row.oppSeat,
+        name: row.oppName ?? null,
+        displayName: row.oppDisplayName ?? null,
+        username: row.oppUsername ?? "",
+        image: row.oppImage ?? null,
+      });
+    }
+    byGame.set(row.id, entry);
+  }
+
+  const out: GameSummary[] = [];
+  for (const { base, opponents } of byGame.values()) {
+    const mySeat = base.mySeat as Seat;
+    // The winner is the viewer, or a seat the fan-out named — never assumed.
+    const winnerSeat: Seat | null = base.winnerUserId
+      ? base.winnerUserId === userId
+        ? mySeat
+        : ((opponents.find((o) => o.userId === base.winnerUserId)?.seat ?? null) as Seat | null)
+      : null;
+    const representative = opponents.length
+      ? opponents.reduce((best, o) => (o.seat < best.seat ? o : best))
+      : null;
+    out.push({
+      id: base.id,
+      kind: base.kind,
+      status: base.status as GameStatus,
+      moveCount: base.moveCount,
       yourSeat: mySeat,
-      yourTurn: row.turnUserId === userId,
-      invitedByYou: row.createdBy === userId,
+      yourTurn: base.turnUserId === userId,
+      invitedByYou: base.createdBy === userId,
       winnerSeat,
-      chatId: row.chatId,
-      opponent: row.oppUserId
-        ? {
-            userId: row.oppUserId,
-            name: row.oppName ?? null,
-            displayName: row.oppDisplayName ?? null,
-            username: row.oppUsername ?? "",
-            image: row.oppImage ?? null,
-          }
-        : null,
-      expiresAt: iso(row.expiresAt),
-      createdAt: iso(row.createdAt) ?? "",
-      updatedAt: iso(row.updatedAt) ?? "",
-      finishedAt: iso(row.finishedAt),
-    };
-  });
+      chatId: base.chatId,
+      opponent: representative,
+      expiresAt: iso(base.expiresAt),
+      createdAt: iso(base.createdAt) ?? "",
+      updatedAt: iso(base.updatedAt) ?? "",
+      finishedAt: iso(base.finishedAt),
+    });
+  }
+  return out;
 }
 
 /**

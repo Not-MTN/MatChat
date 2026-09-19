@@ -256,7 +256,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onTimedExpired={onTimedExpired}
                 onStartTimed={onStartTimed}
                 timedOpening={timedOpening}
-                onShowReadBy={group ? () => setReadByMessageId(m.id) : undefined}
+                onShowReadBy={group ? setReadByMessageId : undefined}
               />
               </div>
               </SwipeReplyRow>
@@ -442,15 +442,23 @@ export const Bubble = React.memo(function Bubble({
   onStartTimed?: (messageId: string) => void;
   /** Download progress while this timed tile's open flow runs (one at a time). */
   timedOpening?: { messageId: string; loaded: number; total: number | null } | null;
-  /** Group chats only: opens the "who has seen this" panel for this message. */
-  onShowReadBy?: () => void;
+  /**
+   * Group chats only: opens the "who has seen this" panel for a message. Takes
+   * the id so the parent can pass ONE stable function to every bubble; a
+   * per-row closure would defeat this component's memo and re-render every
+   * bubble in the cluster whenever the list re-renders.
+   */
+  onShowReadBy?: (messageId: string) => void;
 }) {
   const OUTER = "var(--radius-bubble, 16px)";
   const ATTACHED = "7px";
   const deleted = !!message.deletedAt;
   // "read" only ever applies to a message that actually reached the server.
   // Only your own messages in a group have an audience worth listing.
-  const readByTap = mine && group ? onShowReadBy : undefined;
+  const readByTap = useMemo(
+    () => (mine && group && onShowReadBy ? () => onShowReadBy(message.id) : undefined),
+    [mine, group, onShowReadBy, message.id]
+  );
 
   const status: DeliveryStatus = message.pending
     ? "pending"
@@ -703,7 +711,7 @@ export const Bubble = React.memo(function Bubble({
         <div className="relative">
           <MessageAttachments attachments={message.attachments} mine={mine} caption={null} />
           <span className="sticker-time pointer-events-none absolute -bottom-0.5 end-0 inline-flex select-none items-center gap-1 rounded-full bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-none tracking-wide text-white/90 backdrop-blur-sm">
-            {formatTime(createdAt)}
+            <ClockText iso={createdAt} />
             {mine && <DeliveryMark status={status} onRetry={handleRetry} onTap={readByTap} />}
           </span>
         </div>
@@ -753,7 +761,7 @@ export const Bubble = React.memo(function Bubble({
                 }`}
               >
                 <TimerIcon />
-                {formatTime(createdAt)}
+                <ClockText iso={createdAt} />
                 {mine && <DeliveryMark status={status} onRetry={handleRetry} onTap={readByTap} />}
               </span>
             )}
@@ -784,28 +792,40 @@ export const Bubble = React.memo(function Bubble({
           />
           {message.content ? (
             <>
-              <p dir="auto" className="mc-chat-text mt-1 whitespace-pre-wrap break-words text-[15px] leading-snug text-inherit">
+              {/* Caption: the clock rides its last line, as in a text bubble. */}
+              <p dir="auto" className="mc-chat-text msg-text mt-1 whitespace-pre-wrap break-words leading-snug text-inherit">
                 <MessageText
                   text={message.content}
                   memberUsernames={memberUsernames}
                   onMention={onMention}
                   onHashtag={onHashtag}
                 />
+                <TimeRow
+                  inline
+                  mine={mine}
+                  createdAt={createdAt}
+                  editedAt={editedAt}
+                  status={status}
+                  onRetry={handleRetry}
+                  onTap={readByTap}
+                  viewCount={message.viewCount ?? null}
+                />
               </p>
               {!deleted && !secret ? <LinkPreviewCards text={message.content} /> : null}
             </>
-          ) : null}
-          <div className="mt-1 flex justify-end">
-            <TimeRow
-              mine={mine}
-              createdAt={createdAt}
-              editedAt={editedAt}
-              status={status}
-              onRetry={handleRetry}
-              onTap={readByTap}
-              viewCount={message.viewCount ?? null}
-            />
-          </div>
+          ) : (
+            <div className="mt-1 flex justify-end">
+              <TimeRow
+                mine={mine}
+                createdAt={createdAt}
+                editedAt={editedAt}
+                status={status}
+                onRetry={handleRetry}
+                onTap={readByTap}
+                viewCount={message.viewCount ?? null}
+              />
+            </div>
+          )}
         </div>
       ) : (
         <>
@@ -827,7 +847,15 @@ export const Bubble = React.memo(function Bubble({
               )}
             </span>
           ) : null}
-          <p dir="auto" className={`mc-chat-text whitespace-pre-wrap break-words leading-snug ${deleted ? "italic opacity-70" : ""}`}>
+          {/*
+            The time pill is the paragraph's last inline child (see `.msg-meta`
+            in globals.css): it rides the last line of the text, so the bubble
+            is exactly as wide as its words plus the clock, and one line tall
+            when the message is. No whitespace may separate the text from the
+            pill — the paragraph is `pre-wrap`, so a stray newline in the JSX
+            would become a real one and push the pill down.
+          */}
+          <p dir="auto" className={`mc-chat-text msg-text whitespace-pre-wrap break-words leading-snug ${deleted ? "italic opacity-70" : ""}`}>
             {deleted ? "" : message.content ? (
               <MessageText
                 text={message.content}
@@ -836,17 +864,19 @@ export const Bubble = React.memo(function Bubble({
                 onHashtag={onHashtag}
               />
             ) : null}
+            <TimeRow
+              inline
+              mine={mine}
+              createdAt={createdAt}
+              editedAt={deleted ? null : editedAt}
+              status={status}
+              showMark={!deleted}
+              onRetry={handleRetry}
+              onTap={readByTap}
+              viewCount={message.viewCount ?? null}
+            />
           </p>
           {!deleted && !secret && message.content ? <LinkPreviewCards text={message.content} /> : null}
-          <span
-            className={`float-right ms-2 mt-1.5 inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
-              mine ? "text-out-meta" : "text-mist/75"
-            }`}
-          >
-            {formatTime(createdAt)}
-            {mine && !deleted && <DeliveryMark status={status} onRetry={handleRetry} onTap={readByTap} />}
-            {editedAt && !deleted ? <em className="not-italic opacity-70">· edited</em> : null}
-          </span>
         </>
       )}
 
@@ -1164,11 +1194,37 @@ function senderNameColor(id: string): string {
   return `var(--mc-peer-${(h % PEER_PALETTE_SIZE) + 1})`;
 }
 
+/**
+ * "10:20" for a bubble's clock.
+ *
+ * `toLocaleTimeString` builds a fresh Intl.DateTimeFormat on every call, and
+ * that constructor is one of the slowest things a render can do (locale data
+ * lookup, pattern resolution). Every bubble on screen calls this on every
+ * render, so it showed up near the top of the profile while typing. One shared
+ * formatter and a small memo keyed by the ISO string make it a Map lookup.
+ */
+/**
+ * The clock string, pinned LTR. Inside a Persian bubble the paragraph is RTL,
+ * and "10:35 AM" is two runs (digits, letters) that the bidi algorithm lays
+ * out right-to-left as "AM 10:35"; `dir="ltr"` isolates it so the time reads
+ * the same in every message.
+ */
+export function ClockText({ iso }: { iso: string }) {
+  return <span dir="ltr">{formatTime(iso)}</span>;
+}
+
+let timeFormatter: Intl.DateTimeFormat | null = null;
+const timeCache = new Map<string, string>();
 export function formatTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const hit = timeCache.get(iso);
+  if (hit !== undefined) return hit;
+  if (!timeFormatter) {
+    timeFormatter = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+  }
+  const out = timeFormatter.format(new Date(iso));
+  if (timeCache.size > 4000) timeCache.clear();
+  timeCache.set(iso, out);
+  return out;
 }
 
 /** Compact timestamp used below media attachments. */
@@ -1182,6 +1238,8 @@ export function TimeRow({
   onRetry,
   onTap,
   viewCount = null,
+  inline = false,
+  showMark = true,
 }: {
   mine: boolean;
   createdAt: string;
@@ -1192,12 +1250,22 @@ export function TimeRow({
   onTap?: () => void;
   /** Channel posts only; null elsewhere. */
   viewCount?: number | null;
+  /**
+   * Render as the floating pill that rides the last line of a text paragraph
+   * (`.msg-meta`) instead of a stand-alone row. Only valid as the last child
+   * of a `.msg-text` paragraph.
+   */
+  inline?: boolean;
+  /** False hides the delivery tick (a deleted message has nothing to deliver). */
+  showMark?: boolean;
 }) {
   return (
     <span
-      className={`inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide ${
-        mine ? "text-out-meta" : "text-mist/75"
-      }`}
+      className={`${
+        inline
+          ? "msg-meta"
+          : "inline-flex select-none items-center gap-1 text-[10px] font-medium leading-none tracking-wide"
+      } ${mine ? "text-out-meta" : "text-mist/75"}`}
     >
       {viewCount !== null && viewCount > 0 ? (
         <span className="inline-flex items-center gap-0.5" title={`${viewCount} views`}>
@@ -1205,8 +1273,8 @@ export function TimeRow({
           {formatViews(viewCount)}
         </span>
       ) : null}
-      {formatTime(createdAt)}
-      {mine && <DeliveryMark status={status} onRetry={onRetry} onTap={onTap} />}
+      <ClockText iso={createdAt} />
+      {mine && showMark && <DeliveryMark status={status} onRetry={onRetry} onTap={onTap} />}
       {editedAt ? <em className="not-italic opacity-70">· edited</em> : null}
     </span>
   );

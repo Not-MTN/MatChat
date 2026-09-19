@@ -11,6 +11,7 @@ import {
   gameKeys,
   useGameChallenge,
   useGameHistory,
+  useGameRespond,
   useMyGames,
 } from "@/lib/games/client";
 import type { GameSummary } from "@/lib/games/client";
@@ -474,7 +475,22 @@ function HotRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
   );
 }
 
+/**
+ * One pending invitation in the hub.
+ *
+ * An invite you RECEIVED is a single tap target ("Answer" opens the board,
+ * where Accept/Decline live). An invite you SENT gets a Cancel button of its
+ * own: until now the only way to withdraw one from here was to open it and
+ * find the cancel in the board's chrome — or wait out the 7-day expiry. The
+ * server treats a creator's "decline" as a withdrawal (lib/games/queries.ts
+ * `respondToGame`), so this is the same request the in-chat card makes.
+ *
+ * The row is a div holding two buttons, not a button holding a button:
+ * interactive content cannot nest, and a cancel that lives inside the "open"
+ * target would open the board on every misfire.
+ */
 function InviteRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
+  const respond = useGameRespond();
   const opp = game.opponent
     ? userLabel({
         name: game.opponent.name,
@@ -483,29 +499,57 @@ function InviteRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) 
       })
     : "Someone";
   const fromThem = !game.invitedByYou;
+  const cancel = () => {
+    respond.mutate(
+      { gameId: game.id, action: "decline" },
+      {
+        onSuccess: () => toast.success("Invite cancelled"),
+        onError: (err) => {
+          toast.error(err instanceof Error ? err.message : "Couldn't cancel the invite");
+        },
+      }
+    );
+  };
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="group flex w-full items-center gap-3 rounded-xl border border-amber-300/20 bg-amber-400/10 px-3 py-2.5 text-start hover:border-amber-300/40"
+    <div
+      data-testid="hub-invite-row"
+      className="group flex w-full items-center gap-2 rounded-xl border border-amber-300/20 bg-amber-400/10 py-2.5 pe-2.5 ps-3 hover:border-amber-300/40"
     >
-      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/40 text-[22px]">
-        {kindIcon(game.kind)}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="truncate text-[14px] font-bold text-amber-100">
-          {fromThem ? `${opp} invited you` : `Waiting on ${opp}`}
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex min-w-0 flex-1 items-center gap-3 text-start"
+      >
+        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/40 text-[22px]">
+          {kindIcon(game.kind)}
         </span>
-        <span className="block truncate text-[12px] text-amber-100/70">
-          {kindLabel(game.kind)} · {fromThem ? "Tap to answer" : "Invite sent"}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[14px] font-bold text-amber-100">
+            {fromThem ? `${opp} invited you` : `Waiting on ${opp}`}
+          </span>
+          <span className="block truncate text-[12px] text-amber-100/70">
+            {kindLabel(game.kind)} · {fromThem ? "Tap to answer" : "Invite sent"}
+          </span>
         </span>
-      </span>
-      {fromThem && (
-        <span className="shrink-0 rounded-full bg-amber-300 px-2.5 py-1 text-[11px] font-black text-black">
-          Answer
-        </span>
+        {fromThem && (
+          <span className="shrink-0 rounded-full bg-amber-300 px-2.5 py-1 text-[11px] font-black text-black">
+            Answer
+          </span>
+        )}
+      </button>
+      {!fromThem && (
+        <button
+          type="button"
+          data-testid="hub-invite-cancel"
+          onClick={cancel}
+          disabled={respond.isPending}
+          aria-label={`Cancel the ${kindLabel(game.kind)} invite to ${opp}`}
+          className="min-h-9 shrink-0 rounded-full border border-white/15 px-3 py-1 text-[11px] font-black text-white/80 transition-colors hover:border-rose-400/60 hover:bg-rose-500/15 hover:text-rose-200 disabled:opacity-60"
+        >
+          {respond.isPending ? "…" : "Cancel"}
+        </button>
       )}
-    </button>
+    </div>
   );
 }
 

@@ -7807,9 +7807,75 @@ async function main() {
       }) as unknown as typeof fetch;
       const refused = uploadFile(bigFile, { kind: "audio" });
       await wait(20);
+      const xhrsBeforeRefusal = instances.length;
       instances[instances.length - 1].fireLoad(403, "");
       const refusedMsg = await rejectOf(refused);
       check(!!refusedMsg && /403/.test(refusedMsg), "a bucket that answers 403 is reported as 403, not as a stall", refusedMsg ?? "resolved");
+      await wait(20);
+      check(
+        instances.length === xhrsBeforeRefusal,
+        "…and when the server can only offer the same store again, no second transfer is attempted"
+      );
+
+      // (i) A full store: the refused PUT is retried ONCE against the next store
+      //     of the pool — the server is asked again with `retryOf`, answers with
+      //     a key in the second store, and that transfer completes normally.
+      const initBodies: Array<Record<string, unknown>> = [];
+      g.fetch = (async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (u.endsWith("/api/uploads/init")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          initBodies.push(body);
+          const second = !!body.retryOf;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              intentId: second ? "33333333-3333-4333-8333-333333333333" : "11111111-1111-4111-8111-111111111111",
+              objectKey: second ? "photos2/photo/t.jpg" : "photos/photo/t.jpg",
+              mode: "presigned",
+              maxBytes: 10_000_000,
+              url: second ? "https://bucket.test/photos2/photo/t.jpg" : "https://bucket.test/photos/photo/t.jpg",
+              method: "PUT",
+            }),
+          } as never;
+        }
+        if (u.endsWith("/api/uploads/complete")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { intentId?: string };
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              key: body.intentId === "33333333-3333-4333-8333-333333333333" ? "photos2/photo/t.jpg" : "photos/photo/t.jpg",
+              url: "/api/files/x",
+              type: "photo",
+              size: bigFile.size,
+              mimeType: "image/jpeg",
+              backend: "blob",
+            }),
+          } as never;
+        }
+        return { ok: true, status: 200, json: async () => ({}) } as never;
+      }) as unknown as typeof fetch;
+      const overflow = uploadFile(bigFile, { kind: "photo" });
+      await wait(20);
+      instances[instances.length - 1].fireLoad(403, ""); // store #1 is full
+      await wait(20);
+      const overflowPut = instances[instances.length - 1];
+      check(
+        overflowPut.method === "PUT" && overflowPut.url.includes("photos2/"),
+        "a PUT refused by a full store is retried against the next store of the pool",
+        overflowPut.url
+      );
+      check(
+        initBodies.length === 2 && initBodies[1].retryOf === "11111111-1111-4111-8111-111111111111",
+        "…after asking /api/uploads/init again with retryOf = the refused intent, so the server can retire it and skip that store",
+        JSON.stringify(initBodies[1])
+      );
+      overflowPut.fireProgress(0.5);
+      overflowPut.fireLoad(200, "");
+      const overflowMeta = (await overflow) as { key: string };
+      check(overflowMeta.key === "photos2/photo/t.jpg", "…and the upload completes under the second store's key", JSON.stringify(overflowMeta));
     } finally {
       __resetStallTimeout();
       g.fetch = realFetch;
@@ -8975,7 +9041,7 @@ async function main() {
       '"not in this chat" and "not yours" answer identically, so the route can\'t probe for message ids'
     );
     check(
-      /const readByTap = mine && group \? onShowReadBy : undefined;/.test(listSrc),
+      /mine && group && onShowReadBy \? \(\) => onShowReadBy\(message\.id\) : undefined/.test(listSrc),
       "the tick is only tappable on your own messages, and only in a group"
     );
 
@@ -11767,24 +11833,37 @@ async function main() {
     );
     await until(() => !!card.querySelector("[data-game-status]"));
     const cardRoot = card.querySelector("[data-game]");
-    const widthClass = /w-\[min\((\d+)px,(\d+)vw\)\]/.exec(cardRoot?.className ?? "");
+    const widthClass = /w-\[min\((\d+)px,(\d+)(vw|%)\)\]/.exec(cardRoot?.className ?? "");
     check(
       !!widthClass,
-      "the card's width is a min() of a pixel cap and a share of the viewport — never a fixed width",
+      "the card's width is a min() of a pixel cap and a share of its container — never a fixed width",
       cardRoot?.className ?? ""
     );
     if (widthClass) {
       const cap = Number(widthClass[1]);
       const share = Number(widthClass[2]);
-      const rows = [320, 360, 390, 430].map((vw) => ({
-        vw,
-        card: Math.round(Math.min(cap, (vw * share) / 100)),
-      }));
-      check(
-        rows.every((r) => r.card <= r.vw - 24),
-        "…so at 320, 360, 390 and 430 px it fits the viewport with room for the bubble's gutter — no sideways scroll",
-        rows.map((r) => `${r.vw}→${r.card}px`).join(" ")
-      );
+      if (widthClass[3] === "%") {
+        // The card lives inside a bubble that is at most 82% of the thread
+        // wide, minus the avatar gutter, the action buttons and its own
+        // padding — on a 390 px phone that is ~240 px, well under any viewport
+        // share that also looks right on a tablet. A share of the BUBBLE is
+        // the only measure that cannot poke out of it (the 80vw card did).
+        check(
+          share === 100 && cap <= 320,
+          "…a share of the bubble itself (100%, capped), so it fits the bubble at every width — the viewport-share card overflowed its bubble on phones",
+          `${cap}px / ${share}%`
+        );
+      } else {
+        const rows = [320, 360, 390, 430].map((vw) => ({
+          vw,
+          card: Math.round(Math.min(cap, (vw * share) / 100)),
+        }));
+        check(
+          rows.every((r) => r.card <= r.vw - 24),
+          "…so at 320, 360, 390 and 430 px it fits the viewport with room for the bubble's gutter — no sideways scroll",
+          rows.map((r) => `${r.vw}→${r.card}px`).join(" ")
+        );
+      }
     }
     for (const [label, Board, extra] of [
       ["Connect 4", Connect4Board, { board: Array.from({ length: 42 }, () => 0) }],

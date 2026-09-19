@@ -281,6 +281,13 @@
       "when": 1789494089256,
       "tag": "0039_games",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1789815148654,
+      "tag": "0040_blob_store_usage",
+      "breakpoints": true
     }
   ]
 }

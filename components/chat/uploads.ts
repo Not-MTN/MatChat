@@ -86,13 +86,39 @@ async function fetchBounded(input: string, init: RequestInit, ms = FETCH_TIMEOUT
 export async function uploadFile(file: File, opts: UploadOptions = {}): Promise<UploadMeta> {
   const init = await startUpload(file, opts).catch(() => null);
   if (init && init.mode === "presigned" && init.url) {
-    await putToPresignedUrl(init.url, init.headers, file, opts.onProgress);
+    try {
+      await putToPresignedUrl(init.url, init.headers, file, opts.onProgress);
+    } catch (err) {
+      if (!storeRefusedUs(err)) throw err;
+      // The store itself said no (typically: it is full). Ask for a fresh
+      // address once — the server retires this intent, skips that store and
+      // signs a URL for the next store in the same pool. If it can only offer
+      // the same store again there is nothing to gain from a second transfer:
+      // the refusal stands and is reported as it happened.
+      const again = await startUpload(file, { ...opts, retryOf: init.intentId }).catch(() => null);
+      if (!again || again.mode !== "presigned" || !again.url || storeOf(again.objectKey) === storeOf(init.objectKey)) {
+        throw err;
+      }
+      await putToPresignedUrl(again.url, again.headers, file, opts.onProgress);
+      return completeUpload(again, file, opts);
+    }
     return completeUpload(init, file, opts);
   }
   return uploadViaProxy(file, { ...opts, intentId: init?.intentId ?? null });
 }
 
-async function startUpload(file: File, opts: UploadOptions): Promise<InitResponse> {
+/** The store a key is addressed to: its first path segment ("photos", "photos2", "attachments"). */
+function storeOf(objectKey: string | undefined): string {
+  return (objectKey ?? "").split("/")[0] ?? "";
+}
+
+/** A definite answer from the storage service, as opposed to a stall or a lost connection. */
+function storeRefusedUs(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /storage refused|storage service refused/i.test(message);
+}
+
+async function startUpload(file: File, opts: UploadOptions & { retryOf?: string }): Promise<InitResponse> {
   const res = await fetchBounded("/api/uploads/init", {
     method: "POST",
     credentials: "same-origin",
@@ -104,6 +130,7 @@ async function startUpload(file: File, opts: UploadOptions): Promise<InitRespons
       filename: file.name.slice(0, 255),
       chatId: opts.chatId ?? null,
       ...(opts.store ? { store: opts.store } : {}),
+      ...(opts.retryOf ? { retryOf: opts.retryOf } : {}),
     }),
   });
   const json = (await res.json().catch(() => null)) as (InitResponse & { error?: string }) | null;

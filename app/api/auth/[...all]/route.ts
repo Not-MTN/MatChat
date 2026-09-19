@@ -3,7 +3,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { enforceAuthRateLimit, recordCredentialLogin } from "@/lib/auth-rate-limit";
 import { requireSession, twoStepLocked, twoStepRequired } from "@/lib/api";
+import { isSignUpRequest, precheckSignUp } from "@/lib/signup-precheck";
 import { toNextJsHandler } from "better-auth/next-js";
+
+/**
+ * A sign-up is the longest request on this route: rate-limit bookkeeping, a
+ * scrypt hash, three inserts, the verification e-mail (awaited — the provider
+ * call is bounded at 10 s in lib/email.ts) and the login-history row. On a
+ * cold serverless start against a remote Postgres that is a lot to fit into
+ * a 10-second default; give it room rather than cut the account creation off
+ * halfway (user row written, no session — "the account exists" on retry).
+ */
+export const maxDuration = 30;
 
 // Better Auth handles its own error logging (see `logger` in lib/auth.ts), so
 // this stays the canonical handler. The verbose error-serialization wrapper that
@@ -146,7 +157,16 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
     // shared proxy is free to store and then serve to everyone else on that route
     // for the rest of its life — a cached refusal is a self-inflicted outage.
     if (limited) return uncacheable(limited);
-    const res = await authPost(req);
+    // Registration: say "that username is taken" (or malformed) in words,
+    // before Better Auth turns the unique-index violation into a generic
+    // "Failed to create user". Also normalises the handle. See lib/signup-precheck.ts.
+    let upstream: Request = req;
+    if (isSignUpRequest(req)) {
+      const pre = await precheckSignUp(req);
+      if (pre.kind === "refuse") return uncacheable(pre.response);
+      upstream = pre.request;
+    }
+    const res = await authPost(upstream);
     // Server-side login history: see recordCredentialLogin for why this is not
     // left to the client. Awaited so it cannot be cut short when a serverless
     // invocation is frozen right after the response is returned.

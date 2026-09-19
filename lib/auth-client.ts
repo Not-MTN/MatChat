@@ -219,6 +219,18 @@ export function describeAuthError(err: unknown, fallback = "Something went wrong
       return "The server cannot reach its database right now, so signing in is temporarily blocked. Please try again shortly.";
     case "RATE_LIMIT_EXCEEDED":
       return "Too many attempts. Wait a minute and try again.";
+    // Registration. Better Auth's wording for a duplicate address ("User
+    // already exists. Use another email.") reads as a refusal; the useful
+    // answer is the door to sign in. And its catch-all for a failed insert is
+    // "Failed to create user", which is what a person used to see for a taken
+    // username before the server started answering that itself
+    // (lib/signup-precheck.ts) — kept here for anything that still slips
+    // through, because the sentence alone gives nothing to act on.
+    case "USER_ALREADY_EXISTS":
+    case "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL":
+      return "An account with this email already exists. Sign in instead, or use “Forgot password” if you can't get in.";
+    case "FAILED_TO_CREATE_USER":
+      return "The account couldn't be created. If you already registered with this email or username, sign in instead; otherwise try again in a moment.";
     default:
       break;
   }

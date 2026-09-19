@@ -24,6 +24,14 @@ import { LivePulse } from "./GameChrome";
  * there is something to decide — a second row of buttons under it, each with
  * room to be pressed.
  *
+ * ── WHY IT IS `min(300px, 100%)` WIDE AND PAINTS NO COLOUR OF ITS OWN ───────
+ * The card lives inside a message bubble, which is at most 82% of the thread
+ * wide (70% on desktop). A fixed 320px card overflowed the bubble on every
+ * phone — the white box poked out of its dark bar — and its hardcoded white
+ * ignored the theme, so in night mode its `text-ink` labels were white on
+ * white. It now sizes like the music and voice cards and borrows the bubble's
+ * colours (see the palette block in the component).
+ *
  * ── WHO SEES WHAT ───────────────────────────────────────────────────────────
  *   invited, and it is not mine → Accept / Decline
  *   invited, and I sent it      → Cancel invite (the queries layer accepts a
@@ -36,7 +44,7 @@ import { LivePulse } from "./GameChrome";
  * a forwarded thread or a re-sent card, and the wrong person offering to accept
  * somebody else's invite is worse than a chip with no buttons.
  */
-export function GameCard({ message }: { message: MessageRow; mine: boolean }) {
+export function GameCard({ message, mine }: { message: MessageRow; mine: boolean }) {
   const ref = gameRefFromMessage(message);
   const query = useGame(ref?.gameId ?? null);
   const view = query.data;
@@ -67,61 +75,82 @@ export function GameCard({ message }: { message: MessageRow; mine: boolean }) {
 
   const pending = actions.respond.isPending;
 
+  // Two lines only: the game's name, then one sentence. The opponent is named
+  // in that sentence when it does not already say who ("Your turn" → "vs Mira
+  // · Your turn"; "Mira invited you" stays as it is). A third "vs Mira" column
+  // beside the title used to squeeze it to "Tic-T…" at phone widths.
+  const detail = (() => {
+    if (!view) return "Tap to open in Games";
+    const line = statusLine(view);
+    const other = opponentName(view);
+    return other && !line.includes(other) ? `vs ${other} · ${line}` : line;
+  })();
+
+  // ── Palette ────────────────────────────────────────────────────────────────
+  // The card paints NOTHING opaque of its own. It sits inside a bubble whose
+  // colours are the user's (theme, day/night, the outgoing-bubble colour from
+  // Settings), so it borrows them: translucent washes over the bubble, text
+  // in the bubble's ink, and the same `media-well` frame the voice and music
+  // cards use — including their day-mode overrides in globals.css. A fixed
+  // white card with `text-ink` on it was invisible white-on-white in dark
+  // themes and a foreign object in every other one.
+  const meta = mine ? "text-out-meta" : "text-mist/80";
+  const frame = mine ? "border-white/15 bg-black/10" : "border-line/60 bg-black/[0.06]";
+  const divider = mine ? "border-white/10" : "border-line/60";
+  const primaryBtn = mine
+    ? "bg-white/90 text-black hover:bg-white"
+    : "bg-accent text-white hover:bg-accent-strong";
+  const quietBtn = mine
+    ? "border border-white/20 text-inherit hover:bg-white/10"
+    : "border border-line text-inherit hover:bg-black/5";
+  const pill = yourTurn
+    ? mine
+      ? "bg-white/90 text-black"
+      : "bg-accent text-white group-hover:bg-accent-strong"
+    : mine
+      ? "bg-white/15 text-out-meta"
+      : "bg-accent/15 text-accent group-hover:bg-accent/25";
+
   return (
     <div
       data-game
       data-game-status={status}
-      className={`w-[min(320px,80vw)] overflow-hidden rounded-2xl border transition-shadow ${
-        decided
-          ? "border-black/10 bg-white/60 text-mist opacity-80"
-          : awaitingMe
-            ? "border-accent/40 bg-white text-ink shadow-[0_6px_24px_-12px_rgba(52,211,153,0.75)]"
-            : "border-black/10 bg-white text-ink shadow-sm"
-      }`}
+      className={`media-well w-[min(300px,100%)] overflow-hidden rounded-xl border transition-shadow ${frame} ${
+        decided ? "opacity-70" : ""
+      } ${awaitingMe ? "ring-1 ring-accent/40" : ""}`}
     >
       <button
         type="button"
         onClick={openGame}
-        className={`group flex w-full items-center gap-3 px-3 py-2.5 text-start transition-colors hover:bg-black/[0.03] ${
-          yourTurn ? "bg-accent/[0.07]" : ""
+        className={`group flex w-full items-center gap-3 px-2.5 py-2 text-start transition-colors hover:bg-black/5 ${
+          yourTurn ? "bg-accent/10" : ""
         }`}
       >
         <span
           aria-hidden
           className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl text-[22px] ${
-            yourTurn ? "bg-accent/15" : "bg-black/5"
+            mine ? "bg-white/15" : yourTurn ? "bg-accent/15" : "bg-black/10"
           }`}
         >
           {icon}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-1.5">
-            <span className="truncate text-[14px] font-bold leading-snug">{label}</span>
-            {view ? (
-              <span className="truncate text-[12px] text-mist">vs {opponentName(view)}</span>
-            ) : null}
-          </span>
-          <span className="flex items-center gap-1.5 truncate text-[12px] text-mist">
+          <span className="block truncate text-[14px] font-bold leading-snug text-inherit">{label}</span>
+          <span className={`flex min-w-0 items-center gap-1.5 text-[12px] ${meta}`}>
             {yourTurn && <LivePulse />}
-            <span className={`truncate ${yourTurn || awaitingMe ? "font-semibold text-ink" : ""}`}>
-              {view ? statusLine(view) : "Tap to open in Games"}
+            <span className={`truncate ${yourTurn || awaitingMe ? "font-semibold text-inherit" : ""}`}>
+              {detail}
             </span>
           </span>
         </span>
-        <span
-          className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-bold ${
-            yourTurn
-              ? "bg-accent text-white group-hover:bg-accent-strong"
-              : "bg-accent/15 text-accent group-hover:bg-accent/25"
-          }`}
-        >
+        <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-bold ${pill}`}>
           {yourTurn ? "Play" : "Open"}
         </span>
       </button>
 
       {/* The decision row. Separate buttons, full width, nothing nested. */}
       {awaitingMe || awaitingThem || canRematch ? (
-        <div className="flex gap-2 border-t border-black/5 bg-black/[0.02] px-3 py-2.5">
+        <div className={`flex gap-2 border-t px-2.5 py-2 ${divider}`}>
           {awaitingMe && (
             <>
               <button
@@ -129,7 +158,7 @@ export function GameCard({ message }: { message: MessageRow; mine: boolean }) {
                 data-testid="game-accept"
                 onClick={() => actions.answer("accept")}
                 disabled={pending}
-                className="min-h-9 flex-1 rounded-xl bg-accent px-3 py-1.5 text-[13px] font-bold text-white transition-colors hover:bg-accent-strong disabled:opacity-60"
+                className={`min-h-9 flex-1 rounded-xl px-3 py-1.5 text-[13px] font-bold transition-colors disabled:opacity-60 ${primaryBtn}`}
               >
                 {pending ? "…" : "Accept"}
               </button>
@@ -138,7 +167,7 @@ export function GameCard({ message }: { message: MessageRow; mine: boolean }) {
                 data-testid="game-decline"
                 onClick={() => actions.answer("decline")}
                 disabled={pending}
-                className="min-h-9 rounded-xl border border-black/10 bg-white px-3 py-1.5 text-[13px] font-bold text-ink transition-colors hover:bg-black/5 disabled:opacity-60"
+                className={`min-h-9 rounded-xl px-3 py-1.5 text-[13px] font-bold transition-colors disabled:opacity-60 ${quietBtn}`}
               >
                 Decline
               </button>
@@ -156,7 +185,7 @@ export function GameCard({ message }: { message: MessageRow; mine: boolean }) {
               data-testid="game-cancel"
               onClick={() => actions.answer("decline")}
               disabled={pending}
-              className="min-h-9 flex-1 rounded-xl border border-black/10 bg-white px-3 py-1.5 text-[13px] font-bold text-ink transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:opacity-60"
+              className={`min-h-9 flex-1 rounded-xl px-3 py-1.5 text-[13px] font-bold transition-colors hover:text-danger disabled:opacity-60 ${quietBtn}`}
             >
               {pending ? "…" : "Cancel invite"}
             </button>
@@ -167,7 +196,11 @@ export function GameCard({ message }: { message: MessageRow; mine: boolean }) {
               data-testid="game-rematch"
               onClick={actions.proposeRematch}
               disabled={actions.rematch.isPending}
-              className="min-h-9 flex-1 rounded-xl border border-accent/30 bg-accent/10 px-3 py-1.5 text-[13px] font-bold text-accent transition-colors hover:bg-accent/20 disabled:opacity-60"
+              className={`min-h-9 flex-1 rounded-xl border px-3 py-1.5 text-[13px] font-bold transition-colors disabled:opacity-60 ${
+                mine
+                  ? "border-white/20 bg-white/10 text-inherit hover:bg-white/20"
+                  : "border-accent/30 bg-accent/10 text-accent hover:bg-accent/20"
+              }`}
             >
               {actions.rematch.isPending ? "…" : "Play again"}
             </button>

@@ -85,6 +85,7 @@ import { usePrefs } from "@/components/providers";
 import { type UploadMeta } from "./uploads";
 import { useChatUploads } from "./use-chat-uploads";
 import { useTimedOpen } from "./use-timed-open";
+import { useComposerAutogrow } from "./use-composer-autogrow";
 import { useRecorderHold } from "./use-recorder-hold";
 import { establishSecretSession, encryptSecretText } from "@/lib/secret-chat";
 import {
@@ -328,7 +329,6 @@ export function ChatWindow({
 
   const { data: pinnedMessage } = usePinnedMessage(chatId);
   const loadMessageContext = useLoadMessageContext(chatId);
-
 
   const peerUsername = chat?.peer?.username ?? null;
   const myUsername = me?.username ?? null;
@@ -754,13 +754,9 @@ export function ChatWindow({
     if (messages.some((m) => m.clientKey === attempt.key && !isTempId(m.id))) sendAttempt.current = null;
   }, [messages]);
 
-  // Grow the composer as the draft wraps to multiple lines (capped height).
-  useEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    el.style.height = "0px";
-    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
-  }, [draft]);
+  // Grow the composer as the draft wraps to multiple lines (capped height),
+  // without forcing layouts on every keystroke — see the hook.
+  useComposerAutogrow(inputRef, draft);
 
   /**
    * Calls are not implemented, and saying "coming soon" would be a promise the
@@ -770,11 +766,13 @@ export function ChatWindow({
    * docs/CALLS.md is the design and infrastructure spec. Until that exists, the
    * control states plainly that it is unavailable rather than implying a date.
    */
-  const notAvailable = (what: string) =>
-    toast(`${what} aren't available`, {
-      description: "This build has no calling infrastructure yet.",
-    });
-
+  const notAvailable = useCallback(
+    (what: string) =>
+      toast(`${what} aren't available`, {
+        description: "This build has no calling infrastructure yet.",
+      }),
+    []
+  );
 
   const startReply = useCallback((message: MessageRow) => {
     closeAllPopovers();
@@ -782,6 +780,15 @@ export function ChatWindow({
     setReplyTo(message);
     inputRef.current?.focus();
   }, [closeAllPopovers]);
+
+  // Stable handlers for the (memoised) message list: the draft lives in this
+  // component's state, so every keystroke re-renders ChatWindow, and an inline
+  // arrow here would re-render every bubble on screen per character typed.
+  const holdToSelect = useCallback(
+    (m: MessageRow) => { closeAllPopovers(); selectFromHold(m.id); },
+    [closeAllPopovers, selectFromHold]
+  );
+  const openTimed = useCallback((id: string) => void openTimedFlow(id), [openTimedFlow]);
 
   const startEdit = useCallback((message: MessageRow) => {
     closeAllPopovers();
@@ -798,10 +805,15 @@ export function ChatWindow({
     setEditing(null);
   };
 
+  // Keyed on `.mutate`, which is stable, not on the mutation object, which is
+  // not (React Query returns a new one every render): this callback is a prop
+  // of every memoized bubble, and keyed on the object it re-rendered the whole
+  // thread per keystroke.
+  const toggleReactionMutate = toggleReaction.mutate;
   const reactToMessage = useCallback((messageId: string, emoji: string) => {
-    toggleReaction.mutate({ messageId, emoji });
+    toggleReactionMutate({ messageId, emoji });
     closeAllPopovers();
-  }, [toggleReaction, closeAllPopovers]);
+  }, [toggleReactionMutate, closeAllPopovers]);
 
   const togglePin = (messageId: string) => {
     const target = messages.find((m) => m.id === messageId);
@@ -1148,6 +1160,8 @@ export function ChatWindow({
     });
   }, [closeAllPopovers, deleteMessage, discardMessage, restoreMessage, isSecret]);
 
+  // Same rule as reactToMessage: keyed on the stable `.mutate`, not the object.
+  const sendMessageMutate = sendMessage.mutate;
   /**
    * Re-send a message whose send failed (a rejected POST, or a failed upload).
    *
@@ -1175,7 +1189,7 @@ export function ChatWindow({
       const plaintext = message.content ?? "";
       void encryptSecretText(chatId, plaintext, isSecretGroup ? "group" : "direct")
         .then((envelope) =>
-          sendMessage.mutate({
+          sendMessageMutate({
             content: envelope,
             secretText: plaintext,
             replyToId: message.replyToId,
@@ -1186,7 +1200,7 @@ export function ChatWindow({
         .catch((err) => toast((err as Error)?.message || "Couldn't encrypt the message"));
       return;
     }
-    sendMessage.mutate({
+    sendMessageMutate({
       content: message.content ?? "",
       replyToId: message.replyToId,
       noUndo: true,
@@ -1208,7 +1222,7 @@ export function ChatWindow({
         duration: a.duration,
       })),
     });
-  }, [discardMessage, sendMessage, messages, isSecret, isSecretGroup, chatId]);
+  }, [discardMessage, sendMessageMutate, messages, isSecret, isSecretGroup, chatId]);
 
   const moreMessage = moreFor ? messages.find((m) => m.id === moreFor) ?? null : null;
   const moreMsgDeleted = moreMessage?.deletedAt ? true : false;
@@ -1371,7 +1385,7 @@ export function ChatWindow({
           onHashtag={handleHashtag}
           selectable={selectable}
           onStartReply={startReply}
-          onLongPressSelect={(m) => { closeAllPopovers(); selectFromHold(m.id); }}
+          onLongPressSelect={holdToSelect}
           selectedIds={selectedIds}
           onToggleSelect={toggleSelect}
           onToggleReactionPicker={openReaction}
@@ -1379,7 +1393,7 @@ export function ChatWindow({
           onReact={reactToMessage}
           onJumpToMessage={jumpToMessage}
           onRetryMessage={retryMessage}
-          onOpenTimed={(messageId) => void openTimedFlow(messageId)}
+          onOpenTimed={openTimed}
           onTimedExpired={expireTimedLocally}
           onStartTimed={startTimedClock}
           timedOpening={timedOpening}
@@ -1550,9 +1564,6 @@ export function ChatWindow({
           }}
         />
       )}
-
-
-
 
       
       {musicShareOpen ? (
@@ -1955,7 +1966,7 @@ export function ChatWindow({
             placeholder="Message"
             maxLength={MAX_MESSAGE_LENGTH}
             aria-label="Message"
-            className="mc-chat-text max-h-[132px] min-w-0 flex-1 resize-none self-center overflow-y-auto bg-transparent px-1 py-[9px] leading-snug text-ink placeholder:text-fog"
+            className="mc-chat-text composer-field max-h-[132px] min-w-0 flex-1 resize-none self-center overflow-y-auto bg-transparent px-1 py-[9px] leading-snug text-ink placeholder:text-fog"
           />
 
           <ComposerActions
@@ -1981,13 +1992,5 @@ export function ChatWindow({
     </div>
   );
 }
-
-
-
-
-
-
-
-
 
 /** A sensible filename for a browser-recorded clip, matching the real MIME. */

@@ -39,6 +39,12 @@ const bodySchema = z.object({
    * songs store is not configured.
    */
   store: z.enum(["songs"]).optional(),
+  /**
+   * The intent whose presigned PUT the store just refused (4xx/5xx from the
+   * store itself). Owner-checked in beginUpload; the refused store is skipped
+   * so the retry lands on the next store of the same pool.
+   */
+  retryOf: z.uuid().nullable().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -68,6 +74,7 @@ export async function POST(req: NextRequest) {
       declaredType: parsed.data.type ?? null,
       chatId: parsed.data.chatId ?? null,
       store: parsed.data.store ?? null,
+      retryOf: parsed.data.retryOf ?? null,
     });
     return NextResponse.json({
       intentId: grant.intentId,

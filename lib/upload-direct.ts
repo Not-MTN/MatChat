@@ -1,5 +1,6 @@
 import { logger } from "./log";
-import { blobTokenFor, sniffContentType, storeForKey } from "./storage";
+import { blobTokenFor, sniffContentType } from "./storage";
+import { anyBlobStoreConfigured, storeAccessEnv, storeId, storeRefForKey } from "./blob-stores";
 
 /**
  * Direct-to-storage uploads: hand the browser a URL to PUT the bytes to.
@@ -117,8 +118,8 @@ export function directUploadAvailable(key?: string): DirectBackend | null {
 }
 
 /** Whether ANY Vercel Blob store is tokenised (environment-level questions). */
-function blobTokenForAnyStore(): string | null {
-  return process.env.BLOB_READ_WRITE_TOKEN?.trim() || process.env.SONGS_BLOB_READ_WRITE_TOKEN?.trim() || null;
+function blobTokenForAnyStore(): boolean {
+  return anyBlobStoreConfigured();
 }
 
 /**
@@ -193,14 +194,13 @@ async function presignBlob(
   params: { key: string; contentType: string; maxSizeBytes: number; allowedContentTypes?: string[] },
   ttl: number
 ): Promise<PresignedUpload> {
-  const store = storeForKey(params.key);
+  const store = storeRefForKey(params.key);
   const token = blobTokenFor(params.key);
-  if (!token) throw new Error(`Vercel Blob store "${store}" is not configured`);
+  if (!token) throw new Error(`Vercel Blob store "${storeId(store)}" is not configured`);
   const blob = await import("@vercel/blob");
-  // The store the key belongs to decides the access mode — the two stores
-  // were created independently, so BLOB_ACCESS never applies to the songs one.
-  const accessEnv = store === "songs" ? process.env.SONGS_BLOB_ACCESS : process.env.BLOB_ACCESS;
-  const access = (accessEnv || "").trim().toLowerCase() === "private" ? "private" : "public";
+  // The store the key belongs to decides the access mode — every store was
+  // created independently, so BLOB_ACCESS never applies to any other one.
+  const access = storeAccessEnv(store) === "private" ? "private" : "public";
   const allowed = params.allowedContentTypes?.length
     ? params.allowedContentTypes
     : [params.contentType];
@@ -366,13 +366,10 @@ async function readObjectPrefix(backend: DirectBackend, key: string, bytes: numb
       // through the function to read its first 64 KB would recreate the very
       // problem this module exists to solve. A presigned GET does support Range,
       // so the prefix is fetched directly from the store's edge.
-      const store = storeForKey(key);
       const token = blobTokenFor(key);
       if (!token) return null;
       const blob = await import("@vercel/blob");
-      const accessEnv = store === "songs" ? process.env.SONGS_BLOB_ACCESS : process.env.BLOB_ACCESS;
-      const access =
-        (accessEnv || "").trim().toLowerCase() === "private" ? "private" : "public";
+      const access = storeAccessEnv(storeRefForKey(key)) === "private" ? "private" : "public";
       const issued = await blob.issueSignedToken({
         token,
         pathname: key,

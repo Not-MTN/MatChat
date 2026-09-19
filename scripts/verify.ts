@@ -16394,7 +16394,7 @@ async function main() {
     const { hokm, hokm2 } = await import("../lib/games/hokm");
     const { engineFor, GAME_KINDS, kindLabel, kindIcon } = await import("../lib/games");
     const { hokmFromState } = await import("../components/games/game-ui");
-    const { createGameChallenge, respondToGame, applyGameMove, gameViewForUser, resignGame, rematchGame } = await import("../lib/games/queries");
+    const { createGameChallenge, respondToGame, applyGameMove, gameViewForUser, resignGame, rematchGame, listGameHistory, listMyGames } = await import("../lib/games/queries");
     const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
     /** `redact` is optional on the contract; both hokm engines declare it. */
     const redact4 = hokm.redact!;
@@ -16402,6 +16402,7 @@ async function main() {
     type Hokm = ReturnType<typeof hokm.initialState>;
     type Duel = ReturnType<typeof hokm2.initialState>;
     const C = (suit: number, rank: number) => ({ suit: suit as 0 | 1 | 2 | 3, rank });
+    const foeSeat = (seat: number) => (1 - seat) as 0 | 1;
 
     /* ── registry: one module, two kinds ─────────────────────────────────── */
     check(
@@ -16445,7 +16446,9 @@ async function main() {
         "all fifty-two cards are dealt exactly once"
       );
     }
-    // The hâkem hunt, witnessed by an independent rebuild of the flip.
+    // The hâkem hunt, witnessed by an independent rebuild of the flip: the
+    // first Ace names the hâkem, the NEXT Ace on a DIFFERENT seat names the
+    // partner, and that pair is team0 for the whole match.
     {
       const witness = (seed: number) => {
         let x = seed >>> 0;
@@ -16461,15 +16464,79 @@ async function main() {
           const j = Math.floor(rand() * (i + 1));
           [deck[i], deck[j]] = [deck[j], deck[i]];
         }
-        return deck.findIndex((c) => c.rank === 14) % 4;
+        let hakem: number | null = null;
+        let partner: number | null = null;
+        for (let i = 0; i < deck.length; i++) {
+          if (deck[i].rank !== 14) continue;
+          const seat = i % 4;
+          if (hakem === null) hakem = seat;
+          else if (seat !== hakem) { partner = seat; break; }
+        }
+        return { hakem: hakem ?? 0, partner: partner ?? ((hakem ?? 0) + 2) % 4 };
       };
       const seeds = [1, 7, 1234, 99991, 424242];
       check(
-        seeds.every((seed) => hokm.initialState(seed).hakem === witness(seed)),
+        seeds.every((seed) => hokm.initialState(seed).hakem === witness(seed).hakem),
         "the hâkem is the seat the first Ace is flipped to — not always seat 0"
       );
+      check(
+        seeds.every((seed) => {
+          const state = hokm.initialState(seed);
+          const w = witness(seed);
+          return (
+            state.team0 !== undefined &&
+            state.team0.includes(w.hakem as 0 | 1 | 2 | 3) &&
+            state.team0.includes(w.partner as 0 | 1 | 2 | 3) &&
+            state.team0[0] === w.hakem &&
+            state.team0[1] === w.partner
+          );
+        }),
+        "…and the NEXT Ace on a different seat names the partner — {hâkem, partner} is team0, fixed for the match"
+      );
+      const nonParity = seeds
+        .map((seed) => hokm.initialState(seed).team0)
+        .filter((t): t is NonNullable<Hokm["team0"]> => t !== undefined)
+        .filter((t) => Math.abs(t[0] - t[1]) !== 2);
+      check(nonParity.length > 0, "the hunt really can name ADJACENT seats as partners (5 witnessed seeds) — not just the fixed 0+2/1+3");
     }
     check(a.dealer === ((a.hakem + 1) % 4), "…and the dealer is the player to the hâkem's left");
+    // The deal starts on the hâkem: their five are the first five of the deal
+    // deck, whichever seat that is.
+    {
+      const dealDeck = (seed: number) => {
+        let x = seed >>> 0;
+        const rand = () => {
+          x = (x + 0x6d2b79f5) >>> 0;
+          let t = Math.imul(x ^ (x >>> 15), 1 | x);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+        const fresh = () => {
+          const deck: { suit: number; rank: number }[] = [];
+          for (const suit of [0, 1, 2, 3]) for (let rank = 2; rank <= 14; rank++) deck.push({ suit, rank });
+          for (let i = deck.length - 1; i > 0; i--) {
+            const j = Math.floor(rand() * (i + 1));
+            [deck[i], deck[j]] = [deck[j], deck[i]];
+          }
+          return deck;
+        };
+        fresh(); // the flip reads the first shuffle; the cards go back
+        return fresh(); // the deal comes from the NEXT shuffle of the same stream
+      };
+      check(
+        [1, 7, 1234, 99991].every((seed) => {
+          const state = hokm.initialState(seed);
+          const deck = dealDeck(seed);
+          // A five-card round deal STARTING ON THE HÂKEM: they take the first
+          // card and every fourth after it (positions 0, 4, 8, 12, 16).
+          const hakemPositions = [0, 4, 8, 12, 16];
+          const firstRound = hakemPositions.map((i) => `${deck[i].suit}-${deck[i].rank}`).sort();
+          const hakemFive = state.hands[state.hakem].map((c) => `${c.suit}-${c.rank}`).sort();
+          return JSON.stringify(firstRound) === JSON.stringify(hakemFive);
+        }),
+        "the deal starts on the hâkem: their five are the round's first, fifth, ninth, thirteenth and seventeenth cards"
+      );
+    }
 
     const called = hokm.applyMove(a, { action: "trump", suit: 2 }, a.hakem);
     if (!called.ok) throw new Error("harness: trump refused");
@@ -16497,6 +16564,10 @@ async function main() {
       ledSuit: null,
       tricks: [0, 0],
       score: [0, 0],
+      // A baseline table with the LEGACY fixed seats as its teams, so the
+      // scoring and rotation checks below read "team 0 = seats 0+2" exactly as
+      // written. The dynamic-team block overrides this deliberately.
+      team0: [0, 2],
       ...partial,
     });
     {
@@ -16591,6 +16662,34 @@ async function main() {
       );
     }
 
+    /* — the teams are the hunt's, not the seats': kot and rotation follow
+       the STORED partnership, even when it is not the legacy fixed seats. — */
+    {
+      // team0 = seats 0 and 1: the second Ace named the hâkem's NEIGHBOUR.
+      const dynKot = playHand({ ...position({}), hakem: 0, team0: [0, 1] }, [1, 0, 1, 0, 1, 0, 1]);
+      check(
+        dynKot.score[0] === 2 && dynKot.handLog.at(-1)?.kot === "kot",
+        "with non-fixed teams, a sweep BY the hâkem's ACTUAL team (seats 0+1) is still a kot — two points"
+      );
+      check(
+        dynKot.hakem === 0 && dynKot.team0?.join() === "0,1",
+        "…the hâkem keeps the rank, and the partnership did not rotate with it"
+      );
+      const dynKoti = playHand({ ...position({}), hakem: 0, team0: [0, 1] }, [2, 3, 2, 3, 2, 3, 2]);
+      check(
+        dynKoti.score[1] === 3 && dynKoti.handLog.at(-1)?.kot === "koti",
+        "and the OTHER pair (seats 2+3) sweeping the hâkem is the hâkem koti — three points"
+      );
+      check(
+        dynKoti.hakem === 3 && dynKoti.dealer === 0 && dynKoti.team0?.join() === "0,1",
+        "…the rank still passes right (0 → 3) and the hâkem deals — teams untouched"
+      );
+      check(
+        hokm.sideOf!(dynKoti, 0) === 0 && hokm.sideOf!(dynKoti, 1) === 0 && hokm.sideOf!(dynKoti, 2) === 1,
+        "sideOf answers from the stored team0, so a resign in such a match pays the true side"
+      );
+    }
+
     /* ── hidden information ──────────────────────────────────────────────── */
     {
       let leak = false;
@@ -16611,6 +16710,14 @@ async function main() {
         redact4(a, null).hands.every((h) => h.length === 0),
         "a viewer with no seat at the table sees no cards at all"
       );
+      // The seed is a master key to every private card in the match. The STORED
+      // state keeps it (replay needs it); every VIEW must carry it as null —
+      // otherwise a viewer before trump could recompute the other players'
+      // face-down five and the whole 32-card stock order.
+      check(
+        a.seed !== null && redact4(a, 0).seed === null && redact4(a, 1).seed === null && redact4(called.state, 1).seed === null,
+        "the deal seed stays server-side: the stored state keeps it, every view publishes null"
+      );
     }
 
     /* ── soak: whole matches, and the replay the seed makes possible ─────── */
@@ -16624,8 +16731,8 @@ async function main() {
       };
       let hands = 0, longest = 0, biggest = 0, kots = 0, mismatches = 0, badScore = 0;
       for (let game = 0; game < 24; game++) {
-        let s = hokm.initialState((game * 7919 + 13) >>> 0);
-        const seed = s.seed;
+        const seed = (game * 7919 + 13) >>> 0;
+        let s = hokm.initialState(seed);
         let guard = 0;
         while (!s.result && guard++ < 20000) {
           const seat = hokm.seatOf(s);
@@ -16699,6 +16806,44 @@ async function main() {
         duel.hands.length === 2 && duel.hands.every((h) => h.length === 5) && duel.stock.length === 42,
         "the duel deals five each from a 52-card deck, leaving a 42-card stock"
       );
+      // The deal starts on the HÂKEM: whatever seat they hold, their five are
+      // the first five of the deal deck and the opponent's are the next five.
+      {
+        const dealWitness = (seed: number) => {
+          let x = seed >>> 0;
+          const rand = () => {
+            x = (x + 0x6d2b79f5) >>> 0;
+            let t = Math.imul(x ^ (x >>> 15), 1 | x);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+          };
+          const fresh = () => {
+            const deck: { suit: number; rank: number }[] = [];
+            for (const suit of [0, 1, 2, 3]) for (let rank = 2; rank <= 14; rank++) deck.push({ suit, rank });
+            for (let i = deck.length - 1; i > 0; i--) {
+              const j = Math.floor(rand() * (i + 1));
+              [deck[i], deck[j]] = [deck[j], deck[i]];
+            }
+            return deck;
+          };
+          fresh(); // the flip (its top names the hâkem) reads the first shuffle
+          return fresh(); // the deal comes from the NEXT shuffle of the stream
+        };
+        const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+        check(
+          [777, 1, 2, 42].every((seed) => {
+            const d = hokm2.initialState(seed);
+            const deck = dealWitness(seed);
+            const first = deck.slice(0, 5).map((c) => `${c.suit}-${c.rank}`);
+            const next = deck.slice(5, 10).map((c) => `${c.suit}-${c.rank}`);
+            return (
+              same(d.hands[d.hakem].map((c) => `${c.suit}-${c.rank}`), first) &&
+              same(d.hands[foeSeat(d.hakem)].map((c) => `${c.suit}-${c.rank}`), next)
+            );
+          }),
+          "the hâkem receives the first cards of the duel — first five of the deal deck, whatever seat they hold"
+        );
+      }
       const trumped2 = hokm2.applyMove(duel, { action: "trump", suit: 3 }, duel.hakem);
       if (!trumped2.ok) throw new Error("harness: duel trump refused");
       check(
@@ -16722,6 +16867,32 @@ async function main() {
         redact2(both.state, foe).offer === null && redact2(both.state, duel.hakem).offer !== null,
         "…and the card on offer is shown to the drawer and to nobody else"
       );
+      // The discard pile is PRIVATE: both discards have now been thrown. The
+      // STORED state keeps the exact cards (replay needs them); every VIEW must
+      // carry them as a COUNT — neither player may see the other's discarded
+      // cards, and the stored moves used to leak the whole pile to both sides.
+      {
+        const storedDiscards = both.state.moves.filter((m) => m.action === "discard");
+        check(
+          storedDiscards.length === 2 &&
+            storedDiscards.every((m) => Array.isArray((m as { cards: unknown }).cards) && (m as { cards: unknown[] }).cards.length > 0),
+          "the stored state still holds the real discard pile, cards and all"
+        );
+        const viewFoe = redact2(both.state, foe);
+        const viewHakem = redact2(both.state, duel.hakem);
+        const masked = (view: typeof viewFoe) =>
+          view.moves.filter((m) => m.action === "discard").every(
+            (m) => typeof (m as { cards: unknown }).cards === "number"
+          );
+        check(
+          masked(viewFoe) && masked(viewHakem),
+          "…but no view carries a discarded card: both sides see only a count (3 went down, then 2)"
+        );
+        check(
+          both.state.seed !== null && viewFoe.seed === null && viewHakem.seed === null,
+          "the duel's seed is a key to both hands and the stock order — stored, never sent"
+        );
+      }
       let drawing = both.state;
       let turns = 0;
       while (drawing.phase === "draw") {
@@ -16774,11 +16945,14 @@ async function main() {
         JSON.stringify(s).length <= hokm2.maxStateBytes,
         `a whole duel fits the ceiling (${JSON.stringify(s).length} bytes)`
       );
+      if (s.seed === null) throw new Error("harness: stored state lost its seed");
       let replay = hokm2.initialState(s.seed);
       for (const move of s.moves) {
         const seat = hokm2.seatOf(replay);
         if (seat === null) throw new Error("harness: duel replay stalled");
-        const r = hokm2.applyMove(replay, move, seat);
+        // The stored history keeps wire moves verbatim — the redacted
+        // count-form discard only exists in views, never in the stored state.
+        const r = hokm2.applyMove(replay, move as Parameters<typeof hokm2.applyMove>[1], seat);
         if (!r.ok) throw new Error(`harness: duel replay refused (${r.reason})`);
         replay = r.state;
       }
@@ -16791,6 +16965,19 @@ async function main() {
         hokmFromState(hokm2.initialState(3) as unknown as Record<string, unknown>)?.seats === 2,
       "one reader serves both variants, telling them apart by how many hands arrived"
     );
+    {
+      // The reader lifts the match's teams for the board: a fresh four-player
+      // state carries its team0 (and a redacted view keeps it, since teams are
+      // public), a duel carries none, and a state minted before the partner
+      // hunt read as null so the board falls back to the legacy fixed seats.
+      const four = hokmFromState(hokm.initialState(1234) as unknown as Record<string, unknown>);
+      check(
+        !!four && four.team0 !== null &&
+          hokmFromState(hokm2.initialState(7) as unknown as Record<string, unknown>)?.team0 === null &&
+          hokmFromState({ v: 1, hands: [[], [], [], []], phase: "play" })?.team0 === null,
+        "the board's team read comes from the state's team0: present for a hunted match, null for the duel and for legacy states"
+      );
+    }
     check(
       hokmFromState({ v: 1, hands: [[], [], []], phase: "play" }) === null &&
         hokmFromState({ v: 0, hands: [[], []], phase: "play" }) === null &&
@@ -16861,6 +17048,74 @@ async function main() {
         !outOfTurn.ok && outOfTurn.reason === "conflict",
         "the defender cannot call trump — the CAS column said so before the engine was asked"
       );
+
+      /* — races: simultaneous requests, one atomic transition —
+         The single conditional UPDATE is the whole safety argument, so the
+         harness fires duplicates at the server, not at the engine: two
+         requests that both load the same position must resolve to exactly
+         one write, whichever of trump / discard / stock-selection they are. */
+      {
+        // (a) Two simultaneous trump calls on a FRESH duel in choose-trump.
+        const duel2 = await createGameChallenge(db, { challengerId: ha.id, opponentId: hc.id, kind: "hokm2" });
+        if (!duel2.ok) throw new Error("harness: second duel refused");
+        const opened2 = await respondToGame(db, duel2.view.id, hc.id, "accept");
+        if (!opened2.ok) throw new Error("harness: second duel accept refused");
+        const s2 = opened2.view.state as unknown as Duel;
+        const caller2 = s2.hakem === 0 ? ha.id : hc.id;
+        const [t1, t2] = await Promise.all([
+          applyGameMove(db, duel2.view.id, caller2, { action: "trump", suit: 0 }),
+          applyGameMove(db, duel2.view.id, caller2, { action: "trump", suit: 3 }),
+        ]);
+        const t1ok = t1.ok === true;
+        const t2ok = t2.ok === true;
+        check(
+          t1ok !== t2ok,
+          "two simultaneous trump calls: the CAS admits exactly one — the other is a 409, not a second trump"
+        );
+        const winner = (t1ok ? t1 : t2) as unknown as { ok: true; view: { state: Duel } };
+        check(
+          winner.view.state.trump === (t1ok ? 0 : 3),
+          "…and the suit that stuck is the admitted call's — the loser's never touched the state"
+        );
+
+        // (b) Two simultaneous discards (the duel is on the hâkem's discard now).
+        const freshView = await gameViewForUser(db, duel.view.id, caller);
+        const freshState = freshView?.state as unknown as Duel | undefined;
+        if (!freshState) throw new Error("harness: duel view missing");
+        const discardCards = freshState.hands[hâkem].slice(0, 3);
+        const [g1, g2] = await Promise.all([
+          applyGameMove(db, duel.view.id, caller, { action: "discard", cards: discardCards }),
+          applyGameMove(db, duel.view.id, caller, { action: "discard", cards: discardCards }),
+        ]);
+        check(
+          [g1, g2].filter((r) => r.ok === true).length === 1,
+          "two simultaneous discards of the SAME three cards: exactly one leaves the hand"
+        );
+
+        // (c) Two simultaneous stock selections. The defender's discard goes
+        // through first (sequentially), then both hands are down and the
+        // hâkem opens the draw — two selection requests in the air at once.
+        const defender = hâkem === 0 ? hb.id : ha.id;
+        const dView = await gameViewForUser(db, duel.view.id, defender);
+        const dState = dView?.state as unknown as Duel | undefined;
+        if (!dState) throw new Error("harness: defender view missing");
+        const dDiscard = await applyGameMove(db, duel.view.id, defender, { action: "discard", cards: dState.hands[hâkem === 0 ? 1 : 0].slice(0, 2) });
+        check(dDiscard.ok === true, "the defender's own discard goes through");
+        const [d1, d2] = await Promise.all([
+          applyGameMove(db, duel.view.id, caller, { action: "take" }),
+          applyGameMove(db, duel.view.id, caller, { action: "pass" }),
+        ]);
+        check(
+          [d1, d2].filter((r) => r.ok === true).length === 1,
+          "two simultaneous stock selections (keep vs pass): exactly one is admitted, one two-card cycle is consumed"
+        );
+        const afterRace = await gameViewForUser(db, duel.view.id, caller);
+        const aState = afterRace?.state as unknown as Duel | undefined;
+        check(
+          !!aState && aState.hands[hâkem].length === 3 && aState.stockSize === 40,
+          "…and the table afterwards holds exactly ONE kept card and a stock two thinner — one cycle, no double-spend"
+        );
+      }
     }
 
     /* ── three ways a four-seat / dealt game breaks infrastructure ─────────
@@ -16915,12 +17170,16 @@ async function main() {
         "a four-player table seats four people, one to a chair"
       );
       await respondToGame(db, table.view.id, pb.id, "accept");
-      // Seat 2 concedes. Seat 0 is their PARTNER, so the win must not go there.
+      // Seat 2 concedes. The win must go to the other SIDE — decided by the
+      // match's ACTUAL teams (the stored team0), not by seat parity, since the
+      // second Ace can make seat 0 a NEIGHBOUR-partner or a stranger.
       const conceded = await resignGame(db, table.view.id, pc.id);
       if (!conceded.ok) throw new Error("harness: four-player resign refused");
       const winnerSeat = conceded.view.winnerSeat;
+      const concededState = conceded.view.state as unknown as ReturnType<typeof hokm.initialState>;
+      const sideOfResign = (seat: number) => hokm.sideOf!(concededState, seat as 0 | 1 | 2 | 3);
       check(
-        winnerSeat !== null && winnerSeat % 2 === 1,
+        winnerSeat !== null && sideOfResign(winnerSeat) !== sideOfResign(2),
         "conceding a partnership game pays the win to the other SIDE — not to the partner, who is the context's 'other player'",
         `winner seat ${winnerSeat}`
       );
@@ -16929,12 +17188,40 @@ async function main() {
         "…and the envelope still says resign, a word no rules module owns"
       );
       const again = await rematchGame(db, table.view.id, pa.id);
+      const rematchId = again.ok ? again.view.id : null;
       check(again.ok === true, "a four-seat table can be rematched at all");
       if (again.ok) {
         check(
           again.view.players.length === 4 &&
             [...again.view.players.map((p) => p.seat)].sort().join() === "0,1,2,3",
           "…and the rematch ROTATES the seats instead of swapping 0 and 1, which sent three players to one chair"
+        );
+      }
+
+      // ── the hub list: a four-seat game is ONE row, not one per opponent ─
+      // The opponent join fans a party game out to (seats-1) rows; the list
+      // must collapse them, and the winner must be the seat the fan-out named
+      // (the old mapping called any non-joined-opponent winner a win for you).
+      const history = await listGameHistory(db, pa.id, { limit: 50 });
+      const tableRows = history.filter((g) => g.id === table.view.id);
+      check(
+        tableRows.length === 1,
+        "a finished four-seat table is ONE hub row, not one per opponent (the join fan-out is collapsed)"
+      );
+      if (tableRows.length === 1) {
+        const row = tableRows[0];
+        const st = conceded.view.state as unknown as ReturnType<typeof hokm.initialState>;
+        const winnerIsOtherSide =
+          row.winnerSeat !== null && hokm.sideOf!(st, row.winnerSeat as 0 | 1 | 2 | 3) !== hokm.sideOf!(st, 2);
+        check(
+          row.winnerSeat !== null && winnerIsOtherSide && row.winnerSeat !== 2,
+          "…and its winner is the conceding side's OPPONENT, resolved through the fan-out — not a phantom win for the list's owner",
+          `winner seat ${row.winnerSeat}`
+        );
+        const liveMine = await listMyGames(db, pa.id);
+        check(
+          rematchId !== null && liveMine.filter((g) => g.id === rematchId).length === 1,
+          "a LIVE four-seat table (the rematch) is also one row, not three"
         );
       }
     }

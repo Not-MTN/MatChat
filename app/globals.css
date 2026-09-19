@@ -1725,101 +1725,1484 @@ body.day-mode .music-card-glow::before {
 }
 
 /* ── Hokm table ─────────────────────────────────────────────────────────────
-   The board uses its own visual language: deep indigo felt, ivory cards and a
-   warm gold turn signal. Cards deliberately have real depth and a large touch
-   target, while the table remains compact enough for an in-chat card surface. */
+   The board has its own visual language: a midnight-casino room — deep indigo
+   shell, teal felt with a cloth weave, ivory cards with real paper, and warm
+   gold for everything the server says is alive (your turn, the hâkem, the
+   score that is yours, the trump). The palette is fixed; the state moves.
+
+   Motion obeys the house rules of this sheet: every animation RESTS in its
+   final state (the base style is the finished picture, keyframes only supply
+   where it starts, fill-mode backwards), so a render that runs no animation
+   still paints a correct table. And it is all composited — transform and
+   opacity only, nothing that reflows. The global prefers-reduced-motion block
+   collapses it; the local block below does the same per class, because this
+   is a dense screen and a phone playing a 13-hand match should spend its
+   frames on the felt, not on the trim. */
 .hokm-shell {
   --hokm-ink: #f6f3ea;
   --hokm-gold: #f5c86a;
+  --hokm-gold-deep: #c99a3f;
+  --hokm-jade: #7de3d0;
+  --hokm-felt-1: #1e5563;
+  --hokm-felt-2: #144250;
+  --hokm-felt-3: #0d2e3b;
   position: relative;
   isolation: isolate;
-  width: min(100%, 760px);
+  width: min(100%, 780px);
   margin-inline: auto;
   overflow: hidden;
-  border: 1px solid rgba(255,255,255,.12);
+  border: 1px solid rgba(245, 200, 106, 0.18);
   border-radius: 28px;
-  background: linear-gradient(145deg, #121833 0%, #0b1024 54%, #11182f 100%);
-  box-shadow: 0 24px 70px -30px rgba(0,0,0,.8), inset 0 1px rgba(255,255,255,.08);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent 90px),
+    linear-gradient(145deg, #131a38 0%, #0b1024 54%, #101730 100%);
+  box-shadow:
+    0 30px 80px -30px rgba(0, 0, 0, 0.85),
+    inset 0 1px rgba(255, 255, 255, 0.09);
   color: var(--hokm-ink);
 }
-.hokm-shell-card { border-radius: 20px; }
-.hokm-aurora { position:absolute; inset:-35%; z-index:-1; opacity:.28; background: radial-gradient(circle at 20% 20%, #4f46e5, transparent 32%), radial-gradient(circle at 80% 80%, #0e7490, transparent 30%); filter: blur(30px); pointer-events:none; animation: hokmAurora 12s ease-in-out infinite alternate; }
-@keyframes hokmAurora { from { transform: translate3d(-2%, -1%, 0) scale(1); } to { transform: translate3d(3%, 2%, 0) scale(1.08); } }
-.hokm-header { position:relative; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:18px 20px 12px; }
-.hokm-logo { display:grid; width:38px; height:38px; place-items:center; border:1px solid rgba(245,200,106,.35); border-radius:12px; background:linear-gradient(145deg, rgba(245,200,106,.22), rgba(255,255,255,.04)); color:var(--hokm-gold); font-size:23px; box-shadow:0 8px 20px -12px #f5c86a; }
-.hokm-kicker { margin:0; color:rgba(255,255,255,.45); font-size:9px; font-weight:800; letter-spacing:.16em; text-transform:uppercase; }
-.hokm-title { margin:1px 0 0; font-family:Georgia,serif; font-size:24px; font-weight:700; letter-spacing:-.03em; }
-.hokm-scoreboard { display:flex; align-items:center; gap:8px; color:rgba(255,255,255,.52); font-size:11px; font-weight:700; }
-.hokm-scoreboard b { display:inline-grid; min-width:25px; height:25px; margin-left:4px; place-items:center; border-radius:8px; background:rgba(255,255,255,.08); color:white; font-size:13px; }
-.hokm-score-active { color:var(--hokm-gold); }.hokm-score-active b { background:rgba(245,200,106,.18); color:var(--hokm-gold); }.hokm-score-divider { opacity:.35; }
-.hokm-table { position:relative; display:grid; min-height:330px; margin:0 16px; overflow:hidden; border:1px solid rgba(255,255,255,.12); border-radius:24px; background:radial-gradient(ellipse at center, #1f4b55 0%, #143b45 48%, #102b3a 100%); box-shadow:inset 0 0 55px rgba(0,0,0,.28), inset 0 1px rgba(255,255,255,.1); }
-.hokm-table:before { content:""; position:absolute; inset:11px; border:1px solid rgba(255,255,255,.08); border-radius:18px; pointer-events:none; }
-.hokm-table-glow { position:absolute; left:50%; top:50%; width:210px; height:170px; transform:translate(-50%,-50%); border-radius:50%; background:rgba(73,190,175,.1); filter:blur(25px); }
-.hokm-player { position:absolute; z-index:2; display:flex; align-items:center; gap:7px; max-width:145px; padding:6px 9px 6px 6px; border:1px solid rgba(255,255,255,.09); border-radius:13px; background:rgba(4,13,27,.48); color:rgba(255,255,255,.75); font-size:11px; backdrop-filter:blur(10px); transition:all .3s ease; }
+.hokm-shell-card {
+  border-radius: 20px;
+}
+.hokm-aurora {
+  position: absolute;
+  inset: -35%;
+  z-index: -1;
+  opacity: 0.24;
+  background:
+    radial-gradient(circle at 18% 18%, #4f46e5, transparent 32%),
+    radial-gradient(circle at 82% 82%, #0e7490, transparent 30%),
+    radial-gradient(circle at 70% 20%, rgba(245, 200, 106, 0.35), transparent 26%);
+  filter: blur(34px);
+  pointer-events: none;
+  animation: hokmAurora 14s ease-in-out infinite alternate;
+}
+@keyframes hokmAurora {
+  from {
+    transform: translate3d(-2%, -1%, 0) scale(1);
+  }
+  to {
+    transform: translate3d(3%, 2%, 0) scale(1.08);
+  }
+}
+
+/* ── the header: the game's name on one side, the match's score on the other ─ */
+.hokm-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 12px;
+}
+.hokm-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.hokm-logo {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  place-items: center;
+  border: 1px solid rgba(245, 200, 106, 0.4);
+  border-radius: 13px;
+  background:
+    radial-gradient(circle at 30% 25%, rgba(245, 200, 106, 0.3), transparent 65%),
+    linear-gradient(145deg, rgba(245, 200, 106, 0.22), rgba(255, 255, 255, 0.03));
+  color: var(--hokm-gold);
+  font-size: 24px;
+  box-shadow:
+    0 10px 24px -12px rgba(245, 200, 106, 0.7),
+    inset 0 1px rgba(255, 255, 255, 0.25);
+}
+.hokm-kicker {
+  margin: 0;
+  color: rgba(246, 243, 234, 0.5);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+.hokm-title {
+  margin: 1px 0 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #fff;
+}
+.hokm-scoreboard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: rgba(246, 243, 234, 0.55);
+  font-size: 11px;
+  font-weight: 700;
+}
+.hokm-score-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.035);
+}
+.hokm-score-side small {
+  max-width: 64px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(246, 243, 234, 0.55);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.hokm-score-side b {
+  font-family: Georgia, serif;
+  font-size: 17px;
+  color: #fff;
+}
+.hokm-score-divider {
+  opacity: 0.4;
+  font-size: 15px;
+}
+.hokm-score-goal {
+  color: rgba(246, 243, 234, 0.34);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+/* The side to move, and the side ahead, glow. */
+.hokm-score-active {
+  border-color: rgba(245, 200, 106, 0.5);
+  background: rgba(245, 200, 106, 0.09);
+  box-shadow: 0 0 22px -10px rgba(245, 200, 106, 0.8);
+}
+.hokm-score-active small {
+  color: var(--hokm-gold);
+}
+.hokm-score-active b {
+  color: var(--hokm-gold);
+}
+
+/* Seven points to win: a row of diamonds that fills as the score climbs. */
+.hokm-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.hokm-pips i {
+  width: 5px;
+  height: 5px;
+  border-radius: 1.5px;
+  background: rgba(255, 255, 255, 0.14);
+  transform: rotate(45deg) scale(0.82);
+  transition:
+    transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.3s ease,
+    box-shadow 0.3s ease;
+}
+.hokm-pip-on {
+  transform: rotate(45deg) scale(1);
+}
+.hokm-pips-team0 .hokm-pip-on {
+  background: var(--hokm-gold);
+  box-shadow: 0 0 6px rgba(245, 200, 106, 0.8);
+}
+.hokm-pips-team1 .hokm-pip-on {
+  background: var(--hokm-jade);
+  box-shadow: 0 0 6px rgba(125, 227, 208, 0.7);
+}
+
+/* ── the felt ──────────────────────────────────────────────────────────────── */
+.hokm-table {
+  position: relative;
+  display: grid;
+  min-height: 344px;
+  margin: 0 16px;
+  overflow: hidden;
+  border: 1px solid rgba(245, 200, 106, 0.16);
+  border-radius: 24px;
+  background:
+    radial-gradient(ellipse 95% 75% at 50% 30%, rgba(125, 227, 208, 0.09), transparent 62%),
+    radial-gradient(ellipse at center, var(--hokm-felt-1) 0%, var(--hokm-felt-2) 52%, var(--hokm-felt-3) 100%);
+  box-shadow:
+    inset 0 0 60px rgba(0, 0, 0, 0.38),
+    inset 0 1px rgba(255, 255, 255, 0.12);
+}
+/* The cloth weave: two crossed hairlines at 1.5% white. Decoration — it costs
+   a background layer, not a paint pass of its own. */
+.hokm-table:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.016) 0 2px, transparent 2px 4px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.016) 0 2px, transparent 2px 4px);
+}
+/* The inlay: a gold hairline a hand's width in from the rail. */
+.hokm-table:before {
+  content: "";
+  position: absolute;
+  inset: 11px;
+  border: 1px solid rgba(245, 200, 106, 0.16);
+  border-radius: 17px;
+  pointer-events: none;
+}
+.hokm-table-glow {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 240px;
+  height: 190px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: rgba(125, 227, 208, 0.09);
+  filter: blur(28px);
+}
+/* The medallion: the quiet centre the trick cards gather around. */
+.hokm-table-medallion {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 168px;
+  height: 168px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid rgba(245, 200, 106, 0.2);
+  box-shadow:
+    inset 0 0 0 5px rgba(13, 46, 59, 0.5),
+    inset 0 0 0 6px rgba(245, 200, 106, 0.1);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+/* ── the four (or two) chairs ──────────────────────────────────────────────── */
+.hokm-player {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 152px;
+  padding: 6px 10px 6px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  background: rgba(4, 13, 27, 0.55);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11px;
+  backdrop-filter: blur(10px);
+  transition:
+    border-color 0.25s ease,
+    background 0.25s ease,
+    box-shadow 0.25s ease;
+}
 /* Seats are placed by SCREEN position, not by seat number: the viewer is
    always at the bottom and the deal runs anticlockwise, so the next to act is
    on their right. components/games/HokmBoard.tsx computes the mapping. */
-.hokm-place-top { top:18px; left:50%; transform:translateX(-50%); }.hokm-place-right { top:50%; right:13px; transform:translateY(-50%); }.hokm-place-bottom { bottom:18px; left:50%; transform:translateX(-50%); }.hokm-place-left { top:50%; left:13px; transform:translateY(-50%); }
-.hokm-seat-meta { display:flex; align-items:center; gap:4px; margin-inline-start:auto; }.hokm-role { display:grid; width:17px; height:17px; place-items:center; border-radius:6px; font-size:10px; }.hokm-role-hakem { background:rgba(245,200,106,.2); color:var(--hokm-gold); }.hokm-role-dealer { background:rgba(255,255,255,.12); color:rgba(255,255,255,.7); }.hokm-count { display:grid; min-width:19px; height:17px; place-items:center; border-radius:6px; background:rgba(255,255,255,.1); color:rgba(255,255,255,.85); font-size:9.5px; font-weight:800; }
-.hokm-player-active { border-color:rgba(245,200,106,.72); background:rgba(245,200,106,.14); color:white; box-shadow:0 0 0 3px rgba(245,200,106,.08), 0 0 26px -8px #f5c86a; }
-.hokm-player-active .hokm-avatar { background:var(--hokm-gold); color:#172039; }.hokm-avatar { display:grid; width:27px; height:27px; flex:none; place-items:center; border-radius:9px; background:rgba(255,255,255,.14); color:white; font-size:11px; font-weight:800; }.hokm-player small { color:rgba(255,255,255,.45); font-size:9px; }
-.hokm-trick-area { position:absolute; inset:78px 70px; display:flex; flex-direction:column; align-items:center; justify-content:center; }
-.hokm-trick-label { color:rgba(255,255,255,.4); font-size:10px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }.hokm-trick-cards { display:flex; min-height:100px; align-items:center; justify-content:center; gap:5px; margin-top:7px; }.hokm-trick-card { display:flex; flex-direction:column; align-items:center; gap:3px; color:rgba(255,255,255,.45); font-size:8px; animation:hokmDeal .4s cubic-bezier(.22,1.4,.36,1) both; }.hokm-trick-card:nth-child(2){animation-delay:.06s}.hokm-trick-card:nth-child(3){animation-delay:.12s}.hokm-trick-card:nth-child(4){animation-delay:.18s}.hokm-empty-trick { max-width:210px; color:rgba(255,255,255,.28); font-size:11px; text-align:center; }
-@keyframes hokmDeal { from { opacity:0; transform:translateY(13px) rotate(-4deg) scale(.85); } to { opacity:1; transform:none; } }
-.hokm-card { position:relative; display:grid; width:53px; height:76px; flex:none; place-items:center; overflow:hidden; border:1px solid #cdd1d8; border-radius:9px; background:linear-gradient(135deg,#fffefa,#e9ecf0); color:#172033; box-shadow:0 7px 12px -7px rgba(0,0,0,.8), inset 0 0 0 1px rgba(255,255,255,.9); transition:transform .22s cubic-bezier(.22,1.4,.36,1), box-shadow .22s, filter .22s; }.hokm-card:hover { z-index:3; transform:translateY(-13px) rotate(-1deg) scale(1.05); box-shadow:0 18px 22px -10px rgba(0,0,0,.72), 0 0 0 2px rgba(245,200,106,.5); }.hokm-card:focus-visible { outline:3px solid var(--hokm-gold); outline-offset:3px; }.hokm-card-red { color:#bf3044; }.hokm-card-disabled { cursor:not-allowed; filter:saturate(.55) opacity(.42); transform:none!important; box-shadow:none; }.hokm-card-small { width:45px; height:64px; border-radius:8px; box-shadow:0 5px 10px -6px rgba(0,0,0,.8); }.hokm-card-corner { position:absolute; top:5px; left:6px; display:flex; flex-direction:column; align-items:center; font-size:11px; line-height:11px; }.hokm-card-corner i { font-style:normal; font-size:10px; }.hokm-card-corner-bottom { top:auto; right:6px; bottom:5px; left:auto; transform:rotate(180deg); }.hokm-card-center { font-size:24px; opacity:.9; }.hokm-card-small .hokm-card-center { font-size:20px; }.hokm-card-small .hokm-card-corner { font-size:9px; line-height:9px; }
-.hokm-status { display:flex; min-height:39px; align-items:center; gap:8px; margin:12px 16px 0; padding:9px 12px; border:1px solid rgba(255,255,255,.08); border-radius:12px; background:rgba(255,255,255,.045); color:rgba(255,255,255,.65); font-size:11px; }.hokm-status-live { border-color:rgba(245,200,106,.28); color:#fff; }.hokm-status-dot { width:7px; height:7px; flex:none; border-radius:99px; background:#78839b; }.hokm-status-live .hokm-status-dot { background:#6ee7b7; box-shadow:0 0 0 4px rgba(110,231,183,.12); animation:hokmPulse 1.7s ease-in-out infinite; }@keyframes hokmPulse { 50% { opacity:.4; transform:scale(.75); } }.hokm-trump-pill { display:inline-flex; align-items:center; gap:4px; margin-left:3px; padding:3px 7px; border-radius:999px; background:rgba(255,255,255,.08); font-size:10px; }
-.hokm-hand-panel { padding:13px 16px 8px; }.hokm-hand-heading { display:flex; justify-content:space-between; margin-bottom:7px; color:rgba(255,255,255,.58); font-size:10px; font-weight:700; }.hokm-hand-heading b { margin-left:3px; color:white; }.hokm-hand { display:flex; min-height:88px; align-items:flex-end; justify-content:center; gap:3px; overflow-x:auto; padding:8px 4px 12px; scrollbar-width:none; }.hokm-hand::-webkit-scrollbar { display:none; }.hokm-empty-hand { align-self:center; color:rgba(255,255,255,.35); font-size:11px; }
-.hokm-trump-picker { margin:13px 16px 8px; padding:15px; border:1px solid rgba(245,200,106,.25); border-radius:16px; background:linear-gradient(135deg,rgba(245,200,106,.1),rgba(255,255,255,.04)); text-align:center; }.hokm-picker-title { margin:0; color:white; font-family:Georgia,serif; font-size:17px; }.hokm-picker-copy { margin:3px 0 13px; color:rgba(255,255,255,.5); font-size:11px; }.hokm-suit-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }.hokm-suit-button { display:flex; min-height:65px; flex-direction:column; align-items:center; justify-content:center; border:1px solid rgba(255,255,255,.12); border-radius:12px; background:rgba(255,255,255,.08); color:white; font-size:28px; transition:all .2s ease; }.hokm-suit-button:hover,.hokm-suit-button:focus-visible { transform:translateY(-3px); border-color:var(--hokm-gold); background:rgba(245,200,106,.18); box-shadow:0 10px 20px -12px #f5c86a; outline:none; }.hokm-suit-button small { margin-top:1px; color:rgba(255,255,255,.45); font-size:9px; }.hokm-suit-red { color:#fb7185; }
-.hokm-last-result { display:flex; align-items:center; justify-content:center; gap:6px; padding:7px 16px 4px; color:rgba(255,255,255,.38); font-size:10px; }.hokm-last-result b { color:rgba(255,255,255,.8); }.hokm-footer { display:flex; justify-content:center; gap:14px; padding:10px 16px 14px; color:rgba(255,255,255,.3); font-size:9px; }.hokm-footer span+span:before { content:"•"; margin-right:14px; color:rgba(255,255,255,.18); }
-@media (max-width:520px) { .hokm-header { padding:14px 14px 10px; }.hokm-table { min-height:300px; margin-inline:10px; }.hokm-player { font-size:10px; }.hokm-place-right { right:6px; }.hokm-place-left { left:6px; }.hokm-trick-area { inset-inline:48px; }.hokm-card { width:47px; height:70px; }.hokm-hand { justify-content:flex-start; }.hokm-footer { gap:8px; }.hokm-footer span+span:before { margin-right:8px; } }
-@media (prefers-reduced-motion: reduce) { .hokm-aurora,.hokm-status-live .hokm-status-dot,.hokm-trick-card { animation:none; }.hokm-card { transition:none; } }
+.hokm-place-top {
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.hokm-place-right {
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+}
+.hokm-place-bottom {
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.hokm-place-left {
+  top: 50%;
+  left: 12px;
+  transform: translateY(-50%);
+}
+/* Teams are the match's own fact (the second Ace named the partner): team A
+   wears gold, team B wears jade. The duel wears neither. */
+.hokm-team-0 .hokm-avatar {
+  background: linear-gradient(145deg, rgba(245, 200, 106, 0.4), rgba(245, 200, 106, 0.14));
+  border-color: rgba(245, 200, 106, 0.55);
+}
+.hokm-team-1 .hokm-avatar {
+  background: linear-gradient(145deg, rgba(125, 227, 208, 0.38), rgba(125, 227, 208, 0.12));
+  border-color: rgba(125, 227, 208, 0.5);
+}
+.hokm-team-0 {
+  border-color: rgba(245, 200, 106, 0.22);
+}
+.hokm-team-1 {
+  border-color: rgba(125, 227, 208, 0.2);
+}
+.hokm-player-name {
+  min-width: 0;
+}
+.hokm-player-title {
+  display: block;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+.hokm-player-sub {
+  display: block;
+  color: rgba(255, 255, 255, 0.48);
+  font-size: 9px;
+  font-weight: 600;
+}
+.hokm-avatar {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.13);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+}
+.hokm-seat-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+.hokm-role {
+  display: grid;
+  width: 17px;
+  height: 17px;
+  place-items: center;
+  border-radius: 6px;
+  font-size: 10px;
+}
+.hokm-role-hakem {
+  background: rgba(245, 200, 106, 0.22);
+  color: var(--hokm-gold);
+  box-shadow: 0 0 10px -2px rgba(245, 200, 106, 0.7);
+}
+.hokm-role-dealer {
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.7);
+}
+.hokm-count {
+  display: grid;
+  min-width: 20px;
+  height: 18px;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 9.5px;
+  font-weight: 800;
+}
+/* The turn: a gold ring that breathes, and the avatar lights up. */
+.hokm-player-active {
+  border-color: rgba(245, 200, 106, 0.75);
+  background: rgba(245, 200, 106, 0.13);
+  color: #fff;
+  animation: hokmTurnRing 1.9s ease-in-out infinite;
+}
+.hokm-player-active .hokm-avatar {
+  background: linear-gradient(145deg, #ffd98c, #e8ae45);
+  border-color: #ffe4ad;
+  color: #241a05;
+}
+@keyframes hokmTurnRing {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 3px rgba(245, 200, 106, 0.09),
+      0 0 22px -6px rgba(245, 200, 106, 0.75);
+  }
+  50% {
+    box-shadow:
+      0 0 0 5px rgba(245, 200, 106, 0.05),
+      0 0 30px -4px rgba(245, 200, 106, 0.95);
+  }
+}
 
-/* Hokm's “table comes alive” layer. These effects are intentionally short and
-   composited (opacity/transform only), so the board stays smooth on phones. */
-.hokm-score-goal { display:inline-block; margin-inline-start:4px; color:rgba(255,255,255,.28); font-size:9px; font-weight:500; }
-.hokm-event-toast { position:absolute; z-index:6; top:50%; left:50%; transform:translate(-50%,-50%); padding:9px 14px; border:1px solid rgba(245,200,106,.45); border-radius:999px; background:rgba(10,17,39,.88); color:#fce7a5; font-size:12px; font-weight:800; white-space:nowrap; box-shadow:0 10px 35px -12px #000, 0 0 24px -8px #f5c86a; animation:hokmToast 1.8s ease both; pointer-events:none; }
-@keyframes hokmToast { 0% { opacity:0; transform:translate(-50%,-35%) scale(.82); } 14%,78% { opacity:1; transform:translate(-50%,-50%) scale(1); } 100% { opacity:0; transform:translate(-50%,-64%) scale(.96); } }
-.hokm-result-overlay { position:absolute; z-index:8; inset:34px; display:flex; flex-direction:column; align-items:center; justify-content:center; border:1px solid rgba(245,200,106,.5); border-radius:22px; background:linear-gradient(145deg,rgba(16,26,62,.94),rgba(8,18,36,.96)); box-shadow:0 20px 60px -22px #000, inset 0 1px rgba(255,255,255,.1); text-align:center; animation:hokmResultIn .55s cubic-bezier(.22,1.35,.36,1) both; backdrop-filter:blur(8px); }
-.hokm-result-medal { display:grid; width:56px; height:56px; place-items:center; border:1px solid rgba(245,200,106,.5); border-radius:18px; background:rgba(245,200,106,.15); color:#f5c86a; font-size:30px; box-shadow:0 0 34px -10px #f5c86a; animation:hokmMedal 1.8s ease-in-out infinite; }
-.hokm-result-eyebrow { margin:13px 0 1px; color:#f5c86a; font-size:10px; font-weight:800; letter-spacing:.18em; text-transform:uppercase; }.hokm-result-overlay h3 { margin:0; color:white; font-family:Georgia,serif; font-size:24px; }.hokm-result-overlay p:last-child { margin:5px 0 0; color:rgba(255,255,255,.55); font-size:12px; }
-@keyframes hokmResultIn { from { opacity:0; transform:scale(.9); } to { opacity:1; transform:scale(1); } } @keyframes hokmMedal { 50% { transform:translateY(-4px) rotate(3deg); } }
-.hokm-hand .hokm-card:nth-child(2n) { transform:rotate(-1deg); }.hokm-hand .hokm-card:nth-child(3n) { transform:rotate(1.2deg); }.hokm-hand .hokm-card:nth-child(4n) { transform:rotate(-1.8deg); }.hokm-hand .hokm-card:hover { transform:translateY(-13px) rotate(0) scale(1.05); }
-.hokm-trick-card .hokm-card { animation:hokmCardLand .38s cubic-bezier(.22,1.4,.36,1) both; }.hokm-trick-card:nth-child(2) .hokm-card { animation-delay:.06s; }.hokm-trick-card:nth-child(3) .hokm-card { animation-delay:.12s; }.hokm-trick-card:nth-child(4) .hokm-card { animation-delay:.18s; }
-@keyframes hokmCardLand { from { opacity:0; transform:translateY(-18px) rotate(8deg) scale(.75); } to { opacity:1; transform:none; } }
-@media (prefers-reduced-motion: reduce) { .hokm-event-toast,.hokm-result-overlay,.hokm-result-medal,.hokm-trick-card,.hokm-trick-card .hokm-card { animation:none; } }
+/* ── the trick on the table ────────────────────────────────────────────────── */
+.hokm-trick-area {
+  position: absolute;
+  inset: 84px 78px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.hokm-trick-label {
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.hokm-trick-cards {
+  display: flex;
+  min-height: 104px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 8px;
+}
+.hokm-trick-grid {
+  display: grid;
+  width: min(100%, 252px);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-areas:
+    "top top top"
+    "left center right"
+    "bottom bottom bottom";
+  align-items: center;
+  justify-items: center;
+  gap: 4px;
+}
+.hokm-trick-grid[data-seats="2"] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "top"
+    "bottom";
+}
+.hokm-trick-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  color: rgba(255, 255, 255, 0.45);
+  font-size: 8px;
+  font-weight: 700;
+  animation: hokmDeal 0.42s cubic-bezier(0.22, 1.4, 0.36, 1) both;
+}
+.hokm-trick-card:nth-child(2) {
+  animation-delay: 0.06s;
+}
+.hokm-trick-card:nth-child(3) {
+  animation-delay: 0.12s;
+}
+.hokm-trick-card:nth-child(4) {
+  animation-delay: 0.18s;
+}
+@keyframes hokmDeal {
+  from {
+    opacity: 0;
+    transform: translateY(14px) rotate(-4deg) scale(0.85);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.hokm-trick-owner {
+  max-width: 74px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hokm-empty-trick {
+  max-width: 220px;
+  color: rgba(255, 255, 255, 0.3);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: center;
+  grid-area: 1 / 1 / -1 / -1;
+}
 
-/* ── Hokm: the two-player table, and the phases the four-player game lacks ──
-   Card backs, the stock, the discard, and the draw decision. All of it is
-   composited (transform/opacity) and all of it collapses under the global
-   prefers-reduced-motion rule. */
-.hokm-card-back { display:grid; width:45px; height:64px; flex:none; place-items:center; border:1px solid #31406b; border-radius:8px; background:repeating-linear-gradient(45deg,#243357,#243357 5px,#1c2947 5px,#1c2947 10px); color:rgba(255,255,255,.32); font-size:21px; box-shadow:0 5px 10px -6px rgba(0,0,0,.8); }
-.hokm-hand-fanned { gap:0; }.hokm-hand-fanned .hokm-card-back+.hokm-card-back { margin-inline-start:-22px; }
+/* The new-hand toast: it mounts when the table is bare, plays its keyframe
+   once, and rests INVISIBLE — the base opacity is 0, so a browser that runs
+   no animation simply never shows it. No timer, no effect, no cleanup. */
+.hokm-event-toast {
+  position: absolute;
+  z-index: 6;
+  top: 15%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border: 1px solid rgba(245, 200, 106, 0.5);
+  border-radius: 999px;
+  background: rgba(10, 17, 39, 0.88);
+  color: #fce7a5;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow:
+    0 12px 38px -12px #000,
+    0 0 26px -8px rgba(245, 200, 106, 0.9);
+  animation: hokmToast 2.4s ease both;
+}
+@keyframes hokmToast {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(10px) scale(0.86);
+  }
+  14%,
+  76% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-12px) scale(0.97);
+  }
+}
 
-/* The trick, laid out the way the table is: one card per chair. */
-.hokm-trick-grid { display:grid; width:min(100%,250px); grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-areas:"top top top" "left center right" "bottom bottom bottom"; align-items:center; justify-items:center; gap:4px; margin-top:7px; }
-.hokm-trick-grid[data-seats="2"] { grid-template-columns:minmax(0,1fr); grid-template-areas:"top" "bottom"; }
-.hokm-trick-area-duel { inset:64px 90px; }
-.hokm-empty-trick { grid-area:1 / 1 / -1 / -1; }
-.hokm-stock { position:absolute; right:12px; bottom:10px; display:flex; flex-direction:column; align-items:center; gap:2px; color:rgba(255,255,255,.45); font-size:9px; font-weight:700; }.hokm-stock b { color:rgba(255,255,255,.9); }
+/* ── the cards themselves ──────────────────────────────────────────────────── */
+/* Real paper: a warm ivory that darkens toward the lower-right, a hairline
+   border that is darker than the face, an inner white ring, and a shadow that
+   says "there is a card under this one". */
+.hokm-card {
+  position: relative;
+  display: grid;
+  width: 52px;
+  height: 74px;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid #c9c4b4;
+  border-radius: 9px;
+  background:
+    linear-gradient(155deg, #fffefa 0%, #f7f4ea 55%, #e9e4d4 100%);
+  color: #232838;
+  box-shadow:
+    0 8px 14px -8px rgba(0, 0, 0, 0.85),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.9),
+    inset 0 -12px 18px -14px rgba(120, 100, 40, 0.35);
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1.4, 0.36, 1),
+    box-shadow 0.22s ease,
+    filter 0.22s ease;
+}
+.hokm-card-full {
+  width: 52px;
+  height: 74px;
+}
+.hokm-card-small {
+  width: 42px;
+  height: 60px;
+  border-radius: 8px;
+  box-shadow:
+    0 6px 10px -6px rgba(0, 0, 0, 0.85),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.9);
+}
+.hokm-card-mini {
+  width: 28px;
+  height: 40px;
+  border-radius: 5px;
+  box-shadow:
+    0 4px 7px -4px rgba(0, 0, 0, 0.8),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.9);
+}
+.hokm-card-red {
+  color: #c22f4d;
+}
+.hokm-card-black {
+  color: #232838;
+}
+.hokm-card-corner {
+  position: absolute;
+  top: 5px;
+  left: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 11px;
+}
+.hokm-card-corner i {
+  font-style: normal;
+  font-size: 10px;
+  line-height: 10px;
+}
+.hokm-card-corner-bottom {
+  top: auto;
+  right: 6px;
+  bottom: 5px;
+  left: auto;
+  transform: rotate(180deg);
+}
+.hokm-card-small .hokm-card-corner {
+  top: 4px;
+  left: 5px;
+  font-size: 9.5px;
+  line-height: 9px;
+}
+.hokm-card-small .hokm-card-corner i {
+  font-size: 8.5px;
+  line-height: 8.5px;
+}
+.hokm-card-mini .hokm-card-corner {
+  top: 3px;
+  left: 3.5px;
+  font-size: 8px;
+  line-height: 8px;
+}
+.hokm-card-mini .hokm-card-corner i {
+  display: none;
+}
+.hokm-card-mini .hokm-card-corner-bottom {
+  top: auto;
+  right: 3.5px;
+  bottom: 3px;
+  left: auto;
+}
+/* The pip: one big suit at the heart of the card. */
+.hokm-card-pip {
+  font-size: 26px;
+  opacity: 0.92;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+.hokm-card-small .hokm-card-pip {
+  font-size: 20px;
+}
+.hokm-card-mini .hokm-card-pip {
+  font-size: 13px;
+}
+/* A card you may touch lifts under the pointer, takes a gold ring, and rises
+   above its neighbours — the hand shows you what the server will accept. */
+.hokm-card:hover {
+  z-index: 4;
+  transform: translateY(-14px) rotate(-1.2deg) scale(1.06);
+  box-shadow:
+    0 20px 24px -12px rgba(0, 0, 0, 0.8),
+    0 0 0 2px rgba(245, 200, 106, 0.55),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.9);
+}
+.hokm-card:focus-visible {
+  outline: 3px solid var(--hokm-gold);
+  outline-offset: 3px;
+}
+.hokm-card-disabled {
+  cursor: not-allowed;
+  filter: saturate(0.5) opacity(0.4);
+  transform: none !important;
+  box-shadow: 0 4px 8px -6px rgba(0, 0, 0, 0.6);
+}
+.hokm-card-disabled:hover {
+  z-index: auto;
+}
+/* A chosen discard lifts higher and wears a double ring — "these three" at a
+   glance, even across the table. */
+.hokm-card-picked {
+  transform: translateY(-18px) scale(1.06);
+  box-shadow:
+    0 0 0 2px var(--hokm-gold),
+    0 0 0 5px rgba(245, 200, 106, 0.22),
+    0 20px 24px -12px rgba(0, 0, 0, 0.85);
+}
+/* The winning card of the last trick keeps its gold. */
+.hokm-card-winner {
+  box-shadow:
+    0 0 0 2px rgba(245, 200, 106, 0.7),
+    0 4px 8px -4px rgba(0, 0, 0, 0.8);
+}
+/* The card back: midnight blue with a woven field, a double gold inlay, and a
+   spade in a roundel — it says "a card, face down" without saying which. */
+.hokm-card-back {
+  position: relative;
+  display: grid;
+  width: 52px;
+  height: 74px;
+  flex: none;
+  place-items: center;
+  border: 1px solid #3d4c7e;
+  border-radius: 9px;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(245, 200, 106, 0.1), transparent 55%),
+    repeating-linear-gradient(45deg, #24335c 0 6px, #1b2749 6px 12px);
+  box-shadow:
+    0 6px 12px -7px rgba(0, 0, 0, 0.85),
+    inset 0 0 0 2px rgba(10, 16, 36, 0.9),
+    inset 0 0 0 3px rgba(245, 200, 106, 0.35);
+}
+.hokm-card-back-medal {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border: 1px solid rgba(245, 200, 106, 0.6);
+  border-radius: 50%;
+  background: rgba(12, 18, 40, 0.92);
+  color: var(--hokm-gold);
+  font-size: 13px;
+  box-shadow: 0 0 12px -3px rgba(245, 200, 106, 0.8);
+}
 
-/* A chosen card lifts and takes the gold ring, so "which three am I throwing
-   away" is answerable at a glance. */
-.hokm-card-picked { transform:translateY(-15px) scale(1.05); box-shadow:0 0 0 2px var(--hokm-gold), 0 18px 22px -10px rgba(0,0,0,.8); }
-.hokm-discard-panel .hokm-hand-heading { align-items:center; }
-.hokm-discard-confirm { padding:5px 11px; border:1px solid rgba(245,200,106,.35); border-radius:999px; background:rgba(245,200,106,.14); color:var(--hokm-gold); font-size:11px; font-weight:800; transition:all .2s ease; }.hokm-discard-confirm:disabled { border-color:rgba(255,255,255,.12); background:rgba(255,255,255,.06); color:rgba(255,255,255,.35); }
+/* ── the status strip ──────────────────────────────────────────────────────── */
+.hokm-status {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  gap: 9px;
+  margin: 12px 16px 0;
+  padding: 9px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(246, 243, 234, 0.66);
+  font-size: 11.5px;
+  font-weight: 600;
+  transition:
+    border-color 0.25s ease,
+    background 0.25s ease;
+}
+.hokm-status-live {
+  border-color: rgba(245, 200, 106, 0.32);
+  background: rgba(245, 200, 106, 0.06);
+  color: #fff;
+}
+.hokm-status-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 99px;
+  background: #78839b;
+}
+.hokm-status-live .hokm-status-dot {
+  background: #6ee7b7;
+  box-shadow: 0 0 0 4px rgba(110, 231, 183, 0.14);
+  animation: hokmPulse 1.7s ease-in-out infinite;
+}
+@keyframes hokmPulse {
+  50% {
+    opacity: 0.4;
+    transform: scale(0.72);
+  }
+}
+.hokm-status-text {
+  min-width: 0;
+}
+.hokm-trump-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-start: 4px;
+  padding: 3px 9px 3px 4px;
+  border: 1px solid rgba(245, 200, 106, 0.4);
+  border-radius: 999px;
+  background: rgba(245, 200, 106, 0.1);
+  color: rgba(246, 243, 234, 0.85);
+  font-size: 10px;
+  font-weight: 800;
+}
+.hokm-trump-pill i {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  border-radius: 6px;
+  font-style: normal;
+  font-size: 12px;
+}
+.hokm-trump-red {
+  background: rgba(194, 47, 77, 0.25);
+  color: #ff8ba3;
+}
+.hokm-trump-black {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+.hokm-tricks {
+  margin-inline-start: auto;
+  color: rgba(246, 243, 234, 0.42);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 
-/* The draw: one card on offer, two ways to answer, and what the last one cost. */
-.hokm-draw-panel { margin:13px 16px 8px; padding:15px; border:1px solid rgba(245,200,106,.25); border-radius:16px; background:linear-gradient(135deg,rgba(245,200,106,.1),rgba(255,255,255,.04)); }
-.hokm-draw-panel .hokm-picker-title { margin:0; color:white; font-family:Georgia,serif; font-size:17px; }
-.hokm-offer { display:flex; align-items:center; justify-content:center; gap:16px; margin-top:12px; }
-.hokm-draw-actions { display:flex; flex-direction:column; gap:8px; }
-.hokm-draw-take, .hokm-draw-pass { min-height:38px; padding:8px 14px; border-radius:11px; font-size:12.5px; font-weight:800; transition:all .2s ease; }.hokm-draw-take:disabled, .hokm-draw-pass:disabled { opacity:.4; }
-.hokm-draw-take { border:1px solid rgba(245,200,106,.4); background:rgba(245,200,106,.18); color:var(--hokm-gold); }.hokm-draw-take:hover:not(:disabled) { background:rgba(245,200,106,.3); }
-.hokm-draw-pass { border:1px solid rgba(255,255,255,.14); background:rgba(255,255,255,.06); color:rgba(255,255,255,.8); }.hokm-draw-pass:hover:not(:disabled) { background:rgba(255,255,255,.12); }
-.hokm-reveal { margin:12px 0 0; color:rgba(255,255,255,.45); font-size:11px; text-align:center; }.hokm-reveal b { color:rgba(255,255,255,.85); }
+/* ── the trump call ────────────────────────────────────────────────────────── */
+.hokm-trump-picker {
+  margin: 13px 16px 8px;
+  padding: 16px 16px 15px;
+  border: 1px solid rgba(245, 200, 106, 0.3);
+  border-radius: 18px;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(245, 200, 106, 0.14), transparent 65%),
+    linear-gradient(135deg, rgba(245, 200, 106, 0.09), rgba(255, 255, 255, 0.03));
+  text-align: center;
+  box-shadow: 0 14px 40px -22px rgba(245, 200, 106, 0.5);
+}
+.hokm-picker-title {
+  margin: 0;
+  color: #fff;
+  font-family: Georgia, serif;
+  font-size: 18px;
+  font-weight: 700;
+}
+.hokm-picker-copy {
+  margin: 4px 0 13px;
+  color: rgba(246, 243, 234, 0.52);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.hokm-suit-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 9px;
+}
+.hokm-suit-button {
+  display: flex;
+  min-height: 72px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.03));
+  color: #fff;
+  transition:
+    transform 0.18s cubic-bezier(0.22, 1.4, 0.36, 1),
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    background 0.18s ease;
+}
+.hokm-suit-glyph {
+  font-size: 32px;
+  line-height: 1;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+}
+.hokm-suit-button small {
+  color: rgba(246, 243, 234, 0.5);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.hokm-suit-red .hokm-suit-glyph {
+  color: #fb7185;
+}
+.hokm-suit-black .hokm-suit-glyph {
+  color: #f6f3ea;
+}
+.hokm-suit-button:hover,
+.hokm-suit-button:focus-visible {
+  transform: translateY(-4px);
+  border-color: var(--hokm-gold);
+  background: linear-gradient(180deg, rgba(245, 200, 106, 0.22), rgba(245, 200, 106, 0.08));
+  box-shadow:
+    0 12px 22px -12px rgba(245, 200, 106, 0.9),
+    inset 0 1px rgba(255, 255, 255, 0.2);
+  outline: none;
+}
 
-/* Finished hands, so a match has a history and a kot is remembered. */
-.hokm-handlog { display:flex; flex-wrap:wrap; gap:6px; padding:2px 16px 0; }
-.hokm-handlog-row { display:inline-flex; align-items:center; gap:5px; padding:4px 8px; border:1px solid rgba(255,255,255,.09); border-radius:999px; color:rgba(255,255,255,.5); font-size:10px; }.hokm-handlog-row b { color:rgba(255,255,255,.8); }.hokm-handlog-row i { font-style:normal; color:var(--hokm-gold); font-weight:800; }.hokm-handlog-row em { font-style:normal; color:#fca5a5; font-weight:800; }
-.hokm-kot { border-color:rgba(245,200,106,.4); background:rgba(245,200,106,.08); }
-@media (prefers-reduced-motion: reduce) { .hokm-card-picked, .hokm-trick-card { transition:none; animation:none; } }
+/* ── your hand ─────────────────────────────────────────────────────────────── */
+.hokm-hand-panel {
+  padding: 13px 16px 8px;
+}
+.hokm-hand-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+  color: rgba(246, 243, 234, 0.6);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.hokm-hand-heading b {
+  margin-inline-start: 4px;
+  color: #fff;
+  font-size: 12px;
+}
+.hokm-hand-hint {
+  color: rgba(246, 243, 234, 0.45);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.hokm-hand-hint-strong {
+  color: var(--hokm-gold);
+}
+.hokm-hand {
+  display: flex;
+  min-height: 92px;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  overflow-x: auto;
+  padding: 14px 6px 12px;
+  scrollbar-width: none;
+}
+.hokm-hand::-webkit-scrollbar {
+  display: none;
+}
+/* The slight scatter of a hand held in a real hand: every few cards tilt a
+   degree off the row. */
+.hokm-hand .hokm-card:nth-child(2n) {
+  transform: rotate(-1deg);
+}
+.hokm-hand .hokm-card:nth-child(3n) {
+  transform: rotate(1.1deg);
+}
+.hokm-hand .hokm-card:nth-child(5n) {
+  transform: rotate(-1.7deg);
+}
+.hokm-hand .hokm-card:hover {
+  transform: translateY(-14px) rotate(0) scale(1.06);
+}
+.hokm-empty-hand {
+  align-self: center;
+  color: rgba(246, 243, 234, 0.35);
+  font-size: 11px;
+}
+/* The face-down fan before trump: overlapping backs, like a card in a pocket. */
+.hokm-hand-fanned {
+  gap: 0;
+}
+.hokm-hand-fanned .hokm-card-back + .hokm-card-back {
+  margin-inline-start: -24px;
+}
+.hokm-hand-fanned .hokm-card-back:nth-child(2n) {
+  transform: rotate(1.6deg) translateY(2px);
+}
+.hokm-hand-fanned .hokm-card-back:nth-child(3n) {
+  transform: rotate(-1.4deg) translateY(1px);
+}
+
+/* ── the duel: stock, pile, and the draw ───────────────────────────────────── */
+/* The stock and the face-down pile, side by side in the corner of the felt —
+   the duel's two hidden masses, counted but never shown. */
+.hokm-stock {
+  position: absolute;
+  z-index: 3;
+  right: 12px;
+  bottom: 10px;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 7px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: rgba(4, 13, 27, 0.5);
+  backdrop-filter: blur(8px);
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 9px;
+  font-weight: 700;
+}
+.hokm-stock b,
+.hokm-pile b {
+  color: rgba(255, 255, 255, 0.95);
+  font-size: 10px;
+}
+.hokm-stock-stack,
+.hokm-pile-stack {
+  position: relative;
+  display: block;
+  width: 30px;
+  height: 43px;
+  flex: none;
+}
+.hokm-stock-stack i,
+.hokm-pile-stack i {
+  position: absolute;
+  inset: 0;
+  border: 1px solid #3d4c7e;
+  border-radius: 6px;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(245, 200, 106, 0.12), transparent 55%),
+    repeating-linear-gradient(45deg, #24335c 0 4px, #1b2749 4px 8px);
+  box-shadow:
+    0 3px 6px -3px rgba(0, 0, 0, 0.8),
+    inset 0 0 0 1.5px rgba(245, 200, 106, 0.3);
+}
+.hokm-stock-stack i:nth-child(1) {
+  transform: translate(3px, 3px);
+  opacity: 0.55;
+}
+.hokm-stock-stack i:nth-child(2) {
+  transform: translate(1.5px, 1.5px);
+  opacity: 0.8;
+}
+.hokm-pile-stack i:nth-child(1) {
+  transform: translate(2.5px, 2.5px);
+  opacity: 0.55;
+}
+.hokm-stock-label,
+.hokm-pile {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.hokm-trick-area-duel {
+  inset: 66px 92px;
+}
+
+/* The draw: one card on offer, two ways to answer, and what the last one cost.
+   The offer deals itself in from the felt — vertically, so the entrance does
+   not care which way the page reads. */
+.hokm-draw-panel {
+  margin: 13px 16px 8px;
+  padding: 15px 16px;
+  border: 1px solid rgba(245, 200, 106, 0.28);
+  border-radius: 18px;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(245, 200, 106, 0.12), transparent 60%),
+    linear-gradient(135deg, rgba(245, 200, 106, 0.08), rgba(255, 255, 255, 0.03));
+  box-shadow: 0 14px 40px -24px rgba(245, 200, 106, 0.6);
+}
+.hokm-draw-text {
+  text-align: center;
+}
+.hokm-draw-text .hokm-picker-title {
+  font-size: 17px;
+}
+.hokm-offer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  margin-top: 13px;
+}
+.hokm-offer-card {
+  animation: hokmOfferIn 0.4s cubic-bezier(0.22, 1.3, 0.36, 1) backwards;
+}
+@keyframes hokmOfferIn {
+  from {
+    opacity: 0;
+    transform: translateY(22px) rotate(3deg) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.hokm-draw-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.hokm-draw-take,
+.hokm-draw-pass {
+  min-height: 40px;
+  padding: 9px 16px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 800;
+  transition:
+    transform 0.18s cubic-bezier(0.22, 1.4, 0.36, 1),
+    background 0.18s ease,
+    box-shadow 0.18s ease;
+}
+.hokm-draw-take:disabled,
+.hokm-draw-pass:disabled {
+  opacity: 0.4;
+}
+.hokm-draw-take {
+  border: 1px solid rgba(245, 200, 106, 0.45);
+  background: linear-gradient(180deg, rgba(245, 200, 106, 0.26), rgba(245, 200, 106, 0.12));
+  color: var(--hokm-gold);
+  box-shadow: 0 10px 24px -14px rgba(245, 200, 106, 0.9);
+}
+.hokm-draw-take:hover:not(:disabled) {
+  background: linear-gradient(180deg, rgba(245, 200, 106, 0.36), rgba(245, 200, 106, 0.18));
+  transform: translateY(-2px);
+}
+.hokm-draw-pass {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.82);
+}
+.hokm-draw-pass:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  transform: translateY(-2px);
+}
+.hokm-reveal {
+  margin: 12px 0 0;
+  color: rgba(246, 243, 234, 0.5);
+  font-size: 11px;
+  text-align: center;
+}
+.hokm-reveal b {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+/* The discard panel re-styles the hand panel for its one job. */
+.hokm-discard-panel .hokm-hand-heading {
+  align-items: center;
+}
+.hokm-discard-note {
+  margin: 0 0 6px;
+  text-align: center;
+}
+.hokm-discard-confirm {
+  padding: 6px 13px;
+  border: 1px solid rgba(245, 200, 106, 0.4);
+  border-radius: 999px;
+  background: rgba(245, 200, 106, 0.16);
+  color: var(--hokm-gold);
+  font-size: 11px;
+  font-weight: 800;
+  transition:
+    transform 0.18s ease,
+    background 0.18s ease,
+    box-shadow 0.18s ease;
+}
+.hokm-discard-confirm:disabled {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.38);
+}
+.hokm-discard-confirm:hover:enabled {
+  background: rgba(245, 200, 106, 0.28);
+  transform: translateY(-1px);
+}
+
+/* ── between tricks: what just happened ────────────────────────────────────── */
+.hokm-last-result {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 16px 4px;
+  color: rgba(246, 243, 234, 0.42);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.hokm-last-label {
+  color: rgba(246, 243, 234, 0.4);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.hokm-last-cards {
+  display: inline-flex;
+  gap: 3px;
+}
+.hokm-last-result b {
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 11.5px;
+}
+.hokm-last-side {
+  color: rgba(246, 243, 234, 0.4);
+}
+
+/* Finished hands: a match has a history, and a kot is remembered. */
+.hokm-handlog {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 16px 0;
+}
+.hokm-handlog-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(246, 243, 234, 0.52);
+  font-size: 10px;
+  font-weight: 600;
+}
+.hokm-handlog-row b {
+  color: rgba(255, 255, 255, 0.82);
+}
+.hokm-handlog-row i {
+  font-style: normal;
+  color: var(--hokm-gold);
+  font-weight: 800;
+}
+.hokm-handlog-row em {
+  font-style: normal;
+  color: #fca5a5;
+  font-weight: 800;
+}
+.hokm-kot {
+  border-color: rgba(245, 200, 106, 0.45);
+  background: rgba(245, 200, 106, 0.09);
+  box-shadow: 0 0 14px -8px rgba(245, 200, 106, 0.9);
+}
+
+/* ── the verdict ───────────────────────────────────────────────────────────── */
+/* The match is over: the felt darkens, slow gold rays turn behind the card,
+   and the medal floats. The rays are a static conic gradient — the animation
+   is a rotation only, so it costs one composite and reads as light. */
+.hokm-result-overlay {
+  position: absolute;
+  z-index: 8;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 12, 28, 0.72);
+  backdrop-filter: blur(7px);
+  animation: hokmResultIn 0.5s ease backwards;
+}
+@keyframes hokmResultIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.hokm-result-rays {
+  position: absolute;
+  inset: -45%;
+  background: repeating-conic-gradient(
+    from 0deg,
+    rgba(245, 200, 106, 0.14) 0deg 9deg,
+    transparent 9deg 24deg
+  );
+  border-radius: 50%;
+  mask-image: radial-gradient(circle, black 0%, transparent 62%);
+  -webkit-mask-image: radial-gradient(circle, black 0%, transparent 62%);
+  animation: hokmRaysTurn 40s linear infinite;
+  pointer-events: none;
+}
+@keyframes hokmRaysTurn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.hokm-result-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 26px 34px 24px;
+  border: 1px solid rgba(245, 200, 106, 0.5);
+  border-radius: 24px;
+  background: linear-gradient(145deg, rgba(19, 29, 64, 0.96), rgba(9, 16, 34, 0.97));
+  box-shadow:
+    0 24px 70px -20px #000,
+    0 0 50px -18px rgba(245, 200, 106, 0.7),
+    inset 0 1px rgba(255, 255, 255, 0.12);
+  text-align: center;
+  animation: hokmCardRise 0.55s cubic-bezier(0.22, 1.35, 0.36, 1) 0.08s backwards;
+}
+@keyframes hokmCardRise {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.hokm-result-medal {
+  display: grid;
+  width: 58px;
+  height: 58px;
+  place-items: center;
+  border: 1px solid rgba(245, 200, 106, 0.55);
+  border-radius: 19px;
+  background:
+    radial-gradient(circle at 32% 28%, rgba(245, 200, 106, 0.4), transparent 62%),
+    rgba(245, 200, 106, 0.14);
+  color: #f5c86a;
+  font-size: 31px;
+  box-shadow:
+    0 0 38px -8px rgba(245, 200, 106, 0.9),
+    inset 0 1px rgba(255, 255, 255, 0.3);
+  animation: hokmMedal 2s ease-in-out infinite;
+}
+@keyframes hokmMedal {
+  50% {
+    transform: translateY(-4px) rotate(3deg);
+  }
+}
+.hokm-result-eyebrow {
+  margin: 14px 0 2px;
+  color: var(--hokm-gold);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+.hokm-result-overlay h3 {
+  margin: 0;
+  color: #fff;
+  font-family: Georgia, serif;
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.hokm-result-score {
+  margin: 6px 0 0;
+  color: rgba(246, 243, 234, 0.6);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.hokm-result-hand {
+  margin: 4px 0 0;
+  color: rgba(246, 243, 234, 0.45);
+  font-size: 11px;
+  font-weight: 600;
+}
+.hokm-result-hand em {
+  font-style: normal;
+  color: #fca5a5;
+  font-weight: 800;
+}
+
+/* ── the footer ────────────────────────────────────────────────────────────── */
+.hokm-footer {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  padding: 11px 16px 14px;
+  color: rgba(246, 243, 234, 0.32);
+  font-size: 9px;
+  font-weight: 600;
+}
+.hokm-footer span + span:before {
+  content: "•";
+  margin-inline-end: 14px;
+  color: rgba(246, 243, 234, 0.2);
+}
+
+/* ── the in-chat card size: everything the same, scaled to the bubble ──────── */
+.hokm-shell-card .hokm-table {
+  min-height: 292px;
+}
+.hokm-shell-card .hokm-card-full {
+  width: 46px;
+  height: 66px;
+}
+.hokm-shell-card .hokm-card-back {
+  width: 46px;
+  height: 66px;
+}
+.hokm-shell-card .hokm-title {
+  font-size: 21px;
+}
+.hokm-shell-card .hokm-hand {
+  min-height: 78px;
+}
+
+/* ── phones ────────────────────────────────────────────────────────────────── */
+@media (max-width: 520px) {
+  .hokm-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 14px 14px 10px;
+  }
+  .hokm-scoreboard {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .hokm-score-side small {
+    max-width: 44px;
+  }
+  .hokm-score-goal {
+    display: none;
+  }
+  .hokm-table {
+    min-height: 306px;
+    margin-inline: 10px;
+  }
+  .hokm-player {
+    max-width: 118px;
+    padding: 5px 8px 5px 6px;
+  }
+  .hokm-player-title {
+    max-width: 66px;
+  }
+  .hokm-avatar {
+    width: 24px;
+    height: 24px;
+    font-size: 10.5px;
+  }
+  .hokm-place-right {
+    right: 6px;
+  }
+  .hokm-place-left {
+    left: 6px;
+  }
+  .hokm-trick-area {
+    inset: 74px 46px;
+  }
+  .hokm-trick-area-duel {
+    inset: 66px 52px;
+  }
+  .hokm-card-full {
+    width: 46px;
+    height: 66px;
+  }
+  .hokm-card-back {
+    width: 46px;
+    height: 66px;
+  }
+  .hokm-card-small {
+    width: 38px;
+    height: 54px;
+  }
+  .hokm-hand {
+    justify-content: flex-start;
+  }
+  .hokm-suit-button {
+    min-height: 62px;
+  }
+  .hokm-suit-glyph {
+    font-size: 27px;
+  }
+  .hokm-offer {
+    flex-direction: column;
+    gap: 12px;
+  }
+  .hokm-draw-actions {
+    width: 100%;
+  }
+  .hokm-footer {
+    gap: 8px;
+  }
+  .hokm-footer span + span:before {
+    margin-inline-end: 8px;
+  }
+  .hokm-footer-extra {
+    display: none;
+  }
+}
+
+/* Reduced motion: the table still shows every card where it belongs, the
+   turn is still gold, and the toast simply never appears (its base opacity
+   is 0). Nothing here hides state — only the movement goes. */
+@media (prefers-reduced-motion: reduce) {
+  .hokm-aurora,
+  .hokm-status-live .hokm-status-dot,
+  .hokm-trick-card,
+  .hokm-event-toast,
+  .hokm-offer-card,
+  .hokm-result-overlay,
+  .hokm-result-rays,
+  .hokm-result-card,
+  .hokm-result-medal,
+  .hokm-player-active {
+    animation: none;
+  }
+  .hokm-card,
+  .hokm-pips i,
+  .hokm-suit-button,
+  .hokm-draw-take,
+  .hokm-draw-pass,
+  .hokm-discard-confirm {
+    transition: none;
+  }
+}

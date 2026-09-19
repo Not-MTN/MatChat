@@ -31,18 +31,19 @@ routes / one CAS everything else rides. See
 **Implemented:** Hokm (`hokm`, `hokm2`). Iran's national trick-taking game, in
 both its published forms, from one rules module and one board:
 
-- **Four players** (`hokm`) — two partnerships, seats 0+2 against 1+3. The hâkem
-  is chosen by flipping cards until an Ace shows, names trump from their first
-  five cards, and leads. The first team to seven tricks takes the hand: one
-  point, two for a **kot** (a clean 7–0 sweep by the hâkem's side), three for
-  **hâkem koti** (the same sweep against the hâkem). First to seven points wins.
-  A four-player match provisions a four-person group chat and four seats.
+- **Four players** (`hokm`) — the Ace flip names the hâkem and their partner,
+  and that pair plays as team A for the whole match. The hâkem is dealt five
+  cards, names trump from those five only, and leads. The first team to seven
+  tricks takes the hand: one point, two for a **kot** (a clean 7–0 sweep by the
+  hâkem's side), three for **hâkem koti** (the same sweep against the hâkem).
+  First to seven points wins. A four-player match provisions a four-person
+  group chat and four seats.
 - **Two players** (`hokm2`) — five cards each, the hâkem names trump, both
   discard (three and two), and the two alternate drawing from a 42-card stock:
   look at the top card and keep it, or throw it and take the next one
   compulsorily. Thirteen cards, thirteen tricks, the same kot scoring.
 
-See [Hokm](#hokm) for the rules as implemented, the three deliberate
+See [Hokm](#hokm) for the rules as implemented, the two deliberate
 adaptations, and what a deal has to do with replay.
 
 **Implemented:** Chess (`chess`). The fifth kind and the first whose rules are
@@ -284,9 +285,12 @@ write-ups restate):
 
 - **Rank** A K Q J 10 9 8 7 6 5 4 3 2 in every suit. Trump is called each hand.
 - **Hâkem.** Cards are flipped one at a time around the table until an Ace
-  shows; that player commands the hand. The hâkem looks at their first five
-  cards ONLY — the others pick theirs up after the suit is named — and calls
-  trump. Everybody is then dealt up to thirteen (in packets of four).
+  shows; that player commands the opening hand, and the NEXT Ace on a different
+  seat names their partner — that pair is one team for the whole match, so a
+  hâkem's partner is not always the seat across the table. The hâkem is dealt
+  five and looks at them ONLY — the others pick theirs up after the suit is
+  named — and calls trump from those five. Everybody is then dealt up to
+  thirteen (in packets of four).
 - **Play.** The hâkem leads. Follow suit if you can; otherwise anything,
   including a trump. The highest trump takes the trick, or the highest card of
   the suit led if no trump was played — a discard can never win. The winner
@@ -298,28 +302,30 @@ write-ups restate):
 - **The match** goes to seven points. If the hâkem's side wins the hand, the
   hâkem keeps the rank and the same dealer deals; if it loses, the hâkem deals
   next and the rank passes to the player on the hâkem's RIGHT.
-- **The duel** deals five each from a 52-card deck. The hâkem calls trump, then
+- **The duel** deals five each from a 52-card deck, the deal starting on the
+  hâkem — whatever seat the flip landed them on. The hâkem calls trump, then
   discards three; the defender discards two. The hâkem then draws from the
   42-card stock, alternating: look at the top card and keep it (the next one
   goes face down to the pile) or throw it and take the next, which is
   compulsory. 21 draws later both hold thirteen, the hâkem leads, and the same
   scoring applies — with the hâkem keeping the rank only by winning.
 
-### Three deliberate adaptations
+### Two deliberate adaptations
 
-1. **Partnerships are fixed by seat.** At a table, the second Ace names the
-   hâkem's partner and players physically move so partners sit opposite. A seat
-   here is a user id assigned when the invite was sent, so 0+2 against 1+3 holds
-   for the whole match and the Ace flip chooses only the first hâkem — the
-   rotation rules then move the rank around, which is what an online table does.
-2. **The flipped cards go back.** The Ace hunt reads the top of the deck; real
+1. **The flipped cards go back.** The Ace hunt reads the top of the deck; real
    players gather and reshuffle before dealing, and so does the engine, so every
    hand is dealt from a full fifty-two.
-3. **The draw is one decision, not two moves.** The published game makes you
+2. **The draw is one decision, not two moves.** The published game makes you
    gamble on the top card before seeing the second one, and that gamble is the
    point of the phase — so the engine shows ONE card, "pass" is irrevocable, and
    what the second card was comes back in `lastReveal` so the board can say what
    you missed without spending a turn on a choice that was never there.
+
+Partnerships, by contrast, are implemented, not adapted: the second Ace names
+the partner, `{hâkem, partner}` is stored on the state as `team0`, and every
+side-dependent decision — scoring, rotation, resign, the board's "your team" —
+reads that stored pair rather than seat parity. Seats stay where they are; the
+teams were never fixed by seat.
 
 ### Dealing, hiding, and replay
 
@@ -332,7 +338,12 @@ number, which dealt the same first hand to every Hokm game ever created.
 Dealing is not a security boundary; `redact` is. Hands, the undealt stock, the
 card on offer and the discard pile never reach another viewer — only the
 public table information does: how many cards each seat holds, how thick the
-stock is, how many have gone to the pile.
+stock is, how many have gone to the pile. Two things that used to cross that
+line no longer do. The **seed** is a key to both hands and the stock's order,
+so it is stored for replay but arrives as `null` in every view, in both
+variants. And in the duel the **discard pile**: the stored history keeps the
+real cards — the replay needs them — but every view masks each discard to its
+count, so the pile stays face down for both players.
 
 ### What the rules exposed in the infrastructure
 

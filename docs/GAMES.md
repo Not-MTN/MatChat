@@ -764,7 +764,7 @@ see [`POOL_FEASIBILITY.md`](POOL_FEASIBILITY.md) for the worked example.
 
 ## Demo and verification
 
-Demo mode seeds eight games, covering every card state and every board shape
+Demo mode seeds nine games, covering every card state and every board shape
 the UI has to survive: a pending tic-tac-toe invite (Mira → you,
 Accept/Decline live in her chat), a live Connect 4 where it is your drop
 (Theo, in his chat — the board is playable the moment the demo boots), a live
@@ -775,11 +775,14 @@ board ships the FLIPPED orientation too), a finished tic-tac-toe (you beat
 Kenji on the diagonal, "Play again" waiting), a hokm duel opening on the draw,
 and a four-player UNO table in the group chat a four-chair challenge would have
 provisioned — seven moves in, eight cards on the pile, your turn, three
-opponents, and every other hand redacted to a count — and a backgammon game
+opponents, and every other hand redacted to a count — the same card game as a
+DUEL in Mira's chat (five cards played, your move, one opponent and one hand
+you cannot see), because UNO ships twice and the demo should show both — and a
+backgammon game
 twenty-eight moves into a race with you on the BAR and the dice saying 4 and 3,
 so the one rule nothing else in the library has (a checker that can only come
 back in through the opponent's home board) is on screen the moment the demo
-boots. Every move in all eight is played through the real engines at seed time,
+boots. Every move in all nine is played through the real engines at seed time,
 so demo states are byte-identical to live ones — and an illegal seed move throws at boot rather than rendering a
 table that could never have existed.
 

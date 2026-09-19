@@ -148,7 +148,7 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   use for their deals; each one added a rules module, a board and a registry
   line rather than infrastructure. See [`docs/GAMES.md`](docs/GAMES.md); the
   8-ball architecture/feasibility study lives in
-  [`docs/POOL_FEASIBILITY.md`](docs/POOL_FEASIBILITY.md). Demo mode seeds eight
+  [`docs/POOL_FEASIBILITY.md`](docs/POOL_FEASIBILITY.md). Demo mode seeds nine
   games, including an invite waiting for you, live boards to move on (Connect 4,
   8-ball, chess, a hokm duel, a four-seat UNO table and a backgammon race with
   you on the bar) and one you already won

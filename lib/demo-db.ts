@@ -12,7 +12,7 @@ import { connect4 } from "@/lib/games/connect4";
 import { eightBall } from "@/lib/games/eightball";
 import { hokm2 } from "@/lib/games/hokm";
 import { ticTacToe } from "@/lib/games/tictactoe";
-import { uno, unoMayPlay, UNO_WILD_COLOR, type UnoState } from "@/lib/games/uno";
+import { uno, uno2, unoMayPlay, UNO_WILD_COLOR, type UnoState } from "@/lib/games/uno";
 import { backgammon, backgammonLegalMoves, type BackgammonState } from "@/lib/games/backgammon";
 import { GAME_INVITE_TTL_MS } from "@/lib/games/types";
 
@@ -754,6 +754,77 @@ export async function bootstrapDemo(): Promise<unknown> {
       .update(schema.chats)
       .set({ lastMessageAt: bgCreatedTs })
       .where(eq(schema.chats.id, hokmChat));
+
+    // 9) the UNO duel: mira → demo in her own DM, caught mid-round with the
+    //    demo user to play. UNO ships TWICE (four chairs and two) and the demo
+    //    should show both: the party table in the group chat proves the ring of
+    //    four seats and the redaction that hides three hands at once, and this
+    //    one proves the duel's own reading of Reverse — with two seats a
+    //    Reverse is a SKIP, so it comes back to the player who played it — plus
+    //    the row in the hub that names ONE opponent with no "+2" on it. Same
+    //    engine, same deal, same flat policy: first card that fits, otherwise
+    //    draw and pass.
+    const duelUnoId = randomUUID();
+    let cardDuel = uno2.initialState(20260921);
+    const duelApply = (state: UnoState, move: Parameters<typeof uno2.applyMove>[1]) => {
+      const played = uno2.applyMove(state, move, state.turn);
+      if (!played.ok) throw new Error(`demo uno2 seed played an illegal move (${played.reason})`);
+      return played.state;
+    };
+    const duelNext = (state: UnoState): Parameters<typeof uno2.applyMove>[1] => {
+      if (state.phase === "color") return { action: "color", color: 1 };
+      const hand = state.hands[state.turn];
+      const top = state.discard[state.discard.length - 1];
+      const offered = state.drawn ? [state.drawn] : hand;
+      const pick = offered.find((card) => unoMayPlay(hand, card, top, state.color));
+      if (pick) {
+        return pick.color === UNO_WILD_COLOR
+          ? { action: "play", card: pick, color: (state.turn + 1) % 2 }
+          : { action: "play", card: pick };
+      }
+      return state.drawn ? { action: "pass" } : { action: "draw" };
+    };
+    let duelGuard = 0;
+    while (duelGuard++ < 60 && !cardDuel.result && !(cardDuel.turn === 1 && cardDuel.discard.length >= 5)) {
+      cardDuel = duelApply(cardDuel, duelNext(cardDuel));
+    }
+    if (cardDuel.result || cardDuel.turn !== 1 || cardDuel.discard.length < 5) {
+      throw new Error(
+        `demo uno2 seed must leave the demo user on move (turn ${cardDuel.turn}, ${cardDuel.discard.length} cards played)`
+      );
+    }
+    const uno2CreatedTs = new Date(now - 9 * 60_000);
+    const uno2StartedTs = new Date(now - 8 * 60_000);
+    const uno2UpdatedTs = new Date(now - 3 * 60_000);
+    const [uno2Msg] = await raw
+      .insert(schema.messages)
+      .values({ chatId: miraChat, senderId: miraId, createdAt: uno2CreatedTs, ...card(duelUnoId, uno2) })
+      .returning({ id: schema.messages.id });
+    await raw.insert(schema.games).values({
+      id: duelUnoId,
+      chatId: miraChat,
+      kind: uno2.kind,
+      status: "active",
+      state: cardDuel as any,
+      moveCount: cardDuel.moves.length,
+      createdBy: miraId,
+      turnUserId: demoId,
+      winnerUserId: null,
+      challengeMessageId: uno2Msg.id,
+      expiresAt: null,
+      startedAt: uno2StartedTs,
+      finishedAt: null,
+      createdAt: uno2CreatedTs,
+      updatedAt: uno2UpdatedTs,
+    });
+    await raw.insert(schema.gamePlayers).values([
+      { gameId: duelUnoId, userId: miraId, seat: 0 },
+      { gameId: duelUnoId, userId: demoId, seat: 1 },
+    ]);
+    await raw
+      .update(schema.chats)
+      .set({ lastMessageAt: uno2CreatedTs })
+      .where(eq(schema.chats.id, miraChat));
   }
 
   // ── Music catalog seed ────────────────────────────────────────────────────

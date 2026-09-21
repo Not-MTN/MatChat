@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { GAME_KINDS } from "@/lib/games";
+import { BOT_MODES, type BotMode } from "@/lib/games/bot";
 
 /**
  * Wire schemas for the game routes — everything EXCEPT a move body, which is
@@ -24,6 +25,12 @@ export const gameChallengeSchema = z
     /** Hokm is a four-seat partnership game; the other games remain 1v1. */
     opponentIds: z.array(z.uuid()).min(1).max(3).optional(),
     kind: gameKindEnum,
+    /**
+     * The computer's difficulty — 'easy' | 'medium' | 'hard' | 'impossible'.
+     * Sent only when the opponent is the computer; the query layer drops it
+     * for a human opponent, so it cannot smuggle a value into a human game.
+     */
+    aiMode: z.enum(BOT_MODES as unknown as [BotMode, ...BotMode[]]).optional(),
     /**
      * Idempotency key for ONE challenge attempt (the messages.client_key
      * mechanism, scoped to chat+sender): a lost response must not turn a retry

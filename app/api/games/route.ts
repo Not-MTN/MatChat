@@ -76,7 +76,7 @@ export async function POST(req: NextRequest) {
 
   const parsed = await readBody(req, gameChallengeSchema);
   if (!parsed.ok) return parsed.response;
-  const { opponentId, opponentIds, kind, clientKey } = parsed.data;
+  const { opponentId, opponentIds, kind, aiMode, clientKey } = parsed.data;
 
   try {
     const created = await createGameChallenge(db, {
@@ -84,11 +84,16 @@ export async function POST(req: NextRequest) {
       opponentId: opponentId ?? opponentIds?.[0],
       opponentIds,
       kind,
+      aiMode,
       clientKey,
     });
     if (!created.ok) {
       if (created.reason === "self") return badRequest("Cannot challenge yourself");
       if (created.reason === "no-user") return notFound("User");
+      // The computer exists (fixed user id) but this kind has no bot, or the
+      // challenge named no difficulty: 400, because refetching will not grow
+      // a brain into a kind.
+      if (created.reason === "no-bot") return badRequest("The computer can't take that challenge");
       // The two blocked verdicts stay distinguishable for the same reason they
       // do in POST /api/chats: one is actionable (unblock to play), the other
       // deliberately says nothing about the other side's block list.

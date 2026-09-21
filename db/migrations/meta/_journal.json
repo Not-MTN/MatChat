@@ -288,6 +288,13 @@
       "when": 1789815148654,
       "tag": "0040_blob_store_usage",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1789949288394,
+      "tag": "0041_games_ai_mode",
+      "breakpoints": true
     }
   ]
 }

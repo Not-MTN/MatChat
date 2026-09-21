@@ -1553,6 +1553,19 @@ export const games = pgTable(
     rematchOf: uuid("rematch_of").references((): AnyPgColumn => games.id, {
       onDelete: "set null",
     }),
+    /**
+     * The computer's difficulty — 'easy' | 'medium' | 'hard' | 'impossible' —
+     * set ONLY on a game whose opponent is the computer user (null on human
+     * games and on rows from before migration 0041). The vocabulary lives in
+     * lib/games/bot.ts (BOT_MODES); nothing here repeats it.
+     *
+     * The column is deliberately INERT without a bot: the bot's play path keys
+     * off the opponent's user id (the fixed BOT_USER_ID), never off this
+     * column, so a forged value on a human game changes nothing — it is a
+     * display and replay fact, not an authority. A human game that carries one
+     * simply shows no difficulty chip (the chip also requires the bot player).
+     */
+    aiMode: text("ai_mode"),
     /** Invite deadline (null once active — there are no turn clocks). */
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     startedAt: timestamp("started_at", { withTimezone: true }),

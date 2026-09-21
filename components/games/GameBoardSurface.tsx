@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { ArrowBack, Spinner } from "@/components/chat/icons";
 import { engineFor, kindIcon, kindLabel } from "@/lib/games";
+import { BOT_MODE_LABEL, type BotMode } from "@/lib/games/bot";
 import { useGame } from "@/lib/games/client";
 import { GameBoard } from "./GameBoard";
 import { statusLine, useGameActions, versusLine } from "./game-ui";
@@ -108,7 +109,26 @@ export function GameBoardSurface({
               <span className="truncate">{view ? kindLabel(view.kind) : "Game"}</span>
             </h1>
             <p className={`truncate text-[11px] ${t.sub}`}>
-              {view ? versusLine(view) : "Loading…"}
+              {view ? (
+                <span className="flex items-center gap-1.5">
+                  <span className="truncate">{versusLine(view)}</span>
+                  {/* The computer's difficulty, when this game has one: a fact
+                      the server recorded at creation (and rematch-inherited),
+                      shown for the whole life of the game. */}
+                  {view.aiMode && (
+                    <span
+                      data-testid="board-ai-mode"
+                      className={`shrink-0 rounded-full px-1.5 py-px text-[9.5px] font-bold uppercase tracking-wide ${
+                        dark ? "bg-white/15 text-white/80" : "bg-inset text-mist"
+                      }`}
+                    >
+                      {BOT_MODE_LABEL[view.aiMode as BotMode] ?? view.aiMode}
+                    </span>
+                  )}
+                </span>
+              ) : (
+                "Loading…"
+              )}
             </p>
           </div>
           {view && (

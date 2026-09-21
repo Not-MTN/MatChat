@@ -128,6 +128,14 @@ rest of the dice.
   thrown stay public — they were thrown in the open — but the seed recomputes
   every roll still to come.
 
+**Implemented:** Play with the computer. A fixed user row (`matchat-computer`,
+a fixed id) plays chess behind the same tables, the same five routes and the
+same CAS as any human — with four difficulty tiers (`easy`, `medium`, `hard`,
+`impossible`) chosen at challenge time and stored on the game row. The
+computer's moves are made by the server, in the same request that put it on
+turn, so there is no "thinking" state to poll and no client-side move to
+forge. See [Play with the computer](#play-with-the-computer) below.
+
 **Still deferred:** nothing on the roadmap. The engine contract has now carried
 a cell grid, a gravity grid, a physics table, a four-seat card game, a rules
 engine, a hidden-information card game and a dice race — the work for any
@@ -164,7 +172,7 @@ further kind is a rules module and a board, not infrastructure.
 
 | Piece | Where | Rule |
 | --- | --- | --- |
-| Sessions | `games` | One row per game: `kind`, `status`, `state` (jsonb), `move_count` (the CAS token), seat pointers (`turn_user_id`, `winner_user_id`), `created_by` (the accept-authority), lifecycle stamps. **The state contains the move history** — there is no `game_moves` table. |
+| Sessions | `games` | One row per game: `kind`, `status`, `state` (jsonb), `move_count` (the CAS token), seat pointers (`turn_user_id`, `winner_user_id`), `created_by` (the accept-authority), `ai_mode` (the computer's difficulty; null for human games), lifecycle stamps. **The state contains the move history** — there is no `game_moves` table. |
 | Seats | `game_players` | `(game_id, user_id)` primary key + `seat` (0–3). Membership IS authorization: every read joins through this table, and a game you are not in is indistinguishable from a game that does not exist (both answer 404). |
 
 Why no move table: a finished tic-tac-toe state is ~150 bytes, and a *full*
@@ -645,6 +653,85 @@ that true). What it did need is the one thing no earlier kind did: a die.
   measures about 20 KB of jsonb against the engine's 64 KB ceiling, and §62
   prints the worst of thirty playouts (the loser's fifteen checkers each add a
   `moves` entry, and nothing prunes them: the state is the record).
+
+## Play with the computer
+
+The first opponent that is not a person. It arrived with exactly the same
+shape as a new kind would — one strategy module, one registry line — plus the
+one thing no human game ever needed: a seat that moves itself.
+
+- **The computer is a real user row, not a pseudo-seat.** It has a FIXED id
+  (`BOT_USER_ID` in `lib/games/bot.ts`), a username (`matchat-computer`) and an
+  email, and it is provisioned by migration `0041` — a guarded INSERT, because
+  a human who registers the name first wins the name, and the on-demand
+  `ensureComputerUser` in the queries layer retries with a suffixed name rather
+  than failing the deploy. Every existing path — foreign keys, the name-joining
+  reads, the hub lists, the DM machinery — works with it as if it were a person,
+  and no route, schema or card code learns a special case. It never signs in,
+  never holds a session, and can therefore never be a CALLER of a route: it only
+  ever appears as the opponent.
+- **The four tiers are vocabulary, not logic.** `easy`, `medium`, `hard` and
+  `impossible` live in `BOT_MODES` (with a label and a one-line blurb each, which
+  is the one place their words exist) and are stored in a new `games.ai_mode`
+  text column (migration `0041`) — null for every human game. The challenge
+  schema's `aiMode` enum is derived from that array, so adding a tier is a new
+  entry here plus a new profile in the engine's bot module; nothing enumerates
+  them twice.
+- **A kind gains a computer by one registry line.** `lib/games/ai.ts` is the
+  games half of the engine registry: `ENGINES` answers "what are the rules of
+  kind X", and `BOTS` answers "can a computer play kind X, and how". Today it
+  holds exactly one entry — chess → `chessBot`. A kind missing from the map
+  simply has no "vs Computer" button: `hasBot(kind)` is the client's only
+  question and `botFor(kind)` the server's, and neither touches any other
+  surface.
+- **The bot's moves are the server's.** `playBotGame` in `lib/games/queries.ts`
+  is the ONE place the computer consents and plays. It consents by accepting an
+  `invited` bot game with the accept's exact CAS (the bot is always willing —
+  its consent is the deployment, not a person), and it plays any turn that lands
+  on it with ONE conditional UPDATE per move carrying the move path's exact
+  WHERE clause (`id` + `move_count` + `status='active'` + `turn_user_id=bot`).
+  Zero rows means the position moved under it — a race, or a human move that
+  ended the game mid-flight — and the answer is to stop and let the read path
+  report the truth, never to keep writing.
+- **The reply arrives in the same response.** A human move that leaves the bot
+  to move is answered before the response goes out: `applyGameMove` calls
+  `playBotGame` on the row it just wrote, and the returned view is already past
+  the bot's reply. A fresh challenge the bot opens is played in the challenge
+  request itself. That is what keeps the No-Polling Rule intact — the client
+  never paints a "the bot is thinking" state that a second poll would have to
+  reconcile, and the bot can never sit on turn while a human waits.
+- **The client can forge the difficulty; it cannot forge the game.** `aiMode`
+  in a challenge body is honored ONLY when the opponent is the bot — a forged
+  tier in a human challenge is dropped to null, and a bot challenge without a
+  tier (or on a kind with no registered strategy) is refused with `no-bot` →
+  400 before any row is written. A rematch of a bot game inherits `ai_mode`
+  from the finished row, never from the request — "Play again" re-plays the
+  same difficulty the player chose, with the seats rotated and the opener's
+  first move already in the response.
+- **The strategy is a pure function, so it is a replay.** `chessBot.chooseMove`
+  maps (position, seat, tier) → move with no wall clock and no Math.random: the
+  "personality" is a mulberry32 stream seeded from the position's own key
+  (board + turn + rights + en-passant) salted by the mode, so the same position
+  at the same tier is always the same move, and a game can be re-derived.
+  Legality is still the engine's — every move is passed through `applyMove` on
+  the server and refused loudly if it ever disagrees — so a search bug degrades
+  strength, never correctness. The tiers are budgets: Easy samples legal moves
+  from the seeded stream (it blunders, freely and reproducibly); Medium, Hard
+  and Impossible are negamax searches of increasing node caps and depth
+  (2 500/14 000/40 000 nodes, depth 6/7/8, quiescence from Hard up), which is
+  why all three see a mate-in-one and only the top two are worth beating.
+
+On the client the computer wears three faces: the hub's New-game sheet shows a
+"Play with the computer" block — the four tiers as a 2×2 grid — for any kind
+`hasBot(kind)`; the chat's game sheet, when its peer IS the bot, trades the
+invite language for a difficulty choice (the tiers as rows under the kind); and
+the board's header carries the chosen tier as a chip beside the versus line for
+the life of the game, while a hub row names it after the opponent ("vs Computer
+· Hard"). None of the three sends a move: they only ever send the difficulty,
+and the server does the rest. §63 in the verify harness pins the fixed row,
+the single-response consent-and-reply, every forgery above, and a whole
+bot-vs-bot game of legal plies; §70 in the UI harness pins the four rendered
+tiers, the tier the tap actually posts, and the chip the board wears.
 
 ## Lifecycle
 

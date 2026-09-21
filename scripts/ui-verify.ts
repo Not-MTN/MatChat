@@ -14884,6 +14884,276 @@ async function main() {
     }
   }
 
+  section("70. Play with the computer: four tiers rendered, sent, and worn on the board");
+  {
+    const { NewGameBody } = await import("../components/games/GameLibraryHub");
+    const { StartGameModal } = await import("../components/games/StartGameModal");
+    const { GameBoardSurface } = await import("../components/games/GameBoardSurface");
+    const { chess } = await import("../lib/games/chess");
+    const { BOT_MODES, BOT_MODE_LABEL, BOT_USER_ID, BOT_USERNAME } = await import("../lib/games/bot");
+
+    const botPeer = {
+      id: BOT_USER_ID,
+      name: "Computer",
+      displayName: "Computer",
+      username: BOT_USERNAME,
+      image: null,
+    };
+    const humanPeer = { id: "u-mira", name: "Mira", displayName: null, username: "mira", image: null };
+
+    /** The wire answers the game hooks need: a created game and its card. */
+    const created = {
+      game: { id: "g-bot" },
+      message: { id: "m-bot" },
+      chatId: "c-bot",
+      existed: false,
+    };
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+
+    /* ── the hub's new-game sheet: four tiers for chess, none for tictactoe ── */
+    {
+      const chats = [botPeer, humanPeer].map((peer) => ({
+        id: `c-${peer.username}`,
+        type: "direct",
+        peer,
+      }));
+      const posted: Record<string, unknown>[] = [];
+      const real = g.fetch;
+      const open = async (kind: string) => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+        const { host } = await render(
+          el(
+            QueryClientProvider,
+            { client },
+            el(NewGameBody, { kind, onClose: () => {}, onStarted: () => {} })
+          )
+        );
+        await until(() => host.querySelectorAll("[data-testid='hub-opponent']").length === chats.length);
+        return host;
+      };
+
+      g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/chats") return json(chats);
+        if (url === "/api/games") {
+          posted.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return json(created);
+        }
+        return json({});
+      }) as unknown as typeof fetch;
+
+      const chessSheet = await open("chess");
+      check(
+        !!chessSheet.querySelector("[data-testid='hub-bot-section']"),
+        "the chess sheet carries a 'Play with the computer' block — a kind the bot can play opens its door"
+      );
+      check(
+        BOT_MODES.every((mode) => !!chessSheet.querySelector(`[data-testid='hub-bot-${mode}']`)),
+        "…and it lists all four tiers as tappable buttons, in the registry's order",
+        BOT_MODES.map((m) => m).join(", ")
+      );
+      check(
+        BOT_MODES.every((mode) =>
+          (chessSheet.querySelector(`[data-testid='hub-bot-${mode}']`)?.textContent ?? "").includes(
+            BOT_MODE_LABEL[mode]
+          )
+        ),
+        "…each one wearing the tier's own label, not a bare mode string"
+      );
+      await act(async () => {
+        chessSheet
+          .querySelector("[data-testid='hub-bot-hard']")
+          ?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+      await until(() => posted.length === 1, 40);
+      check(
+        posted.length === 1 &&
+          posted[0]?.opponentId === BOT_USER_ID &&
+          posted[0]?.kind === "chess" &&
+          posted[0]?.aiMode === "hard",
+        "tapping a tier starts the match: one request naming the fixed computer user and the chosen difficulty",
+        JSON.stringify(posted[0])
+      );
+      check(
+        posted[0]?.opponentIds === undefined && posted[0]?.clientKey === undefined,
+        "…and no party list or client key rides along — a bot match is one fixed opponent, minted fresh each tap",
+        JSON.stringify(posted[0])
+      );
+
+      const tttSheet = await open("tictactoe");
+      check(
+        !tttSheet.querySelector("[data-testid='hub-bot-section']"),
+        "a kind the bot cannot play renders no computer block at all — an absent door, not a dead one"
+      );
+      g.fetch = real;
+    }
+
+    /* ── the chat sheet: a bot DM asks for a difficulty, a human DM does not ── */
+    {
+      const posted: Record<string, unknown>[] = [];
+      const real = g.fetch;
+      g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/games") {
+          posted.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return json(created);
+        }
+        return json({});
+      }) as unknown as typeof fetch;
+
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const { host } = await render(
+        el(
+          QueryClientProvider,
+          { client },
+          el(StartGameModal, {
+            open: true,
+            chat: { id: "c-bot", type: "direct", peer: botPeer },
+            onClose: () => {},
+            onJump: () => {},
+          })
+        )
+      );
+      await until(() => (host.textContent ?? "").includes("difficulty"));
+      check(
+        (host.textContent ?? "").includes("accepts instantly"),
+        "a chat with the computer says the match starts instantly — the only DM with no one to wait for",
+        host.textContent?.slice(0, 120) ?? ""
+      );
+      const chessRow = host.querySelector("button[aria-label='Choose a difficulty for Chess']");
+      check(
+        !!chessRow,
+        "…and offers exactly the kinds the bot can play: chess opens a difficulty choice instead of sending an invite"
+      );
+      check(
+        !host.querySelector("button[aria-label='Send a Tic-Tac-Toe challenge']"),
+        "…and withholds the kinds the bot cannot play — a menu item that always fails is worse than an absent one"
+      );
+      await act(async () => {
+        chessRow?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+      await flush();
+      check(
+        !!host.querySelector("[data-testid='sheet-bot-modes']") &&
+          BOT_MODES.every((mode) => !!host.querySelector(`[data-testid='sheet-bot-${mode}']`)),
+        "…tapping it reveals the four tiers, labelled with the same vocabulary the hub uses"
+      );
+      await act(async () => {
+        host
+          .querySelector("[data-testid='sheet-bot-medium']")
+          ?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+      await until(() => posted.length === 1, 40);
+      check(
+        posted.length === 1 &&
+          posted[0]?.opponentId === BOT_USER_ID &&
+          posted[0]?.kind === "chess" &&
+          posted[0]?.aiMode === "medium" &&
+          typeof posted[0]?.clientKey === "string",
+        "…and a tier tap sends the match with the difficulty and a clientKey, so a retry replays instead of duplicating",
+        JSON.stringify(posted[0])
+      );
+
+      // A human DM keeps exactly the old behaviour: one tap, one invite, no tiers.
+      const client2 = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const { host: humanHost } = await render(
+        el(
+          QueryClientProvider,
+          { client: client2 },
+          el(StartGameModal, {
+            open: true,
+            chat: { id: "c-mira", type: "direct", peer: humanPeer },
+            onClose: () => {},
+            onJump: () => {},
+          })
+        )
+      );
+      await until(() => (humanHost.textContent ?? "").includes("Challenge Mira"));
+      check(
+        !humanHost.querySelector("[data-testid='sheet-bot-modes']") &&
+        !(humanHost.textContent ?? "").includes("Choose difficulty"),
+        "a chat with a person renders no difficulty machinery — the tiers belong to the computer, not to Mira"
+      );
+      g.fetch = real;
+    }
+
+    /* ── the board wears the tier for the life of the game ────────────────── */
+    {
+      const view = (aiMode: string | null) => ({
+        id: "g-bot",
+        kind: "chess",
+        status: "active",
+        state: chess.initialState() as unknown as Record<string, unknown>,
+        moveCount: 1,
+        yourSeat: 0,
+        turnSeat: 0,
+        winnerSeat: null,
+        createdBySeat: 0,
+        players: [
+          { ...humanPeer, seat: 0 },
+          { ...botPeer, seat: 1 },
+        ],
+        chatId: "c-bot",
+        challengeMessageId: "m-bot",
+        rematchOf: null,
+        rematchId: null,
+        aiMode,
+        expiresAt: null,
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      const real = g.fetch;
+      g.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/games/g-bot") return json({ game: view("hard") });
+        return json({});
+      }) as unknown as typeof fetch;
+
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const { host } = await render(
+        el(
+          QueryClientProvider,
+          { client },
+          el(GameBoardSurface, { gameId: "g-bot", onBack: () => {} })
+        )
+      );
+      await until(() => !!host.querySelector('[data-testid="board-ai-mode"]'));
+      check(
+        (host.querySelector('[data-testid="board-ai-mode"]')?.textContent ?? "") === BOT_MODE_LABEL.hard,
+        "a bot game's header wears the difficulty — the server's fact, printed next to the versus line",
+        host.querySelector('[data-testid="board-ai-mode"]')?.textContent ?? ""
+      );
+      check(
+        (host.textContent ?? "").includes("vs Computer"),
+        "…and the versus line names the computer the way it names every opponent — the fixed row's name, joined like the rest"
+      );
+      g.fetch = real;
+
+      g.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/games/g-bot") return json({ game: view(null) });
+        return json({});
+      }) as unknown as typeof fetch;
+      const client2 = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const { host: humanBoard } = await render(
+        el(
+          QueryClientProvider,
+          { client: client2 },
+          el(GameBoardSurface, { gameId: "g-bot", onBack: () => {} })
+        )
+      );
+      await until(() => (humanBoard.textContent ?? "").includes("vs Mira"));
+      check(
+        !humanBoard.querySelector('[data-testid="board-ai-mode"]'),
+        "a human game wears no chip — the absence is the information, and the header stays the old header"
+      );
+      g.fetch = real;
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

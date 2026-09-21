@@ -7,6 +7,14 @@ import { useOverlayBack } from "@/components/use-back-navigation";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { userLabel, type ChatSummary } from "@/lib/chat-format";
 import { ENGINES, GAME_KINDS, engineFor, kindIcon, kindLabel } from "@/lib/games";
+import { hasBot } from "@/lib/games/ai";
+import {
+  BOT_MODES,
+  BOT_MODE_BLURB,
+  BOT_MODE_LABEL,
+  BOT_USER_ID,
+  type BotMode,
+} from "@/lib/games/bot";
 import {
   gameKeys,
   useGameChallenge,
@@ -417,6 +425,11 @@ function Section({
 
 /* ── Rows ───────────────────────────────────────────────────────────── */
 
+/** The computer's difficulty as a short row suffix ("· Hard") — bot games only. */
+function aiSuffix(game: GameSummary): string {
+  return game.aiMode ? ` · ${BOT_MODE_LABEL[game.aiMode as BotMode]}` : "";
+}
+
 function Row({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
   const versus = summaryVersus(game);
   const resultTag = finishTag(game);
@@ -434,7 +447,7 @@ function Row({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
           <span className="truncate text-[14px] font-bold text-white">
             {kindLabel(game.kind)}
           </span>
-          <span className="truncate text-[12px] text-white/50">{versus}</span>
+          <span className="truncate text-[12px] text-white/50">{versus}{aiSuffix(game)}</span>
         </span>
         <span className="block truncate text-[12px] text-white/60">
           {rowSub(game)}
@@ -466,7 +479,7 @@ function HotRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
           <LivePulse />
         </span>
         <span className="block truncate text-[12px] text-white/70">
-          {kindLabel(game.kind)} · {versus}
+          {kindLabel(game.kind)} · {versus}{aiSuffix(game)}
         </span>
       </span>
       <span className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white group-hover:bg-white/20">
@@ -703,6 +716,30 @@ export function NewGameBody({
     }
   };
 
+  /**
+   * Start a match against the computer: one challenge to the fixed bot user,
+   * named at a difficulty. The server accepts the bot's side and answers its
+   * first move in the SAME request, so `res.game` is already a live board —
+   * there is no invite to wait out, which is why this skips the "Challenge
+   * sent" copy the human path uses.
+   */
+  const startBot = async (mode: BotMode) => {
+    try {
+      const res = await challenge.mutateAsync({
+        opponentId: BOT_USER_ID,
+        kind,
+        aiMode: mode,
+      });
+      toast.success(`Match started · ${BOT_MODE_LABEL[mode]}`);
+      window.dispatchEvent(
+        new CustomEvent("matchat:open-chat", { detail: { chatId: res.chatId } })
+      );
+      onStarted(res.game.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't start the match");
+    }
+  };
+
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-3 px-1 pb-1">
@@ -716,6 +753,34 @@ export function NewGameBody({
           </p>
         </div>
       </div>
+
+      {hasBot(kind) && (
+        <div className="rounded-xl border border-line bg-inset/60 p-3" data-testid="hub-bot-section">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-mist">
+            ⚡ Play with the computer — starts instantly
+          </p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {BOT_MODES.map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                disabled={challenge.isPending}
+                onClick={() => void startBot(mode)}
+                aria-label={`Play ${kindLabel(kind)} against the computer at ${BOT_MODE_LABEL[mode]}`}
+                data-testid={`hub-bot-${mode}`}
+                className="rounded-lg border border-line bg-canvas px-2.5 py-2 text-start transition-colors hover:border-accent hover:bg-accent/10 disabled:opacity-50"
+              >
+                <span className="block text-[13px] font-bold text-ink">
+                  {BOT_MODE_LABEL[mode]}
+                </span>
+                <span className="mt-0.5 block text-[10.5px] leading-tight text-mist">
+                  {BOT_MODE_BLURB[mode]}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {party && (
         <p className="text-center text-xs font-semibold text-accent" data-testid="hub-seat-count">

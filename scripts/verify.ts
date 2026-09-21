@@ -301,7 +301,9 @@ async function main() {
     check(false, "signUpEmail returns a user", describeError(err));
   }
 
-  check((await count(client, "users")) === 1, "users row created");
+  // Migration 0041 creates the computer's user row before ANY signup happens,
+  // so "the first signup" lands as the SECOND row: the bot and alice.
+  check((await count(client, "users")) === 2, "users row created (the computer's row from migration 0041, plus alice)");
   check((await count(client, "accounts")) === 1, "accounts row created (credential link)");
   check((await count(client, "sessions")) === 1, "sessions row created (auto sign-in)");
 
@@ -326,7 +328,7 @@ async function main() {
     const clean = /already exists/i.test(err?.message ?? "") && !err?.cause?.code;
     check(clean, "duplicate signup is a clean API error, not a DB fault", err?.message?.split("\n")[0]);
   }
-  check((await count(client, "users")) === 1, "no partial rows left by the duplicate attempt");
+  check((await count(client, "users")) === 2, "no partial rows left by the duplicate attempt (still just the bot and alice)");
 
   if (!aliceId) {
     console.log("\n❌ Cannot continue without a user — aborting.\n");
@@ -18727,6 +18729,293 @@ async function main() {
         unstyled.length === 0 && /\.bg-shell\b/.test(styles) && /\.bg-disc\b/.test(styles),
         "every class the board paints is styled, and the table's own two classes are there",
         unstyled.join(", ")
+      );
+    }
+  }
+
+  // ══ 63. COMPUTER OPPONENT ═════════════════════════════════════════════════
+  // The first opponent that is not a person: a real user row with a FIXED id
+  // (migration 0041), four difficulty tiers stored on the game row, and — the
+  // load-bearing property — the bot's moves arriving INSIDE the same response
+  // as the request that put it on turn. The client can therefore forge
+  // everything except the outcome: the difficulty, the seat, the move. Each
+  // forgery is attempted below, against the same doors the routes use.
+  section("63 · games: the computer — a fixed user, four tiers, and moves the client cannot forge");
+  {
+    const {
+      chess,
+      chessMoveSchema,
+      CHESS_SQUARES,
+    } = await import("../lib/games/chess");
+    const { chessBot } = await import("../lib/games/chess-bot");
+    const { botFor, hasBot } = await import("../lib/games/ai");
+    const {
+      BOT_MODES,
+      BOT_MODE_LABEL,
+      BOT_MODE_BLURB,
+      BOT_USER_ID,
+      BOT_USERNAME,
+      BOT_EMAIL,
+      BOT_LABEL,
+      isBotUser,
+    } = await import("../lib/games/bot");
+    const {
+      ensureComputerUser,
+      createGameChallenge,
+      respondToGame,
+      applyGameMove,
+      listMyGames,
+      resignGame,
+      rematchGame,
+    } = await import("../lib/games/queries");
+
+    type Chess = ReturnType<typeof chess.initialState>;
+    const sq = (name: string) => (8 - Number(name[1])) * 8 + "abcdefgh".indexOf(name[0]);
+    const mv = (text: string) => {
+      const base: Record<string, unknown> = { from: sq(text.slice(0, 2)), to: sq(text.slice(2, 4)) };
+      if (text[4]) base.promotion = text[4];
+      return chessMoveSchema.parse(base);
+    };
+    /** One FEN-ish placement into the engine's envelope (section 59's fixture shape). */
+    const placed = (rows: string): Chess => {
+      const GLYPH: Record<string, number> = { P: 1, N: 2, B: 3, R: 4, Q: 5, K: 6, p: 7, n: 8, b: 9, r: 10, q: 11, k: 12 };
+      const board: number[] = [];
+      for (const row of rows.split("/")) {
+        for (const ch of row) {
+          if (/\d/.test(ch)) for (let i = 0; i < Number(ch); i++) board.push(0);
+          else board.push(GLYPH[ch]!);
+        }
+      }
+      if (board.length !== CHESS_SQUARES) throw new Error("harness: bad bot fixture placement");
+      return { ...chess.initialState(), board, moves: [], san: [], keys: [] };
+    };
+
+    /* ── A. identity: one real row, a fixed id, four tiers of vocabulary ── */
+    check(
+      typeof BOT_USER_ID === "string" && BOT_USER_ID.length === 36,
+      "the bot has a fixed user id every code path compares against — no pseudo-seat, no null turn"
+    );
+    check(
+      isBotUser(BOT_USER_ID) && !isBotUser(crypto.randomUUID()) && !isBotUser(null) && !isBotUser(undefined),
+      "isBotUser recognises exactly that id — the one check the server-side paths share"
+    );
+    check(
+      BOT_MODES.join(",") === "easy,medium,hard,impossible",
+      "the four tiers, in the order the picker paints them",
+      BOT_MODES.join(",")
+    );
+    check(
+      BOT_MODES.every((mode) => BOT_MODE_LABEL[mode].length > 0 && BOT_MODE_BLURB[mode].length > 0),
+      "every tier carries a label for the button and a blurb under it"
+    );
+    check(
+      hasBot("chess") && botFor("chess") === chessBot && !hasBot("tictactoe") && !hasBot("backgammon"),
+      "the registry says the computer plays chess — and the strategy IS its module, looked up by kind"
+    );
+    check(
+      !hasBot("tictactoe") && !hasBot("hokm2") && !hasBot("uno2"),
+      "…and nothing else yet: a kind with no entry is a kind without a Computer button, and nothing special-cases it"
+    );
+
+    /* ── B. the row: provisioned once, read by every name join ──────────── */
+    {
+      check((await ensureComputerUser(db)) === true, "ensureComputerUser reports a usable row");
+      const [row] = await db
+        .select({ id: schema.users.id, username: schema.users.username, email: schema.users.email, name: schema.users.name })
+        .from(schema.users)
+        .where(eq(schema.users.id, BOT_USER_ID));
+      check(
+        !!row && row.username === BOT_USERNAME && row.email === BOT_EMAIL && row.name === BOT_LABEL,
+        "…which carries the fixed identity, so the hub, the legend and the versus lines all read 'Computer'",
+        row ? `${row.username} / ${row.email}` : "row missing"
+      );
+      check(
+        (await ensureComputerUser(db)) === true &&
+          (await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.id, BOT_USER_ID))).length === 1,
+        "calling it again changes nothing: idempotent, exactly one row"
+      );
+    }
+
+    /* ── C. the challenge: consent and the opening land in ONE response ──── */
+    {
+      const challenge = await createGameChallenge(db, {
+        challengerId: aliceId,
+        opponentId: BOT_USER_ID,
+        kind: "chess",
+        aiMode: "hard",
+      });
+      check(challenge.ok === true, "a challenge to the computer at a named difficulty is accepted");
+      if (challenge.ok) {
+        check(
+          challenge.view.status === "active" && challenge.view.aiMode === "hard",
+          "…and it is ALREADY active: the bot consented inside the request — there is no invite to wait out",
+          `status=${challenge.view.status} aiMode=${challenge.view.aiMode}`
+        );
+        check(
+          challenge.view.turnSeat === 0 && challenge.view.moveCount === 0,
+          "…with the human on move first — chess opens on seat 0, and the bot never parks a turn on itself"
+        );
+        check(
+          challenge.view.players.some((p) => isBotUser(p.userId) && p.seat === 1),
+          "the bot is seated at seat 1, behind its fixed user row"
+        );
+        check(
+          (await db.select({ aiMode: schema.games.aiMode }).from(schema.games).where(eq(schema.games.id, challenge.view.id)))[0]?.aiMode === "hard",
+          "…and the difficulty is a COLUMN on the row — a fact the read path reports, not a claim it re-derives"
+        );
+
+        // The human moves; the computer's reply must be in the SAME response.
+        const moved = await applyGameMove(db, challenge.view.id, aliceId, mv("e2e4"));
+        check(
+          moved.ok === true && moved.view.moveCount === 2 && moved.view.turnSeat === 0,
+          "the human's ply and the computer's reply arrive in ONE response — two moves, turn back on the human",
+          moved.ok ? `moveCount=${moved.view.moveCount} turnSeat=${moved.view.turnSeat}` : `reason=${(moved as { reason: string }).reason}`
+        );
+        if (moved.ok) {
+          const state = moved.view.state as unknown as Chess;
+          check(
+            state.moves.length === 2 && state.turn === 0,
+            "…and the stored position holds exactly those two plies, with the engine's own turn pointer back on the human"
+          );
+        }
+
+        // Forgery 1: a human challenge smuggles a difficulty in.
+        const human = await createGameChallenge(db, {
+          challengerId: aliceId,
+          opponentId: bob.id,
+          kind: "chess",
+          aiMode: "impossible",
+        });
+        check(human.ok === true, "a human challenge with a smuggled difficulty is still an ordinary challenge");
+        if (human.ok) {
+          check(
+            human.view.status === "invited" && human.view.aiMode === null,
+            "…but the difficulty does not ride along: the game waits for a person and the column is null",
+            `status=${human.view.status} aiMode=${human.view.aiMode}`
+          );
+          check(
+            (await db.select({ aiMode: schema.games.aiMode }).from(schema.games).where(eq(schema.games.id, human.view.id)))[0]?.aiMode === null,
+            "…verified on the row itself, not just on the view"
+          );
+          await respondToGame(db, human.view.id, bob.id, "decline");
+        }
+
+        // Forgery 2: a bot challenge with no tier, and a tier on a kind with no bot.
+        const noMode = await createGameChallenge(db, {
+          challengerId: aliceId,
+          opponentId: BOT_USER_ID,
+          kind: "chess",
+        });
+        check(
+          noMode.ok === false && noMode.reason === "no-bot",
+          "a bot challenge without a difficulty is refused — a computer with no tier is a game nothing would ever answer"
+        );
+        const noStrategy = await createGameChallenge(db, {
+          challengerId: aliceId,
+          opponentId: BOT_USER_ID,
+          kind: "tictactoe",
+          aiMode: "easy",
+        });
+        check(
+          noStrategy.ok === false && noStrategy.reason === "no-bot",
+          "…and a kind with no registered bot is refused the same way — the tier cannot save it"
+        );
+
+        // Resignation and rematch are infrastructure: the bot never objects,
+        // never re-chooses, and its difficulty is INHERITED, not re-sent.
+        const conceded = await resignGame(db, challenge.view.id, aliceId);
+        check(
+          conceded.ok === true && conceded.view.winnerSeat === 1 && (conceded.view.state.result as { reason?: string } | null)?.reason === "resign",
+          "conceding a bot game finishes it like any other — the computer's seat wins, reason 'resign'"
+        );
+        const again = await rematchGame(db, challenge.view.id, aliceId);
+        check(
+          again.ok === true && again.view.aiMode === "hard" && again.view.status === "active",
+          "a rematch of a bot game is a bot game at the SAME difficulty — inherited from the row, never re-chosen"
+        );
+        if (again.ok) {
+          // The rotation seated the bot on seat 0 — the opener — so its first
+          // ply must already be in this response too.
+          check(
+            again.view.yourSeat === 1 && again.view.turnSeat === 1 && again.view.moveCount === 1,
+            "…with the seats rotated: the bot now opens, and its opening move is in the same response",
+            `yourSeat=${again.view.yourSeat} turnSeat=${again.view.turnSeat} moveCount=${again.view.moveCount}`
+          );
+          check(
+            (await db.select({ aiMode: schema.games.aiMode }).from(schema.games).where(eq(schema.games.id, again.view.id)))[0]?.aiMode === "hard",
+            "…and the column on the NEW row carries it, written from the old row — the request body never names a tier here"
+          );
+          const row = (await listMyGames(db, aliceId)).find((g) => g.id === again.view.id);
+          check(
+            row?.aiMode === "hard" && row?.opponent?.username === BOT_USERNAME,
+            "the hub row carries both facts the '· Hard' hint needs: the tier, and the computer's name",
+            row ? `aiMode=${row.aiMode} opponent=${row.opponent?.username}` : "no row"
+          );
+        }
+      }
+    }
+
+    /* ── D. the strategy: deterministic, legal, and it sees the mate ─────── */
+    {
+      // One move from scholar's mate: the queen on h5 takes f7, defended by
+      // the bishop on c4, against a king with no square and no defencer.
+      const mateInOne = placed(
+        "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1BKR1"
+      );
+      {
+        const mateProof = chess.applyMove(mateInOne, mv("h5f7"), 0);
+        check(
+          mateProof.ok === true && mateProof.finished === true,
+          "the fixture is what it claims: Qxf7 is a legal mate-in-one in it"
+        );
+      }
+      const qf7 = JSON.stringify({ from: sq("h5"), to: sq("f7") });
+      const picks = BOT_MODES.map((mode) => JSON.stringify(chessBot.chooseMove(mateInOne, 0, mode)));
+      check(
+        picks.slice(1).every((p) => p === qf7),
+        "the three searching tiers see the mate-in-one — medium, hard and impossible all take the queen",
+        picks.slice(1).join(" | ")
+      );
+      check(
+        chess.applyMove(mateInOne, JSON.parse(picks[0]!) as Parameters<typeof chess.applyMove>[1], 0).ok === true,
+        "…and the easy tier, which blunders freely by design, still plays a LEGAL move — never an illegal one",
+        picks[0]
+      );
+      check(
+        JSON.stringify(chessBot.chooseMove(mateInOne, 0, "hard")) === qf7 &&
+          JSON.stringify(chessBot.chooseMove(mateInOne, 0, "hard")) === qf7,
+        "repeated calls at one tier repeat the move: a pure function of (position, seat, tier), so a replay can never disagree with the past"
+      );
+      // Determinism on a position with no forcing finish: same board, same move, twice.
+      const mid = chess.initialState();
+      const d1 = JSON.stringify(chessBot.chooseMove(mid, 0, "impossible"));
+      const d2 = JSON.stringify(chessBot.chooseMove(mid, 0, "impossible"));
+      check(d1 === d2 && d1 !== "null", "…and the same holds on an open position with no mate in sight");
+    }
+
+    /* ── E. a whole game: every bot ply is legal, and the game ends ──────── */
+    {
+      let state = chess.initialState();
+      let plies = 0;
+      const tiers: [typeof BOT_MODES[number], typeof BOT_MODES[number]] = ["medium", "medium"];
+      while (!state.result && plies < 120) {
+        const seat = state.turn;
+        const move = chessBot.chooseMove(state, seat, seat === 0 ? tiers[0] : tiers[1]);
+        if (move === null) break;
+        const applied = chess.applyMove(state, move as Parameters<typeof chess.applyMove>[1], seat);
+        if (!applied.ok) {
+          throw new Error(`harness: the computer played an illegal move at ply ${plies} (${applied.reason})`);
+        }
+        state = applied.state;
+        plies++;
+      }
+      check(
+        plies > 0 && state.moves.length === plies,
+        `a bot-vs-bot game runs ${plies} plies, every one of them engine-accepted and recorded in the state's history`
+      );
+      check(
+        state.result !== null || plies === 120,
+        `…and it stops on a verdict or the budget — never on an illegal move${state.result ? ` (result: ${state.result.reason})` : ""}`
       );
     }
   }

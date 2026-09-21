@@ -1550,7 +1550,11 @@ body.day-mode .music-card-glow::before {
 }
 .chess-pop-in { animation: chessRiseIn 240ms cubic-bezier(0.2, 1.2, 0.3, 1) backwards; }
 /* A square you may tap says so under the pointer. */
-.chess-tap-live:hover rect { fill: rgba(47, 158, 110, 0.16); }
+.chess-tap-live:hover rect { fill: rgba(16, 185, 129, 0.16); }
+/* A piece you may tap lifts under the pointer — the board's "tap me", which a
+   flat board cannot say. The transform lives on its own group (see the
+   component) so it can never compose with the landing animation's. */
+.chess-piece-hoverable { transition: transform 140ms cubic-bezier(0.2, 0.9, 0.3, 1); }
 @media (prefers-reduced-motion: reduce) {
   .chess-piece-land,
   .chess-capture-flash,
@@ -1561,6 +1565,7 @@ body.day-mode .music-card-glow::before {
   .chess-last-move,
   .chess-pop-in { animation: none; }
   .chess-capture-flash { opacity: 0; }
+  .chess-piece-hoverable { transition: none; }
 }
 
 /* A Connect 4 disc falls in from above its cell and settles with a tiny

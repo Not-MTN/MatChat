@@ -17,6 +17,15 @@ import {
 } from "@/lib/queries";
 import type { MessageRow } from "@/lib/chat-format";
 import { engineFor } from "@/lib/games";
+import { botFor } from "@/lib/games/ai";
+import {
+  BOT_EMAIL,
+  BOT_LABEL,
+  BOT_USERNAME,
+  BOT_USER_ID,
+  isBotUser,
+  type BotMode,
+} from "@/lib/games/bot";
 import {
   GAME_INVITE_TTL_MS,
   GAME_STALE_ABANDON_MS,
@@ -91,6 +100,12 @@ export type GameView = {
   rematchOf: string | null;
   /** Set once a rematch of THIS game exists, so the button becomes "Rematch sent". */
   rematchId: string | null;
+  /**
+   * The computer's difficulty on a bot game ('easy' | 'medium' | 'hard' |
+   * 'impossible'); null on human games. A display fact for the board header —
+   * the play path keys off the opponent's user id, never this field.
+   */
+  aiMode: string | null;
   expiresAt: string | null;
   startedAt: string | null;
   finishedAt: string | null;
@@ -121,6 +136,8 @@ export type GameSummary = {
    * you). `playerCount` is what says there are more opponents than this one.
    */
   opponent: (Omit<GamePlayerInfo, "seat"> & { seat: Seat }) | null;
+  /** 'easy' | 'medium' | 'hard' | 'impossible' when the opponent is the computer. */
+  aiMode: string | null;
   expiresAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -376,6 +393,7 @@ export async function hydrateGameView(
     challengeMessageId: game.challengeMessageId,
     rematchOf: game.rematchOf,
     rematchId,
+    aiMode: game.aiMode ?? null,
     expiresAt: iso(game.expiresAt),
     startedAt: iso(game.startedAt),
     finishedAt: iso(game.finishedAt),
@@ -399,10 +417,212 @@ export async function gameViewForUser(
   return hydrateGameView(db, game, userId, ctx.players);
 }
 
+/* ── The computer opponent ───────────────────────────────────────────────── */
+/**
+ * The computer is a real user row with a FIXED id, so every existing path —
+ * the games table's foreign keys, the name-joining reads, the hub lists, the
+ * DM machinery — works with it and nothing learns a special case. Migration
+ * 0041 creates the row, but it guards its own INSERT (a human who registered
+ * the name first wins the name), so this on-demand ensure is the backstop: it
+ * retries with a suffixed username and returns whether a usable row exists.
+ * Idempotent and cheap — one guarded select, one guarded insert at worst.
+ */
+export async function ensureComputerUser(db: Db): Promise<boolean> {
+  const [existing] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.id, BOT_USER_ID))
+    .limit(1);
+  if (existing) return true;
+
+  // The two names the row may live under: the clean one, then a suffixed one
+  // in case a human already owns 'matchat-computer'. (The email must be free
+  // for the same reason; the suffixed candidate carries a suffixed email too.)
+  const candidates = [
+    { username: BOT_USERNAME, email: BOT_EMAIL },
+    {
+      username: `matchat-computer-${BOT_USER_ID.slice(0, 8)}`,
+      email: `computer-${BOT_USER_ID.slice(0, 8)}@matchat.local`,
+    },
+  ];
+
+  for (const candidate of candidates) {
+    const [taken] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(or(eq(users.username, candidate.username), eq(users.email, candidate.email)))
+      .limit(1);
+    if (taken) continue;
+    try {
+      await db.insert(users).values({
+        id: BOT_USER_ID,
+        email: candidate.email,
+        username: candidate.username,
+        name: BOT_LABEL,
+        displayName: BOT_LABEL,
+        emailVerified: true,
+      });
+    } catch {
+      // Lost a race with another ensure (or the name landed between the
+      // select and the insert): the final check below is the only truth.
+    }
+    const [landed] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, BOT_USER_ID))
+      .limit(1);
+    if (landed) return true;
+  }
+  return false;
+}
+
+/**
+ * A bot game is never left waiting on the bot. This is the ONE place the
+ * computer consents and plays:
+ *
+ *   1. CONSENT — an 'invited' bot game accepts itself immediately (the bot is
+ *      always willing; its consent is the deployment, not a person). The CAS
+ *      is the accept's exact shape, so a challenge that raced a decline or an
+ *      expiry answers the truth instead of double-starting.
+ *   2. PLAY — any turn that lands on the bot is answered in place, one
+ *      conditional UPDATE per move with the move path's exact WHERE clause
+ *      (id + move_count + status + turn_user_id). Zero rows means the position
+ *      moved under us — a race, or a human's move that already ended the game
+ *      while this request was in flight — and the answer is to stop and let
+ *      the read path report the truth, never to keep writing.
+ *
+ * The guard bounds consecutive bot moves (a normal bot game plays at most one
+ * per human request; the guard is for a kind that keeps the turn, and against
+ * a pathological engine that returns moves from a finished position).
+ */
+const BOT_MOVE_GUARD = 32;
+
+async function playBotGame(
+  db: Db,
+  game: GameRow,
+  players: GamePlayerInfo[],
+  chatId: string
+): Promise<GameRow> {
+  const bot = players.find((p) => isBotUser(p.userId));
+  if (!bot) return game;
+  const engine = engineFor(game.kind);
+  const strategy = botFor(game.kind);
+  if (!engine || !strategy) return game;
+  const mode: BotMode = (game.aiMode as BotMode | null) ?? "medium";
+
+  let current = game;
+
+  // 1. Consent: accept the invite as the bot (the accept CAS, bot-flavoured).
+  if (current.status === "invited") {
+    const openingSeat = engine.seatOf(fromWire(current.state));
+    const first = openingSeat === null ? null : players.find((p) => p.seat === openingSeat);
+    if (!first) return current;
+    const now = new Date();
+    const [accepted] = await db
+      .update(games)
+      .set({
+        status: "active",
+        turnUserId: first.userId,
+        expiresAt: null,
+        startedAt: now,
+        updatedAt: now,
+      })
+      .where(and(eq(games.id, current.id), eq(games.status, "invited")))
+      .returning();
+    if (!accepted) return current;
+    current = accepted;
+    await notifyGame(db, chatId, current.id);
+  }
+
+  if (current.status !== "active") return current;
+
+  // 2. Answer every turn that lands on the bot.
+  for (let step = 0; step < BOT_MOVE_GUARD; step++) {
+    if (current.status !== "active") break;
+    if (current.turnUserId !== bot.userId) break;
+
+    const state = fromWire(current.state);
+    if (engine.seatOf(state) !== bot.seat) break;
+
+    const move = strategy.chooseMove(state, bot.seat, mode);
+    if (move === null) {
+      // The engine says no legal move exists — the position decided the game;
+      // the human's next read finishes it (or the game is already done).
+      logger.info("the computer had no legal move; the position stands", {
+        code: "game_bot_stalemate",
+        gameId: current.id,
+        kind: game.kind,
+      });
+      break;
+    }
+
+    const applied = engine.applyMove(state, move, bot.seat);
+    if (!applied.ok) {
+      // A bot move its own engine refuses is a bug in the bot, not a race:
+      // log loudly and stop so the caller still returns the position's truth.
+      logger.error("the computer's move was refused by its own engine", undefined, {
+        code: "game_bot_illegal",
+        gameId: current.id,
+        kind: game.kind,
+        mode,
+      });
+      break;
+    }
+
+    const serialized = JSON.stringify(applied.state);
+    if (serialized.length > engine.maxStateBytes) {
+      logger.error("engine produced an over-budget state; bot move refused", undefined, {
+        code: "game_state_oversize",
+        gameId: current.id,
+        kind: game.kind,
+        bytes: serialized.length,
+      });
+      break;
+    }
+
+    const winnerUserId =
+      applied.finished && applied.winnerSeat !== null
+        ? (players.find((p) => p.seat === applied.winnerSeat)?.userId ?? null)
+        : null;
+    const nextSeat = applied.finished ? null : engine.seatOf(applied.state);
+    const nextTurnUserId =
+      nextSeat === null ? null : (players.find((p) => p.seat === nextSeat)?.userId ?? null);
+    if (!applied.finished && !nextTurnUserId) break;
+
+    const now = new Date();
+    const [moved] = await db
+      .update(games)
+      .set({
+        state: toWire(applied.state),
+        moveCount: sql`${games.moveCount} + 1`,
+        turnUserId: nextTurnUserId,
+        winnerUserId,
+        status: applied.finished ? "finished" : "active",
+        finishedAt: applied.finished ? now : null,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(games.id, current.id),
+          eq(games.moveCount, current.moveCount),
+          eq(games.status, "active"),
+          eq(games.turnUserId, bot.userId)
+        )
+      )
+      .returning();
+    if (!moved) break;
+    current = moved;
+    await notifyGame(db, chatId, current.id);
+    if (applied.finished) break;
+  }
+
+  return current;
+}
+
 /* ── Challenge ────────────────────────────────────────────────────────────── */
 
 export type ChallengeFailure =
-  | { ok: false; reason: "self" | "no-user" | "blocked" | "blocked-by" | "unknown-kind" };
+  | { ok: false; reason: "self" | "no-user" | "blocked" | "blocked-by" | "unknown-kind" | "no-bot" };
 
 export type ChallengeSuccess = {
   ok: true;
@@ -433,17 +653,34 @@ export async function createGameChallenge(
     opponentId?: string;
     opponentIds?: string[];
     kind: string;
+    /** The computer's difficulty — honored only when the opponent is the computer. */
+    aiMode?: BotMode | null;
     clientKey?: string | null;
   }
 ): Promise<ChallengeSuccess | ChallengeFailure> {
   const engine = engineFor(args.kind);
   if (!engine) return { ok: false, reason: "unknown-kind" };
   const opponents = Array.from(new Set(args.opponentIds?.length ? args.opponentIds : args.opponentId ? [args.opponentId] : []));
+
+  // The computer path: the opponent IS the fixed bot user. The engine must
+  // actually have a bot for this kind (a kind the bot can't play refuses the
+  // challenge up front, not mid-game), and a bot game must name a difficulty —
+  // a bot with no difficulty is a challenge that would never be answered.
+  const botOpponent = opponents.length === 1 && isBotUser(opponents[0]);
+  const botMode: BotMode | null = botOpponent ? (args.aiMode ?? null) : null;
+  if (botOpponent) {
+    if (!botFor(args.kind)) return { ok: false, reason: "no-bot" };
+    if (!botMode) return { ok: false, reason: "no-bot" };
+  }
   // The engine says how many seats it fills, so a challenge names that many
   // opponents minus the challenger. Four-player Hokm needs three; every 1v1
   // kind needs one; nothing here has to know which kind is which.
   const needed = (engine.seats ?? 2) - 1;
   if (opponents.length !== needed || opponents.some((id) => id === args.challengerId)) return { ok: false, reason: "self" };
+  // The bot row may have been skipped by migration 0041's guard (a human owned
+  // the name); create it on demand before the existence check below. If even
+  // that fails, the check answers "no-user" — the bot simply isn't here yet.
+  if (botOpponent) await ensureComputerUser(db);
   for (const opponentId of opponents) if (!(await userExists(db, opponentId))) return { ok: false, reason: "no-user" };
 
   // Blocking stops a new line of contact — a challenge is a ping, and the ping
@@ -493,6 +730,10 @@ export async function createGameChallenge(
       moveCount: 0,
       createdBy: args.challengerId,
       challengeMessageId: message.id,
+      // Null for human games; the difficulty for a bot game. Never a client
+      // value on a non-bot game — botMode is null unless the opponent IS the
+      // bot, so a forged aiMode in a human challenge is dropped here.
+      aiMode: botMode,
       expiresAt: new Date(Date.now() + GAME_INVITE_TTL_MS),
     });
     await db.insert(gamePlayers).values([
@@ -521,11 +762,19 @@ export async function createGameChallenge(
   // delivers it to the opponent's hub lists (["games"]) — one transition, two
   // surfaces, one event each. Replays (existed path) already emitted theirs.
   await notifyGame(db, chatId, gameId);
+  // A bot game consents and plays its opening in the SAME request: the bot
+  // never has to accept, and it never parks a turn on itself. The returned
+  // view is therefore already past the bot's first move (or finished, if the
+  // position allowed an instant decision), so the client's first paint is the
+  // position that is actually waiting on the human.
+  const finalGame = botOpponent
+    ? await playBotGame(db, ctx.game, ctx.players, chatId)
+    : ctx.game;
   return {
     ok: true,
     chatId,
     message,
-    view: await hydrateGameView(db, ctx.game, args.challengerId, ctx.players),
+    view: await hydrateGameView(db, finalGame, args.challengerId, ctx.players),
     existed: false,
   };
 }
@@ -747,7 +996,14 @@ export async function applyGameMove(
   if (!moved) return { ok: false, reason: "conflict" };
 
   await notifyGame(db, game.chatId, gameId);
-  return { ok: true, view: await hydrateGameView(db, moved, userId, ctx.players) };
+  // The computer's reply, in the SAME request: a move that leaves the bot to
+  // move is answered before this response goes out, so the human's view never
+  // paints a "the bot is thinking" state that would have to be reconciled by a
+  // second poll (the No-Polling Rule), and the bot can never sit on turn while
+  // a human waits. A human game is a no-op through this call (no bot player);
+  // a finished game is a no-op (status guard).
+  const finalGame = await playBotGame(db, moved, ctx.players, game.chatId);
+  return { ok: true, view: await hydrateGameView(db, finalGame, userId, ctx.players) };
 }
 
 /* ── Resign ───────────────────────────────────────────────────────────────── */
@@ -922,6 +1178,10 @@ export async function rematchGame(
       createdBy: userId,
       challengeMessageId: message.id,
       rematchOf: gameId,
+      // A rematch of a bot game is the same bot at the same difficulty —
+      // inherited, never re-chosen by the client (the column came from the
+      // previous game's own write, not from this request's body).
+      aiMode: game.aiMode,
       expiresAt: new Date(Date.now() + GAME_INVITE_TTL_MS),
     });
     await db.insert(gamePlayers).values(
@@ -943,11 +1203,17 @@ export async function rematchGame(
   await notifyGame(db, chatId, newGameId);
   const newCtx = await loadGameContext(db, newGameId, userId);
   if (!newCtx) throw new Error("Created rematch could not be read back");
+  // A bot rematch consents like a fresh bot game: the seats rotated, so if the
+  // rotation landed the opening move on the bot, it is answered here too — the
+  // proposer's response is never a bot game waiting on the bot.
+  const finalGame = ctx.players.some((p) => isBotUser(p.userId))
+    ? await playBotGame(db, newCtx.game, newCtx.players, chatId)
+    : newCtx.game;
   return {
     ok: true,
     chatId,
     message,
-    view: await hydrateGameView(db, newCtx.game, userId, newCtx.players),
+    view: await hydrateGameView(db, finalGame, userId, newCtx.players),
     existed: false,
   };
 }
@@ -1005,6 +1271,7 @@ async function listGamesForUser(
       status: games.status,
       moveCount: games.moveCount,
       chatId: games.chatId,
+      aiMode: games.aiMode,
       createdBy: games.createdBy,
       turnUserId: games.turnUserId,
       winnerUserId: games.winnerUserId,
@@ -1120,6 +1387,8 @@ async function listGamesForUser(
       /** Whose idea it was — the seat to thank or blame. */
       inviterSeat: inviterSeat ?? (opponents.find((o) => o.userId === base.createdBy)?.seat ?? null),
       opponent: representative,
+      // Display-only on the hub row (the "· Hard" hint); null for human games.
+      aiMode: base.aiMode ?? null,
       expiresAt: iso(base.expiresAt),
       createdAt: iso(base.createdAt) ?? "",
       updatedAt: iso(base.updatedAt) ?? "",

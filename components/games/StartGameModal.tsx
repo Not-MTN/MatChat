@@ -4,6 +4,13 @@ import { toast } from "sonner";
 import { Modal } from "@/components/ui/Modal";
 import { userLabel, type ChatSummary } from "@/lib/chat-format";
 import { GAME_KINDS, engineFor, kindIcon, kindLabel } from "@/lib/games";
+import { hasBot } from "@/lib/games/ai";
+import {
+  BOT_MODES,
+  BOT_MODE_LABEL,
+  type BotMode,
+} from "@/lib/games/bot";
+import { isBotUser } from "@/lib/games/bot";
 import { useGameChallenge } from "@/lib/games/client";
 
 /**
@@ -14,6 +21,11 @@ import { useGameChallenge } from "@/lib/games/client";
  * invite. There is no board preview and no settings: a challenge is a question
  * ("want to play?"), and the answer is the other person's — every choice after
  * that (accept, first move, rematch) happens in the card the invite creates.
+ *
+ * Against the COMPUTER the question has no one to ask: the bot accepts in the
+ * same request, so the sheet instead asks for a difficulty (the four tiers),
+ * and only lists kinds the bot can actually play — a kind without a bot would
+ * render a menu item that always fails.
  *
  * The clientKey is minted once per opening of the sheet and REUSED across
  * retries: that is the whole point of the key — a tap that timed out and a tap
@@ -75,6 +87,8 @@ function Body({
   // once per mount, and the sheet unmounts on close.
   const [clientKey] = useState(() => crypto.randomUUID());
   const [picked, setPicked] = useState<string | null>(null);
+  /** The kind whose difficulty row is expanded (computer games only). */
+  const [modePick, setModePick] = useState<string | null>(null);
 
   /**
    * WHO THIS SHEET CAN CHALLENGE. It is anchored to a direct chat, so it can
@@ -84,14 +98,22 @@ function Body({
    * hub's "New game" sheet, which knows how many people a kind needs, is where
    * those games start. The list still comes from the registry (`GAME_KINDS`),
    * so a new 1v1 game appears here without an edit.
+   *
+   * Against the computer the list narrows further: only kinds with a registered
+   * bot, because the bot's "accept" is the deployment itself and a kind it
+   * cannot play would create a game nobody can ever answer.
    */
-  const offered = GAME_KINDS.filter((kind) => (engineFor(kind)?.seats ?? 2) === 2);
+  const againstBot = isBotUser(opponentId);
+  const offered = GAME_KINDS.filter(
+    (kind) =>
+      (engineFor(kind)?.seats ?? 2) === 2 && (!againstBot || hasBot(kind))
+  );
 
-  const send = (kind: string) => {
+  const send = (kind: string, mode?: BotMode) => {
     if (challenge.isPending) return;
     setPicked(kind);
     challenge.mutate(
-      { opponentId, kind, clientKey },
+      { opponentId, kind, aiMode: mode, clientKey },
       {
         onSuccess: (result) => {
           onCreated({ gameId: result.game.id, messageId: result.message.id });
@@ -113,28 +135,70 @@ function Body({
         Challenge {opponentName}
       </h2>
       <p className="px-1 pb-2 text-[12.5px] text-mist">
-        They&apos;ll get an invite in this chat. Nothing starts until they accept.
+        {againstBot
+          ? "The computer accepts instantly — pick a difficulty to start."
+          : "They'll get an invite in this chat. Nothing starts until they accept."}
       </p>
-      {offered.map((kind) => (
-        <button
-          key={kind}
-          type="button"
-          onClick={() => send(kind)}
-          disabled={challenge.isPending}
-          // Named for what the press DOES, the way a sticker tile is
-          // ("Send 🎉 sticker"): this row is not a checkbox, it sends.
-          aria-label={`Send a ${kindLabel(kind)} challenge`}
-          className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-start transition-colors hover:bg-black/10 disabled:opacity-50"
-        >
-          <span aria-hidden className="w-6 text-center text-[18px] leading-none">
-            {kindIcon(kind)}
-          </span>
-          <span className="text-[14px] font-medium text-ink">{kindLabel(kind)}</span>
-          {picked === kind && challenge.isPending && (
-            <span className="ms-auto text-[12px] text-mist">Sending…</span>
-          )}
-        </button>
-      ))}
+      {offered.map((kind) => {
+        const botKind = againstBot && hasBot(kind);
+        return (
+          <React.Fragment key={kind}>
+            <button
+              type="button"
+              onClick={() =>
+                botKind
+                  ? setModePick(modePick === kind ? null : kind)
+                  : send(kind)
+              }
+              disabled={challenge.isPending}
+              // Named for what the press DOES, the way a sticker tile is
+              // ("Send 🎉 sticker"): a human row sends, a computer row opens
+              // the difficulty choice under it.
+              aria-label={
+                botKind
+                  ? `Choose a difficulty for ${kindLabel(kind)}`
+                  : `Send a ${kindLabel(kind)} challenge`
+              }
+              className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-start transition-colors hover:bg-black/10 disabled:opacity-50"
+            >
+              <span aria-hidden className="w-6 text-center text-[18px] leading-none">
+                {kindIcon(kind)}
+              </span>
+              <span className="text-[14px] font-medium text-ink">{kindLabel(kind)}</span>
+              {botKind && (
+                <span className="ms-auto text-[12px] font-bold text-accent">
+                  {modePick === kind ? "Close" : "Choose difficulty →"}
+                </span>
+              )}
+              {!botKind && picked === kind && challenge.isPending && (
+                <span className="ms-auto text-[12px] text-mist">Sending…</span>
+              )}
+            </button>
+            {botKind && modePick === kind && (
+              <div className="ms-6 flex flex-col gap-1" data-testid="sheet-bot-modes">
+                {BOT_MODES.map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={challenge.isPending}
+                    onClick={() => send(kind, mode)}
+                    aria-label={`Play ${kindLabel(kind)} against the computer at ${BOT_MODE_LABEL[mode]}`}
+                    data-testid={`sheet-bot-${mode}`}
+                    className="flex items-center gap-2.5 rounded-lg bg-black/5 px-2.5 py-2 text-start transition-colors hover:bg-black/10 disabled:opacity-50"
+                  >
+                    <span className="text-[13.5px] font-semibold text-ink">
+                      {BOT_MODE_LABEL[mode]}
+                    </span>
+                    {picked === kind && challenge.isPending && (
+                      <span className="ms-auto text-[12px] text-mist">Starting…</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </React.Fragment>
+        );
+      })}
       <button
         type="button"
         onClick={onClose}

@@ -34,7 +34,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[65]" data-queue-sheet="" role="presentation">
+    <div className="music-root fixed inset-0 z-[65]" data-queue-sheet="" role="presentation">
       <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
       <div
         role="dialog"

@@ -65,7 +65,7 @@ export function AlbumSheet({
   const topbarRef = useTopbarHeight();
 
   return (
-    <div className="music-surface-bg flex h-full min-h-0 flex-1 flex-col" data-album-sheet="">
+    <div className="music-root music-surface-bg flex h-full min-h-0 flex-1 flex-col" data-album-sheet="">
       <header
         ref={topbarRef}
         className="flex shrink-0 items-center gap-2 border-b border-line/60 bg-panel/70 px-3 py-2.5 backdrop-blur-2xl"

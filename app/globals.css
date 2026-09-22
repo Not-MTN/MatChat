@@ -4125,3 +4125,152 @@ body.day-mode .music-card-glow::before {
   .bg-target,
   .bg-pass { transition: none; }
 }
+
+/* ── Music — Spotify-style dark skin (design refresh) ───────────────────────
+   The Music surface and the player chrome wear their own ALWAYS-dark palette,
+   the way the game tables do: scoped, fixed, honest. Tailwind v4 utilities
+   resolve through the --color-* variables, so re-pointing them on .music-root
+   recolors every token-based child without per-class overrides (the same
+   trick day-mode .chat-row-active uses) — and the day theme never bleeds
+   into the player.
+   ─────────────────────────────────────────────────────────────────────────── */
+.music-root {
+  --color-canvas: #0b0e16; /* window behind cards                     */
+  --color-panel: #141824; /* cards, bars, sheets                     */
+  --color-panel-2: #1b2030; /* wells, secondary tiles                  */
+  --color-elev: #232a3d;
+  --color-pop: #141824;
+  --color-ink: #f2f5fa; /* primary text                             */
+  --color-mist: #a9b3c6; /* secondary text                           */
+  --color-fog: #8b97ac; /* meta — ≥4.5:1 on every dark surface here  */
+  --color-line: rgba(169, 179, 198, 0.12);
+  --color-line-strong: rgba(169, 179, 198, 0.24);
+  --color-accent: #14b8a6; /* brand teal of the player               */
+  --color-accent-strong: #0d9488;
+  --color-hover: rgba(255, 255, 255, 0.05);
+  --color-hover-2: rgba(255, 255, 255, 0.09);
+  --color-pressed: rgba(255, 255, 255, 0.14);
+  --color-inset: rgba(0, 0, 0, 0.35);
+  --mc-accent-rgb: 20 184 166;
+  color: var(--color-ink);
+}
+
+/* Near-black with a little teal air up top. */
+.music-root.music-surface-bg {
+  background:
+    radial-gradient(900px 420px at 15% -10%, rgba(20, 184, 166, 0.08), transparent 60%),
+    radial-gradient(820px 480px at 105% -5%, rgba(139, 92, 246, 0.06), transparent 55%),
+    var(--color-canvas);
+}
+/* The day theme paints .music-surface-bg light above; re-assert the dark
+   paint here so the skin survives a light app. Same specificity, later. */
+html.day .music-root.music-surface-bg,
+body.day-mode .music-root.music-surface-bg {
+  background:
+    radial-gradient(900px 420px at 15% -10%, rgba(20, 184, 166, 0.08), transparent 60%),
+    radial-gradient(820px 480px at 105% -5%, rgba(139, 92, 246, 0.06), transparent 55%),
+    var(--color-canvas);
+}
+/* Same for the playing-ring and the hover glow, which day mode also repaints
+   in blue above. */
+html .music-root .now-playing-ring,
+body .music-root .now-playing-ring {
+  box-shadow:
+    0 0 0 2px rgba(20, 184, 166, 0.5),
+    0 0 16px rgba(20, 184, 166, 0.2);
+}
+.music-root .music-tile-hover:hover {
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(20, 184, 166, 0.18);
+}
+
+/* Player scrub: thin track, teal fill, a knob you can actually grab. The
+   painted track is the inner element; the hit area is its padded wrapper in
+   the markup (touch-friendly, keyboard-focusable). */
+/* The unfilled track follows the active ink (a faint dark line on light
+   surfaces, a faint light line on dark ones) — the bar lives in both the
+   app's day theme and the Music section's dark skin. */
+.music-scrub {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-ink) 15%, transparent);
+}
+.music-scrub-fill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: inherit;
+  background: var(--color-accent);
+  transition: width 75ms linear;
+}
+.music-scrub-knob {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.9),
+    0 1px 4px rgba(0, 0, 0, 0.5);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+/* Volume: a small sibling of the scrub — the thumb is the only extra. */
+.music-volume {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.music-volume::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+.music-volume::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: none;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+/* The mini player's top hairline: full-width progress that doubles as the
+   "a player is docked here" cue, with a soft glow. Visual only — the real
+   seek is the scrub track in the bar. The glow follows whichever accent is
+   in scope (teal in the Music section, the app accent in chat/games). */
+.mini-progress-line {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-accent);
+  box-shadow: 0 0 8px rgb(var(--mc-accent-rgb) / 0.55);
+  transition: width 75ms linear;
+}
+
+/* Tiny equalizer next to the now-playing title in the mini bar. */
+.mini-eq {
+  display: inline-flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+}
+.mini-eq > span {
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  transform-origin: bottom;
+  animation: waveBar 0.9s ease-in-out infinite;
+}
+.mini-eq > span:nth-child(1) { height: 40%; animation-delay: 0s; }
+.mini-eq > span:nth-child(2) { height: 85%; animation-delay: 0.15s; }
+.mini-eq > span:nth-child(3) { height: 55%; animation-delay: 0.05s; }
+.mini-eq > span:nth-child(4) { height: 100%; animation-delay: 0.25s; }

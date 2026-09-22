@@ -18282,6 +18282,19 @@ async function main() {
         "when only ONE of the pair can be played at all, it must be the higher one — the 4 is never offered",
         offered(oneDie, 1)
       );
+      // The other face of the clause: the HIGHER die has no move at all (its
+      // entry is covered by a pair, and the 6 that follows the entry has no
+      // home either). The rule names the higher die, so the lower one still
+      // may not be played — nothing is offered, the 4's entry is refused, and
+      // the pass is the only move the turn has.
+      const lowerOnly = board({ 5: 14, 14: -2, 18: -2, 23: -11 }, { bar: [1, 0], dice: [4, 6], turn: 0, off: [0, 0] });
+      check(
+        offered(lowerOnly, 0) === "" &&
+          backgammon.applyMove(lowerOnly, play(BACKGAMMON_BAR, 4), 0).ok === false &&
+          backgammon.applyMove(lowerOnly, { action: "pass" }, 0).ok === true,
+        "…and when the higher die has NO move at all, the lower one still may not be played: nothing is offered and the pass is the only move",
+        offered(lowerOnly, 0)
+      );
       // The squander, from a position a real playout reached: seat 0 is on the
       // bar with dice 1 and 2 and BOTH entries land on lone enemy checkers. The
       // 2 hits and leaves the 1 with no home anywhere; the 1 hits and leaves the

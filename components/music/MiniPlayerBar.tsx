@@ -74,12 +74,16 @@ export function MiniPlayerBar({
 
   return (
     <div
-      className="music-root pointer-events-auto relative z-30 border-t border-line/60 bg-panel/90 backdrop-blur-2xl"
+      className="music-root pointer-events-auto relative z-30 overflow-hidden border-t border-line/60 bg-panel/95 backdrop-blur-2xl"
       data-mini-player=""
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 sm:px-4">
-        {/* Left: artwork, meta, heart, share, queue count */}
-        <div className="flex min-w-0 flex-1 basis-40 items-center gap-2 sm:flex-none sm:basis-72">
+      {/* Docked cue: full-width progress hairline along the top edge. */}
+      <span className="absolute inset-x-0 top-0 h-[2.5px] overflow-hidden" aria-hidden="true">
+        <span className="mini-progress-line block h-full" style={{ width: `${pct}%` }} />
+      </span>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2 pt-3 sm:px-4">
+        {/* Left: artwork, meta (with equalizer while playing), heart, share, queue */}
+        <div className="flex min-w-0 flex-1 basis-40 items-center gap-2 sm:flex-none sm:basis-80">
           <button
             type="button"
             onClick={onOpenFull}
@@ -87,9 +91,16 @@ export function MiniPlayerBar({
             className="flex min-w-0 flex-1 items-center gap-2.5 text-start transition-opacity hover:opacity-90 sm:gap-3"
             aria-label="Open full player"
           >
-            <Artwork track={track} size={44} className={playing ? "now-playing-ring rounded-lg" : "rounded-lg"} />
+            <Artwork track={track} size={48} className={playing ? "now-playing-ring rounded-lg" : "rounded-lg"} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13px] font-bold text-ink">{track.title}</span>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-[13px] font-bold text-ink">{track.title}</span>
+                {playing ? (
+                  <span className="mini-eq" aria-hidden="true">
+                    <span /><span /><span /><span />
+                  </span>
+                ) : null}
+              </span>
               <span className="block truncate text-[11px] text-mist">
                 {track.artist}
                 {state.error ? " · can't play" : ""}
@@ -125,7 +136,7 @@ export function MiniPlayerBar({
               type="button"
               onClick={onOpenQueue}
               aria-label={`Open queue · ${state.queueLength} tracks`}
-              className="hidden h-8 min-w-8 shrink-0 items-center justify-center rounded-full bg-inset px-2 text-[11px] font-bold tabular-nums text-mist transition-colors hover:text-ink md:flex"
+              className="hidden h-8 min-w-8 shrink-0 items-center justify-center rounded-full bg-inset px-2 text-[11px] font-bold tabular-nums text-mist transition-colors hover:text-ink sm:flex"
               data-queue-from-mini=""
             >
               {state.queueLength}
@@ -195,7 +206,7 @@ export function MiniPlayerBar({
             aria-label={state.shuffle ? "Shuffle is on" : "Shuffle is off"}
             aria-pressed={state.shuffle}
             title={state.shuffle ? "Shuffle on" : "Shuffle off"}
-            className={`flex h-10 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover sm:h-9 sm:w-9 ${
+            className={`hidden h-10 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover min-[400px]:flex sm:h-9 sm:w-9 ${
               state.shuffle ? "text-accent" : "text-mist hover:text-ink"
             }`}
           >
@@ -223,7 +234,7 @@ export function MiniPlayerBar({
             aria-label={playing ? "Pause" : "Play"}
             title="Right-click or long-press to stop"
             onPointerDown={() => unlockAudio()}
-            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md transition-all hover:scale-105 active:scale-95 sm:h-10 sm:w-10 ${playing ? "glow-accent" : ""}`}
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md transition-all hover:scale-105 active:scale-95 sm:h-12 sm:w-12 ${playing ? "glow-accent" : ""}`}
           >
             {state.status === "loading" ? <SpinnerGlyph /> : playing ? <PauseGlyph /> : <PlayGlyph />}
           </button>

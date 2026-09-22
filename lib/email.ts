@@ -130,8 +130,14 @@ function providerError(text: string): string {
  *     cannot succeed until the env vars (or the Google account) change.
  *   • HTTP providers answering 4xx other than 429 — a revoked API key, an
  *     unverified `EMAIL_FROM` domain, a blocked sender. Same conclusion.
+ *
+ * Exported for scripts/verify-email-change.ts, which pins the classification
+ * with the real error strings Google and the HTTP providers produce: a Gmail
+ * deployment whose 535 got classified "retryable" would send every user into
+ * an infinite retry loop against credentials that cannot work — the exact bug
+ * class this function exists to prevent.
  */
-function failureRetryable(reason: string): boolean {
+export function failureRetryable(reason: string): boolean {
   const low = reason.toLowerCase();
   if (
     /invalid login/.test(low) ||

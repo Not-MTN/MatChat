@@ -41,6 +41,13 @@ import { accountKey } from "@/lib/auth-rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+/**
+ * The resend awaits Better Auth's send callback, which awaits the provider —
+ * one message, but the Gmail SMTP bridge opens a fresh TLS connection per
+ * send, and a cold start can brush Vercel's 10-second default. Same reasoning
+ * as the change route (app/api/me/email) and sign-up (app/api/auth/[...all]).
+ */
+export const maxDuration = 30;
 
 async function sessionUser(req: NextRequest) {
   const gate = await requireUnlockedUser(req);

@@ -28,7 +28,13 @@ BODY="$(mktemp)"
 HDR="$(mktemp)"
 trap 'rm -f "$BODY" "$HDR"' EXIT
 
-UA="recover-$(date +%s)-$$"
+# Usernames must satisfy lib/username-rules.ts (^[a-z0-9_.]+$, 3–32 chars) —
+# the pre-flight refuses anything else with 422 INVALID_USERNAME before the
+# account is ever created. These generators used hyphens ("recover-…"), which
+# the rules have never allowed since sign-up got its pre-flight: every check
+# downstream of the sign-up then cascaded to failure (and took the CI e2e job
+# with them). Same shape as e2e-smoke.sh's compliant "smoke$(date +%s)$$".
+UA="recover$(date +%s)$$"
 EMAIL="$UA@matchat.local"
 P1="First Correct Horse 1!"
 P2="Second Correct Horse 2!"
@@ -88,7 +94,7 @@ ck "the new account is logged in" \
 # attacker can bank on: the status is checked, and the body must not contain the
 # already-taken address itself.
 DUP=$(curl -s -o "$BODY" -w '%{http_code}' -H "Origin: $BASE" -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$EMAIL\",\"password\":\"$P1\",\"name\":\"Dup\",\"username\":\"dup-$UA\"}" \
+  -d "{\"email\":\"$EMAIL\",\"password\":\"$P1\",\"name\":\"Dup\",\"username\":\"dup$UA\"}" \
   "$BASE/api/auth/sign-up/email")
 ck "a second sign-up with the same address is refused (got $DUP)" "$([ "$DUP" != "200" ] && echo 0 || echo 1)"
 
@@ -113,7 +119,7 @@ ck "…and the address is now verified" "$([ "$(verified "$A")" = yes ] && echo 
 # and the bug class this guards — is a *confused deputy*: someone redeems their
 # own link while holding someone else's session and gets that other account
 # marked verified. So the check is made against a second, unrelated account.
-UB="recover2-$(date +%s)-$$"
+UB="recovtwo$(date +%s)$$"
 UB_EMAIL="$UB@matchat.local"
 curl -s -o "$BODY" -D "$HDR" -H "Origin: $BASE" -H 'Content-Type: application/json' \
   -d "{\"email\":\"$UB_EMAIL\",\"password\":\"$P1\",\"name\":\"Other\",\"username\":\"$UB\"}" \

@@ -1,9 +1,14 @@
 import { enterRequestScope, logger } from "@/lib/log";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { db } from "@/lib/db";
+import { emailTaken } from "@/lib/queries";
 import { enforceAuthRateLimit, recordCredentialLogin } from "@/lib/auth-rate-limit";
 import { requireSession, twoStepLocked, twoStepRequired } from "@/lib/api";
 import { isSignUpRequest, precheckSignUp } from "@/lib/signup-precheck";
+import { readChangeEmailToken } from "@/lib/email-change-token";
+import { emailChangeCompletedEmail } from "@/lib/email-templates";
+import { sendEmail } from "@/lib/email";
 import { toNextJsHandler } from "better-auth/next-js";
 
 /**
@@ -77,6 +82,152 @@ function uncacheable(res: Response): Response {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
+/**
+ * GET /api/auth/verify-email, wrapped — the redemption of verification and
+ * email-CHANGE links.
+ *
+ * Ordinary verification tokens pass straight through to Better Auth. A CHANGE
+ * token (its payload names a destination address — see
+ * lib/email-change-token.ts for why reading it unsigned is safe) gets three
+ * things Better Auth's own handler cannot do:
+ *
+ *   1. **A pre-flight for the race.** The destination was free when the link
+ *      was mailed; inboxes are slow, and someone may have registered that
+ *      address in the hours since. Better Auth does not re-check at
+ *      redemption: it runs `UPDATE users SET email = …` and lets the unique
+ *      index refuse — which surfaces as a 500 with an EMPTY body, and because
+ *      the JWT keeps verifying until it expires, every later click of the
+ *      same link 500s the same way. The link is poisoned with no explanation.
+ *      Checking first turns that into one actionable sentence: the address is
+ *      taken, your login is unchanged, start again with a different one.
+ *   2. **A body for the 500 anyway (TOCTOU backstop).** The check above and
+ *      the UPDATE are not one transaction, so the collision can still land
+ *      inside Better Auth. When it does, the empty 500 is re-checked and
+ *      replaced with the same actionable answer — and any OTHER server
+ *      failure gets a real message instead of a blank body a client can only
+ *      render as "Something went wrong".
+ *   3. **The completion notice to the old inbox.** The request-time tripwire
+ *      (app/api/me/email) says a move was STARTED; nothing ever said it
+ *      HAPPENED — which is exactly the fact a takeover victim needs, because
+ *      from the moment the move completes, password resets go to the other
+ *      address and the tripwire's advice ("change your password") is already
+ *      too late. Sent only after Better Auth answers `status: true` for this
+ *      token, so the signature has been verified by the time the old address
+ *      is read from the payload; best-effort, because the redemption itself
+ *      succeeded and a dead mail provider must not turn that into an error.
+ *
+ * Everything that is NOT a change token — including garbage and forged
+ * tokens — reaches Better Auth untouched, and its coded 401s (TOKEN_EXPIRED,
+ * INVALID_TOKEN, USER_NOT_FOUND, INVALID_USER) pass through for the client to
+ * translate (lib/verify-email-copy.ts).
+ */
+async function verifyEmailGet(req: NextRequest, url: URL): Promise<Response> {
+  const change = readChangeEmailToken(url.searchParams.get("token") ?? "");
+  if (!change) return authGet(req);
+
+  /**
+   * Is this link blocked by the race — the destination claimed by ANOTHER
+   * account while the link sat in an inbox?
+   *
+   * Two conditions, and the second is what keeps an honest answer honest:
+   *
+   *   • the destination is taken, AND
+   *   • the ORIGIN address still resolves to an account — the requester has
+   *     not moved, so the move is still pending and genuinely blocked.
+   *
+   * Without the second condition a SPENT link would be misreported: after a
+   * successful redemption the account itself owns the destination (and the
+   * origin resolves to nobody), so "taken" alone is true for the one case
+   * that is not a race. Delegating that one to Better Auth is correct — it
+   * answers USER_NOT_FOUND, which the client renders as "already used, or a
+   * newer request replaced it" — the true story.
+   *
+   * A token whose destination IS its origin (never issued by Better Auth,
+   * which refuses same-address changes) is a no-op: skip the check and let
+   * delegation answer.
+   */
+  const blockedByRace = async (): Promise<boolean> => {
+    if (change.updateTo === change.email) return false;
+    if (!(await emailTaken(db, change.updateTo))) return false;
+    return emailTaken(db, change.email);
+  };
+
+  if (await blockedByRace()) {
+    return changeTargetTaken(change.updateTo);
+  }
+
+  const res = await authGet(req);
+
+  if (res.status >= 500) {
+    // Better Auth's update hit the unique index (or failed for another
+    // reason) and answered an empty-body 500. Re-check the race first: a
+    // destination that is NOW taken — with the origin still unmoved — is the
+    // one failure we can name exactly.
+    if (await blockedByRace()) {
+      return changeTargetTaken(change.updateTo);
+    }
+    const message =
+      "The confirmation could not be completed just now. Try the link again; if it keeps failing, sign in and request a new one.";
+    logger.error("verify-email redemption failed server-side", undefined, {
+      code: "verify_email_redemption_failed",
+      status: res.status,
+    });
+    return NextResponse.json(
+      { message, error: message, code: "VERIFY_FAILED" },
+      { status: 502, headers: NO_STORE }
+    );
+  }
+  if (!res.ok) return res; // Better Auth's coded refusal — the client maps it.
+
+  // Success. Rebuild the response (the body is consumed to learn whether the
+  // redemption really completed) and notify the old address.
+  const text = await res.text();
+  let completed = false;
+  let name: string | null = null;
+  try {
+    const json = JSON.parse(text) as {
+      status?: boolean;
+      user?: { name?: string | null } | null;
+    };
+    completed = json?.status === true;
+    name = json?.user?.name ?? null;
+  } catch {
+    // Non-JSON success (e.g. a redirect answered through some proxy shape):
+    // pass it through. Our own links carry no callbackURL, so the JSON branch
+    // is the one redemption actually takes.
+  }
+  if (completed) {
+    // No addresses in the log line — the mail itself is the record, and
+    // lib/email.ts already logs the send with its subject.
+    logger.info("email change completed", { code: "email_change_completed" });
+    const body = emailChangeCompletedEmail({ newEmail: change.updateTo, name });
+    const result = await sendEmail({ to: change.email, ...body });
+    if (!result.ok) {
+      logger.error("email-change completion notice could not be delivered", undefined, {
+        code: "mail_email_change_completed_undeliverable",
+        provider: result.provider ?? "none",
+      });
+    }
+  }
+  return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers });
+}
+
+/**
+ * The one answer for "the destination was claimed after the link was sent" —
+ * identical whether the pre-flight or the TOCTOU backstop caught it, so a
+ * user (and the verify script) sees one behaviour for one cause. Both
+ * `message` and `error` carry it: the browser client reads `message`, other
+ * callers read `error`, and a body carrying only one of the two is how auth
+ * errors elsewhere in this route once reached users as a generic failure.
+ */
+function changeTargetTaken(updateTo: string): NextResponse {
+  const message = `${updateTo} was registered by another account after this link was sent, so the email change cannot complete. Your login is unchanged — sign in and start the change again with a different address.`;
+  return NextResponse.json(
+    { message, error: message, code: "CHANGE_TARGET_TAKEN" },
+    { status: 409, headers: NO_STORE }
+  );
+}
+
 export async function GET(req: NextRequest): Promise<NextResponse | Response> {
   // Better Auth handles its own routes, so nothing here passes through the gate in
   // lib/api.ts that mints the correlation id — and an auth failure is precisely the
@@ -88,6 +239,10 @@ export async function GET(req: NextRequest): Promise<NextResponse | Response> {
     // refuseLockedPasskeyManagement).
     const lockedManagement = await refuseLockedPasskeyManagement(req);
     if (lockedManagement) return uncacheable(lockedManagement);
+    const url = new URL(req.url);
+    if (url.pathname.endsWith("/verify-email")) {
+      return uncacheable(await verifyEmailGet(req, url));
+    }
     return uncacheable(await authGet(req));
   } catch (err) {
     logger.error("auth GET failed, answering 500", err, { code: "auth_get_failed" });

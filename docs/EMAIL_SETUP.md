@@ -156,9 +156,18 @@ The login email moves by the same JWT machinery, in two steps the user can see:
 the owner asks from Settings → Privacy & security → Login email (current
 password required), the NEW inbox receives a confirmation link, and opening it
 is what performs the move. Until then the old address keeps signing in and
-keeps receiving resets — and it gets a tripwire notice the moment a change
-starts, naming the destination, so a move nobody asked for is visible while it
-can still be stopped by changing the password.
+keeps receiving resets. The OLD inbox hears about the move twice, and both
+mails matter:
+
+- **Requested** (tripwire, sent by `POST /api/me/email`) — a move was
+  *started*, naming the destination, while it can still be stopped by changing
+  the password.
+- **Completed** (sent by the `/verify-email` GET wrapper the moment Better
+  Auth answers success) — the move *happened*: this address no longer signs
+  in and resets now go elsewhere. This is the mail that reaches a takeover
+  victim while recovery is still possible from a device that is still signed
+  in; after the move, "reset your password" no longer reaches them, so the
+  template says exactly that and gives the steps that still work.
 
 Three properties are load-bearing here. The raw Better Auth endpoint
 (`POST /api/auth/change-email`) asks for nothing but a session, so it is
@@ -167,8 +176,32 @@ the only path. An unverified account proves its new address exactly like a
 verified one — there is no unverified shortcut that would let anyone claim any
 address. And the wrapper reports \"check your new inbox\" only when the mail
 callback stamped a real delivery, the same honest-delivery rule the reset flow
-follows. `npm run verify:email-change` asserts all of it, end to end, against
-the real handlers and the outbox.
+follows.
+
+### When the link is opened: every answer is a sentence, never a shrug
+
+Redemption (`GET /api/auth/verify-email`) is wrapped in
+`app/api/auth/[...all]/route.ts` because Better Auth's own handler has failure
+modes a person cannot act on. The contract, asserted end to end by
+`npm run verify:email-change`:
+
+| Situation | Answer | Code |
+| --- | --- | --- |
+| The destination address was registered by someone else while the link sat in the inbox | 409 with a real body: the address is taken, your login is unchanged, start again with a different one. Better Auth alone would hit the `users.email` unique index and answer an **empty-body 500** — and since the JWT keeps verifying until it expires, the link would 500 identically on every later click | `CHANGE_TARGET_TAKEN` |
+| The race lands between the pre-flight check and the UPDATE (TOCTOU) | The 500 is re-checked and replaced with the same 409; any other server failure gets a real 502 body instead of a blank one | `CHANGE_TARGET_TAKEN` / `VERIFY_FAILED` |
+| The link was already redeemed, or a newer request superseded it (the origin address resolves to nobody) | Better Auth's own 401 passes through — the landing page renders "already used, or a newer request replaced it". The wrapper deliberately does **not** fire the race pre-flight here: a spent link's destination is legitimately taken *by the account itself*, and the check requires the origin to still resolve, which distinguishes "blocked" from "done" | `USER_NOT_FOUND` |
+| The link is opened in a browser signed in as a different account | Better Auth's 401 passes through; the copy says sign out or use a private window | `INVALID_USER` |
+| Expired / malformed token | Better Auth's 401 passes through | `TOKEN_EXPIRED` / `INVALID_TOKEN` |
+
+The client-side half of the contract lives in `lib/verify-email-copy.ts`: one
+table maps every code above to an actionable sentence, keyed by code BEFORE any
+message text is read. That order is load-bearing — the generic mapper in
+`lib/auth-client.ts` turns any "not found" message into the forgot-password
+enumeration guard's *success* copy, which once rendered a spent change link as
+a green "a link is on its way" panel for a login move that never happened. The
+verify script asserts the regression stays fixed, and that every code the
+server can answer with is a code the table owns — a renamed constant on either
+side fails a check instead of silently degrading to "Invalid user".
 
 ## Verification is issued, not required
 

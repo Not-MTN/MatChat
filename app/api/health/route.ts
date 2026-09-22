@@ -2,19 +2,32 @@ import { currentRequestId, enterRequestScope, logger, metricsSnapshot } from "@/
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { emailStatus } from "@/lib/email";
-import { blobEnvName, blobUsageReport } from "@/lib/storage";
+import { blobEnvName, blobUsageReport, storeAuthKind, storeEnvSource } from "@/lib/storage";
 
 async function blobStoreLines(): Promise<
-  Array<{ store: string; env: string; usedMb: number; capacityMb: number | null; percent: number | null; full: boolean; reconciledAt: string | null }>
+  Array<{
+    store: string;
+    /** The variable that configured the store: its token, or its id (OIDC). */
+    env: string;
+    /** How the store is held — "token" (read-write token) or "oidc" (store id + Vercel's runtime token). */
+    auth: "token" | "oidc" | null;
+    usedMb: number;
+    capacityMb: number | null;
+    percent: number | null;
+    full: boolean;
+    reconciledAt: string | null;
+  }>
 > {
   try {
     const report = await blobUsageReport();
     return report.map((r) => {
       const capacityMb = Number.isFinite(r.capacityBytes) ? Math.round(r.capacityBytes / 1024 / 1024) : null;
       const usedMb = Math.round((r.bytes / 1024 / 1024) * 10) / 10;
+      const ref = { pool: r.pool, index: r.index };
       return {
         store: r.store,
-        env: blobEnvName({ pool: r.pool, index: r.index }, "READ_WRITE_TOKEN"),
+        env: storeEnvSource(ref) ?? blobEnvName(ref, "READ_WRITE_TOKEN"),
+        auth: r.auth,
         usedMb,
         capacityMb,
         percent: capacityMb ? Math.round((usedMb / capacityMb) * 100) : null,
@@ -146,9 +159,10 @@ export async function GET(req: NextRequest) {
       storage: {
         backendHint: process.env.STORAGE_BACKEND ?? "auto",
         s3: !!(process.env.STORAGE_BUCKET && process.env.STORAGE_ACCESS_KEY_ID),
-        blob: !!process.env.BLOB_READ_WRITE_TOKEN,
-        // Presence only, like `blob` above — never the token value.
-        songsBlob: !!process.env.SONGS_BLOB_READ_WRITE_TOKEN,
+        // Configured by token or, on Vercel, by store id (OIDC) — presence only,
+        // never a credential value.
+        blob: storeAuthKind({ pool: "primary", index: 1 }) !== null,
+        songsBlob: storeAuthKind({ pool: "songs", index: 1 }) !== null,
         // One line per configured Vercel Blob store: how full the app believes
         // it is (lib/blob-usage.ts ledger), against its budget. Answers "which
         // store is about to fill up" without opening the Vercel dashboard.

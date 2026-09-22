@@ -10304,6 +10304,9 @@ async function main() {
       "VERCEL_BRANCH_URL",
       "VERCEL_PROJECT_PRODUCTION_URL",
       "VERCEL_REGION",
+      // Minted per invocation by the Vercel runtime (and written to .env.local
+      // by `vercel env pull`); the Blob SDK consumes it, the code only checks it.
+      "VERCEL_OIDC_TOKEN",
       "NEXT_PUBLIC_VERCEL_URL",
     ]);
 

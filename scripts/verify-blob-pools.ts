@@ -42,7 +42,8 @@ function check(ok: boolean, label: string, detail?: unknown): void {
 
 const MB = 1024 * 1024;
 
-type Call = { op: string; pathname: string; token: string };
+/** `token` is the credential the call carried: the read-write token, or `id:<storeId>` for an OIDC call (then `oidc` is the OIDC token passed with it). */
+type Call = { op: string; pathname: string; token: string; oidc?: string };
 
 async function main(): Promise<void> {
   console.log("\n── verify:blob-pools — stores grouped by purpose, filled in order ──\n");
@@ -77,15 +78,37 @@ async function main(): Promise<void> {
     if (!m) objects.set(token, (m = new Map()));
     return m;
   };
+  // What the real SDK does: an explicit token wins; otherwise the store id
+  // selects the store for the runtime's OIDC token. A call with neither would
+  // fall back to the process-wide BLOB_READ_WRITE_TOKEN — never wanted here.
+  const credOf = (options: { token?: string; storeId?: string; oidcToken?: string } | undefined) => {
+    if (options?.token) return String(options.token);
+    if (options?.storeId) {
+      // The real SDK would fall back to BLOB_READ_WRITE_TOKEN here — the very
+      // thing lib/blob-stores.ts refuses to let happen.
+      if (!options.oidcToken) throw new Error("stub SDK: storeId without an oidcToken");
+      lastOidc = options.oidcToken;
+      return `id:${options.storeId}`;
+    }
+    throw new Error("stub SDK: call carried neither token nor storeId");
+  };
+  let lastOidc: string | undefined;
+  const record = (call: Call) => {
+    if (call.token.startsWith("id:")) call.oidc = lastOidc;
+    calls.push(call);
+  };
   const sdk: NonNullable<Parameters<typeof storage.__setBlobSdk>[0]> = {
     put: async (pathname, body, options) => {
-      const token = String(options.token);
-      calls.push({ op: "put", pathname, token });
+      const token = credOf(options);
+      record({ op: "put", pathname, token });
       const refusal = refusing.get(token);
       if (refusal) throw new Error(refusal);
       bucket(token).set(pathname, { size: body.byteLength, contentType: String(options.contentType) });
+      // The service answers with the store id as the host: the id named by the
+      // call, or the 4th `_` segment of a real token (fake tokens stay as-is).
+      const host = options.storeId ?? (token.split("_")[3] || token);
       return {
-        url: `https://${token}.public.blob.vercel-storage.com/${pathname}`,
+        url: `https://${host}.public.blob.vercel-storage.com/${pathname}`,
         downloadUrl: "",
         pathname,
         contentType: String(options.contentType),
@@ -94,8 +117,8 @@ async function main(): Promise<void> {
       };
     },
     get: async (pathname, options) => {
-      const token = String(options.token);
-      calls.push({ op: "get", pathname, token });
+      const token = credOf(options);
+      record({ op: "get", pathname, token });
       const found = bucket(token).get(pathname);
       if (!found) return { statusCode: 404, stream: null, headers: new Headers(), blob: null } as never;
       return {
@@ -116,23 +139,23 @@ async function main(): Promise<void> {
       } as never;
     },
     del: async (urls, options) => {
-      const token = String(options.token);
+      const token = credOf(options);
       for (const url of urls) {
         const pathname = url.replace(/^https?:\/\/[^/]+\//, "");
-        calls.push({ op: "del", pathname, token });
+        record({ op: "del", pathname, token });
         bucket(token).delete(pathname);
       }
     },
     head: async (pathname, options) => {
-      const token = String(options.token);
-      calls.push({ op: "head", pathname, token });
+      const token = credOf(options);
+      record({ op: "head", pathname, token });
       const found = bucket(token).get(pathname);
       if (!found) throw new Error("Vercel Blob: The requested blob does not exist");
       return { size: found.size };
     },
     list: async (options) => {
-      const token = String(options?.token);
-      calls.push({ op: "list", pathname: "", token });
+      const token = credOf(options);
+      record({ op: "list", pathname: "", token });
       const all = [...bucket(token).values()];
       return { blobs: all.map((o) => ({ size: o.size })) as never, cursor: undefined, hasMore: false } as never;
     },
@@ -156,6 +179,8 @@ async function main(): Promise<void> {
     if (/BLOB_(READ_WRITE_TOKEN|ACCESS|STORE_ID|CAPACITY_MB)/.test(name) || name === "STORAGE_BACKEND") setEnv(name, undefined);
   }
   setEnv("BLOB_STORE_CAPACITY_MB", undefined);
+  setEnv("VERCEL", undefined); // section 8 flips these to simulate the Vercel runtime
+  setEnv("VERCEL_OIDC_TOKEN", undefined);
   setEnv("STORAGE_BACKEND", "blob"); // isolate the blob family: no local/db/s3 noise
   const uploader = "11111111-2222-4333-8444-555555555555";
   const bytes = (n: number) => new Uint8Array(n);
@@ -348,6 +373,121 @@ async function main(): Promise<void> {
   check(pools.storeCapacityBytes({ pool: "primary", index: 1 }) === Number.POSITIVE_INFINITY, "0 means unlimited (a Pro store)");
   setEnv("BLOB_STORE_CAPACITY_MB", undefined);
   check(pools.storeCapacityBytes({ pool: "primary", index: 1 }) === 950 * MB, "the default budget is 950 MB");
+
+  // ══ 8. Stores held by id: what "Connect Project" sets up today (no token) ══
+  console.log("8. Stores held by id (OIDC) and Vercel's prefix spelling");
+  setEnv("STORAGE_BACKEND", "blob");
+  const v1 = { pool: "videos", index: 1 } as const;
+  const v2 = { pool: "videos", index: 2 } as const;
+  setEnv("VIDEOS_BLOB_STORE_ID", "store_vid1abc"); // the canonical spelling, id as the dashboard shows it
+  setEnv("VIDEOS2_BLOB_STORE_ID", "vid2def"); // the dashboard's prefix spelling for a second store
+  setEnv("VIDEOS2_BLOB_ACCESS", "public");
+  setEnv("VIDEOS_BLOB_ACCESS", "public");
+  setEnv("VIDEOS_BLOB_CAPACITY_MB", "100");
+  setEnv("VIDEOS2_BLOB_CAPACITY_MB", "100");
+  storage.__resetStorageCache();
+  check(pools.poolStores("videos").length === 0, "off Vercel, a store id alone is not a credential (no OIDC token can exist)");
+  check(
+    (await uploads.authorizeUploadStore({ db: dbh, userId: uploader, kind: "video", requested: null })) === "primary",
+    "…so a video upload still goes to the primary chain"
+  );
+
+  setEnv("VERCEL", "1"); // the Vercel runtime: every invocation carries an OIDC token
+  storage.__resetStorageCache();
+  check(
+    JSON.stringify(pools.poolStores("videos").map((r) => r.index)) === "[1,2]",
+    "on Vercel, both id-held stores are members — including the VIDEOS2_ spelling",
+    JSON.stringify(pools.poolStores("videos"))
+  );
+  check(JSON.stringify(pools.storeAuth(v1)) === JSON.stringify({ storeId: "vid1abc" }), "the credential is the bare store id (store_ prefix dropped)", JSON.stringify(pools.storeAuth(v1)));
+  check(pools.storeAuthKind(v1) === "oidc" && pools.storeEnvSource(v2) === "VIDEOS2_BLOB_STORE_ID", "diagnostics name the credential kind and the variable that set it", `${pools.storeAuthKind(v1)} ${pools.storeEnvSource(v2)}`);
+  check(pools.storeCapacityBytes(v2) === 100 * MB && pools.storeAccessEnv(v2) === "public", "the companion variables are read under the prefix spelling too");
+  check(
+    (await uploads.authorizeUploadStore({ db: dbh, userId: uploader, kind: "video", requested: null })) === "videos",
+    "a video upload is now addressed to the videos pool"
+  );
+
+  // The runtime says OIDC exists, but this invocation carries no token (OIDC
+  // federation switched off for the project). Left to itself the SDK would
+  // quietly sign with BLOB_READ_WRITE_TOKEN — the bytes in the primary store,
+  // the ledger charging videos#1. The app must refuse the store before the SDK
+  // is called, and the ordinary overflow chain then carries the write to the
+  // primary store OPENLY: accounted to primary, found again by the read walk.
+  const k8 = storage.newObjectKey("video/mp4", "video", uploader, v1);
+  calls.length = 0;
+  const wNoToken = await storage.putObject({ key: k8, body: bytes(2 * MB), contentType: "video/mp4", db: dbh });
+  const putsNoToken = calls.filter((c) => c.op === "put").map((c) => c.token);
+  check(
+    JSON.stringify(putsNoToken) === JSON.stringify(["tok_primary"]) && wNoToken.backend === "blob",
+    "with no OIDC token in hand, both id-held stores are refused before the SDK sees them; the write overflows to the primary store in the open",
+    JSON.stringify(calls)
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  const [primaryAfter] = await db.select().from(schema.blobStoreUsage).where(eq(schema.blobStoreUsage.store, "primary#1"));
+  const [v1After] = await db.select().from(schema.blobStoreUsage).where(eq(schema.blobStoreUsage.store, "videos#1"));
+  check((primaryAfter?.bytes ?? 0) >= 2 * MB && (v1After?.bytes ?? 0) === 0, "…and the ledger charges the store that really holds the bytes", JSON.stringify({ primaryAfter, v1After }));
+  calls.length = 0;
+  check(!!(await storage.getObject(k8)) && calls.some((c) => c.op === "get" && c.token === "tok_primary"), "…and the key still reads back through the chain");
+  await storage.deleteObject(k8);
+  await new Promise((r) => setTimeout(r, 50));
+  storage.__resetStorageCache();
+
+  // What a Vercel function invocation actually carries: the token in the
+  // request context, read the way @vercel/oidc reads it.
+  const REQ_CTX = Symbol.for("@vercel/request-context");
+  (globalThis as unknown as Record<symbol, unknown>)[REQ_CTX] = { get: () => ({ headers: { "x-vercel-oidc-token": "hdr.oidc.token" } }) };
+  check(pools.currentOidcToken() === "hdr.oidc.token", "the invocation's OIDC token is found in the request context");
+  calls.length = 0;
+  const w8 = await storage.putObject({ key: k8, body: bytes(2 * MB), contentType: "video/mp4", db: dbh });
+  check(
+    w8.backend === "blob" && calls.length === 1 && calls[0].op === "put" && calls[0].token === "id:vid1abc" && calls[0].oidc === "hdr.oidc.token",
+    "a write to videos#1 goes to the SDK with the store id and that OIDC token, no read-write token",
+    JSON.stringify(calls)
+  );
+  check(w8.url === `https://vid1abc.public.blob.vercel-storage.com/${k8}`, "…and the store answers with its own public URL", w8.url);
+  check(pools.storePublicId(v1) === "vid1abc" && pools.storePublicId(v2) === "vid2def", "the store's public id (the URL host) comes from the id variable");
+  const k8b = storage.newObjectKey("video/mp4", "video", uploader, v2);
+  calls.length = 0;
+  await storage.putObject({ key: k8b, body: bytes(1 * MB), contentType: "video/mp4", db: dbh });
+  check(calls[0]?.token === "id:vid2def", "a videos2/ key goes to the second store by its id", JSON.stringify(calls));
+  calls.length = 0;
+  check(!!(await storage.getObject(k8)) && calls[0]?.token === "id:vid1abc", "reads use the same credential", JSON.stringify(calls));
+  calls.length = 0;
+  await storage.deleteObject(k8b);
+  check(
+    calls.some((c) => c.op === "del" && c.token === "id:vid2def" && c.pathname === k8b),
+    "deletes do too",
+    JSON.stringify(calls)
+  );
+  calls.length = 0;
+  const stats8 = await storage.reconcileBlobStores(dbh);
+  const listed = calls.filter((c) => c.op === "list").map((c) => c.token);
+  const [recV1] = await db.select().from(schema.blobStoreUsage).where(eq(schema.blobStoreUsage.store, "videos#1"));
+  check(
+    stats8.blob_store_reconcile_failed === 0 && listed.includes("id:vid1abc") && listed.includes("id:vid2def") && recV1?.bytes === 2 * MB && recV1?.objects === 1,
+    "reconciliation lists an id-held store with its id",
+    JSON.stringify({ stats8, listed, recV1 })
+  );
+  const report8 = await storage.blobUsageReport(dbh);
+  const lineV2 = report8.find((r) => r.store === "videos#2");
+  check(lineV2?.configured === true && lineV2.auth === "oidc", "the usage report shows the store as configured over OIDC", JSON.stringify(lineV2));
+
+  setEnv("VIDEOS_BLOB_READ_WRITE_TOKEN", "vercel_blob_rw_vid1abc_secret");
+  storage.__resetStorageCache();
+  check(
+    JSON.stringify(pools.storeAuth(v1)) === JSON.stringify({ token: "vercel_blob_rw_vid1abc_secret" }) && pools.storeAuthKind(v1) === "token",
+    "a read-write token, when present, is preferred over the id"
+  );
+  check(pools.storePublicId(v1) === "vid1abc", "…and the public id is then parsed from the token");
+  setEnv("VIDEOS_BLOB_READ_WRITE_TOKEN", undefined);
+
+  delete (globalThis as unknown as Record<symbol, unknown>)[REQ_CTX];
+  setEnv("VERCEL", undefined);
+  setEnv("VERCEL_OIDC_TOKEN", "eyJ.dev.token"); // `vercel env pull` on a developer machine
+  storage.__resetStorageCache();
+  check(pools.poolStores("videos").length === 2, "a pulled development OIDC token also makes id-held stores usable");
+  calls.length = 0;
+  check(!!(await storage.getObject(k8)) && calls[0]?.oidc === "eyJ.dev.token", "…and it is the token the SDK is handed", JSON.stringify(calls));
 
   resetEnv();
   storage.__setBlobSdk(null);

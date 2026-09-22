@@ -4,7 +4,7 @@
  *   npm run storage:usage                 # the ledger as the app sees it
  *   npm run storage:usage -- --reconcile  # recount every store from the store itself, then print
  *
- * Needs DATABASE_URL and the store tokens in the environment (the same
+ * Needs DATABASE_URL and the store credentials in the environment (the same
  * variables the deployment has; `vercel env pull .env.local` gives you both).
  *
  * WHY THIS EXISTS — the "which store takes the next upload" decision
@@ -21,12 +21,12 @@ import { loadEnvConfig } from "@next/env";
 loadEnvConfig(process.cwd());
 
 async function main() {
-  const { blobUsageReport, blobEnvName, reconcileBlobStores, allBlobStores } = await import("@/lib/storage");
+  const { blobUsageReport, blobEnvName, reconcileBlobStores, allBlobStores, storeEnvSource } = await import("@/lib/storage");
   const { db } = await import("@/lib/db");
 
   const stores = allBlobStores();
   if (stores.length === 0) {
-    console.log("no Vercel Blob store is configured (no *BLOB_READ_WRITE_TOKEN* in the environment)");
+    console.log("no Vercel Blob store is configured (no *BLOB_READ_WRITE_TOKEN* — or, on Vercel, *BLOB_STORE_ID* — in the environment)");
     return;
   }
 
@@ -39,12 +39,13 @@ async function main() {
 
   const report = await blobUsageReport(db);
   const mb = (n: number) => (n / 1024 / 1024).toFixed(1).padStart(8);
-  console.log("\n  store        env                              used MB   budget MB   full   reconciled");
+  console.log("\n  store        env                              auth    used MB   budget MB   full   reconciled");
   for (const r of report) {
+    const ref = { pool: r.pool, index: r.index };
     const budget = Number.isFinite(r.capacityBytes) ? mb(r.capacityBytes) : "unlimited".padStart(8);
     const pct = Number.isFinite(r.capacityBytes) && r.capacityBytes > 0 ? ` (${Math.round((r.bytes / r.capacityBytes) * 100)}%)` : "";
     console.log(
-      `  ${r.store.padEnd(12)} ${blobEnvName({ pool: r.pool, index: r.index }, "READ_WRITE_TOKEN").padEnd(32)} ${mb(r.bytes)}${pct.padEnd(7)} ${budget}   ${
+      `  ${r.store.padEnd(12)} ${(storeEnvSource(ref) ?? blobEnvName(ref, "READ_WRITE_TOKEN")).padEnd(32)} ${(r.auth ?? "-").padEnd(6)} ${mb(r.bytes)}${pct.padEnd(7)} ${budget}   ${
         r.fullAt ? "yes " : "no  "
       }   ${r.reconciledAt ? r.reconciledAt.toISOString() : "never — run with --reconcile"}`
     );

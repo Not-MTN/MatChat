@@ -10,6 +10,17 @@ import { emailChangeRequestedEmail } from "@/lib/email-templates";
 import { logger } from "@/lib/log";
 
 /**
+ * A change request awaits mail delivery TWICE — Better Auth's send callback
+ * for the link to the new address, then the tripwire to the old one — and the
+ * Gmail SMTP bridge opens a fresh TLS connection per message. On a cold
+ * serverless start that can brush Vercel's 10-second default, and a timeout
+ * here is the worst kind: the change token may already exist while the user
+ * sees a network error, retries, and burns the per-account limit. Same
+ * reasoning as the sign-up budget in app/api/auth/[...all]/route.ts.
+ */
+export const maxDuration = 30;
+
+/**
  * POST /api/me/email — start changing the signed-in user's login email.
  *
  * The login email is a credential, not a profile field: whoever holds it

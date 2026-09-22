@@ -124,7 +124,8 @@ export function passwordResetEmail(params: { url: string; name?: string | null }
       url ?? "(open the MatChat app to request a new link)",
       "",
       "If this wasn't you, nothing has changed yet — just ignore this message and",
-      "consider changing your password from Settings → Security.",
+      "consider changing your password from Settings → Privacy & security →",
+      "Password & sessions.",
       "",
       replyFooter(),
     ].join("\n"),
@@ -133,7 +134,7 @@ export function passwordResetEmail(params: { url: string; name?: string | null }
       intro: `${escapeHtml(hello)} Someone asked to reset the password on this account. The link works once and expires in ${RESET_LINK_VALIDITY_MINUTES} minutes. Resetting also signs every other device out.`,
       actionLabel: "Choose a new password",
       actionUrl: url,
-      note: "If this wasn't you, nothing has changed yet — ignore this message and consider changing your password from Settings → Security.",
+      note: "If this wasn't you, nothing has changed yet — ignore this message and consider changing your password from Settings → Privacy & security → Password & sessions.",
     }),
   };
 }
@@ -155,14 +156,14 @@ export function passwordChangedEmail(params: { name?: string | null; when?: Date
       "All other sessions were signed out.",
       "",
       "If you did not do this, reset your password immediately and remove any",
-      "devices you do not recognise from Settings → Security.",
+      "devices you do not recognise from Settings → Privacy & security.",
       "",
       replyFooter(),
     ].join("\n"),
     html: layout({
       heading: "Password changed",
       intro: `Your ${APP_NAME} password was just changed at ${escapeHtml(when)} UTC, and every other session was signed out.`,
-      note: "If you did not do this, reset your password immediately and review Settings → Security.",
+      note: "If you did not do this, reset your password immediately and review Settings → Privacy & security.",
     }),
   };
 }
@@ -239,15 +240,73 @@ export function emailChangeRequestedEmail(params: {
       "signs you in and still receives password resets.",
       "",
       "If this was you, open the link in your new inbox to finish.",
-      "If it wasn't, change your password immediately from Settings → Security",
-      "and remove any devices you do not recognise.",
+      "If it wasn't, change your password immediately from Settings → Privacy",
+      "& security, and remove any devices you do not recognise.",
       "",
       replyFooter(),
     ].join("\n"),
     html: layout({
       heading: "Login email change requested",
       intro: `Someone asked to change the login email on your account to <strong>${escapeHtml(params.newEmail)}</strong> at ${escapeHtml(when)} UTC. Nothing has changed yet — the move completes only after the new address is verified, and this address still signs you in.`,
-      note: "If this was you, open the link in your new inbox to finish. If it wasn't, change your password immediately from Settings → Security.",
+      note: "If this was you, open the link in your new inbox to finish. If it wasn't, change your password immediately from Settings → Privacy & security.",
+    }),
+  };
+}
+
+/**
+ * Sent to the OLD address when an email change COMPLETES — the moment the
+ * confirmation link is redeemed and the login actually moves.
+ *
+ * The request-time tripwire (emailChangeRequestedEmail) announces the
+ * *intent*; this announces the *fact*, and it is the one that matters in a
+ * takeover: once the move completes, password resets go to the attacker's
+ * address, so "reset your password" — the tripwire's advice — is already too
+ * late by the time a victim reads this. The recovery steps here are the ones
+ * that still work: act from a device that is STILL signed in (sessions
+ * survive an email change), move the login back, then change the password and
+ * evict unknown devices. And when no session survives, say plainly that the
+ * reset path is gone and the only door left is the support address.
+ *
+ * The sender is the GET wrapper around Better Auth's /verify-email endpoint
+ * (app/api/auth/[...all]/route.ts), only after the redemption itself answered
+ * success — a failed or refused link never produces this mail. Delivery is
+ * best-effort like the tripwire: the change is already done, and failing here
+ * must not turn a completed redemption into an error for the user.
+ */
+export function emailChangeCompletedEmail(params: {
+  newEmail: string;
+  name?: string | null;
+  when?: Date;
+}) {
+  const when = (params.when ?? new Date()).toISOString().replace("T", " ").slice(0, 16);
+  const hello = params.name?.trim() ? `Hi ${params.name.trim()},` : "Hi,";
+  return {
+    subject: `Your ${APP_NAME} login email was changed`,
+    text: [
+      `${hello}`,
+      "",
+      `The login email on your ${APP_NAME} account was changed at ${when} UTC.`,
+      "This address no longer signs in, and password resets now go to:",
+      "",
+      `    ${params.newEmail}`,
+      "",
+      "If this was you, there is nothing to do.",
+      "",
+      "If it wasn't, your account may be compromised. Act now:",
+      "  1. On any device that is still signed in, open Settings → Privacy &",
+      "     security → Login email, move the login back to this address, then",
+      "     change your password under Password & sessions and sign out every",
+      "     device you do not recognise.",
+      "  2. If nothing is signed in anywhere, a password reset can no longer",
+      "     reach you — reply to this message and we will help you recover the",
+      "     account.",
+      "",
+      replyFooter(),
+    ].join("\n"),
+    html: layout({
+      heading: "Login email changed",
+      intro: `${escapeHtml(hello)} The login email on your ${APP_NAME} account was changed at ${escapeHtml(when)} UTC. This address no longer signs in, and password resets now go to <strong>${escapeHtml(params.newEmail)}</strong>. If this was you, there is nothing to do.`,
+      note: "If it wasn't you, your account may be compromised: from a device that is still signed in, open Settings → Privacy & security → Login email, move the login back, change your password under Password & sessions, and sign out every device you do not recognise. If nothing is signed in anywhere, a password reset can no longer reach you — reply to this message and we will help.",
     }),
   };
 }

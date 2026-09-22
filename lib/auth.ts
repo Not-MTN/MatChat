@@ -16,6 +16,7 @@ import {
   verificationEmail,
 } from "@/lib/email-templates";
 import { logger } from "@/lib/log";
+import { readChangeEmailToken } from "@/lib/email-change-token";
 import { PREVIEW_DEV_ORIGINS, extraDevOrigins } from "@/lib/dev-origins";
 import { ownOrigins } from "@/lib/request-origin";
 
@@ -201,20 +202,14 @@ export function takeChangeEmailSendResult(
  * what the link actually does. The payload is read, not trusted: it only
  * selects copy. Whether the link works is still decided by Better Auth when
  * the token comes back, by verifying the signature this function never sees.
+ *
+ * The parser itself lives in lib/email-change-token.ts — ONE implementation
+ * shared with the redemption wrapper (app/api/auth/[...all]/route.ts) and the
+ * browser landing page (components/auth/RecoveryForms.tsx), because three
+ * private copies of it once disagreed about lowercasing and required fields.
  */
 function changeEmailTarget(token: string): string | null {
-  try {
-    const segment = token.split(".")[1];
-    if (!segment) return null;
-    const payload = JSON.parse(Buffer.from(segment, "base64url").toString("utf8")) as {
-      updateTo?: unknown;
-    };
-    return typeof payload.updateTo === "string" && payload.updateTo.includes("@")
-      ? payload.updateTo.toLowerCase()
-      : null;
-  } catch {
-    return null;
-  }
+  return readChangeEmailToken(token)?.updateTo ?? null;
 }
 
 /**

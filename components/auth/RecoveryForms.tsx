@@ -9,6 +9,7 @@ import {
   verifyEmailToken,
   type AuthFlowResult,
 } from "@/lib/auth-client";
+import { readChangeEmailToken } from "@/lib/email-change-token";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/validation";
 
 /**
@@ -257,22 +258,12 @@ export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
  *
  * Read, not trusted: it only selects the copy on this page. Whether the link
  * works is decided server-side by verifying the signature, and a forged token
- * fails there no matter what this page guessed about it.
+ * fails there no matter what this page guessed about it. The parser lives in
+ * lib/email-change-token.ts — the same implementation the server uses, so the
+ * page and the API can never disagree about what a token says.
  */
 function changeEmailTargetOf(token: string): string | null {
-  try {
-    const segment = token.split(".")[1];
-    if (!segment) return null;
-    const payload = JSON.parse(
-      // atob needs its input padded and de-url-safe'd; Buffer is not in browsers.
-      atob(segment.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(segment.length / 4) * 4, "="))
-    ) as { updateTo?: unknown };
-    return typeof payload.updateTo === "string" && payload.updateTo.includes("@")
-      ? payload.updateTo
-      : null;
-  } catch {
-    return null;
-  }
+  return readChangeEmailToken(token)?.updateTo ?? null;
 }
 
 /**
@@ -294,6 +285,13 @@ export function VerifyEmailPanel({ token }: { token: string }) {
   const [message, setMessage] = useState(
     token ? "" : "This link is missing its token. Open it from the email we sent, or request a new one."
   );
+  // The failure's machine code, when the server sent one. A mapped code means
+  // `message` is already the actionable sentence for exactly what happened
+  // (see lib/verify-email-copy.ts) — the generic "spent or expired" hint below
+  // would then contradict it (an INVALID_USER refusal is not spent, and a
+  // CHANGE_TARGET_TAKEN one can never work again). No code = unmapped failure,
+  // and the generic hint is the honest fallback.
+  const [errorCode, setErrorCode] = useState<string | undefined>(undefined);
 
   React.useEffect(() => {
     if (!token) return;
@@ -311,6 +309,7 @@ export function VerifyEmailPanel({ token }: { token: string }) {
       } else {
         setPhase("failed");
         setMessage(result.error);
+        setErrorCode(result.code);
       }
     })();
     return () => {
@@ -338,7 +337,7 @@ export function VerifyEmailPanel({ token }: { token: string }) {
       ) : (
         !changeTarget && <ResendVerificationButton />
       )}
-      {phase !== "done" && phase !== "busy" && changeTarget && (
+      {phase !== "done" && phase !== "busy" && changeTarget && !errorCode && (
         <p className="text-[13px] leading-snug text-mist">
           This link is spent or expired. Request a fresh one from Settings → Privacy &amp; security →
           Login email.
@@ -356,20 +355,33 @@ export function VerifyEmailPanel({ token }: { token: string }) {
  * request cannot name a recipient), applies the per-account limit, and reports
  * honestly when the deployment has no mail provider — the last of which a
  * client cannot know.
+ *
+ * One state deserves special handling: 401. This button also renders on
+ * /verify-email, a PUBLIC page a mail client opens in whatever browser is
+ * handy — often one with no session. There, the route's honest "Unauthorized"
+ * is a dead end unless the UI turns it into the one action that fixes it:
+ * sign in (the banner inside the app never hits this branch, because getting
+ * the banner requires the session this asks for).
  */
 export function ResendVerificationButton({ compact = false }: { compact?: boolean }) {
   const [state, setState] = useState<"idle" | "busy" | "sent" | "failed">("idle");
   const [message, setMessage] = useState("");
+  const [needsSignIn, setNeedsSignIn] = useState(false);
 
   const click = async () => {
     setState("busy");
     setMessage("");
+    setNeedsSignIn(false);
     try {
       const res = await fetch("/api/me/email-verification", { method: "POST", cache: "no-store" });
       const json = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
       if (res.ok) {
         setState("sent");
         setMessage(json.message ?? "Verification email sent.");
+      } else if (res.status === 401) {
+        setState("failed");
+        setNeedsSignIn(true);
+        setMessage("This browser is not signed in, so there is no account to resend for.");
       } else {
         setState("failed");
         setMessage(json.error ?? `Could not send it (HTTP ${res.status}).`);
@@ -381,7 +393,7 @@ export function ResendVerificationButton({ compact = false }: { compact?: boolea
   };
 
   return (
-    <div className={compact ? "flex items-center gap-2" : "space-y-2"}>
+    <div className={compact ? "flex flex-wrap items-center gap-2" : "space-y-2"}>
       <button
         type="button"
         onClick={click}
@@ -396,6 +408,14 @@ export function ResendVerificationButton({ compact = false }: { compact?: boolea
       </button>
       {message && (
         <span className={`text-[12px] ${state === "failed" ? "text-danger" : "text-mist"}`}>{message}</span>
+      )}
+      {needsSignIn && (
+        <Link
+          href="/login"
+          className={`font-semibold text-accent hover:underline ${compact ? "text-[12px]" : "block text-[14px]"}`}
+        >
+          Sign in
+        </Link>
       )}
     </div>
   );

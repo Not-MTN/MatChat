@@ -2,6 +2,7 @@
 
 import { createAuthClient } from "better-auth/react";
 import { passkeyClient } from "@better-auth/passkey/client";
+import { describeVerifyEmailError } from "@/lib/verify-email-copy";
 
 export const authClient = createAuthClient({
   // Same-origin on purpose: the browser reaches the auth API through whatever
@@ -149,10 +150,41 @@ export async function resetPasswordWithToken(token: string, newPassword: string)
 export async function verifyEmailToken(token: string): Promise<AuthFlowResult> {
   try {
     const { error } = await authClient.verifyEmail({ query: { token } });
-    return toResult(error);
+    return verifyTokenResult(error);
   } catch (err) {
-    return toResult(err);
+    return verifyTokenResult(err);
   }
+}
+
+/**
+ * Map a verify-email failure — through the code table in
+ * lib/verify-email-copy.ts FIRST, falling back to the generic mapper.
+ *
+ * The code-first order is the fix, not a style choice: `toResult`'s
+ * enumeration guard turns any message containing "not found" into a SUCCESS
+ * ("If that address has an account, a link is on its way"). That is right for
+ * forgot-password and badly wrong here — a spent or superseded change link
+ * arrives as USER_NOT_FOUND ("User not found") and used to render a green
+ * success panel for a login move that never happened. Every code this
+ * endpoint can answer with gets an actionable sentence instead; only
+ * genuinely unknown failures fall through.
+ */
+function verifyTokenResult(err: unknown): AuthFlowResult {
+  if (!err) return { ok: true };
+  const e = err as {
+    status?: number;
+    code?: string;
+    message?: string;
+    body?: { code?: string; message?: string };
+  };
+  const code = String(e?.body?.code || e?.code || "").toUpperCase();
+  const described = describeVerifyEmailError({
+    status: e?.status,
+    message: e?.body?.message || e?.message,
+    code,
+  });
+  if (described) return { ok: false, error: described, code: code || undefined };
+  return toResult(err);
 }
 
 /**

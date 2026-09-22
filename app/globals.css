@@ -4186,11 +4186,14 @@ body .music-root .now-playing-ring {
 /* Player scrub: thin track, teal fill, a knob you can actually grab. The
    painted track is the inner element; the hit area is its padded wrapper in
    the markup (touch-friendly, keyboard-focusable). */
+/* The unfilled track follows the active ink (a faint dark line on light
+   surfaces, a faint light line on dark ones) — the bar lives in both the
+   app's day theme and the Music section's dark skin. */
 .music-scrub {
   position: relative;
   height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: color-mix(in srgb, var(--color-ink) 15%, transparent);
 }
 .music-scrub-fill {
   position: absolute;
@@ -4242,12 +4245,13 @@ body .music-root .now-playing-ring {
 
 /* The mini player's top hairline: full-width progress that doubles as the
    "a player is docked here" cue, with a soft glow. Visual only — the real
-   seek is the scrub track in the bar. */
+   seek is the scrub track in the bar. The glow follows whichever accent is
+   in scope (teal in the Music section, the app accent in chat/games). */
 .mini-progress-line {
   height: 100%;
   border-radius: 999px;
   background: var(--color-accent);
-  box-shadow: 0 0 8px rgba(20, 184, 166, 0.55);
+  box-shadow: 0 0 8px rgb(var(--mc-accent-rgb) / 0.55);
   transition: width 75ms linear;
 }
 

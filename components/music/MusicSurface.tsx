@@ -37,6 +37,7 @@ import { StaffPanel } from "@/components/admin/StaffPanel";
 import { NewPlaylistDialog, PlaylistSheet } from "./PlaylistSheet";
 import { AlbumSheet, type AlbumView } from "./AlbumSheet";
 import { useCurrentUserId } from "@/lib/current-user";
+import { useMusicSectionClaim } from "./music-section";
 
 /**
  * Music — a mode of the main pane, not a route.
@@ -89,6 +90,13 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
   const online = useOnline();
 
   useHistoryRecorder();
+
+  // Tell the global player chrome we are the surface under it, so the mini
+  // bar wears the Music section's dark skin here and the app theme in
+  // chat/games. Above the early returns — hooks cannot be conditional — which
+  // also means the playlist/album sheets (rendered in place of this tree)
+  // keep the claim: they ARE the Music section.
+  useMusicSectionClaim();
 
   const access = useMusicAccess();
   const isAdmin = !!access.data?.admin;

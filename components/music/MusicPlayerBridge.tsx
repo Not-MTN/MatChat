@@ -6,6 +6,7 @@ import {
   type MusicTrack,
 } from "@/lib/player";
 import { MiniPlayerBar } from "./MiniPlayerBar";
+import { useMusicSectionActive } from "./music-section";
 import { FullPlayerSheet } from "./FullPlayerSheet";
 import { ShareTrackToChat } from "./ShareTrackToChat";
 import { QueueSheet } from "./QueueSheet";
@@ -39,6 +40,13 @@ export function MusicPlayerBridge() {
   const chromeTrack = isMusicChromeTrack(state.current) ? state.current : null;
   const showMini = !!chromeTrack || (state.canResume && !state.current);
   const fullOpen = wantFull && !!chromeTrack;
+  /**
+   * Where the bar is sitting: over the Music section (where it wears the
+   * section's dark skin) or over chat/games (where it follows the app's
+   * theme). The bar itself never stops showing — music keeps playing no
+   * matter which surface is open.
+   */
+  const inMusicSection = useMusicSectionActive();
 
   // Measure the real strip (wraps on narrow phones) and publish CSS clearance.
   useLayoutEffect(() => {
@@ -137,6 +145,7 @@ export function MusicPlayerBridge() {
             className="pointer-events-auto w-full max-w-3xl md:max-w-2xl lg:max-w-3xl"
           >
             <MiniPlayerBar
+              inMusicSection={inMusicSection}
               onOpenFull={openFull}
               onShare={chromeTrack ? openShare : undefined}
               onOpenQueue={chromeTrack ? () => setQueueOpen(true) : undefined}

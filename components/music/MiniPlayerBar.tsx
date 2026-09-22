@@ -22,26 +22,41 @@ import { useIsTrackSaved, useToggleSave } from "@/lib/music/client";
 import { formatDuration } from "@/components/chat/uploads";
 
 /**
- * The player bar — one full-width strip in the Spotify-player language:
+ * The global player bar — one full-width strip in the Spotify-player language:
  * artwork + title/artist + heart on the left, times + scrub in the middle,
- * shuffle / prev / play / next + volume on the right. It still docks under the
- * surface's top bar (the bottom edge belongs to the composer and keyboard),
- * but visually it IS the design's bottom player bar: same controls, same
- * order, same teal-on-dark skin (via .music-root).
+ * shuffle / prev / play / next + volume on the right.
+ *
+ * It is deliberately GLOBAL: music must keep playing — and stay controllable —
+ * in chat and games, not just the Music section. It docks under whichever
+ * surface's top bar is showing (the bottom edge belongs to the composer and
+ * keyboard), and it adapts to what is underneath:
+ *   • over the Music section (inMusicSection) it wears that section's
+ *     always-dark skin, with the track's artwork glowing behind it, so the
+ *     section feels like its own place;
+ *   • over chat/games it follows the app's own theme — same layout and
+ *     controls, native colours.
  *
  * Zones wrap on narrow phones — the strip measures itself and publishes its
  * real height as --mc-mini-player-h, so whatever it grows to, the content
  * clears it.
  */
 export function MiniPlayerBar({
+  inMusicSection = false,
   onOpenFull,
   onShare,
   onOpenQueue,
 }: {
+  /**
+   * The bar is global — it shows in chat and games as well as the Music
+   * section. Over the Music section it wears that section's always-dark
+   * skin; anywhere else it follows the app's own theme.
+   */
+  inMusicSection?: boolean;
   onOpenFull: () => void;
   onShare?: (track: MusicTrack) => void;
   onOpenQueue?: () => void;
 }) {
+  const skin = inMusicSection ? "music-root " : "";
   const state = usePlayerState();
   const { positionMs, durationMs } = usePlayerPosition();
   const barRef = useRef<HTMLDivElement>(null);
@@ -64,7 +79,7 @@ export function MiniPlayerBar({
   );
 
   if (state.canResume && !state.current) {
-    return <ResumeStrip />;
+    return <ResumeStrip inMusicSection={inMusicSection} />;
   }
 
   if (!track || state.status === "idle") return null;
@@ -74,21 +89,35 @@ export function MiniPlayerBar({
 
   return (
     <div
-      className="music-root pointer-events-auto relative z-30 overflow-hidden border-t border-line/60 bg-panel/95 backdrop-blur-2xl"
+      className={`${skin}pointer-events-auto relative z-30 overflow-hidden border-t border-line/60 bg-panel/95 backdrop-blur-2xl`}
       data-mini-player=""
     >
       {/* Docked cue: full-width progress hairline along the top edge. */}
       <span className="absolute inset-x-0 top-0 h-[2.5px] overflow-hidden" aria-hidden="true">
         <span className="mini-progress-line block h-full" style={{ width: `${pct}%` }} />
       </span>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2 pt-3 sm:px-4">
+      {/* Inside the Music section the bar absorbs the track's artwork as a
+          soft glow, Spotify-style — one more cue that it belongs there. */}
+      {inMusicSection && track.artworkUrl ? (
+        <span className="pointer-events-none absolute inset-0" aria-hidden="true">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={track.artworkUrl}
+            alt=""
+            draggable={false}
+            className="h-full w-full scale-150 object-cover opacity-40 blur-2xl"
+          />
+          <span className="absolute inset-0 bg-panel/70" />
+        </span>
+      ) : null}
+      <div className="relative z-10 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2 pt-3 sm:px-4">
         {/* Left: artwork, meta (with equalizer while playing), heart, share, queue */}
         <div className="flex min-w-0 flex-1 basis-40 items-center gap-2 sm:flex-none sm:basis-80">
           <button
             type="button"
             onClick={onOpenFull}
             onPointerDown={() => unlockAudio()}
-            className="flex min-w-0 flex-1 items-center gap-2.5 text-start transition-opacity hover:opacity-90 sm:gap-3"
+            className="group flex min-w-0 flex-1 items-center gap-2.5 text-start transition-opacity hover:opacity-90 sm:gap-3"
             aria-label="Open full player"
           >
             <Artwork track={track} size={48} className={playing ? "now-playing-ring rounded-lg" : "rounded-lg"} />
@@ -107,6 +136,12 @@ export function MiniPlayerBar({
                 {state.buffering ? " · buffering…" : state.bufferedAheadSec > 1 ? ` · ${Math.round(state.bufferedAheadSec)}s ahead` : ""}
                 {state.resolvedQuality ? ` · ${qualityLabel(state.resolvedQuality)}` : ""}
               </span>
+            </span>
+            <span
+              className="hidden shrink-0 text-fog opacity-0 transition-opacity group-hover:opacity-100 sm:block"
+              aria-hidden="true"
+            >
+              <ChevronUpGlyph />
             </span>
           </button>
           <button
@@ -234,7 +269,7 @@ export function MiniPlayerBar({
             aria-label={playing ? "Pause" : "Play"}
             title="Right-click or long-press to stop"
             onPointerDown={() => unlockAudio()}
-            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md transition-all hover:scale-105 active:scale-95 sm:h-12 sm:w-12 ${playing ? "glow-accent" : ""}`}
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-accent to-accent-strong text-white shadow-md transition-all hover:scale-105 active:scale-95 sm:h-12 sm:w-12 ${playing ? "glow-accent" : ""}`}
           >
             {state.status === "loading" ? <SpinnerGlyph /> : playing ? <PauseGlyph /> : <PlayGlyph />}
           </button>
@@ -270,7 +305,7 @@ export function MiniPlayerBar({
               onChange={(e) => setVolume(Number(e.target.value))}
               className="music-volume w-24"
               style={{
-                background: `linear-gradient(to right, var(--color-accent) ${state.volume * 100}%, rgba(255,255,255,0.16) ${state.volume * 100}%)`,
+                background: `linear-gradient(to right, var(--color-accent) ${state.volume * 100}%, color-mix(in srgb, var(--color-ink) 15%, transparent) ${state.volume * 100}%)`,
               }}
             />
           </div>
@@ -280,12 +315,13 @@ export function MiniPlayerBar({
   );
 }
 
-function ResumeStrip() {
+function ResumeStrip({ inMusicSection = false }: { inMusicSection?: boolean }) {
   const state = usePlayerState();
   if (!state.canResume) return null;
+  const skin = inMusicSection ? "music-root " : "";
   return (
     <div
-      className="music-root pointer-events-auto relative z-30 flex items-center gap-3 border-t border-line/60 bg-panel/90 px-3 py-2 backdrop-blur-2xl"
+      className={`${skin}pointer-events-auto relative z-30 flex items-center gap-3 border-t border-line/60 bg-panel/95 px-3 py-2 backdrop-blur-2xl`}
       data-mini-player-resume=""
     >
       <span className="min-w-0 flex-1 text-[13px] text-mist">Continue where you left off?</span>
@@ -397,6 +433,13 @@ function NextMiniGlyph() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M16 6h2v12h-2V6zM5 18l8.5-6L5 6v12z" />
+    </svg>
+  );
+}
+function ChevronUpGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M18 15l-6-6-6 6" />
     </svg>
   );
 }

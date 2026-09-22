@@ -104,6 +104,7 @@ async function main() {
     "../app/api/me/email-verification/route"
   );
   const { readChangeEmailToken } = await import("../lib/email-change-token");
+  const { failureRetryable } = await import("../lib/email");
   const { describeVerifyEmailError, VERIFY_EMAIL_ERROR_CODES } = await import(
     "../lib/verify-email-copy"
   );
@@ -460,6 +461,33 @@ async function main() {
       !!code && (VERIFY_EMAIL_ERROR_CODES as readonly string[]).includes(code),
       `copy: the ${label} refusal's code (${code ?? "none"}) is in the client table`
     );
+  }
+
+  // ── delivery-failure classification: retry or call an operator ──
+  // The email-change wrapper's answer depends on this: retryable failures say
+  // "try again", non-retryable ones say "this is a server configuration
+  // problem — retrying will not help". A Gmail deployment (this app's
+  // documented low-volume bridge) lives or dies by 535 landing on the right
+  // side, so the real strings are pinned here.
+  const nonRetryable = [
+    ["gmail 535 invalid login", '535-5.7.8 Username and Password not accepted. Learn more at\n535 5.7.8  https://support.google.com/mail/?p=BadCredentials. abc123sm456 - gsmtp'],
+    ["gmail app-password required", "534-5.7.9 Application-specific password required. Learn more at"],
+    ["gmail web-login demand", "534-5.7.14 <IP> Please log in via your web browser"],
+    ["resend revoked key (403)", "resend responded 403: {\"statusCode\":403,\"message\":\"Forbidden\"}"],
+    ["postmark unverified sender (422)", "postmark responded 422: {\"ErrorCode\":406,\"Message\":\"Sender signature is not confirmed\"}"],
+  ] as const;
+  for (const [label, reason] of nonRetryable) {
+    check(failureRetryable(reason) === false, `classify: ${label} is NOT retryable (operator must act)`);
+  }
+  const retryable = [
+    ["smtp socket killed mid-TLS", "Client network socket disconnected before secure TLS connection was established"],
+    ["gmail daily sending cap", "421-4.7.0 Daily user sending limit exceeded. gsmtp"],
+    ["provider outage (5xx)", "resend responded 500: internal error"],
+    ["rate-limited by provider (429)", "resend responded 429: too many requests"],
+    ["dns/network blip", "getaddrinfo ENOTFOUND api.resend.com"],
+  ] as const;
+  for (const [label, reason] of retryable) {
+    check(failureRetryable(reason) === true, `classify: ${label} IS retryable (transient)`);
   }
 
   console.log(failures === 0 ? "\nemail-change flow: ALL CHECKS PASSED" : `\nemail-change flow: ${failures} FAILURES`);

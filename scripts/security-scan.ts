@@ -392,6 +392,9 @@ const PLATFORM_VARS = new Set([
   "VERCEL_PROJECT_PRODUCTION_URL",
   "VERCEL_ENV",
   "VERCEL_REGION",
+  // Minted per invocation by the Vercel runtime (and by `vercel env pull` for
+  // local development); the Blob SDK consumes it, this code only checks for it.
+  "VERCEL_OIDC_TOKEN",
   "PORT",
   "HOSTNAME",
 ]);

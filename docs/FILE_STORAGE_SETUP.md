@@ -149,7 +149,7 @@ The songs split generalises. Stores are grouped into **pools** by what they
 hold, and a pool can have **several stores that fill up in order**: when the
 first is full, new uploads go to the second, then the third. A pool with no
 store of its own keeps using the original store, so you can add pools one at
-a time and nothing changes until a token is set.
+a time and nothing changes until a store is connected.
 
 | Pool      | Holds                                   | Key prefix          | Env family                     |
 |-----------|-----------------------------------------|---------------------|--------------------------------|
@@ -169,6 +169,56 @@ VIDEOS_BLOB_READ_WRITE_TOKEN_2=<store "matchat-videos-2">
 VIDEOS_BLOB_ACCESS=private          # optional, per store: VIDEOS_BLOB_ACCESS_2 for the second
 VIDEOS_BLOB_CAPACITY_MB_2=950       # optional, per store; BLOB_STORE_CAPACITY_MB sets the default
 ```
+
+### Two credentials: a token, or the store id
+
+A store is configured by **either** of these, whichever the Vercel dashboard
+gave you:
+
+- **A read-write token** — `<POOL>_BLOB_READ_WRITE_TOKEN[_n]`. The long-lived
+  secret (`vercel_blob_rw_…`) older stores were connected with; it also works
+  from outside Vercel.
+- **The store id alone** — `<POOL>_BLOB_STORE_ID[_n]`. This is what
+  **Connect Project** sets up today: it adds `…_STORE_ID` and
+  `…_WEBHOOK_PUBLIC_KEY`, and *no token*. On Vercel the SDK then signs every
+  call with the OIDC token each function invocation carries, so nothing else
+  is needed. Off Vercel a store id only counts after `vercel env pull` has
+  put a development `VERCEL_OIDC_TOKEN` in `.env.local`; without one the store
+  is left out of its pool rather than tried and failed on every upload.
+
+When both are present the token is used. The health report says which
+credential holds each store (`"auth": "token"` or `"oidc"`) and which
+variable set it.
+
+**The dashboard's spelling for a second store is accepted.** Creating a store
+with the environment-variable prefix `VIDEOS2_BLOB` yields
+`VIDEOS2_BLOB_STORE_ID`; the app reads that as `VIDEOS_BLOB_STORE_ID_2`. The
+same alias applies to every companion (`VIDEOS2_BLOB_ACCESS`,
+`VIDEOS2_BLOB_CAPACITY_MB`, `VIDEOS2_BLOB_READ_WRITE_TOKEN`). The primary
+pool has no prefix and therefore no alias.
+
+So, per store, the prefix to type into **Advanced Options** when connecting:
+
+| Store                | Prefix         | What Vercel creates              |
+|----------------------|----------------|----------------------------------|
+| photos               | `PHOTOS_BLOB`  | `PHOTOS_BLOB_STORE_ID`, …        |
+| videos (first)       | `VIDEOS_BLOB`  | `VIDEOS_BLOB_STORE_ID`, …        |
+| videos (second)      | `VIDEOS2_BLOB` | `VIDEOS2_BLOB_STORE_ID`, …       |
+| audio                | `AUDIO_BLOB`   | `AUDIO_BLOB_STORE_ID`, …         |
+| files                | `FILES_BLOB`   | `FILES_BLOB_STORE_ID`, …         |
+| songs (second)       | `SONGS2_BLOB`  | `SONGS2_BLOB_STORE_ID`, …        |
+
+The OIDC token is handed to the SDK explicitly, per call, together with the
+store id. That matters: left to find its own credentials, the SDK falls back
+to `BLOB_READ_WRITE_TOKEN` when no OIDC token is present, and a `videos/…`
+object would quietly land in the *primary* store while the ledger charged it
+to the videos store. Instead, an id-held store that cannot be signed for is
+refused before the SDK is called (`BlobCredentialError` in the logs, code
+`blob_credential_missing` / `storage_write_fallback`), and the upload takes
+the ordinary overflow route — next store in the pool, then the primary chain
+— accounted to wherever it really lands. If you see that error on Vercel,
+OIDC is switched off for the project: **Project → Settings → Security →
+Secure Backend Access with OIDC Federation → Enabled**, then redeploy.
 
 What *"full"* means and how the next store is chosen:
 

@@ -89,12 +89,15 @@ import {
   poolForKey,
   poolStores,
   sameStore,
+  blobCallAuth,
   storeAccessEnv,
+  storeAuth,
   storeId,
-  storeIdEnv,
+  storePublicId,
   storeRefForKey,
-  storeToken,
   writableStoresFor,
+  type BlobAuth,
+  type BlobCallAuth,
   type BlobPool,
   type BlobStoreRef,
 } from "@/lib/blob-stores";
@@ -129,10 +132,18 @@ export {
   poolForKey,
   poolForKind,
   poolStores,
+  blobCallAuth,
+  BlobCredentialError,
+  currentOidcToken,
+  storeAuth,
+  storeAuthKind,
   storeCapacityBytes,
+  storeEnvSource,
   storeId,
   storeRefForKey,
   storeToken,
+  type BlobAuth,
+  type BlobCallAuth,
   type BlobPool,
   type BlobStoreRef,
 } from "@/lib/blob-stores";
@@ -175,8 +186,9 @@ function readS3Config(): S3Config | null {
   };
 }
 
-function readBlobToken(): string | null {
-  return storeToken({ pool: "primary", index: 1 });
+/** Whether the original (primary) store is reachable — by token or over OIDC. */
+function primaryBlobConfigured(): boolean {
+  return storeAuth({ pool: "primary", index: 1 }) !== null;
 }
 
 /** True when the songs pool has a Vercel Blob store of its own. */
@@ -205,9 +217,13 @@ export function storeForKey(key: string): BlobStoreId {
   return poolForKey(key);
 }
 
-/** The read-write token that owns the store a key belongs to. */
-export function blobTokenFor(key: string): string | null {
-  return storeToken(storeRefForKey(key));
+/**
+ * The credential that addresses the store a key belongs to — a read-write
+ * token, or the store id the SDK pairs with the runtime's OIDC token. Null
+ * when that store is not configured. Spread into the SDK call's options.
+ */
+export function blobAuthFor(key: string): BlobAuth | null {
+  return storeAuth(storeRefForKey(key));
 }
 
 function blobApiBase(): string {
@@ -255,23 +271,12 @@ function isBlobAccessMismatch(err: unknown): boolean {
 }
 
 /**
- * The store id is the 4th '_'-segment of the read-write token — the same
- * parsing the official @vercel/blob client uses. BLOB_STORE_ID (set
- * automatically by Vercel when a store is connected; `<POOL>_BLOB_STORE_ID_n`
- * for the others) is the fallback.
+ * The real object URL on Vercel's CDN (private URLs need a bearer token). The
+ * host is the store id — parsed from the read-write token or given by
+ * `…_STORE_ID` (see storePublicId).
  */
-function blobStoreId(token: string, ref: BlobStoreRef): string {
-  let id = token.split("_")[3]?.trim() ?? "";
-  if (id.startsWith("store_")) id = id.slice(6);
-  if (id) return id;
-  const env = (storeIdEnv(ref) || "").trim();
-  return env.startsWith("store_") ? env.slice(6) : env;
-}
-
-/** The real object URL on Vercel's CDN (private URLs need a bearer token). */
 function blobStorageUrl(key: string, access: BlobAccess, ref: BlobStoreRef): string {
-  const token = storeToken(ref);
-  const id = token ? blobStoreId(token, ref) : "";
+  const id = storePublicId(ref);
   if (id) return `https://${id}.${access}.blob.vercel-storage.com/${key}`;
   return `${blobApiBase()}/${key}`;
 }
@@ -286,7 +291,7 @@ function blobStoresForKey(key: string): BlobStoreRef[] {
   const own = storeRefForKey(key);
   const out: BlobStoreRef[] = [];
   const push = (ref: BlobStoreRef) => {
-    if (!storeToken(ref)) return;
+    if (!storeAuth(ref)) return;
     if (!out.some((x) => sameStore(x, ref))) out.push(ref);
   };
   push(own);
@@ -300,7 +305,7 @@ function blobStoresForWrite(key: string, pool: BlobPool): BlobStoreRef[] {
   const own = storeRefForKey(key);
   const out: BlobStoreRef[] = [];
   const push = (ref: BlobStoreRef) => {
-    if (!storeToken(ref)) return;
+    if (!storeAuth(ref)) return;
     if (!out.some((x) => sameStore(x, ref))) out.push(ref);
   };
   // The key's own store first — it is the one the intent (and any presigned
@@ -487,7 +492,7 @@ async function writeBackends(): Promise<StorageBackend[]> {
 
   const backends: StorageBackend[] = [];
   if (readS3Config()) backends.push("s3");
-  if (readBlobToken()) backends.push("blob");
+  if (primaryBlobConfigured()) backends.push("blob");
   if (await probeLocalUsable()) backends.push("local");
   backends.push("db");
   return backends;
@@ -1141,7 +1146,7 @@ type BlobSdkClient = {
   get: (pathname: string, options: GetCommandOptions) => Promise<GetBlobResult | null>;
   del: (urls: string[], options: DeleteCommandOptions) => Promise<void>;
   /** Optional in the seam: only reconciliation and delete accounting use them. */
-  head?: (url: string, options: { token: string }) => Promise<{ size: number }>;
+  head?: (url: string, options: BlobCallAuth) => Promise<{ size: number }>;
   list?: (options: ListCommandOptions) => Promise<ListBlobResult>;
 };
 
@@ -1179,8 +1184,9 @@ async function putBlob(
   opts: { key: string; body: Uint8Array; contentType: string; db?: Db },
   ref: BlobStoreRef
 ): Promise<string> {
-  const token = storeToken(ref);
-  if (!token) throw new Error(`Vercel Blob store "${storeId(ref)}" is not configured`);
+  const configured = storeAuth(ref);
+  if (!configured) throw new Error(`Vercel Blob store "${storeId(ref)}" is not configured`);
+  const auth = blobCallAuth(configured);
 
   const preferred = knownBlobAccess(ref) ?? "public";
   const attempts: BlobAccess[] = [preferred];
@@ -1193,7 +1199,7 @@ async function putBlob(
     try {
       const res = await sdk.put(opts.key, Buffer.from(opts.body), {
         access,
-        token,
+        ...auth,
         // Keep our own UUID key verbatim; the API would otherwise append a suffix.
         addRandomSuffix: false,
         contentType: opts.contentType,
@@ -1217,7 +1223,7 @@ async function putBlob(
 
 /**
  * Read bytes from one blob store. The SDK derives the store-specific URL (and,
- * for private stores, the required bearer token) from the read-write token.
+ * for private stores, the required bearer token) from the store's credential.
  *
  * While the mode is unknown both variants are probed in order; the wrong one
  * answers 404/403 from a host that does not exist for this store, and the
@@ -1225,8 +1231,16 @@ async function putBlob(
  * key is looked up in, and in what order, is readBackendsForKey's business.
  */
 async function getBlob(key: string, ref: BlobStoreRef): Promise<StoredObject | null> {
-  const token = storeToken(ref);
-  if (!token) return null;
+  const configured = storeAuth(ref);
+  if (!configured) return null;
+  let auth: BlobCallAuth;
+  try {
+    auth = blobCallAuth(configured);
+  } catch (err) {
+    // No OIDC token to sign with: this store cannot answer; the chain walks on.
+    logger.warn(`blob:${storeId(ref)} read skipped`, { code: "blob_credential_missing", error: err });
+    return null;
+  }
 
   const sdk = await blobSdk();
   const known = knownBlobAccess(ref);
@@ -1235,7 +1249,7 @@ async function getBlob(key: string, ref: BlobStoreRef): Promise<StoredObject | n
     try {
       const found = await sdk.get(key, {
         access,
-        token,
+        ...auth,
         // Private blobs are cached by the edge between the function and the
         // store; bypassing that cache guarantees the latest bytes.
         useCache: access === "private" ? false : undefined,
@@ -1269,14 +1283,15 @@ async function getBlob(key: string, ref: BlobStoreRef): Promise<StoredObject | n
  * multi-store walk in deleteObject is harmless.
  */
 async function deleteBlob(key: string, ref: BlobStoreRef): Promise<void> {
-  const token = storeToken(ref);
-  if (!token) return;
+  const configured = storeAuth(ref);
+  if (!configured) return;
+  const auth = blobCallAuth(configured);
 
   const sdk = await blobSdk();
   let size: number | null = null;
   if (sdk.head) {
     try {
-      size = Number((await sdk.head(key, { token })).size) || 0;
+      size = Number((await sdk.head(key, { ...auth })).size) || 0;
     } catch {
       // Not there (or not answerable): nothing to give back to the ledger.
     }
@@ -1287,7 +1302,7 @@ async function deleteBlob(key: string, ref: BlobStoreRef): Promise<void> {
   let lastErr: unknown;
   for (const access of attempts) {
     try {
-      await sdk.del([blobStorageUrl(key, access, ref)], { token });
+      await sdk.del([blobStorageUrl(key, access, ref)], { ...auth });
       if (size !== null && size > 0) void recordBlobDelete(ref, size);
       return;
     } catch (err) {
@@ -1309,7 +1324,8 @@ export async function reconcileBlobStores(db: Db, now: Date = new Date()): Promi
   return reconcileBlobUsage(
     db,
     async (options) => {
-      const page = await list({ token: options.token, cursor: options.cursor, limit: options.limit });
+      const { cursor, limit, ...auth } = options;
+      const page = await list({ ...blobCallAuth(auth), cursor, limit });
       return { blobs: page.blobs.map((b) => ({ size: b.size })), cursor: page.cursor, hasMore: page.hasMore };
     },
     now

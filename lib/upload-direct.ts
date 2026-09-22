@@ -1,5 +1,5 @@
 import { logger } from "./log";
-import { blobTokenFor, sniffContentType } from "./storage";
+import { blobAuthFor, blobCallAuth, sniffContentType } from "./storage";
 import { anyBlobStoreConfigured, storeAccessEnv, storeId, storeRefForKey } from "./blob-stores";
 
 /**
@@ -101,25 +101,20 @@ function readS3(): {
  * True when a direct (browser → bucket) upload is possible with the current env.
  *
  * `key` narrows the answer to the store that key belongs to: a songs key can
- * only be presigned when the SONGS store's token is set (a primary token cannot
- * sign a PUT into the other store), and a primary key only when the original
- * token is set. Omit it for environment-level questions ("can direct upload
- * happen here at all?"), where either token counts.
+ * only be presigned when the SONGS store is configured (a primary credential
+ * cannot sign a PUT into the other store), and a primary key only when the
+ * original store is. Omit it for environment-level questions ("can direct
+ * upload happen here at all?"), where any configured store counts.
  */
 export function directUploadAvailable(key?: string): DirectBackend | null {
   const forced = (process.env.STORAGE_BACKEND || "").trim().toLowerCase();
   if (forced === "local" || forced === "db" || forced === "postgres") return null;
   if (forced === "s3") return readS3() ? "s3" : null;
-  if (forced === "blob") return (key !== undefined ? blobTokenFor(key) : blobTokenForAnyStore()) ? "blob" : null;
+  if (forced === "blob") return (key !== undefined ? blobAuthFor(key) : anyBlobStoreConfigured()) ? "blob" : null;
   // Same precedence as lib/storage.ts: S3 first, then Blob.
   if (readS3()) return "s3";
-  if (key !== undefined) return blobTokenFor(key) ? "blob" : null;
-  return blobTokenForAnyStore() ? "blob" : null;
-}
-
-/** Whether ANY Vercel Blob store is tokenised (environment-level questions). */
-function blobTokenForAnyStore(): boolean {
-  return anyBlobStoreConfigured();
+  if (key !== undefined) return blobAuthFor(key) ? "blob" : null;
+  return anyBlobStoreConfigured() ? "blob" : null;
 }
 
 /**
@@ -195,8 +190,11 @@ async function presignBlob(
   ttl: number
 ): Promise<PresignedUpload> {
   const store = storeRefForKey(params.key);
-  const token = blobTokenFor(params.key);
-  if (!token) throw new Error(`Vercel Blob store "${storeId(store)}" is not configured`);
+  // A read-write token, or the store id the SDK pairs with the runtime's OIDC
+  // token — Vercel Signed URLs are issued with either credential.
+  const configured = blobAuthFor(params.key);
+  if (!configured) throw new Error(`Vercel Blob store "${storeId(store)}" is not configured`);
+  const auth = blobCallAuth(configured);
   const blob = await import("@vercel/blob");
   // The store the key belongs to decides the access mode — every store was
   // created independently, so BLOB_ACCESS never applies to any other one.
@@ -206,7 +204,7 @@ async function presignBlob(
     : [params.contentType];
 
   const issued = await blob.issueSignedToken({
-    token,
+    ...auth,
     pathname: params.key,
     operations: ["put"],
     // Both limits are handed to the store itself, so an oversized or
@@ -278,11 +276,11 @@ export async function statStoredObject(backend: DirectBackend, key: string): Pro
     }
   }
 
-  const token = blobTokenFor(key);
-  if (!token) return null;
+  const configured = blobAuthFor(key);
+  if (!configured) return null;
   const blob = await import("@vercel/blob");
   try {
-    const found = await blob.head(key, { token });
+    const found = await blob.head(key, { ...blobCallAuth(configured) });
     return { size: Number(found.size ?? 0), contentType: found.contentType ?? null, etag: null };
   } catch (err) {
     if (err instanceof blob.BlobNotFoundError || /not.*found/i.test(String((err as Error)?.message))) return null;
@@ -366,12 +364,13 @@ async function readObjectPrefix(backend: DirectBackend, key: string, bytes: numb
       // through the function to read its first 64 KB would recreate the very
       // problem this module exists to solve. A presigned GET does support Range,
       // so the prefix is fetched directly from the store's edge.
-      const token = blobTokenFor(key);
-      if (!token) return null;
+      const configured = blobAuthFor(key);
+      if (!configured) return null;
+      const auth = blobCallAuth(configured);
       const blob = await import("@vercel/blob");
       const access = storeAccessEnv(storeRefForKey(key)) === "private" ? "private" : "public";
       const issued = await blob.issueSignedToken({
-        token,
+        ...auth,
         pathname: key,
         operations: ["get"],
         validUntil: Date.now() + 60_000,

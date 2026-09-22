@@ -36,10 +36,12 @@ import { increment, logger } from "./log";
 import {
   allBlobStores,
   sameStore,
+  storeAuth,
+  storeAuthKind,
   storeCapacityBytes,
   storeId,
-  storeToken,
   writableStoresFor,
+  type BlobAuth,
   type BlobPool,
   type BlobStoreRef,
 } from "./blob-stores";
@@ -240,7 +242,16 @@ export async function readBlobUsage(refs: BlobStoreRef[], db?: Db): Promise<Map<
 
 /** Every store's ledger row plus its configured capacity — for health/CLI views. */
 export async function blobUsageReport(db?: Db): Promise<
-  Array<BlobUsageRow & { pool: BlobPool; index: number; capacityBytes: number; configured: boolean }>
+  Array<
+    BlobUsageRow & {
+      pool: BlobPool;
+      index: number;
+      capacityBytes: number;
+      configured: boolean;
+      /** Which credential holds the store: a read-write token, or its id over OIDC. */
+      auth: "token" | "oidc" | null;
+    }
+  >
 > {
   const refs = allBlobStores();
   const usage = await readBlobUsage(refs, db);
@@ -252,7 +263,14 @@ export async function blobUsageReport(db?: Db): Promise<
       fullAt: null,
       reconciledAt: null,
     };
-    return { ...row, pool: ref.pool, index: ref.index, capacityBytes: storeCapacityBytes(ref), configured: !!storeToken(ref) };
+    return {
+      ...row,
+      pool: ref.pool,
+      index: ref.index,
+      capacityBytes: storeCapacityBytes(ref),
+      configured: !!storeAuth(ref),
+      auth: storeAuthKind(ref),
+    };
   });
 }
 
@@ -410,11 +428,9 @@ export async function markBlobStoreFull(ref: BlobStoreRef, db?: Db): Promise<voi
 /* ── Reconciliation ────────────────────────────────────────────────────────── */
 
 /** The one SDK call reconciliation needs, in the shape @vercel/blob's `list` has. */
-export type BlobListFn = (options: {
-  token: string;
-  cursor?: string;
-  limit?: number;
-}) => Promise<{ blobs: Array<{ size: number }>; cursor?: string; hasMore: boolean }>;
+export type BlobListFn = (
+  options: BlobAuth & { cursor?: string; limit?: number }
+) => Promise<{ blobs: Array<{ size: number }>; cursor?: string; hasMore: boolean }>;
 
 /**
  * Replace every store's estimate with what the store itself reports. Meant for
@@ -429,8 +445,8 @@ export async function reconcileBlobUsage(
 ): Promise<Record<string, number>> {
   const stats = { blob_stores_reconciled: 0, blob_stores_full: 0, blob_store_reconcile_failed: 0 };
   for (const ref of allBlobStores()) {
-    const token = storeToken(ref);
-    if (!token) continue;
+    const auth = storeAuth(ref);
+    if (!auth) continue;
     const id = storeId(ref);
     try {
       let bytes = 0;
@@ -438,7 +454,7 @@ export async function reconcileBlobUsage(
       let cursor: string | undefined;
       let pages = 0;
       do {
-        const page = await list({ token, cursor, limit: 1000 });
+        const page = await list({ ...auth, cursor, limit: 1000 });
         for (const blob of page.blobs) {
           bytes += Number(blob.size) || 0;
           objects += 1;

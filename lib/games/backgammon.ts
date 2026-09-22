@@ -42,12 +42,15 @@ import {
  *   players misremember.
  *
  *   USING THE DICE ── both numbers must be played if both CAN be played, and
- *   when only one of a pair can be played it must be the higher one. This
- *   engine enforces both rather than leaving them to the honour system: a move
- *   that squanders a die is REFUSED, and a small search (`maxUsableDice`) is
- *   what knows the difference. It is the same search the board runs to grey out
- *   a die the server would not accept, so the hint and the judgment cannot
- *   disagree.
+ *   when only one of a pair can be played it must be the higher one. A third
+ *   face of the clause: if the higher die CANNOT be played at all, the lower
+ *   one may not be played either — the rule names the higher die, so a turn
+ *   whose only physically possible move is the lower one is a turn with no
+ *   legal move, and it passes. This engine enforces all three rather than
+ *   leaving them to the honour system: a move that squanders a die is REFUSED,
+ *   and a small search (`maxUsableDice`) is what knows the difference. It is
+ *   the same search the board runs to grey out a die the server would not
+ *   accept, so the hint and the judgment cannot disagree.
  *
  *   THE GAME ── the first player to bear off all fifteen wins. If the loser has
  *   borne off nothing the win is a GAMMON (two points), and if that loser also
@@ -416,11 +419,16 @@ export function backgammonLegalMoves(position: BackgammonPosition, seat: Seat): 
   // "Use as many dice as you can" gets you every ordinary position: a move is
   // legal when it is part of a maximal sequence. The one thing it does NOT
   // imply is the published clause about a turn where just ONE die can be
-  // played at all — there the higher one must be the one played, and this is
-  // that clause. It is deliberately not "never play the lower die first": with
-  // dice 6 and 2 and a checker that can take either, playing the 2 first and
-  // the 6 after is a legal turn.
-  const onlyHigherDie = best === 1 && higher !== null && hasAnyStep(position, seat, [higher]);
+  // played at all — there the higher one must be the one played. Both faces of
+  // "it can't be done" live in this one flag, which is why it does not ask
+  // whether the higher die happens to have a move: when the higher die does,
+  // only it may be played (the lower would break the clause); when the higher
+  // die has NO move, every move is still illegal and the turn belongs to the
+  // pass — the lower die alone is never a die the turn belongs to. It is
+  // deliberately not "never play the lower die first": with dice 6 and 2 and a
+  // checker that can take either, playing the 2 first and the 6 after is a
+  // legal turn, and there best is 2, so this clause never fires.
+  const onlyHigherDie = best === 1 && higher !== null;
 
   const steps: BackgammonStep[] = [];
   const seen = new Set<string>();

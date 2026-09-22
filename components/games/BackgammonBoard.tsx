@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import type { GamePlayerInfo } from "@/lib/games/client";
 import { BACKGAMMON_BAR, backgammonLegalMoves } from "@/lib/games/backgammon";
 import type { Seat } from "@/lib/games/types";
@@ -10,28 +10,33 @@ import type { BackgammonView } from "./game-ui";
  * The backgammon table — the eighth kind, and the first one that is played
  * with TWO dice off a position both players can see in full.
  *
- * ── THE BOARD TURNS, THE NUMBERS DO NOT ──────────────────────────────────────
- * Every seat sees its own home board at the bottom-right, the way it would
- * across a real table, and the point numbers the state uses are mapped into
- * that view by ONE function (`placeOf`). Nothing else in this file knows which
- * way round the board is: the checkers, the bar, the trays and the dice all
- * read from the state, and a checker's column is `placeOf(index, viewer)`.
- * That is chess's "one flip, one home" rule applied to a board with 24 points
- * and a bar.
+ * ── A REAL BOARD, DRAWN THE WAY IT SITS ─────────────────────────────────────
+ * The layout is a backgammon board seen from above: two rows of twelve points
+ * with a band between them, the bar at the middle of that band, and the two
+ * bearing-off trays at its ends — yours on the side your 1-point is on, yours
+ * being the bottom-right corner. The state's point numbers are mapped into
+ * that view by ONE function (`placeOf`); nothing else in this file knows which
+ * way round the board is. Narrow screens keep the same two rows of twelve and
+ * the same band — the bar simply stops splitting the rows, and the CSS does
+ * the re-fitting, never the component.
  *
- * ── THE BOARD NEVER DECIDES WHAT IS LEGAL ────────────────────────────────────
- * `backgammonLegalMoves` is the engine's own function — the same one the server
- * runs before it applies a move — so the targets this board paints are exactly
- * the moves the server will accept, including the dice-usage rules (play both
- * if you can; with one die playable it must be the higher) that are otherwise
- * invisible. Tapping a target sends `{action:"play", from, die}` and lets the
- * server work out where the checker lands; tapping a checker only SELECTS it.
+ * ── THE BOARD NEVER DECIDES WHAT IS LEGAL ───────────────────────────────────
+ * `backgammonLegalMoves` is the engine's own function — the same one the
+ * server runs before it applies a move — so the targets this board paints are
+ * exactly the moves the server will accept, including the dice-usage rules
+ * (play both if you can; with one die playable it must be the higher; if even
+ * the higher has no move, nothing is offered and the turn passes). Tapping a
+ * target sends `{action:"play", from, die}` and lets the server work out
+ * where the checker lands; tapping a checker only SELECTS it.
  *
- * ── A PLAYER WITH NOTHING TO PLAY PASSES, AND THE BOARD SAYS SO ──────────────
- * When no die can be used the engine offers one move, the pass, and the table
- * shows a Pass button with the dice that could not be used. The board has no
- * timer and no effect: it paints what the server sent, and the animation is CSS
- * keyed off the classes the state puts on the tree.
+ * ── WHAT MOVES MOVES, AND WHY IT CANNOT LIE ─────────────────────────────────
+ * Every animation is a read of `lastEvent` — the one sentence the state says
+ * about what just happened — and every one RESTS in its final position: the
+ * base style is the finished picture, keyframes only supply where it starts,
+ * so a render that runs no animation (or a user who asked for none) still
+ * sees the correct table. Selection is local state, and it dies the moment
+ * the position the selection was made for stops existing — a picked checker
+ * never outlives the move it was aimed at.
  */
 
 /** The two halves of the board, and the four quadrants inside them. */
@@ -69,14 +74,14 @@ function shortName(label: string): string {
   return label.split(" ")[0] ?? label;
 }
 
-/** "the 22-point", said the way the browser can hear it. */
+/** "the 22-point", said the way the viewer numbers their own board. */
 function pointName(index: number, viewer: number): string {
   const own = viewer === 0 ? index : 23 - index;
   return `${own + 1}-point`;
 }
 
-/** A die: its pips, and nothing else. */
-function Die({ die, spent = false }: { die: number; spent?: boolean }) {
+/** A die: its pips, nothing else. Spent dice stay on the table, dimmed. */
+function Die({ die, spent, index }: { die: number; spent?: boolean; index: number }) {
   const PIPS: Record<number, number[]> = {
     1: [4],
     2: [0, 8],
@@ -86,7 +91,14 @@ function Die({ die, spent = false }: { die: number; spent?: boolean }) {
     6: [0, 2, 3, 5, 6, 8],
   };
   return (
-    <span className={`bg-die ${spent ? "bg-die-spent" : ""}`} data-testid="bg-die" data-die={die} aria-label={`Die ${die}`}>
+    <span
+      className={`bg-die ${spent ? "bg-die-spent" : ""}`}
+      data-testid="bg-die"
+      data-die={die}
+      data-spent={spent ? "1" : "0"}
+      style={{ "--bg-delay": `${index * 75}ms` } as React.CSSProperties}
+      aria-label={`Die ${die}${spent ? ", already played" : ""}`}
+    >
       {Array.from({ length: 9 }, (_, cell) => (
         <i key={cell} className={PIPS[die]?.includes(cell) ? "bg-pip" : ""} />
       ))}
@@ -94,13 +106,17 @@ function Die({ die, spent = false }: { die: number; spent?: boolean }) {
   );
 }
 
-/** A stack of checkers on one point. Five discs, then the count. */
+/** A stack of checkers on one point (or the bar). Five discs, then the count. */
 function Stack({ count, seat, selected }: { count: number; seat: number; selected?: boolean }) {
   const shown = Math.min(count, 5);
+  const tone = seat === 0 ? "a" : "b";
   return (
-    <span className={`bg-stack bg-stack-${seat === 0 ? "a" : "b"} ${selected ? "bg-stack-picked" : ""}`} aria-hidden>
+    <span
+      className={`bg-stack bg-stack-${tone} ${selected ? "bg-stack-picked" : ""}`}
+      aria-hidden
+    >
       {Array.from({ length: shown }, (_, i) => (
-        <span key={i} className="bg-disc" />
+        <i key={i} className={`bg-disc bg-disc-${tone}`} />
       ))}
       {count > 5 && <b className="bg-stack-count">{count}</b>}
     </span>
@@ -141,12 +157,10 @@ export function BackgammonBoard({
    * would accept right now, bar entries and bear-offs included.
    */
   const legal = me === null || !myTurn ? [] : backgammonLegalMoves(game, me as Seat);
-  const targets =
-    picked === null ? [] : legal.filter((step) => step.from === picked);
+  const targets = picked === null ? [] : legal.filter((step) => step.from === picked);
 
-  /** The picked checker: a point, or -1 for "nothing", or the bar. */
-  const canPick = (index: number) =>
-    myTurn && legal.some((step) => step.from === index);
+  /** The picked checker: a point, or the bar. */
+  const canPick = (index: number) => myTurn && legal.some((step) => step.from === index);
 
   const pick = (index: number) => {
     if (!canPick(index)) return;
@@ -158,7 +172,8 @@ export function BackgammonBoard({
     onMove({ action: "play", from, die });
   };
 
-  const stuck = myTurn && legal.length === 0;
+  /** Stuck: it is the viewer's turn, dice are on the table, and nothing can move. */
+  const stuck = myTurn && game.dice.length > 0 && legal.length === 0;
   const myBar = me === null ? 0 : game.bar[me];
   const myOff = me === null ? 0 : game.off[me];
   const foeSeat = me === null ? 1 - viewer : 1 - me;
@@ -171,19 +186,135 @@ export function BackgammonBoard({
     game.bar[seat] +
     game.off[seat];
 
-  /** The one sentence the table is living through. */
+  /* ── the dice on the table, as thrown ─────────────────────────────────────
+   * The state only carries the dice STILL to be played. Which of the thrown
+   * pair has been spent is read off the roll event: when one arrives the full
+   * pair is remembered, and everything thrown that is no longer on the table
+   * is spent. A double is remembered the same way — four copies, identical, so
+   * "which copy" is the wrong question and dimming by count is the whole of it.
+   */
+  const rollStartRef = useRef<number[]>([]);
+  if (game.lastEvent?.kind === "roll") rollStartRef.current = game.lastEvent.dice;
+  /**
+   * The remembered pair is only usable while the dice on the table are a
+   * subset of it. A turn that began with a pass keeps the pass — not the roll
+   * — as its last event, so a board that first paints such a position has no
+   * memory of what was thrown and falls back to painting exactly what is on
+   * the table (nothing dimmed) rather than the wrong pair.
+   */
+  const diceTable = (() => {
+    const remembered = rollStartRef.current;
+    if (remembered.length === 0) return game.dice;
+    const check = [...remembered];
+    for (const die of game.dice) {
+      const at = check.indexOf(die);
+      if (at < 0) {
+        rollStartRef.current = [];
+        return game.dice;
+      }
+      check.splice(at, 1);
+    }
+    return remembered;
+  })();
+  const spentFlags = (() => {
+    const remaining = [...game.dice];
+    return diceTable.map((die) => {
+      const at = remaining.indexOf(die);
+      if (at < 0) return true;
+      remaining.splice(at, 1);
+      return false;
+    });
+  })();
+  /** The dice re-mount (and re-deal) when the event behind them changes — a
+   *  refetch of the same position keeps the same key and plays nothing. */
+  const diceKey = `${game.turn}|${game.dice.join(",")}|${
+    game.lastEvent ? JSON.stringify(game.lastEvent) : "none"
+  }`;
+  const justRolled = game.lastEvent?.kind === "roll";
+
+  /* ── what just happened, as pixels ────────────────────────────────────────
+   * One read of `lastEvent`, three decorations, all of them resting in the
+   * finished picture: the moved checker lands from where it came, the hit
+   * checker flies to the bar, the borne-off one flies to the tray. The
+   * offsets are point-cell fractions (the animated wrapper fills a cell), so
+   * no layout measurement is involved and nothing here can be wrong by more
+   * than a few pixels of easing. */
+  const lastMove = game.lastEvent?.kind === "move" ? game.lastEvent : null;
+
+  const landStyle = (index: number): React.CSSProperties | undefined => {
+    if (!lastMove || lastMove.to !== index || lastMove.borneOff) return undefined;
+    const to = placeOf(index, viewer);
+    let ax: number;
+    let ay: number;
+    if (lastMove.from === BACKGAMMON_BAR) {
+      ax = (6 - to.column) * 14;
+      ay = to.row === "top" ? 150 : -150;
+    } else {
+      const from = placeOf(lastMove.from, viewer);
+      ax = (to.column - from.column) * 100;
+      ay = from.row === to.row ? 0 : to.row === "bottom" ? 130 : -130;
+    }
+    return { "--bg-ax": `${ax}%`, "--bg-ay": `${ay}%` } as React.CSSProperties;
+  };
+
+  const ghost = (() => {
+    if (!lastMove) return null;
+    if (lastMove.borneOff && lastMove.from !== null) {
+      const at = placeOf(lastMove.from, viewer);
+      return {
+        key: `fx-off-${lastMove.seat}-${lastMove.from}-${lastMove.die}`,
+        seat: lastMove.seat,
+        at: lastMove.from,
+        vars: {
+          "--bg-ax": `${(11 - at.column) * 9 + 40}%`,
+          "--bg-ay": "-200%",
+        } as React.CSSProperties,
+      };
+    }
+    if (lastMove.hit && lastMove.to !== null) {
+      const at = placeOf(lastMove.to, viewer);
+      return {
+        key: `fx-hit-${lastMove.seat}-${lastMove.to}-${lastMove.die}`,
+        seat: lastMove.seat === 0 ? 1 : 0,
+        at: lastMove.to,
+        vars: {
+          "--bg-ax": `${(6 - at.column) * 13}%`,
+          "--bg-ay": `${at.row === "top" ? 180 : -180}%`,
+        } as React.CSSProperties,
+      };
+    }
+    return null;
+  })();
+  const flash = lastMove?.hit && lastMove.to !== null ? lastMove.to : null;
+
+  /* ── a selection dies with the position it was made for ─────────────────── */
+  const posKey = `${game.turn}|${game.dice.join(",")}|${game.points.join(",")}|${game.bar.join(",")}`;
+  const lastPos = useRef(posKey);
+  if (lastPos.current !== posKey) {
+    lastPos.current = posKey;
+    if (picked !== null) setPicked(null);
+  }
+
+  /* ── the one sentence the table is living through ───────────────────────── */
   const status = (() => {
     if (finished) return "";
     if (game.dice.length === 0) return "Waiting for the dice";
     if (myTurn && stuck) return "No legal move — pass";
-    // Entry lands in the OPPONENT's home board, which in the viewer's own
-    // numbering is their (25 - die)-point — true for both seats, which is why
-    // the sentence does not need to know which one is looking at it.
     if (myTurn && mustEnter) {
-      const entries = game.dice.map((die) => `your ${25 - die}-point`).join(" or ");
-      return `You are on the bar — enter on ${entries}`;
+      // Entry lands in the OPPONENT's home board; the names come from the
+      // engine's own legal list, so a covered entry is never promised.
+      const entries = legal
+        .filter((step) => step.from === BACKGAMMON_BAR && step.to !== null)
+        .map((step) => pointName(step.to!, viewer));
+      if (entries.length > 0) return `You're on the bar — enter on the ${entries.join(" or the ")}`;
+      return "No legal move — pass";
     }
-    if (myTurn) return game.dice.length > 2 ? "Your turn — a double, four moves to play" : "Your turn — play a die";
+    if (myTurn) {
+      const left = game.dice.length;
+      if (left > 2) return `Your turn — a double, ${left} moves to play`;
+      if (left === 2) return "Your turn — play your dice";
+      return "Your turn — one move to play";
+    }
     const who = shortName(playerLabel(playerFor(players, game.turn), game.turn));
     return `${who} is playing`;
   })();
@@ -192,20 +323,31 @@ export function BackgammonBoard({
     const e = game.lastEvent;
     if (!e) return null;
     const who = shortName(playerLabel(playerFor(players, e.seat), e.seat));
-    if (e.kind === "roll") return `${who} rolled ${e.dice.length > 2 ? `${e.dice[0]} twice` : e.dice.join(" and ")}`;
-    if (e.kind === "pass") return `${who} has no move — turn passed`;
-    if (e.borneOff) return `${who} bore a checker off`;
-    return `${who} played ${e.from === BACKGAMMON_BAR ? "from the bar" : `${e.die}`}${e.hit ? " and hit" : ""}`;
+    if (e.kind === "roll") {
+      if (e.dice.length > 2) return `${who} rolled ${e.dice[0]} twice — a double, four moves to play`;
+      return `${who} rolled ${e.dice[0]} and ${e.dice[1]}`;
+    }
+    if (e.kind === "pass") {
+      const what = e.dice.length > 2 ? `${e.dice[0]} twice` : e.dice.join(" and ");
+      return `${who} could not use ${what} — turn passed`;
+    }
+    if (e.borneOff) return `${who} bore a checker off with the ${e.die}`;
+    const where = e.from === BACKGAMMON_BAR ? "from the bar" : `with the ${e.die}`;
+    return `${who} moved ${where}${e.hit ? " and hit" : ""}`;
   })();
 
   const verdict = (() => {
     if (!game.result) return "";
     const { winner, reason } = game.result;
     if (reason === "deadlock") return "Neither player can move — drawn";
-    if (reason === "resign") return winner === me ? "You take it — they conceded" : `${shortName(playerLabel(playerFor(players, winner ?? 0), winner ?? 0))} takes it — they conceded`;
+    if (reason === "resign")
+      return winner === me
+        ? "You take it — they conceded"
+        : `${shortName(playerLabel(playerFor(players, winner ?? 0), winner ?? 0))} takes it — they conceded`;
     const scored = winner === me ? "You" : shortName(playerLabel(playerFor(players, winner ?? 0), winner ?? 0));
     const word = reason === "backgammon" ? "Backgammon" : reason === "gammon" ? "Gammon" : "Single";
-    return `${scored} won — ${word}, ${game.result.points?.[winner ?? 0] ?? 1} point${(game.result.points?.[winner ?? 0] ?? 1) === 1 ? "" : "s"}`;
+    const pts = game.result.points?.[winner ?? 0] ?? 1;
+    return `${scored} won — ${word}, ${pts} point${pts === 1 ? "" : "s"}`;
   })();
 
   const columns = (row: "top" | "bottom") =>
@@ -220,7 +362,9 @@ export function BackgammonBoard({
     if (index < 0) return null;
     const count = game.points[index] ?? 0;
     const owner = ownerOf(count);
-    const isPicked = picked === index;
+    const place = placeOf(index, viewer);
+    const isPicked = picked === index && myTurn;
+    const movable = myTurn && !isPicked && legal.some((step) => step.from === index);
     /**
      * The moves that LAND here, as whole steps rather than just their dice:
      * the button has to carry the checker it picks up (`from`) and the die it
@@ -236,11 +380,11 @@ export function BackgammonBoard({
         data-count={Math.abs(count)}
         data-owner={owner === 1 ? "a" : owner === -1 ? "b" : "none"}
         data-mine={me !== null && ((me === 0 && owner === 1) || (me === 1 && owner === -1)) ? "1" : "0"}
-        data-row={placeOf(index, viewer).row}
-        data-column={placeOf(index, viewer).column}
+        data-row={place.row}
+        data-column={place.column}
         className={[
           "bg-point",
-          placeOf(index, viewer).row === "top" ? "bg-point-down" : "bg-point-up",
+          place.row === "top" ? "bg-point-down" : "bg-point-up",
           owner === 0 ? "bg-point-open" : "",
           here.length > 0 ? "bg-point-target" : "",
         ]
@@ -252,7 +396,7 @@ export function BackgammonBoard({
             type="button"
             data-testid="bg-checker"
             data-index={index}
-            aria-label={`${pointName(index, viewer)}, ${Math.abs(count)} ${owner === 1 ? "dark" : "light"} ${
+            aria-label={`${pointName(index, viewer)}, ${Math.abs(count)} ${owner === 1 ? "ivory" : "oxblood"} ${
               Math.abs(count) === 1 ? "checker" : "checkers"
             }${canPick(index) ? " — tap to move" : ""}`}
             aria-pressed={isPicked}
@@ -260,8 +404,20 @@ export function BackgammonBoard({
             onClick={() => pick(index)}
             className="bg-checker"
           >
-            <Stack count={Math.abs(count)} seat={owner === 1 ? 0 : 1} selected={isPicked} />
+            <span
+              className={`bg-stack-layer${landStyle(index) ? " bg-stack-land" : ""}`}
+              style={landStyle(index)}
+            >
+              <Stack count={Math.abs(count)} seat={owner === 1 ? 0 : 1} selected={isPicked} />
+            </span>
           </button>
+        )}
+        {movable && <i className="bg-movable-dot" aria-hidden />}
+        {flash === index && <span key={`fx-flash-${lastMove?.seat}-${lastMove?.from}-${lastMove?.die}`} className="bg-flash" aria-hidden />}
+        {ghost && ghost.at === index && (
+          <span key={ghost.key} className="bg-ghost" style={ghost.vars} aria-hidden>
+            <i className={`bg-disc bg-disc-${ghost.seat === 0 ? "a" : "b"}`} />
+          </span>
         )}
         {here.map((step) => (
           <button
@@ -282,6 +438,72 @@ export function BackgammonBoard({
     );
   };
 
+  /** One bearing-off tray: who it belongs to, what is off, and the targets
+   *  the picked checker can leave the board from. */
+  const tray = (seat: number) => {
+    const isMine = seat === me;
+    const off = isMine ? myOff : foeOff;
+    const name = isMine ? "You" : shortName(playerLabel(playerFor(players, seat), seat));
+    const tone = seat === 0 ? "a" : "b";
+    const discs = Math.min(off, 10);
+    const bearOffs = isMine ? targets.filter((step) => step.borneOff) : [];
+    return (
+      <div
+        className={`bg-off-area ${isMine ? "bg-off-mine" : "bg-off-foe"} ${active === seat && !finished ? "bg-off-live" : ""}`}
+        data-testid="bg-off"
+        data-seat={seat}
+        data-count={off}
+      >
+        {bearOffs.map((step) => (
+          <button
+            key={step.die}
+            type="button"
+            data-testid="bg-target"
+            data-from={step.from}
+            data-die={step.die}
+            data-to="off"
+            aria-label={`Bear off with the ${step.die}`}
+            onClick={() => play(step.from, step.die)}
+            className="bg-target bg-target-off"
+          >
+            {step.die}
+          </button>
+        ))}
+        <div className="bg-off-head">
+          <small>{name}</small>
+          <b>{off}</b>
+          <span>off</span>
+        </div>
+        <div className="bg-off-row" aria-hidden>
+          {Array.from({ length: discs }, (_, i) => (
+            <i
+              key={i}
+              className={`bg-off-disc bg-disc-${tone} ${
+                isMine && lastMove?.kind === "move" && lastMove.borneOff && lastMove.seat === seat && i === discs - 1
+                  ? "bg-off-pop"
+                  : ""
+              }`}
+            />
+          ))}
+          {off > 10 && <em className="bg-off-more">+{off - 10}</em>}
+        </div>
+        {!isMine && foeBar > 0 && (
+          <span className="bg-bar-note" data-testid="bg-bar-note" data-seat={seat} data-count={foeBar}>
+            {foeBar} on the bar
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const medal = finished
+    ? game.result?.winner === null
+      ? "🤝"
+      : game.result?.winner === me
+        ? "🏆"
+        : "🎲"
+    : "";
+
   return (
     <div
       className={`bg-shell ${size === "card" ? "bg-shell-card" : ""} ${active === me && !finished ? "bg-shell-mine" : ""}`}
@@ -289,57 +511,72 @@ export function BackgammonBoard({
       data-bg-viewer={yourSeat ?? -1}
       data-bg-turn={active}
     >
-      {/* The opponent's tray: how much of their fifteen is already off. */}
-      <div className="bg-tray bg-tray-foe" data-testid="bg-off" data-seat={foeSeat} data-count={foeOff}>
-        <small>{shortName(playerLabel(playerFor(players, foeSeat), foeSeat))}</small>
-        <b>{foeOff}</b>
-        <span>off</span>
-        {foeBar > 0 && (
-          <span className="bg-bar-note" data-testid="bg-bar" data-seat={foeSeat} data-count={foeBar}>
-            {foeBar} on the bar
-          </span>
-        )}
-      </div>
-
       <div className="bg-table">
         <div className="bg-half bg-half-top">{columns("top").map((index) => point(index))}</div>
 
         {/*
-         * The bar, and the one checker on it that the viewer has to move first.
-         * A bar checker is a legal SOURCE like any other, so it is picked up the
-         * same way — and the entry targets it paints are the far edge's points,
-         * which is what the engine's own list says.
+         * The band: the bar at the middle, the bearing-off trays at either end.
+         * A bar checker is a legal SOURCE like any other, so it is picked up
+         * the same way — and the entry targets it paints are the far edge's
+         * points, which is what the engine's own list says.
          */}
-        <div className="bg-bar" data-testid="bg-bar-strip">
-          {me !== null && (
-            <button
-              type="button"
-              data-testid="bg-checker"
-              data-index={BACKGAMMON_BAR}
-              data-bar={myBar}
-              data-turn={active === me ? "you" : "them"}
-              aria-label={`Your bar, ${myBar} ${myBar === 1 ? "checker" : "checkers"}`}
-              aria-pressed={picked === BACKGAMMON_BAR}
-              disabled={!canPick(BACKGAMMON_BAR)}
-              onClick={() => pick(BACKGAMMON_BAR)}
-              className="bg-bar-mine"
-            >
-              {myBar > 0 ? <Stack count={myBar} seat={me} selected={picked === BACKGAMMON_BAR} /> : <span className="bg-bar-empty" />}
-            </button>
-          )}
+        <div className="bg-band">
+          {tray(foeSeat)}
+          <div
+            className={`bg-bar ${mustEnter ? "bg-bar-live" : ""}`}
+            data-testid="bg-bar"
+            data-seat={me ?? -1}
+            data-count={myBar}
+          >
+            {me !== null && (
+              <button
+                type="button"
+                data-testid="bg-checker"
+                data-index={BACKGAMMON_BAR}
+                data-bar={myBar}
+                data-turn={active === me ? "you" : "them"}
+                aria-label={`The bar — ${myBar} ${myBar === 1 ? "checker" : "checkers"} to enter${
+                  canPick(BACKGAMMON_BAR) ? ", tap to pick one up" : ""
+                }`}
+                aria-pressed={picked === BACKGAMMON_BAR}
+                disabled={!canPick(BACKGAMMON_BAR)}
+                onClick={() => pick(BACKGAMMON_BAR)}
+                className="bg-bar-mine"
+              >
+                {myBar > 0 ? (
+                  <Stack count={myBar} seat={me} selected={picked === BACKGAMMON_BAR} />
+                ) : (
+                  <span className="bg-bar-empty" />
+                )}
+              </button>
+            )}
+          </div>
+          {tray(me ?? 0)}
         </div>
 
         <div className="bg-half bg-half-bottom">{columns("bottom").map((index) => point(index))}</div>
       </div>
 
-      <div className="bg-side">
-        <div className={`bg-dice ${active === me ? "bg-dice-mine" : ""}`} data-testid="bg-dice" data-turn={active}>
+      <div className="bg-rack">
+        <div className={`bg-turn ${myTurn ? "bg-turn-mine" : ""}`} data-testid="bg-turn" data-seat={active}>
+          <i className="bg-turn-dot" aria-hidden />
+          <b>{myTurn ? "Your turn" : shortName(playerLabel(playerFor(players, active), active))}</b>
+          {myTurn && game.dice.length > 0 && !finished && (
+            <span>{game.dice.length > 2 ? `${game.dice.length} to play` : game.dice.length === 2 ? "2 to play" : "1 to play"}</span>
+          )}
+        </div>
+
+        <div className={`bg-dice ${active === me ? "bg-dice-mine" : ""} ${justRolled ? "bg-dice-roll" : ""}`} data-testid="bg-dice" data-turn={active}>
           {game.dice.length === 0 ? (
             <span className="bg-dice-empty" data-testid="bg-dice-empty">
               —
             </span>
           ) : (
-            game.dice.map((die, i) => <Die key={`${die}-${i}`} die={die} />)
+            <span key={diceKey} className="bg-dice-set">
+              {diceTable.map((die, i) => (
+                <Die key={`${diceKey}-${die}-${i}`} die={die} spent={spentFlags[i]} index={i} />
+              ))}
+            </span>
           )}
         </div>
 
@@ -364,43 +601,34 @@ export function BackgammonBoard({
             Pass — no legal move
           </button>
         )}
-
-        <div className="bg-tray bg-tray-mine" data-testid="bg-off" data-seat={me ?? -1} data-count={myOff}>
-          {/* Bearing off is a destination with no point under it, so its
-              target lives where the checker goes: the tray. */}
-          {targets
-            .filter((step) => step.borneOff)
-            .map((step) => (
-              <button
-                key={step.die}
-                type="button"
-                data-testid="bg-target"
-                data-from={step.from}
-                data-die={step.die}
-                data-to="off"
-                aria-label={`Bear off with the ${step.die}`}
-                onClick={() => play(step.from, step.die)}
-                className="bg-target bg-target-off"
-              >
-                {step.die}
-              </button>
-            ))}
-          <small>You</small>
-          <b>{myOff}</b>
-          <span>off</span>
-          {myBar > 0 && (
-            <span className="bg-bar-note" data-testid="bg-bar" data-seat={me ?? -1} data-count={myBar}>
-              {myBar} on the bar
-            </span>
-          )}
-        </div>
       </div>
 
       {finished && (
         <div className="bg-result" data-testid="bg-result">
+          <div className="bg-result-rays" aria-hidden />
+          {game.result?.winner === me &&
+            Array.from({ length: 10 }, (_, i) => (
+              <span
+                key={i}
+                className="confetti-piece"
+                style={
+                  {
+                    "--fx": `${(i - 5) * 26}px`,
+                    "--fy": `${-44 - (i % 4) * 15}px`,
+                    "--fr": `${((i * 47) % 90) - 45}deg`,
+                    "--fd": `${i * 45}ms`,
+                    left: `${18 + (i % 5) * 16}%`,
+                    top: `${30 + (i % 3) * 18}%`,
+                  } as React.CSSProperties
+                }
+                aria-hidden
+              >
+                {["🎲", "✨", "🏆", "⭐"][i % 4]}
+              </span>
+            ))}
           <div className="bg-result-card">
             <span className="bg-result-medal" aria-hidden>
-              {game.result?.winner === null ? "🤝" : game.result?.winner === me ? "🏆" : "🎲"}
+              {medal}
             </span>
             <b>{verdict}</b>
             {game.result?.points && (
@@ -409,7 +637,7 @@ export function BackgammonBoard({
                   <span key={seat} data-testid="bg-score" data-seat={seat}>
                     <i>{shortName(playerLabel(playerFor(players, seat), seat))}</i>
                     <b>{game.result?.points?.[seat] ?? 0}</b>
-                    <em>{total(seat)} on the board</em>
+                    <em>{total(seat)} still on board</em>
                   </span>
                 ))}
               </div>

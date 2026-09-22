@@ -4,6 +4,7 @@ import {
   pause,
   resume,
   next,
+  prev,
   stop,
   seek,
   unlockAudio,
@@ -12,10 +13,26 @@ import {
   acceptResume,
   dismissResume,
   qualityLabel,
+  setVolume,
+  toggleMute,
+  toggleShuffle,
   type MusicTrack,
 } from "@/lib/player";
+import { useIsTrackSaved, useToggleSave } from "@/lib/music/client";
 import { formatDuration } from "@/components/chat/uploads";
 
+/**
+ * The player bar — one full-width strip in the Spotify-player language:
+ * artwork + title/artist + heart on the left, times + scrub in the middle,
+ * shuffle / prev / play / next + volume on the right. It still docks under the
+ * surface's top bar (the bottom edge belongs to the composer and keyboard),
+ * but visually it IS the design's bottom player bar: same controls, same
+ * order, same teal-on-dark skin (via .music-root).
+ *
+ * Zones wrap on narrow phones — the strip measures itself and publishes its
+ * real height as --mc-mini-player-h, so whatever it grows to, the content
+ * clears it.
+ */
 export function MiniPlayerBar({
   onOpenFull,
   onShare,
@@ -29,6 +46,9 @@ export function MiniPlayerBar({
   const { positionMs, durationMs } = usePlayerPosition();
   const barRef = useRef<HTMLDivElement>(null);
   const scrubbing = useRef(false);
+  const savedQ = useIsTrackSaved(state.current);
+  const toggleSave = useToggleSave();
+  const saved = !!savedQ.data?.saved;
 
   const track = state.current;
   const dur = durationMs || track?.durationMs || 0;
@@ -54,128 +74,196 @@ export function MiniPlayerBar({
 
   return (
     <div
-      className="pointer-events-auto relative z-30 border-t border-line/60 bg-panel/80 backdrop-blur-2xl"
+      className="music-root pointer-events-auto relative z-30 border-t border-line/60 bg-panel/90 backdrop-blur-2xl"
       data-mini-player=""
-      style={{ minHeight: 56 }}
     >
-      <div
-        ref={barRef}
-        role="slider"
-        aria-label="Seek"
-        aria-valuemin={0}
-        aria-valuemax={Math.max(0, Math.round(dur))}
-        aria-valuenow={Math.round(positionMs)}
-        tabIndex={0}
-        className="absolute inset-x-0 top-0 z-10 h-3 -translate-y-1 cursor-pointer touch-none"
-        onPointerDown={(e) => {
-          e.preventDefault();
-          unlockAudio();
-          scrubbing.current = true;
-          try {
-            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-          } catch {}
-          scrubTo(e.clientX);
-        }}
-        onPointerMove={(e) => {
-          if (!scrubbing.current) return;
-          scrubTo(e.clientX);
-        }}
-        onPointerUp={() => {
-          scrubbing.current = false;
-        }}
-        onPointerCancel={() => {
-          scrubbing.current = false;
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowRight") {
-            e.preventDefault();
-            seek(positionMs + 5000);
-          }
-          if (e.key === "ArrowLeft") {
-            e.preventDefault();
-            seek(Math.max(0, positionMs - 5000));
-          }
-        }}
-      >
-        <div className="pointer-events-none absolute inset-x-0 top-1.5 h-1 rounded-full bg-inset">
-          <div
-            className="music-progress-track h-full rounded-full transition-[width] duration-75 ease-linear"
-            style={{ width: `${pct}%` }}
-          />
-        </div>
-      </div>
-      <div className="flex items-center gap-2 px-2 py-2 sm:gap-3 sm:px-3">
-        <button
-          type="button"
-          onClick={onOpenFull}
-          onPointerDown={() => unlockAudio()}
-          className="flex min-w-0 flex-1 items-center gap-2.5 text-start transition-opacity hover:opacity-90 sm:gap-3"
-          aria-label="Open full player"
-        >
-          <Artwork track={track} size={40} className={playing ? "now-playing-ring rounded-md" : "rounded-md"} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] font-semibold text-ink">{track.title}</span>
-            <span className="block truncate text-[11px] text-mist">
-              {track.artist}
-              {dur > 0 ? ` · ${formatDuration(positionMs)} / ${formatDuration(dur)}` : positionMs > 0 ? ` · ${formatDuration(positionMs)}` : ""}
-              {state.error ? " · can't play" : ""}
-              {state.buffering ? " · buffering…" : state.bufferedAheadSec > 1 ? ` · ${Math.round(state.bufferedAheadSec)}s ahead` : ""}
-              {state.resolvedQuality ? ` · ${qualityLabel(state.resolvedQuality)}` : ""}
-            </span>
-          </span>
-        </button>
-        {onOpenQueue && state.queueLength > 0 ? (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 sm:px-4">
+        {/* Left: artwork, meta, heart, share, queue count */}
+        <div className="flex min-w-0 flex-1 basis-40 items-center gap-2 sm:flex-none sm:basis-72">
           <button
             type="button"
-            onClick={onOpenQueue}
-            aria-label={`Open queue · ${state.queueLength} tracks`}
-            className="flex h-11 min-w-11 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-bold tabular-nums text-mist transition-colors hover:bg-hover hover:text-ink sm:h-9 sm:min-w-9"
-            data-queue-from-mini=""
+            onClick={onOpenFull}
+            onPointerDown={() => unlockAudio()}
+            className="flex min-w-0 flex-1 items-center gap-2.5 text-start transition-opacity hover:opacity-90 sm:gap-3"
+            aria-label="Open full player"
           >
-            {state.queueLength}
+            <Artwork track={track} size={44} className={playing ? "now-playing-ring rounded-lg" : "rounded-lg"} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-bold text-ink">{track.title}</span>
+              <span className="block truncate text-[11px] text-mist">
+                {track.artist}
+                {state.error ? " · can't play" : ""}
+                {state.buffering ? " · buffering…" : state.bufferedAheadSec > 1 ? ` · ${Math.round(state.bufferedAheadSec)}s ahead` : ""}
+                {state.resolvedQuality ? ` · ${qualityLabel(state.resolvedQuality)}` : ""}
+              </span>
+            </span>
           </button>
-        ) : null}
-        {onShare ? (
           <button
             type="button"
-            onClick={() => onShare(track)}
-            aria-label={`Share ${track.title}`}
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink sm:h-9 sm:w-9"
-            data-share-from-mini=""
+            onClick={() => void toggleSave(track, saved)}
+            aria-label={saved ? "Remove from liked songs" : "Save to liked songs"}
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover sm:h-9 sm:w-9 ${
+              saved ? "text-accent" : "text-mist hover:text-ink"
+            }`}
+          >
+            <HeartGlyph size={17} filled={saved} />
+          </button>
+          {onShare ? (
+            <button
+              type="button"
+              onClick={() => onShare(track)}
+              aria-label={`Share ${track.title}`}
+              className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink sm:flex sm:h-9 sm:w-9"
+              data-share-from-mini=""
+              onPointerDown={() => unlockAudio()}
+            >
+              <ShareGlyph />
+            </button>
+          ) : null}
+          {onOpenQueue && state.queueLength > 0 ? (
+            <button
+              type="button"
+              onClick={onOpenQueue}
+              aria-label={`Open queue · ${state.queueLength} tracks`}
+              className="hidden h-8 min-w-8 shrink-0 items-center justify-center rounded-full bg-inset px-2 text-[11px] font-bold tabular-nums text-mist transition-colors hover:text-ink md:flex"
+              data-queue-from-mini=""
+            >
+              {state.queueLength}
+            </button>
+          ) : null}
+        </div>
+
+        {/* Middle: times + scrub (its own row on phones, centred on desktop) */}
+        <div className="order-last flex w-full items-center gap-2 sm:order-none sm:w-auto sm:max-w-md sm:flex-1">
+          <span className="w-10 shrink-0 text-end text-[11px] tabular-nums text-fog">
+            {formatDuration(positionMs)}
+          </span>
+          <div
+            ref={barRef}
+            role="slider"
+            aria-label="Seek"
+            aria-valuemin={0}
+            aria-valuemax={Math.max(0, Math.round(dur))}
+            aria-valuenow={Math.round(positionMs)}
+            tabIndex={0}
+            className="relative flex-1 cursor-pointer touch-none py-2"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              unlockAudio();
+              scrubbing.current = true;
+              try {
+                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+              } catch {}
+              scrubTo(e.clientX);
+            }}
+            onPointerMove={(e) => {
+              if (!scrubbing.current) return;
+              scrubTo(e.clientX);
+            }}
+            onPointerUp={() => {
+              scrubbing.current = false;
+            }}
+            onPointerCancel={() => {
+              scrubbing.current = false;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight") {
+                e.preventDefault();
+                seek(positionMs + 5000);
+              }
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                seek(Math.max(0, positionMs - 5000));
+              }
+            }}
+          >
+            <div className="music-scrub">
+              <div className="music-scrub-fill" style={{ width: `${pct}%` }} />
+              <span className="music-scrub-knob" style={{ insetInlineStart: `${pct}%` }} aria-hidden="true" />
+            </div>
+          </div>
+          <span className="w-10 shrink-0 text-start text-[11px] tabular-nums text-fog">
+            {formatDuration(dur)}
+          </span>
+        </div>
+
+        {/* Right: transport + volume */}
+        <div className="flex items-center gap-0.5 sm:gap-1.5">
+          <button
+            type="button"
+            onClick={() => toggleShuffle()}
+            aria-label={state.shuffle ? "Shuffle is on" : "Shuffle is off"}
+            aria-pressed={state.shuffle}
+            title={state.shuffle ? "Shuffle on" : "Shuffle off"}
+            className={`flex h-10 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover sm:h-9 sm:w-9 ${
+              state.shuffle ? "text-accent" : "text-mist hover:text-ink"
+            }`}
+          >
+            <ShuffleGlyph />
+          </button>
+          <button
+            type="button"
+            onClick={() => void prev()}
+            aria-label="Previous track"
+            className="flex h-10 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink sm:h-9 sm:w-9"
             onPointerDown={() => unlockAudio()}
           >
-            <ShareGlyph />
+            <PrevGlyph />
           </button>
-        ) : null}
-        {state.queueLength > 1 ? (
+          <button
+            type="button"
+            onClick={() => {
+              if (playing) pause();
+              else void resume();
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              stop();
+            }}
+            aria-label={playing ? "Pause" : "Play"}
+            title="Right-click or long-press to stop"
+            onPointerDown={() => unlockAudio()}
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md transition-all hover:scale-105 active:scale-95 sm:h-10 sm:w-10 ${playing ? "glow-accent" : ""}`}
+          >
+            {state.status === "loading" ? <SpinnerGlyph /> : playing ? <PauseGlyph /> : <PlayGlyph />}
+          </button>
           <button
             type="button"
             onClick={() => void next()}
-            aria-label="Next in queue"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink sm:h-9 sm:w-9"
+            aria-label="Next track"
+            className="flex h-10 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink sm:h-9 sm:w-9"
             data-next-from-mini=""
             onPointerDown={() => unlockAudio()}
           >
             <NextMiniGlyph />
           </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={() => {
-            if (playing) pause();
-            else void resume();
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            stop();
-          }}
-          aria-label={playing ? "Pause" : "Play"}
-          title="Right-click or long-press to stop"
-          onPointerDown={() => unlockAudio()}
-          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md transition-all hover:scale-105 active:scale-95 sm:h-9 sm:w-9 ${playing ? "glow-accent" : ""}`}
-        >
-          {state.status === "loading" ? <SpinnerGlyph /> : playing ? <PauseGlyph /> : <PlayGlyph />}
-        </button>
+          <div className="hidden items-center gap-1.5 ps-1 md:flex">
+            <button
+              type="button"
+              onClick={() => toggleMute()}
+              aria-label={state.volume === 0 ? "Unmute" : "Mute"}
+              aria-pressed={state.volume === 0}
+              title={state.volume === 0 ? "Unmute" : "Mute"}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink"
+            >
+              {state.volume === 0 ? <MutedGlyph /> : <VolumeGlyph />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={state.volume}
+              aria-label="Volume"
+              onPointerDown={() => unlockAudio()}
+              onChange={(e) => setVolume(Number(e.target.value))}
+              className="music-volume w-24"
+              style={{
+                background: `linear-gradient(to right, var(--color-accent) ${state.volume * 100}%, rgba(255,255,255,0.16) ${state.volume * 100}%)`,
+              }}
+            />
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -186,7 +274,7 @@ function ResumeStrip() {
   if (!state.canResume) return null;
   return (
     <div
-      className="pointer-events-auto relative z-30 flex items-center gap-3 border-t border-line/60 bg-panel/80 px-3 py-2 backdrop-blur-2xl"
+      className="music-root pointer-events-auto relative z-30 flex items-center gap-3 border-t border-line/60 bg-panel/90 px-3 py-2 backdrop-blur-2xl"
       data-mini-player-resume=""
     >
       <span className="min-w-0 flex-1 text-[13px] text-mist">Continue where you left off?</span>
@@ -261,6 +349,18 @@ function MusicNote({ size = 18 }: { size?: number }) {
   );
 }
 
+function HeartGlyph({ size = 18, filled }: { size?: number; filled?: boolean }) {
+  return filled ? (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z" />
+    </svg>
+  ) : (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z" />
+    </svg>
+  );
+}
+
 function PlayGlyph() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -275,10 +375,28 @@ function PauseGlyph() {
     </svg>
   );
 }
+function PrevGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M18 6h-2v12h2V6zM8 18l8.5-6L8 6v12z" />
+    </svg>
+  );
+}
 function NextMiniGlyph() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M16 6h2v12h-2V6zM5 18l8.5-6L5 6v12z" />
+    </svg>
+  );
+}
+function ShuffleGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M16 3h5v5" />
+      <path d="M4 20L21 3" />
+      <path d="M21 16v5h-5" />
+      <path d="M15 15l6 6" />
+      <path d="M4 4l5 5" />
     </svg>
   );
 }
@@ -289,6 +407,23 @@ function ShareGlyph() {
       <circle cx="6" cy="12" r="3" />
       <circle cx="18" cy="19" r="3" />
       <path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" />
+    </svg>
+  );
+}
+function VolumeGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M11 5L6 9H2v6h4l5 4V5z" fill="currentColor" stroke="none" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+      <path d="M18.5 5.5a9.5 9.5 0 0 1 0 13" />
+    </svg>
+  );
+}
+function MutedGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M11 5L6 9H2v6h4l5 4V5z" fill="currentColor" stroke="none" />
+      <path d="M22 9l-6 6M16 9l6 6" />
     </svg>
   );
 }

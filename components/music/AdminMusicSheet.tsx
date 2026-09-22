@@ -77,7 +77,7 @@ export function AdminMusicSheet({ open, onClose }: { open: boolean; onClose: () 
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[60]" data-admin-music="">
+    <div className="music-root fixed inset-0 z-[60]" data-admin-music="">
       <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
       <div
         role="dialog"

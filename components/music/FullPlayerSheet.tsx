@@ -99,7 +99,7 @@ export function FullPlayerSheet({
           : track.attribution || "Shared file";
 
   return (
-    <div className="fixed inset-0 z-[60]" data-full-player="" role="presentation">
+    <div className="music-root fixed inset-0 z-[60]" data-full-player="" role="presentation">
       <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[3px]" onClick={onClose} />
 
       <div

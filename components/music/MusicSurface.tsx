@@ -43,12 +43,18 @@ import { useCurrentUserId } from "@/lib/current-user";
  *
  * The catalog is OURS: platform admins upload songs with real metadata, curate
  * playlists, and the AI builds mixes from what exists. Three tabs:
- *   • Home    — greeting, Liked Songs hero, "Jump back in", "Made for you", playlists
+ *   • Home    — hero, Liked Songs / Recently played cards, "Jump back in",
+ *               "Made for you", playlists
  *   • Search  — the local catalog (title / artist / album / genre)
  *   • Library — all songs, playlists, liked songs, recently played
  *
  * Playback goes through the global player; leaving this surface never stops
  * the music.
+ *
+ * Visual language (design refresh): the surface wears its own always-dark
+ * palette (.music-root, see globals.css) — near-black panels, teal accent,
+ * photography-led hero and card shelves — independent of the app's day/night
+ * theme, the way the game tables are scoped and fixed.
  */
 type Tab = "home" | "search" | "library";
 
@@ -130,54 +136,62 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
   }
 
   return (
-    <div className="music-surface-bg flex h-full min-h-0 flex-1 flex-col" data-music-surface="">
+    <div className="music-root music-surface-bg flex h-full min-h-0 flex-1 flex-col" data-music-surface="">
       <header
         ref={topbarRef}
-        className="shrink-0 border-b border-line/60 bg-panel/70 px-3 pb-0 pt-2.5 backdrop-blur-2xl"
+        className="relative shrink-0 border-b border-line/60 bg-panel/70 px-3 pt-2.5 backdrop-blur-2xl sm:px-4"
       >
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label="Back"
-            className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-all hover:bg-hover hover:text-ink active:scale-95"
-          >
-            <ArrowBack />
-          </button>
-          <div className="min-w-0 flex-1">
-            <h1 className="flex items-center gap-2 text-[16px] font-bold leading-tight">
-              <span className="bg-gradient-to-r from-accent to-[#a855f7] bg-clip-text text-transparent">Music</span>
-            </h1>
-            <p className="truncate text-[11px] text-fog">
-              {access.data
-                ? `${access.data.counts.songs} song${access.data.counts.songs === 1 ? "" : "s"} · ${access.data.counts.playlists} playlist${access.data.counts.playlists === 1 ? "" : "s"}${access.data.ai.configured ? " · AI on" : ""}`
-                : "Your library"}
-            </p>
+        {/* One row: brand left, tabs true-centre, actions right. On phones the
+            tabs drop to a row of their own. Grid (not an overlay) so nothing
+            ever sits on top of another button. */}
+        <div className="flex h-11 items-center gap-2 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:gap-4">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-none">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-all hover:bg-hover hover:text-ink active:scale-95"
+            >
+              <ArrowBack />
+            </button>
+            <div className="flex min-w-0 items-center gap-2">
+              <WaveformLogo />
+              <span className="truncate text-[15px] font-extrabold tracking-tight text-ink">
+                MatChat <span className="text-accent">Music</span>
+              </span>
+            </div>
           </div>
-          {maySeeStaff ? (
-            <button
-              type="button"
-              onClick={() => setStaffOpen(true)}
-              data-music-staff-button=""
-              className="flex h-8 items-center gap-1 rounded-full bg-inset px-3 text-[12px] font-bold text-mist transition-all hover:bg-hover hover:text-ink active:scale-95"
-            >
-              <ShieldGlyph />
-              Team
-            </button>
-          ) : null}
-          {isAdmin ? (
-            <button
-              type="button"
-              onClick={() => setAdminOpen(true)}
-              data-admin-music-button=""
-              className="flex h-8 items-center gap-1 rounded-full bg-gradient-to-r from-accent to-accent-strong px-3 text-[12px] font-bold text-white shadow-md transition-all hover:shadow-lg hover:scale-105 active:scale-95"
-            >
-              <PlusGlyph />
-              Manage
-            </button>
-          ) : null}
+          <nav className="hidden items-center sm:flex" role="tablist" aria-label="Music sections">
+            <TabRow tab={tab} onChange={setTab} />
+          </nav>
+          <div className="ms-auto flex items-center gap-2 sm:ms-0 sm:justify-self-end">
+            {maySeeStaff ? (
+              <button
+                type="button"
+                onClick={() => setStaffOpen(true)}
+                data-music-staff-button=""
+                className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-all hover:text-ink active:scale-95"
+              >
+                <ShieldGlyph />
+                Team
+              </button>
+            ) : null}
+            {isAdmin ? (
+              <button
+                type="button"
+                onClick={() => setAdminOpen(true)}
+                data-admin-music-button=""
+                className="flex h-8 shrink-0 items-center gap-1 rounded-full bg-accent px-3.5 text-[12px] font-bold text-white shadow-md transition-all hover:scale-105 active:scale-95"
+              >
+                <PlusGlyph />
+                Manage
+              </button>
+            ) : null}
+          </div>
         </div>
-        <TabBar tab={tab} onChange={setTab} />
+        <nav className="flex justify-center pb-2 pt-1.5 sm:hidden" role="tablist" aria-label="Music sections">
+          <TabRow tab={tab} onChange={setTab} />
+        </nav>
       </header>
 
       <OfflineHint offline={!online} />
@@ -225,69 +239,96 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
 
 /* ── tabs ─────────────────────────────────────────────────────────────────── */
 
-function TabBar({ tab, onChange }: { tab: Tab; onChange: (t: Tab) => void }) {
-  const tabs: [Tab, string, React.ReactNode][] = [
-    ["home", "Home", <HomeIcon key="h" />],
-    ["search", "Search", <SearchIcon key="s" />],
-    ["library", "Library", <LibraryIcon key="l" />]
+function TabRow({ tab, onChange }: { tab: Tab; onChange: (t: Tab) => void }) {
+  const tabs: [Tab, string][] = [
+    ["home", "Home"],
+    ["search", "Search"],
+    ["library", "Library"]
   ];
   return (
-    <div className="mt-2 flex gap-1 rounded-xl bg-inset/50 p-1" role="tablist" aria-label="Music sections">
-      {tabs.map(([id, label, icon]) => (
+    <div className="flex items-center gap-1">
+      {tabs.map(([id, label]) => (
         <button
           key={id}
           type="button"
           role="tab"
           aria-selected={tab === id}
           onClick={() => onChange(id)}
-          className={`relative flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-[12px] font-semibold transition-all touch-manipulation ${
-            tab === id
-              ? "bg-panel text-ink shadow-sm"
-              : "text-mist hover:text-ink"
+          className={`relative flex h-11 min-w-14 items-center justify-center rounded-lg px-3 text-[13px] font-semibold transition-colors touch-manipulation ${
+            tab === id ? "text-ink" : "text-mist hover:text-ink"
           }`}
           data-music-tab={id}
         >
-          <span className={`transition-colors ${tab === id ? "text-accent" : ""}`}>{icon}</span>
           {label}
+          <span
+            aria-hidden="true"
+            className={`absolute inset-x-2.5 bottom-0 h-[2.5px] rounded-full bg-accent transition-opacity ${
+              tab === id ? "opacity-100" : "opacity-0"
+            }`}
+          />
         </button>
       ))}
     </div>
   );
 }
 
-function HomeIcon() {
+function WaveformLogo() {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-      <polyline points="9 22 9 12 15 12 15 22" />
-    </svg>
-  );
-}
-function SearchIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="11" cy="11" r="8" />
-      <path d="M21 21l-4.35-4.35" />
-    </svg>
-  );
-}
-function LibraryIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-      <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-    </svg>
+    <span className="flex h-5 w-5 shrink-0 items-center justify-center gap-[2.5px]" aria-hidden="true">
+      {[4, 8, 12, 7, 10].map((h, i) => (
+        <span
+          key={i}
+          className="w-[2.5px] rounded-full bg-accent"
+          style={{ height: `${h}px`, opacity: 1 - i * 0.08 }}
+        />
+      ))}
+    </span>
   );
 }
 
 /* ── Home ─────────────────────────────────────────────────────────────────── */
 
-function greeting(): string {
+function greeting(): { text: string; emoji: string } {
   const h = new Date().getHours();
-  if (h < 5) return "Night owl session";
-  if (h < 12) return "Good morning";
-  if (h < 18) return "Good afternoon";
-  return "Good evening";
+  if (h < 5) return { text: "Night owl session", emoji: "🌙" };
+  if (h < 12) return { text: "Good morning", emoji: "🌤️" };
+  if (h < 18) return { text: "Good afternoon", emoji: "☀️" };
+  return { text: "Good evening", emoji: "🌆" };
+}
+
+/**
+ * The hero's featured pick: the top of the personal mix when the recommender
+ * has one (it plays immediately), otherwise the most recent track (resume).
+ * Photography-led like the design, but every word of it is real data — no
+ * placeholder playlist ever appears.
+ */
+function useFeatured(
+  recItems: { track: MusicTrack; reason: string }[],
+  recent: MusicTrack[]
+): { title: string; sub: string; track: MusicTrack; queue: MusicTrack[]; source: "search" | "library" } | null {
+  return useMemo(() => {
+    if (recItems.length > 0) {
+      const first = recItems[0]!;
+      return {
+        title: first.track.title,
+        sub: first.reason || `By ${first.track.artist}`,
+        track: first.track,
+        queue: recItems.map((r) => r.track),
+        source: "search" as const,
+      };
+    }
+    if (recent.length > 0) {
+      const t = recent[0]!;
+      return {
+        title: t.title,
+        sub: `Resume · ${t.artist}`,
+        track: t,
+        queue: recent,
+        source: "library" as const,
+      };
+    }
+    return null;
+  }, [recItems, recent]);
 }
 
 function HomeTab({
@@ -305,26 +346,103 @@ function HomeTab({
   const history = usePlayHistory();
   const recommend = useRecommendations();
   const playlists = usePlaylists();
+  const player = usePlayerState();
 
   const liked = (saved.data?.items ?? []).map((r) => r.track);
   const recent = dedupe((history.data?.items ?? []).map((r) => r.track));
   const pls = playlists.data?.items ?? [];
   const mixMode = recommend.data?.mode;
+  const recItems = recommend.data?.items ?? [];
+
+  const featured = useFeatured(recItems, recent);
+  const featuredLive =
+    !!featured &&
+    player.current?.provider === featured.track.provider &&
+    player.current?.trackId === featured.track.trackId &&
+    (player.status === "playing" || player.status === "loading");
+  const featuredPaused =
+    !!featured &&
+    player.current?.provider === featured.track.provider &&
+    player.current?.trackId === featured.track.trackId &&
+    player.status === "paused";
+
+  const onFeaturedPlay = () => {
+    if (!featured) return;
+    if (featuredLive) {
+      pause();
+      return;
+    }
+    if (featuredPaused) {
+      void resume();
+      return;
+    }
+    void playMusicBatch(featured.queue, 0, featured.source);
+  };
 
   return (
     <div
       className="min-h-0 flex-1 overflow-y-auto"
       style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
     >
-      <div className="px-4 pt-4">
-        <h2 className="text-[22px] font-bold leading-tight text-ink">{greeting()}</h2>
-        <p className="mt-0.5 text-[13px] text-mist">Your catalog, your mixes.</p>
-      </div>
+      {/* Hero — greeting over the artwork, featured pick with its own play */}
+      <section className="px-4 pt-4" data-music-hero="">
+        <div className="relative overflow-hidden rounded-2xl border border-line/50 bg-panel">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/music-hero.jpg"
+            alt=""
+            draggable={false}
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+          <span className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/45 to-black/15" aria-hidden="true" />
+          <div className="relative flex min-h-[200px] flex-col justify-between gap-4 p-4 sm:flex-row sm:items-end sm:p-5">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-[24px] font-extrabold leading-tight text-white sm:text-[30px]">
+                {greeting().text}{" "}
+                <span className="emoji-text">{greeting().emoji}</span>
+              </h2>
+              <p className="mt-0.5 text-[13px] text-white/70">Your music, your way.</p>
+              {featured ? (
+                <button
+                  type="button"
+                  onClick={onFeaturedPlay}
+                  onPointerDown={() => unlockAudio()}
+                  className="group mt-4 flex items-center gap-3 text-start"
+                >
+                  <span
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white shadow-lg transition-all group-hover:scale-105 active:scale-95 ${
+                      featuredLive ? "bg-accent" : "bg-accent/90 group-hover:bg-accent"
+                    }`}
+                  >
+                    {featuredLive ? <PauseMini /> : <PlayMini />}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-[15px] font-bold text-white">{featured.title}</span>
+                    <span className="block truncate text-[12px] text-white/70">{featured.sub}</span>
+                  </span>
+                </button>
+              ) : null}
+            </div>
+            {featured ? (
+              <button
+                type="button"
+                onClick={onFeaturedPlay}
+                onPointerDown={() => unlockAudio()}
+                aria-label={featuredLive ? "Pause featured" : "Play featured"}
+                title={featuredLive ? "Pause" : "Play"}
+                className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/40 text-white shadow-xl backdrop-blur-md transition-all hover:scale-105 hover:border-accent hover:bg-accent active:scale-95 sm:flex"
+              >
+                {featuredLive ? <PauseGlyph20 /> : <PlayGlyph20 />}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </section>
 
-      {/* Quick cards */}
-      <div className="mt-4 grid grid-cols-2 gap-2 px-4">
-        <LikedHero liked={liked} loading={saved.isLoading} />
-        <RecentHero recent={recent} loading={history.isLoading} onSearch={onSearch} />
+      {/* Quick cards — Liked Songs + Recently played */}
+      <div className="mt-3 grid grid-cols-1 gap-3 px-4 sm:grid-cols-2">
+        <LikedCard liked={liked} loading={saved.isLoading} />
+        <RecentCard recent={recent} loading={history.isLoading} onSearch={onSearch} />
       </div>
 
       <Shelf
@@ -349,22 +467,22 @@ function HomeTab({
         title="Made for you"
         badge={mixMode === "ai" ? "AI" : mixMode === "smart" ? "Smart" : undefined}
         loading={recommend.isLoading}
-        count={recommend.data?.items.length ?? 0}
+        count={recItems.length}
         onPlayAll={() => {
-          const items = recommend.data?.items ?? [];
-          if (items.length) void playMusicBatch(items.map((r) => r.track), 0, "search");
+          if (recItems.length) void playMusicBatch(recItems.map((r) => r.track), 0, "search");
         }}
         empty={
           <EmptyHint icon={<SparkGlyph />} text="Play or like a few songs and your mix appears here." />
         }
       >
-        {(recommend.data?.items ?? []).map((r) => (
-          <CardTile
+        {recItems.map((r, i) => (
+          <MixCard
             key={`${r.track.provider}:${r.track.trackId}`}
             track={r.track}
-            queue={(recommend.data?.items ?? []).map((x) => x.track)}
-            source="search"
             caption={r.reason}
+            index={i}
+            queue={recItems.map((x) => x.track)}
+            source="search"
           />
         ))}
       </Shelf>
@@ -373,9 +491,7 @@ function HomeTab({
         title="Playlists"
         loading={playlists.isLoading}
         count={pls.length}
-        action={
-          isAdmin ? { label: "New", onClick: onNewPlaylist } : undefined
-        }
+        action={isAdmin ? { label: "New", onClick: onNewPlaylist } : undefined}
         empty={
           <EmptyHint
             icon={<ListGlyph />}
@@ -392,10 +508,14 @@ function HomeTab({
   );
 }
 
-function LikedHero({ liked, loading }: { liked: MusicTrack[]; loading: boolean }) {
+function LikedCard({ liked, loading }: { liked: MusicTrack[]; loading: boolean }) {
   const play = () => {
     if (liked.length) void playMusicBatch(liked, 0, "library");
   };
+  const covers = liked
+    .slice(0, 8)
+    .map((t) => t.artworkUrl)
+    .filter((u): u is string => !!u);
   return (
     <button
       type="button"
@@ -403,29 +523,47 @@ function LikedHero({ liked, loading }: { liked: MusicTrack[]; loading: boolean }
       onPointerDown={() => unlockAudio()}
       disabled={liked.length === 0}
       data-liked-hero=""
-      className="group music-tile-hover relative flex min-h-32 flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-accent via-accent-strong to-[#0d9488] p-4 text-start shadow-lg disabled:opacity-60 disabled:hover:scale-100 touch-manipulation"
+      className="group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-line/50 bg-panel p-4 text-start transition-all hover:border-line-strong hover:bg-panel-2 active:scale-[0.99] disabled:opacity-60 disabled:hover:scale-100 touch-manipulation"
     >
-      {/* Floating decorative hearts */}
-      <span className="pointer-events-none absolute -end-2 -top-4 text-white/10 heart-float" aria-hidden="true">
-        <Heart size={80} filled />
-      </span>
-      <span className="pointer-events-none absolute end-8 top-2 text-white/[0.07] note-float" aria-hidden="true">
-        <Heart size={40} filled />
-      </span>
-      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/20 text-white shadow-sm backdrop-blur-sm">
-        <Heart size={18} filled />
-      </span>
-      <span className="relative">
-        <span className="block text-[15px] font-bold text-white">Liked Songs</span>
-        <span className="mt-0.5 block text-[11px] text-white/80">
-          {loading ? "Loading…" : liked.length === 0 ? "Tap a heart to fill this" : `${liked.length} song${liked.length === 1 ? "" : "s"} · tap to play`}
+      <span
+        className="pointer-events-none absolute -end-10 -top-12 h-36 w-36 rounded-full bg-accent/10 blur-2xl"
+        aria-hidden="true"
+      />
+      <span className="flex min-w-0 items-center gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md">
+          <Heart size={15} filled />
         </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[15px] font-bold text-ink">Liked Songs</span>
+          <span className="block truncate text-[12px] text-mist">
+            {loading ? "Loading…" : `${liked.length} song${liked.length === 1 ? "" : "s"}`}
+          </span>
+        </span>
+        {liked.length > 0 ? (
+          <span className="grid shrink-0 grid-cols-4 gap-1" aria-hidden="true">
+            {covers.map((u, i) => (
+              <span key={`${u}-${i}`} className="h-8 w-8 overflow-hidden rounded-md bg-panel-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={u} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
+              </span>
+            ))}
+          </span>
+        ) : null}
+      </span>
+      <span className="flex items-center justify-end">
+        {liked.length === 0 ? (
+          <span className="text-[11px] text-fog">Tap a heart to fill this</span>
+        ) : (
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-all group-hover:scale-105 group-active:scale-95">
+            <PlayMini />
+          </span>
+        )}
       </span>
     </button>
   );
 }
 
-function RecentHero({
+function RecentCard({
   recent,
   loading,
   onSearch,
@@ -437,20 +575,45 @@ function RecentHero({
   const play = () => {
     if (recent.length) void playMusicBatch(recent, 0, "library");
   };
+  const covers = recent
+    .slice(0, 3)
+    .map((t) => t.artworkUrl)
+    .filter((u): u is string => !!u);
   return (
     <button
       type="button"
       onClick={recent.length ? play : onSearch}
       onPointerDown={() => unlockAudio()}
-      className="music-tile-hover flex min-h-32 flex-col justify-between rounded-2xl border border-line/60 bg-panel/80 p-4 text-start backdrop-blur-sm touch-manipulation"
+      className="group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-line/50 bg-panel p-4 text-start transition-all hover:border-line-strong hover:bg-panel-2 active:scale-[0.99] touch-manipulation"
     >
-      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-accent/15 to-[#a855f7]/10 text-accent">
-        <ClockGlyph />
+      <span className="flex min-w-0 items-center gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line/60 bg-inset text-mist">
+          <ClockGlyph />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[15px] font-bold text-ink">Recently played</span>
+          <span className="block truncate text-[12px] text-mist">
+            {loading ? "Loading…" : recent.length === 0 ? "Start listening" : "Continue listening"}
+          </span>
+        </span>
+        {covers.length > 0 ? (
+          <span className="flex shrink-0 items-center" aria-hidden="true">
+            {covers.map((u, i) => (
+              <span
+                key={`${u}-${i}`}
+                className="relative h-14 w-14 overflow-hidden rounded-lg border border-white/10 shadow-lg"
+                style={{ transform: `rotate(${(i - 1) * 9}deg)`, marginInlineStart: i === 0 ? 0 : "-18px", zIndex: i + 1 }}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={u} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
+              </span>
+            ))}
+          </span>
+        ) : null}
       </span>
-      <span>
-        <span className="block text-[15px] font-bold text-ink">Recently played</span>
-        <span className="mt-0.5 block text-[11px] text-mist">
-          {loading ? "Loading…" : recent.length === 0 ? "Start listening" : `${recent.length} track${recent.length === 1 ? "" : "s"} · resume`}
+      <span className="flex items-center justify-end">
+        <span className="rounded-full bg-accent px-4 py-1.5 text-[12px] font-bold text-white shadow-md transition-all group-hover:scale-105 group-active:scale-95">
+          {recent.length ? "Resume" : "Start listening"}
         </span>
       </span>
     </button>
@@ -479,12 +642,19 @@ function Shelf({
   children: React.ReactNode;
 }) {
   const kids = React.Children.toArray(children);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollMore = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const dir = window.getComputedStyle(el).direction === "rtl" ? -1 : 1;
+    el.scrollBy({ left: dir * el.clientWidth * 0.8, behavior: "smooth" });
+  };
   return (
     <section className="mt-6" data-shelf={title}>
-      <div className="music-shelf-accent flex items-center gap-2 ps-5 pe-4">
-        <h3 className="text-[15px] font-bold text-ink">{title}</h3>
+      <div className="flex items-center gap-2 ps-5 pe-4">
+        <h3 className="text-[16px] font-bold text-ink">{title}</h3>
         {badge ? (
-          <span className="rounded-full bg-gradient-to-r from-accent/20 to-[#a855f7]/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-accent">
+          <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-accent">
             {badge}
           </span>
         ) : null}
@@ -496,7 +666,8 @@ function Shelf({
               unlockAudio();
               onPlayAll();
             }}
-            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent transition-all hover:bg-accent/10 hover:scale-105 active:scale-95"
+            data-play-all=""
+            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent transition-all hover:bg-accent/10 active:scale-95"
           >
             Play all
           </button>
@@ -510,21 +681,47 @@ function Shelf({
             {action.label}
           </button>
         ) : null}
+        {kids.length > 0 ? (
+          <button
+            type="button"
+            onClick={scrollMore}
+            aria-label={`See more ${title}`}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover hover:text-ink"
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="rtl-mirror"
+              aria-hidden="true"
+            >
+              <path d="M9 18l6-6-6-6" />
+            </svg>
+          </button>
+        ) : null}
       </div>
       {loading ? (
         <div className="mt-2 flex gap-3 overflow-hidden px-4">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="w-36 shrink-0">
-              <div className="aspect-square w-full animate-pulse rounded-xl bg-panel-2" />
-              <div className="mt-2 h-3 w-4/5 animate-pulse rounded bg-panel-2" />
-              <div className="mt-1.5 h-2.5 w-3/5 animate-pulse rounded bg-panel-2" />
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="w-32 shrink-0 sm:w-36">
+              <div className="aspect-square w-full animate-pulse rounded-xl bg-white/[0.06]" />
+              <div className="mt-2 h-3 w-4/5 animate-pulse rounded bg-white/[0.06]" />
+              <div className="mt-1.5 h-2.5 w-3/5 animate-pulse rounded bg-white/[0.06]" />
             </div>
           ))}
         </div>
       ) : count === 0 && empty ? (
         <div className="mx-4 mt-2">{empty}</div>
       ) : (
-        <div className="mt-2 flex gap-3 overflow-x-auto px-4 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div
+          ref={scrollRef}
+          className="mt-2 flex gap-3 overflow-x-auto px-4 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           {kids}
         </div>
       )}
@@ -532,7 +729,7 @@ function Shelf({
   );
 }
 
-/** Square artwork card for shelves — artwork, hover play, optional caption. */
+/** Square artwork card — cover with a bottom overlay: play + title + artist. */
 function CardTile({
   track,
   queue,
@@ -564,14 +761,14 @@ function CardTile({
   };
 
   return (
-    <div className="w-36 shrink-0 sm:w-40">
+    <div className="w-32 shrink-0 sm:w-36">
       <button
         type="button"
         onClick={() => void onPlay()}
         onPointerDown={() => unlockAudio()}
         aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
         className={`music-tile-hover group relative block aspect-square w-full overflow-hidden rounded-xl border bg-panel-2 touch-manipulation ${
-          isCurrent ? "now-playing-ring border-accent/50" : "border-line/60 hover:border-line-strong"
+          isCurrent ? "now-playing-ring border-accent/60" : "border-line/40 hover:border-line-strong"
         }`}
       >
         {track.artworkUrl ? (
@@ -585,28 +782,111 @@ function CardTile({
             className="h-full w-full object-cover"
           />
         ) : (
-          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/10 to-[#a855f7]/10 text-accent/50">
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/25 to-[#a855f7]/20 text-accent/70">
             <MusicGlyph size={34} />
           </span>
         )}
         <span
-          className={`absolute inset-0 flex items-end justify-between bg-gradient-to-t from-black/60 via-black/10 to-transparent p-2.5 transition-opacity ${
-            isCurrent ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
-          }`}
+          className="absolute inset-0 flex items-end bg-gradient-to-t from-black/80 via-black/25 to-transparent p-2.5"
+          aria-hidden="true"
         >
-          <span className={`flex h-10 w-10 items-center justify-center rounded-full text-white shadow-lg transition-all ${
-            playing ? "bg-accent art-glow" : "bg-accent"
-          }`}>
-            {playing ? <PauseMini /> : <PlayMini />}
+          <span className="flex w-full items-center gap-2">
+            <span
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full shadow-lg transition-all ${
+                playing
+                  ? "bg-accent text-white"
+                  : "bg-white/90 text-neutral-900 group-hover:bg-accent group-hover:text-white"
+              }`}
+            >
+              {playing ? <PauseMini /> : <PlayMini />}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-semibold text-white">
+                {track.title}
+                {playing ? " ·" : ""}
+              </span>
+              <span className="block truncate text-[11px] text-white/65">{caption || track.artist}</span>
+            </span>
+            {playing ? <Waveform5 /> : null}
           </span>
-          {caption ? null : playing ? <Waveform5 /> : null}
         </span>
       </button>
-      <p className={`mt-1.5 truncate text-[13px] font-semibold ${isCurrent ? "text-accent" : "text-ink"}`}>
-        {track.title}
-      </p>
-      <p className="truncate text-[11px] text-mist">{caption || track.artist}</p>
     </div>
+  );
+}
+
+/** Wide mix card — artwork (or a deterministic gradient) under a text overlay. */
+const MIX_GRADIENTS = [
+  "linear-gradient(135deg, #312e81 0%, #6d28d9 55%, #db2777 100%)",
+  "linear-gradient(135deg, #7c2d12 0%, #c2410c 50%, #f59e0b 100%)",
+  "linear-gradient(135deg, #0f172a 0%, #334155 60%, #64748b 100%)",
+  "linear-gradient(135deg, #164e63 0%, #0e7490 55%, #22d3ee 100%)"
+];
+
+function MixCard({
+  track,
+  caption,
+  index = 0,
+  queue,
+  source,
+}: {
+  track: MusicTrack;
+  caption?: string;
+  index?: number;
+  queue: MusicTrack[];
+  source: "search" | "library";
+}) {
+  const player = usePlayerState();
+  const isCurrent =
+    player.current?.provider === track.provider && player.current?.trackId === track.trackId;
+  const playing = isCurrent && (player.status === "playing" || player.status === "loading");
+
+  const onPlay = async () => {
+    if (playing) {
+      pause();
+      return;
+    }
+    if (isCurrent && player.status === "paused") {
+      await resume();
+      return;
+    }
+    await playMusicBatch(queue, index, source);
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void onPlay()}
+      onPointerDown={() => unlockAudio()}
+      aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
+      className="group relative aspect-[16/10] w-40 shrink-0 overflow-hidden rounded-xl border border-line/40 text-start transition-all hover:border-line-strong active:scale-[0.99] touch-manipulation sm:w-48"
+      style={track.artworkUrl ? undefined : { background: MIX_GRADIENTS[index % MIX_GRADIENTS.length] }}
+    >
+      {track.artworkUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={track.artworkUrl}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+        />
+      ) : null}
+      <span className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/10" aria-hidden="true" />
+      <span className="absolute inset-x-0 bottom-0 p-3">
+        <span className="block truncate text-[14px] font-bold text-white">{track.title}</span>
+        <span className="block truncate text-[11px] text-white/65">{caption || track.artist}</span>
+      </span>
+      <span
+        className={`absolute end-2.5 bottom-2.5 flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-all ${
+          playing ? "opacity-100" : "translate-y-1 opacity-0 group-hover:translate-y-0 group-hover:opacity-100"
+        }`}
+        aria-hidden="true"
+      >
+        {playing ? <PauseMini /> : <PlayMini />}
+      </span>
+    </button>
   );
 }
 
@@ -616,20 +896,20 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
     <button
       type="button"
       onClick={onOpen}
-      className="music-tile-hover w-36 shrink-0 text-start sm:w-40"
+      className="music-tile-hover w-32 shrink-0 text-start sm:w-36"
       data-playlist-tile=""
     >
-      <span className="relative block aspect-square w-full overflow-hidden rounded-xl border border-line/60 bg-panel-2">
+      <span className="relative block aspect-square w-full overflow-hidden rounded-xl border border-line/40 bg-panel-2">
         {playlist.coverUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={playlist.coverUrl} alt="" loading="lazy" className="h-full w-full object-cover" />
         ) : (
-          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/10 to-[#a855f7]/10 text-accent/50">
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/20 to-[#a855f7]/15 text-accent/60">
             <ListGlyph />
           </span>
         )}
         {playlist.origin === "ai" ? (
-          <span className="absolute start-2 top-2 rounded-full bg-gradient-to-r from-accent to-[#a855f7] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-sm">
+          <span className="absolute start-2 top-2 rounded-full bg-accent px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-sm">
             AI
           </span>
         ) : null}
@@ -737,10 +1017,10 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
           <div className="space-y-2">
             {[0, 1, 2, 3, 4].map((i) => (
               <div key={i} className="flex items-center gap-3 rounded-2xl border border-line bg-panel p-2">
-                <div className="h-12 w-12 shrink-0 animate-pulse rounded-lg bg-panel-2" />
+                <div className="h-12 w-12 shrink-0 animate-pulse rounded-lg bg-white/[0.06]" />
                 <div className="flex-1">
-                  <div className="h-3.5 w-2/5 animate-pulse rounded bg-panel-2" />
-                  <div className="mt-2 h-3 w-1/4 animate-pulse rounded bg-panel-2" />
+                  <div className="h-3.5 w-2/5 animate-pulse rounded bg-white/[0.06]" />
+                  <div className="mt-2 h-3 w-1/4 animate-pulse rounded bg-white/[0.06]" />
                 </div>
               </div>
             ))}
@@ -1329,7 +1609,7 @@ function EmptyHint({
         <button
           type="button"
           onClick={action.onClick}
-          className="mt-3 rounded-full bg-gradient-to-r from-accent to-accent-strong px-4 py-1.5 text-[12px] font-semibold text-white shadow-md transition-all hover:shadow-lg hover:scale-105 active:scale-95"
+          className="mt-3 rounded-full bg-accent px-4 py-1.5 text-[12px] font-semibold text-white shadow-md transition-all hover:scale-105 active:scale-95"
         >
           {action.label}
         </button>
@@ -1377,6 +1657,20 @@ function PauseMini() {
     </svg>
   );
 }
+function PlayGlyph20() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M8 5v14l11-7z" />
+    </svg>
+  );
+}
+function PauseGlyph20() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M6 5h4v14H6zM14 5h4v14h-4z" />
+    </svg>
+  );
+}
 function QueueMini() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1413,7 +1707,7 @@ function PlusGlyph() {
 }
 function ChevronGlyph() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-fog" aria-hidden="true">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-fog rtl-mirror" aria-hidden="true">
       <path d="M9 18l6-6-6-6" />
     </svg>
   );

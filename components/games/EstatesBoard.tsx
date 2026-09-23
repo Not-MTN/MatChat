@@ -105,7 +105,7 @@ interface TileProps {
   index: number;
   space: Record<string, unknown>;
   deed?: { owner: number | null; houses: number; mortgaged: boolean } | null;
-  flareKey: number | null;
+  flare: { key: number; kind: "land" | "salary" } | null;
   side: "bottom" | "left" | "top" | "right";
   corner: boolean;
   selected: boolean;
@@ -123,7 +123,7 @@ const KIND_GLYPH: Record<string, string> = {
   "goto-jail": "⛔",
 };
 
-function Tile({ index, space, deed, side, corner, selected, flareKey, onPick }: TileProps) {
+function Tile({ index, space, deed, side, corner, selected, flare, onPick }: TileProps) {
   const kind = space.kind as string;
   const name = (space.name as string) ?? (kind === "draw" ? "✉" : kind);
   const price = (space.price as number) ?? null;
@@ -147,7 +147,7 @@ function Tile({ index, space, deed, side, corner, selected, flareKey, onPick }: 
         `estates-tile-kind-${kind}`,
         corner ? "estates-tile-corner" : "",
         selected ? "estates-tile-selected" : "",
-        flareKey !== null ? "estates-tile-flare" : "",
+        flare !== null ? "estates-tile-flare" : "",
         deed?.mortgaged ? "estates-tile-liened" : "",
       ]
         .filter(Boolean)
@@ -166,12 +166,16 @@ function Tile({ index, space, deed, side, corner, selected, flareKey, onPick }: 
         </span>
       )}
       {deed && deed.houses > 0 && (
-        <span className="estates-tile-houses" data-houses={deed.houses} aria-label={`${deed.houses === 5 ? "hotel" : `${deed.houses} houses`}`}>
-          {deed.houses === 5 ? "★" : "●".repeat(deed.houses)}
+        <span key={`${index}-${deed.houses}`} className="estates-tile-houses" data-houses={deed.houses} aria-label={deed.houses === 5 ? "hotel" : `${deed.houses} houses`}>
+          {deed.houses === 5 ? (
+            <i className="est-hotel" aria-hidden />
+          ) : (
+            Array.from({ length: deed.houses }, (_, h) => <i key={h} className="est-house" aria-hidden />)
+          )}
         </span>
       )}
       {deed?.mortgaged && <span className="estates-tile-lien" aria-hidden>⛓</span>}
-      {flareKey !== null && <i key={flareKey} className="estates-tile-flare-ring" aria-hidden />}
+      {flare !== null && <i key={flare.key} className={`estates-tile-flare-ring estates-flare-${flare.kind}`} aria-hidden />}
     </button>
   );
 }
@@ -377,10 +381,23 @@ export function EstatesBoard({
 
   /* ── the table lamp: the last tile somebody touched still glows ── */
   const lastLand = logSorted.find((ev) => ev.kind === "land" && ev.space !== undefined);
-  const flare =
-    !finished && lastLand && logSorted[0] && lastLand.n >= logSorted[0].n - 5
-      ? { space: lastLand.space!, key: lastLand.n }
+  const newest = logSorted[0]?.n ?? -1;
+  const landFlare =
+    !finished && lastLand && lastLand.n >= newest - 5
+      ? { space: lastLand.space!, key: lastLand.n, kind: "land" as const }
       : null;
+  /* ── and the salary glints at the departure the moment somebody collects ── */
+  const lastSalary = logSorted.find((ev) => ev.kind === "salary");
+  const salaryFlare =
+    !finished && lastSalary && lastSalary.n >= newest - 3 && lastSalary.n > (lastLand?.n ?? -1)
+      ? { space: 0, key: lastSalary.n, kind: "salary" as const }
+      : null;
+  const flareFor = (index: number): { key: number; kind: "land" | "salary" } | null =>
+    salaryFlare && salaryFlare.space === index
+      ? salaryFlare
+      : landFlare && landFlare.space === index
+        ? landFlare
+        : null;
 
   const auction = game.phase.t === "auction" ? game.phase : null;
 
@@ -409,7 +426,7 @@ export function EstatesBoard({
                     side={tileSide(index)}
                     corner={isCorner(index)}
                     selected={picked === index}
-                    flareKey={flare !== null && flare.space === index ? flare.key : null}
+                    flare={flareFor(index)}
                     onPick={(i) => setPicked(i)}
                   />
                 </div>
@@ -474,27 +491,33 @@ export function EstatesBoard({
             {/* ── the runway: every chair's token stands where the engine last put it ── */}
             <div className="estates-runway" aria-hidden="true">
               {game.players.map((p, seat) => {
-                if (p.eliminated) return null;
                 const pos = tilePos(p.position);
                 if (!pos) return null;
                 const ox = (seat % 3) - 1;
                 const oy = (Math.floor(seat / 3) % 3) - 1;
+                /* which leg glides late is derived from the destination edge alone, so the
+                   token walks the felt like the track — along one edge, then around the corner. */
+                const edge = tileSide(p.position);
                 return (
                   <i
                     key={seat}
                     data-testid="estates-token"
                     data-seat={seat}
                     data-space={p.position}
-                    className={`estates-token ${seat === floor ? "estates-token-active" : ""}`}
-                    style={{
-                      left: `${(((pos.col - 0.5) / ring) * 100).toFixed(4)}%`,
-                      top: `${(((pos.row - 0.5) / ring) * 100).toFixed(4)}%`,
-                      background: SEAT_HUES[seat % SEAT_HUES.length],
-                      ["--ox" as string]: `${ox * 30}%`,
-                      ["--oy" as string]: `${oy * 30}%`,
-                    }}
+                    className={`estates-token-x ${edge === "top" || edge === "bottom" ? "tok-late-x" : ""}`}
+                    style={{ left: `${(((pos.col - 0.5) / ring) * 100).toFixed(4)}%` }}
                   >
-                    <span>{SEAT_MASCOTS[seat % SEAT_MASCOTS.length]}</span>
+                    <i
+                      className={`estates-token ${seat === floor && !p.eliminated ? "estates-token-active" : ""} ${p.eliminated ? "estates-token-ghost" : ""} ${!p.eliminated && p.inJail ? "estates-token-jailed" : ""}`}
+                      style={{
+                        top: `${(((pos.row - 0.5) / ring) * 100).toFixed(4)}%`,
+                        background: SEAT_HUES[seat % SEAT_HUES.length],
+                        ["--ox" as string]: `${ox * 30}%`,
+                        ["--oy" as string]: `${oy * 30}%`,
+                      }}
+                    >
+                      <span>{SEAT_MASCOTS[seat % SEAT_MASCOTS.length]}</span>
+                    </i>
                   </i>
                 );
               })}
@@ -620,6 +643,7 @@ export function EstatesBoard({
               <span className="estates-seat-meta">
                 {myDeedIndexes(player.seat).length} deed{myDeedIndexes(player.seat).length === 1 ? "" : "s"}
                 {view.jailFreeCards > 0 ? ` · 🗝${view.jailFreeCards}` : ""}
+                {view.inJail ? ` · 🔒 try ${view.jailAttempts} of ${game.rules.jailTurns}` : ""}
               </span>
             </div>
           );
@@ -662,6 +686,57 @@ export function EstatesBoard({
         <div className="estates-inspector" data-testid="estates-inspector" data-space={picked}>
           <div className="estates-inspector-card">
             <EstatesStreetCard view={game} players={players} index={picked} />
+            {(() => {
+              const ivDeed = game.deeds[picked] ?? null;
+              const ivKind = (game.spaces[picked]?.kind as string) ?? "";
+              const ivOpen =
+                ivDeed !== null &&
+                ivDeed.owner === me &&
+                me !== null &&
+                myTurn &&
+                !finished &&
+                (game.phase.t === "decide" || game.phase.t === "end");
+              if (!ivOpen) return null;
+              const ivCan = (dir: "build" | "sell" | "mortgage" | "redeem"): boolean => {
+                if (!hints || !actions.includes(dir)) return false;
+                const list =
+                  dir === "build" ? hints.buildable
+                  : dir === "sell" ? hints.sellable
+                  : dir === "mortgage" ? hints.mortgageable
+                  : hints.redeemable;
+                return (list ?? []).includes(picked);
+              };
+              const verbs: { dir: "build" | "sell" | "mortgage" | "redeem"; label: string; testid: string }[] = [
+                ...(ivKind === "property"
+                  ? [
+                      { dir: "build" as const, label: "Raise lumber", testid: "build" },
+                      { dir: "sell" as const, label: "Sell lumber", testid: "sell" },
+                    ]
+                  : []),
+                { dir: "mortgage" as const, label: "Lay lien", testid: "lien" },
+                { dir: "redeem" as const, label: "Lift lien", testid: "lift" },
+              ];
+              if (!verbs.some((v) => ivCan(v.dir))) return null;
+              return (
+                <div className="estates-inspector-verbs" data-testid="estates-inspector-verbs">
+                  {verbs.map((v) => (
+                    <button
+                      key={v.dir}
+                      type="button"
+                      className="estates-mini"
+                      data-testid={`estates-iv-${v.testid}`}
+                      disabled={!ivCan(v.dir)}
+                      onClick={() => {
+                        onMove({ action: v.dir, space: picked });
+                        setPicked(null);
+                      }}
+                    >
+                      {v.label}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
             <button type="button" aria-label="Close" className="estates-inspector-x" onClick={() => setPicked(null)}>✕</button>
           </div>
         </div>
@@ -777,6 +852,7 @@ export function EstatesBoard({
               <button type="button" aria-label="Close trade" className="estates-inspector-x" onClick={() => setTradeOpen(false)}>✕</button>
             </div>
 
+            {/* the envelope grades itself: the sets each side would complete, warned aloud */}
             <div className="estates-trade-cols">
               {(["give", "take"] as const).map((dir) => {
                 const seat = dir === "give" ? (me as number) : tradeDraft.to;
@@ -832,6 +908,16 @@ export function EstatesBoard({
                         );
                       })}
                     </div>
+                    {(() => {
+                      const colForesight = foresightFor(game, [[me as number, tradeDraft.takeSpaces], [tradeDraft.to, tradeDraft.giveSpaces]]);
+                      const gaining = dir === "give" ? colForesight.get(tradeDraft.to) : colForesight.get(me as number);
+                      return (
+                        <>
+                          <ForesightChips badges={gaining ?? []} />
+                          <small className="estates-trade-purse">purse after the coin · {fmtCoin(Math.max(0, moneyCap - money))}</small>
+                        </>
+                      );
+                    })()}
                   </div>
                 );
               })}
@@ -916,6 +1002,67 @@ export function EstatesBoard({
 /* ── Trade terms, read both directions with the map's own names ───────────── */
 
 /**
+ * Trade foresight: for every chair touched by a proposed exchange, which color
+ * sets the deal would COMPLETE (before < size, after === size). Derived from
+ * the redacted view alone — the same numbers any sharp player is counting in
+ * their head, surfaced before anyone shakes on it.
+ */
+function foresightFor(
+  view: EstatesView,
+  /** [seat, deeds that seat would GAIN] — losses are read from current owners. */
+  transfers: [number, number[]][]
+): Map<number, { group: string; color: string }[]> {
+  const sizes = new Map<string, number>();
+  const members = new Map<string, { indexes: number[]; color: string }>();
+  for (let i = 0; i < view.spaces.length; i++) {
+    const sp = view.spaces[i] as { group?: string; color?: string } | undefined;
+    if (!sp?.group) continue;
+    sizes.set(sp.group, (sizes.get(sp.group) ?? 0) + 1);
+    const entry = members.get(sp.group) ?? { indexes: [], color: sp.color ?? "#888" };
+    entry.indexes.push(i);
+    members.set(sp.group, entry);
+  }
+  const before = (seat: number, i: number) => view.deeds[i]?.owner === seat;
+  const afterOwner = new Map<number, number | null>(view.deeds.map((d, i) => [i, d?.owner ?? null]));
+  const involved = new Set<number>();
+  for (const [seat, gained] of transfers) {
+    involved.add(seat);
+    for (const s of gained) {
+      const prev = afterOwner.get(s);
+      if (prev !== null && prev !== undefined && prev !== seat) involved.add(prev);
+      afterOwner.set(s, seat);
+    }
+  }
+  const out = new Map<number, { group: string; color: string }[]>();
+  for (const seat of involved) {
+    const completes: { group: string; color: string }[] = [];
+    for (const [group, size] of sizes) {
+      if (size < 2) continue;
+      const idx = members.get(group)!.indexes;
+      const had = idx.filter((i) => before(seat, i)).length;
+      const will = idx.filter((i) => afterOwner.get(i) === seat).length;
+      if (had < size && will === size) completes.push({ group, color: members.get(group)!.color });
+    }
+    if (completes.length > 0) out.set(seat, completes);
+  }
+  return out;
+}
+
+/** The little ⚡ chips a foresight map renders as, one per completed set. */
+function ForesightChips({ badges }: { badges: { group: string; color: string }[] }) {
+  if (badges.length === 0) return null;
+  return (
+    <div className="estates-trade-foresight" data-testid="estates-trade-foresight">
+      {badges.map((b) => (
+        <span key={b.group} className="estates-foresight-badge" style={{ ["--chip" as string]: b.color }}>
+          ⚡ completes the {b.group} set
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
  * The street card — rent ladder, price, holder. Shared by the auction overlay
  * (data-testid estates-auction) and the always-on inspector sticker.
  */
@@ -953,6 +1100,16 @@ function EstatesStreetCard({ view, players, index }: { view: EstatesView; player
 }
 
 function TradeTerms({ game, offer, players }: { game: EstatesView; offer: EstatesTradeView; players: GamePlayerInfo[] }) {
+  const foresight = foresightFor(game, [
+    [offer.by, offer.takeSpaces],
+    [offer.to, offer.giveSpaces],
+  ]);
+  /* after-coin purse per side: what hands over costs, what comes back saves */
+  const purseAfter = (seat: number): number => {
+    if (seat === offer.by) return (game.players[seat]?.cash ?? 0) - offer.giveMoney + offer.takeMoney;
+    if (seat === offer.to) return (game.players[seat]?.cash ?? 0) + offer.giveMoney - offer.takeMoney;
+    return game.players[seat]?.cash ?? 0;
+  };
   const strip = (seat: number, money: number, spaces: number[], keys: number, dir: "hands over" | "receives") => (
     <div className="estates-terms-side">
       <b>
@@ -969,6 +1126,8 @@ function TradeTerms({ game, offer, players }: { game: EstatesView; offer: Estate
         {keys > 0 && <span className="estates-chip estates-chip-on" style={{ ["--chip" as string]: "#8a7bff" }}>🗝 {keys}</span>}
         {money === 0 && spaces.length === 0 && keys === 0 && <span className="estates-trade-none">nothing</span>}
       </div>
+      <ForesightChips badges={foresight.get(seat) ?? []} />
+      <small className="estates-terms-purse">purse after the coin · {fmtCoin(purseAfter(seat))}</small>
     </div>
   );
   return (

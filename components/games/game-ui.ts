@@ -322,6 +322,7 @@ export interface EstatesPlayerView {
   position: number;
   cash: number;
   inJail: boolean;
+  jailAttempts: number;
   jailFreeCards: number;
   eliminated: boolean;
 }
@@ -383,6 +384,7 @@ export interface EstatesView {
     auctions: boolean;
     evenBuild: boolean;
     jailFine: number;
+    jailTurns: number;
     freeParkingJackpot: boolean;
     endOnFirstBankruptcy: boolean;
     teams: "none" | "duos";
@@ -463,6 +465,7 @@ export function estatesFromState(state: Record<string, unknown>): EstatesView | 
       auctions: rulesRaw.auctions !== false,
       evenBuild: rulesRaw.evenBuild !== false,
       jailFine: num(rulesRaw.jailFine, 0),
+      jailTurns: num(rulesRaw.jailTurns, 3),
       freeParkingJackpot: bool(rulesRaw.freeParkingJackpot),
       endOnFirstBankruptcy: bool(rulesRaw.endOnFirstBankruptcy),
       teams: rulesRaw.teams === "duos" ? "duos" : "none",

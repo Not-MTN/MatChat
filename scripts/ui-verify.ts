@@ -15253,9 +15253,12 @@ async function main() {
       );
       check(
         tokens.every(
-          (t) => t.getAttribute("data-space") === "0" && t.style.left.endsWith("%") && t.style.top.endsWith("%")
+          (t) =>
+            t.getAttribute("data-space") === "0" &&
+            t.style.left.endsWith("%") &&
+            ((t.querySelector(".estates-token") as HTMLElement | null)?.style.top.endsWith("%") ?? false)
         ),
-        "the runway stands every token on the loop by arithmetic — percent coordinates from the ring, never pixels"
+        "the runway stands every token on the loop by arithmetic — the x-leg on the outer shell, the y-leg on the token, both percents of the ring"
       );
       check(
         (
@@ -15272,15 +15275,19 @@ async function main() {
       const { host: h5 } = await paint(five as unknown as never as Record<string, unknown>, 0);
       const t5 = h5.querySelector("[data-testid='estates-token'][data-seat='0']") as HTMLElement;
       const leftAtFive = t5.style.left;
-      const seven = fresh();
-      (seven.players as { position: number }[])[0]!.position = 7;
-      const { host: h7 } = await paint(seven as unknown as never as Record<string, unknown>, 0);
-      const t7 = h7.querySelector("[data-testid='estates-token'][data-seat='0']") as HTMLElement;
+      const twelve = fresh();
+      (twelve.players as { position: number }[])[0]!.position = 12;
+      const { host: h12 } = await paint(twelve as unknown as never as Record<string, unknown>, 0);
+      const t12 = h12.querySelector("[data-testid='estates-token'][data-seat='0']") as HTMLElement;
       check(
         t5.getAttribute("data-space") === "5" &&
-          t7.getAttribute("data-space") === "7" &&
-          leftAtFive !== t7.style.left,
+          t12.getAttribute("data-space") === "12" &&
+          leftAtFive !== t12.style.left,
         "…and each stand is recomputed from position alone — the glide between frames is CSS' job, never a JS timer"
+      );
+      check(
+        t5.className.includes("tok-late-x") && !t12.className.includes("tok-late-x"),
+        "…and the leg that runs late is chosen by the destination edge alone: along the floor first onto the bottom, up the rail first onto the left"
       );
     }
 
@@ -15313,6 +15320,107 @@ async function main() {
       check(
         ringEl !== null && tile !== null && tile.getAttribute("data-space") === String(seat0Position),
         "the table lamp swings to the tile the last traveller touched — one pulse over their landing, then quiet"
+      );
+    }
+
+    // ── the salary glints at the departure, a lantern of its own color ────────
+    {
+      const salaried = fresh() as never as Record<string, unknown>;
+      salaried.log = [
+        { n: 1, kind: "start", seat: 0 },
+        { n: 2, kind: "salary", seat: 0, amount: 200 },
+      ];
+      salaried.players = (salaried.players as { cash: number }[]).map((p, s) => (s === 0 ? { ...p, cash: p.cash + 200 } : p));
+      const { host } = await paint(salaried, 0);
+      const ringEl = host.querySelector(".estates-flare-salary");
+      const tile = ringEl?.closest("[data-testid='estates-tile']") as HTMLElement | null;
+      check(
+        ringEl !== null && tile !== null && tile.getAttribute("data-space") === "0",
+        "the salary glints at the departure the moment somebody collects — its own lantern, not a landing's"
+      );
+    }
+
+    // ── lumber stands on the street as little houses ──────────────────────────
+    {
+      const built = fresh() as never as Record<string, unknown>;
+      built.deeds = (built.deeds as unknown[]).map((d, i) =>
+        i === 1 ? { owner: 0, houses: 2, mortgaged: false } : i === 3 ? { owner: 0, houses: 5, mortgaged: false } : d
+      );
+      const { host } = await paint(built, 0);
+      const t1 = host.querySelector("[data-testid='estates-tile'][data-space='1']") as HTMLElement;
+      const t3 = host.querySelector("[data-testid='estates-tile'][data-space='3']") as HTMLElement;
+      check(
+        t1.querySelectorAll(".est-house").length === 2 && t3.querySelector(".est-hotel") !== null && t3.querySelectorAll(".est-house").length === 0,
+        "lumber stands on the street as little houses, and the fifth one towers as the hotel — the city reads from across the table"
+      );
+    }
+
+    // ── the fallen keep their token on the felt, tipped over ──────────────────
+    {
+      const fallen = fresh() as never as Record<string, unknown>;
+      fallen.players = (fallen.players as { eliminated: boolean }[]).map((p, s) => (s === 1 ? { ...p, eliminated: true } : p));
+      const { host } = await paint(fallen, 0);
+      const token = host.querySelector("[data-testid='estates-token'][data-seat='1']");
+      check(
+        token !== null && token.querySelector(".estates-token-ghost") !== null,
+        "a bankrupt chair keeps its token on the felt — tipped over and grey, so the table remembers"
+      );
+    }
+
+    // ── the Lockup shows bars on the token and the count on the chair ──────────
+    {
+      const locked = fresh() as never as Record<string, unknown>;
+      locked.players = (locked.players as { inJail: boolean; jailAttempts: number }[]).map((p, s) =>
+        s === 0 ? { ...p, inJail: true, jailAttempts: 1 } : p
+      );
+      const { host } = await paint(locked, 0);
+      check(
+        host.querySelector(".estates-token-jailed") !== null && host.textContent!.includes("try 1 of"),
+        "the Lockup shows its bars on the token itself, and the chair counts the failed keys aloud"
+      );
+    }
+
+    // ── the inspector sells the street it shows ───────────────────────────────
+    {
+      const mine = fresh() as never as Record<string, unknown>;
+      mine.deeds = (mine.deeds as unknown[]).map((d, i) =>
+        i === 1 || i === 3 ? { owner: 0, houses: 0, mortgaged: false } : d
+      );
+      const { host, sent } = await paint(mine, 0);
+      const tile = host.querySelector("[data-testid='estates-tile'][data-space='1']") as HTMLElement;
+      await tap(tile);
+      const buildBtn = host.querySelector("[data-testid='estates-iv-build']") as HTMLButtonElement | null;
+      check(
+        buildBtn !== null && !buildBtn.disabled,
+        "your own street card offers the engine's verbs in place — raise lumber where you stand"
+      );
+      if (buildBtn) await tap(buildBtn);
+      check(
+        sent.some((m) => (m as { action?: string }).action === "build" && (m as { space?: number }).space === 1),
+        "…and one tap raises it on that very street — the city hall's own verb, no detour"
+      );
+    }
+
+    // ── the envelope grades itself before anyone shakes on it ──────────────────
+    {
+      const base = fresh(3) as never as Record<string, unknown>;
+      base.deeds = (base.deeds as unknown[]).map((d, i) =>
+        i === 1 ? { owner: 1, houses: 0, mortgaged: false } : i === 3 ? { owner: 0, houses: 0, mortgaged: false } : d
+      );
+      base.phase = {
+        t: "trade",
+        offer: { by: 0, to: 1, giveMoney: 100, giveSpaces: [3], giveKeys: 0, takeMoney: 0, takeSpaces: [], takeKeys: 0 },
+        resume: { t: "decide" },
+      };
+      const { host: asked } = await paint(base, 1, { players: players3 });
+      const badge = asked.querySelector(".estates-foresight-badge");
+      check(
+        badge !== null && badge.textContent!.includes("completes") && badge.textContent!.includes("ember"),
+        "the terms sheet warns when Coalwalk would walk into a set — the street-smart count, surfaced"
+      );
+      check(
+        asked.textContent!.includes("purse after the coin") && asked.textContent!.includes("◈1400"),
+        "…and both purses read their after-coin figures before the answer is given"
       );
     }
 

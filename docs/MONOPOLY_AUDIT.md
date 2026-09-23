@@ -622,3 +622,25 @@ percent-coordinates + re-derivation across positions, cube front-face pip counts
 aria-label, lamp flare pinned to the last landed tile, confetti count ≥24. Gates: verify 3355/3355,
 verify:ui 1336/1336, typecheck, schema parity, migrations 43/43, routes/security/limits clean, touched-file
 lint clean (the pre-existing `BackgammonBoard.tsx` react-hooks/refs red on main remains flagged, untouched).
+
+**v4 board-craft round — status 2026-09-23 (gate-green).** Third elevation pass, still zero engine/wire
+changes (the reader's player-row cast gained only type surface: `jailAttempts`, and rules surface gained
+`jailTurns`, both already public state): lumber now stands on streets as literal little houses (clip-path
+silhouettes, the fifth towering as the hotel, popping per build/sell via `house`-keyed remounts); the fallen
+keep their tokens on the felt, tipped 68° and greyed at their last tile; the Lockup draws its bars directly
+on the jailed token while the chair counts failed keys aloud ("try 1 of 3"); a second lantern glints
+green-tinted at the departure exactly when a `salary` event lands (hue-var'd flare keyframes); the street
+card now *sells the street it shows* — your own deed offers Raise/Sell/Lien/Lift inline, gated by the same
+`estatesLegalMoves` lists as city hall, one tap sending the engine's verb; and the trade envelope grades
+itself: `foresightFor` (pure function over the redacted view, group sizes vs pre/post ownership) warns
+"⚡ completes the ember set" on both the live composer and the offered terms sheet, with each side's
+after-coin purse read aloud before anyone answers. The runway glide became track-faithful: each token rides
+two stacked shells (outer glides X, inner glides Y) and the late leg is derived from the destination edge
+alone, so tokens corner the felt instead of cutting the keep — no waypoints, no JS timers, no offset-path
+browser gamble. Weak phones lose only the blur (aurora softens ≤480px), never the scene. §71 grew nine
+pins: salary lantern at space 0, two-house/hotel silhouette counts, ghost token for a fallen seat, bars +
+lockup count, in-place inspector build verb + its exact `{action:"build",space}` wire, foresight badge for
+the ember completion + purse preview, L-path leg-lateness per destination edge. One transient double✗
+appeared once in the full suite and did not reproduce across five subsequent green runs — noted, watching.
+Gates: verify 3355/3355, verify:ui 1345/1345, typecheck, schema parity, migrations 43/43,
+routes/security/limits clean, touched-file lint clean.

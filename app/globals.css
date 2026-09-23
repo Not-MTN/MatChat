@@ -4962,9 +4962,24 @@ body .music-root .now-playing-ring {
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.85);
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.6), inset 0 1px 1px rgba(255, 255, 255, 0.45);
+  z-index: 2;
   transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%)));
-  transition: left 360ms cubic-bezier(0.3, 1.25, 0.45, 1), top 360ms cubic-bezier(0.3, 1.25, 0.45, 1);
+  transition: top 340ms cubic-bezier(0.3, 1.25, 0.45, 1) 0ms;
 }
+/* each token rides two stacked shells: the outer glides x, the inner glides y,
+   and the destination edge alone decides which leg runs late — so the token
+   walks the felt like the track, cornering instead of cutting the keep. */
+.estates-token-x {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  pointer-events: none;
+  transition: left 340ms cubic-bezier(0.3, 1.25, 0.45, 1) 0ms;
+}
+.estates-token-x.tok-late-x { transition-delay: 170ms; }
+.estates-token-x:not(.tok-late-x) .estates-token { transition-delay: 170ms; }
 .estates-token > span { font-size: max(9px, 2.1cqw); line-height: 1; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.5)); }
 .estates-token-active {
   outline: 2px solid #fff;
@@ -5534,9 +5549,10 @@ body .music-root .now-playing-ring {
   animation: estates-flare 520ms ease-out both;
 }
 @keyframes estates-flare {
-  0% { box-shadow: 0 0 0 0 rgba(236, 201, 109, 0.85), 0 0 18px 2px rgba(236, 201, 109, 0.55); opacity: 0.95; }
-  100% { box-shadow: 0 0 0 14px rgba(236, 201, 109, 0), 0 0 30px 8px rgba(236, 201, 109, 0); opacity: 0; }
+  0% { box-shadow: 0 0 0 0 rgba(var(--fh, 236, 201, 109), 0.85), 0 0 18px 2px rgba(var(--fh, 236, 201, 109), 0.55); opacity: 0.95; }
+  100% { box-shadow: 0 0 0 14px rgba(var(--fh, 236, 201, 109), 0), 0 0 30px 8px rgba(var(--fh, 236, 201, 109), 0); opacity: 0; }
 }
+.estates-flare-salary { --fh: 128, 226, 158; }
 
 /* the gavel swings each time the top bid changes hands */
 .estates-auction-cry {
@@ -5599,3 +5615,84 @@ body .music-root .now-playing-ring {
 
 /* the ring reports its own size in ring units (cqw) so tokens and cubes scale */
 .estates-ring { container-type: inline-size; }
+
+/* ── Estates v4 — board craft ──────────────────────────────────────────────
+   Houses you can see, ghosts that remember the fallen, bars on the jailed,
+   a salary lantern of its own color, verbs on the street card itself, and
+   an envelope that warns when a set is about to change hands. */
+
+/* lumber stands on the street as little houses; the hotel towers */
+.estates-tile-houses {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  color: inherit;
+}
+.est-house {
+  display: block;
+  width: max(4px, 0.95cqw);
+  aspect-ratio: 0.88;
+  background: linear-gradient(180deg, #9fdc9f, #3c8a4c);
+  clip-path: polygon(50% 0%, 100% 38%, 100% 100%, 0% 100%, 0% 38%);
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.55));
+}
+.est-hotel {
+  display: block;
+  width: max(9px, 1.9cqw);
+  aspect-ratio: 1.35;
+  background: linear-gradient(180deg, #f0a5a5, #b03434);
+  clip-path: polygon(50% 0%, 100% 24%, 100% 100%, 0% 100%, 0% 24%);
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
+}
+.estates-tile-houses { animation: estates-house-pop 300ms cubic-bezier(0.25, 1.5, 0.45, 1) backwards; }
+@keyframes estates-house-pop {
+  from { transform: translateY(-46%) scale(0.3); opacity: 0.2; }
+}
+
+/* the fallen stay on the table: tipped, grey, part of the story */
+.estates-token-ghost {
+  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) rotate(68deg);
+  opacity: 0.42;
+  filter: grayscale(0.9) brightness(0.85);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  z-index: 1;
+}
+
+/* the Lockup shows its bars right on the token */
+.estates-token-jailed::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 6px;
+  background: repeating-linear-gradient(90deg, rgba(10, 15, 12, 0.88) 0 1.5px, transparent 1.5px 4.5px);
+  box-shadow: inset 0 0 0 1px rgba(10, 15, 12, 0.8);
+}
+
+/* the street card sells the street it shows */
+.estates-inspector-verbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 7px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.14);
+}
+
+/* the envelope grades itself */
+.estates-trade-foresight { display: flex; flex-wrap: wrap; gap: 4px; }
+.estates-foresight-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  border: 1px solid var(--chip, #888);
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: color-mix(in srgb, var(--chip, #888) 22%, transparent);
+  color: var(--est-ink);
+}
+.estates-terms-purse { font-size: 10.5px; color: var(--est-mist); }
+.estates-trade-purse { margin-top: auto; font-size: 10.5px; color: var(--est-mist); }
+
+/* weak phones get the same felt without paying for the blur */
+@media (max-width: 480px) {
+  .estates-aurora { filter: blur(16px); opacity: 0.14; }
+}

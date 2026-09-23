@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { GAME_KINDS } from "@/lib/games";
+import { GAME_KINDS, engineFor, seatRangeOf } from "@/lib/games";
 import { BOT_MODES, type BotMode } from "@/lib/games/bot";
 
 /**
@@ -19,11 +19,20 @@ import { BOT_MODES, type BotMode } from "@/lib/games/bot";
 /** `kind` is validated against the LIVE registry, not a frozen literal list. */
 const gameKindEnum = z.enum(GAME_KINDS as unknown as [string, ...string[]]);
 
+/**
+ * The most opponents one challenge may name: the widest table in the live
+ * registry, minus the challenger. Derived here (rather than frozen at the
+ * number some past kind needed) for the same reason `kind` is: the cap drifts
+ * with the registry, so a kind that widens the table never edits this file.
+ */
+const maxChallengeOpponents =
+  Math.max(...GAME_KINDS.map((kind) => seatRangeOf(engineFor(kind)).max)) - 1;
+
 export const gameChallengeSchema = z
   .object({
     opponentId: z.uuid("opponentId must be a valid user id").optional(),
-    /** Hokm is a four-seat partnership game; the other games remain 1v1. */
-    opponentIds: z.array(z.uuid()).min(1).max(3).optional(),
+    /** Party tables name every opponent in one array (see the constant above). */
+    opponentIds: z.array(z.uuid()).min(1).max(maxChallengeOpponents).optional(),
     kind: gameKindEnum,
     /**
      * The computer's difficulty — 'easy' | 'medium' | 'hard' | 'impossible'.
@@ -31,6 +40,14 @@ export const gameChallengeSchema = z
      * for a human opponent, so it cannot smuggle a value into a human game.
      */
     aiMode: z.enum(BOT_MODES as unknown as [BotMode, ...BotMode[]]).optional(),
+    /**
+     * The host's game settings (map, mode, house rules) — untyped here for the
+     * same reason the move body is untyped at the HTTP layer: "what counts as
+     * settings" is kind knowledge, and the ENGINE's own `configSchema` is the
+     * one source of truth that validates it. This layer only insists it is
+     * valid JSON under the body cap.
+     */
+    config: z.unknown().optional(),
     /**
      * Idempotency key for ONE challenge attempt (the messages.client_key
      * mechanism, scoped to chat+sender): a lost response must not turn a retry

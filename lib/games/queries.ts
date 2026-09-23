@@ -30,6 +30,7 @@ import {
   GAME_INVITE_TTL_MS,
   GAME_STALE_ABANDON_MS,
   otherSeat,
+  seatRangeOf,
   type GameStatus,
   type Seat,
   type StateEnvelope,
@@ -106,6 +107,13 @@ export type GameView = {
    * the play path keys off the opponent's user id, never this field.
    */
   aiMode: string | null;
+  /**
+   * The host's engine-validated settings (map, mode, house rules) — null on
+   * every kind that declares no configSchema. Engine-shaped, infra-opaque:
+   * surfaces may render it (a map chip, a mode line) but must never decide
+   * anything from it the engine would not also decide.
+   */
+  config: Record<string, unknown> | null;
   expiresAt: string | null;
   startedAt: string | null;
   finishedAt: string | null;
@@ -138,6 +146,11 @@ export type GameSummary = {
   opponent: (Omit<GamePlayerInfo, "seat"> & { seat: Seat }) | null;
   /** 'easy' | 'medium' | 'hard' | 'impossible' when the opponent is the computer. */
   aiMode: string | null;
+  /**
+   * The host's engine-validated settings, column-sized so the hub can render
+   * them WITHOUT reading state (hub rows stay light — the two-table model).
+   */
+  config: Record<string, unknown> | null;
   expiresAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -257,8 +270,9 @@ export async function loadGameContext(
   }
   // Party games have more than one opponent. Keep the two-player joined read
   // above for the hot path, and hydrate a bigger table in one bounded query.
-  // HOW BIG is the engine's answer (`seats`), not a kind name in this file.
-  if ((engineFor(row.game.kind)?.seats ?? 2) > 2) {
+  // HOW BIG is the engine's answer (`seats`, normalized through seatRangeOf),
+  // not a kind name in this file.
+  if (seatRangeOf(engineFor(row.game.kind)).max > 2) {
     const party = await db
       .select({ userId: gamePlayers.userId, seat: gamePlayers.seat, name: users.name, displayName: users.displayName, username: users.username, image: users.image })
       .from(gamePlayers)
@@ -394,6 +408,7 @@ export async function hydrateGameView(
     rematchOf: game.rematchOf,
     rematchId,
     aiMode: game.aiMode ?? null,
+    config: (game.config as Record<string, unknown> | null) ?? null,
     expiresAt: iso(game.expiresAt),
     startedAt: iso(game.startedAt),
     finishedAt: iso(game.finishedAt),
@@ -622,7 +637,7 @@ async function playBotGame(
 /* ── Challenge ────────────────────────────────────────────────────────────── */
 
 export type ChallengeFailure =
-  | { ok: false; reason: "self" | "no-user" | "blocked" | "blocked-by" | "unknown-kind" | "no-bot" };
+  | { ok: false; reason: "self" | "no-user" | "blocked" | "blocked-by" | "unknown-kind" | "no-bot" | "config"; detail?: string };
 
 export type ChallengeSuccess = {
   ok: true;
@@ -655,6 +670,12 @@ export async function createGameChallenge(
     kind: string;
     /** The computer's difficulty — honored only when the opponent is the computer. */
     aiMode?: BotMode | null;
+    /**
+     * The host's raw settings object (map, mode, house rules). Untrusted
+     * until the ENGINE's configSchema parses it — validated or refused below,
+     * never trusted and never stored raw.
+     */
+    config?: unknown;
     clientKey?: string | null;
   }
 ): Promise<ChallengeSuccess | ChallengeFailure> {
@@ -674,9 +695,60 @@ export async function createGameChallenge(
   }
   // The engine says how many seats it fills, so a challenge names that many
   // opponents minus the challenger. Four-player Hokm needs three; every 1v1
-  // kind needs one; nothing here has to know which kind is which.
-  const needed = (engine.seats ?? 2) - 1;
-  if (opponents.length !== needed || opponents.some((id) => id === args.challengerId)) return { ok: false, reason: "self" };
+  // kind needs one; a host-sized table (a kind whose seating is a RANGE, like
+  // Estates' two-to-eight) accepts any count inside the range. Nothing here
+  // has to know which kind is which — a fixed count is just a range of one.
+  const seatRange = seatRangeOf(engine);
+  if (
+    opponents.length < seatRange.min - 1 ||
+    opponents.length > seatRange.max - 1 ||
+    opponents.some((id) => id === args.challengerId)
+  )
+    return { ok: false, reason: "self" };
+
+  /**
+   * The host's settings, the second place a client may send game input. The
+   * move path has the same shape: the raw body is parsed by the ENGINE's own
+   * schema, which is the only validator in the system. A kind that declares
+   * no configSchema declares no settings — and a challenge carrying config
+   * for one is REFUSED rather than silently dropped, because a host who
+   * picked "Speed mode, double salary" and got classic would be playing a
+   * different game than the one they configured, on a card that cannot say
+   * so. The parsed value (never the raw body) is what the row stores and the
+   * opening position reads.
+   */
+  let config: Record<string, unknown> | null = null;
+  if (args.config !== undefined && args.config !== null) {
+    if (!engine.configSchema) {
+      return { ok: false, reason: "config", detail: "This game has no settings to configure." };
+    }
+    const parsedConfig = engine.configSchema.safeParse(args.config);
+    if (!parsedConfig.success) {
+      const first = parsedConfig.error.issues[0];
+      return {
+        ok: false,
+        reason: "config",
+        detail: first ? `${first.path.join(".") || "config"}: ${first.message}` : "invalid game settings",
+      };
+    }
+    config = parsedConfig.data as Record<string, unknown>;
+  }
+
+  /**
+   * The opening position is built BEFORE any chat, row or card exists. The
+   * engine alone knows whether this config and THIS GUEST LIST agree (a duel
+   * challenged with two opponents is a mistake a host can correct, not a
+   * fault), and its only refusal channel is throwing — there is no
+   * InitialStateResult in the contract. Caught here and answered as a config
+   * refusal; answered anywhere later it would be an empty group chat, a card
+   * with no game behind it, or a 500 with swept-up rows.
+   */
+  let openingState;
+  try {
+    openingState = engine.initialState(undefined, { config: config ?? undefined, seats: opponents.length + 1 });
+  } catch (err) {
+    return { ok: false, reason: "config", detail: err instanceof Error ? err.message : "invalid game settings" };
+  }
   // The bot row may have been skipped by migration 0041's guard (a human owned
   // the name); create it on demand before the existence check below. If even
   // that fails, the check answers "no-user" — the bot simply isn't here yet.
@@ -726,7 +798,10 @@ export async function createGameChallenge(
       chatId,
       kind: engine.kind,
       status: "invited",
-      state: toWire(engine.initialState()),
+      // The engine gets the table size that actually exists (its seating may
+      // be a range) and the host's VALIDATED config — never the raw body —
+      // so the opening position is built for the game everyone agreed to.
+      state: toWire(openingState),
       moveCount: 0,
       createdBy: args.challengerId,
       challengeMessageId: message.id,
@@ -734,6 +809,7 @@ export async function createGameChallenge(
       // value on a non-bot game — botMode is null unless the opponent IS the
       // bot, so a forged aiMode in a human challenge is dropped here.
       aiMode: botMode,
+      config,
       expiresAt: new Date(Date.now() + GAME_INVITE_TTL_MS),
     });
     await db.insert(gamePlayers).values([
@@ -1033,6 +1109,60 @@ export async function resignGame(
 
   const engine = engineFor(game.kind);
   const wire = fromWire(game.state);
+
+  /**
+   * The engine's own concession, when it has one. "Resign" is 2-side logic —
+   * finish the game, hand it to the other side — which is wrong for a table
+   * where a seat's exit should leave the game RUNNING (one of six Estates
+   * players going bankrupt; their table plays on). An engine that declares
+   * `concede` owns that verdict: it eliminates the seat inside its own rules
+   * (assets, pending offers, the whole of it is kind knowledge), and answers
+   * either "continue" — the write is exactly a move's: fresh state, bumped
+   * move_count, the turn re-derived through seatOf, one CAS — or "finished",
+   * when the exit leaves one side standing. A kind without the hook takes the
+   * default path below, byte-for-byte the behavior it always had.
+   */
+  if (engine?.concede) {
+    const conceded = engine.concede(wire, ctx.mySeat);
+    if (!conceded.ok) return { ok: false, reason: "conflict" };
+
+    const winnerUserId =
+      conceded.finished && conceded.winnerSeat !== null
+        ? (ctx.players.find((p) => p.seat === conceded.winnerSeat)?.userId ?? null)
+        : null;
+    const nextSeat = conceded.finished ? null : engine.seatOf(conceded.state);
+    const nextTurnUserId =
+      nextSeat === null
+        ? null
+        : (ctx.players.find((p) => p.seat === nextSeat)?.userId ?? null);
+    if (!conceded.finished && !nextTurnUserId) return { ok: false, reason: "conflict" };
+
+    const now = new Date();
+    const [done] = await db
+      .update(games)
+      .set({
+        state: toWire(conceded.state),
+        moveCount: sql`${games.moveCount} + 1`,
+        turnUserId: nextTurnUserId,
+        winnerUserId,
+        status: conceded.finished ? "finished" : "active",
+        finishedAt: conceded.finished ? now : null,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(games.id, gameId),
+          eq(games.moveCount, game.moveCount),
+          eq(games.status, "active")
+        )
+      )
+      .returning();
+    if (!done) return { ok: false, reason: "conflict" };
+
+    await notifyGame(db, game.chatId, gameId);
+    return { ok: true, view: await hydrateGameView(db, done, userId, ctx.players) };
+  }
+
   const state = (typeof game.state === "object" && game.state !== null
     ? game.state
     : {}) as Record<string, unknown>;
@@ -1149,6 +1279,19 @@ export async function rematchGame(
     }
   }
 
+  // Inherited config + inherited table size: this succeeded once, so a
+  // refusal is a state disagreement (the kind retired the combination), not
+  // user input — and it is still answered before any card exists.
+  let rematchState;
+  try {
+    rematchState = engine.initialState(undefined, {
+      config: (game.config as Record<string, unknown> | null) ?? undefined,
+      seats: ctx.players.length,
+    });
+  } catch {
+    return { ok: false, reason: "conflict" };
+  }
+
   const newGameId = randomUUID();
   const message = await createMessage(db, chatId, userId, null, {
     type: "game",
@@ -1173,7 +1316,11 @@ export async function rematchGame(
       chatId,
       kind: game.kind,
       status: "invited",
-      state: toWire(engine.initialState()),
+      // Same table, same settings, fresh position: the config and the seat
+      // count come from the FINISHED row (the ai_mode inheritance rule —
+      // "Play again" re-plays the game everyone agreed to; the request does
+      // not get to re-choose them).
+      state: toWire(rematchState),
       moveCount: 0,
       createdBy: userId,
       challengeMessageId: message.id,
@@ -1182,6 +1329,7 @@ export async function rematchGame(
       // inherited, never re-chosen by the client (the column came from the
       // previous game's own write, not from this request's body).
       aiMode: game.aiMode,
+      config: (game.config as Record<string, unknown> | null) ?? null,
       expiresAt: new Date(Date.now() + GAME_INVITE_TTL_MS),
     });
     await db.insert(gamePlayers).values(
@@ -1272,6 +1420,7 @@ async function listGamesForUser(
       moveCount: games.moveCount,
       chatId: games.chatId,
       aiMode: games.aiMode,
+      config: games.config,
       createdBy: games.createdBy,
       turnUserId: games.turnUserId,
       winnerUserId: games.winnerUserId,
@@ -1389,6 +1538,9 @@ async function listGamesForUser(
       opponent: representative,
       // Display-only on the hub row (the "· Hard" hint); null for human games.
       aiMode: base.aiMode ?? null,
+      // The settings chip material (map/mode), column-carried on purpose so a
+      // hub row never has to open the state to render them.
+      config: (base.config as Record<string, unknown> | null) ?? null,
       expiresAt: iso(base.expiresAt),
       createdAt: iso(base.createdAt) ?? "",
       updatedAt: iso(base.updatedAt) ?? "",

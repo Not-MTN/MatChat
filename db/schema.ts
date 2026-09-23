@@ -1566,6 +1566,18 @@ export const games = pgTable(
      * simply shows no difficulty chip (the chip also requires the bot player).
      */
     aiMode: text("ai_mode"),
+    /**
+     * The host's game settings (map, mode, house rules) after the ENGINE's own
+     * `configSchema` has parsed them — the ai_mode precedent generalized, in
+     * the docs/MONOPOLY_AUDIT.md phase-0 widening. Infrastructure stores and
+     * forwards an opaque value; the engine is the only validator, and the
+     * challenge path refuses config outright for kinds that declare no
+     * schema, so a host is never silently playing rules they did not pick.
+     * Null on every game with no settings (all kinds before Estates). A
+     * rematch copies it from the finished row, never from the request — the
+     * same inheritance rule as ai_mode.
+     */
+    config: jsonb("config").$type<Record<string, unknown>>(),
     /** Invite deadline (null once active — there are no turn clocks). */
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     startedAt: timestamp("started_at", { withTimezone: true }),

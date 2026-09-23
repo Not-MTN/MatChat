@@ -15,6 +15,7 @@ import {
   type BackgammonEvent,
   type BackgammonMove,
 } from "@/lib/games/backgammon";
+import { mapFor } from "@/lib/games/estates/maps";
 import { GAME_STATE_VERSION, type Seat } from "@/lib/games/types";
 import {
   gameKeys,
@@ -314,6 +315,173 @@ export interface UnoView {
   result: { winner: number | null; reason?: string; points?: number[] } | null;
 }
 
+/* ── Estates: the city board's client read ───────────────────────────────── */
+
+/** One seat's public row, as every viewer sees it (nothing private exists). */
+export interface EstatesPlayerView {
+  position: number;
+  cash: number;
+  inJail: boolean;
+  jailAttempts: number;
+  jailFreeCards: number;
+  eliminated: boolean;
+}
+export interface EstatesDeedView {
+  owner: number | null;
+  houses: number;
+  mortgaged: boolean;
+}
+export interface EstatesTradeView {
+  by: number;
+  to: number;
+  giveMoney: number;
+  giveSpaces: number[];
+  giveKeys: number;
+  takeMoney: number;
+  takeSpaces: number[];
+  takeKeys: number;
+}
+export type EstatesPhaseView =
+  | { t: "decide" }
+  | { t: "offer"; space: number; extra: boolean }
+  | { t: "auction"; space: number; bidders: number[]; cursor: number; topBid: number; topBidder: number | null; extra: boolean }
+  | { t: "debt"; amount: number; creditor: number | null; resume: "decide" | "end" }
+  | { t: "trade"; offer: EstatesTradeView }
+  | { t: "end" };
+
+export interface EstatesLogView {
+  n: number;
+  kind: string;
+  seat: number;
+  other?: number | null;
+  amount?: number;
+  space?: number;
+  dice?: number[];
+  card?: string;
+  deck?: string;
+}
+
+export interface EstatesView {
+  seats: number;
+  turn: number;
+  doubles: number;
+  phase: EstatesPhaseView;
+  players: EstatesPlayerView[];
+  deeds: (EstatesDeedView | null)[];
+  pot: number;
+  lastRoll: number[] | null;
+  log: EstatesLogView[];
+  mapName: string;
+  /** Raw, validated-at-creation map space objects; the board reads names/prices/groups from these. */
+  spaces: Record<string, unknown>[];
+  decks: { id: string; name: string }[];
+  /** Cards remaining per deck — the pile SIZES the redaction leaves countable. */
+  deckRemaining: Record<string, number>;
+  /** card id → its map-printed face text, for the log's reading. */
+  cardTexts: Record<string, string>;
+  salary: number;
+  rules: {
+    auctions: boolean;
+    evenBuild: boolean;
+    jailFine: number;
+    jailTurns: number;
+    freeParkingJackpot: boolean;
+    endOnFirstBankruptcy: boolean;
+    teams: "none" | "duos";
+  };
+  result: {
+    winner: number | null;
+    reason: string;
+    order?: number[];
+    wealth?: number[];
+    fell?: number[];
+  } | null;
+}
+
+const ESTATES_PHASES = new Set(["decide", "offer", "auction", "debt", "trade", "end"]);
+
+/**
+ * The client read of an Estates envelope. Permissive at the leaves (a future
+ * log kind the reader doesn't know still renders) but strict at the trunk:
+ * no seats count, no spaces array, no phase → no board, exactly like every
+ * reader above. Legality is NEVER derived here — the board imports the shared
+ * engine's own hint function for that, the unoMayPlay precedent.
+ */
+export function estatesFromState(state: Record<string, unknown>): EstatesView | null {
+  if (!state || typeof state !== "object") return null;
+  if ((state as { v?: unknown }).v !== GAME_STATE_VERSION) return null;
+  const seats = (state as { seats?: unknown }).seats;
+  const players = (state as { players?: unknown }).players;
+  const deeds = (state as { deeds?: unknown }).deeds;
+  // The state carries the map's NAME, not its tiles — 21 KB of deeds is the
+  // whole row, and the registry module that owns the tiles is shared code a
+  // client can import like any engine (the unoMayPlay precedent, again).
+  const mapId = (state as { map?: unknown }).map;
+  const map = typeof mapId === "string" ? mapFor(mapId) : null;
+  const spaces = map?.spaces;
+  const rulesRaw = (state as { rules?: unknown }).rules as Record<string, unknown> | undefined;
+  const phaseRaw = (state as { phase?: unknown }).phase as { t?: unknown } | undefined;
+  if (typeof seats !== "number" || !Array.isArray(players) || players.length !== seats) return null;
+  if (!Array.isArray(deeds) || !Array.isArray(spaces) || !rulesRaw || !phaseRaw) return null;
+  if (typeof phaseRaw.t !== "string" || !ESTATES_PHASES.has(phaseRaw.t)) return null;
+  if (deeds.length !== spaces.length) return null;
+
+  const num = (v: unknown, fb: number) => (typeof v === "number" ? v : fb);
+  const bool = (v: unknown) => v === true;
+  const decks = (state as { decks?: unknown }).decks as Record<string, { order?: unknown; reshuffles?: unknown }> | undefined;
+  const mapDecks = Array.isArray(map?.decks) ? (map!.decks as { id: string; name: string }[]) : [];
+  const deckRemaining: Record<string, number> = {};
+  for (const deck of mapDecks) {
+    const pile = decks?.[deck.id];
+    deckRemaining[deck.id] = pile && Array.isArray(pile.order) ? pile.order.length : 0;
+  }
+  const cardTexts: Record<string, string> = {};
+  for (const deck of mapDecks) {
+    for (const card of (deck as { cards?: { id: string; text: string }[] }).cards ?? []) {
+      cardTexts[card.id] = card.text;
+    }
+  }
+
+  const logRaw = (state as { log?: unknown }).log;
+  const resultRaw = (state as { result?: unknown }).result as Record<string, unknown> | null;
+
+  return {
+    seats,
+    turn: num((state as { turn?: unknown }).turn, 0),
+    doubles: num((state as { doubles?: unknown }).doubles, 0),
+    phase: phaseRaw as EstatesPhaseView,
+    players: players as EstatesPlayerView[],
+    deeds: deeds as (EstatesDeedView | null)[],
+    pot: num((state as { pot?: unknown }).pot, 0),
+    lastRoll: Array.isArray((state as { lastRoll?: unknown }).lastRoll) ? ((state as { lastRoll?: unknown }).lastRoll as number[]) : null,
+    log: Array.isArray(logRaw) ? (logRaw as EstatesLogView[]) : [],
+    mapName: typeof map?.name === "string" ? map.name : "Estates",
+    spaces: spaces as Record<string, unknown>[],
+    decks: mapDecks,
+    deckRemaining,
+    cardTexts,
+    salary: typeof (map?.economy as { salary?: unknown } | undefined)?.salary === "number" ? (map!.economy as { salary: number }).salary : 0,
+    rules: {
+      auctions: rulesRaw.auctions !== false,
+      evenBuild: rulesRaw.evenBuild !== false,
+      jailFine: num(rulesRaw.jailFine, 0),
+      jailTurns: num(rulesRaw.jailTurns, 3),
+      freeParkingJackpot: bool(rulesRaw.freeParkingJackpot),
+      endOnFirstBankruptcy: bool(rulesRaw.endOnFirstBankruptcy),
+      teams: rulesRaw.teams === "duos" ? "duos" : "none",
+    },
+    result: resultRaw
+      ? {
+          winner: typeof resultRaw.winner === "number" ? resultRaw.winner : null,
+          reason: typeof resultRaw.reason === "string" ? (resultRaw.reason as string) : "",
+          order: Array.isArray(resultRaw.order) ? (resultRaw.order as number[]) : undefined,
+          wealth: Array.isArray(resultRaw.wealth) ? (resultRaw.wealth as number[]) : undefined,
+          fell: Array.isArray(resultRaw.fell) ? (resultRaw.fell as number[]) : undefined,
+        }
+      : null,
+  };
+}
+
 export function unoFromState(state: Record<string, unknown>): UnoView | null {
   if (!state || typeof state !== "object") return null;
   if ((state as { v?: unknown }).v !== GAME_STATE_VERSION) return null;
@@ -609,7 +777,7 @@ export function useGameActions(view: GameView | undefined) {
    * move to satisfy the second sent a body the chess engine's strict schema
    * refused. `slot` says where to remember it; the descriptor travels un-wrapped.
    */
-  const [pending, setPending] = useState<{ slot: "cell" | "column" | "chess" | "uno" | "backgammon" | null; value: unknown } | null>(
+  const [pending, setPending] = useState<{ slot: "cell" | "column" | "chess" | "uno" | "backgammon" | "estates" | null; value: unknown } | null>(
     null
   );
 
@@ -618,7 +786,7 @@ export function useGameActions(view: GameView | undefined) {
    * engine's own wire shape, and the engine's schema on the server is the only
    * validator — no field here is trusted to mean anything.
    */
-  const send = (descriptor: unknown, slot: "cell" | "column" | "chess" | "uno" | "backgammon" | null = null) => {
+  const send = (descriptor: unknown, slot: "cell" | "column" | "chess" | "uno" | "backgammon" | "estates" | null = null) => {
     if (!view || view.status !== "active" || pending !== null || move.isPending) return;
     if (view.yourSeat === null || view.turnSeat !== view.yourSeat) return;
     setPending({ slot, value: descriptor });
@@ -690,6 +858,23 @@ export function useGameActions(view: GameView | undefined) {
    * painted and the destination the server used cannot disagree.
    */
   const playBackgammon = (move: BackgammonMove) => send(move, "backgammon");
+  /**
+   * Estates: one descriptor of the engine's verbs — roll, buy, bid, the
+   * ledger verbs, a trade's two lines. The board only ever sends what the
+   * SHARED engine's hints just listed for this exact view, so a refusal is a
+   * stale board, never a player error. The trade composer's envelope travels
+   * verbatim: the route's schema is the only validator that touches it.
+   */
+  const playEstates = (move: EstatesWireMove) => send(move, "estates");
+
+  /** The wire shape of every Estates move — re-declared client-side so the
+   *  board never imports the server's zod module. */
+  type EstatesWireMove =
+    | { action: "roll" | "pay-fine" | "use-key" | "buy" | "pass" | "fold" | "end" }
+    | { action: "bid"; amount: number }
+    | { action: "build" | "sell" | "mortgage" | "redeem"; space: number }
+    | { action: "trade-offer"; to: number; giveMoney?: number; giveSpaces?: number[]; giveKeys?: number; takeMoney?: number; takeSpaces?: number[]; takeKeys?: number }
+    | { action: "trade-answer"; accept: boolean };
 
   const answer = (action: "accept" | "decline") => {
     if (!view) return;
@@ -780,6 +965,7 @@ export function useGameActions(view: GameView | undefined) {
     playHokm,
     playUno,
     playBackgammon,
+    playEstates,
     play,
     playColumn,
     playPool,

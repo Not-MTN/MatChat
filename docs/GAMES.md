@@ -136,10 +136,30 @@ computer's moves are made by the server, in the same request that put it on
 turn, so there is no "thinking" state to poll and no client-side move to
 forge. See [Play with the computer](#play-with-the-computer) below.
 
-**Still deferred:** nothing on the roadmap. The engine contract has now carried
-a cell grid, a gravity grid, a physics table, a four-seat card game, a rules
-engine, a hidden-information card game and a dice race — the work for any
-further kind is a rules module and a board, not infrastructure.
+**In progress:** MatChat Estates — an original property-trading board game
+(kingdom of the ninth kind), with the architecture audit and phase plan in
+[`MONOPOLY_AUDIT.md`](MONOPOLY_AUDIT.md). Phase 0 landed **without adding a
+kind**: three kind-agnostic widenings, each with every shipped game
+byte-for-byte unaffected (§64 pins the seams):
+
+- **Seats are a range.** `Seat` widened to 0–7 and an engine's `seats` may now
+  be `{ min, max }` — a table the host sizes at challenge time. Every consumer
+  (challenge opponent count, party hydration, the hub picker, the chat sheet)
+  reads the normalized `seatRangeOf`, so a fixed kind is just a range of one.
+- **Host config exists.** A `games.config` jsonb column (the `ai_mode`
+  precedent generalized) carries the host's settings — parsed by the engine's
+  own strict `configSchema` before the row is written, refused outright for
+  kinds that declare none, inherited by rematch from the finished row, exposed
+  on `GameView` and `GameSummary` without opening state.
+- **Resign can be the engine's.** An optional `concede(state, seat)` hook lets
+  a kind eliminate a seat WITHOUT ending the game — the write is then exactly
+  a move's (one CAS, bumped `move_count`, turn re-derived through `seatOf`).
+  Kinds without the hook keep the 2-side default resign, unchanged.
+
+**Still deferred:** nothing else on the roadmap. The engine contract has now
+carried a cell grid, a gravity grid, a physics table, a four-seat card game, a
+rules engine, a hidden-information card game and a dice race — the work for
+any further kind is a rules module and a board, not infrastructure.
 
 **Still excluded** (deliberately, not merely unbuilt):
 
@@ -172,7 +192,7 @@ further kind is a rules module and a board, not infrastructure.
 
 | Piece | Where | Rule |
 | --- | --- | --- |
-| Sessions | `games` | One row per game: `kind`, `status`, `state` (jsonb), `move_count` (the CAS token), seat pointers (`turn_user_id`, `winner_user_id`), `created_by` (the accept-authority), `ai_mode` (the computer's difficulty; null for human games), lifecycle stamps. **The state contains the move history** — there is no `game_moves` table. |
+| Sessions | `games` | One row per game: `kind`, `status`, `state` (jsonb), `move_count` (the CAS token), seat pointers (`turn_user_id`, `winner_user_id`), `created_by` (the accept-authority), `ai_mode` (the computer's difficulty; null for human games), `config` (the host's engine-validated settings; null for kinds without a `configSchema`), lifecycle stamps. **The state contains the move history** — there is no `game_moves` table. |
 | Seats | `game_players` | `(game_id, user_id)` primary key + `seat` (0–3). Membership IS authorization: every read joins through this table, and a game you are not in is indistinguishable from a game that does not exist (both answer 404). |
 
 Why no move table: a finished tic-tac-toe state is ~150 bytes, and a *full*
@@ -807,7 +827,8 @@ variants and three secrets to keep, arrived in the same four:
    `initialState`, strict `moveSchema`, pure `applyMove`, `maxStateBytes`, plus
    three OPTIONAL declarations that keep kind knowledge out of the queries
    layer:
-   - `seats` — how many chairs the game fills (2 by default). This is what a
+   - `seats` — how many chairs the game fills (2 by default; a number for a
+     fixed table, `{ min, max }` for a host-sized one). This is what a
      challenge counts opponents against and what a view hydrates players for.
    - `redact(state, viewer)` — shape the stored state for one viewer. Only
      hidden-information kinds have one; the queries layer calls it instead of
@@ -815,6 +836,14 @@ variants and three secrets to keep, arrived in the same four:
    - `sideOf(state, seat)` — which side a seat plays for, for the games where
      seats share one (Hokm's partnerships). Infrastructure needs it for exactly
      one question: when somebody concedes a team game, who won?
+   - `configSchema` — the strict wire schema for the host's settings (map,
+     mode, house rules), validated at challenge time beside `moveSchema`'s
+     moves; the parsed value lands on the row's `config` column and rematch
+     inherits it. An engine without one has no settings, and config sent to it
+     is refused.
+   - `concede(state, seat)` — concede as the KIND understands it, for games
+     where a seat's exit should not end the table. Absent = the 2-side default
+     resign.
    `initialState(seed?)` takes an optional seed for the kinds that deal: the
    server passes none, the engine mints one and KEEPS IT IN THE STATE, which is
    what makes `moves` replayable over a deal nobody can re-derive.

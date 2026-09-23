@@ -59,6 +59,8 @@ export type GameView = {
   rematchId: string | null;
   /** The computer's difficulty on a bot game; null on human games. */
   aiMode: string | null;
+  /** The host's engine-validated settings (map/mode/rules); null when the kind has none. */
+  config: Record<string, unknown> | null;
   expiresAt: string | null;
   startedAt: string | null;
   finishedAt: string | null;
@@ -94,6 +96,8 @@ export type GameSummary = {
   opponent: (Omit<GamePlayerInfo, "seat"> & { seat: Seat }) | null;
   /** The computer's difficulty on a bot game; null on human games. */
   aiMode: string | null;
+  /** The host's engine-validated settings; null when the kind has none. */
+  config: Record<string, unknown> | null;
   expiresAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -200,7 +204,7 @@ type ChallengeResult = {
 export function useGameChallenge() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (fields: { opponentId?: string; opponentIds?: string[]; kind: string; aiMode?: string; clientKey?: string }) =>
+    mutationFn: (fields: { opponentId?: string; opponentIds?: string[]; kind: string; aiMode?: string; config?: unknown; clientKey?: string }) =>
       postJson<ChallengeResult>(`/api/games`, fields),
     onSuccess: (result) => {
       queryClient.setQueryData(gameKeys.game(result.game.id), result.game);

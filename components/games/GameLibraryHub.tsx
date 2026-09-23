@@ -6,7 +6,7 @@ import { Modal } from "@/components/ui/Modal";
 import { useOverlayBack } from "@/components/use-back-navigation";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { userLabel, type ChatSummary } from "@/lib/chat-format";
-import { ENGINES, GAME_KINDS, engineFor, kindIcon, kindLabel } from "@/lib/games";
+import { ENGINES, GAME_KINDS, engineFor, kindIcon, kindLabel, seatRangeOf } from "@/lib/games";
 import { hasBot } from "@/lib/games/ai";
 import {
   BOT_MODES,
@@ -200,11 +200,23 @@ export function GameLibraryHub({
             {/* Game library */}
             <Section title="Library" subtitle="Pick a game to start a new match">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {GAME_KINDS.map((kind, kindIdx) => {
+                {/* Board-less kinds (uiPlayable: false) stay off the shelf — the
+                 *  menu speaks for games a tap can actually render. */}
+                {GAME_KINDS.filter((kind) => ENGINES[kind].uiPlayable !== false).map((kind, kindIdx) => {
                   const engine = ENGINES[kind];
                   const meta = KIND_META[kind] ?? {};
                   const ks = kindStats[kind];
                   const winRate = ks && ks.played > 0 ? Math.round((ks.wins / ks.played) * 100) : null;
+                  // Fixed table or host-sized one: 4 → "4 players", {2,8} →
+                  // "2–8 players", 2 → "1v1". The registry answers; the badge
+                  // never names a kind.
+                  const seatRange = seatRangeOf(engine);
+                  const seatBadge =
+                    seatRange.max <= 2
+                      ? "1v1"
+                      : seatRange.min === seatRange.max
+                        ? `${seatRange.max} players`
+                        : `${seatRange.min}–${seatRange.max} players`;
                   return (
                     <button
                       key={kind}
@@ -222,7 +234,7 @@ export function GameLibraryHub({
                           {kindIcon(kind)}
                         </div>
                         <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/70">
-                          {(ENGINES[kind]?.seats ?? 2) > 2 ? `${ENGINES[kind]?.seats} players` : "1v1"}
+                          {seatBadge}
                         </span>
                       </div>
                       <h3 className="mt-3 text-[16px] font-bold text-white">
@@ -678,11 +690,19 @@ export function NewGameBody({
     return filtered.slice(0, 16);
   }, [chatsQuery.data, peerQuery]);
 
-  // How many people this game seats, straight from the registry: a party game
-  // gets a multi-select list, a 1v1 starts on the first tap. Nothing here has
-  // to know which kind is which.
-  const seats = engineFor(kind)?.seats ?? 2;
-  const party = seats > 2;
+  // How many people this game seats, straight from the registry — a fixed
+  // count for the classic kinds (Hokm needs exactly three), a host-chosen
+  // RANGE for the kinds whose table is sized at challenge time (Estates'
+  // two-to-eight). A party game gets a multi-select list, a 1v1 starts on the
+  // first tap; a ranged table multi-selects anywhere inside its range.
+  // Nothing here has to know which kind is which — seatRangeOf normalizes both.
+  const seatRange = seatRangeOf(engineFor(kind));
+  /** Opponents to pick for the SMALLEST legal table (challenger excluded). */
+  const minOpponents = seatRange.min - 1;
+  /** …and for the largest. Equal for fixed-seat kinds: the table is exact. */
+  const maxOpponents = seatRange.max - 1;
+  const exactTable = minOpponents === maxOpponents;
+  const party = seatRange.max > 2;
 
   /**
    * Send ONE challenge to the WHOLE table: `opponentIds` is every opponent the
@@ -698,13 +718,17 @@ export function NewGameBody({
    */
   const start = async (opponentIds: string[]) => {
     const ids = Array.from(new Set(opponentIds));
-    if (ids.length !== seats - 1) {
-      toast(`Choose ${seats - 1} ${seats - 1 === 1 ? "player" : "players"} for ${kindLabel(kind)}.`);
+    if (ids.length < minOpponents || ids.length > maxOpponents) {
+      toast(
+        exactTable
+          ? `Choose ${maxOpponents} ${maxOpponents === 1 ? "player" : "players"} for ${kindLabel(kind)}.`
+          : `Choose ${minOpponents}–${maxOpponents} players for ${kindLabel(kind)}.`
+      );
       return;
     }
     try {
       const res = await challenge.mutateAsync(
-        party ? { opponentIds: ids, kind } : { opponentId: ids[0]!, kind }
+        party && ids.length > 1 ? { opponentIds: ids, kind } : { opponentId: ids[0]!, kind }
       );
       toast.success("Challenge sent!");
       window.dispatchEvent(
@@ -748,7 +772,9 @@ export function NewGameBody({
           <h2 className="text-[16px] font-bold text-ink">New {kindLabel(kind)} match</h2>
           <p className="truncate text-[12px] text-mist" data-testid="hub-new-sub">
             {party
-              ? `Pick ${seats - 1} players — they'll all get the invite in one group chat.`
+              ? exactTable
+                ? `Pick ${maxOpponents} players — they'll all get the invite in one group chat.`
+                : `Pick ${minOpponents}–${maxOpponents} players — they'll all get the invite in one group chat.`
               : "Pick someone to play. They'll get an invite in your chat."}
           </p>
         </div>
@@ -784,7 +810,7 @@ export function NewGameBody({
 
       {party && (
         <p className="text-center text-xs font-semibold text-accent" data-testid="hub-seat-count">
-          {selected.length}/{seats - 1} selected
+          {selected.length}/{exactTable ? maxOpponents : `${minOpponents}–${maxOpponents}`} selected
         </p>
       )}
 
@@ -824,7 +850,7 @@ export function NewGameBody({
                       ? setSelected((current) =>
                           current.includes(peer.id)
                             ? current.filter((id) => id !== peer.id)
-                            : current.length < seats - 1
+                            : current.length < maxOpponents
                               ? [...current, peer.id]
                               : current
                         )
@@ -833,7 +859,7 @@ export function NewGameBody({
                   aria-pressed={party ? selected.includes(peer.id) : undefined}
                   data-testid="hub-opponent"
                   data-selected={party ? selected.includes(peer.id) : undefined}
-                  data-full={party && !selected.includes(peer.id) && selected.length >= seats - 1 ? "" : undefined}
+                  data-full={party && !selected.includes(peer.id) && selected.length >= maxOpponents ? "" : undefined}
                   className={`flex items-center gap-3 rounded-lg px-2 py-2 text-start transition-colors hover:bg-hover disabled:opacity-50 ${
                     party && selected.includes(peer.id) ? "bg-accent/10 ring-1 ring-inset ring-accent/40" : ""
                   }`}
@@ -861,14 +887,14 @@ export function NewGameBody({
                       className={`shrink-0 text-[12px] font-bold ${
                         selected.includes(peer.id)
                           ? "text-accent"
-                          : selected.length >= seats - 1
+                          : selected.length >= maxOpponents
                             ? "text-mist"
                             : "text-accent"
                       }`}
                     >
                       {selected.includes(peer.id)
                         ? "✓ In"
-                        : selected.length >= seats - 1
+                        : selected.length >= maxOpponents
                           ? "Table full"
                           : "Add"}
                     </span>
@@ -885,16 +911,22 @@ export function NewGameBody({
       {party && (
         <button
           type="button"
-          disabled={selected.length !== seats - 1 || challenge.isPending}
+          disabled={
+            selected.length < minOpponents ||
+            selected.length > maxOpponents ||
+            challenge.isPending
+          }
           onClick={() => void start(selected)}
           data-testid="hub-start-party"
           className="mt-2 rounded-lg bg-accent px-3 py-2 text-[13px] font-semibold text-white disabled:opacity-40"
         >
           {challenge.isPending
             ? "Creating match…"
-            : selected.length === seats - 1
-              ? `Start ${kindLabel(kind)} · ${selected.length} in`
-              : `Start ${kindLabel(kind)} · pick ${seats - 1 - selected.length} more`}
+            : selected.length < minOpponents
+              ? `Start ${kindLabel(kind)} · pick ${minOpponents - selected.length} more`
+              : exactTable
+                ? `Start ${kindLabel(kind)} · ${selected.length} in`
+                : `Start ${kindLabel(kind)} · ${selected.length + 1} players`}
         </button>
       )}
 

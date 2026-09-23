@@ -14,7 +14,7 @@ import { hokm2 } from "@/lib/games/hokm";
 import { ticTacToe } from "@/lib/games/tictactoe";
 import { uno, uno2, unoMayPlay, UNO_WILD_COLOR, type UnoState } from "@/lib/games/uno";
 import { backgammon, backgammonLegalMoves, type BackgammonState } from "@/lib/games/backgammon";
-import { GAME_INVITE_TTL_MS } from "@/lib/games/types";
+import { GAME_INVITE_TTL_MS, type Seat } from "@/lib/games/types";
 
 /**
  * Demo / local database bootstrap.
@@ -549,7 +549,7 @@ export async function bootstrapDemo(): Promise<unknown> {
     const hokmChat = kenjiChat;
     const hokmId = randomUUID();
     let duel = hokm2.initialState(20260918);
-    const apply = (state: typeof duel, move: Parameters<typeof hokm2.applyMove>[1], seat: 0 | 1 | 2 | 3) => {
+    const apply = (state: typeof duel, move: Parameters<typeof hokm2.applyMove>[1], seat: Seat) => {
       const played = hokm2.applyMove(state, move, seat);
       if (!played.ok) throw new Error(`demo hokm seed played an illegal move (${played.reason})`);
       return played.state;

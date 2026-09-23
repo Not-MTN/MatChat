@@ -72,7 +72,20 @@ export function GameBoardSurface({
     loading: dark
       ? "flex items-center gap-1.5 text-[13px] text-white/60"
       : "flex items-center gap-1.5 text-[13px] text-mist",
-    boardWrap: dark ? "text-white" : "text-ink",
+    /**
+     * The board's host row — FULL WIDTH on purpose. The scroll pane is an
+     * `items-center` flex column, and a default flex item shrink-wraps to its
+     * content. Every board shell reads this row with `width: min(100%, …)`,
+     * and that percentage is circular against a shrink-to-fit parent, so it
+     * fell back to each table's intrinsic width — which the newest tables
+     * barely have: backgammon's shell is a size container (its contents
+     * contribute nothing), so the whole board collapsed to its padding with
+     * every point stacked inside the others, and Estates' ring of `1fr`
+     * columns squeezed to its tiles' minimums. One definite width here gives
+     * every board the containing block its CSS already asks for; each shell
+     * still centers itself and caps at its own max.
+     */
+    boardWrap: dark ? "w-full text-white" : "w-full text-ink",
     noBoard: dark ? "text-[13px] text-white/60" : "text-[13px] text-mist",
     status: dark
       ? "mt-4 text-[15px] font-semibold text-white"

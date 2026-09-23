@@ -14164,6 +14164,33 @@ async function main() {
         "…one target per die, and the die is ON the target rather than in a legend"
       );
 
+      /**
+       * The bar is where a checker is neither on a point nor off the board, so
+       * both players' stranded checkers are drawn on it — the viewer's from
+       * their own end (a control) and the opponent's from theirs (a fact).
+       * The alternative, which this board used to do, is to say "3 on the bar"
+       * in the opponent's tray, which reads as a note about a tray rather than
+       * as the reason they cannot move.
+       */
+      const bothBar = await paint({
+        game: asView(board({ 0: 13, 23: -13 }, { bar: [2, 3], dice: [4, 2], turn: 0 }), 0),
+        yourSeat: 0,
+        turnSeat: 0,
+        players,
+      });
+      check(
+        bothBar.id("bg-bar")?.querySelectorAll("[data-testid='bg-checker']").length === 1 &&
+          bothBar.id("bg-bar")?.querySelectorAll(".bg-stack").length === 2 &&
+          bothBar.host.querySelector(".bg-bar-foe .bg-disc-b") !== null,
+        "the bar draws BOTH players' stranded checkers — the viewer's as a control, the opponent's as a fact"
+      );
+      check(
+        (bothBar.attr("[data-testid='bg-bar']", "aria-label") ?? "").includes("2 of your checkers") &&
+          (bothBar.attr("[data-testid='bg-bar']", "aria-label") ?? "").includes("3 of Bo's"),
+        "…and the bar says both counts out loud, in the same breath as whose they are",
+        bothBar.attr("[data-testid='bg-bar']", "aria-label") ?? ""
+      );
+
       const trays = await paint({
         game: asView(board({ 1: 1, 5: 14, 23: -15 }, { dice: [2, 6], turn: 0, off: [4, 7] }), 0),
         yourSeat: 0,

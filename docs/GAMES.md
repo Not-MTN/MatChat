@@ -665,6 +665,29 @@ that true). What it did need is the one thing no earlier kind did: a die.
   come from `backgammonLegalMoves` — the engine's own function — which means the
   dice-usage clauses above are visible on screen instead of being enforced
   against the player's expectations.
+- **The table is sized by its checkers, and the checkers by the table.** The
+  first cut capped the board at 780px and sized its pieces in absolute pixels,
+  which is a board for a 1280-wide window and a diagram everywhere else: on a
+  laptop the felt stood 214px tall with 23px checkers on it, and a six-checker
+  stack hung out of the felt and over the wooden frame. Geometry is now one
+  number doing all the work — a point is `aspect-ratio: 1 / 2.15` of its column
+  and everything standing on it (the disc, the overlap, the count badge, the
+  landing chip) is a PERCENTAGE of that cell — so the table is as large as the
+  pane allows, a sixth checker is still held by the felt, and a phone gets the
+  same board, smaller, rather than a different one. The full-size shell also
+  caps its own width against `100dvh`, because a board you have to scroll to
+  see is not a board (§62 reads the stylesheet to keep all three true).
+- **One bar, drawn once, down the middle of the field.** The bar used to be a
+  short strip inside the band with only the viewer's checkers on it, and the
+  opponent's stranded ones were a note in their tray — a fact filed under the
+  wrong heading, since a checker on the bar is neither on a point nor off the
+  board. It is now a single element spanning the full height of the field
+  between the two six-point blocks, with each player's checkers hanging off
+  their own end of it: the viewer's a control (pick one up to enter), the
+  opponent's a read, and both counts announced together in the bar's own label.
+  The halves and the band are laid out on the table's own thirteen tracks, so
+  the bar can never drift off the middle and a tray always lines up with the
+  points above it.
 - **The result carries the margin.** Bearing off the fifteenth checker wins; the
   loser who has borne nothing off loses a gammon (two points) and one who is also
   on the bar or in the winner's home board loses a backgammon (three). The

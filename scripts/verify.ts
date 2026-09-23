@@ -18746,6 +18746,46 @@ async function main() {
         "every class the board paints is styled, and the table's own two classes are there",
         unstyled.join(", ")
       );
+
+      /*
+       * ── the table's geometry, which is the part a player actually feels ──
+       * The first cut of this board capped itself at 780px and sized its
+       * pieces in absolute pixels: on the very windows people play in it was a
+       * 214px strip of felt, 23px checkers, and a six-checker stack hanging
+       * out of the felt and over the wooden frame. What replaced it is one
+       * number doing all the work, and these pin it down — because every one
+       * of these is a property that fails silently, as a table that merely
+       * looks cheap, rather than as an error.
+       */
+      const felt = styles.slice(styles.indexOf(".bg-shell {"), styles.indexOf("/* ── the rack:"));
+      check(
+        felt.length > 0 && /\.bg-disc\s*{[^}]*width:\s*100%/.test(felt) && /\.bg-checker\s*{[^}]*padding:\s*0 11%/.test(felt),
+        "the checkers are a FRACTION of the point they stand on, so one number — the width of the pane — sizes every piece on the table"
+      );
+      check(
+        /\.bg-stack .bg-disc \+ \.bg-disc\s*{[^}]*margin-top:\s*-\d+%/.test(felt) &&
+          /\.bg-stack-count\s*{[^}]*top:\s*100%/.test(felt),
+        "…and the overlap and the count badge are fractions too, so a full stack of six fits its felt at every size instead of overhanging the frame"
+      );
+      check(
+        /\.bg-bar\s*{[^}]*grid-row:\s*1 \/ 4/.test(felt) && /\.bg-bar-mine\s*{[^}]*margin-top:\s*auto/.test(felt),
+        "the bar is ONE element running the full height of the field — the opponent's checkers hang off the top of it and the viewer's rise to meet them from the bottom"
+      );
+      check(
+        /\.bg-table\s*{[^}]*grid-template-columns:\s*repeat\(6, minmax\(0, 1fr\)\) var\(--bg-bar-w\) repeat\(6, minmax\(0, 1fr\)\)/.test(felt) &&
+          /\.bg-half\s*{[^}]*grid-template-columns:\s*repeat\(6, minmax\(0, 1fr\)\) var\(--bg-bar-w\) repeat\(6, minmax\(0, 1fr\)\)/.test(felt) &&
+          /\.bg-band\s*{[^}]*grid-template-columns:\s*repeat\(6, minmax\(0, 1fr\)\) var\(--bg-bar-w\) repeat\(6, minmax\(0, 1fr\)\)/.test(felt),
+        "…and the halves and the band are laid out on the table's own thirteen tracks, so a tray lines up with the points above it and the bar never moves off the middle"
+      );
+      check(
+        /\.bg-shell:not\(\.bg-shell-card\)\s*{\s*width:\s*min\(100%,\s*calc\(\(100dvh - \d+px\) \* [\d.]+\)/.test(styles),
+        "the full-size table caps its width against the height of the window: a board you have to scroll to see is not a board"
+      );
+      check(
+        /@media \(max-width: 880px\), \(max-height: 620px\)/.test(styles) &&
+          /\.bg-rack \.bg-status,/.test(styles),
+        "…and a pane too narrow for two columns drops the rack under the board rather than shrinking the felt to a strip"
+      );
     }
   }
 

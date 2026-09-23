@@ -12,13 +12,17 @@ import type { BackgammonView } from "./game-ui";
  *
  * ── A REAL BOARD, DRAWN THE WAY IT SITS ─────────────────────────────────────
  * The layout is a backgammon board seen from above: two rows of twelve points
- * with a band between them, the bar at the middle of that band, and the two
- * bearing-off trays at its ends — yours on the side your 1-point is on, yours
- * being the bottom-right corner. The state's point numbers are mapped into
- * that view by ONE function (`placeOf`); nothing else in this file knows which
- * way round the board is. Narrow screens keep the same two rows of twelve and
- * the same band — the bar simply stops splitting the rows, and the CSS does
- * the re-fitting, never the component.
+ * with a band between them carrying the two bearing-off trays, and the bar
+ * running the FULL height of the field between the two six-point blocks —
+ * yours on the side your 1-point is on, yours being the bottom-right corner.
+ * The bar is drawn once, at table level, rather than per row: each player's
+ * stranded checkers stack from their own end of it (the opponent's off the
+ * top, yours up from the bottom), which is the one piece of state neither
+ * seat can read off a point. The state's point numbers are mapped into that
+ * view by ONE function (`placeOf`); nothing else in this file knows which way
+ * round the board is. Narrow screens keep all thirteen tracks — the bar stops
+ * being wide, it never stops being in the middle — and the CSS does the
+ * re-fitting, never the component.
  *
  * ── THE BOARD NEVER DECIDES WHAT IS LEGAL ───────────────────────────────────
  * `backgammonLegalMoves` is the engine's own function — the same one the
@@ -247,12 +251,13 @@ export function BackgammonBoard({
     let ax: number;
     let ay: number;
     if (lastMove.from === BACKGAMMON_BAR) {
-      ax = (6 - to.column) * 14;
-      ay = to.row === "top" ? 150 : -150;
+      // Out of the bar: sideways to the target's column, and out of the band.
+      ax = (6 - to.column) * 105;
+      ay = to.row === "top" ? 62 : -62;
     } else {
       const from = placeOf(lastMove.from, viewer);
-      ax = (to.column - from.column) * 100;
-      ay = from.row === to.row ? 0 : to.row === "bottom" ? 130 : -130;
+      ax = (to.column - from.column) * 105;
+      ay = from.row === to.row ? 0 : to.row === "bottom" ? 142 : -142;
     }
     return { "--bg-ax": `${ax}%`, "--bg-ay": `${ay}%` } as React.CSSProperties;
   };
@@ -266,8 +271,9 @@ export function BackgammonBoard({
         seat: lastMove.seat,
         at: lastMove.from,
         vars: {
-          "--bg-ax": `${(11 - at.column) * 9 + 40}%`,
-          "--bg-ay": "-200%",
+          // Off the board's outer rail and into the tray on the way.
+          "--bg-ax": `${(11 - at.column) * 105 + 55}%`,
+          "--bg-ay": at.row === "bottom" ? "-78%" : "78%",
         } as React.CSSProperties,
       };
     }
@@ -278,8 +284,9 @@ export function BackgammonBoard({
         seat: lastMove.seat === 0 ? 1 : 0,
         at: lastMove.to,
         vars: {
-          "--bg-ax": `${(6 - at.column) * 13}%`,
-          "--bg-ay": `${at.row === "top" ? 180 : -180}%`,
+          // The victim flies to the bar, which is level with the band.
+          "--bg-ax": `${(6 - at.column) * 105}%`,
+          "--bg-ay": `${at.row === "top" ? 72 : -72}%`,
         } as React.CSSProperties,
       };
     }
@@ -487,11 +494,6 @@ export function BackgammonBoard({
           ))}
           {off > 10 && <em className="bg-off-more">+{off - 10}</em>}
         </div>
-        {!isMine && foeBar > 0 && (
-          <span className="bg-bar-note" data-testid="bg-bar-note" data-seat={seat} data-count={foeBar}>
-            {foeBar} on the bar
-          </span>
-        )}
       </div>
     );
   };
@@ -515,46 +517,70 @@ export function BackgammonBoard({
         <div className="bg-half bg-half-top">{columns("top").map((index) => point(index))}</div>
 
         {/*
-         * The band: the bar at the middle, the bearing-off trays at either end.
-         * A bar checker is a legal SOURCE like any other, so it is picked up
-         * the same way — and the entry targets it paints are the far edge's
-         * points, which is what the engine's own list says.
+         * The band: the two bearing-off trays, with the bar's own track left
+         * empty between them — the bar itself is a table-level child and runs
+         * the full height of the field, which is where a real one sits.
          */}
         <div className="bg-band">
           {tray(foeSeat)}
-          <div
-            className={`bg-bar ${mustEnter ? "bg-bar-live" : ""}`}
-            data-testid="bg-bar"
-            data-seat={me ?? -1}
-            data-count={myBar}
-          >
-            {me !== null && (
-              <button
-                type="button"
-                data-testid="bg-checker"
-                data-index={BACKGAMMON_BAR}
-                data-bar={myBar}
-                data-turn={active === me ? "you" : "them"}
-                aria-label={`The bar — ${myBar} ${myBar === 1 ? "checker" : "checkers"} to enter${
-                  canPick(BACKGAMMON_BAR) ? ", tap to pick one up" : ""
-                }`}
-                aria-pressed={picked === BACKGAMMON_BAR}
-                disabled={!canPick(BACKGAMMON_BAR)}
-                onClick={() => pick(BACKGAMMON_BAR)}
-                className="bg-bar-mine"
-              >
-                {myBar > 0 ? (
-                  <Stack count={myBar} seat={me} selected={picked === BACKGAMMON_BAR} />
-                ) : (
-                  <span className="bg-bar-empty" />
-                )}
-              </button>
-            )}
-          </div>
           {tray(me ?? 0)}
         </div>
 
         <div className="bg-half bg-half-bottom">{columns("bottom").map((index) => point(index))}</div>
+
+        {/*
+         * The bar. Both players' stranded checkers are drawn on it, from their
+         * own end, because it is the one place on the board where a checker is
+         * neither on a point nor off the board. A bar checker is a legal SOURCE
+         * like any other, so the viewer's is picked up the same way — and the
+         * entry targets it paints are the far edge's points, which is what the
+         * engine's own list says. The opponent's is a read, never a control.
+         */}
+        <div
+          className={`bg-bar ${mustEnter ? "bg-bar-live" : ""}`}
+          data-testid="bg-bar"
+          data-seat={me ?? -1}
+          data-count={myBar}
+          // The stacks themselves are decoration (each is aria-hidden), so the
+          // bar states both counts in one sentence: the viewer's is announced
+          // again by its own button, but the opponent's has nowhere else to be.
+          role="group"
+          aria-label={
+            me === null
+              ? undefined
+              : `The bar — ${myBar} of your checkers and ${foeBar} of ${shortName(
+                  playerLabel(playerFor(players, foeSeat), foeSeat)
+                )}'s waiting to enter`
+          }
+        >
+          {me !== null && foeBar > 0 && (
+            <span className="bg-bar-foe">
+              <Stack count={foeBar} seat={foeSeat} />
+            </span>
+          )}
+          {me !== null && (
+            <button
+              type="button"
+              data-testid="bg-checker"
+              data-index={BACKGAMMON_BAR}
+              data-bar={myBar}
+              data-turn={active === me ? "you" : "them"}
+              aria-label={`The bar — ${myBar} ${myBar === 1 ? "checker" : "checkers"} to enter${
+                canPick(BACKGAMMON_BAR) ? ", tap to pick one up" : ""
+              }`}
+              aria-pressed={picked === BACKGAMMON_BAR}
+              disabled={!canPick(BACKGAMMON_BAR)}
+              onClick={() => pick(BACKGAMMON_BAR)}
+              className="bg-bar-mine"
+            >
+              {myBar > 0 ? (
+                <Stack count={myBar} seat={me} selected={picked === BACKGAMMON_BAR} />
+              ) : (
+                <span className="bg-bar-empty" />
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="bg-rack">

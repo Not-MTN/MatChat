@@ -76,7 +76,7 @@ export async function POST(req: NextRequest) {
 
   const parsed = await readBody(req, gameChallengeSchema);
   if (!parsed.ok) return parsed.response;
-  const { opponentId, opponentIds, kind, aiMode, clientKey } = parsed.data;
+  const { opponentId, opponentIds, kind, aiMode, config, clientKey } = parsed.data;
 
   try {
     const created = await createGameChallenge(db, {
@@ -85,11 +85,17 @@ export async function POST(req: NextRequest) {
       opponentIds,
       kind,
       aiMode,
+      config,
       clientKey,
     });
     if (!created.ok) {
       if (created.reason === "self") return badRequest("Cannot challenge yourself");
       if (created.reason === "no-user") return notFound("User");
+      // The engine's configSchema is the judge — its own sentence (the move
+      // route's style) tells the host exactly which setting was refused.
+      if (created.reason === "config") {
+        return badRequest(created.detail ?? "Those settings aren't available for this game.");
+      }
       // The computer exists (fixed user id) but this kind has no bot, or the
       // challenge named no difficulty: 400, because refetching will not grow
       // a brain into a kind.

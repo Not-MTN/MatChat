@@ -39,15 +39,51 @@ export const GAME_STALE_ABANDON_MS = 30 * 24 * 60 * 60 * 1000;
 export const GAME_STATE_VERSION = 1;
 
 /** Games are two-player in the MVP; `game_players.seat` keeps N possible. */
-/** Maximum seats supported by the largest game in the library (Hokm). */
-export const GAME_MAX_PLAYERS = 4;
+/**
+ * Maximum seats playable at one table. It was four while Hokm was the largest
+ * kind; the property-trading roadmap (docs/MONOPOLY_AUDIT.md, phase 0) seats
+ * up to eight, so the bound moved with it. The constant is a CEILING, not a
+ * census — every kind simply uses the prefix of seats its own table needs.
+ */
+export const GAME_MAX_PLAYERS = 8;
 
 /** Two-player games still use seats 0 and 1; Hokm uses all four. */
 
 /* ── Core vocabulary ─────────────────────────────────────────────────────── */
 
 /** An engine's player identity. Routes translate user ids; engines never see one. */
-export type Seat = 0 | 1 | 2 | 3;
+export type Seat = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+/**
+ * How many chairs ONE table of a kind can have. Two shapes:
+ *
+ *  - a fixed count — `seats: 4` (Hokm, UNO): every table of the kind is the
+ *    same size, and a challenge must name exactly `seats - 1` opponents;
+ *  - a host-chosen range — `seats: { min: 2, max: 8 }` (Estates): the host
+ *    sizes the table at challenge time and the engine builds the position for
+ *    the size it was handed (`InitialStateOptions.seats`).
+ *
+ * Both forms normalize through `seatRangeOf` below, so no consumer — the
+ * challenge counter, the party hydrating reader, the pickers — ever branches
+ * on which shape an engine declared.
+ */
+export interface SeatRange {
+  min: number;
+  max: number;
+}
+
+/**
+ * The one answer to "how many tables does this kind seat". Undefined is the
+ * two-player default, a number is a fixed table, a range is a host-sized one.
+ */
+export function seatRangeOf(
+  engine: Pick<AnyGameEngine, "seats"> | null | undefined
+): SeatRange {
+  const seats = engine?.seats;
+  if (typeof seats === "number") return { min: seats, max: seats };
+  if (seats && typeof seats === "object") return seats;
+  return { min: 2, max: 2 };
+}
 
 /**
  * The registry's keys. Adding a game adds one literal here, one engine module,
@@ -66,7 +102,8 @@ export type GameKind =
   | "chess"
   | "uno"
   | "uno2"
-  | "backgammon";
+  | "backgammon"
+  | "estates";
 
 /** Lifecycle of a session. Every arrow is one conditional UPDATE (CAS). */
 export type GameStatus =
@@ -137,6 +174,25 @@ export type ApplyErr = {
 export type ApplyResult<S> = ApplyOk<S> | ApplyErr;
 
 /**
+ * The session facts an engine's `initialState` may be handed besides a seed.
+ *
+ * `config` is the host's game settings (map, mode, house rules) AFTER the
+ * engine's own `configSchema` has parsed them — the same contract as moves,
+ * where the raw body is validated by the engine before the engine ever sees
+ * it. Infrastructure stores the value on the games row (the `config` jsonb
+ * column, the `ai_mode` precedent generalized) so a rematch can inherit it
+ * without the request naming it again.
+ *
+ * `seats` is the actual table size: for an engine whose `seats` is a range,
+ * the queries layer passes the count of filled chairs (challenger + named
+ * opponents) so the opening position is built for the table that exists.
+ */
+export interface InitialStateOptions {
+  config?: unknown;
+  seats?: number;
+}
+
+/**
  * One game's rules, pure and total.
  *
  * Methods are declared with the shorthand form on purpose: TypeScript compares
@@ -170,6 +226,16 @@ export interface GameEngine<S extends StateEnvelope = StateEnvelope, M = unknown
    */
   readonly moveSchema: z.ZodType<M, M>;
   /**
+   * The wire schema for the HOST'S settings (map, mode, house rules) — the
+   * second and only other game input a client may send, at challenge time.
+   * Same contract as `moveSchema`: strict, engine-owned, and the ONLY
+   * validator, so no route or query ever learns what a map is. An engine
+   * without one declares no settings, and the challenge path refuses any
+   * config sent to it — a host who asked for options must never silently get
+   * defaults.
+   */
+  readonly configSchema?: z.ZodTypeAny;
+  /**
    * Growth guard on the serialized state, asserted by the verify harness and
    * checked by the move route before it writes. Bounds are kind knowledge
    * (a full tic-tac-toe is ~150 bytes; a pathological chess game is ~15 KB),
@@ -186,19 +252,37 @@ export interface GameEngine<S extends StateEnvelope = StateEnvelope, M = unknown
    *
    * `seed` is for the kinds that deal: a game with hidden information has to get
    * its randomness from somewhere, and an engine that takes a seed can be handed
-   * one to reproduce a position exactly. The server calls this with no argument,
-   * so the engine mints its own seed and KEEPS IT IN THE STATE — which is what
+   * one to reproduce a position exactly. The server calls this with no seed of
+   * its own, so the engine mints one and KEEPS IT IN THE STATE — which is what
    * makes `moves` replayable over a deal nobody can re-derive.
+   *
+   * `options` carries the two session facts an engine may legitimately need
+   * besides the seed (see InitialStateOptions): the host's VALIDATED config —
+   * parsed by this engine's own `configSchema`, never the raw request body —
+   * and the actual table size for kinds whose seating is a range. Engines
+   * with neither a configSchema nor ranged seating take no notice of it; an
+   * options-ignoring `initialState(seed?)` remains a valid implementation.
    */
-  initialState(seed?: number): S;
+  initialState(seed?: number, options?: InitialStateOptions): S;
   /**
    * How many seats the game fills. Two is the default and stays implicit for
    * the 1v1 kinds; Hokm's four-player table says 4. This is the registry's
    * answer to "how many opponents must a challenge name?" and "how many seats
    * does a view have to hydrate?" — so the queries layer sizes a party without
-   * ever naming a kind.
+   * ever naming a kind. May also be a range (`{ min, max }`) for kinds the
+   * host sizes at challenge time; consumers read it through `seatRangeOf`,
+   * never with `?? 2`.
    */
-  readonly seats?: number;
+  readonly seats?: number | SeatRange;
+  /**
+   * Menu gate for surfaces that OFFER games. Absent means "offer me" — an
+   * engine registers server-complete the phase before its board exists, and
+   * `uiPlayable: false` is how that engine stays challengeable through the
+   * real routes (and testable end-to-end) without showing up as a menu item
+   * that would draw an empty sheet. Board-surfaces render by kind and
+   * register alongside their engine, so a playable kind never sets this.
+   */
+  readonly uiPlayable?: boolean;
   /** Whose turn it is; null once `result` is set. */
   seatOf(state: S): Seat | null;
   /**
@@ -227,6 +311,22 @@ export interface GameEngine<S extends StateEnvelope = StateEnvelope, M = unknown
    * player even by its own server's caller.
    */
   applyMove(state: S, move: M, seat: Seat): ApplyResult<S>;
+  /**
+   * Concede — as the KIND understands it. Absent for almost every kind: the
+   * session layer's default resign ends the game and hands it to the other
+   * side (`sideOf`), which is the right answer for any table of two sides.
+   * An engine declares this when a seat's exit should NOT end the game — the
+   * property-trading resign, where one of up-to-eight players going bankrupt
+   * retires their assets and the table plays on. The returned verdict uses
+   * the usual shape: `finished: false` for "the seat is out, continue", or
+   * `finished: true` with a `winnerSeat` when the exit decided the game (the
+   * classic case: only one player remained). The session layer treats the
+   * continuing form exactly like a move's write — one CAS, fresh state, the
+   * turn re-derived through `seatOf` — and the action is NOT recorded in the
+   * state's move list, for the same reason today's resign is not: replay
+   * covers move-driven games, and a concede is a session-layer event.
+   */
+  concede?(state: S, seat: Seat): ApplyResult<S>;
 }
 
 /**

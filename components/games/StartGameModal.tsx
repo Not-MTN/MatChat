@@ -3,7 +3,7 @@ import React, { useState } from "react";
 import { toast } from "sonner";
 import { Modal } from "@/components/ui/Modal";
 import { userLabel, type ChatSummary } from "@/lib/chat-format";
-import { GAME_KINDS, engineFor, kindIcon, kindLabel } from "@/lib/games";
+import { GAME_KINDS, engineFor, kindIcon, kindLabel, seatRangeOf } from "@/lib/games";
 import { hasBot } from "@/lib/games/ai";
 import {
   BOT_MODES,
@@ -92,12 +92,17 @@ function Body({
 
   /**
    * WHO THIS SHEET CAN CHALLENGE. It is anchored to a direct chat, so it can
-   * name exactly ONE opponent — and a challenge to a game that seats more is a
-   * request the server refuses. That is why the four-seat kinds are not listed
-   * here: a menu item that always fails is worse than an absent one, and the
-   * hub's "New game" sheet, which knows how many people a kind needs, is where
-   * those games start. The list still comes from the registry (`GAME_KINDS`),
-   * so a new 1v1 game appears here without an edit.
+   * name exactly ONE opponent — and a challenge to a game whose table starts
+   * above two seats is a request the server refuses. That is why the four-seat
+   * kinds are not listed here: a menu item that always fails is worse than an
+   * absent one, and the hub's "New game" sheet, which knows how many people a
+   * kind needs, is where those games start. A host-sized table (a RANGE whose
+   * minimum is two, like Estates) IS listed — one opponent is a legal table
+   * for it. The list still comes from the registry (`GAME_KINDS`, normalized
+   * through `seatRangeOf`), honoring the engine's own `uiPlayable` gate (a
+   * kind registered ahead of its board, like Estates, stays off every menu
+   * until its surface ships), so a new 1v1-capable game appears here without
+   * an edit.
    *
    * Against the computer the list narrows further: only kinds with a registered
    * bot, because the bot's "accept" is the deployment itself and a kind it
@@ -106,7 +111,9 @@ function Body({
   const againstBot = isBotUser(opponentId);
   const offered = GAME_KINDS.filter(
     (kind) =>
-      (engineFor(kind)?.seats ?? 2) === 2 && (!againstBot || hasBot(kind))
+      engineFor(kind)!.uiPlayable !== false &&
+      seatRangeOf(engineFor(kind)).min <= 2 &&
+      (!againstBot || hasBot(kind))
   );
 
   const send = (kind: string, mode?: BotMode) => {

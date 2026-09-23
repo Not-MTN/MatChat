@@ -14028,7 +14028,7 @@ async function main() {
     // Constants and budget.
     check(GAME_INVITE_TTL_MS === 7 * 24 * 3600 * 1000, "the invite TTL is 7 days");
     check(GAME_STALE_ABANDON_MS === 30 * 24 * 3600 * 1000, "the stale horizon is 30 days");
-    check(GAME_MAX_PLAYERS === 4 && otherSeat(0) === 1 && otherSeat(1) === 0, "four seats support Hokm while the two-player seat helper remains stable");
+    check(GAME_MAX_PLAYERS === 8 && otherSeat(0) === 1 && otherSeat(1) === 0, "eight seats leave room for the Estates table while the two-player seat helper remains stable");
     check(JSON.stringify(drawn).length <= ticTacToe.maxStateBytes, "the largest legal state fits the engine's byte ceiling — the ceiling catches forgeries and bugs, not play");
   }
 
@@ -16426,7 +16426,7 @@ async function main() {
     );
     check(
       !/kind === "hokm"/.test(read("lib/games/queries.ts")) &&
-        /engine\.seats/.test(read("lib/games/queries.ts")) &&
+        /seatRangeOf\(/.test(read("lib/games/queries.ts")) &&
         /\.redact\(/.test(read("lib/games/queries.ts")),
       "…and the queries layer sizes a party and redacts a state by asking the ENGINE, never by naming a kind"
     );
@@ -17999,7 +17999,7 @@ async function main() {
       );
       const picker = read("components/games/StartGameModal.tsx");
       check(
-        /offered\.map/.test(picker) && /\(engineFor\(kind\)\?\.seats \?\? 2\) === 2/.test(picker),
+        /offered\.map/.test(picker) && /seatRangeOf\(engineFor\(kind\)\)\.min <= 2/.test(picker),
         "the chat sheet lists only the kinds a direct chat can seat — a four-chair kind offered there would always be refused"
       );
       check(
@@ -19032,6 +19032,1561 @@ async function main() {
       check(
         state.result !== null || plies === 120,
         `…and it stops on a verdict or the budget — never on an illegal move${state.result ? ` (result: ${state.result.reason})` : ""}`
+      );
+    }
+  }
+
+  // ══ 64. GAMES PHASE 0 — THE ESTATES WIDENING ═══════════════════════════════
+  // The property-trading roadmap (docs/MONOPOLY_AUDIT.md) opened with three
+  // kind-AGNOSTIC infrastructure extensions, deliberately landed before the
+  // kind itself: seats as a range (tables sized 2–8), per-game host config
+  // (map/mode/rules) on the ai_mode precedent, and an engine-owned concede
+  // hook (a seat's exit that does not end the game). This section pins the
+  // widened seams GENERICALLY — that the eight shipped kinds are byte-for-byte
+  // unaffected is what every section above re-proves. The config ACCEPTANCE
+  // pins (challenge → row → rematch inheritance) arrive with the first kind
+  // that declares a configSchema; today the refusal side is what exists.
+  section("64 · games: phase 0 widening — seat ranges, host config, and the concede hook");
+  {
+    const { seatRangeOf, GAME_KINDS } = await import("../lib/games");
+    const { gameChallengeSchema } = await import("../lib/games/schemas");
+    const { ticTacToe } = await import("../lib/games/tictactoe");
+    const { createGameChallenge, listMyGames, gameViewForUser } = await import("../lib/games/queries");
+
+    /* ── A. seating is a range, and every existing kind normalizes to one ── */
+    {
+      check(
+        seatRangeOf(null).min === 2 && seatRangeOf(null).max === 2,
+        "an unknown engine seats two — the registry's default survives a kind it cannot resolve"
+      );
+      const ttt = (await import("../lib/games")).engineFor("tictactoe");
+      check(
+        seatRangeOf(ttt).min === 2 && seatRangeOf(ttt).max === 2,
+        "a kind that declares nothing seats two — the implicit duel"
+      );
+      const hokm = (await import("../lib/games")).engineFor("hokm");
+      check(
+        seatRangeOf(hokm).min === 4 && seatRangeOf(hokm).max === 4,
+        "a numeric declaration is a range of one — Hokm's table is exactly four"
+      );
+      check(
+        seatRangeOf({ seats: { min: 2, max: 8 } }).max === 8 && seatRangeOf({ seats: { min: 2, max: 8 } }).min === 2,
+        "a host-sized table keeps both ends of its range"
+      );
+      const { engineFor, GAME_MAX_PLAYERS } = await import("../lib/games");
+      check(
+        GAME_KINDS.every((kind) => {
+          const r = seatRangeOf(engineFor(kind));
+          return r.min >= 2 && r.max >= r.min && r.max <= GAME_MAX_PLAYERS;
+        }),
+        "every registered kind resolves a seat range inside [2, GAME_MAX_PLAYERS] with min ≤ max"
+      );
+    }
+
+    /* ── B. the wire cap drifts with the registry ────────────────────────── */
+    {
+      const seven = { opponentIds: Array.from({ length: 7 }, () => crypto.randomUUID()), kind: "estates" };
+      const eight = { opponentIds: [...seven.opponentIds, crypto.randomUUID()], kind: "estates" };
+      check(
+        gameChallengeSchema.safeParse(seven).success === true &&
+          gameChallengeSchema.safeParse(eight).success === false,
+        "opponentIds is capped at the live registry's widest table minus the challenger (Estates' seven today, by derivation, not by a frozen number)"
+      );
+      check(
+        gameChallengeSchema.safeParse({ opponentId: crypto.randomUUID(), kind: "tictactoe", config: { arbitrary: true } }).success === true,
+        "…and the challenge schema ADMITS an opaque config object — judging it is the engine's job, exactly like a move body"
+      );
+    }
+
+    /* ── C. config today: refused, because no shipped kind declares a schema ─ */
+    {
+      const withConfig = await createGameChallenge(db, {
+        challengerId: aliceId,
+        opponentId: bob.id,
+        kind: "tictactoe",
+        config: { mode: "heist" },
+      });
+      check(
+        withConfig.ok === false && withConfig.reason === "config",
+        "config sent to a kind with no configSchema is REFUSED — a host must never silently play rules they did not pick"
+      );
+      const rowsAfter = await db
+        .select({ id: schema.games.id })
+        .from(schema.games)
+        .where(lt(schema.games.createdAt, new Date(Date.now() + 60_000)));
+      check(
+        withConfig.ok === false && rowsAfter.every((r) => r.id !== (withConfig as { view?: { id: string } }).view?.id),
+        "…and the refusal wrote nothing — config is judged before a row exists, like blocking"
+      );
+    }
+
+    /* ── D. the column rides the wire shape everywhere, already ─────────────── */
+    {
+      const plain = await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "tictactoe" });
+      check(
+        plain.ok === true && plain.view.config === null,
+        "a settings-free game carries config: null on its view — present as a shape, empty as a value"
+      );
+      if (plain.ok) {
+        const [row] = await db
+          .select({ config: schema.games.config })
+          .from(schema.games)
+          .where(eq(schema.games.id, plain.view.id))
+          .limit(1);
+        check(
+          row !== undefined && row.config === null,
+          "…and the migration-0042 column is really there — null on a kind with nothing to store"
+        );
+        const summaryRow = (await listMyGames(db, aliceId)).find((g) => g.id === plain.view.id);
+        check(
+          summaryRow !== undefined && summaryRow.config === null,
+          "…and the hub summary exposes the same field column-first, so a lobby chip never needs the state"
+        );
+        const readBack = await gameViewForUser(db, plain.view.id, bob.id);
+        check(
+          readBack !== null && readBack.config === null,
+          "…for the other seat as well — the field is session vocabulary, not host vocabulary"
+        );
+      }
+    }
+
+    /* ── E. backward compatibility, pinned ────────────────────────────────── */
+    {
+      check(
+        JSON.stringify(ticTacToe.initialState()) ===
+          JSON.stringify(ticTacToe.initialState(undefined, { config: { anything: true }, seats: 7 })),
+        "an engine without ranged seating or a configSchema takes no notice of initialState options — old kinds build the same opening as always"
+      );
+      check(
+        (await import("../lib/games")).engineFor("chess")?.concede === undefined &&
+          (await import("../lib/games")).engineFor("hokm")?.concede === undefined,
+        "no shipped kind declares the concede hook — their resign stays the 2-side default §53 and §63 pin"
+      );
+      check(
+        GAME_KINDS.join(",") === "tictactoe,connect4,eightball,hokm,hokm2,chess,uno,uno2,backgammon,estates",
+        "…and the registry now answers ten — the phase-4 estates line landed last, nothing before it moved"
+      );
+    }
+  }
+
+  section("65 · games: estates — the founding map, its decks, and the rules language");
+  {
+    const { ESTATES_MAPS, MAP_IDS, mapFor } = await import("../lib/games/estates/maps");
+    const { estatesMapSchema, estatesCardSchema, validateEstatesMap } = await import("../lib/games/estates/types");
+    const {
+      ESTATES_MODES,
+      ESTATES_MODE_LABEL,
+      ESTATES_MODE_BLURB,
+      ESTATES_MODE_PRESET,
+      estatesConfigSchema,
+      resolveEstatesRules,
+    } = await import("../lib/games/estates/rules");
+    const { GAME_KINDS, engineFor } = await import("../lib/games");
+    const { estates } = await import("../lib/games/estates/engine");
+    type EstatesMapT = import("../lib/games/estates/types").EstatesMap;
+
+    /* ── A. the founding map: forty spaces, eight groups, the corners in their corners ── */
+    {
+      const map = mapFor("classic");
+      check(map !== null, "the classic map resolves by id — the only board the registry holds today");
+      if (map) {
+        check(map.spaces.length === 40, "Founder's Row is a forty-space loop", `${map.spaces.length}`);
+        check(
+          map.spaces[0]!.kind === "go" &&
+            map.spaces[10]!.kind === "jail" &&
+            map.spaces[20]!.kind === "free" &&
+            map.spaces[30]!.kind === "goto-jail",
+          "the four constants hold their corners — Departure 0, the Lockup 10, Fountain Rest 20, the Officer 30"
+        );
+        check(validateEstatesMap(map).length === 0, "the shipped map passes the game-level validator with zero findings");
+        check(estatesMapSchema.safeParse(map).success === true, "…and its format passes the schema");
+        const groups = new Map<string, number>();
+        for (const s of map.spaces) if (s.kind === "property") groups.set(s.group, (groups.get(s.group) ?? 0) + 1);
+        check(
+          groups.size === 8 &&
+            [...groups.keys()].join(",") === "ember,frost,rose,amber,crimson,gold,jade,indigo" &&
+            [...groups.values()].every((n) => n >= 2),
+          "eight color groups in board order, ember to indigo — every one completable, none a singleton"
+        );
+        const props = map.spaces.filter((s) => s.kind === "property");
+        check(
+          props.length === 22 &&
+            map.spaces.filter((s) => s.kind === "rail").length === 4 &&
+            map.spaces.filter((s) => s.kind === "utility").length === 2,
+          "twenty-two deeds, four rails and two utilities — the classic inventory",
+          `${props.length} deeds`
+        );
+        const cityTax = map.spaces[4]!;
+        const harborToll = map.spaces[38]!;
+        check(
+          cityTax.kind === "tax" && cityTax.amount === 200 && harborToll.kind === "tax" && harborToll.amount === 100,
+          "the two levies sit where the loop prices them — City Tax 200 early, Harbor Toll 100 at the gilded end"
+        );
+        const soot = props.find((p) => p.name === "Soot Alley")!;
+        const crown = props.find((p) => p.name === "Crown Crescent")!;
+        check(
+          soot.rent.length === 6 && crown.rent.length === 6 &&
+            soot.rent[0] === 2 && crown.rent[5] === 2000 && soot.houseCost === 50 && crown.houseCost === 200,
+          "the value curve's two ends are the ones authored — Soot Alley opens at 2, Crown Crescent's hotel asks 2000"
+        );
+        check(
+          map.spaces.filter((s) => s.kind === "rail").every((r) => r.kind !== "rail" || r.rent.join(",") === "25,50,100,200"),
+          "all four rails climb the same ladder — 25 to 200 as ownership deepens"
+        );
+        check(
+          map.economy.salary === 200 &&
+            map.economy.startingMoney === 1500 &&
+            map.economy.utilityMultipliers.join(",") === "4,10",
+          "the founding economy: 200 a lap, 1500 in the pocket, utilities at 4× and 10× the roll"
+        );
+      }
+    }
+
+    /* ── B. the decks: two wells of fate, every card a legal sentence in the effect language ── */
+    {
+      const map = mapFor("classic");
+      if (map) {
+        check(
+          map.decks.length === 2 && map.decks.map((d) => d.id).join(",") === "fortune,folk",
+          "the map deals from two decks — Fortune and Townsfolk, named for nobody else's boxes"
+        );
+        check(map.decks.every((d) => d.cards.length === 10), "each deck holds ten cards", map.decks.map((d) => d.cards.length).join(","));
+        const ids = map.decks.flatMap((d) => d.cards.map((c) => c.id));
+        check(new Set(ids).size === ids.length, "every card id is unique across the whole map");
+        check(
+          map.decks.flatMap((d) => d.cards).some((c) => c.effects.some((e) => e.type === "jail-free")),
+          "somewhere in the decks is the Lockup key — the keepable favor"
+        );
+        const texts = map.decks.flatMap((d) => d.cards.map((c) => c.text.toLowerCase()));
+        const borrowed = ["monopoly", "boardwalk", "park place", "go directly", "community chest", "chance", "illinois", "marvin gardens", "b&o", "get out of jail"];
+        check(
+          texts.every((t) => borrowed.every((w) => !t.includes(w))),
+          "no card text borrows the published game's words — the originality rule pinned at the smallest unit"
+        );
+        check(
+          estatesCardSchema.safeParse({ id: "x", text: "weird", effects: [{ type: "money", amount: 1 }], surprise: true }).success === false,
+          "a card with an unknown key is rejected — content cannot smuggle fields past the schema"
+        );
+        check(
+          estatesCardSchema.safeParse({ id: "x", text: "empty", effects: [] }).success === false,
+          "…and a card that does nothing is not a card"
+        );
+      }
+    }
+
+    /* ── C. the registry: a closed set, a guarded lookup, an honest validator ── */
+    {
+      check(MAP_IDS.join(",") === "classic" && Object.keys(ESTATES_MAPS).join(",") === "classic", "one registry, one map — the founding city only, today");
+      check(mapFor("") === null && mapFor(undefined) === null, "an empty or absent id resolves to nothing");
+      check(mapFor("world") === null, "an unknown id resolves to nothing — the engine will never be made to guess");
+      check(mapFor("toString") === null, "…and a prototype name resolves to nothing either — the lookup is guarded");
+
+      const wrongDeck = JSON.parse(JSON.stringify(ESTATES_MAPS.classic)) as EstatesMapT;
+      wrongDeck.spaces = wrongDeck.spaces.map((s, i) => (i === 2 && s.kind === "draw" ? { ...s, deck: "ghosts" } : s));
+      check(
+        validateEstatesMap(wrongDeck).some((p) => p.includes('"ghosts"')),
+        "a draw space pointing at a deck the map does not have is caught and named"
+      );
+      const noDeck = JSON.parse(JSON.stringify(ESTATES_MAPS.classic)) as EstatesMapT;
+      noDeck.decks = [{ id: "d", name: "D", cards: [{ id: "c", text: "x", effects: [{ type: "money", amount: 1 }] }] }];
+      check(
+        validateEstatesMap(noDeck).some((p) => p.includes("deck")),
+        "a map whose draw spaces outlive its decks cannot reach a table"
+      );
+      const neverland = JSON.parse(JSON.stringify(ESTATES_MAPS.classic)) as EstatesMapT;
+      neverland.decks[0]!.cards[0] = { ...neverland.decks[0]!.cards[0]!, effects: [{ type: "move-to", space: "Neverland" }] };
+      check(
+        validateEstatesMap(neverland).some((p) => p.includes("Neverland")),
+        "a card whose destination is not on the board is named by the validator"
+      );
+      const soloGroup = JSON.parse(JSON.stringify(ESTATES_MAPS.classic)) as EstatesMapT;
+      soloGroup.spaces = soloGroup.spaces.filter((s) => !(s.kind === "property" && s.group === "frost"));
+      soloGroup.spaces.splice(6, 0, { kind: "property", name: "Lone Peak", group: "frost", color: "#7fb4d8", price: 100, rent: [6, 30, 90, 270, 400, 550], houseCost: 50 });
+      check(
+        validateEstatesMap(soloGroup).some((p) => p.includes('"frost"')),
+        "a color group reduced to a single deed is called out — a group of one can never complete"
+      );
+    }
+
+    /* ── D. seven modes, seven honest promises — THE MODE RULE machined ── */
+    {
+      check(ESTATES_MODES.join(",") === "classic,quick,speed,duel,ffa,teams2v2,custom", "seven modes in picker order");
+      check(
+        ESTATES_MODES.every((m) => ESTATES_MODE_LABEL[m].length > 0 && ESTATES_MODE_BLURB[m].length > 0),
+        "every mode has display words for the picker — a mode nobody can describe is a mode nobody should pick"
+      );
+      check(
+        ESTATES_MODE_PRESET.speed.speedDie === true &&
+          (["classic", "quick", "duel", "ffa", "teams2v2", "custom"] as const).every((m) => ESTATES_MODE_PRESET[m].speedDie === false),
+        "the speed roll belongs to one mode only — Speed"
+      );
+      check(
+        (["speed", "ffa"] as const).every((m) => ESTATES_MODE_PRESET[m].freeParkingJackpot === true) &&
+          (["classic", "quick", "duel", "teams2v2", "custom"] as const).every((m) => ESTATES_MODE_PRESET[m].freeParkingJackpot === false),
+        "the Fountain Rest jackpot fills in Speed and Free For All, nowhere else"
+      );
+      check(
+        ESTATES_MODE_PRESET.teams2v2.teams === "duos" &&
+          (["classic", "quick", "speed", "duel", "ffa", "custom"] as const).every((m) => ESTATES_MODE_PRESET[m].teams === "none"),
+        "only the partnership table sets team law — team law is not a host knob, it arrives from one mode"
+      );
+      check(
+        ESTATES_MODE_PRESET.quick.goLandingMultiplier === 2 &&
+          ESTATES_MODE_PRESET.classic.goLandingMultiplier === 1 &&
+          ESTATES_MODE_PRESET.duel.startingMoney === 1200 &&
+          ESTATES_MODE_PRESET.speed.startingMoney === 2500 &&
+          ESTATES_MODE_PRESET.classic.startingMoney === undefined,
+        "quick doubles the Departure landing, duel opens a lean purse, speed opens a fat one — and classic leaves the purse to the map"
+      );
+      check(
+        (["quick", "speed", "ffa"] as const).every((m) => ESTATES_MODE_PRESET[m].endOnFirstBankruptcy === true) &&
+          (["classic", "duel", "teams2v2", "custom"] as const).every((m) => ESTATES_MODE_PRESET[m].endOnFirstBankruptcy === false),
+        "the marathon is classic, duel and teams — the fast modes settle on first elimination, and no preset forgot which it is"
+      );
+      const presetOf = (m: string) => ESTATES_MODE_PRESET[m as (typeof ESTATES_MODES)[number]];
+      check(
+        (["quick", "speed", "duel", "ffa", "teams2v2"] as const).every(
+          (m) => JSON.stringify(presetOf(m)) !== JSON.stringify(ESTATES_MODE_PRESET.classic)
+        ),
+        "every preset differs from classic in fact — no superficial mode buttons, checked not promised"
+      );
+      check(
+        JSON.stringify(ESTATES_MODE_PRESET.custom) === JSON.stringify(ESTATES_MODE_PRESET.classic),
+        "…and custom starts exactly at classic, so its overrides are the whole story"
+      );
+    }
+
+    /* ── E. config: strict at the door, honest at the table ── */
+    {
+      const map = mapFor("classic")!;
+      const bare = estatesConfigSchema.safeParse({ mapId: "classic" });
+      check(
+        bare.success === true && bare.data.mode === "classic" && bare.data.rules === undefined,
+        "a host who names only the map plays classic — the mode default speaks"
+      );
+      check(estatesConfigSchema.safeParse({ mapId: "classic", mode: "warp" }).success === false, "a mode that does not exist is not a config");
+      check(estatesConfigSchema.safeParse({ mapId: "classic", flavor: "spicy" }).success === false, "unknown keys are refused at the door — strict, like a move body");
+      const ghost = estatesConfigSchema.safeParse({ mapId: "elburz" });
+      check(
+        ghost.success === false && ghost.error.issues.some((i) => i.path.join(".") === "mapId"),
+        "an unknown map is refused BY NAME at the door — nobody's table ever loads a board that does not exist"
+      );
+      check(
+        estatesConfigSchema.safeParse({ mapId: "classic", rules: { jailTurns: 0 } }).success === false &&
+          estatesConfigSchema.safeParse({ mapId: "classic", rules: { jailTurns: 6 } }).success === false,
+        "a Lockup term outside one-to-five is not a house rule, it is an error"
+      );
+      check(
+        estatesConfigSchema.safeParse({ mapId: "classic", rules: { startingMoney: 499 } }).success === false &&
+          estatesConfigSchema.safeParse({ mapId: "classic", rules: { startingMoney: 5001 } }).success === false,
+        "…and the purse override respects the game's bounds — 500 to 5000, else the map's word"
+      );
+
+      const law = resolveEstatesRules({ mapId: "classic", mode: "classic" }, map);
+      const expected =
+        '{"auctions":true,"mortgages":true,"evenBuild":true,"jailTurns":3,"jailFine":50,"freeParkingJackpot":false,"goLandingMultiplier":1,"speedDie":false,"startingMoney":1500,"endOnFirstBankruptcy":false,"teams":"none"}';
+      check(
+        JSON.stringify(law) === expected,
+        "pure classic resolves to exactly the classic law — the whole flat answer, nothing hidden",
+        JSON.stringify(law)
+      );
+      const oneKnob = resolveEstatesRules({ mapId: "classic", mode: "classic", rules: { jailFine: 75 } }, map);
+      const diffs = (Object.keys(law) as Array<keyof typeof law>).filter(
+        (k) => JSON.stringify(law[k]) !== JSON.stringify(oneKnob[k])
+      );
+      check(
+        diffs.join(",") === "jailFine" && oneKnob.jailFine === 75,
+        "one override moves exactly one flag — preset folding never silently rebalances the rest",
+        diffs.join(",")
+      );
+      check(
+        resolveEstatesRules({ mapId: "classic", mode: "ffa" }, map).startingMoney === 1500 &&
+          resolveEstatesRules({ mapId: "classic", mode: "speed" }, map).startingMoney === 2500,
+        "when a mode leaves the purse to the map it is the map's; when it sets one, that one rules"
+      );
+      check(
+        resolveEstatesRules({ mapId: "classic", mode: "teams2v2" }, map).teams === "duos",
+        "the partnership law arrives from the mode — a host override cannot invent teams"
+      );
+    }
+
+    /* ── F. on the registry, but not yet on a menu (the Phase-4 registration pins) ── */
+    {
+      check(
+        engineFor("estates") === estates,
+        "the registry answers for estates as itself — the tenth kind, resolved by name like the nine before it"
+      );
+      check(
+        GAME_KINDS.join(",") === "tictactoe,connect4,eightball,hokm,hokm2,chess,uno,uno2,backgammon,estates",
+        "…and it lands at the END of the menu order — the nine kinds before it never moved"
+      );
+      check(
+        estates.uiPlayable === false,
+        "MENUS MUST NOT OFFER IT YET — registered ahead of its board, the engine keeps its uiPlayable false until the board phase flips this pin"
+      );
+    }
+  }
+
+  section("66 · games: estates phase 2 — the engine core: turns, money, deeds, auctions, bankruptcy");
+  {
+    const {
+      estates,
+      estatesLegalMoves,
+      estatesDice,
+      estatesNetWorth,
+      estatesRentDue,
+      estatesPay,
+      ESTATES_MAX_STATE_BYTES,
+      ESTATES_LOG_RING,
+    } = await import("../lib/games/estates/engine");
+    const { estatesConfigSchema } = await import("../lib/games/estates/rules");
+    const { mapFor } = await import("../lib/games/estates/maps");
+    const { GAME_KINDS, ENGINES, engineFor } = await import("../lib/games");
+    const { GAME_STATE_VERSION } = await import("../lib/games/types");
+    const { BOT_USER_ID } = await import("../lib/games/bot");
+    const { createGameChallenge, respondToGame, applyGameMove, resignGame, rematchGame } = await import("../lib/games/queries");
+    type EstatesStateT = import("../lib/games/estates/engine").EstatesState;
+    type EstatesMoveT = import("../lib/games/estates/engine").EstatesMove;
+    type SeatT = import("../lib/games/types").Seat;
+
+    const seatN = (n: number) => n as unknown as SeatT;
+    const classicCfg = { mapId: "classic", mode: "classic" };
+    const mk = (seed: number, config: unknown = classicCfg, seats = 2) =>
+      estates.initialState(seed, { config: config as never, seats });
+    const withPlayer = (s: EstatesStateT, seat: number, patch: Record<string, unknown>) =>
+      ({ ...s, players: s.players.map((p, i) => (i === seat ? { ...p, ...patch } : p)) }) as EstatesStateT;
+    const withDeed = (s: EstatesStateT, space: number, patch: Record<string, unknown>) =>
+      ({ ...s, deeds: s.deeds.map((d, i) => (i === space && d ? { ...d, ...patch } : d)) }) as EstatesStateT;
+    /** Will the NEXT cast of `seat` pass Departure? (Salary goes into cash-exact pins.) */
+    const willCross = (s: EstatesStateT, seat: number) => {
+      const dice = estatesDice(s.seed!, s.rolls, s.rules.speedDie ? 3 : 2);
+      const dest = (s.players[seat]!.position + dice.reduce((a, b) => a + b, 0)) % 40;
+      return dest !== 0 && s.players[seat]!.position + dice.reduce((a, b) => a + b, 0) >= 40;
+    };
+    /** Place `seat` so the NEXT cast lands them exactly on `target`. */
+    const aimAt = (s: EstatesStateT, seat: number, target: number) => {
+      const dice = estatesDice(s.seed!, s.rolls, s.rules.speedDie ? 3 : 2);
+      const from = (target - dice.reduce((a, b) => a + b, 0) + 400) % 40;
+      return withPlayer(s, seat, { position: from });
+    };
+    /** The earliest seed whose first cast satisfies a predicate — deterministic fixture dice. */
+    const findSeed = (pred: (dice: number[]) => boolean, count: 2 | 3 = 2) => {
+      for (let seed = 1; seed < 60000; seed++) if (pred(estatesDice(seed, 0, count))) return seed;
+      throw new Error("no seed satisfies the fixture predicate");
+    };
+    const classicMap = mapFor("classic")!;
+    const idx = (name: string) => classicMap.spaces.findIndex((s) => "name" in s && s.name === name);
+    const SOOT = idx("Soot Alley");
+    const CITY_TAX = idx("City Tax");
+    const TRAM = idx("Tram Loop");
+    const ICE = idx("Icehouse Lane");
+    const POWER = idx("Power Grid");
+    const REST = idx("Fountain Rest");
+    const OFFICER = idx("The Officer");
+    const LOCKUP = idx("The Lockup");
+    const apply = (s: EstatesStateT, move: EstatesMoveT, seat: SeatT) => estates.applyMove(s, move, seat);
+    const stateOf = (r: ReturnType<typeof apply>) => {
+      if (!r.ok) throw new Error(`fixture move refused: ${r.reason}`);
+      return r.state;
+    };
+
+    /* ── A. the engine's shape, without a registry seat ── */
+    {
+      check((estates.kind as string) === "estates" && estates.label === "MatChat Estates" && estates.icon.length > 0, "the engine answers for the estates vocabulary with its own name and face");
+      check(
+        JSON.stringify(estates.seats) === JSON.stringify({ min: 2, max: 8 }),
+        "the host sizes the table between two and eight — the phase-0 ranged seating, used for the first time"
+      );
+      check(
+        estates.configSchema === estatesConfigSchema,
+        "the engine's config door IS the phase-1 vocabulary door — one schema, no second validator"
+      );
+      check(
+        ESTATES_MAX_STATE_BYTES <= 128 * 1024,
+        "the state's growth guard sits under the audit's 128 KB whole-row budget",
+        `${ESTATES_MAX_STATE_BYTES}`
+      );
+      check(
+        estates.moveSchema.safeParse({ action: "roll", cheat: 1 }).success === false &&
+          estates.moveSchema.safeParse({ action: "warp" }).success === false &&
+          estates.moveSchema.safeParse({ action: "bid" }).success === false &&
+          estates.moveSchema.safeParse({ action: "bid", amount: 1.5 }).success === false &&
+          estates.moveSchema.safeParse({ action: "bid", amount: 0 }).success === false,
+        "the move door is strict: unknown keys, unknown verbs, missing or fractional bids all refused"
+      );
+      check(
+        engineFor("estates") === estates,
+        "…and the registry resolves the kind by name — phase 4 flipped this pin with one literal and one registry line"
+      );
+      const d2 = estatesDice(42, 0, 2);
+      check(
+        d2.length === 2 && d2.every((d) => d >= 1 && d <= 6) &&
+          JSON.stringify(estatesDice(42, 0, 2)) === JSON.stringify(d2) &&
+          estatesDice(42, 7, 3).length === 3,
+        "one seed, one cast, forever: same (seed, roll) always re-rolls identically"
+      );
+    }
+
+    /* ── B. the opening position ── */
+    {
+      const open = mk(7);
+      check(
+        open.v === GAME_STATE_VERSION && open.result === null && open.turn === 0 && open.phase.t === "decide" &&
+          open.players.length === 2 && open.deeds.length === classicMap.spaces.length &&
+          open.players.every((p) => p.cash === 1500 && p.position === 0 && !p.inJail && !p.eliminated) &&
+          open.deeds[0] === null && open.deeds[SOOT]?.owner === null && open.moves.length === 0 &&
+          open.log.length === 1 && open.log[0]!.kind === "start",
+        "a fresh table: two purses of 1500 at Departure, the deeds aligned with the board and all with the bank, seat 0 to open, one log line"
+      );
+      const five = mk(7, classicCfg, 5);
+      check(five.players.length === 5 && five.seats === 5, "the host's table size is the state's player array — no phantom chairs");
+      check(
+        JSON.stringify(mk(7)) === JSON.stringify(mk(7)) && JSON.stringify(mk(7)) !== JSON.stringify(mk(8)),
+        "a seed is an identity: same seed, same opening; another seed, another stream"
+      );
+      check(
+        mk(7, { mapId: "classic", mode: "custom", rules: { startingMoney: 2100 } }).players.every((p) => p.cash === 2100),
+        "a host purse override lands in every purse"
+      );
+      const throwsCleanly = (f: () => unknown) => {
+        try { f(); return false; } catch { return true; }
+      };
+      check(
+        throwsCleanly(() => mk(1, { mapId: "classic", mode: "duel" }, 3)) &&
+          throwsCleanly(() => mk(1, { mapId: "classic", mode: "ffa" }, 2)) &&
+          throwsCleanly(() => mk(1, { mapId: "classic", mode: "teams2v2" }, 5)) &&
+          !throwsCleanly(() => mk(1, { mapId: "classic", mode: "teams2v2" }, 4)),
+        "mode/seat coherence is the engine's door: the duel seats two, the brawl wants three-plus, partnerships pair an even table — and an even four is let in"
+      );
+      check(
+        throwsCleanly(() => estates.initialState(1, { config: { mapId: "classic", mode: "classic", sneaky: true } as never, seats: 2 })),
+        "initialState re-parses the config itself — a caller that skipped the door meets the door"
+      );
+    }
+
+    /* ── C. turns, the cast, and the Lockup ── */
+    {
+      // One roll, one unowned landing: the BUY/PASS offer.
+      let s = mk(11);
+      s = aimAt(s, 0, SOOT);
+      const salaryThere = willCross(s, 0) ? 200 : 0;
+      const rolled = apply(s, { action: "roll" }, seatN(0));
+      check(
+        rolled.ok && rolled.state.players[0]!.position === SOOT && rolled.state.phase.t === "offer",
+        "landing on unowned Soot Alley stops time for the buy-or-pass question",
+        JSON.stringify(rolled.ok ? rolled.state.phase : rolled.reason)
+      );
+      if (rolled.ok) {
+        const hints = estatesLegalMoves(rolled.state);
+        check(
+          hints.actor === 0 && hints.actions.join(",") === "buy,pass",
+          "the offer's honest buttons: buy, or pass — the engine and the hints cannot disagree"
+        );
+        const bought = apply(rolled.state, { action: "buy" }, seatN(0));
+        check(
+          bought.ok && bought.state.deeds[SOOT]!.owner === 0 &&
+            bought.state.players[0]!.cash === 1500 + salaryThere - 60 &&
+            bought.state.phase.t === "end",
+          "buying pays the listed price and takes the deed, then the turn's work is done"
+        );
+        if (bought.ok) {
+          const ended = apply(bought.state, { action: "end" }, seatN(0));
+          check(ended.ok && ended.state.turn === 1 && ended.state.phase.t === "decide", "the hand-off: seat 1 decides next");
+          const rolledFor1 = ended.ok ? apply(ended.state, { action: "roll" }, seatN(0)) : null;
+          check(rolledFor1 !== null && !rolledFor1.ok && rolledFor1.reason === "not-your-turn", "…and seat 0 cannot roll out of turn");
+        }
+      }
+
+      // Departure pays on the way past (seed chosen so the cast guarantees it).
+      const crossSeed = findSeed((d) => d[0]! + d[1]! >= 6);
+      const cross = aimAt(mk(crossSeed), 0, CITY_TAX);
+      check(
+        willCross(cross, 0),
+        "fixture integrity: the aimed cast really does cross Departure",
+        `from ${cross.players[0]!.position}`
+      );
+      const crossed = apply(cross, { action: "roll" }, seatN(0));
+      check(
+        crossed.ok && crossed.state.players[0]!.cash === 1500 &&
+          crossed.state.log.some((e) => e.kind === "salary" && e.amount === 200) &&
+          crossed.state.log.some((e) => e.kind === "tax" && e.amount === 200),
+        "crossing pays the salary, the City Tax takes it right back — both in the log, named"
+      );
+
+      // Landing exactly on Departure: single salary in classic, double in Quick.
+      const landedClassic = apply(aimAt(mk(13), 0, 0), { action: "roll" }, seatN(0));
+      check(
+        landedClassic.ok && landedClassic.state.players[0]!.cash === 1500 + 200,
+        "landing exactly on Departure is a classic landing — one salary, not two",
+        `${landedClassic.ok ? landedClassic.state.players[0]!.cash : landedClassic.reason}`
+      );
+      const quickBase = mk(findSeed((d) => d[0] !== d[1]), { mapId: "classic", mode: "quick" });
+      const quickPurse = quickBase.players[0]!.cash;
+      const landedQuick = apply(aimAt(quickBase, 0, 0), { action: "roll" }, seatN(0));
+      check(
+        landedQuick.ok && landedQuick.state.players[0]!.cash === quickPurse + 400 && landedQuick.state.phase.t === "end",
+        "…and in Quick the same landing is doubled — the table can feel the mode in its purse"
+      );
+
+      // Doubles buy another cast; the third buys a cell.
+      const doubleSeed = findSeed((d) => d[0] === d[1]);
+      const afterDouble = apply(aimAt(mk(doubleSeed), 0, ICE), { action: "roll" }, seatN(0));
+      check(
+        afterDouble.ok && afterDouble.state.phase.t === "offer" &&
+          (afterDouble.state.phase as { extra?: boolean }).extra === true,
+        "an unowned landing on a double keeps the extra cast in escrow inside the offer"
+      );
+      if (afterDouble.ok && afterDouble.state.phase.t === "offer") {
+        const bought = apply(afterDouble.state, { action: "buy" }, seatN(0));
+        check(
+          bought.ok && bought.state.phase.t === "decide" && bought.state.turn === 0 && bought.state.doubles === 1,
+          "the double's promise survives the purchase: the same seat decides again"
+        );
+      }
+      const thirdRoll = apply({ ...aimAt(mk(doubleSeed), 0, ICE), doubles: 2 }, { action: "roll" }, seatN(0));
+      check(
+        thirdRoll.ok && thirdRoll.state.players[0]!.inJail === true && thirdRoll.state.players[0]!.position === LOCKUP &&
+          thirdRoll.state.phase.t === "end",
+        "three doubles in a row never finishes moving: straight to the Lockup, no landing, no rent",
+        JSON.stringify(thirdRoll.ok ? { phase: thirdRoll.state.phase } : thirdRoll.reason)
+      );
+
+      // The Officer corner does the same thing the third double does.
+      const officered = apply(aimAt(mk(5), 0, OFFICER), { action: "roll" }, seatN(0));
+      check(
+        officered.ok && officered.state.players[0]!.inJail === true && officered.state.players[0]!.position === LOCKUP,
+        "the Officer escorts you to the Lockup the moment he is stepped over"
+      );
+
+      // Inside: failed doubles count, then the fine is mandatory, and paying out is a real choice.
+      const jailRoll = (jailTurns?: number) =>
+        withPlayer(
+          mk(findSeed((d) => d[0] !== d[1]), jailTurns === undefined ? classicCfg : { mapId: "classic", mode: "custom", rules: { jailTurns } }),
+          0,
+          { inJail: true, position: LOCKUP }
+        );
+      const failed = apply(jailRoll(), { action: "roll" }, seatN(0));
+      check(
+        failed.ok && failed.state.players[0]!.inJail === true && failed.state.players[0]!.jailAttempts === 1 &&
+          failed.state.phase.t === "end" && failed.state.players[0]!.cash === 1500,
+        "a failed doubles gamble costs nothing but a turn spent inside"
+      );
+      const lastChanceState = jailRoll(1);
+      const lastChance = apply(lastChanceState, { action: "roll" }, seatN(0));
+      const lastSteps = (lastChanceState: EstatesStateT) => estatesDice(lastChanceState.seed!, 0, 2);
+      check(
+        lastChance.ok && lastChance.state.players[0]!.inJail === false &&
+          lastChance.state.players[0]!.position === (LOCKUP + lastSteps(lastChanceState).reduce((a, b) => a + b, 0)) % 40 &&
+          lastChance.state.log.some((e) => e.kind === "fine" && e.amount === 50),
+        "out of gambles, the fine is mandatory and the same cast still carries you out",
+        ""
+      );
+      const inside = jailRoll();
+      const hintInside = estatesLegalMoves(inside);
+      check(
+        hintInside.actions.includes("roll") && hintInside.actions.includes("pay-fine") && !hintInside.actions.includes("use-key"),
+        "inside the Lockup the honest buttons are: gamble, pay your way out — the key's button only exists with a key"
+      );
+      const freed = apply(inside, { action: "pay-fine" }, seatN(0));
+      check(
+        freed.ok && freed.state.players[0]!.inJail === false && freed.state.players[0]!.cash === 1450 &&
+          freed.state.phase.t === "decide",
+        "the fine buys the door open, and the turn then rolls as normal"
+      );
+      const noKey = apply(inside, { action: "use-key" }, seatN(0));
+      check(!noKey.ok && noKey.reason === "invalid-move", "a key you do not hold is an invalid move, not a free wish");
+      const keyed = apply(withPlayer(inside, 0, { jailFreeCards: 1 }), { action: "use-key" }, seatN(0));
+      check(
+        keyed.ok && keyed.state.players[0]!.jailFreeCards === 0 && keyed.state.players[0]!.inJail === false,
+        "the keepable key spends once and frees you — its slot exists, waiting for phase 3's cards"
+      );
+
+      // The speed roll: three dice, a TRIPLET is the extra, a mere pair is not.
+      const speedCfg = { mapId: "classic", mode: "custom", rules: { speedDie: true } };
+      const tripletSeed = findSeed((d) => d[0] === d[1] && d[1] === d[2], 3);
+      const tripped = apply(aimAt(mk(tripletSeed, speedCfg), 0, ICE), { action: "roll" }, seatN(0));
+      check(
+        tripped.ok && tripped.state.phase.t !== "end" && tripped.state.doubles === 1 && tripped.state.lastRoll!.length === 3,
+        "the speed roll lands three dice on the felt, and a triplet buys the extra cast"
+      );
+      const pairOnlySeed = findSeed((d) => d[0] === d[1] && d[1] !== d[2], 3);
+      const pairOnly = apply({ ...aimAt(mk(pairOnlySeed, speedCfg), 0, ICE), doubles: 2 }, { action: "roll" }, seatN(0));
+      check(
+        pairOnly.ok && pairOnly.state.players[0]!.inJail === false && pairOnly.state.doubles === 0,
+        "…but under the speed roll a pair is only a pair — two matching dice do not count toward the third-double Lockup"
+      );
+    }
+
+    /* ── D. declined deeds and the auction ── */
+    {
+      const first = aimAt(mk(11), 0, SOOT);
+      const salaryD = willCross(first, 0) ? 200 : 0;
+      const landing = apply(first, { action: "roll" }, seatN(0));
+      const passed = apply(stateOf(landing), { action: "pass" }, seatN(0));
+      check(
+        passed.ok && passed.state.phase.t === "auction" &&
+          (passed.state.phase as { bidders: number[] }).bidders.join(",") === "0,1",
+        "passing the deed opens the auction at a table whose rules demand one — every live seat is a bidder"
+      );
+      if (passed.ok && passed.state.phase.t === "auction") {
+        check(estates.seatOf(passed.state) === 0, "the auction walks the bidders in table order, decliner first");
+        const cheap = apply(passed.state, { action: "bid", amount: 40 }, seatN(0));
+        check(
+          cheap.ok && cheap.state.phase.t === "auction" && estates.seatOf(cheap.state) === 1,
+          "a legal bid moves the gavel to the next paddle"
+        );
+        const lower = apply(stateOf(cheap), { action: "bid", amount: 30 }, seatN(1));
+        check(!lower.ok && lower.reason === "invalid-move", "…and a bid that does not beat the standing one is not a bid");
+        const broke = apply(stateOf(cheap), { action: "bid", amount: 99999 }, seatN(1));
+        check(!broke.ok && broke.reason === "invalid-move", "…and a bid beyond the bidder's purse is refused, not honored");
+        const folded = apply(stateOf(cheap), { action: "fold" }, seatN(1));
+        check(
+          folded.ok && folded.state.deeds[SOOT]!.owner === 0 &&
+            folded.state.players[0]!.cash === 1500 + salaryD - 40 &&
+            folded.state.phase.t === "end" &&
+            folded.state.log.some((e) => e.kind === "auction-sold" && e.amount === 40),
+          "the last bidder pays THEIR 40, not the listed 60 — the gavel, the cash, the deed, the log"
+        );
+      }
+      // Everyone folds: the deed rests with the bank, the turn resumes.
+      const pass2 = apply(stateOf(apply(aimAt(mk(23), 0, TRAM), { action: "roll" }, seatN(0))), { action: "pass" }, seatN(0));
+      const fold0 = apply(stateOf(pass2), { action: "fold" }, seatN(0));
+      check(
+        fold0.ok && fold0.state.phase.t === "auction" && estates.seatOf(fold0.state) === 1,
+        "one folder walks the gavel on to the next bidder — a lone paddle is not crowned mid-walk"
+      );
+      const fold1 = apply(stateOf(fold0), { action: "fold" }, seatN(1));
+      check(
+        fold1.ok && fold1.state.deeds[TRAM]!.owner === null && fold1.state.phase.t === "end" &&
+          fold1.state.log.some((e) => e.kind === "auction-dead"),
+        "when every paddle stays down the Tram stays with the bank, and the table moves on"
+      );
+      // The auction's standing bid survives its bidder leaving mid-gavel (engine doc rule): not here.
+      // No-auction tables: a declined deed simply falls back.
+      const noAuction = apply(
+        stateOf(apply(aimAt(mk(11, { mapId: "classic", mode: "custom", rules: { auctions: false } }), 0, SOOT), { action: "roll" }, seatN(0))),
+        { action: "pass" },
+        seatN(0)
+      );
+      check(
+        noAuction.ok && noAuction.state.deeds[SOOT]!.owner === null && noAuction.state.phase.t === "end",
+        "with auctions OFF the pass is the whole story — the flag is felt in the log, not only in a setting"
+      );
+      // The offer knows your purse. (Sapphire Quay: late in the loop, so no
+      // Departure crossing sneaks salary into the fixture purse.)
+      const poorLanding = apply(withPlayer(aimAt(mk(11), 0, idx("Sapphire Quay")), 0, { cash: 10 }), { action: "roll" }, seatN(0));
+      check(
+        poorLanding.ok && estatesLegalMoves(poorLanding.state).actions.join(",") === "pass",
+        "a purse that cannot meet the price is not offered the button — buy is hinted gone, pass remains"
+      );
+      const poorBuy = apply(stateOf(poorLanding), { action: "buy" }, seatN(0));
+      check(!poorBuy.ok && poorBuy.reason === "invalid-move", "…and buying it anyway is refused at the door, not charged into debt");
+    }
+
+    /* ── E. rent, taxes and the pot ── */
+    {
+      const base = mk(1);
+      const ownedIce = withDeed(base, ICE, { owner: 1 });
+      const fullFrost = withDeed(withDeed(ownedIce, idx("Frostmere Road"), { owner: 1 }), idx("Glacier Steps"), { owner: 1 });
+      check(
+        estatesRentDue(ownedIce, ICE, 10) === 6 && estatesRentDue(fullFrost, ICE, 10) === 12,
+        "the ladder's first rung is 6 — and completing Frost doubles it, the whole early-game bargain in arithmetic"
+      );
+      check(
+        estatesRentDue(withDeed(ownedIce, ICE, { owner: 1, mortgaged: true }), ICE, 10) === 0,
+        "a mortgaged deed is quiet land — the rule reads the lien even before phase 3 can write one"
+      );
+      const oneRail = withDeed(base, TRAM, { owner: 1 });
+      const twoRails = withDeed(oneRail, idx("Harbor Ferry"), { owner: 1 });
+      check(
+        estatesRentDue(oneRail, TRAM, 10) === 25 && estatesRentDue(twoRails, TRAM, 10) === 50,
+        "rails price by the owner's empire — 25 for one, 50 for two"
+      );
+      const oneUtil = withDeed(base, POWER, { owner: 1 });
+      const bothUtils = withDeed(oneUtil, idx("Waterworks"), { owner: 1 });
+      check(
+        estatesRentDue(oneUtil, POWER, 7) === 28 && estatesRentDue(bothUtils, POWER, 7) === 70,
+        "utilities price by the cast — 4× for one, 10× for the pair"
+      );
+      check(
+        estatesNetWorth(withDeed(withPlayer(base, 0, { cash: 100 }), SOOT, { owner: 0 }), seatN(0)) === 160,
+        "net worth is purse plus deeds, the number the rankings and the short endings read"
+      );
+      // In-game rent: the landlord's purse grows by exactly the ladder's word.
+      const rentState = aimAt(withDeed(mk(11), ICE, { owner: 1 }), 0, ICE);
+      const salaryE = willCross(rentState, 0) ? 200 : 0;
+      const rented = apply(rentState, { action: "roll" }, seatN(0));
+      check(
+        rented.ok && rented.state.players[0]!.cash === 1500 + salaryE - 6 &&
+          rented.state.players[1]!.cash === 1500 + 6 &&
+          rented.state.log.some((e) => e.kind === "rent" && e.amount === 6),
+        "rent moves the exact ladder amount between the two purses and says so in the log"
+      );
+      // The pot: only the jackpot tables fill it, and the Fountain collects it.
+      const taxClassicState = aimAt(mk(3), 0, CITY_TAX);
+      const salaryTax = willCross(taxClassicState, 0) ? 200 : 0;
+      const taxClassic = apply(taxClassicState, { action: "roll" }, seatN(0));
+      check(
+        taxClassic.ok && taxClassic.state.pot === 0 &&
+          taxClassic.state.players[0]!.cash === 1500 + salaryTax - 200,
+        "on a classic table the City Tax is just gone — no pot, per the founding rules"
+      );
+      const jackpotCfg = { mapId: "classic", mode: "custom", rules: { freeParkingJackpot: true } };
+      const taxed = apply(aimAt(mk(3, jackpotCfg), 0, CITY_TAX), { action: "roll" }, seatN(0));
+      check(
+        taxed.ok && taxed.state.pot === 200,
+        "on a jackpot table the levy goes to the Fountain instead of the void"
+      );
+      const potReady = { ...aimAt(withPlayer({ ...mk(7, jackpotCfg), pot: 240 }, 1, { cash: 500 }), 1, REST), turn: seatN(1) } as EstatesStateT;
+      const rested = apply(potReady, { action: "roll" }, seatN(1));
+      check(
+        rested.ok && rested.state.players[1]!.cash === 740 && rested.state.pot === 0 &&
+          rested.state.log.some((e) => e.kind === "jackpot" && e.amount === 240),
+        "…and whoever rests there next takes the pot, all of it, logged"
+      );
+      // The wells SPEAK: a draw spends the card that sat on top, logs it by
+      // name, and its effect happens. (The gently-random card variety lives in
+      // §67; here the fixture pins the mechanism itself.)
+      const drawWell = mk(29);
+      const drawIndex = drawWell.deeds.findIndex((d, i) => d === null && classicMap.spaces[i]!.kind === "draw");
+      const deckId = (classicMap.spaces[drawIndex]! as { deck: string }).deck;
+      const deckDef = classicMap.decks.find((d) => d.id === deckId)!;
+      const pileBefore = drawWell.decks[deckId]!;
+      const siblingId = classicMap.decks.find((d) => d.id !== deckId)!.id;
+      check(
+        new Set(pileBefore.order).size === deckDef.cards.length &&
+          pileBefore.order.every((x) => x >= 0 && x < deckDef.cards.length) && pileBefore.reshuffles === 0,
+        "a fresh pile is a seeded permutation of the whole deck, no repeats, no reshuffles"
+      );
+      const topCard = deckDef.cards[pileBefore.order[0]!]!;
+      const drawer = apply(aimAt(drawWell, 0, drawIndex), { action: "roll" }, seatN(0));
+      const cardLine = drawer.ok ? drawer.state.log.find((e) => e.kind === "card") : undefined;
+      check(
+        drawer.ok && !!cardLine && cardLine.card === topCard.id && cardLine.deck === deckId,
+        "the draw spends exactly the card that sat on top — and says its name in the log, by pile"
+      );
+      check(
+        drawer.ok && drawer.state.decks[deckId]!.order.length === pileBefore.order.length - 1 &&
+          drawer.state.decks[siblingId]!.order.length === drawWell.decks[siblingId]!.order.length,
+        "the pile is one card shorter; the sibling well never flinches"
+      );
+      check(
+        drawer.ok && JSON.stringify(drawer.state.decks) !== JSON.stringify(drawWell.decks),
+        "the deck records advance with the draw — deterministically, from the seed",
+        ""
+      );
+    }
+
+    /* ── F. bankruptcy, endings and sides ── */
+    {
+      const rich = withPlayer(withDeed(mk(9, classicCfg, 3), idx("Petal Court"), { owner: 2, houses: 3 }), 2, { cash: 10 });
+      const paid = estatesPay(rich, seatN(2), 500, seatN(1));
+      check(
+        paid.players[2]!.eliminated === true && paid.players[2]!.cash === 0 &&
+          paid.players[1]!.cash === 1510 &&
+          paid.deeds[idx("Petal Court")]!.owner === 1 && paid.deeds[idx("Petal Court")]!.houses === 0 &&
+          paid.fell.join(",") === "2" && paid.result === null,
+        "bankruptcy settles by rule: the purse crosses, the deed crosses WITHOUT its lumber, the fallen are named, the table plays on"
+      );
+      const noCreditor = estatesPay(rich, seatN(2), 500, null);
+      check(
+        noCreditor.deeds[idx("Petal Court")]!.owner === null && noCreditor.deeds[idx("Petal Court")]!.houses === 0,
+        "with no creditor the bank takes back the land whole — buildings die with their owner"
+      );
+      const second = estatesPay(withPlayer(paid, 1, { cash: 5 }), seatN(1), 100, seatN(0));
+      check(
+        second.result !== null && second.result.reason === "last-standing" && second.result.winner === 0 &&
+          second.result.order[0] === 0 && second.result.order.length === 3 && second.result.fell.join(",") === "2,1",
+        "one side left standing ends the marathon ranked by worth, richest seat first"
+      );
+      const quick = estatesPay(withPlayer(mk(9, { mapId: "classic", mode: "quick" }, 4), 3, { cash: 0 }), seatN(3), 100, null);
+      check(
+        quick.result !== null && quick.result.reason === "bankruptcy" && quick.result!.order.length === 4 &&
+          quick.result!.winner === quick.result!.order[0]!,
+        "in Quick the first bankruptcy rings the bell — the whole table is ranked at once"
+      );
+      // The turner's own landing must never leave a dangling turn (the resume-after-fall pin).
+      const brokeMidTurn = apply(
+        aimAt(withPlayer(withDeed(mk(17, classicCfg, 3), idx("Frostmere Road"), { owner: 1 }), 0, { cash: 0 }), 0, idx("Frostmere Road")),
+        { action: "roll" },
+        seatN(0)
+      );
+      check(
+        brokeMidTurn.ok && brokeMidTurn.state.players[0]!.eliminated === true &&
+          brokeMidTurn.state.turn === 1 && brokeMidTurn.state.phase.t === "decide" && brokeMidTurn.finished !== true,
+        "broke on your own landing: your turn does not dangle — the next live seat is already deciding",
+        ""
+      );
+      // Teams: duos share one fate through sideOf — the engine's single source for every side question.
+      const teams = mk(21, { mapId: "classic", mode: "teams2v2" }, 4);
+      check(
+        [0, 1, 2, 3].map((seat) => estates.sideOf!(teams, seatN(seat))).join(",") === "0,0,1,1",
+        "partnership seats pair as 0·1 against 2·3 — and no other kind of side exists"
+      );
+      const partnerFalls = estates.concede!(teams, seatN(2));
+      check(
+        partnerFalls.ok && partnerFalls.finished === false && partnerFalls.state.players[2]!.eliminated === true,
+        "a partner going down does not end a duo — the table plays on"
+      );
+      const soloLeft = partnerFalls.ok ? estates.concede!(partnerFalls.state, seatN(3)) : partnerFalls;
+      check(
+        soloLeft.ok && soloLeft.finished === true && soloLeft.winnerSeat !== null &&
+          [0, 1].includes(soloLeft.winnerSeat!) && soloLeft.reason === "resign",
+        "…but BOTH partners down resigns the side — and the winners are named from the surviving pair",
+        `${soloLeft.ok ? soloLeft.winnerSeat : soloLeft.reason}`
+      );
+    }
+
+    /* ── G. concede — the engine's own verdict at a running table ── */
+    {
+      const three = mk(31, classicCfg, 3);
+      const c1 = estates.concede!(three, seatN(1));
+      check(
+        c1.ok && c1.finished === false && c1.state.players[1]!.eliminated === true && c1.state.turn === 0 &&
+          c1.state.fell.join(",") === "1",
+        "one resignation at a three-seat table is an exit, not an ending — the concede hook's whole point"
+      );
+      const c2 = c1.ok ? estates.concede!(c1.state, seatN(2)) : c1;
+      check(
+        c2.ok && c2.finished === true && c2.winnerSeat === 0 && c2.reason === "resign",
+        "…and the second exit leaves one player: a normal finish with the house word 'resign'"
+      );
+      const c3 = estates.concede!(c2.ok ? c2.state : three, seatN(0));
+      check(!c3.ok && c3.reason === "game-over", "there is no resigning from a finished table");
+      // Mid-auction: the leaver is refolded around, their bid dies with them, the turn reseats.
+      const opened = apply(stateOf(apply(aimAt(mk(23, classicCfg, 3), 0, TRAM), { action: "roll" }, seatN(0))), { action: "pass" }, seatN(0));
+      const bidUp = apply(stateOf(opened), { action: "bid", amount: 55 }, seatN(0));
+      const quit = bidUp.ok ? estates.concede!(stateOf(bidUp), seatN(0)) : { ok: false as const, reason: "fixture" };
+      check(
+        quit.ok && quit.state.phase.t === "auction" &&
+          (quit.state.phase as { bidders: number[] }).bidders.join(",") === "1,2" &&
+          (quit.state.phase as { topBid: number }).topBid === 0 &&
+          estates.seatOf(quit.state) === 1 &&
+          quit.state.turn === 1,
+        "the auctioneer who stood up mid-gavel: their 55 is void, the gavel walks to the next paddle, and the repaired turn has a live owner",
+        JSON.stringify(quit.ok ? quit.state.phase : quit.reason)
+      );
+      const shortRule = estates.concede!(mk(31, { mapId: "classic", mode: "quick" }, 3), seatN(2));
+      check(
+        shortRule.ok && shortRule.finished === true && shortRule.reason === "resign",
+        "under the first-fall rule a resignation rings the same bell a bankruptcy would"
+      );
+    }
+
+
+    /* ── H½. the full language: cards, buildings, liens, trades, debts (Phase 3) ── */
+    {
+      /** Put a chosen card on top of a live pile, order preserved beneath. */
+      const forceTop = (state: EstatesStateT, deckId: string, cardId: string): EstatesStateT => {
+        const def = classicMap.decks.find((d) => d.id === deckId)!;
+        const ci = def.cards.findIndex((c) => c.id === cardId);
+        const pile = state.decks[deckId]!;
+        return Object.assign({}, state, {
+          decks: Object.assign({}, state.decks, {
+            [deckId]: { order: [ci, ...pile.order.filter((x) => x !== ci)], reshuffles: pile.reshuffles },
+          }),
+        });
+      };
+      const folkIdx = classicMap.spaces.findIndex((s) => s.kind === "draw" && (s as { deck: string }).deck === "folk");
+      const folkDef = classicMap.decks.find((d) => d.id === "folk")!;
+      const fortIdx = classicMap.spaces.findIndex((s) => s.kind === "draw" && (s as { deck: string }).deck === "fortune");
+      const jailPos = classicMap.spaces.findIndex((s) => s.kind === "jail");
+
+      // Money cards walk the purses exactly — charge and collect alike.
+      {
+        const sel = forceTop(aimAt(withPlayer(mk(41), 0, { cash: 1500 }), 0, folkIdx), "folk", "k-cellar");
+        const r = apply(sel, { action: "roll" }, seatN(0));
+        const salary = willCross(sel, 0) ? 200 : 0;
+        check(
+          r.ok && r.state.players[0]!.cash === 1500 + salary - 75 &&
+            r.state.log.some((e) => e.kind === "card" && e.card === "k-cellar" && e.deck === "folk"),
+          "k-cellar: the well names its card and the purse pays the 75 it owes — arithmetic, not theatre"
+        );
+        const sel2 = forceTop(aimAt(mk(41), 0, folkIdx), "folk", "k-garden");
+        const g = apply(sel2, { action: "roll" }, seatN(0));
+        const salaryG = willCross(sel2, 0) ? 200 : 0;
+        check(
+          g.ok && g.state.players[0]!.cash === 1500 + salaryG + 100,
+          "k-garden: the table's 100 lands in the purse (salary depends on where the well sits)"
+        );
+      }
+      // A summons is not a warning: straight to the Lockup, no Departure.
+      {
+        const sel = forceTop(aimAt(mk(43), 0, fortIdx), "fortune", "f-summons");
+        const r = apply(sel, { action: "roll" }, seatN(0));
+        check(
+          r.ok && r.state.players[0]!.inJail === true && r.state.players[0]!.position === jailPos &&
+            r.state.phase.t === "end" && r.state.doubles === 0,
+          "f-summons: straight to the Lockup, salary or no, and a doubles wind singles out instantly",
+          JSON.stringify(r.ok ? r.state.players[0] : r.reason)
+        );
+      }
+      // A key drawn is a key kept.
+      {
+        const r = apply(forceTop(aimAt(mk(43), 0, fortIdx), "fortune", "f-clemency"), { action: "roll" }, seatN(0));
+        check(
+          r.ok && r.state.players[0]!.jailFreeCards === 1 && r.state.log.some((e) => e.card === "f-clemency"),
+          "f-clemency: the stamped key goes in the pocket — the ledger counts it"
+        );
+      }
+      // Repairs bill the lumber that stands, from the card's own price list.
+      {
+        const wih = withDeed(mk(45), idx("Petal Court"), { owner: 0, houses: 3 });
+        const r = apply(forceTop(aimAt(wih, 0, fortIdx), "fortune", "f-storm"), { action: "roll" }, seatN(0));
+        const salary = willCross(forceTop(aimAt(wih, 0, fortIdx), "fortune", "f-storm"), 0) ? 200 : 0;
+        check(
+          r.ok && r.state.players[0]!.cash === 1500 + salary - 75,
+          "f-storm: three houses × 25 — the storm's invoice matches the card's arithmetic"
+        );
+      }
+      // move-back walks backwards without salary; move-nearest walks FORWARD, salary on passing.
+      {
+        const back = apply(forceTop(aimAt(mk(47), 0, fortIdx), "fortune", "f-festival"), { action: "roll" }, seatN(0));
+        const landed = (fortIdx + 40 - 3) % 40;
+        const expectPos = landed;
+        check(
+          back.ok && back.state.players[0]!.position === expectPos &&
+            back.state.players[0]!.cash <= 1500 + 200,
+          "f-festival: three spaces back, and the long way round pays no Departure salary",
+          back.ok ? JSON.stringify(back.state.players[0]) : back.reason
+        );
+        const st = mk(47);
+        const near = apply(forceTop(aimAt(st, 0, fortIdx), "fortune", "f-tram"), { action: "roll" }, seatN(0));
+        const railAt = (() => {
+          const from = fortIdx;
+          for (let step = 1; step <= 40; step++) {
+            const sp = classicMap.spaces[(from + step) % 40]!;
+            if (sp.kind === "rail") return (from + step) % 40;
+          }
+          return -1;
+        })();
+        const salary = railAt >= 0 && railAt < fortIdx ? 200 : 0;
+        check(
+          near.ok && near.state.players[0]!.position === railAt &&
+            near.state.players[0]!.cash === 1500 + salary,
+          "f-tram: forward to the first station that appears, salary paid only for honestly crossing Departure",
+          near.ok ? JSON.stringify(near.state.players[0]) : near.reason
+        );
+      }
+      // The hat passes through the DEBT floor and still reaches every pocket.
+      {
+        // Folk's first well sits at index 2 — a two-pluck roll from Departure
+        // reaches it without salary ever entering the story.
+        const poor = withPlayer(withDeed(mk(findSeed((d) => d[0]! + d[1]! === 2), classicCfg, 3), idx("Petal Court"), { owner: 0 }), 0, { cash: 0 });
+        const sel = forceTop(poor, "folk", "k-birthday");
+        const hat = apply(sel, { action: "roll" }, seatN(0));
+        const debtPhase = hat.ok && hat.state.phase.t === "debt" ? hat.state.phase : null;
+        check(
+          debtPhase !== null && debtPhase.queue !== undefined && debtPhase.queue!.payEach!.recipients.length === 1 &&
+            debtPhase.queue!.cardId === "k-birthday",
+          "k-birthday on an empty purse: the first apology opens the debt floor and the REST of the hat rides the queue, callers named"
+        );
+        if (debtPhase) {
+          const seated = seatN(0);
+          const raise = apply(stateOf(hat), { action: "mortgage", space: idx("Petal Court") }, seated);
+          check(
+            raise.ok && raise.state.players.every((p, s) => s === 0 ? true : p.cash === 1515) &&
+              raise.state.phase.t !== "debt" && raise.state.log.some((e) => e.kind === "settle"),
+            "…one lien later: BOTH neighbors got their 15, the floor closed with a settle, the card finished its round",
+            JSON.stringify(raise.ok ? { cash: raise.state.players.map((p) => p.cash), phase: raise.state.phase } : raise.reason)
+          );
+        }
+      }
+      // An exhausted well reshuffles itself, audibly.
+      {
+        const thinned = ((): EstatesStateT => {
+          const forced = forceTop(mk(51), "folk", "k-cellar");
+          return Object.assign({}, forced, {
+            decks: Object.assign({}, forced.decks, {
+              folk: { order: [forced.decks.folk.order[0]!], reshuffles: forced.decks.folk.reshuffles },
+            }),
+          }) as EstatesStateT;
+        })();
+        const r = apply(aimAt(thinned, 0, folkIdx), { action: "roll" }, seatN(0));
+        check(
+          r.ok && r.state.decks.folk.reshuffles === 1 && r.state.decks.folk.order.length === folkDef.cards.length &&
+            r.state.log.some((e) => e.kind === "card" && e.card === "k-cellar") &&
+            new Set(r.state.decks.folk.order).size === folkDef.cards.length,
+          "…and when the well runs dry it reshuffles itself mid-draw — last card spent, a full fresh pile dealt, reshuffles counted",
+          r.ok ? JSON.stringify(r.state.decks.folk) : r.reason
+        );
+      }
+    }
+
+
+    /* ── H¾. the ledger: even-build, liens, trades, and the debt floor (Phase 3) ── */
+    {
+      const groupOf = (spaceIndex: number): number[] => {
+        const sp = classicMap.spaces[spaceIndex]!;
+        if (sp.kind !== "property") return [];
+        const g = sp.group;
+        return classicMap.spaces.map((s, i) => (s.kind === "property" && s.group === g ? i : -1)).filter((i) => i >= 0);
+      };
+      const petalIdx = idx("Petal Court");
+      const members = groupOf(petalIdx);
+      const petalCost = (classicMap.spaces[petalIdx] as { houseCost: number }).houseCost;
+
+      // Even-build: a street rises TOGETHER — second house waits its turn.
+      {
+        let st = withPlayer(mk(60), 0, { cash: 2000 }) as EstatesStateT;
+        for (const m of members) st = withDeed(st, m, { owner: 0 });
+        const one = apply(st, { action: "build", space: members[0]! }, seatN(0));
+        check(one.ok && one.state.deeds[members[0]!]!.houses === 1 && one.state.players[0]!.cash === 2000 - petalCost, "first house stands, priced");
+        const greedy = apply(stateOf(one), { action: "build", space: members[0]! }, seatN(0));
+        check(!greedy.ok && greedy.reason === "invalid-move", "…but a second house on the SAME door before the street catches up is refused — even-build is the founding rule");
+        const share = apply(stateOf(one), { action: "build", space: members[1]! }, seatN(0));
+        check(share.ok && share.state.deeds[members[1]!]!.houses === 1, "the street levels out instead");
+        if (members.length >= 3) {
+          const greedy2 = apply(stateOf(share), { action: "build", space: members[1]! }, seatN(0));
+          check(!greedy2.ok, "…and now member two is the tall one — the rule chases the lead around the whole street");
+          const level = apply(stateOf(share), { action: "build", space: members[2]! }, seatN(0));
+          check(level.ok && level.state.deeds[members[2]!]!.houses === 1, "…until every door wears one");
+        }
+      }
+      // With the founding rule off, heights may wander — but a lien locks the street either way.
+      {
+        const cfg = { mapId: "classic", mode: "custom", rules: { evenBuild: false } } as const;
+        let st = withPlayer(mk(61, cfg), 0, { cash: 3000 }) as EstatesStateT;
+        for (const m of members) st = withDeed(st, m, { owner: 0 });
+        const one = apply(st, { action: "build", space: members[0]! }, seatN(0));
+        const again = apply(stateOf(one), { action: "build", space: members[0]! }, seatN(0));
+        check(again.ok && again.state.deeds[members[0]!]!.houses === 2, "on a free-building table a street may tower unevenly — the mode's word, not a bug");
+        const lienedStreet = withPlayer(withDeed(withDeed(mk(61, cfg), members[0]!, { owner: 0, houses: 1 }), members[1]!, { owner: 0, mortgaged: true }), 0, { cash: 3000 });
+        const blocked = apply(lienedStreet, { action: "build", space: members[0]! }, seatN(0));
+        check(!blocked.ok && blocked.reason === "invalid-move", "…and a lien on ANY member freezes the whole street's contractor — mortgaged ground grows no lumber, and neither does its neighbor");
+      }
+      // You cannot mortgage a dressed street; you cannot build on a mortgaged one. Both doors, same rule.
+      {
+        let st = withPlayer(mk(62), 0, { cash: 2000 }) as EstatesStateT;
+        for (const m of members) st = withDeed(st, m, { owner: 0 });
+        const withHouse = apply(st, { action: "build", space: members[0]! }, seatN(0));
+        const refuseLien = apply(stateOf(withHouse), { action: "mortgage", space: members[1]! }, seatN(0));
+        check(!refuseLien.ok, "a lien on a street with lumber refuses — the lumber must come down first, member by member");
+        const sold = apply(stateOf(withHouse), { action: "sell", space: members[0]! }, seatN(0));
+        check(
+          sold.ok && sold.state.deeds[members[0]!]!.houses === 0 && sold.state.players[0]!.cash === 2000 - petalCost + Math.floor(petalCost / 2),
+          "…selling it back pays HALF the contractor's bill, always"
+        );
+        const nowLien = apply(stateOf(sold), { action: "mortgage", space: members[1]! }, seatN(0));
+        const price = (classicMap.spaces[members[1]!] as { price: number }).price;
+        const credit = Math.floor(price / 2);
+        check(
+          nowLien.ok && nowLien.state.deeds[members[1]!]!.mortgaged === true &&
+            nowLien.state.players[0]!.cash === 2000 - Math.ceil(petalCost / 2) + credit,
+          "…then the lien stands: face value half, on the nail"
+        );
+        const redeem = apply(stateOf(nowLien), { action: "redeem", space: members[1]! }, seatN(0));
+        check(
+          redeem.ok && redeem.state.deeds[members[1]!]!.mortgaged === false &&
+            redeem.state.players[0]!.cash === 2000 - Math.ceil(petalCost / 2) + credit - Math.ceil(credit * 1.1),
+          "…and lifting the lien pays the face plus the ten percent the bank charged for holding it"
+        );
+        const cornered = withPlayer(stateOf(nowLien), 0, { cash: Math.ceil(credit * 1.1) - 1 });
+        const broke = apply(cornered, { action: "redeem", space: members[1]! }, seatN(0));
+        check(!broke.ok && broke.reason === "invalid-move", "…and a purse one coin short of the lift refuses politely, not silently");
+        // Mortgaged ground charges no rent.
+        const mortgagedRent = withDeed(mk(63), members[1]!, { owner: 1, mortgaged: true });
+        check(
+          estatesRentDue(mortgagedRent, members[1]!, 7) === 0,
+          "mortgaged ground is quiet ground: the visitor owes it exactly nothing"
+        );
+      }
+      // The hint layer agrees with the law.
+      {
+        let st = withPlayer(mk(64), 0, { cash: 2000 }) as EstatesStateT;
+        for (const m of members) st = withDeed(st, m, { owner: 0 });
+        const hints = estatesLegalMoves(st);
+        check(
+          hints.actor === 0 && hints.buildable!.join(",") === [...members].sort((a, b) => a - b).join(",") &&
+            hints.actions.includes("build") && hints.actions.includes("mortgage") && !hints.actions.includes("redeem") &&
+            hints.mortgageable!.length >= 1 && hints.tradeableWith!.length === 1,
+          "the hint layer reads the same law: whole street buildable, liens available, nothing to lift, one table-mate to bargain with"
+        );
+      }
+      // Trades are atomic: both sides settle inside the one move, verbatim.
+      {
+        const a = members[0]!;
+        const tramIdx = classicMap.spaces.findIndex((s) => s.kind === "rail");
+        let st = withPlayer(mk(65), 0, { cash: 200, jailFreeCards: 1 }) as EstatesStateT;
+        st = withDeed(withDeed(withPlayer(st, 1, { cash: 300 }), a, { owner: 0 }), tramIdx, { owner: 1 });
+        const wrongGiver = apply(st, { action: "trade-offer", to: 1, giveSpaces: [tramIdx] }, seatN(0));
+        check(!wrongGiver.ok, "an offer of a deed the proposer does not hold refuses on the spot");
+        const empty = apply(st, { action: "trade-offer", to: 1 }, seatN(0));
+        check(!empty.ok, "…and so does an envelope with nothing in it");
+        const offered = apply(st, { action: "trade-offer", to: 1, giveSpaces: [a], giveKeys: 1, takeMoney: 150 }, seatN(0));
+        check(
+          offered.ok && offered.state.phase.t === "trade" && estates.seatOf(offered.state) === 1 &&
+            offered.state.log.some((e) => e.kind === "trade-open"),
+          "a real offer laid: the floor crosses the table to the receiver, announced"
+        );
+        const wrongAnswer = apply(stateOf(offered), { action: "trade-answer", accept: true }, seatN(0));
+        check(!wrongAnswer.ok, "…and only the asked may answer");
+        const declined = apply(stateOf(offered), { action: "trade-answer", accept: false }, seatN(1));
+        check(
+          declined.ok && declined.state.phase.t === "decide" && declined.state.deeds[a]!.owner === 0 &&
+            declined.state.players.every((p, s) => p.cash === (s === 0 ? 200 : 300)) &&
+            declined.state.log.some((e) => e.kind === "trade-no"),
+          "a no is a no: every deed, coin and key stays exactly where it slept"
+        );
+        const accepted = apply(stateOf(offered), { action: "trade-answer", accept: true }, seatN(1));
+        check(
+          accepted.ok && accepted.state.deeds[a]!.owner === 1 &&
+            accepted.state.players[0]!.cash === 350 && accepted.state.players[1]!.cash === 150 &&
+            accepted.state.players[0]!.jailFreeCards === 0 && accepted.state.players[1]!.jailFreeCards === 1 &&
+            accepted.state.phase.t === "decide" && accepted.state.log.some((e) => e.kind === "trade"),
+          "a yes settles EVERYTHING together — deed, 150 across, the key across — or nothing at all"
+        );
+      }
+      // Lumber without a street auto-sells at the border of an accepted trade.
+      {
+        const greenIdx = members[0]!;
+        let st = withPlayer(mk(66, classicCfg, 3), 0, { cash: 100 }) as EstatesStateT;
+        st = withDeed(withDeed(st, greenIdx, { owner: 0, houses: 2 }), members[1]!, { owner: 2 });
+        // member two stays with the bank: the receiver can never complete the street.
+        const offered = apply(st, { action: "trade-offer", to: 1, giveSpaces: [greenIdx] }, seatN(0));
+        const done = apply(stateOf(offered), { action: "trade-answer", accept: true }, seatN(1));
+        const refund = Math.floor(petalCost / 2) * 2;
+        check(
+          done.ok && done.state.deeds[greenIdx]!.owner === 1 && done.state.deeds[greenIdx]!.houses === 0 &&
+            done.state.players[1]!.cash === 1500 + refund && done.state.log.some((e) => e.kind === "sell" && e.amount === refund),
+          "…and a deed arriving with lumber its new owner cannot stand keeps its wood only until the hammer falls — then the bank buys it back, half-price, right there",
+          done.ok ? JSON.stringify({ houses: done.state.deeds[greenIdx]!.houses, cash: done.state.players[1]!.cash }) : done.reason
+        );
+      }
+      // The debt floor is a place, not a trapdoor: raise the cash, settle, resume.
+      {
+        const debtState = Object.assign(
+          {},
+          withPlayer(withDeed(mk(67, classicCfg, 3), members[0]!, { owner: 0 }), 0, { cash: 10 }),
+          { phase: { t: "debt", amount: 50, creditor: 2, resume: "end" }, turn: 0 }
+        ) as EstatesStateT;
+        const hints = estatesLegalMoves(debtState);
+        check(
+          hints.actor === 0 && !hints.actions.includes("roll") && hints.actions.includes("mortgage") &&
+            !hints.actions.includes("build") && !hints.actions.includes("end") && hints.mortgageable!.includes(members[0]!),
+          "on the debt floor the dice are silent: only ways to RAISE the money may speak"
+        );
+        const cant = apply(debtState, { action: "end" }, seatN(0));
+        check(!cant.ok, "…you may not simply step off it");
+        const price = (classicMap.spaces[members[0]!] as { price: number }).price;
+        const raised = apply(debtState, { action: "mortgage", space: members[0]! }, seatN(0));
+        check(
+          raised.ok && raised.state.phase.t === "end" && raised.state.players[0]!.cash === 10 + Math.floor(price / 2) - 50 &&
+            raised.state.players[2]!.cash === 1550 &&
+            raised.state.log.some((e) => e.kind === "settle" && e.amount === 50),
+          "a lien raised the money, the charge settled with a named amount, and the floor handed the turn back",
+          JSON.stringify(raised.ok ? { p: raised.state.players.map((x) => x.cash), ph: raised.state.phase } : raised.reason)
+        );
+        // And when the table won't be drained in time, the floor still opens into an honest bankruptcy, the way THROUGH this turn, not against it.
+        const hopeless = Object.assign(
+          {},
+          withPlayer(withDeed(mk(68, classicCfg, 3), members[0]!, { owner: 1 }), 1, { cash: 5 }),
+          { phase: { t: "debt", amount: 320, creditor: 2, resume: "decide" }, turn: 1 }
+        ) as EstatesStateT;
+        const gaveUp = apply(hopeless, { action: "mortgage", space: members[0]! }, seatN(1));
+        check(
+          gaveUp.ok && gaveUp.state.players[1]!.eliminated === true && gaveUp.state.turn !== 1 &&
+            estates.seatOf(gaveUp.state) !== 1 && (gaveUp.state.phase.t === "decide" || gaveUp.state.phase.t === "end" || gaveUp.finished === true),
+          "…and when even the liens can't cover it, the fall reseats the floor at a LIVE chair — never back at the fallen one",
+          JSON.stringify(gaveUp.ok ? { turn: gaveUp.state.turn, phase: gaveUp.state.phase, done: gaveUp.finished } : gaveUp.reason)
+        );
+        const price0 = (classicMap.spaces[members[0]!] as { price: number }).price;
+        void price0;
+      }
+      // An offer survives a stranger's exit, dies with either participant.
+      {
+        let st = mk(69, classicCfg, 4) as EstatesStateT;
+        st = withPlayer(withDeed(st, members[0]!, { owner: 0 }), 0, { cash: 200 });
+        const offered = apply(st, { action: "trade-offer", to: 1, takeMoney: 50 }, seatN(0));
+        const strangerLeaves = offered.ok ? estates.concede!(stateOf(offered), seatN(3)) : offered as never;
+        check(
+          strangerLeaves.ok && strangerLeaves.state.phase.t === "trade" && estates.seatOf(strangerLeaves.state) === 1,
+          "a stranger stands up mid-negotiation: the envelope survives; the asked still holds the floor"
+        );
+        const askedLeaves = estates.concede!(stateOf(strangerLeaves as never), seatN(1));
+        check(
+          askedLeaves.ok && askedLeaves.state.phase.t === "decide" && askedLeaves.state.turn === 0 &&
+            estates.seatOf(askedLeaves.state) === 0,
+          "…but the ASKED standing up tears the envelope and hands the floor home"
+        );
+        let st2 = mk(69, classicCfg, 4) as EstatesStateT;
+        st2 = withPlayer(withDeed(st2, members[0]!, { owner: 0 }), 0, { cash: 200 });
+        const offered2 = apply(st2, { action: "trade-offer", to: 1, giveSpaces: [members[0]!] }, seatN(0));
+        const proposerLeaves = estates.concede!(stateOf(offered2), seatN(0));
+        check(
+          proposerLeaves.ok && proposerLeaves.state.turn === 1 &&
+            (proposerLeaves.state.phase.t === "decide" || proposerLeaves.state.phase.t === "end") &&
+            proposerLeaves.state.deeds[members[0]!]!.owner === null,
+          "…and the PROPOSER walking out tears it too — deeds home to the bank, dice to the next live chair, never the empty one",
+          JSON.stringify(proposerLeaves.ok ? { turn: proposerLeaves.state.turn, phase: proposerLeaves.state.phase } : proposerLeaves.reason)
+        );
+      }
+      // A settled account inside the floor: raise from a trade, not from a lien.
+      {
+        const st = Object.assign(
+          {},
+          withPlayer(withDeed(mk(70, classicCfg, 3), members[0]!, { owner: 0 }), 0, { cash: 10 }),
+          { phase: { t: "debt", amount: 60, creditor: 2, resume: "end" }, turn: 0 }
+        ) as EstatesStateT;
+        const offered = apply(st, { action: "trade-offer", to: 1, takeMoney: 60 }, seatN(0));
+        const helped = apply(stateOf(offered), { action: "trade-answer", accept: true }, seatN(1));
+        check(
+          helped.ok && helped.state.phase.t === "end" && helped.state.players[0]!.cash === 10 &&
+            helped.state.players[2]!.cash === 1560 && helped.state.log.some((e) => e.kind === "settle" && e.amount === 60),
+          "a bailout accepted: sixty crossed from a friend, sixty went to the creditor, and the floor released the evening",
+          JSON.stringify(helped.ok ? { cash: helped.state.players.map((x) => x.cash), ph: helped.state.phase } : helped.reason)
+        );
+      }
+    }
+
+    /* ── H. the redact seam, the soak, the replay, the budget ── */
+    {
+      const played = stateOf(apply(aimAt(mk(101), 0, SOOT), { action: "roll" }, seatN(0)));
+      const redacted = estates.redact!(played, null);
+      check(
+        redacted.seed === null &&
+          JSON.stringify({ ...redacted, seed: played.seed, decks: played.decks }) === JSON.stringify(played),
+        "redact hides exactly TWO things — the dice's future and the piles' order — and their masks fit the state back together"
+      );
+      check(
+        Object.entries(redacted.decks).every(([id, d]) =>
+          d.order.length === played.decks[id]!.order.length && d.order.every((x) => x === -1) &&
+          d.reshuffles === played.decks[id]!.reshuffles
+        ),
+        "…and the masked piles still show their SIZE and their reshuffle counts — the board's face-down piles stay countable"
+      );
+
+      const configs = [
+        { mapId: "classic", mode: "classic" },
+        { mapId: "classic", mode: "quick" },
+        { mapId: "classic", mode: "speed" },
+        { mapId: "classic", mode: "duel" },
+        { mapId: "classic", mode: "ffa" },
+        { mapId: "classic", mode: "teams2v2" },
+        { mapId: "classic", mode: "custom", rules: { auctions: false, jailFine: 0, goLandingMultiplier: 2 } },
+      ] as const;
+      let games = 0;
+      let finishedCount = 0;
+      let worstBytes = 0;
+      let worstPly = 0;
+      let replayChecked = 0;
+      const t0 = Date.now();
+      const playOne = (seed: number, config: unknown, seats: number, maxPly = 600) => {
+        let state = estates.initialState(seed, { config: config as never, seats });
+        let rng = seed >>> 0;
+        const rand = () => {
+          rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+          return rng / 4294967296;
+        };
+        let ply = 0;
+        while (!state.result && ply < maxPly) {
+          const hints = estatesLegalMoves(state);
+          if (hints.actions.length === 0) {
+            throw new Error(`soak: no legal moves but not finished (ply ${ply}, phase ${JSON.stringify(state.phase)})`);
+          }
+          const actor = estates.seatOf(state)!;
+          const pick = <T,>(arr: T[]): T => arr[Math.floor(rand() * arr.length)]!;
+          const fancy: EstatesMoveT["action"][] = ["build", "sell", "mortgage", "redeem", "trade-offer", "trade-answer"];
+          const plain = hints.actions.filter((a) => !fancy.includes(a));
+          let verb = hints.actions[Math.floor(rand() * hints.actions.length)]!;
+          if (fancy.includes(verb) && plain.length > 0 && rand() < 0.45) verb = pick(plain);
+          let move: EstatesMoveT;
+          if (verb === "bid") {
+            const min = hints.bidMin!;
+            const max = hints.bidMax!;
+            if (max < min || rand() < 0.45) move = { action: "fold" };
+            else move = { action: "bid", amount: min + Math.floor(rand() * Math.min(40, max - min)) };
+          } else if (verb === "build") move = { action: "build", space: pick(hints.buildable!) };
+          else if (verb === "sell") move = { action: "sell", space: pick(hints.sellable!) };
+          else if (verb === "mortgage") move = { action: "mortgage", space: pick(hints.mortgageable!) };
+          else if (verb === "redeem") move = { action: "redeem", space: pick(hints.redeemable!) };
+          else if (verb === "trade-answer") move = { action: "trade-answer", accept: rand() < 0.6 };
+          else if (verb === "trade-offer") {
+            // Mostly a real offer: an affordable gift, or one owned deed. When the
+            // purse is empty AND there is something simpler to do, do that instead.
+            const simple = hints.actions.filter((a) => !fancy.includes(a));
+            const me = state.players[actor]!;
+            const giveMoney = rand() < 0.5 ? 0 : Math.floor(rand() * Math.min(80, me.cash));
+            const myDeeds = state.deeds.map((d, i) => (d?.owner === actor ? i : -1)).filter((i) => i >= 0);
+            const giveSpaces = myDeeds.length && rand() < 0.5 ? [pick(myDeeds)] : [];
+            if (giveMoney === 0 && giveSpaces.length === 0 && simple.length > 0) {
+              move = { action: pick(simple) } as EstatesMoveT;
+            } else if (giveMoney === 0 && giveSpaces.length === 0 && hints.sellable?.length) {
+              // Nothing to offer a friend — raise the cash the floor is asking for.
+              move = { action: "sell", space: pick(hints.sellable) };
+            } else if (giveMoney === 0 && giveSpaces.length === 0 && hints.mortgageable?.length) {
+              move = { action: "mortgage", space: pick(hints.mortgageable) };
+            } else if (giveMoney === 0 && giveSpaces.length === 0) {
+              move = { action: "trade-offer", to: pick(hints.tradeableWith!), takeMoney: 1 };
+            } else {
+              move = {
+                action: "trade-offer",
+                to: pick(hints.tradeableWith!),
+                giveMoney: giveMoney || undefined,
+                giveSpaces: giveSpaces.length ? giveSpaces : undefined,
+              };
+            }
+          } else move = { action: verb } as EstatesMoveT;
+          const applied = estates.applyMove(state, move, actor);
+          if (!applied.ok) throw new Error(`soak: hinted move refused: ${JSON.stringify(move)} (${applied.reason})`);
+          state = applied.state;
+          ply++;
+        }
+        // Byte-for-byte replay: initialState(seed) folded over every recorded move.
+        let rebuilt = estates.initialState(seed, { config: config as never, seats });
+        for (const m of state.moves as EstatesMoveT[]) {
+          const actor = estates.seatOf(rebuilt)!;
+          const applied = estates.applyMove(rebuilt, m, actor);
+          if (!applied.ok) throw new Error(`soak: replay refused ${JSON.stringify(m)}`);
+          rebuilt = applied.state;
+        }
+        if (JSON.stringify(rebuilt) !== JSON.stringify(state)) throw new Error(`soak: replay diverged at seed ${seed}`);
+        replayChecked += 1;
+        if (state.result) {
+          check(
+            state.result.order.length === seats && state.result.wealth.length === seats,
+            `a finished ${seats}-seat table ranks every seat and prices every purse`,
+            ""
+          );
+        }
+        check(
+          state.log.length <= ESTATES_LOG_RING && state.log.every((e, i, a) => i === 0 || a[i - 1]!.n < e.n),
+          "the log ring trims but never renumbers — the table's memory keeps its pagination"
+        );
+        return { bytes: JSON.stringify(state).length, ply, finished: state.result !== null };
+      };
+      for (let i = 0; i < 300; i++) {
+        const cfg = configs[i % configs.length]!;
+        const seats =
+          cfg.mode === "duel" ? 2 : cfg.mode === "ffa" ? 3 + (i % 4) : cfg.mode === "teams2v2" ? 4 + (i % 2) * 2 : 2 + (i % 5);
+        const r = playOne(2100 + i * 31, cfg, seats);
+        games++;
+        finishedCount += r.finished ? 1 : 0;
+        worstBytes = Math.max(worstBytes, r.bytes);
+        worstPly = Math.max(worstPly, r.ply);
+      }
+      check(
+        replayChecked === games,
+        `the soak: ${games} random legal games across seven rule tables, replayed byte-for-byte from seed and moves (${Date.now() - t0}ms)`,
+        `${finishedCount} finished, longest ${worstPly} plies`
+      );
+      check(
+        worstBytes < ESTATES_MAX_STATE_BYTES,
+        "the worst stored state of the soak sits under the 96 KB engine budget (audit ceiling 128 KB)",
+        `worst ${worstBytes} B; ${finishedCount}/${games} finished`
+      );
+      console.log(`     estates soak budget: worst state ${worstBytes}B / engine cap ${ESTATES_MAX_STATE_BYTES}B; ${finishedCount}/${games} finished inside the ply guard`);
+    }
+
+    /* ── I. the session layer, via the REAL registry (post-registration) ── */
+    {
+      check(
+        (await createGameChallenge(db, { challengerId: aliceId, opponentId: bob.id, kind: "estates" })).ok === true,
+        "registered, the challenge path takes estates at its name like any of the nine before it"
+      );
+      {
+        const gamesBefore = await count(client, "games");
+        const chatsBefore = await count(client, "chats");
+        const messagesBefore = await count(client, "messages");
+        const duel = await createGameChallenge(db, {
+          challengerId: aliceId,
+          opponentIds: [bob.id, dave.id],
+          kind: "estates",
+          config: { mapId: "classic", mode: "duel" },
+        });
+        check(
+          duel.ok === false && (duel as { reason?: string }).reason === "config",
+          "a duel for three is the host's mistake, not the server's: refused as config, with the engine's own words"
+        );
+        check(
+          (await count(client, "games")) === gamesBefore &&
+            (await count(client, "chats")) === chatsBefore &&
+            (await count(client, "messages")) === messagesBefore,
+          "…and the refusal wrote NOTHING — no game, no group chat, no orphan card (the phase-2 hoist, measured)"
+        );
+        const noBot = await createGameChallenge(db, {
+          challengerId: aliceId,
+          opponentId: BOT_USER_ID,
+          kind: "estates",
+          config: classicCfg,
+          aiMode: "easy",
+        });
+        check(
+          noBot.ok === false && (noBot as { reason?: string }).reason === "no-bot",
+          "the computer does not yet own a table of this kind — the bot door answers no-bot, not a sudden beginner"
+        );
+
+        const made = await createGameChallenge(db, {
+          challengerId: aliceId,
+          opponentIds: [bob.id, dave.id],
+          kind: "estates",
+          config: { mapId: "classic", mode: "classic" },
+        });
+        check(made.ok === true, "the three-seat classic challenge is made");
+        if (made.ok) {
+          const { view } = made;
+          check(view.players.length === 3, "the table seats the host plus the two named opponents", `${view.players.length}`);
+          check(
+            view.config !== null &&
+              view.config.mapId === "classic" && view.config.mode === "classic" &&
+              Object.keys(view.config).length === 2,
+            "the stored config is the PARSED one — mode defaulted by the schema, nothing smuggled (jsonb reorders keys; values are what pin)",
+            JSON.stringify(view.config)
+          );
+          check(
+            (view.state as { seats?: number }).seats === 3 && (view.state as { seed?: unknown }).seed === null,
+            "the state seats three and the view's seed is already nulled",
+            JSON.stringify({ seats: (view.state as { seats?: number }).seats, seed: (view.state as { seed?: unknown }).seed })
+          );
+          const accepted = await respondToGame(db, view.id, bob.id, "accept");
+          check(accepted.ok === true && accepted.view.status === "active", "the first accept starts the table");
+          check(
+            accepted.ok === true &&
+              accepted.view.turnSeat === (accepted.view.state as { turn?: number }).turn,
+            "whose go it is comes from seatOf, in the row and in the view alike"
+          );
+
+          const rolled = await applyGameMove(db, view.id, aliceId, { action: "roll" });
+          check(rolled.ok === true, "the host opens with a roll through the real move route (schema, CAS, all of it)");
+          const replayed = await applyGameMove(db, view.id, aliceId, { action: "roll" });
+          const firstWasDoubles =
+            ((rolled.ok ? (rolled.view.state as { doubles?: number }).doubles : 0) ?? 0) > 0;
+          check(
+            replayed.ok === false
+              ? replayed.reason === "conflict" || replayed.reason === "invalid-move"
+              : firstWasDoubles,
+            "an identical roll body repeated is a second roll ONLY when the first was doubles — otherwise the turn-guard or the phase says no",
+            replayed.ok === false ? replayed.reason : firstWasDoubles ? "doubles — correctly allowed" : "REFUSAL EXPECTED"
+          );
+
+          const bResign = await resignGame(db, view.id, bob.id);
+          check(
+            bResign.ok === true && bResign.view.status === "active" &&
+              (bResign.view.state as { players?: Array<{ eliminated?: boolean }> }).players?.[1]?.eliminated === true,
+            "bob resigns from a three-seat table: the concede hook retires his estate and the table plays on — phase 0's hook doing its first real work"
+          );
+          const dResign = await resignGame(db, view.id, dave.id);
+          check(
+            dResign.ok === true && dResign.view.status === "finished" &&
+              dResign.view.winnerSeat === 0 &&
+              (dResign.view.state as { result?: { reason?: string } }).result?.reason === "resign",
+            "dave's exit ends it — the marathoning host is the last side standing, by the engine's own word"
+          );
+
+          const rematch = await rematchGame(db, view.id, aliceId, `estates-rm-ph2`);
+          check(
+            rematch.ok === true && rematch.view.rematchOf === view.id &&
+              rematch.view.config !== null && view.config !== null &&
+              rematch.view.config.mapId === view.config.mapId && rematch.view.config.mode === view.config.mode &&
+              rematch.view.players.find((p) => p.userId === aliceId)?.seat === 1 &&
+              rematch.view.players.find((p) => p.userId === dave.id)?.seat === 0,
+            "Play-again inherits the rules and ROTATES the chairs — dave opens the rematch, by the seat arithmetic"
+          );
+        }
+      }
+      check(
+        engineFor("estates") === estates && GAME_KINDS.length === 10 && Object.keys(ENGINES).length === 10,
+        "…and there is no shim to sweep: ten kinds stand at the end exactly as at the start"
       );
     }
   }

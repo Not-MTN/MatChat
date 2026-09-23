@@ -1,0 +1,561 @@
+# Monopoly-Style Game — Architecture Audit & Phase Plan
+
+**Status: audit complete; decisions locked (2026-09-22, see §8).**
+**Phase 0 (infra widening) is implemented and green** — seat ranges,
+`games.config` + `configSchema`, and the `concede` hook landed 2026-09-22 with
+all 2874 engine-harness checks, all 1300 UI checks, `verify:schema`,
+`check:migrations`, `audit:routes`, `audit:security` and `verify:limits`
+passing, and every pre-existing kind byte-for-byte unaffected (new pins in
+verify §64).
+**Phase 1 (ruleset & maps foundation) is implemented and green** — the
+vocabulary (`lib/games/estates/types.ts`), the mode/config/resolution language
+(`lib/games/estates/rules.ts`), the original forty-space founding map
+Founder's Row with its two original decks (`lib/games/estates/maps/classic.ts`)
+and the boot-validating map registry (`lib/games/estates/maps/index.ts`)
+landed 2026-09-23 with all 2921 engine-harness checks and all 1300 UI checks
+passing (with the lint suite's thirteen pre-existing BackgammonBoard findings
+unchanged and everything else clean). No engine is registered yet — the game
+remains invisible to users, as planned (new pins in verify §65).
+**Phase 2 (engine core) is implemented and green** — `lib/games/estates/engine.ts`
+(turn cycle, movement and salary, doubles and the speed roll, the Lockup,
+purchase offers, sequential auctions as a turn-passing subphase, rents for
+deeds/groups/rails/utilities, taxes and the Fountain Rest jackpot, bankruptcy
+with creditor settlement and every ending, team sides, the log ring, redact,
+`concede`, `estatesLegalMoves`) landed 2026-09-23 with all 3325 engine-harness
+checks and all 1300 UI checks passing. The one deliberate scope-shift from the
+phase table: **auctions moved from Phase 3 into Phase 2** — a classic
+(auctions-on) table's declined deed could not honestly return to the bank, and
+the no-superficial-modes rule outranks phase labels. Also landed: the
+challenge/rematch paths now build the opening state *before* any chat, row or
+card exists and answer engine refusals (mode/seat coherence lives in the
+engine) as soft `"config"`/`"conflict"` failures — measured to write nothing.
+The engine is STILL not registered (the §66 shim exercises the whole session
+layer and sweeps after itself); the register-flip is one literal and one
+registry line in the board phase. Exit soak: 1000 random legal games replayed
+byte-for-byte, worst stored state 19.3 KB vs the 96 KB engine budget. This
+document is the
+deliverable of the required pre-implementation audit: what MatChat's Games
+architecture already is, what it can carry unchanged, where the requested
+product collides with it, the design resolutions for those collisions, and the
+phase plan that follows from them.
+
+The brief (Richup-inspired premium multiplayer property-trading game) is read
+against the *existing* design contract, [`docs/GAMES.md`](GAMES.md), which is
+the authority for how games work in MatChat. Where the brief and the contract
+disagree, this audit says so explicitly and proposes the cheapest resolution
+that does not compromise security, the $0 budget, or the No-Polling Rule.
+
+---
+
+## 1. What exists today
+
+### 1.1 The shape of the system
+
+A game in MatChat is **a conversation with rules**: two tables, five routes,
+one registry, one CAS. Everything below already exists and is battle-tested by
+nine shipped kinds (tic-tac-toe, Connect 4, 8-ball pool, Hokm ×2, chess,
+UNO ×2, backgammon).
+
+| Piece | Where | Notes |
+| --- | --- | --- |
+| Sessions | `games` (db/schema.ts) | One row per session: `kind`, `status`, `state` jsonb (engine-owned, `{ v, result, … }` envelope), `move_count` (**the CAS token**), `turn_user_id`, `winner_user_id`, `created_by`, `rematch_of`, `ai_mode`, lifecycle stamps. Move history lives **inside** `state` — there is deliberately no `game_moves` table. |
+| Seats | `game_players` | `(game_id, user_id)` PK + `seat`. **Membership IS authorization**: a non-member and a nonexistent game answer identically (404). Indexed on `user_id` for all hub/history/stats reads. |
+| Engines | `lib/games/*.ts` + registry `lib/games/index.ts` | Pure, total `GameEngine` interface: strict zod `moveSchema`, `initialState(seed?)`, `seatOf`, `applyMove(state, move, seat)`, `maxStateBytes`, plus optional hooks `seats`, `redact(state, viewer)`, `sideOf(state, seat)`. |
+| Session layer | `lib/games/queries.ts` | Every read/write a route may do: challenge, respond, **applyGameMove (the CAS)**, resign, rematch, hub lists, stats, sweeps, lazy expiry, bot play. Routes hold *zero* game logic so `scripts/verify.ts` can execute everything against PGlite. |
+| Routes | `app/api/games/**` | Five: `POST/GET /api/games`, `GET /api/games/[id]`, `[id]/respond`, `[id]/move`, `[id]/rematch`, `[id]/resign`. Rate-limited (`gameChallenge` 20/h, `gameMove` **60/min**, `gameRespond` 30/10min, `gameRematch` 10/10min). |
+| Realtime | `lib/realtime.ts` + SSE `/api/events` | Every transition ends in `notifyChat(db, chatId, "game", { gameId })` — a **pointer frame, no payload**, emitted from the queries layer so no route can forget it. Durable in `chat_events`; reconnect replays; client invalidates `["game", id]` + `["games"]` and refetches. |
+| Client | `lib/games/client.ts` (react-query) | One key per session (`gameKeys.game(id)`) feeds both the thread card and the hub sheet. Mutations write the server's returned view into cache (poll-tally pattern); a 409 is healed by the frame. Kind-agnostic: `useGameMove` posts any descriptor. |
+| UI | `components/games/` | `GameLibraryHub` (library + your-turn lists + picker + board sheet), `GameBoardSurface` (full-size sheet), `GameBoard.tsx` (**the one dispatcher that names kinds**), `game-ui.ts` (state readers + seat-relative sentences + `useGameActions`), one `*Board.tsx` per kind. No `setInterval`/`refetchInterval` anywhere — the No-Polling Rule is machine-checked. |
+| Bot | `lib/games/bot.ts`, `lib/games/ai.ts`, `playBotGame` in queries.ts | The computer is a *real user row* with a fixed id; strategies are pure `(state, seat, tier) → move`; its moves execute **in the same request** that put it on turn, through the same CAS. A kind gains a bot with one registry line — this is already the AI-player abstraction the brief asks to preserve. |
+| Tests | `scripts/verify.ts` (§50–§63), `scripts/ui-verify.ts` (§64–§70), `e2e/` (Playwright) | Engine determinism + byte-for-byte replay from recorded `moves` is **pinned in CI** for every kind (e.g. §62 soaks 30 backgammon playouts). UI is verified by rendering real components in jsdom and driving them. CAS races are tested with real concurrent requests. |
+
+### 1.2 Hard constraints the architecture encodes
+
+These are not conventions; they are load-bearing decisions that the verify
+harness enforces, and the Monopoly design must live inside them:
+
+1. **The Neon HTTP driver has no transactions.** Every state transition is ONE
+   conditional UPDATE — compare-and-swap on `id + move_count + status +
+   turn_user_id`. Zero rows returned *is* the conflict answer (→ 409). There is
+   no read-modify-write anywhere, and there cannot be one for Monopoly either.
+2. **The No-Polling Rule.** No timers, ticks, game-specific streams, or
+   `refetchInterval`. A game changes exactly when a person changes it.
+   `types.ts` states it flatly: *"There are no turn clocks in MatChat games, by
+   design."*
+3. **No scheduler finer than daily** (Vercel Hobby cron). Timeouts (invite
+   TTL, stale-game abandonment) are **lazy**: flipped on read, with the daily
+   sweep as backstop.
+4. **$0 budget.** Vercel Hobby + Neon free tier (100 CU-hours/month,
+   scale-to-zero). One move ≈ five single-row statements + one frame; that is
+   the number the whole design is budgeted around.
+5. **Engines are pure.** No `Date.now`, no `Math.random`. Randomness is a
+   stored seed: backgammon derives every roll via `mixSeed(seed, rolls)` with
+   mulberry32; `redact` sends the seed as `null`. `initialState(seed)` folded
+   over `moves` replays any game byte-for-byte.
+6. **One actor at a time.** `POST [id]/move` refuses anything from a seat that
+   is not `turn_user_id`, before the engine ever runs. This is the single most
+   important fact for Monopoly design — see §4.G3.
+7. **Adding a game touches exactly four things**: one `GameKind` literal, one
+   engine module, one registry line, one board + one dispatcher branch. The
+   verify harness *reads the tree* to prove infrastructure never names a kind
+   (§56/§59/§61/§62).
+
+### 1.3 Reusable infrastructure — mapped to the brief
+
+| Brief requirement | Existing answer | Verdict |
+| --- | --- | --- |
+| Server-authoritative dice | Backgammon: seed in state, `rollDice(seed, rolls)`, seed redacted | **Reuse as-is** (doublet rolls, speed die = same machinery) |
+| Deterministic engine, replayable | State envelope + `moves` array + verify soak harness | **Reuse** |
+| Hidden information (GOOJF cards, unrevealed state) | `redact` hook (Hokm hands, UNO hands/piles) | **Reuse** |
+| N players / party tables | `seats` hook (Hokm/UNO = 4), `opponentIds[]` challenge, group-chat provisioning (`createGroupChat`, cap 50) | **Reuse, needs widening 4→8** (§4.G1) |
+| Teams (2v2) | `sideOf` hook (Hokm partnerships; resign-by-side already correct) | **Reuse** |
+| Replaceable maps | Engine reads a *map definition module* — same pattern as UNO's deck or pool's table constants, but data-driven | **New content files, no infrastructure** (§5) |
+| Trading / auctions | Must fit the one-actor-at-a-time CAS | **Engine-side design** (§4.G3) — zero route changes |
+| Rematch preserving players/map/rules | Rematch rotates seats, new row, fresh `initialState`; inherits `ai_mode` today → inherit `config` for Monopoly | **Small kind-agnostic extension** (§4.G2) |
+| Challenge/consent flow, blocking matrix, idempotent clientKey | Existing challenge machinery | **Reuse as-is** |
+| Lobby listing *your* tables (host/players/map/mode/status) | Hub lists + `GameSummary`; map/mode need a config channel | **Small extension** (§4.G2) |
+| Public rooms with strangers ("Featured games, Join") | **Deliberately excluded** by docs/GAMES.md (no matchmaking) | **Not in v1** (§4.G6) |
+| Turn/auction timers | Contradicts the No-Polling Rule + engine purity | **Deferred; design noted** (§4.G4) |
+| Spectators | Membership-gated reads; GAMES.md lists spectators as excluded | **Deferred** (§4.G7) |
+| Game log / history | Bounded event ring *inside state* (UNO's `UnoEvent` / backgammon's `lastEvent` precedent) | **Reuse pattern** |
+| Results screen w/ rankings, stats, rematch | Result envelope carries kind-owned payload (`points[]` precedent in UNO); W/L/D stats; rematch flow | **Reuse** |
+| AI players later | `BotStrategy` registry + in-request bot play | **Architecture already correct** (§7 risk: bot quality) |
+| Dice/token animation quality | Framer-motion is in the bundle; `docs/MOTION.md` token layer; reduced-motion conventions (pool/backgammon precedent) | **Reuse; board-only work** |
+
+### 1.4 What must NOT be duplicated or touched
+
+- **No new API routes** for v1. The five existing routes + the engine move
+  vocabulary cover challenge, lobby, play, trades, auctions, resign, rematch.
+  Every action the brief lists is a *move descriptor* validated by the engine's
+  strict `moveSchema` — `{action:"roll"}`, `{action:"buy"}`, `{action:"bid",
+  amount}` — which is exactly how backgammon's `{action:"play"|"pass"}` and
+  UNO's richer descriptors already work.
+- **No new tables.** `games.state` carries everything per the two-table model;
+  the schema comment blocks say why (no transactions ⇒ one CAS is the only
+  atomic unit; move history in-state keeps writes at one statement).
+- **No new realtime machinery.** `notifyChat(…, "game", { gameId })` covers
+  every event the brief lists; frames are pointers by design.
+- **No polling, no `setInterval` game clocks, no WebSocket/SSE additions.**
+  `ui-verify.ts` machine-checks the absence of polling in Games surfaces.
+- **Do not touch the eight existing engines' states or the CAS** beyond the
+  kind-agnostic extensions in §4 (which must be made so existing kinds are
+  byte-for-byte unaffected, with harness sections proving it).
+
+---
+
+## 2. Verified infrastructure facts (from the audit)
+
+Statements the phase plan relies on, each checked against the code:
+
+- `Seat` is `0|1|2|3` (`types.ts`); `GAME_MAX_PLAYERS = 4`; challenge schema
+  caps `opponentIds` at 3. Engines that seat two only ever see 0/1.
+- Party games today start when the **first** invited opponent accepts (UNO doc:
+  "the game opens when the FIRST of them answers"). Non-answerers keep seats.
+- `loadGameContext` has a two-player fast path and a party hydration path keyed
+  off `engine.seats` — it generalizes to 8 without a shape change.
+- Rematch rotates seats by `players.length` and creates a fresh session in the
+  same chat — already correct for N players.
+- Group chats cap at 50 members and support invite links (`/invite/[code]`) —
+  headroom for 8-seat tables and an eventual "open table" flow.
+- One move costs ~5 single-row statements (context join, CAS, event row, prune
+  check, view hydrate) + 1 frame; `gameMove` is 60/min/user.
+- Hub rows deliberately carry **no state** (`GameSummary` is column-only), so a
+  map/mode chip on a row requires a *column-sized* fact, not a state read.
+- The SSE stream already multiplexes every chat the user is in; a "game" frame
+  arrives wherever the user sits. Fan-out audience is resolved from
+  chat_participants — an 8-seat group chat game gets correct delivery with zero
+  new code.
+- Account-deletion semantics: `game_players` cascade, seat pointers SET NULL,
+  orphaned actives abandoned by lazy flip/sweep. Monopoly inherits them for
+  free.
+- The demo-mode seeder plays every demo game through the *real* engines at boot
+  (an illegal seed move throws at boot) — adding a demo session later costs one
+  seed file, not new code.
+
+---
+
+## 3. The collisions, and their resolutions
+
+This is the core of the audit. Eight places where "Richup-style" and
+"MatChat-style" genuinely differ, each with the resolution the phase plan
+adopts.
+
+### G1 — Seats: 2–8 players (needed) vs 0–3 (shipped)
+
+`Seat`, `GAME_MAX_PLAYERS`, and the challenge schema's `opponentIds` cap are
+the whole of the problem; nothing else in the system counts seats (rotation,
+fan-out hydration, hub summaries, resign-by-side are all N-correct already —
+Hokm and UNO4 proved it).
+
+**Resolution (kind-agnostic infrastructure change, Phase 0):**
+
+- Widen `Seat` to `0|1|2|3|4|5|6|7` and `GAME_MAX_PLAYERS` to 8.
+- Derive the challenge schema's `opponentIds` maximum from the registry's
+  largest `seats` (the way the `kind` enum and `aiMode` vocab are derived), so
+  the cap drifts with the registry instead of freezing at 3.
+- The Monopoly engine declares `seats` — but the contract today is one number.
+  Monopoly seats *2–8*, so the hook generalizes to `seats: { min, max }`
+  (with `{ min: 2, max: 2 }` semantics preserved for every existing engine via
+  the old number form — backward compatible, harness-pinned). Challenge
+  opponent count must satisfy `[min-1, max-1]`; the engine stamps the *actual*
+  seat count into its initial state from the opponent count.
+- A 3+ player Monopoly challenge provisions the group chat exactly like
+  UNO4/Hokm do. 1v1 stays in the DM.
+
+### G2 — Per-game configuration (map / mode / house rules) — **no channel exists today**
+
+Today a session's only parameters are `kind` + `ai_mode`. Monopoly needs
+host-chosen config at creation: map id, mode, rule flags, starting cash.
+
+**Resolution (kind-agnostic, mirrors the `ai_mode` precedent exactly):**
+
+- One migration: nullable `games.config` jsonb column (opaque to
+  infrastructure, like `state` but *client-influenced* — validated, never
+  trusted).
+- One optional engine hook: `configSchema?: z.ZodType` — strict, engine-owned,
+  the same way `moveSchema` is the only move validator. The challenge flow
+  validates `config` against it (refusing config for engines that declare
+  none — silent dropping is how hosts end up playing rules they didn't pick),
+  passes it to `initialState(seed?, config?)` (second optional parameter;
+  every existing engine signature stays valid), stamps the validated value into
+  the column, and the engine carries the normative copy inside its state.
+- `GameView` and `GameSummary` grow a `config` field so lobby rows can show
+  map/mode chips without reading state (hub rows stay state-free).
+- **Rematch inherits `config` from the finished row**, never from the request —
+  the exact `ai_mode` inheritance rule — and passes it to the fresh
+  `initialState`. Players/map/mode/rules preserved; position reset. (Brief
+  §29 satisfied.)
+- Maps are **code modules**, not rows: `lib/games/estates/maps/classic.ts` etc.,
+  addressed by id in config, validated by the same zod schema. Content in the
+  bundle is version-correct by deploy, needs no migration, and keeps community
+  maps possible later (a `game_maps` table *only when* the editor ships — the
+  definition type is already the storage format).
+
+### G3 — Out-of-turn actors: auctions and trade responses (the pivotal one)
+
+`POST [id]/move` requires `turn_user_id == caller`. A Richup-style live auction
+— eight people bidding against a countdown — is *simultaneous input*, which the
+CAS cannot express and the No-Polling Rule forbids servicing.
+
+**Resolution (zero infrastructure change): the engine keeps exactly one legal
+actor at all times, and *points `seatOf` at them*.** The session layer already
+re-derives `turn_user_id` from `engine.seatOf(state)` after every move (that's
+the pool precedent — the turn is the engine's word, not a seat flip). So:
+
+- **Auctions are sequential bid-or-pass turns.** Landing on an unowned property
+  and declining to buy opens `pending: { auction }` and the engine moves
+  `seatOf` around the table: each bidder may **raise** or **pass**, in seat
+  order; passing removes you; last bidder standing pays and takes the deed; the
+  turn returns to the roller. Correct, server-adjudicated, playable in a chat
+  — and every bid is one CAS-protected move with one frame, so every client
+  sees it land. (This is a real auction format; many digital editions use
+  exactly it. A once-around sealed bid is a possible house rule within the same
+  mechanism.)
+- **Trade responses work identically:** proposing sets `pending: { trade,
+  target }`, and `seatOf` returns the *target* — they accept, decline, or
+  counter (a counter just re-points `seatOf` at the proposer). Decline returns
+  the turn. The recipient's phone gets the "your turn" frame through the
+  existing hub badge machinery for free.
+- **Atomicity of trades:** the entire trade (cash + deeds + GOOJF cards both
+  ways) resolves inside *one* `applyMove` call — one CAS write — so there is no
+  two-statement window by construction. Validation (ownership, mortgage
+  status, GOOJF availability, cash sufficiency post-trade) happens in-engine
+  before the successor is produced. A race between two acceptances is the same
+  race the CAS already resolves to exactly one winner.
+- The brief's "two players buying the same property simultaneously" test (§34)
+  is *already impossible by construction*: only the seat `seatOf` names can
+  submit that move; the other 400s/409s. The harness will pin it anyway.
+
+### G4 — Timers (Speed mode, auction countdowns) vs "no turn clocks, by design"
+
+Three independent facts forbid wall-clock adjudication: the No-Polling Rule,
+the daily-only cron, and engine purity (no `Date.now` inside `applyMove` — the
+replay harness would break).
+
+**Resolution:**
+
+- **v1 ships untimed**, like every existing kind. "Quick/Speed" modes are
+  expressed through *rules*, not clocks: higher starting cash per mode preset,
+  two dice + speed-die variant, immediate auctions, shortened GOOJF/jail
+  rules, deal-of-the-century shortcuts (e.g. three-player-max tables, first
+  bankruptcy ends). Each mode genuinely changes the rules — the brief's
+  "no superficial mode buttons" — without needing time.
+- **An optional later hook is left open in the design, not built:** a lazy
+  `onClock(state, now)` engine hook invoked by the *read/move path* (the way
+  `applyLazyExpiry` flips invites on read) could claim a turn dead and advance
+  the game on the next interaction, with clients rendering a countdown *from a
+  stored deadline* while never polling the server. This preserves purity
+  (the clock enters as a parameter, replay keeps working) — but it is new
+  infrastructure with real subtlety, and it stays out of v1 deliberately.
+
+### G5 — Resign in an N-player free-for-all
+
+Today's resign is 2-player logic: game → finished, other side wins. In a
+6-player Monopoly, a rage-quit must **eliminate the player and keep the game
+alive** — assets handled per rules (revert to bank / redistributed), their
+pending trade offer cancelled, their auction bid seated out.
+
+**Resolution (kind-optional hook):** an engine may declare
+`concede(state, seat) → ApplyResult`-shaped behavior. `resignGame` prefers the
+hook; the engine either returns a *continuing* state with the seat eliminated
+(`turn_user_id` re-derived as usual; the row stays active; the eliminated
+player keeps a finished-person view of history) or the classic finishing
+verdict. Default (hook absent) is today's exact behavior, so the eight shipped
+kinds are byte-for-byte unaffected. Team games keep awarding by `sideOf`.
+
+### G6 — "Featured / Recent games, Join Game" lobby vs no matchmaking
+
+docs/GAMES.md excludes public matchmaking *by design and by security*: games
+are anchored to conversations so that membership, blocking, consent, realtime
+audience and push all come from the chat machinery. A stranger-joinable room
+breaks the consent model (nobody in the room agreed to play with the joiner)
+and the blocking matrix.
+
+**Resolution:**
+
+- **The v1 Monopoly lobby is yours, not the internet's:** a themed surface
+  (Games → Monopoly) listing *your* Monopoly tables — invited, active, recent
+  — with host, seats filled/total, map, mode, status, and a create flow. Every
+  card it shows is a session you belong to; "Join" means "open the table you
+  were invited to". This is a UI surface over existing lists (kind-filtered),
+  not new infrastructure.
+- **A consented "open table" is possible later** without matchmaking: create
+  the table anchored to a *group chat with an invite link* (groups already
+  have them, cap 50). Joining the group is the consent act; **claiming a seat**
+  adds a `game_players` row — and *that* is new infrastructure (one new route,
+  one new write path, membership expansion) and is therefore a post-v1 phase,
+  designed but not built.
+- The 4+ "Featured" browsing surfaces in the brief are descoped from v1 with
+  the reason recorded here rather than silently dropped.
+
+### G7 — Spectators
+
+Reads require a `game_players` row (membership-is-authorization). A spectator
+mode = "chat members without seats may read a fully-redacted view" — a
+deliberate authorization *change*, not an oversight. Doable safely later (the
+audience join already exists for frames; the view would hydrate with
+`redact(state, null)` — the hook's "nobody" viewer already exists for this).
+**Deferred; recorded so nobody mistakes it for a bug.**
+
+### G8 — Payload size on the hot path
+
+A Monopoly state is the library's biggest: ~40 space records, up to 8 player
+records, two decks, pending block, event ring, **and the full `moves` replay
+history** (the state is the record; nothing prunes per the backgammon
+precedent). Every "game" frame triggers a refetch per viewer; at 8 players a
+fat state fans out eight times per action.
+
+**Resolutions:**
+
+- `redact` **strips `moves`** (server replay fat, wire payload lean — replay is
+  a server/test concern; no game client needs the move list to paint) besides
+  hiding the seed and others' GOOJF cards. Target wire state ≤ ~12 KB.
+- The UI event log is an in-state **ring buffer** (last ~50 public events:
+  "Alex bought Old Kent", "You paid $58 rent"), engine-emitted, so the log
+  panel costs zero extra queries.
+- `maxStateBytes` set at 131 072 with a soak test printing worst-of-N playout
+  sizes (the §61/§62 precedent). Compact move encodings (`{a:"roll"}`) keep
+  long games inside budget; measurement, not hope — the pool friction lesson.
+- Moves/minute: a Monopoly turn is ~3–8 actions; `gameMove` 60/min is ~8× the
+  human peak. Statements/action unchanged (~5). SSE: 1 frame/action. All within
+  the budgeted envelope.
+
+### G9 — Intellectual property (recorded as a decision point)
+
+- **"Monopoly" is a Hasbro trademark**, as are property names, board artwork,
+  card texts, currency design, and token designs. Richup itself is a different
+  company's product — the brief's own warning applies double.
+- The engine will therefore ship an **original default identity** — locked as
+  **"MatChat Estates"** with kind key `estates` (decision §8.1): original board
+  names, original card texts, original "chance/community" deck names in the
+  Classic map, abstract original currency glyphs, generic tokens.
+- The **map system is the licensing seam**: `rules`, nomenclature ("railroad"→
+  transit, "GOOJF" concept), and layout live in map definitions and rules
+  modules. Should official content ever be licensed, it arrives as a map +
+  branding pack without touching the engine.
+- Game rules/mechanics themselves are generally not copyrightable (expression
+  is); we implement classic property-trading mechanics with original
+  expression throughout. Trademark/brand review stays with the project owner.
+
+### G10 — Engine purity vs. rich decision surfaces
+
+UNO/Backgammon established the pattern Monopoly needs most: **one exported
+legality function the server, the client hints, and the soak tests all share**
+(`unoMayPlay`, `backgammonLegalMoves`). Monopoly will export
+`estatesLegalMoves(state, seat)` — the exhaustive list of currently-legal
+action descriptors — so the property inspector, the action bar, and every
+"is this button enabled" question is answered by the *engine*, not re-derived
+by React (the brief's "Only show actions that are currently legal" is
+therefore enforced, not approximated).
+
+---
+
+## 4. Proposed architecture (post-Phase-0 shape)
+
+```
+lib/games/estates/
+├── types.ts        # engine state & move types (pure, isomorphic)
+├── rules.ts        # rule preset resolution (mode + house rules → Ruleset)
+├── engine.ts       # the GameEngine<EstatesState, EstatesMove> + applyMove
+├── legal.ts        # estatesLegalMoves (server judge, client hint, soak driver)
+├── economy.ts      # rent/mortgage/build/trade/bankruptcy math (pure)
+├── cards.ts        # generic card deck engine (draw/resolve/reshuffle/effects)
+└── maps/
+    ├── index.ts    # map registry: id → definition (classic first)
+    ├── classic.ts  # original 40-space classic-style board + two decks
+    └── …           # world / fantasy / future / seasonal — data, not code forks
+```
+
+- **State (server-authoritative, redacted per viewer):** envelope + `seed`,
+  `ruleset` snapshot, `spaces[]` (owner/houses/mortgage per position index),
+  `players[]` (cash, position, jail status, GOOJF holds, eliminated flag,
+  token), `decks` (order + discard), `turn` (seat, phase:
+  pre-roll/landed/post-roll), doubles counter, `pending`
+  (auction | trade | card-choice | bankruptcy-resolution), `log` ring, `moves`.
+- **Move vocabulary** (one strict zod discriminated union; examples, not final):
+  `roll`, `buy`, `decline-buy` (→ auction), `bid{amount}`, `pass-bid`,
+  `end-turn`, `build{space}`, `sell-building{space}`, `mortgage{space}`,
+  `unmortgage{space}`, `pay-jail`, `use-card` (GOOJF), `roll-out` (jail),
+  `trade-propose{…}`, `trade-accept`, `trade-decline`, `trade-counter{…}`,
+  `card-choice{…}` (resolvable card decisions), `declare-bankruptcy`.
+- **Maps:** a definition = N-space loop (`spaces: SpaceDef[]` with
+  `kind: property|rail|utility|tax|draw|go|jail|free|goto-jail`, group, price,
+  rent ladder, house/hotel cost, mortgage, visual tokens), two card decks,
+  economy constants (salary, starting cash by mode), and theme tokens. The
+  engine never names a map; it reads the definition config points at. Board
+  sizes other than 40 work by construction (position math is modulo N).
+- **Modes** are rule-preset functions over the same `Ruleset` type —
+  `classic | quick | speed | duel | ffa | teams2v2 | custom` — so modes can't
+  drift into fake buttons: the configSchema enforces coherence (e.g. Teams
+  requires an even seat count ≥ 4 and flips team-scoped economy + `sideOf`).
+- **UI (components/games/estates/):** `EstatesBoard.tsx` (11×n CSS-grid loop,
+  map-driven spaces), `Dice.tsx` (CSS 3D settle; server values only; honors
+  reduced-motion via `docs/MOTION.md` gate), `TokenLayer.tsx` (space-by-space
+  framer-motion steps from the state diff), `PlayerStrip`, `PropertySheet`
+  (bottom sheet on mobile, side panel on desktop), `TradeSheet`,
+  `AuctionPanel`, `CardReveal`, `LogPanel`, `ResultPanel`, `Lobby*` surfaces
+  in the hub. One dispatcher branch in `GameBoard.tsx`; one reader in
+  `game-ui.ts`. Board stays the visual centerpiece; pv panels only where space
+  allows; no polling anywhere.
+- **Small infra extensions (Phase 0, kind-agnostic, harness-covered):** Seat
+  widening; `seats: number | {min,max}`; `configSchema` + `games.config`
+  column + challenge/view/summary plumbing + rematch inheritance; optional
+  `concede` hook. Estimated blast radius: `types.ts`, `schemas.ts`,
+  `queries.ts` (challenge/rematch/resign), migration `0042`, client types,
+  verify additions. Existing kinds: zero behavior change (pinned by re-running
+  §50–§63).
+
+---
+
+## 5. Expected database / realtime load
+
+Per one Monopoly action (unchanged mechanics):
+
+| Metric | Value | Basis |
+| --- | --- | --- |
+| Statements per action | ~5 single-row | same move path |
+| CAS write | 1 UPDATE, whole-state | two-table model |
+| SSE frames per action | 1 pointer frame | `notifyChat` |
+| Refetch fan-out | ≤ players (≤8) × `gameKeys.game` | react-query invalidation, stale-while |
+| Wire state per refetch | target ≤ 12 KB (moves-seeded stripped) | redact |
+| Stored state worst case | ≤ 128 KB budget, soaked | maxStateBytes |
+| Rate limiting | 60 moves/min/user (≈8× peak) | unchanged |
+| Concurrent games | bounded by same global envelope | no new infra |
+
+Measured, not asserted: Phase "engine complete" ends with a soak of hundreds of
+random legal games across seat counts/modes/maps, replayed byte-for-byte,
+printing worst state size and engine ms/action (the chess/backgammon method).
+
+## 6. Risks & mitigations
+
+1. **Engine size** — Monopoly is an order of magnitude past chess; the risk is
+   rule drift between the judge and the hints. *Mitigation:* one legality
+   function for all three consumers (G10), exhaustive soak + replay pins,
+   per-mechanic unit pins in the verify harness.
+2. **Long-game state growth** — mitigation in G8 (compact moves, measured cap,
+   wire stripping).
+3. **Shared-infra edits (Seat/config/concede)** — could regress 8 shipped
+   kinds. *Mitigation:* Phase 0 lands alone, defaults preserve old behavior
+   byte-for-byte, full §50–§70 harness re-run before any Monopoly code exists.
+4. **Sequential auctions feel** — different from countdown auctions users may
+   expect. *Mitigation:* crisp UI (current bid, whose move, one-tap
+   bid/pass), later optional `onClock` phase for timed variants (G4).
+5. **Eight-player party UX on 320px** — the brief's hardest UI constraint.
+   *Mitigation:* board-first mobile layout, bottom sheets, player strip
+   horizontally scrolling, hub-verified at 320px in ui-verify (pattern from
+   §64 phone-control pins).
+6. **Bot quality/perf** — an 8-player, long-horizon game makes search costly.
+   *Mitigation:* heuristic strategy (no deep search — value tables +
+   thresholds), deterministic seeded personality per BotStrategy contract;
+   separate later phase.
+7. **Trademark** — G9; original default content, review stays with owner.
+
+## 7. Phase plan
+
+Each phase: inspect → propose → implement → test → verify no unrelated
+regressions → report. Phases are individually shippable and leave the product
+coherent if stopped (numbers in parentheses = the brief's suggested phases it
+covers/adjusts).
+
+| # | Phase | Contents | Exit test |
+| --- | --- | --- | --- |
+| 0 | **Infra widening** (adj. 1) | Seat 0–7, `seats:{min,max}`, configSchema+`games.config` migration 0042, challenge/ rematch/view plumbing, `concede` hook | Full existing harness green (§50–§70 re-run, byte-identical behavior), new pins for the hooks |
+| 1 | **Ruleset & maps foundation** (1) | Ruleset type, mode presets, map definition type + **Classic original map** + deck schema, map registry | zod-validated defs; unit pins |
+| 2 | **Engine core** (1–3) | state types, initialState(config), movement/GO/doubles, purchase/ownership/rent groups/rails/utils, turn cycle, bankruptcy/winner/log ring, `estatesLegalMoves` | Property-economy soak: 1k random games replay byte-for-byte; state budget printed |
+| 3 | **Engine full** (4–6) | buildings/mortgages, jail+GOOJF, taxes/free-parking rules, cards engine, trades (atomic), auctions (sequential), elimination-draws, `concede` | Every mechanic pinned incl. races; hostile envelopes refused |
+| 4 | **Board UI** (2, 10, 23–26) | EstatesBoard + tokens + dice + player strip + property sheet, 320px → desktop, light/dark | ui-verify board pins at 320px & desktop |
+| 5 | **Interaction UI** (12–18, 27–28) | trade sheet, auction panel, card reveal, log panel, result panel + rematch, settings/rules view | ui-verify interaction pins; motion tokens/respect reduced motion |
+| 6 | **"MatChat Estates" lobby in hub** (4–5) | themed your-tables surface (decision §8.2): create flow (players/map/mode/rules), your tables with map/mode chips | create→play E2E via Playwright; hub pins |
+| 7 | **Additional maps + modes finish** (9–11) | World/Fantasy or community-picked #2–3 maps, Teams (2v2) economy + `sideOf`, Custom mode UI | cross-map soaks; teams verdicts pinned |
+| 8 | **Bot v1** (11, 30) | heuristic `estatesBot` strategy via BotStrategy, 1v1 + party vs computer | bot-vs-bot games legal end-to-end; §63-style pins |
+| 9 | **Polish, perf, security sweep** (10, 32, 34–35) | animation tuning, payload audit, rate-limit re-check, audit:security, demo seed, docs/GAMES.md + this doc updated | full `npm run check` + Playwright suite |
+| 10+ | **Deferred by design** | Stranger "open tables" (group-link + seat claim route), spectators, lazy-clock timed modes (G4 hook), community map editor, tournaments | — |
+
+## 8. Decisions (locked before Phase 0)
+
+Resolved with the product owner on 2026-09-22:
+
+1. **Name.** In-app display name: **"MatChat Estates"** (original identity per
+   G9; engine/registry kind key: `estates`; icon and card wording original).
+2. **Lobby scope.** v1 ships the **your-tables lobby** (G6): a themed
+   Games → Estates surface listing the viewer's invited/active/recent tables
+   plus the rich create flow. Stranger rooms are deferred to the group-link
+   seat-claim phase; public matchmaking is out of scope.
+3. **Timers.** v1 is **untimed** (G4): Quick/Speed modes are expressed through
+   rules presets (starting cash, speed die, short-game conditions), never
+   clocks. The lazy `onClock` hook stays a designed-but-unbuilt later phase.
+4. **Seat range.** **2–8 players** in v1. Phase 0 widens `Seat` to 0–7 and
+   generalizes `seats` to `{ min: 2, max: 8 }` for the Estates engine; board
+   QA covers the full range at 320px and desktop.
+
+---
+
+### Phase 3 (engine full — cards, buildings, trades, debt) — status 2026-09-23
+
+**Done and gate-green, unregistered by design** (registration stays Phase 4). The engine now speaks the whole
+card language (`applyCardEffects` with queued-continuation), buildings rise one rung at a time under the
+founding even-build rule (configurable off), liens and lifts price at face/half/110%, trades are strictly
+atomic (both sides prove their terms at the hammer; lumber without a completed street auto-sells at the
+border), and an unpayable-but-survivable charge opens the **debt floor** — a subphase where only raises
+(sell, lien, trade) speak, settling replays whatever the interrupted card still owed the table. Movement
+cards are constitutionally a card's LAST word (validator-enforced). Designs locked mid-phase: the debt
+floor exists for the floor-holder only (bystander payouts stay sharp), and trades were added and complete
+*here* after all — Phase 2's scope-shift bid returned. §66's boundary pin flipped to the real draw; two
+new sections (H½ cards, H¾ ledger) pin 24 scenarios; the in-verify soak drives all verbs (300 games
+byte-exact-replayed, worst 21.5 KB). Remaining: Phase 4 registration+routes, Phase 5 UI, polish.
+
+---
+
+### Phase 4 (registration) — status 2026-09-23
+
+**Done and gate-green.** `"estates"` joined `GameKind` and `ENGINES` (tenth kind, appended last — the nine
+before it never moved). The one new seam: `GameEngine.uiPlayable` — an engine registered ahead of its board
+carries `uiPlayable: false` and every OFFERING surface (the DM picker, the library shelf) honors it, so the
+kind is fully playable through the real routes (challenge → accept → moves → resign → rematch, proven in
+§66-I against the actual registry) while no menu can strand a tap on a board-less sheet. Phase 5 ships the
+Estates board and flips that flag, with the §65-F pin standing guard. The opponentIds wire cap derivatively
+widened to 7 (widest table 8 minus the host), pinned by derivation. One flakiness found and de-seeded: the
+"identical roll repeated" §66-I probe was luck-dependent — it now asserts the refusal-or-doubles invariant.
+verify 3355/3355, ui 1300/1300, typecheck, lint, migrations 43/43, schema parity, routes/security/limits all
+green. Remaining: Phase 5 (board UI: board, action bar, trade sheet, log/results), then polish (docs,
+GAMES.md, seed-delivery perf pass).

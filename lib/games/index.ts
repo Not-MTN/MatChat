@@ -5,6 +5,7 @@ import { ticTacToe } from "./tictactoe";
 import { hokm, hokm2 } from "./hokm";
 import { uno, uno2 } from "./uno";
 import { backgammon } from "./backgammon";
+import { estates } from "./estates/engine";
 import type { AnyGameEngine, GameKind } from "./types";
 
 /**
@@ -36,6 +37,12 @@ import type { AnyGameEngine, GameKind } from "./types";
  * Backgammon is the eighth kind and the first one that ROLLS: the dice come
  * out of the same stored seed the dealt games use, so a game whose moves are
  * all recorded replays byte for byte even though nobody can predict it twice.
+ *
+ * MatChat Estates is the tenth — the first whose table the HOST sizes (2–8
+ * seats through `seats: {min,max}`) and the first to register before its
+ * board exists: full server truth, menu-hidden until the Estates board ships,
+ * which is what `uiPlayable: false` on the engine records. One line here,
+ * again zero changes to any route, query, table, migration, frame or card.
  */
 export const ENGINES: Record<GameKind, AnyGameEngine> = {
   tictactoe: ticTacToe,
@@ -47,6 +54,7 @@ export const ENGINES: Record<GameKind, AnyGameEngine> = {
   uno,
   uno2,
   backgammon,
+  estates,
 };
 
 /**

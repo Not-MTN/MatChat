@@ -15423,10 +15423,34 @@ async function main() {
         css.includes(".estates-shell") && css.includes(".estates-ring") && css.includes(".estates-tile-band"),
         "the city has its own scoped stylesheet, palette outside, like every table before it"
       );
-      check(
-        !/animation:\s*[^;]*\b(?:keyframes|infinite|linear|ease)/.test(css.split(".estates-shell")[1] ?? ""),
-        "…and the city defines no animations of its own — whatever it inherits is collapsed globally by the reduced-motion block"
-      );
+      {
+        // v2 motion doctrine: the city MAY animate, but mount-only — every
+        // animation here is a short one-shot arrival (a token landing, dice
+        // tumbling, an overlay popping in). Nothing loops, nothing ping-pongs,
+        // nothing runs long. The board itself still owns no JS timers (pinned
+        // just above), and the global prefers-reduced-motion block (pinned at
+        // the top of this file with !important) collapses all of these to
+        // instant — so the reduced-motion promise survives the upgrade.
+        const block = css.slice(css.indexOf(".estates-shell"));
+        const shots = block.match(/animation:\s*[^;]*;/g) ?? [];
+        check(
+          shots.length > 0,
+          "the city's arrivals are choreographed — the board animates on mount alone (the v2 motion doctrine)"
+        );
+        check(
+          shots.every(
+            (s) => !/\b(?:infinite|alternate)\b/.test(s) && /animation-iteration-count/.test(s) === false
+          ),
+          "…and no city animation ever loops or ping-pongs — motion decorates an arrival, never a heartbeat"
+        );
+        check(
+          shots.every((s) => {
+            const ms = /[ ,](\d+(?:\.\d+)?)ms\b/.exec(s);
+            return ms !== null && Number.parseFloat(ms[1]) <= 600;
+          }),
+          "…and every arrival is over within 600ms, so the felt heartbeat of the table is still the SSE frame"
+        );
+      }
     }
   }
 

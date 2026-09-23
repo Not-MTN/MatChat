@@ -579,3 +579,24 @@ engine + §66 coverage). uiPlayable flag removed (absent = playable); §65-F fli
 renders the component headlessly across six scene fixtures; the No-Polling seam is machine-checked as
 source-clean. All gates: verify 3355/3355, ui 1328/1328, typecheck, eslint, migrations 43/43, schema parity,
 routes/security/limits green. Remaining: Phase 11 polish (GAMES.md, README, start-flow pickers, lobby).
+
+**v2 premium pass — status 2026-09-23 (gate-green).** After v1 shipped, the bar was raised to "the best
+board we can put in front of a player" and the component was re-skinned end-to-end with zero engine,
+wire, or testid changes: seats carry original mascots (🦊🦉🐸🦌🐝🦔🐺🐿 — checked against the excluded
+Monopoly-token lineup), deeds wear tiny owner chips, liens dim their tile, street names on the long edges
+read down the rail (`writing-mode`, so a narrow column still carries the whole name). The keep gained the
+two deck wells with live pile counts and a card reveal strip (the newest card reads aloud, keyed to its
+event so it plays on mount alone). Auctions and trades moved into board-centred overlays: the gavel walks
+seat paddles around the lot on the block (your paddle lifts, the top bid glints, spectators watch "going
+once…"), and an offer opens as a two-column terms sheet with accept/decline for the asked, a waiting line
+for the proposer, and the bystanding veil ("not yours to judge") intact. The trade composer is itself a
+shelf-launched dialog now, shares the terms sheet, and the inspector is a full street card (rent ladder,
+rail note, holder) instead of a caption line. Motion doctrine: mount-only — React keys the token, dice,
+reveal, and podium to facts, and CSS animates nothing but arrivals (≤600 ms, never loops, never ping-pongs);
+the JS purity pin (no timers/effects/storage) still scans clean, and §71's old "no animations" pin was
+re-authored (documented in-place) into three machine checks that encode the new doctrine, because the
+global reduced-motion block collapses every arrival to instant — the promise survives the upgrade. Gates
+unchanged-green: verify 3355/3355, verify:ui 1330/1330, typecheck, schema parity, migrations 43/43,
+routes/security/limits clean, and lint clean on every touched file. *(Pre-existing, unrelated: the full-repo
+`npm run lint` is red on main at `85d3132` with 13 react-hooks/refs errors in `BackgammonBoard.tsx` —
+untouched here, flagged rather than silently refactored.)*

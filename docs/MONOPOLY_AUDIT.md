@@ -600,3 +600,25 @@ unchanged-green: verify 3355/3355, verify:ui 1330/1330, typecheck, schema parity
 routes/security/limits clean, and lint clean on every touched file. *(Pre-existing, unrelated: the full-repo
 `npm run lint` is red on main at `85d3132` with 13 react-hooks/refs errors in `BackgammonBoard.tsx` —
 untouched here, flagged rather than silently refactored.)*
+
+**v3 living-table pass — status 2026-09-23 (gate-green).** Second elevation, same zero engine/wire change:
+the printed board became a *table*. Tokens left the tiles and now stand on a glass runway above the felt,
+positioned in ring arithmetic (percent coordinates from tile index, container-query sized) and *gliding*
+between SSE frames on GPU transitions alone — corner-faithful for hops, a satisfying flight for card moves —
+with the active chair's token raised and haloed. The dice are now honest 3D cubes: six cream faces, pips
+painted in CSS, opposites summing to seven, coming to rest at the rolled value after a mount-only tumble
+(second die mirrored so they never read as clones). On wide tables the whole felt leans back 23° in CSS
+perspective (cards stay flat), the keep floats a breath above the cloth, and the shell got felt grain, a
+vignette, and a lamp pool in the center. The table *notices*: the tile the last traveller touched answers
+with one golden pulse (derived from the newest `land` event, within a five-event window), the auction gained
+a gavel that re-swings on every new top bid with the current cry beside it, the keep wears a letterpressed
+M·C ESTATES colophon, and the fall of the city scatters 36 deterministic (seeded LCG, hydration-safe) paper
+squares over the verdict — one beat of confetti, never a stream. Doctrine evolution, documented in §71:
+mount-only arrivals as before (≤600ms, nothing ping-pongs, no JS timers — purity scan still clean), plus
+exactly one whitelisted ambient breath — the lamp-light may drift forever, but never faster than eight
+seconds, transform/opacity only, on the decorative veil alone; the global reduced-motion block (machine-
+pinned with !important) still folds every beat, breath included, to instant. New §71 semantic pins: runway
+percent-coordinates + re-derivation across positions, cube front-face pip counts vs the roll + spoken
+aria-label, lamp flare pinned to the last landed tile, confetti count ≥24. Gates: verify 3355/3355,
+verify:ui 1336/1336, typecheck, schema parity, migrations 43/43, routes/security/limits clean, touched-file
+lint clean (the pre-existing `BackgammonBoard.tsx` react-hooks/refs red on main remains flagged, untouched).

@@ -15252,10 +15252,67 @@ async function main() {
         "two chairs, two tokens, both parked at departure"
       );
       check(
+        tokens.every(
+          (t) => t.getAttribute("data-space") === "0" && t.style.left.endsWith("%") && t.style.top.endsWith("%")
+        ),
+        "the runway stands every token on the loop by arithmetic — percent coordinates from the ring, never pixels"
+      );
+      check(
         (
           host.querySelector("[data-testid='estates-ring']") as HTMLElement
         ).style.gridTemplateColumns.startsWith("repeat(11"),
         "the ring is 11×11 by arithmetic from the map's length — never forty hardcoded"
+      );
+    }
+
+    // ── the runway re-derives every stand from the chair's position alone ────
+    {
+      const five = fresh();
+      (five.players as { position: number }[])[0]!.position = 5;
+      const { host: h5 } = await paint(five as unknown as never as Record<string, unknown>, 0);
+      const t5 = h5.querySelector("[data-testid='estates-token'][data-seat='0']") as HTMLElement;
+      const leftAtFive = t5.style.left;
+      const seven = fresh();
+      (seven.players as { position: number }[])[0]!.position = 7;
+      const { host: h7 } = await paint(seven as unknown as never as Record<string, unknown>, 0);
+      const t7 = h7.querySelector("[data-testid='estates-token'][data-seat='0']") as HTMLElement;
+      check(
+        t5.getAttribute("data-space") === "5" &&
+          t7.getAttribute("data-space") === "7" &&
+          leftAtFive !== t7.style.left,
+        "…and each stand is recomputed from position alone — the glide between frames is CSS' job, never a JS timer"
+      );
+    }
+
+    // ── the cubes: pips up, honestly ──────────────────────────────────────────
+    {
+      const rolled = { ...(fresh() as unknown as Record<string, unknown>), lastRoll: [4, 2] } as never as Record<string, unknown>;
+      const { host } = await paint(rolled, 0);
+      const cubes = [...host.querySelectorAll(".est-cube")] as HTMLElement[];
+      const diceAria = (host.querySelector("[data-testid='estates-dice']") as HTMLElement | null)?.getAttribute("aria-label") ?? "";
+      check(
+        cubes.length === 2 &&
+          cubes[0]!.getAttribute("data-v") === "4" &&
+          cubes[1]!.getAttribute("data-v") === "2" &&
+          cubes[0]!.querySelectorAll(".est-front b").length === 4 &&
+          cubes[1]!.querySelectorAll(".est-front b").length === 2 &&
+          diceAria.includes("last roll 4, 2"),
+        "two honest cubes come to rest with the rolled faces up — pips painted, and the table reads them aloud"
+      );
+    }
+
+    // ── the lamp stays where the last traveller landed ────────────────────────
+    {
+      const state = fresh();
+      const landed = estates.applyMove(state, { action: "roll" } as never, 0);
+      if (!landed.ok) throw new Error("fixture roll refused");
+      const { host } = await paint(landed.state as unknown as never as Record<string, unknown>, 0);
+      const ringEl = host.querySelector(".estates-tile-flare-ring");
+      const tile = ringEl?.closest("[data-testid='estates-tile']") as HTMLElement | null;
+      const seat0Position = (landed.state as { players: { position: number }[] }).players[0]!.position;
+      check(
+        ringEl !== null && tile !== null && tile.getAttribute("data-space") === String(seat0Position),
+        "the table lamp swings to the tile the last traveller touched — one pulse over their landing, then quiet"
       );
     }
 
@@ -15388,6 +15445,10 @@ async function main() {
           host.textContent!.includes("◈2100"),
         "the winner hears the city's own verdict, with the final purse named"
       );
+      check(
+        host.querySelectorAll(".estates-confetti > b").length >= 24,
+        "…and the fall of the purse meets one scatter of paper, painted ahead of time — a burst, never a stream"
+      );
       const { host: loser } = await paint(base, 1);
       check(
         loser.textContent!.includes("Ada") && loser.textContent!.includes("owns the city"),
@@ -15420,35 +15481,51 @@ async function main() {
       );
       const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
       check(
-        css.includes(".estates-shell") && css.includes(".estates-ring") && css.includes(".estates-tile-band"),
-        "the city has its own scoped stylesheet, palette outside, like every table before it"
+        css.includes(".estates-shell") && css.includes(".estates-ring") && css.includes(".estates-tile-band") &&
+          css.includes(".estates-runway") && css.includes(".est-cube") && css.includes("perspective:") &&
+          css.includes("@keyframes estates-aurora-drift"),
+        "the city keeps its own scoped stylesheet, palette outside — the runway, the cubes, the tilt and the breathing lamp all live there"
       );
       {
-        // v2 motion doctrine: the city MAY animate, but mount-only — every
-        // animation here is a short one-shot arrival (a token landing, dice
-        // tumbling, an overlay popping in). Nothing loops, nothing ping-pongs,
-        // nothing runs long. The board itself still owns no JS timers (pinned
-        // just above), and the global prefers-reduced-motion block (pinned at
-        // the top of this file with !important) collapses all of these to
-        // instant — so the reduced-motion promise survives the upgrade.
+        // v3 motion doctrine: mount-only arrivals as in v2 (nothing past
+        // 600ms, nothing ping-pongs), with exactly ONE evolving allowance —
+        // the table lamp may breathe forever, but only on the whitelisted
+        // decorative layer (.estates-aurora), never faster than an
+        // eight-second breath, transform/opacity only. Information never
+        // moves unless it just arrived. The board still owns no JS timers
+        // (pinned just above), and the global prefers-reduced-motion block
+        // (pinned at the top of this file, with !important) folds every beat
+        // here — including the lamp's breath — to instant.
         const block = css.slice(css.indexOf(".estates-shell"));
-        const shots = block.match(/animation:\s*[^;]*;/g) ?? [];
+        const rules = [...block.matchAll(/([^{}@]+)\{[^{}]*?animation:\s*([^;]+);/g)].map((m) => ({
+          sel: m[1]!.trim(),
+          val: m[2]!,
+        }));
         check(
-          shots.length > 0,
-          "the city's arrivals are choreographed — the board animates on mount alone (the v2 motion doctrine)"
+          rules.length > 0,
+          "the city's arrivals are choreographed — the board animates on mount alone (the v3 motion doctrine)"
         );
         check(
-          shots.every(
-            (s) => !/\b(?:infinite|alternate)\b/.test(s) && /animation-iteration-count/.test(s) === false
-          ),
-          "…and no city animation ever loops or ping-pongs — motion decorates an arrival, never a heartbeat"
+          rules.every((r) => !/\balternate\b/.test(r.val)),
+          "…and nothing ping-pongs — every motion completes once and rests"
         );
         check(
-          shots.every((s) => {
-            const ms = /[ ,](\d+(?:\.\d+)?)ms\b/.exec(s);
-            return ms !== null && Number.parseFloat(ms[1]) <= 600;
+          rules.every((r) => {
+            if (!/\binfinite\b/.test(r.val)) return true;
+            if (!/estates-aurora/.test(r.sel)) return false;
+            const secs = /(\d+(?:\.\d+)?)s\b/.exec(r.val);
+            return secs !== null && Number.parseFloat(secs[1]) >= 8;
           }),
-          "…and every arrival is over within 600ms, so the felt heartbeat of the table is still the SSE frame"
+          "…and the only thing allowed to move forever is the lamp-light itself, breathing at eight seconds or slower on the whitelisted veil"
+        );
+        check(
+          rules
+            .filter((r) => !/\binfinite\b/.test(r.val))
+            .every((r) => {
+              const ms = /[ ,](\d+(?:\.\d+)?)ms\b/.exec(r.val);
+              return ms !== null && Number.parseFloat(ms[1]) <= 600;
+            }),
+          "…and every arrival is still over within 600ms, so the felt heartbeat of the table is the SSE frame"
         );
       }
     }

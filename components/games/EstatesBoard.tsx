@@ -43,7 +43,47 @@ const SEAT_HUES = ["#f08a4b", "#5ea8ff", "#58c98b", "#e065ae", "#f0c84b", "#8a7b
  */
 const SEAT_MASCOTS = ["🦊", "🦉", "🐸", "🦌", "🐝", "🦔", "🐺", "🐿"];
 
-const DICE_FACES = ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
+/* ── the honest cubes: pip maps, face layout, and resting orientations ── */
+/** pip positions as [x%, y%] on a die face, value 1..6. */
+const CUBE_PIPS: Record<number, [number, number][]> = {
+  1: [[50, 50]],
+  2: [[28, 28], [72, 72]],
+  3: [[24, 24], [50, 50], [76, 76]],
+  4: [[28, 28], [72, 28], [28, 72], [72, 72]],
+  5: [[26, 26], [74, 26], [50, 50], [26, 74], [74, 74]],
+  6: [[28, 24], [28, 50], [28, 76], [72, 24], [72, 50], [72, 76]],
+};
+/** which value sits on which physical face (opposites sum to 7, as dice are made). */
+const CUBE_FACES: { v: number; pos: "front" | "back" | "right" | "left" | "top" | "bottom" }[] = [
+  { v: 1, pos: "front" },
+  { v: 6, pos: "back" },
+  { v: 2, pos: "right" },
+  { v: 5, pos: "left" },
+  { v: 3, pos: "top" },
+  { v: 4, pos: "bottom" },
+];
+/** resting orientation per die (die 0 leans right, die 1 mirrors) so the rolled value faces the table. */
+const CUBE_ORIENT: [Record<number, string>, Record<number, string>] = [
+  { 1: "rotateX(-18deg) rotateY(14deg)", 6: "rotateX(-18deg) rotateY(194deg)", 2: "rotateX(-18deg) rotateY(-76deg)", 5: "rotateX(-18deg) rotateY(104deg)", 3: "rotateX(72deg) rotateY(14deg)", 4: "rotateX(-108deg) rotateY(14deg)" },
+  { 1: "rotateX(-14deg) rotateY(-14deg)", 6: "rotateX(-14deg) rotateY(166deg)", 2: "rotateX(-14deg) rotateY(-104deg)", 5: "rotateX(-14deg) rotateY(76deg)", 3: "rotateX(76deg) rotateY(-14deg)", 4: "rotateX(-104deg) rotateY(-14deg)" },
+];
+/**
+ * Result confetti: a deterministic scatter (LCG, fixed seed) so server and
+ * client paint the identical burst — 36 paper squares, each popping in under
+ * one staggered beat. Pure layout: no JS timers, ever.
+ */
+const CONFETTI: { l: number; t: number; d: number; h: number; r: number; s: number }[] = (() => {
+  let seed = 20260923;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  return Array.from({ length: 36 }, () => ({
+    l: Math.round(rnd() * 1000) / 10,
+    t: Math.round(rnd() * 1000) / 10,
+    d: Math.round(rnd() * 110) / 100,
+    h: Math.floor(rnd() * 360),
+    r: Math.round(rnd() * 540 - 270),
+    s: Math.round(60 + rnd() * 40) / 10,
+  }));
+})();
 
 /** The Estates coin. Original glyph, same in every amount. */
 export const fmtCoin = (n: number): string => `◈${n}`;
@@ -65,8 +105,7 @@ interface TileProps {
   index: number;
   space: Record<string, unknown>;
   deed?: { owner: number | null; houses: number; mortgaged: boolean } | null;
-  occupants: number[];
-  activeSeats: number[];
+  flareKey: number | null;
   side: "bottom" | "left" | "top" | "right";
   corner: boolean;
   selected: boolean;
@@ -84,7 +123,7 @@ const KIND_GLYPH: Record<string, string> = {
   "goto-jail": "⛔",
 };
 
-function Tile({ index, space, deed, occupants, activeSeats, side, corner, selected, onPick }: TileProps) {
+function Tile({ index, space, deed, side, corner, selected, flareKey, onPick }: TileProps) {
   const kind = space.kind as string;
   const name = (space.name as string) ?? (kind === "draw" ? "✉" : kind);
   const price = (space.price as number) ?? null;
@@ -108,6 +147,7 @@ function Tile({ index, space, deed, occupants, activeSeats, side, corner, select
         `estates-tile-kind-${kind}`,
         corner ? "estates-tile-corner" : "",
         selected ? "estates-tile-selected" : "",
+        flareKey !== null ? "estates-tile-flare" : "",
         deed?.mortgaged ? "estates-tile-liened" : "",
       ]
         .filter(Boolean)
@@ -131,21 +171,7 @@ function Tile({ index, space, deed, occupants, activeSeats, side, corner, select
         </span>
       )}
       {deed?.mortgaged && <span className="estates-tile-lien" aria-hidden>⛓</span>}
-      {occupants.length > 0 && (
-        <span className="estates-tokens">
-          {occupants.map((seat) => (
-            <i
-              key={`${seat}-${index}`}
-              data-testid="estates-token"
-              data-seat={seat}
-              className={`estates-token ${activeSeats.includes(seat) ? "estates-token-active" : ""}`}
-              style={{ background: SEAT_HUES[seat % SEAT_HUES.length] }}
-            >
-              <span aria-hidden>{SEAT_MASCOTS[seat % SEAT_MASCOTS.length]}</span>
-            </i>
-          ))}
-        </span>
-      )}
+      {flareKey !== null && <i key={flareKey} className="estates-tile-flare-ring" aria-hidden />}
     </button>
   );
 }
@@ -272,8 +298,6 @@ export function EstatesBoard({
     index <= quarter ? "bottom" : index <= 2 * quarter ? "left" : index <= 3 * quarter ? "top" : "right";
   const isCorner = (index: number) => ring > 0 && index % quarter === 0;
 
-  const tokensAt = (index: number): number[] =>
-    game.players.map((p, seat) => (p.eliminated ? -1 : p.position === index ? seat : -1)).filter((s) => s >= 0);
 
   /* ── helpers reused inside the shelves & overlays ── */
   const myDeedIndexes = (owner: number) =>
@@ -351,6 +375,13 @@ export function EstatesBoard({
     .filter((l) => l.text)
     .slice(0, 5);
 
+  /* ── the table lamp: the last tile somebody touched still glows ── */
+  const lastLand = logSorted.find((ev) => ev.kind === "land" && ev.space !== undefined);
+  const flare =
+    !finished && lastLand && logSorted[0] && lastLand.n >= logSorted[0].n - 5
+      ? { space: lastLand.space!, key: lastLand.n }
+      : null;
+
   const auction = game.phase.t === "auction" ? game.phase : null;
 
   /* ── render ── */
@@ -375,11 +406,10 @@ export function EstatesBoard({
                     index={index}
                     space={space}
                     deed={game.deeds[index]}
-                    occupants={tokensAt(index)}
-                    activeSeats={floor !== null ? [floor] : []}
                     side={tileSide(index)}
                     corner={isCorner(index)}
                     selected={picked === index}
+                    flareKey={flare !== null && flare.space === index ? flare.key : null}
                     onPick={(i) => setPicked(i)}
                   />
                 </div>
@@ -388,6 +418,7 @@ export function EstatesBoard({
 
             {/* the keep: name, wells, dice, fountain, status, headlines */}
             <div className="estates-keep" style={{ gridRow: `2 / ${ring}`, gridColumn: `2 / ${ring}` }}>
+              <span className="estates-wordmark" aria-hidden><em>M·C</em><i /><u>ESTATES</u><i /></span>
               <div className="estates-keep-top">
                 <span className="estates-table-name">{game.mapName}</span>
                 <span className="estates-decks">
@@ -408,8 +439,16 @@ export function EstatesBoard({
                   aria-label={`last roll ${game.lastRoll.join(", ")}`}
                   key={game.log.length > 0 ? `${game.log[game.log.length - 1]!.n}-${game.lastRoll.join("")}` : game.lastRoll.join("")}
                 >
-                  {game.lastRoll.map((d, i) => (
-                    <span key={i} className={`estates-die estates-die-${i}`}>{DICE_FACES[(d ?? 1) - 1]}</span>
+                  {game.lastRoll.map((v, i) => (
+                    <span key={i} className={`est-cube est-cube-${i}`} data-v={v} style={{ transform: CUBE_ORIENT[i > 0 ? 1 : 0][v ?? 1] }}>
+                      {CUBE_FACES.map((f) => (
+                        <i key={f.v} className={`est-cube-face est-cube-face-${f.pos} ${f.v === v ? "est-front" : ""}`}>
+                          {CUBE_PIPS[f.v].map(([x, y], k) => (
+                            <b key={k} style={{ left: `${x}%`, top: `${y}%` }} />
+                          ))}
+                        </i>
+                      ))}
+                    </span>
                   ))}
                 </div>
               )}
@@ -430,6 +469,35 @@ export function EstatesBoard({
                   ))}
                 </ul>
               )}
+            </div>
+
+            {/* ── the runway: every chair's token stands where the engine last put it ── */}
+            <div className="estates-runway" aria-hidden="true">
+              {game.players.map((p, seat) => {
+                if (p.eliminated) return null;
+                const pos = tilePos(p.position);
+                if (!pos) return null;
+                const ox = (seat % 3) - 1;
+                const oy = (Math.floor(seat / 3) % 3) - 1;
+                return (
+                  <i
+                    key={seat}
+                    data-testid="estates-token"
+                    data-seat={seat}
+                    data-space={p.position}
+                    className={`estates-token ${seat === floor ? "estates-token-active" : ""}`}
+                    style={{
+                      left: `${(((pos.col - 0.5) / ring) * 100).toFixed(4)}%`,
+                      top: `${(((pos.row - 0.5) / ring) * 100).toFixed(4)}%`,
+                      background: SEAT_HUES[seat % SEAT_HUES.length],
+                      ["--ox" as string]: `${ox * 30}%`,
+                      ["--oy" as string]: `${oy * 30}%`,
+                    }}
+                  >
+                    <span>{SEAT_MASCOTS[seat % SEAT_MASCOTS.length]}</span>
+                  </i>
+                );
+              })}
             </div>
           </div>
         ) : (
@@ -604,6 +672,12 @@ export function EstatesBoard({
         <div className="estates-overlay" data-testid="estates-auction" role="dialog" aria-label="Auction">
           <div className="estates-overlay-card">
             <EstatesStreetCard view={game} players={players} index={auction.space} />
+            <p className="estates-auction-cry" aria-live="polite">
+              <span className="estates-gavel" key={`${auction.topBid}-${auction.topBidder ?? "x"}`} aria-hidden>⚒</span>
+              {auction.topBid === 0
+                ? "Opens anywhere — first coin sets the table"
+                : `${fmtCoin(auction.topBid)} on the table`}
+            </p>
             <div className="estates-auction-hands">
               {auction.bidders.map((seat) => (
                 <span
@@ -784,6 +858,22 @@ export function EstatesBoard({
       {finished && (
         <div className="estates-result" data-testid="estates-result">
           <div className="estates-result-card" key={game.log.length}>
+            <span className="estates-confetti" aria-hidden>
+              {CONFETTI.map((c, i) => (
+                <b
+                  key={i}
+                  style={{
+                    left: `${c.l}%`,
+                    top: `${c.t}%`,
+                    width: `${c.s}px`,
+                    height: `${Math.max(3, c.s * 0.42)}px`,
+                    background: `hsl(${c.h}, 82%, 64%)`,
+                    animationDelay: `${c.d}s`,
+                    ["--rz" as string]: `${c.r}deg`,
+                  }}
+                />
+              ))}
+            </span>
             <span className="estates-result-medal" aria-hidden>
               {game.result?.winner === null ? "🏙" : game.result?.winner === me ? "🏆" : "🏙"}
             </span>

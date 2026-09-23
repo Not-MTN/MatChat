@@ -15154,6 +15154,283 @@ async function main() {
     }
   }
 
+  // ══ 71. ESTATES BOARD ════════════════════════════════════════════════════
+  section("71. Estates board: the ring sits eight, the shelf speaks only the engine's verbs");
+  {
+    const { EstatesBoard } = await import("../components/games/EstatesBoard");
+    /** One act-wrapped tap: a real click that React is allowed to act on. */
+    const tap = async (node: Element | null) => {
+      if (!node) throw new Error("tap: target not found");
+      await act(async () => {
+        node.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+      });
+    };
+    const { estates } = await import("../lib/games/estates/engine");
+    const { readFileSync } = await import("fs");
+    const { join } = await import("path");
+
+    const classicCfg = { mapId: "classic", mode: "classic" } as const;
+    const p = (name: string, seat: number) => ({
+      userId: `u-${name}`,
+      seat,
+      name: name[0]!.toUpperCase() + name.slice(1),
+      displayName: null,
+      username: name,
+      image: null,
+    });
+    const players2 = [p("ada", 0), p("bo", 1)];
+    const players3 = [p("ada", 0), p("bo", 1), p("cy", 2)];
+
+    const fresh = (seats = 2): ReturnType<typeof estates.initialState> =>
+      estates.initialState(11001, { config: classicCfg as never, seats });
+
+    const paint = async (
+      state: Record<string, unknown>,
+      yourSeat: number | null,
+      opts?: { playable?: boolean; players?: ReturnType<typeof p>[]; size?: "card" | "full" }
+    ) => {
+      const sent: unknown[] = [];
+      const view = opts?.players ?? players2;
+      const game = (await import("../components/games/game-ui")).estatesFromState(state);
+      if (!game) throw new Error("fixture state failed the client read");
+      const turnSeat = state.result
+        ? null
+        : (game.phase.t === "auction"
+            ? game.phase.bidders[game.phase.cursor]!
+            : game.phase.t === "trade"
+              ? game.phase.offer.to
+              : game.turn);
+      const { host } = await render(
+        el(EstatesBoard, {
+          game,
+          state,
+          yourSeat,
+          players: view,
+          turnSeat,
+          playable: opts?.playable !== false,
+          onMove: (m: unknown) => sent.push(m),
+          size: opts?.size ?? "full",
+        })
+      );
+      return { host, sent };
+    };
+
+    // ── the ring, freshly dealt ───────────────────────────────────────────────
+    {
+      const state = fresh();
+      const { host } = await paint(state as unknown as never as Record<string, unknown>, 0);
+      const tiles = [...host.querySelectorAll("[data-testid='estates-tile']")];
+      check(tiles.length === 40, "the founding board draws all forty tiles", `${tiles.length}`);
+      check(
+        (tiles[0] as HTMLElement).getAttribute("data-space") === "0" &&
+          (tiles[0] as HTMLElement).getAttribute("data-kind") === "go" &&
+          (tiles[12] as HTMLElement).getAttribute("data-space") === "12" &&
+          (tiles[12] as HTMLElement).getAttribute("data-side") === "left" &&
+          (tiles[21] as HTMLElement).getAttribute("data-side") === "top",
+        "index 0 sits bottom-right, the departure space; the walk rounds the left edge onto the top"
+      );
+      check(
+        host.querySelector("[data-testid='estates-roll']") !== null &&
+          host.querySelector("[data-testid='estates-end']") === null &&
+          host.querySelector("[data-testid='estates-buy']") === null,
+        "a fresh decide shelf offers exactly the roll — nothing else the engine did not list"
+      );
+      check(
+        [...host.querySelectorAll("[data-testid='estates-seat']")].length === 2 &&
+          host.textContent!.includes("◈1500"),
+        "the rail of chairs tells the founding purse aloud"
+      );
+      check(
+        host.textContent!.includes("Fortune · 10") && host.textContent!.includes("Townsfolk · 10"),
+        "both pile counts are on the table — the redact mask's sizes, painted as countable heaps"
+      );
+      // Both seats on the departure tile, one seat's turn lit.
+      const tokens = [...host.querySelectorAll("[data-testid='estates-token']")] as HTMLElement[];
+      check(
+        tokens.length === 2 && tokens.filter((t) => t.getAttribute("data-seat") === "0").length === 1 &&
+          tokens.filter((t) => t.getAttribute("data-seat") === "1").length === 1,
+        "two chairs, two tokens, both parked at departure"
+      );
+      check(
+        (
+          host.querySelector("[data-testid='estates-ring']") as HTMLElement
+        ).style.gridTemplateColumns.startsWith("repeat(11"),
+        "the ring is 11×11 by arithmetic from the map's length — never forty hardcoded"
+      );
+    }
+
+    // ── redacted view: same table, pile orders face down ─────────────────────
+    {
+      const state = fresh();
+      const redacted = estates.redact!(state as never, null) as unknown as Record<string, unknown>;
+      const { host } = await paint(redacted, 0);
+      check(
+        JSON.stringify(redacted).includes("-1") && host.textContent!.includes("Fortune · 10"),
+        "a redacted table still paints the piles' sizes — the mask is a veil, not a wall"
+      );
+      check(
+        JSON.stringify(redacted).includes('"seed":null') && !host.textContent!.includes("11001"),
+        "and the seed is nowhere the paint can read it"
+      );
+    }
+
+    // ── offer: the shelf speaks buy or ride, price aloud, cash honored ───────
+    {
+      // Whatever the roll was, put seat 0 face-first on Soot Alley with the offer up.
+      const state = fresh();
+      const landed = estates.applyMove(state, { action: "roll" } as never, 0);
+      if (!landed.ok) throw new Error("fixture roll refused");
+      const next = landed.state;
+      const forced = {
+        ...next,
+        players: next.players.map((pl, s) =>
+          s === 0 ? { ...pl, position: 1 } : pl
+        ),
+        phase: { t: "offer", space: 1, extra: false },
+      };
+      const { host, sent } = await paint(forced as never as Record<string, unknown>, 0);
+      const buy = host.querySelector("[data-testid='estates-buy']") as HTMLButtonElement;
+      check(
+        buy !== null && buy.textContent!.includes("Soot Alley") && buy.textContent!.includes("◈60"),
+        "the buy button quotes the street and its price — both from the map, not from code"
+      );
+      const pass = host.querySelector("[data-testid='estates-pass']") as HTMLButtonElement;
+      check(pass !== null && pass.textContent!.includes("auction"), "the ride goes to the block on a classic table");
+      await tap(buy);
+      check(sent.length === 1 && (sent[0] as { action?: string }).action === "buy", "one tap, one verb — the engine's own word");
+      // An empty purse is offered no purchase at all.
+      const poor = { ...forced, players: forced.players.map((pl) => ({ ...pl })) };
+      poor.players[0] = { ...poor.players[0], cash: 0 };
+      const { host: hostPoor } = await paint(poor as never as Record<string, unknown>, 0);
+      check(
+        hostPoor.querySelector("[data-testid='estates-buy']") === null &&
+          hostPoor.querySelector("[data-testid='estates-pass']") !== null,
+        "a purse that cannot pay is offered no purchase — the button is missing, not angry"
+      );
+    }
+
+    // ── the debt floor: only raises may speak ────────────────────────────────
+    {
+      const state = fresh() as never as Record<string, unknown>;
+      state.deeds = (state.deeds as unknown[]).map((d, i) => (i === 1 ? { owner: 0, houses: 0, mortgaged: false } : d));
+      state.players = (state.players as { cash: number }[]).map((pl, s) => (s === 0 ? { ...pl, cash: 10 } : pl));
+      state.phase = { t: "debt", amount: 50, creditor: 1, resume: "end" };
+      const { host, sent } = await paint(state, 0);
+      check(
+        host.textContent!.includes("You owe ◈50") && host.textContent!.includes("Bo"),
+        "the debt banner names the charge and its creditor in plain words"
+      );
+      check(
+        host.querySelector("[data-testid='estates-roll']") === null &&
+          host.querySelector("[data-testid='estates-end']") === null,
+        "the dice are silent on the debt floor — no roll, no end, only the raises"
+      );
+      // Open city hall: the lien on Soot Alley is suggested by the same list.
+      const hallBtn = host.querySelector("[data-testid='estates-open-city']") as HTMLButtonElement;
+      await tap(hallBtn);
+      const lienBtn = host.querySelector("[data-testid='estates-hall-deed'][data-space='1']") as HTMLElement | null;
+      const lienVerb = lienBtn?.querySelector("[data-testid='estates-verb-lien']") as HTMLButtonElement | null;
+      check(lienVerb !== null && !lienVerb.disabled, "city hall offers exactly the lien the engine would accept");
+      if (lienVerb) await tap(lienVerb);
+      check(
+        sent.some((m) => (m as { action?: string }).action === "mortgage" && (m as { space?: number }).space === 1),
+        "one tap sends the engine's mortgage verb verbatim, space and all",
+        JSON.stringify(sent)
+      );
+    }
+
+    // ── trade: the asked answers, the proposer waits, the table eavesdrops ────
+    {
+      const base = fresh(3) as never as Record<string, unknown>;
+      base.phase = {
+        t: "trade",
+        offer: { by: 0, to: 1, giveMoney: 100, giveSpaces: [], giveKeys: 0, takeMoney: 0, takeSpaces: [], takeKeys: 0 },
+        resume: { t: "decide" },
+      };
+      const { host: asked } = await paint(base, 1, { players: players3 });
+      check(
+        asked.querySelector("[data-testid='estates-trade-accept']") !== null &&
+          asked.querySelector("[data-testid='estates-trade-decline']") !== null &&
+          asked.textContent!.includes("◈100"),
+        "the asked sees the terms and the two answers — accept or decline, nothing in between"
+      );
+      const { host: proposer } = await paint(base, 0, { players: players3 });
+      check(
+        proposer.querySelector("[data-testid='estates-trade-accept']") === null &&
+          proposer.textContent!.includes("Waiting on the answer"),
+        "the proposer gets patience, not a second invite — the envelope is sealed while it crosses the table"
+      );
+      const { host: bystander } = await paint(base, 2, { players: players3 });
+      check(
+        bystander.textContent!.includes("not yours to judge"),
+        "the rest of the table hears the rustle of an envelope, not its contents"
+      );
+      const { sent, host: askedHost } = await paint(base, 1, { players: players3 });
+      const decline = askedHost.querySelector("[data-testid='estates-trade-decline']") as HTMLButtonElement;
+      await tap(decline);
+      check(sent.length === 1 && JSON.stringify(sent[0]) === JSON.stringify({ action: "trade-answer", accept: false }), "a no is one verb");
+    }
+
+    // ── the result: ranked by worth, translated to a verdict ─────────────────
+    {
+      const base = fresh() as never as Record<string, unknown>;
+      base.result = {
+        winner: 0,
+        reason: "bankruptcy",
+        order: [0, 1],
+        wealth: [2100, 0],
+        fell: [1],
+      };
+      const { host } = await paint(base, 0);
+      check(
+        host.querySelector("[data-testid='estates-result']") !== null &&
+          host.textContent!.includes("You broke them all") &&
+          host.textContent!.includes("◈2100"),
+        "the winner hears the city's own verdict, with the final purse named"
+      );
+      const { host: loser } = await paint(base, 1);
+      check(
+        loser.textContent!.includes("Ada") && loser.textContent!.includes("owns the city"),
+        "…and the runner-up reads their standing in the same reckoning"
+      );
+    }
+
+    // ── card size: the shell compacts without lying ──────────────────────────
+    {
+      const state = fresh();
+      const { host } = await paint(state as unknown as never as Record<string, unknown>, 0, { size: "card" });
+      check(
+        host.querySelector("[data-testid='estates-tile']") !== null &&
+          host.querySelector(".estates-shell-card") !== null,
+        "the card-sized table keeps its ring and tightens its voice"
+      );
+    }
+
+    // ── the seams: dispatcher, timers, storage — machine-checked ─────────────
+    {
+      const dispatch = readFileSync(join(process.cwd(), "components/games/GameBoard.tsx"), "utf8");
+      check(
+        /"estates"[\s\S]*EstatesBoard/.test(dispatch) && dispatch.includes("estatesFromState"),
+        "the one-kind-one-line dispatcher knows estates by name — the fourth touch, on the wire"
+      );
+      const board = readFileSync(join(process.cwd(), "components/games/EstatesBoard.tsx"), "utf8");
+      check(
+        !/\buseEffect\b|\bsetInterval\b|\bsetTimeout\b|\blocalStorage\b|\bfetch\(|\bwindow\./.test(board),
+        "the board is pure render: no timers, no effects, no storage, no fetching — the SSE frames do the driving (No-Polling Rule)"
+      );
+      const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
+      check(
+        css.includes(".estates-shell") && css.includes(".estates-ring") && css.includes(".estates-tile-band"),
+        "the city has its own scoped stylesheet, palette outside, like every table before it"
+      );
+      check(
+        !/animation:\s*[^;]*\b(?:keyframes|infinite|linear|ease)/.test(css.split(".estates-shell")[1] ?? ""),
+        "…and the city defines no animations of its own — whatever it inherits is collapsed globally by the reduced-motion block"
+      );
+    }
+  }
+
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

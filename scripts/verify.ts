@@ -19421,8 +19421,8 @@ async function main() {
         "…and it lands at the END of the menu order — the nine kinds before it never moved"
       );
       check(
-        estates.uiPlayable === false,
-        "MENUS MUST NOT OFFER IT YET — registered ahead of its board, the engine keeps its uiPlayable false until the board phase flips this pin"
+        estates.uiPlayable === undefined,
+        "the board shipped, so the flag is gone — absent means playable, and every menu may now say the city's name"
       );
     }
   }

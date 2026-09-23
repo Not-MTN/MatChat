@@ -559,3 +559,23 @@ widened to 7 (widest table 8 minus the host), pinned by derivation. One flakines
 verify 3355/3355, ui 1300/1300, typecheck, lint, migrations 43/43, schema parity, routes/security/limits all
 green. Remaining: Phase 5 (board UI: board, action bar, trade sheet, log/results), then polish (docs,
 GAMES.md, seed-delivery perf pass).
+
+---
+
+### Phase 5 (the board) — status 2026-09-23
+
+**Done and gate-green.** `EstimatesBoard.tsx` renders the whole table from the redacted view: the ring is
+laid out arithmetically from the map's loop length (nothing knows "40"), tiles/palette/prices are map data,
+tokens seat-colored, the keep carries dice/pot/status/live headlines, the rail tells every purse. Client
+legality is the server's own hint function imported from the shared engine (the `unoMayPlay` precedent) —
+buttons are exactly the verb list rendered, so a forbidden tap cannot exist. Ship-of-the-day: City hall
+(liens/lumber per deed, verbs-disabled by the same list), the debt-floor banner + raise path, the trade
+composer (counterpart chips, coin/keys steppers, deed multi-select both directions, live terms sentence,
+empty-envelope disabled) with bystander privacy ("not yours to judge"), the travelling log + full log drawer,
+tile inspector, and the results podium ranked by worth. The reader resolves `state.map` (an ID string) via the
+shared map registry — the state stays ~21 KB while the board stays data-driven. Deferred to polish: the
+start-flow config pickers (v1 menus create Classic-by-default tables; custom/modes already playable via the
+engine + §66 coverage). uiPlayable flag removed (absent = playable); §65-F flipped. ui-verify §71 (28 checks)
+renders the component headlessly across six scene fixtures; the No-Polling seam is machine-checked as
+source-clean. All gates: verify 3355/3355, ui 1328/1328, typecheck, eslint, migrations 43/43, schema parity,
+routes/security/limits green. Remaining: Phase 11 polish (GAMES.md, README, start-flow pickers, lobby).

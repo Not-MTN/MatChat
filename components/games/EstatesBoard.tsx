@@ -1,0 +1,916 @@
+"use client";
+
+import React, { useState } from "react";
+import type { GamePlayerInfo } from "@/lib/games/client";
+import { estatesLegalMoves, type EstatesState, type EstatesMove } from "@/lib/games/estates/engine";
+import type { EstatesView, EstatesTradeView, EstatesLogView } from "./game-ui";
+
+/**
+ * The MatChat Estates table — one component for 2–8 chairs and every map.
+ *
+ * ── SERVER IS THE ONLY REFEREE ──────────────────────────────────────────────
+ * Every number on this board — purses, rents, liens, the bid standing, the
+ * charge on the debt floor — comes from the redacted view the server sent.
+ * The ONE thing recomputed locally is the HINT LIST itself
+ * (`estatesLegalMoves`, the very function the server runs), imported from the
+ * shared engine module the way UnoBoard imports `unoMayPlay`: the buttons are
+ * just that list rendered. A tap the engine would refuse is a button this
+ * board does not draw — so a refusal can only ever mean "the table moved".
+ *
+ * ── DATA-DRIVEN BOARD, FOREVER ──────────────────────────────────────────────
+ * Tiles, groups and palette all come from the map inside the state. Nothing
+ * here knows "Forty spaces on Founder's Row": a loop of N spaces sits on an
+ * (N/4 + 1)×(N/4 + 1) ring by arithmetic, so a second map ships as data and
+ * this component never notices.
+ *
+ * ── HIDDEN INFORMATION IS PILE SIZE, DISPLAYED ──────────────────────────────
+ * The redact mask shows pile lengths and reshuffle counts — the same things
+ * you could count by looking at a real table — and nothing else.
+ */
+
+/* ── Identity and voices ──────────────────────────────────────────────────── */
+
+const SEAT_HUES = ["#f08a4b", "#5ea8ff", "#58c98b", "#e065ae", "#f0c84b", "#8a7bff", "#4bb7c9", "#b1d45f"];
+
+const DICE_FACES = ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
+
+/** The Estates coin. Original glyph, same in every amount. */
+export const fmtCoin = (n: number): string => `◈${n}`;
+
+function playerLabel(player: GamePlayerInfo | undefined, seat: number): string {
+  if (!player) return `Player ${seat + 1}`;
+  return player.displayName || player.name || player.username || `Player ${seat + 1}`;
+}
+function shortName(label: string): string {
+  return label.split(" ")[0] ?? label;
+}
+function playerFor(players: GamePlayerInfo[], seat: number): GamePlayerInfo | undefined {
+  return players.find((p) => p.seat === seat);
+}
+
+/* ── Tiles ────────────────────────────────────────────────────────────────── */
+
+interface TileProps {
+  index: number;
+  space: Record<string, unknown>;
+  deed?: { owner: number | null; houses: number; mortgaged: boolean } | null;
+  occupants: number[];
+  activeSeats: number[];
+  side: "bottom" | "left" | "top" | "right";
+  selected: boolean;
+  onPick: (index: number) => void;
+}
+
+const KIND_GLYPH: Record<string, string> = {
+  go: "→",
+  property: "",
+  rail: "✈",
+  utility: "◇",
+  tax: "⚖",
+  draw: "✉",
+  jail: "🔒",
+  free: "⛲",
+  "goto-jail": "⛔",
+};
+
+function Tile({ index, space, deed, occupants, activeSeats, side, selected, onPick }: TileProps) {
+  const kind = space.kind as string;
+  const name = (space.name as string) ?? (kind === "draw" ? "✉" : kind);
+  const price = (space.price as number) ?? null;
+  const amount = (space.amount as number) ?? null;
+  const color = (space.color as string) ?? null;
+  const owner = deed?.owner ?? null;
+  return (
+    <button
+      type="button"
+      data-testid="estates-tile"
+      data-space={index}
+      data-kind={kind}
+      data-side={side}
+      onClick={() => onPick(index)}
+      aria-label={name}
+      className={[
+        "estates-tile",
+        `estates-tile-side-${side}`,
+        `estates-tile-kind-${kind}`,
+        selected ? "estates-tile-selected" : "",
+        deed?.mortgaged ? "estates-tile-liened" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
+      {color && <i className="estates-tile-band" style={{ background: color }} aria-hidden />}
+      <span className="estates-tile-name">{kind === "draw" ? "✉ " + name : name}</span>
+      {KIND_GLYPH[kind] !== "" && <span className="estates-tile-glyph" aria-hidden>{KIND_GLYPH[kind]}</span>}
+      {price !== null && <span className="estates-tile-price">{fmtCoin(price)}</span>}
+      {amount !== null && <span className="estates-tile-price">{fmtCoin(amount)}</span>}
+      {owner !== null && (
+        <i className="estates-tile-owner" style={{ background: SEAT_HUES[owner % SEAT_HUES.length] }} aria-hidden />
+      )}
+      {deed && deed.houses > 0 && (
+        <span className="estates-tile-houses" aria-label={`${deed.houses === 5 ? "hotel" : `${deed.houses} houses`}`}>
+          {deed.houses === 5 ? "★" : "●".repeat(deed.houses)}
+        </span>
+      )}
+      {deed?.mortgaged && <span className="estates-tile-lien" aria-hidden>⛓</span>}
+      {occupants.length > 0 && (
+        <span className="estates-tokens">
+          {occupants.map((seat) => (
+            <i
+              key={seat}
+              data-testid="estates-token"
+              data-seat={seat}
+              className={`estates-token ${activeSeats.includes(seat) ? "estates-token-active" : ""}`}
+              style={{ background: SEAT_HUES[seat % SEAT_HUES.length] }}
+            />
+          ))}
+        </span>
+      )}
+    </button>
+  );
+}
+
+/* ── The travelling log ───────────────────────────────────────────────────── */
+
+function sentenceOf(
+  ev: EstatesLogView,
+  game: EstatesView,
+  players: GamePlayerInfo[]
+): { icon: string; text: string } | null {
+  const who = shortName(playerLabel(playerFor(players, ev.seat), ev.seat));
+  const otherName = ev.other === undefined || ev.other === null ? null : shortName(playerLabel(playerFor(players, ev.other), ev.other));
+  const spaceName = ev.space !== undefined ? ((game.spaces[ev.space]?.name as string) ?? `space ${ev.space}`) : null;
+  const deckName = ev.deck ? (game.decks.find((d) => d.id === ev.deck)?.name ?? ev.deck) : null;
+  const coin = ev.amount ?? 0;
+  switch (ev.kind) {
+    case "start": return { icon: "🏁", text: "The table sits down" };
+    case "roll": return { icon: "🎲", text: `${who} rolled ${(ev.dice ?? []).join(" + ")}` };
+    case "salary": return { icon: "↻", text: `${who} collected the ${fmtCoin(coin)} salary` };
+    case "land": return spaceName ? { icon: "", text: `${who} landed on ${spaceName}` } : null; // folded into bigger news
+    case "card": return { icon: "✉", text: `${who} drew from ${deckName ?? "the well"}${ev.card ? ` — ${game.cardTexts[ev.card] ?? ev.card}` : ""}` };
+    case "buy": return { icon: "🔑", text: `${who} bought ${spaceName} for ${fmtCoin(coin)}` };
+    case "pass": return { icon: "🕊", text: `${who} let ${spaceName} ride` };
+    case "auction-open": return { icon: "🔨", text: `${spaceName} went on the block` };
+    case "bid": return { icon: "⬆", text: `${who} bid ${fmtCoin(coin)}` };
+    case "auction": return { icon: "🔨", text: `${who === `Player ${ev.seat + 1}` ? "The gavel" : who} took ${spaceName} for ${fmtCoin(coin)}` };
+    case "rent": return { icon: "💸", text: `${who} paid ${fmtCoin(coin)} rent to ${otherName ?? "the bank"}` };
+    case "tax": return { icon: "⚖", text: `${who} paid ${fmtCoin(coin)} on ${spaceName ?? "the levy"}` };
+    case "jackpot": return { icon: "⛲", text: `${who} scooped ${fmtCoin(coin)} from the Fountain` };
+    case "fine": return { icon: "🔒", text: `${who} paid ${fmtCoin(coin)} to walk out` };
+    case "key": return { icon: "🗝", text: `${who} used a stamped key` };
+    case "debt": return { icon: "📜", text: `${who} owes ${fmtCoin(coin)}${otherName ? ` to ${otherName}` : ""} — the floor opened` };
+    case "settle": return { icon: "✅", text: `${who} settled ${fmtCoin(coin)}${otherName ? ` with ${otherName}` : "`"}` };
+    case "build": return { icon: "🏗", text: `${who} built on ${spaceName}` };
+    case "sell": return { icon: "🏚", text: `${who} sold lumber on ${spaceName} for ${fmtCoin(coin)}` };
+    case "mortgage": return { icon: "⛓", text: `${who} put a lien on ${spaceName} for ${fmtCoin(coin)}` };
+    case "redeem": return { icon: "🕊", text: `${who} lifted the lien on ${spaceName}` };
+    case "trade-open": return { icon: "💼", text: `${who} laid an offer for ${otherName}` };
+    case "trade": return { icon: "🤝", text: `${who} and ${otherName} shook on it` };
+    case "trade-no": return { icon: "🙅", text: `${who} declined the offer` };
+    case "concede": return { icon: "🏳", text: `${who} stood up from the table` };
+    case "bankrupt": return { icon: "💥", text: `${who} went broke${otherName ? ` paying ${otherName}` : ""}` };
+    case "finish": return { icon: "🏆", text: "The gavel fell one last time" };
+    default: return null;
+  }
+}
+
+/* ── The board ────────────────────────────────────────────────────────────── */
+
+export function EstatesBoard({
+  game,
+  state,
+  yourSeat,
+  players,
+  playable,
+  onMove,
+  size = "full",
+}: {
+  game: EstatesView;
+  /** The raw redacted state — used ONLY for the hint list (estatesLegalMoves), never painted. */
+  state: Record<string, unknown>;
+  yourSeat: number | null;
+  players: GamePlayerInfo[];
+  playable: boolean;
+  onMove: (move: EstatesMove) => void;
+  size?: "card" | "full";
+}) {
+  const me = yourSeat;
+  const you = me !== null ? game.players[me] : null;
+  const finished = game.result !== null;
+  const floor: number | null = finished
+    ? null
+    : game.phase.t === "auction"
+      ? (game.phase.bidders[game.phase.cursor] ?? null)
+      : game.phase.t === "trade"
+        ? game.phase.offer.to
+        : game.turn;
+  const myTurn = playable && me !== null && !finished && floor === me;
+  const full = size === "full";
+
+  /** The honest hints — the same function plus the same state the server judges by. */
+  let hints: ReturnType<typeof estatesLegalMoves> | null = null;
+  try {
+    hints = myTurn || game.phase.t === "trade" || game.phase.t === "debt"
+      ? estatesLegalMoves(state as unknown as EstatesState)
+      : null;
+  } catch {
+    hints = null;
+  }
+  const actions = hints && (hints.actor === floor || floor === null) ? hints.actions : [];
+  const has = (action: EstatesMove["action"]) => actions.includes(action);
+
+  // Selected space for the city-hall drawer.
+  const [picked, setPicked] = useState<number | null>(null);
+  const [hallOpen, setHallOpen] = useState<null | "city" | "log">(null);
+  const [tradeOpen, setTradeOpen] = useState(false);
+  const [bidDraft, setBidDraft] = useState<number | null>(null);
+
+  // Trade composer draft (the recipient's copy — accept/decline — is not a draft).
+  const [tradeDraft, setTradeDraft] = useState<{
+    to: number;
+    giveMoney: number;
+    takeMoney: number;
+    giveSpaces: number[];
+    takeSpaces: number[];
+    giveKeys: number;
+    takeKeys: number;
+  } | null>(null);
+
+  /* ── geometry: a loop of N on an N/4+1 ring ── */
+  const n = game.spaces.length;
+  const quarter = Math.floor(n / 4);
+  const ring = n >= 4 && n % 4 === 0 ? quarter + 1 : 0;
+  /** screen row/col (1-based) for a space index; bottom-right is index 0. */
+  const tilePos = (index: number): { row: number; col: number } | null => {
+    if (ring === 0) return null;
+    if (index <= quarter) return { row: ring, col: ring - index }; // bottom row, right→left
+    if (index <= 2 * quarter) return { row: ring - (index - quarter), col: 1 }; // left col, bottom→top
+    if (index <= 3 * quarter) return { row: 1, col: index - 2 * quarter + 1 }; // top row, left→right
+    return { row: index - 3 * quarter + 1, col: ring }; // right col, top→bottom
+  };
+  const tileSide = (index: number): "bottom" | "left" | "top" | "right" =>
+    index <= quarter ? "bottom" : index <= 2 * quarter ? "left" : index <= 3 * quarter ? "top" : "right";
+
+  const tokensAt = (index: number): number[] =>
+    game.players.map((p, seat) => (p.eliminated ? -1 : p.position === index ? seat : -1)).filter((s) => s >= 0);
+
+  /* ── per-phase content of the ACTION SHELF ── */
+  const myDeedIndexes = (owner: number) =>
+    game.deeds.map((d, i) => (d && d.owner === owner ? i : -1)).filter((i) => i >= 0);
+
+  const sendTrade = () => {
+    const d = tradeDraft;
+    if (!d || me === null) return;
+    onMove({
+      action: "trade-offer",
+      to: d.to,
+      giveMoney: d.giveMoney || undefined,
+      takeMoney: d.takeMoney || undefined,
+      giveKeys: d.giveKeys || undefined,
+      takeKeys: d.takeKeys || undefined,
+      giveSpaces: d.giveSpaces.length ? d.giveSpaces : undefined,
+      takeSpaces: d.takeSpaces.length ? d.takeSpaces : undefined,
+    });
+    setTradeDraft(null);
+    setTradeOpen(false);
+  };
+
+  const tradeEmpty = (d: NonNullable<typeof tradeDraft>) =>
+    d.giveMoney === 0 && d.takeMoney === 0 && d.giveKeys === 0 && d.takeKeys === 0 && d.giveSpaces.length === 0 && d.takeSpaces.length === 0;
+
+  /** A compact terms sentence for an offer — used in the banner and the log. */
+  const offerText = (offer: EstatesTradeView): string => {
+    const side = (money: number, spaces: number[], keys: number): string => {
+      const bits: string[] = [];
+      if (money > 0) bits.push(fmtCoin(money));
+      for (const s of spaces) bits.push((game.spaces[s]?.name as string) ?? `space ${s}`);
+      if (keys > 0) bits.push(`${keys} key${keys === 1 ? "" : "s"}`);
+      return bits.length ? bits.join(" + ") : "nothing";
+    };
+    return `${side(offer.giveMoney, offer.giveSpaces, offer.giveKeys)}  ⇄  ${side(offer.takeMoney, offer.takeSpaces, offer.takeKeys)}`;
+  };
+
+  /* ── status line ── */
+  const floorName = floor !== null ? shortName(playerLabel(playerFor(players, floor), floor)) : "the table";
+  const status = (() => {
+    if (finished) return "";
+    const ph = game.phase;
+    if (ph.t === "debt") return `The floor is ${myTurn ? "yours" : `${shortName(playerLabel(playerFor(players, game.turn), game.turn))}'s`} — ${fmtCoin(ph.amount)} owed${ph.creditor !== null ? ` to ${shortName(playerLabel(playerFor(players, ph.creditor), ph.creditor))}` : ""} ; raise it or fall`;
+    if (ph.t === "trade") {
+      const o = ph.offer;
+      const byName = shortName(playerLabel(playerFor(players, o.by), o.by));
+      if (me === o.to) return `${byName} laid an offer on the table — yours to answer`;
+      if (me === o.by) return "Waiting on the answer…";
+      return `${byName} and ${shortName(playerLabel(playerFor(players, o.to), o.to))} are talking`;
+    }
+    if (ph.t === "auction") {
+      const sp = (game.spaces[ph.space]?.name as string) ?? "the block";
+      if (myTurn) return ph.topBidder === null ? `${sp} is on the block — open anywhere or fold` : `${sp} stands at ${fmtCoin(ph.topBid)} — raise or fold`;
+      return `${sp} on the block; the gavel walks the ring`;
+    }
+    if (ph.t === "offer") {
+      const sp = (game.spaces[ph.space]?.name as string) ?? "this street";
+      if (myTurn) return `${sp} — buy it or let it ride`;
+      return `${shortName(playerLabel(playerFor(players, game.turn), game.turn))} is weighing ${sp}`;
+    }
+    if (myTurn) return you?.inJail ? "You're in the Lockup — roll doubles, or buy your way out" : game.doubles > 0 ? "Doubles — roll again" : "Your turn";
+    return `${floorName}'s turn`;
+  })();
+
+  const logLines = [...game.log]
+    .sort((a, b) => b.n - a.n)
+    .slice(0, 7)
+    .map((ev) => ({ n: ev.n, ...sentenceOf(ev, game, players) }))
+    .filter((l) => l.text)
+    .slice(0, 5);
+
+  /* ── render ── */
+  return (
+    <div className={`estates-shell ${full ? "" : "estates-shell-card"}`} data-estates-board="" data-seats={game.seats}>
+      <div className="estates-aurora" aria-hidden />
+
+      {/* ── the ring ── */}
+      <div className="estates-stage">
+        {ring > 0 ? (
+          <div
+            className="estates-ring"
+            style={{ gridTemplateColumns: `repeat(${ring}, minmax(0,1fr))`, gridTemplateRows: `repeat(${ring}, minmax(0,1fr))` }}
+            data-testid="estates-ring"
+          >
+            {game.spaces.map((space, index) => {
+              const pos = tilePos(index);
+              if (!pos) return null;
+              return (
+                <div key={index} style={{ gridRow: pos.row, gridColumn: pos.col }} className="estates-cell">
+                  <Tile
+                    index={index}
+                    space={space}
+                    deed={game.deeds[index]}
+                    occupants={tokensAt(index)}
+                    activeSeats={floor !== null ? [floor] : []}
+                    side={tileSide(index)}
+                    selected={picked === index}
+                    onPick={(i) => setPicked(i)}
+                  />
+                </div>
+              );
+            })}
+
+            {/* the keep: dice, pot, status, decks */}
+            <div className="estates-keep" style={{ gridRow: `2 / ${ring}`, gridColumn: `2 / ${ring}` }}>
+              <div className="estates-keep-top">
+                <span className="estates-table-name">{game.mapName}</span>
+                <span className="estates-decks">
+                  {game.decks.map((d) => (
+                    <i key={d.id} className="estates-deck" title={`${d.name} pile`}>
+                      ✉ {d.name} · {game.deckRemaining[d.id] ?? 0}
+                    </i>
+                  ))}
+                </span>
+              </div>
+              {game.lastRoll && !finished && (
+                <div className="estates-dice" data-testid="estates-dice" aria-label={`last roll ${game.lastRoll.join(", ")}`}>
+                  {game.lastRoll.map((d, i) => (
+                    <span key={i} className="estates-die">{DICE_FACES[(d ?? 1) - 1]}</span>
+                  ))}
+                </div>
+              )}
+              {game.pot > 0 && <p className="estates-pot" data-testid="estates-pot">⛲ {fmtCoin(game.pot)} waits at the rest</p>}
+              {!finished && (
+                <p className="estates-status" data-testid="estates-status" aria-live="polite">{status}</p>
+              )}
+              {logLines.length > 0 && (
+                <ul className="estates-headlines" data-testid="estates-headlines">
+                  {logLines.slice(0, 3).map((l) => (
+                    <li key={l.n}>{l.icon ? `${l.icon} ` : ""}{l.text}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="estates-status">This map&rsquo;s loop needs a multiple of four to sit at a table.</p>
+        )}
+      </div>
+
+      {/* ── the shelf: whose turn, what they may do ── */}
+      {!finished && (
+        <div className="estates-shelf" data-testid="estates-shelf">
+          <div className="estates-shelf-actions">
+            {game.phase.t === "decide" && myTurn && (
+              <>
+                <button type="button" data-testid="estates-roll" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "roll" })}>
+                  {you?.inJail ? "Try for doubles" : "Roll"}
+                </button>
+                {has("pay-fine") && (
+                  <button type="button" data-testid="estates-pay-fine" className="estates-btn" onClick={() => onMove({ action: "pay-fine" })}>
+                    Pay the {fmtCoin(game.rules.jailFine)} fine
+                  </button>
+                )}
+                {has("use-key") && (
+                  <button type="button" data-testid="estates-use-key" className="estates-btn" onClick={() => onMove({ action: "use-key" })}>
+                    Use a key 🗝
+                  </button>
+                )}
+              </>
+            )}
+            {game.phase.t === "offer" && myTurn && (
+              <>
+                {has("buy") && (
+                  <button type="button" data-testid="estates-buy" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "buy" })}>
+                    Buy {(game.spaces[game.phase.space]?.name as string) ?? "it"} · {fmtCoin((game.spaces[game.phase.space]?.price as number) ?? 0)}
+                  </button>
+                )}
+                <button type="button" data-testid="estates-pass" className="estates-btn" onClick={() => onMove({ action: "pass" })}>
+                  {game.rules.auctions ? "Send to auction" : "Let it ride"}
+                </button>
+              </>
+            )}
+            {game.phase.t === "auction" && myTurn && (
+              <>
+                {(() => {
+                  const min = hints?.bidMin ?? 1;
+                  const max = hints?.bidMax ?? 0;
+                  const draft = bidDraft ?? min;
+                  const clamped = Math.min(Math.max(draft, min), Math.max(min, max));
+                  return (
+                    <span className="estates-bidbar" data-testid="estates-bidbar">
+                      <button type="button" className="estates-btn estates-btn-step" disabled={max < min}
+                        onClick={() => setBidDraft(clamped + 10)}>+10</button>
+                      <button type="button" className="estates-btn estates-btn-step" disabled={max < min}
+                        onClick={() => setBidDraft(clamped + 50)}>+50</button>
+                      <button
+                        type="button"
+                        data-testid="estates-bid"
+                        className="estates-btn estates-btn-primary"
+                        disabled={max < min}
+                        onClick={() => { onMove({ action: "bid", amount: clamped }); setBidDraft(null); }}
+                      >
+                        Bid {fmtCoin(clamped)}
+                      </button>
+                      <button type="button" data-testid="estates-fold" className="estates-btn" onClick={() => onMove({ action: "fold" })}>
+                        Fold
+                      </button>
+                    </span>
+                  );
+                })()}
+              </>
+            )}
+            {game.phase.t === "trade" && me === game.phase.offer.to && (
+              <>
+                <button type="button" data-testid="estates-trade-accept" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "trade-answer", accept: true })}>
+                  Shake on it
+                </button>
+                <button type="button" data-testid="estates-trade-decline" className="estates-btn" onClick={() => onMove({ action: "trade-answer", accept: false })}>
+                  Decline
+                </button>
+              </>
+            )}
+            {game.phase.t === "end" && myTurn && (
+              <button type="button" data-testid="estates-end" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "end" })}>
+                End turn
+              </button>
+            )}
+
+            {/* the ever-present drawers: your properties, the log, a trade */}
+            <span className="estates-shelf-tools">
+              <button
+                type="button"
+                data-testid="estates-open-city"
+                className={`estates-btn estates-btn-ghost ${hallOpen === "city" ? "estates-btn-lit" : ""}`}
+                onClick={() => setHallOpen(hallOpen === "city" ? null : "city")}
+              >
+                City hall
+              </button>
+              <button
+                type="button"
+                data-testid="estates-open-log"
+                className={`estates-btn estates-btn-ghost ${hallOpen === "log" ? "estates-btn-lit" : ""}`}
+                onClick={() => setHallOpen(hallOpen === "log" ? null : "log")}
+              >
+                Log
+              </button>
+              {(has("trade-offer") || tradeOpen) && !finished && (
+                <button
+                  type="button"
+                  data-testid="estates-open-trade"
+                  className={`estates-btn estates-btn-ghost ${tradeOpen ? "estates-btn-lit" : ""}`}
+                  onClick={() => {
+                    const opening = !tradeOpen;
+                    setTradeOpen(opening);
+                    if (opening && me !== null && tradeDraft === null) {
+                      const counterpart = (hints?.tradeableWith ?? game.players.map((p, s) => (p.eliminated || s === me ? -1 : s)).filter((s) => s >= 0))[0] ?? null;
+                      if (counterpart !== null) {
+                        setTradeDraft({ to: counterpart, giveMoney: 0, takeMoney: 0, giveSpaces: [], takeSpaces: [], giveKeys: 0, takeKeys: 0 });
+                      }
+                    }
+                  }}
+                >
+                  Offer a trade
+                </button>
+              )}
+            </span>
+          </div>
+
+          {game.phase.t === "trade" && (
+            <p className="estates-trade-banner" data-testid="estates-trade-banner">
+              💼 {shortName(playerLabel(playerFor(players, game.phase.offer.by), game.phase.offer.by))} offers{" "}
+              {shortName(playerLabel(playerFor(players, game.phase.offer.to), game.phase.offer.to))}: {offerText(game.phase.offer)}
+              {(me === game.phase.offer.by || me === game.phase.offer.to) ? "" : " — not yours to judge"}
+            </p>
+          )}
+          {game.phase.t === "debt" && game.turn === me && me !== null && (
+            <p className="estates-debt-banner" data-testid="estates-debt-banner">
+              📜 You owe {fmtCoin(game.phase.amount)}{game.phase.creditor !== null ? ` to ${shortName(playerLabel(playerFor(players, game.phase.creditor), game.phase.creditor))}` : " the bank"}.
+              Sell lumber, lay a lien, or ask for a bailout — {fmtCoin(Math.max(0, game.phase.amount - (you?.cash ?? 0)))} to raise.
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* ── the trade composer ── */}
+      {tradeOpen && tradeDraft !== null && me !== null && !finished && (
+        <div className="estates-trade" data-testid="estates-trade">
+          <div className="estates-trade-head">
+            <b>Offer to {shortName(playerLabel(playerFor(players, tradeDraft.to), tradeDraft.to))}</b>
+            <span className="estates-trade-who">
+              {game.players
+                .map((p, seat) => (p.eliminated || seat === me ? -1 : seat))
+                .filter((s) => s >= 0)
+                .map((seat) => (
+                  <button
+                    key={seat}
+                    type="button"
+                    data-testid="estates-trade-counterpart"
+                    className={`estates-chip ${tradeDraft.to === seat ? "estates-chip-on" : ""}`}
+                    style={{ ["--chip" as string]: SEAT_HUES[seat % SEAT_HUES.length] }}
+                    onClick={() => setTradeDraft({ ...tradeDraft, to: seat, takeSpaces: tradeDraft.takeSpaces.filter((s) => myDeedIndexes(seat).includes(s)) })}
+                  >
+                    {shortName(playerLabel(playerFor(players, seat), seat))}
+                  </button>
+                ))}
+            </span>
+          </div>
+
+          <div className="estates-trade-cols">
+            {(["give", "take"] as const).map((dir) => {
+              const seat = dir === "give" ? me : tradeDraft.to;
+              const money = dir === "give" ? tradeDraft.giveMoney : tradeDraft.takeMoney;
+              const keys = dir === "give" ? tradeDraft.giveKeys : tradeDraft.takeKeys;
+              const pickedSpaces = dir === "give" ? tradeDraft.giveSpaces : tradeDraft.takeSpaces;
+              const moneyCap = game.players[seat]?.cash ?? 0;
+              const keyCap = game.players[seat]?.jailFreeCards ?? 0;
+              return (
+                <div key={dir} className="estates-trade-col" data-dir={dir}>
+                  <b className="estates-trade-col-name">
+                    {dir === "give" ? "You offer" : `${shortName(playerLabel(playerFor(players, tradeDraft.to), tradeDraft.to))} offers`}
+                  </b>
+                  <div className="estates-trade-row">
+                    <button type="button" className="estates-btn estates-btn-step" disabled={money <= 0}
+                      onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveMoney" : "takeMoney"]: Math.max(0, money - 10) })}>−</button>
+                    <span data-testid={`estates-trade-${dir}-money`}>{fmtCoin(money)}</span>
+                    <button type="button" className="estates-btn estates-btn-step" disabled={money >= moneyCap}
+                      onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveMoney" : "takeMoney"]: Math.min(moneyCap, money + 10) })}>+</button>
+                    {keys > 0 || keyCap > 0 ? (
+                      <span className="estates-trade-row">
+                        <button type="button" className="estates-btn estates-btn-step" disabled={keys <= 0}
+                          onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveKeys" : "takeKeys"]: Math.max(0, keys - 1) })}>−</button>
+                        <span data-testid={`estates-trade-${dir}-keys`}>🗝 {keys}</span>
+                        <button type="button" className="estates-btn estates-btn-step" disabled={keys >= keyCap}
+                          onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveKeys" : "takeKeys"]: Math.min(keyCap, keys + 1) })}>+</button>
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="estates-trade-deeds">
+                    {myDeedIndexes(seat).length === 0 && <span className="estates-trade-none">no deeds</span>}
+                    {myDeedIndexes(seat).map((i) => {
+                      const on = pickedSpaces.includes(i);
+                      return (
+                        <button
+                          key={i}
+                          type="button"
+                          data-testid={`estates-trade-${dir}-deed`}
+                          data-space={i}
+                          className={`estates-chip ${on ? "estates-chip-on" : ""}`}
+                          style={{ ["--chip" as string]: (game.spaces[i]?.color as string) ?? "#888" }}
+                          onClick={() =>
+                            setTradeDraft({
+                              ...tradeDraft,
+                              [dir === "give" ? "giveSpaces" : "takeSpaces"]: on
+                                ? pickedSpaces.filter((s) => s !== i)
+                                : [...pickedSpaces, i],
+                            })
+                          }
+                        >
+                          {(game.spaces[i]?.name as string) ?? `space ${i}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="estates-trade-foot">
+            <span className="estates-trade-terms" data-testid="estates-trade-terms">
+              {tradeEmpty(tradeDraft) ? "An envelope with nothing in it convinces nobody." : offerText({ by: me, to: tradeDraft.to, giveMoney: tradeDraft.giveMoney, giveSpaces: tradeDraft.giveSpaces, giveKeys: tradeDraft.giveKeys, takeMoney: tradeDraft.takeMoney, takeSpaces: tradeDraft.takeSpaces, takeKeys: tradeDraft.takeKeys })}
+            </span>
+            <button
+              type="button"
+              data-testid="estates-trade-send"
+              className="estates-btn estates-btn-primary"
+              disabled={tradeEmpty(tradeDraft)}
+              onClick={sendTrade}
+            >
+              Lay it on the table
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── City hall: the whole street plan for one seat ── */}
+      {hallOpen === "city" && me !== null && !finished && (
+        <div className="estates-hall" data-testid="estates-hall">
+          <HallView
+            game={game}
+            seat={me}
+            actions={actions}
+            hints={hints}
+            picked={picked}
+            onPick={setPicked}
+            onMove={onMove}
+          />
+        </div>
+      )}
+
+      {/* ── The full log ── */}
+      {hallOpen === "log" && !finished && (
+        <div className="estates-log" data-testid="estates-log">
+          <ul>
+            {[...game.log]
+              .sort((a, b) => b.n - a.n)
+              .map((ev) => {
+                const s = sentenceOf(ev, game, players);
+                if (!s) return null;
+                return (
+                  <li key={ev.n} data-testid="estates-log-line">
+                    <i aria-hidden>{s.icon}</i>
+                    <span>{s.text}</span>
+                  </li>
+                );
+              })}
+          </ul>
+        </div>
+      )}
+
+      {/* ── the rail of chairs ── */}
+      <div className="estates-rail" data-testid="estates-rail">
+        {players.map((player) => {
+          const view = game.players[player.seat];
+          if (!view) return null;
+          const active = floor === player.seat;
+          return (
+            <div
+              key={player.userId}
+              data-testid="estates-seat"
+              data-seat={player.seat}
+              className={[
+                "estates-seat",
+                active ? "estates-seat-active" : "",
+                view.eliminated ? "estates-seat-out" : "",
+              ].filter(Boolean).join(" ")}
+              style={{ ["--seat" as string]: SEAT_HUES[player.seat % SEAT_HUES.length] }}
+            >
+              <b className="estates-seat-name">
+                {player.seat === me ? "You" : shortName(playerLabel(player, player.seat))}
+                {view.inJail && <span aria-label="in the lockup"> 🔒</span>}
+                {player.seat === game.turn && !view.eliminated && <i className="estates-seat-dot" aria-hidden />}
+              </b>
+              <span className="estates-seat-fig" data-testid="estates-seat-cash">{view.eliminated ? "out" : fmtCoin(view.cash)}</span>
+              <span className="estates-seat-meta">
+                {myDeedIndexes(player.seat).length}{view.jailFreeCards > 0 ? ` · 🗝${view.jailFreeCards}` : ""}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* ── the space inspector (a tapped tile) ── */}
+      {picked !== null && !finished && (
+        <div className="estates-inspector" data-testid="estates-inspector" data-space={picked}>
+          <Inspector game={game} space={picked} players={players} onClose={() => setPicked(null)} />
+        </div>
+      )}
+
+      {/* ── the gavel falls: results ── */}
+      {finished && (
+        <div className="estates-result" data-testid="estates-result">
+          <div className="estates-result-card">
+            <span className="estates-result-medal" aria-hidden>
+              {game.result?.winner === null ? "🏙" : game.result?.winner === me ? "🏆" : "🏙"}
+            </span>
+            <b data-testid="estates-result-line">
+              {game.result?.winner === null
+                ? "The city holds nobody"
+                : game.result?.winner === me
+                  ? game.result.reason === "bankruptcy"
+                    ? "You broke them all — the city is yours"
+                    : game.result.reason === "resign"
+                      ? "The table stood up — last one sitting wins"
+                      : "The city is yours"
+                  : game.result?.reason === "bankruptcy"
+                    ? `${shortName(playerLabel(playerFor(players, game.result.winner), game.result.winner))} owns the city — the last purse fell`
+                    : game.result?.reason === "resign"
+                      ? `${shortName(playerLabel(playerFor(players, game.result.winner), game.result.winner))} takes the table — the others stood`
+                      : `${shortName(playerLabel(playerFor(players, game.result!.winner!), game.result!.winner!))} takes the city`}
+            </b>
+            {game.result?.order && game.result.order.length > 1 && (
+              <div className="estates-result-row" data-testid="estates-result-row">
+                {game.result.order
+                  .filter((seat) => players.some((p) => p.seat === seat))
+                  .slice(0, 4)
+                  .map((seat, place) => (
+                    <span key={seat} data-place={place + 1}>
+                      <i>{place === 0 ? "🥇" : place === 1 ? "🥈" : place === 2 ? "🥉" : `${place + 1}.`}</i>
+                      <b>{seat === me ? "You" : shortName(playerLabel(playerFor(players, seat), seat))}</b>
+                      <small>{game.result?.wealth ? fmtCoin(game.result.wealth[seat] ?? 0) : ""}</small>
+                    </span>
+                  ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── City hall: one seat's streets, with the verbs the engine listed ───────── */
+
+function HallView({
+  game,
+  seat,
+  actions,
+  hints,
+  picked,
+  onPick,
+  onMove,
+}: {
+  game: EstatesView;
+  seat: number;
+  actions: EstatesMove["action"][];
+  hints: ReturnType<typeof estatesLegalMoves> | null;
+  picked: number | null;
+  onPick: (i: number | null) => void;
+  onMove: (m: EstatesMove) => void;
+}) {
+  const deedIndexes = game.deeds.map((d, i) => (d && d.owner === seat ? i : -1)).filter((i) => i >= 0);
+  const byGroup = new Map<string, number[]>();
+  const others: number[] = [];
+  for (const i of deedIndexes) {
+    const g = (game.spaces[i]?.group as string) ?? null;
+    if (g) byGroup.set(g, [...(byGroup.get(g) ?? []), i]);
+    else others.push(i);
+  }
+  const act = (dir: "build" | "sell" | "mortgage" | "redeem", space: number) => {
+    onMove({ action: dir, space });
+    onPick(null);
+  };
+  const can = (dir: "build" | "sell" | "mortgage" | "redeem", space: number): boolean => {
+    if (!actions.includes(dir) || !hints) return false;
+    const list =
+      dir === "build" ? hints.buildable
+      : dir === "sell" ? hints.sellable
+      : dir === "mortgage" ? hints.mortgageable
+      : hints.redeemable;
+    return (list ?? []).includes(space);
+  };
+  const title = (dir: "build" | "sell" | "mortgage" | "redeem", i: number): string => {
+    const sp = game.spaces[i] as { houseCost?: number; price?: number };
+    if (dir === "build") return `◈${sp.houseCost}` + (game.rules.evenBuild ? " · the street rises together" : "");
+    if (dir === "sell") return `gets ◈${Math.floor((sp.houseCost ?? 0) / 2)} back`;
+    if (dir === "mortgage") return `raises ◈${Math.floor((sp.price ?? 0) / 2)}`;
+    return `pays ◈${Math.ceil(Math.floor((sp.price ?? 0) / 2) * 1.1)} to lift it`;
+  };
+  return (
+    <>
+      <div className="estates-hall-head">
+        <b>{seat === null ? "The city" : `Your streets`}</b>
+        <span className="estates-hall-hint">liens and lumber, per the engine&rsquo;s own list</span>
+      </div>
+      {deedIndexes.length === 0 && <p className="estates-hall-empty">No deeds yet — the city is still open.</p>}
+      {[...byGroup.entries()].map(([group, indexes]) => (
+        <div key={group} className="estates-hall-group" data-testid="estates-hall-group">
+          <b className="estates-hall-group-name" style={{ ["--chip" as string]: (game.spaces[indexes[0]!]?.color as string) ?? "#888" }}>
+            {group}
+          </b>
+          {indexes.map((i) => {
+            const deed = game.deeds[i]!;
+            const sp = game.spaces[i] as { name?: string };
+            return (
+              <div key={i} className="estates-hall-deed" data-testid="estates-hall-deed" data-space={i}>
+                <i className="estates-hall-band" style={{ background: (game.spaces[i]?.color as string) ?? "#888" }} aria-hidden />
+                <span className="estates-hall-name">
+                  {sp.name}
+                  {deed.houses > 0 && <em>{deed.houses === 5 ? " ★" : " " + "●".repeat(deed.houses)}</em>}
+                  {deed.mortgaged && <em className="estates-hall-lien"> ⛓ liened</em>}
+                </span>
+                <span className="estates-hall-verbs">
+                  <button type="button" className="estates-mini" data-testid="estates-verb-build" disabled={!can("build", i)}
+                    title={title("build", i)}
+                    onClick={() => act("build", i)}>Build</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-sell" disabled={!can("sell", i)}
+                    title={title("sell", i)}
+                    onClick={() => act("sell", i)}>Sell</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lien" disabled={!can("mortgage", i)}
+                    title={title("mortgage", i)}
+                    onClick={() => act("mortgage", i)}>Lien</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lift" disabled={!can("redeem", i)}
+                    title={title("redeem", i)}
+                    onClick={() => act("redeem", i)}>Lift</button>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+      {others.length > 0 && (
+        <div className="estates-hall-group" data-testid="estates-hall-group" data-group="other">
+          <b className="estates-hall-group-name">holdings</b>
+          {others.map((i) => {
+            const deed = game.deeds[i]!;
+            const sp = game.spaces[i] as { name?: string; kind?: string };
+            return (
+              <div key={i} className="estates-hall-deed" data-testid="estates-hall-deed" data-space={i}>
+                <span className="estates-hall-name">
+                  {sp.kind === "rail" ? "✈ " : "◇ "}{sp.name}
+                  {deed.mortgaged && <em className="estates-hall-lien"> ⛓ liened</em>}
+                </span>
+                <span className="estates-hall-verbs">
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lien" disabled={!can("mortgage", i)}
+                    title={title("mortgage", i)}
+                    onClick={() => act("mortgage", i)}>Lien</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lift" disabled={!can("redeem", i)}
+                    title={title("redeem", i)}
+                    onClick={() => act("redeem", i)}>Lift</button>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {picked !== null && (
+        <p className="estates-hall-picked">Reading tile #{picked} — the inspector closes when you act on it.</p>
+      )}
+    </>
+  );
+}
+
+/* ── Inspector: one tile read aloud ───────────────────────────────────────── */
+
+function Inspector({
+  game,
+  space,
+  players,
+  onClose,
+}: {
+  game: EstatesView;
+  space: number;
+  players: GamePlayerInfo[];
+  onClose: () => void;
+}) {
+  const sp = game.spaces[space] as Record<string, unknown>;
+  const deed = game.deeds[space] ?? null;
+  const kind = sp.kind as string;
+  const name = (sp.name as string) ?? "";
+  return (
+    <div className="estates-inspector-card" style={{ ["--chip" as string]: (sp.color as string) ?? "#888" }}>
+      <div className="estates-inspector-head">
+        <b>{name || kind}</b>
+        <button type="button" aria-label="Close" className="estates-inspector-x" onClick={onClose}>✕</button>
+      </div>
+      <p className="estates-inspector-kind">
+        {kind === "property" ? `street · ${(sp.group as string) ?? ""}` : kind === "rail" ? "station" : kind === "utility" ? "utility" : kind}
+      </p>
+      {typeof sp.price === "number" && <p>Price {fmtCoin(sp.price)}</p>}
+      {typeof sp.amount === "number" && <p>Levy {fmtCoin(sp.amount)}</p>}
+      {kind === "property" && Array.isArray(sp.rent) && (
+        <p className="estates-inspector-ladder">
+          rent {(sp.rent as number[]).map((r, i) => `${i === 5 ? "★" : i === 0 ? "∅" : "●".repeat(i)} ${fmtCoin(r)}`).join(" · ")}
+        </p>
+      )}
+      {kind === "rail" && Array.isArray(sp.rent) && (
+        <p className="estates-inspector-ladder">rent by stations held: {(sp.rent as number[]).map((r, i) => `${i + 1}✈ ${fmtCoin(r)}`).join(" · ")}</p>
+      )}
+      {deed && (
+        <p className="estates-inspector-deed">
+          {deed.owner === null
+            ? "Still with the bank"
+            : `Held by ${shortName(playerLabel(playerFor(players, deed.owner), deed.owner))}`}
+          {deed.houses > 0 ? (deed.houses === 5 ? " · hotel ★" : ` · ${deed.houses} house${deed.houses === 1 ? "" : "s"} ●`) : ""}
+          {deed.mortgaged ? " · liened ⛓ (no rent)" : ""}
+        </p>
+      )}
+    </div>
+  );
+}

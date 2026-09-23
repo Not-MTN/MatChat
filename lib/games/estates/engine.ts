@@ -1236,10 +1236,6 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
   icon: "🏙️",
   moveSchema: estatesMoveSchema,
   configSchema: estatesConfigSchema,
-  // Registered ahead of its board: the table is fully playable through the
-  // routes, but no menu offers it until the Estates board ships (board phase),
-  // when this flag comes off.
-  uiPlayable: false,
   maxStateBytes: ESTATES_MAX_STATE_BYTES,
   seats: { min: 2, max: 8 } as const,
 

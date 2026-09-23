@@ -4,6 +4,7 @@ import type { GameView } from "@/lib/games/client";
 import { ChessBoard } from "./ChessBoard";
 import { Connect4Board } from "./Connect4Board";
 import { EightBallBoard } from "./EightBallBoard";
+import { EstatesBoard } from "./EstatesBoard";
 import { TicTacToeBoard } from "./TicTacToeBoard";
 import { HokmBoard } from "./HokmBoard";
 import { UnoBoard } from "./UnoBoard";
@@ -12,6 +13,7 @@ import {
   c4FromState,
   chessFromState,
   ebFromState,
+  estatesFromState,
   hokmFromState,
   tttFromState,
   unoFromState,
@@ -145,6 +147,24 @@ export function GameBoard({
         players={view.players}
         playable={actions.playable}
         onMove={actions.playBackgammon as (move: Record<string, unknown>) => void}
+        size={size}
+      />
+    );
+  }
+
+  // Estates: the city board — one component for 2–8 chairs and every map;
+  // the tiles, groups and palette all arrive in the state itself.
+  if (view.kind === "estates") {
+    const city = estatesFromState(view.state);
+    if (!city) return null;
+    return (
+      <EstatesBoard
+        game={city}
+        state={view.state}
+        yourSeat={view.yourSeat}
+        players={view.players}
+        playable={actions.playable}
+        onMove={actions.playEstates}
         size={size}
       />
     );

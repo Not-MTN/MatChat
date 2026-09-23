@@ -4826,6 +4826,14 @@ body .music-root .now-playing-ring {
 /* ── the ring ── */
 .estates-stage { width: 100%; }
 .estates-ring {
+  /* RELATIVE on purpose: the runway below is absolutely positioned and must
+     map onto the ring, tile for tile. Nothing else makes it so — `container-type`
+     does NOT establish a containing block (only `contain: layout` does), and
+     the rotateX tilt that happens to provide one only applies at 700px and
+     wider, so without this the runway escapes to the shell on every narrower
+     table and each token stands ~(shelf + rail) below its tile. Position is
+     the one property that holds at every width. */
+  position: relative;
   display: grid;
   width: 100%;
   aspect-ratio: 1;

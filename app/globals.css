@@ -4881,17 +4881,27 @@ body .music-root .now-playing-ring {
 .mini-eq > span:nth-child(4) { height: 100%; animation-delay: 0.25s; }
 
 
-/* ── MatChat Estates – the reference-picture edition ─────────────────────
-   One dark gaming chrome around one classic table, exactly the reference:
-   top bar (title · center tabs · your-turn), left rail of player cards over
-   the table talk, the board on a lamplit walnut desk with the green felt,
-   red MONOPOLY badge, 3D decks and honest dice, a floating action pill, and
-   a right inspector with the deed card (photo, rent ladder, mortgage, blue
-   Build CTA), Game Info and the two fate wells.
+/* ── MatChat Estates – the living city edition ────────────────────────────
+   One dark gaming chrome around one classic table, dressed like the
+   reference: top bar (title · center tabs · your-turn), left rail of
+   player cards over the table talk, the board on a lamplit walnut desk
+   with the green felt, red MONOPOLY badge, 3D decks and honest dice, a
+   floating action pill, and a right inspector that lays the TITLE DEED —
+   the set band, the ward's painted postcard, the rent ladder — beside the
+   blue Build CTA, Game Info and the two fate wells.
+   Tiles: cream faces, the set band on the INNER edge of every tile (a
+   vertical strip on the left/right sides — the classic board's one quiet
+   rule), the map-declared group glyph as the little tile illustration,
+   and painted corners (a GO plate, a barred Lockup, a parking sign,
+   striped go-to-jail).
    Keeps (machine-checked): .estates-shell, .estates-ring, .estates-tile-band,
    .estates-runway, .est-cube, perspective:, @keyframes estates-aurora-drift
-   Motion doctrine: mount-only arrivals ≤600ms, nothing ping-pongs, the only
-   infinite motion is the lamp veil at ≥8s; reduced motion folds it all.
+   Motion doctrine v4: arrivals are mount-only ≤600ms and complete once
+   (no alternate on information). A small WHITELIST of decorative ambient
+   layers may breathe forever — the lamp veil, the lamp pool, the deck
+   glow, the pot's glint, the active token's pulse and the active seat's
+   glow — transform/opacity/box-shadow only, ≥2.6s per beat, and the
+   global prefers-reduced-motion collapse still folds every one of them.
    Perf: no filter:blur layers, no backdrop-filter, no board-wide 3D —
    the desk photograph carries the scene at zero filter cost.
    ─────────────────────────────────────────────────────────────────────────── */
@@ -5133,10 +5143,16 @@ body .music-root .now-playing-ring {
 }
 
 /* ── Player rail — the picture's cards ───────────────────────────────── */
+/* A full table of eight chairs must not clip: the rail takes its content
+   height, and only when the column is short does it shrink and scroll. */
 .estates-rail {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 .estates-seat {
   position: relative;
@@ -5155,6 +5171,16 @@ body .music-root .now-playing-ring {
   background: linear-gradient(180deg, rgba(46, 213, 128, 0.14) 0%, rgba(19, 27, 48, 0.9) 70%);
   border-color: rgba(52, 211, 153, 0.55);
   box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.28), 0 4px 18px rgba(16, 185, 129, 0.16);
+}
+/* The chair that holds the dice lights up — a slow green breath (ambient
+   layer, box-shadow only) so the table's eye finds the turn across any
+   screen size. */
+.estates-seat-active {
+  animation: estates-seat-glow 3s ease-in-out infinite alternate;
+}
+@keyframes estates-seat-glow {
+  from { box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.28), 0 4px 18px rgba(16, 185, 129, 0.16); }
+  to { box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.5), 0 4px 22px rgba(16, 185, 129, 0.34); }
 }
 .estates-seat-you { border-color: rgba(255, 255, 255, 0.14); }
 .estates-seat-out { opacity: 0.5; }
@@ -5349,12 +5375,24 @@ body .music-root .now-playing-ring {
   line-height: 1.05;
   letter-spacing: -0.02em;
 }
+
 .estates-tile-band {
+  position: relative;
   display: block;
   height: clamp(9px, 1.8cqw, 14px);
   margin: 0;
   border-bottom: 1px solid var(--est-tile-line);
   flex: none;
+}
+/* A little paint job over whatever color the inline style sets: a highlight
+   along the top of the strip and a shade along its base, so the band reads
+   as a piece of cloth on the card face, not a flat fill. */
+.estates-tile-band::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0) 38%, rgba(0, 0, 0, 0.22) 100%);
+  pointer-events: none;
 }
 .estates-tile-side-top .estates-tile-band {
   order: 2;
@@ -5362,17 +5400,31 @@ body .music-root .now-playing-ring {
   border-top: 1px solid var(--est-tile-line);
   margin-top: auto;
 }
+/* The band always faces the felt: bottom edge of top-row tiles, right edge
+   of left-column tiles, left edge of right-column tiles — the classic
+   board's one quiet rule. On the side tiles the band is a VERTICAL strip on
+   the inner edge; it is pinned absolutely because a flex column cannot
+   produce a full-height strip, and an inline color can still fill it. */
 .estates-tile-side-left .estates-tile-band,
 .estates-tile-side-right .estates-tile-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
   width: clamp(9px, 1.8cqw, 14px);
   height: auto;
-  align-self: stretch;
+  align-self: auto;
+  order: 0;
   border-bottom: 0;
 }
-/* The band always faces the felt: right edge of left-column tiles, left edge
-   of right-column tiles — the classic board's one quiet rule. */
-.estates-tile-side-left .estates-tile-band { order: 2; border-left: 1px solid var(--est-tile-line); }
-.estates-tile-side-right .estates-tile-band { border-right: 1px solid var(--est-tile-line); }
+.estates-tile-side-left .estates-tile-band { right: 0; border-left: 1px solid var(--est-tile-line); }
+.estates-tile-side-right .estates-tile-band { left: 0; border-right: 1px solid var(--est-tile-line); }
+.estates-tile-side-left .estates-tile-band::after,
+.estates-tile-side-right .estates-tile-band::after {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0) 45%, rgba(0, 0, 0, 0.22) 100%);
+}
+/* Keep the street name clear of the strip it sits beside. */
+.estates-tile-side-left .estates-tile-face { padding-right: clamp(9px, 1.8cqw, 14px); }
+.estates-tile-side-right .estates-tile-face { padding-left: clamp(9px, 1.8cqw, 14px); }
 .estates-tile-face {
   flex: 1;
   min-height: 0;
@@ -5385,6 +5437,13 @@ body .music-root .now-playing-ring {
   text-align: center;
 }
 .estates-tile-glyph { font-size: clamp(9px, 2.1cqw, 14px); line-height: 1; }
+/* The map-declared picture of the tile's ward — the little illustration the
+   classic tiles print above the name, so a row of streets reads at a glance. */
+.estates-tile-glyph-group {
+  font-size: clamp(8px, 1.85cqw, 12.5px);
+  line-height: 1;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.18));
+}
 .estates-tile-name {
   font-size: clamp(5.5px, 1.08cqw, 9px);
   line-height: 1.12;
@@ -5404,6 +5463,40 @@ body .music-root .now-playing-ring {
   font-weight: 900;
   color: #2f6fd0;
   line-height: 1;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+.estates-tile-deck-blue { color: #2f6fd0; }
+.estates-tile-deck-orange { color: #e2762a; }
+/* ── The four painted corners ───────────────────────────────────────────── */
+/* The departure corner wears a gold-trimmed plate: the salary goes out here.
+   The ring holds still; a soft gold halo around the tile swells on a 6.5s
+   beat — the slowest breath on the board (ambient, box-shadow only). */
+.estates-tile-kind-go {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(234, 179, 8, 0.16)),
+    linear-gradient(180deg, var(--est-tile-bg-2), #f6e7b6);
+  box-shadow: inset 0 0 0 2px rgba(214, 164, 32, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  animation: estates-go-breathe 6.5s ease-in-out infinite;
+}
+.estates-tile-kind-go:hover { background: linear-gradient(180deg, rgba(255, 255, 255, 0.6), rgba(234, 179, 8, 0.2)), linear-gradient(180deg, var(--est-tile-bg-2), #f6e7b6); }
+/* The Lockup: brick, a barred window, and the small print. */
+.estates-tile-kind-jail {
+  background:
+    repeating-linear-gradient(0deg, rgba(120, 62, 44, 0.16) 0 3px, transparent 3px 7px),
+    repeating-linear-gradient(90deg, rgba(120, 62, 44, 0.12) 0 3px, transparent 3px 9px),
+    linear-gradient(180deg, #efe3cf, #e6d5ba);
+}
+/* The rest corner: the parking sign, and the pot waits beneath it. */
+.estates-tile-kind-free {
+  background:
+    radial-gradient(90% 90% at 50% 30%, rgba(59, 130, 246, 0.14), transparent 70%),
+    linear-gradient(180deg, var(--est-tile-bg-2), #e9eef8);
+}
+/* The officer: a stripe of the convict's uniform down the tile. */
+.estates-tile-kind-goto-jail {
+  background:
+    repeating-linear-gradient(45deg, rgba(32, 29, 24, 0.07) 0 5px, transparent 5px 10px),
+    linear-gradient(180deg, var(--est-tile-bg-2), var(--est-tile-bg));
 }
 .estates-tile-corner-inner {
   display: flex;
@@ -5426,16 +5519,47 @@ body .music-root .now-playing-ring {
   line-height: 1;
 }
 .est-go { display: flex; flex-direction: column; align-items: center; line-height: 1; }
-.est-go span:first-child { font-size: 6px; letter-spacing: 0.06em; }
+.est-go span:first-child { font-size: 6px; letter-spacing: 0.06em; color: #8a6a14; font-weight: 800; }
 .est-go-big {
   font-size: clamp(14px, 3.6cqw, 23px);
   font-weight: 900;
   transform: rotate(-12deg);
   color: #c22331;
-  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.15);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6), 0 2px 2px rgba(0, 0, 0, 0.18), 0 0 14px rgba(255, 205, 96, 0.5);
 }
 .est-jail { display: flex; flex-direction: column; align-items: center; gap: 1px; }
-.est-jail-sub { font-size: 6px; opacity: 0.7; }
+.est-jail-window {
+  width: clamp(12px, 2.6cqw, 18px);
+  height: clamp(9px, 2cqw, 13px);
+  border-radius: 2px;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 2px, #2c2320 2px 3.5px),
+    linear-gradient(180deg, #d8c9a8, #b7a683);
+  border: 1.5px solid #4a3a2c;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.2);
+}
+.est-jail-word { font-size: clamp(8px, 1.7cqw, 12px); font-weight: 900; letter-spacing: 0.04em; color: #3a2f26; }
+.est-jail-sub { font-size: 6px; opacity: 0.65; font-weight: 700; letter-spacing: 0.05em; }
+.est-free { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.est-free-sign {
+  width: clamp(14px, 3cqw, 20px);
+  height: clamp(14px, 3cqw, 20px);
+  border-radius: 4px;
+  background: linear-gradient(180deg, #3b82f6, #1d4ed8);
+  color: #fff;
+  font-style: normal;
+  font-size: clamp(9px, 2cqw, 13px);
+  font-weight: 900;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+.est-free-word { font-size: clamp(6px, 1.2cqw, 8px); font-weight: 800; letter-spacing: 0.08em; color: #1e3a8a; }
+.est-goto-jail { display: flex; flex-direction: column; align-items: center; gap: 1px; }
+.est-officer { font-size: clamp(10px, 2.2cqw, 15px); line-height: 1; }
+.est-goto-jail span { font-size: clamp(6px, 1.2cqw, 8px); font-weight: 800; letter-spacing: 0.06em; color: #3a2f26; }
+.est-goto-jail-word { font-size: clamp(9px, 1.9cqw, 13px) !important; font-weight: 900 !important; color: #201d18 !important; }
 .estates-tile-price {
   font-size: clamp(5.5px, 1cqw, 8.5px);
   font-weight: 700;
@@ -5570,6 +5694,20 @@ body .music-root .now-playing-ring {
   box-shadow: 0 0 0 1px #eab308, 0 0 12px rgba(234, 179, 8, 0.4), 0 4px 12px rgba(0, 0, 0, 0.5);
   transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) scale(1.1);
 }
+/* The active traveller's ring — a slow gold pulse under the token (one of
+   the whitelisted ambient layers; box-shadow only, 2.8s per beat). */
+.estates-token-active::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  pointer-events: none;
+  animation: estates-token-pulse 2.8s ease-in-out infinite alternate;
+}
+@keyframes estates-token-pulse {
+  from { box-shadow: 0 0 0 0 rgba(234, 179, 8, 0.55), 0 0 6px 2px rgba(234, 179, 8, 0.3); }
+  to { box-shadow: 0 0 0 7px rgba(234, 179, 8, 0), 0 0 14px 4px rgba(234, 179, 8, 0.45); }
+}
 .estates-token-ghost {
   transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) rotate(68deg) scale(0.9);
   opacity: 0.45;
@@ -5616,6 +5754,34 @@ body .music-root .now-playing-ring {
   box-shadow: inset 0 0 44px rgba(0, 0, 0, 0.42);
   overflow: hidden;
 }
+/* The felt's weave — two cheap crossed gradients, one paint, no filters. */
+.estates-keep::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.022) 0 2px, transparent 2px 4px),
+    repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.05) 0 2px, transparent 2px 4px);
+  pointer-events: none;
+}
+/* The table lamp's pool of light, breathing over the felt — one of the
+   whitelisted ambient layers (doctrine v4: transform/opacity only, slow). */
+.estates-lamp {
+  position: absolute;
+  top: -18%;
+  left: 50%;
+  width: 74%;
+  height: 52%;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(50% 60% at 50% 40%, rgba(255, 214, 140, 0.30) 0%, rgba(255, 200, 110, 0.12) 46%, transparent 72%);
+  pointer-events: none;
+  animation: estates-lamp-breath 10s ease-in-out infinite;
+}
+@keyframes estates-lamp-breath {
+  0%, 100% { opacity: 0.62; transform: translateX(-50%) scale(1); }
+  50% { opacity: 0.95; transform: translateX(-50%) scale(1.05); }
+}
 .estates-keep-inner {
   position: relative;
   z-index: 1;
@@ -5646,14 +5812,27 @@ body .music-root .now-playing-ring {
   font-weight: 900;
   box-shadow: 0 5px 14px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.25);
   position: relative;
+  animation: estates-deck-glow 3.4s ease-in-out infinite alternate;
 }
+@keyframes estates-deck-glow {
+  from { box-shadow: 0 5px 14px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.25); }
+  to { box-shadow: 0 5px 14px rgba(0, 0, 0, 0.38), 0 0 14px 2px rgba(255, 220, 150, 0.22), 0 1px 3px rgba(0, 0, 0, 0.25); }
+}
+
+/* Card backs wear a quiet diamond lattice under the deck's own wash. */
 .estates-deck-blue .estates-deck-card {
-  background: linear-gradient(180deg, #5f9df6, #2f6fd0);
+  background:
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.15) 0 2px, transparent 2px 8px),
+    repeating-linear-gradient(-45deg, rgba(255, 255, 255, 0.15) 0 2px, transparent 2px 8px),
+    linear-gradient(180deg, #5f9df6, #2f6fd0);
   color: #fff;
   transform: rotate(-8deg);
 }
 .estates-deck-orange .estates-deck-card {
-  background: linear-gradient(180deg, #f79a51, #e2762a);
+  background:
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.15) 0 2px, transparent 2px 8px),
+    repeating-linear-gradient(-45deg, rgba(255, 255, 255, 0.15) 0 2px, transparent 2px 8px),
+    linear-gradient(180deg, #f79a51, #e2762a);
   color: #fff;
   transform: rotate(8deg);
 }
@@ -5689,7 +5868,7 @@ body .music-root .now-playing-ring {
   letter-spacing: 0.05em;
 }
 
-/* The red badge, exactly the reference */
+/* The red badge — the reference, with a gold pinstripe round the white rim. */
 .estates-monopoly-logo {
   display: inline-flex;
   flex-direction: column;
@@ -5699,7 +5878,10 @@ body .music-root .now-playing-ring {
   background: linear-gradient(180deg, #e63946 0%, #b91c30 100%);
   border: 3px solid #fff;
   border-radius: 6px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  box-shadow:
+    0 0 0 1.5px rgba(214, 164, 32, 0.75),
+    0 6px 18px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
   transform: rotate(-2deg);
 }
 .estates-logo-hat { font-size: clamp(12px, 2.6cqw, 19px); line-height: 1; }
@@ -5721,6 +5903,21 @@ body .music-root .now-playing-ring {
   padding: 4px;
   perspective: 700px;
   perspective-origin: 50% 40%;
+  position: relative;
+}
+/* The felt shadow the cubes cast — a soft ellipse under both, one paint. */
+.estates-dice::after {
+  content: "";
+  position: absolute;
+  bottom: -4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 120%;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(0, 0, 0, 0.4) 0%, transparent 70%);
+  pointer-events: none;
+  z-index: -1;
 }
 .est-cube {
   --die: clamp(26px, 5.8cqw, 44px);
@@ -5770,49 +5967,101 @@ body .music-root .now-playing-ring {
   gap: 6px;
   padding: 5px 12px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.28);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: linear-gradient(180deg, rgba(30, 24, 8, 0.5), rgba(20, 16, 6, 0.42));
+  border: 1px solid rgba(234, 179, 8, 0.4);
   color: #fff;
   font-size: 12px;
   font-weight: 700;
+  animation: estates-pot-glow 3.8s ease-in-out infinite alternate;
 }
-.estates-pot b { color: #fde68a; }
+@keyframes estates-pot-glow {
+  from { box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 0 0 rgba(234, 179, 8, 0); }
+  to { box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 12px 1px rgba(234, 179, 8, 0.28); }
+}
+.estates-pot b {
+  color: #fde68a;
+  text-shadow: 0 0 8px rgba(253, 230, 138, 0.35);
+}
 .estates-pot small { color: rgba(255, 255, 255, 0.62); font-weight: 500; font-size: 11px; }
 
+/* The card as it lands on the felt: a real face-up card — the deck's colored
+   rim and corner pips, the deck name up top, the printed text inside — that
+   flops down over the table (mount-only, ≤600ms, one turn and rest). */
 .estates-reveal {
+  position: relative;
   display: flex;
+  flex-direction: column;
+  gap: 7px;
   align-items: center;
-  gap: 10px;
-  padding: 9px 13px;
-  border-radius: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
   background: linear-gradient(180deg, rgba(16, 24, 42, 0.94), rgba(11, 17, 32, 0.94));
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: #fff;
-  max-width: 320px;
-  animation: estates-reveal-in 300ms ease-out backwards;
+  max-width: 330px;
+  transform-origin: 50% 100%;
+  animation: estates-reveal-flop 480ms cubic-bezier(0.2, 1.1, 0.4, 1) backwards;
+}
+@keyframes estates-reveal-flop {
+  0% { transform: rotateX(64deg) translateY(-10px) scale(0.9); opacity: 0; }
+  100% { transform: rotateX(0deg) translateY(0) scale(1); opacity: 1; }
+}
+/* Kept for the hall/log drawers that still use the simple rise. */
+/* Departure breathes: the gold ring and its sheen hold still while a soft
+   halo swells and settles outside the tile. Box-shadow only, 6.5s. */
+@keyframes estates-go-breathe {
+  0%, 100% { box-shadow: inset 0 0 0 2px rgba(214, 164, 32, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 0 4px 0 rgba(255, 205, 96, 0); }
+  50% { box-shadow: inset 0 0 0 2px rgba(214, 164, 32, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 0 16px 3px rgba(255, 205, 96, 0.4); }
 }
 @keyframes estates-reveal-in {
   from { transform: translateY(8px) scale(0.96); opacity: 0; }
 }
-.estates-reveal-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: linear-gradient(180deg, #5f9df6, #2f6fd0);
+.estates-reveal-card {
+  position: relative;
+  width: 100%;
+  padding: 9px 12px 7px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #fffdf4, #f6edd2);
+  border: 2.5px solid #fff;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4), inset 0 0 0 1px rgba(0, 0, 0, 0.06);
   display: grid;
   place-items: center;
-  font-size: 15px;
-  flex: none;
 }
-.estates-reveal-body { display: flex; flex-direction: column; gap: 2px; text-align: left; min-width: 0; }
-.estates-reveal-body b {
-  font-size: 10.5px;
-  font-weight: 800;
+.estates-reveal-blue .estates-reveal-card { box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(47, 111, 208, 0.55), inset 0 0 0 1px rgba(47, 111, 208, 0.18); }
+.estates-reveal-orange .estates-reveal-card { box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(226, 118, 42, 0.55), inset 0 0 0 1px rgba(226, 118, 42, 0.18); }
+.estates-reveal-card b {
+  font-size: 11px;
+  font-weight: 900;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: rgba(255, 255, 255, 0.8);
+  letter-spacing: 0.14em;
+  color: #201d18;
 }
-.estates-reveal-body span { font-size: 12.5px; font-weight: 600; color: #fff; line-height: 1.3; }
+.estates-reveal-blue .estates-reveal-card b { color: #24508f; }
+.estates-reveal-orange .estates-reveal-card b { color: #a4531a; }
+/* The card's four corner pips, like a real deck. */
+.estates-reveal-corner {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.75;
+}
+.estates-reveal-blue .estates-reveal-corner { color: #2f6fd0; }
+.estates-reveal-orange .estates-reveal-corner { color: #e2762a; }
+.estates-reveal-corner.tl { top: 5px; left: 5px; }
+.estates-reveal-corner.tr { top: 5px; right: 5px; }
+.estates-reveal-corner.bl { bottom: 5px; left: 5px; }
+.estates-reveal-corner.br { bottom: 5px; right: 5px; }
+.estates-reveal-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #f2f5fc;
+  text-align: center;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  padding: 0 4px;
+}
 .estates-status-wrap { display: flex; flex-direction: column; gap: 7px; align-items: center; }
 .estates-status {
   font-size: 12.5px;
@@ -5823,6 +6072,12 @@ body .music-root .now-playing-ring {
   line-height: 1.4;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
   max-width: 320px;
+  animation: estates-status-in 240ms ease-out backwards;
+}
+/* The felt reads the news as it arrives: each new status line settles in
+   once (mount-only) — information moves exactly when it changes. */
+@keyframes estates-status-in {
+  from { opacity: 0; transform: translateY(4px); }
 }
 .estates-headlines {
   list-style: none;
@@ -5919,6 +6174,7 @@ body .music-root .now-playing-ring {
   border-color: rgba(255, 255, 255, 0.18);
   box-shadow: 0 5px 14px rgba(0, 0, 0, 0.3);
 }
+.estates-btn:active:not(:disabled) { transform: translateY(1px) scale(0.99); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3); }
 .estates-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
@@ -5958,25 +6214,6 @@ body .music-root .now-playing-ring {
   min-height: 32px;
   font-size: 12px;
   border-radius: 9px;
-}
-/* The standing four — square icon-over-label buttons, exactly the picture */
-.estates-btn-tile {
-  flex-direction: column;
-  gap: 3px;
-  min-width: 74px;
-  min-height: 58px;
-  padding: 9px 8px;
-  border-radius: 14px;
-  background: linear-gradient(180deg, #1d2745, #161e38);
-  font-size: 10.5px;
-  font-weight: 650;
-  color: #cdd7ec;
-}
-.estates-btn-tile .estates-btn-label { line-height: 1; letter-spacing: 0.01em; }
-.estates-btn-ready:not(:disabled) {
-  border-color: rgba(46, 224, 111, 0.55);
-  color: #fff;
-  box-shadow: 0 0 0 1px rgba(46, 224, 111, 0.3), 0 3px 14px rgba(34, 197, 94, 0.25);
 }
 .estates-btn-tool {
   width: 38px;
@@ -6032,12 +6269,6 @@ body .music-root .now-playing-ring {
   border: 1px solid rgba(255, 255, 255, 0.14);
 }
 .estates-inspector-img b { font-size: 24px; color: #fff; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4)); }
-.estates-inspector-photo {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
 .estates-inspector-title { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
 .estates-inspector-title b { font-size: 16.5px; font-weight: 800; color: #fff; line-height: 1.2; }
 .estates-inspector-title small {
@@ -6048,65 +6279,167 @@ body .music-root .now-playing-ring {
   align-items: center;
   gap: 5px;
 }
+/* The deed's release: pinned to the card's top-right corner. */
 .estates-inspector-x {
+  position: absolute;
+  top: 10px;
+  right: 10px;
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--est-mist);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(16, 20, 34, 0.55);
+  color: #fff;
   display: grid;
   place-items: center;
   cursor: pointer;
   flex: none;
+  z-index: 2;
   transition: background-color 120ms ease, color 120ms ease;
   touch-action: manipulation;
 }
-.estates-inspector-x:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.estates-inspector-x:hover { background: rgba(16, 20, 34, 0.8); color: #fff; }
 
-/* The deed — rent ladder like the reference card */
+/* The title deed — the cream sheet the classic board prints for every
+   street: the set's band across the top with name and price, the ward's
+   painted postcard in the middle, the rent ladder below. It rises in
+   (mount-only, 320ms) whenever the table's gaze moves to a new tile. */
 .estates-streetcard {
   position: relative;
-  background: rgba(0, 0, 0, 0.22);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background:
+    repeating-linear-gradient(0deg, rgba(120, 100, 60, 0.035) 0 2px, transparent 2px 5px),
+    linear-gradient(180deg, #fbf5e4 0%, #f3ead2 100%);
+  border: 1px solid #26221c;
   border-radius: 12px;
-  padding: 12px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  overflow: hidden;
+  box-shadow: 0 5px 16px rgba(0, 0, 0, 0.45);
+  animation: estates-deedcard-in 320ms cubic-bezier(0.2, 1.2, 0.4, 1) backwards;
 }
-.estates-streetcard-band { position: absolute; inset: 0 auto 0 0; width: 4px; opacity: 0.9; }
-.estates-streetcard-title { font-size: 14px; font-weight: 800; color: #fff; padding-left: 12px; }
+@keyframes estates-deedcard-in {
+  from { transform: translateY(8px) scale(0.985); opacity: 0; }
+}
+.estates-streetcard-band {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  color: #fff;
+  flex: none;
+}
+.estates-streetcard-band::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0) 45%, rgba(0, 0, 0, 0.2) 100%);
+  pointer-events: none;
+}
+.estates-streetcard-band b {
+  position: relative;
+  font-size: 14.5px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.estates-streetcard-price-tag {
+  position: relative;
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  background: rgba(255, 255, 255, 0.94);
+  color: #201d18;
+  padding: 3px 9px;
+  border-radius: 999px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+/* The ward's postcard — the map-declared art, in a white frame, a hair off
+   level like a card laid on the felt. */
+.estates-streetcard-photo {
+  margin: 10px 12px 0;
+  border-radius: 8px;
+  border: 3px solid #fff;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+  aspect-ratio: 16 / 8.4;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(160deg, #33415e, #202b45);
+  transform: rotate(-0.4deg);
+  flex: none;
+}
+.estates-streetcard-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.estates-streetcard-photo b { font-size: 30px; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.4)); }
+.estates-streetcard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 14px 0;
+}
+.estates-streetcard-house {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #8a7f6a;
+}
+.estates-streetcard-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: capitalize;
+  color: #4c463c;
+  border: 1.5px solid var(--chip, #888);
+  border-radius: 999px;
+  padding: 2.5px 9px 2.5px 6px;
+  background: color-mix(in srgb, var(--chip, #888) 15%, transparent);
+}
+.estates-streetcard-group i { width: 9px; height: 9px; border-radius: 3px; background: var(--chip, #888); display: inline-block; }
+.estates-streetcard-group small { font-size: 9px; color: #8a7f6a; font-weight: 700; }
 .estates-streetcard-ladder {
   list-style: none;
-  margin: 0;
+  margin: 8px 12px 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  border-top: 1px solid rgba(38, 34, 28, 0.28);
 }
 .estates-streetcard-ladder li {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 6.5px 8px;
-  border-radius: 8px;
+  padding: 5.5px 6px;
   font-size: 12.5px;
+  border-bottom: 1px dashed rgba(38, 34, 28, 0.18);
 }
-.estates-streetcard-ladder li i { font-style: normal; color: var(--est-mist); font-size: 12px; }
-.estates-streetcard-ladder li b { color: #f2f6ff; font-variant-numeric: tabular-nums; font-weight: 700; }
-.estates-streetcard-ladder-active { background: rgba(59, 130, 246, 0.14); outline: 1px solid rgba(59, 130, 246, 0.3); }
-.estates-streetcard-ladder-active i { color: #9ec5ff; }
+.estates-streetcard-ladder li i { font-style: normal; color: #6b6353; font-size: 12px; }
+.estates-streetcard-ladder li b { color: #201d18; font-variant-numeric: tabular-nums; font-weight: 800; }
+.estates-streetcard-ladder-active {
+  background: color-mix(in srgb, var(--chip, #888) 18%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--chip, #888) 50%, transparent);
+  border-radius: 6px;
+}
+.estates-streetcard-ladder-active i { color: #4c463c; font-weight: 700; }
 .estates-streetcard-ladder-mortgage {
-  margin-top: 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 0;
-  padding-top: 10px;
+  margin-top: 0;
+  border-top: 1px solid rgba(38, 34, 28, 0.28);
+  border-bottom: 0;
+  padding-top: 8px;
 }
-.estates-streetcard-note { margin: 0; font-size: 11.5px; color: var(--est-mist); line-height: 1.45; }
-.estates-streetcard-price, .estates-streetcard-deed { margin: 0; font-size: 12px; color: var(--est-mist); }
-.estates-streetcard-price b, .estates-streetcard-deed { color: #fff; font-weight: 650; }
+.estates-streetcard-note { margin: 8px 14px 0; font-size: 11.5px; color: #6b6353; line-height: 1.45; padding-bottom: 10px; }
+.estates-streetcard-price, .estates-streetcard-deed { margin: 8px 14px 0; font-size: 12px; color: #6b6353; }
+.estates-streetcard-price b, .estates-streetcard-deed b { color: #201d18; font-weight: 800; }
+.estates-streetcard-deed { margin-bottom: 12px; }
 
 .estates-btn-build {
   width: 100%;
@@ -6547,11 +6880,22 @@ body .music-root .now-playing-ring {
 }
 
 /* ── Card size (thread bubble) ───────────────────────────────────────── */
+/* The bubble frame is narrow (520px cap), so the card posture drops the
+   side columns: player strip up top, board, action pill — the inspector
+   has no room in a bubble, and tile tooltips carry the deed's facts. */
+.estates-shell-card .estates-main { display: flex; flex-direction: column; }
+.estates-shell-card .estates-left { border-right: 0; border-bottom: 1px solid var(--est-line); }
+.estates-shell-card .estates-right { display: none; }
+.estates-shell-card .estates-rail { flex-direction: row; overflow-x: auto; scrollbar-width: none; }
+.estates-shell-card .estates-rail::-webkit-scrollbar { display: none; }
+.estates-shell-card .estates-seat { flex: 0 0 150px; }
+.estates-shell-card .estates-chat { display: none; }
 .estates-shell-card .estates-tile { border-radius: 0; }
 .estates-shell-card .estates-tile-band { height: 8px; width: 8px; }
 .estates-shell-card .estates-tile-name { font-size: clamp(5px, 1.6cqw, 8px); }
 .estates-shell-card .estates-tile-price { display: none; }
 .estates-shell-card .estates-tile-glyph { font-size: clamp(7px, 1.8cqw, 10px); }
+.estates-shell-card .estates-tile-glyph-group { display: none; }
 .estates-shell-card .estates-token { width: 16px; height: 16px; }
 .estates-shell-card .estates-keep { padding: 6px; }
 .estates-shell-card .estates-headlines { display: none; }
@@ -6596,8 +6940,11 @@ body .music-root .now-playing-ring {
   flex: 1 1 auto;
   min-height: 0;
 }
-/* The bottom-sheet's own close control — desktop keeps the inline column. */
+/* The bottom-sheet's own close control — desktop keeps the inline column.
+   The sheet's grabber handle rides with it: hidden wherever the inspector
+   is a standing column, shown only on the sheet. */
 .estates-right-close { display: none; }
+.estates-sheet-handle { display: none; }
 
 /* ── Responsive: tablet & phone (fullscreen frame) ─────────────────────
    The room becomes one column: the player strip, the board taking every
@@ -6657,14 +7004,26 @@ body .music-root .now-playing-ring {
     max-height: 74%;
     border-left: 0;
     border-top: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 18px 18px 0 0;
+    border-radius: 20px 20px 0 0;
     box-shadow: 0 -22px 48px rgba(0, 0, 0, 0.6);
     transform: translateY(104%);
     transition: transform 240ms cubic-bezier(0.3, 1.08, 0.4, 1);
+    padding-top: 6px;
     padding-bottom: max(14px, env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
   }
   .games-sheet-fs-board > .estates-shell.estates-panel-open .estates-right {
     transform: none;
+  }
+  /* The sheet's grabber — the thumb's first find on a phone or tablet. */
+  .games-sheet-fs-board > .estates-shell .estates-sheet-handle {
+    display: block;
+    width: 40px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.22);
+    margin: 2px auto 4px;
+    flex: none;
   }
   .estates-right-close { display: none; }
   .games-sheet-fs-board > .estates-shell .estates-right-close {
@@ -6673,7 +7032,7 @@ body .music-root .now-playing-ring {
     justify-content: center;
     gap: 6px;
     align-self: center;
-    margin: 0 auto 2px;
+    margin: 0 auto 4px;
     padding: 7px 16px;
     border-radius: 999px;
     border: 1px solid rgba(255, 255, 255, 0.1);
@@ -6689,13 +7048,21 @@ body .music-root .now-playing-ring {
   .games-sheet-fs-board > .estates-shell .estates-right-close:hover { color: #fff; background: rgba(255, 255, 255, 0.12); }
 }
 
-/* ── Responsive: phones ──────────────────────────────────────────────── */
+/* ── Responsive: phones ────────────────────────────────────────────────
+   The phone gets the thumb-reach treatment: icon tabs (the labels cost
+   more pixels than they buy), a two-column action grid with full-width
+   primary moves, 44px touch targets, and the bottom sheet's grabber.
+   Nothing on a phone line may be narrower than a thumb. */
 @media (max-width: 620px) {
   .estates-topbar { padding: 8px 10px; gap: 8px; }
   .estates-topbar-avatar { width: 32px; height: 32px; font-size: 17px; }
   .estates-topbar-title b { font-size: 14px; }
   .estates-topbar-title small { font-size: 10px; }
-  .estates-tab { padding: 7px 11px; font-size: 12px; gap: 5px; }
+  .estates-topbar-tabs { justify-content: space-between; }
+  .estates-tab { flex: 1 1 0; justify-content: center; padding: 9px 4px; font-size: 12px; gap: 4px; }
+  /* Icon-only tabs on the narrowest screens: five tabs at 375px must fit
+     without a hidden scroll, and the pressed state says which one is live. */
+  .estates-tab-label { display: none; }
   .estates-yourturn-badge { padding: 5px 10px; font-size: 11px; }
   .estates-left, .estates-right { padding: 10px; }
   .games-sheet-fs-board > .estates-shell .estates-left { padding: 8px 10px; }
@@ -6706,27 +7073,45 @@ body .music-root .now-playing-ring {
   .estates-stage-wrap { padding: 10px 8px 10px; }
   .estates-ring { gap: 1px; padding: 4px; border-width: 2px; }
   .estates-tile-band, .estates-tile-side-left .estates-tile-band, .estates-tile-side-right .estates-tile-band { height: 9px; width: 9px; }
+  .estates-tile-side-left .estates-tile-face { padding-right: 9px; }
+  .estates-tile-side-right .estates-tile-face { padding-left: 9px; }
   .estates-tile-houses { top: 11px; }
   .estates-tile-side-top .estates-tile-houses { bottom: 11px; }
   .estates-tile-side-left .estates-tile-houses { right: 11px; }
   .estates-tile-side-right .estates-tile-houses { left: 11px; }
   .estates-shelf { padding: 10px 12px; gap: 10px; border-radius: 16px; }
   .estates-shelf-left { min-width: 0; flex: 1 1 100%; }
-  .estates-shelf-actions { width: 100%; }
-  .estates-btn-roll { flex: 1 1 100%; }
-  .estates-btn-tile { flex: 1 1 0; min-width: 0; }
-  .estates-shelf-tools { margin-left: auto; }
+  /* The action pill becomes a thumb grid: the primary move spans the row,
+     its companions sit two-up, and long street names wrap inside the label
+     instead of pushing the pill wider than the screen. */
+  .estates-shelf-actions { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .estates-shelf-actions > .estates-btn { width: 100%; min-height: 46px; }
+  .estates-shelf-actions > .estates-btn .estates-btn-text { white-space: normal; line-height: 1.15; }
+  .estates-shelf-actions > .estates-btn-roll { grid-column: 1 / -1; }
+  .estates-shelf-actions > .estates-btn-primary { grid-column: 1 / -1; }
+  .estates-shelf-actions > .estates-shelf-tools { grid-column: 1 / -1; margin-left: 0; }
+  .estates-btn-tool { width: 44px; min-width: 44px; min-height: 44px; }
   .estates-overlay { padding: 12px; }
-  .estates-overlay-card { padding: 14px; border-radius: 16px; }
+  .estates-overlay-card { padding: 14px; border-radius: 16px; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
   .estates-trade-cols { grid-template-columns: 1fr; }
+  /* The auction bid bar stacks its steps, then the two answers full-width. */
+  .estates-bidbar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .estates-bidbar .estates-btn-step { width: 100%; }
+  .estates-bidbar .estates-btn-primary, .estates-bidbar .estates-btn-ghost { grid-column: 1 / -1; width: 100%; margin-left: 0; }
   .estates-inspector-img { width: 48px; height: 48px; }
   .estates-inspector-title b { font-size: 15px; }
+  .estates-streetcard-photo { margin: 8px 10px 0; border-width: 2.5px; }
+  .estates-streetcard-band b { font-size: 13.5px; }
 }
 
-/* ── Reduced motion — collapses to instant via duration, not display ─── */
+/* ── Reduced motion — collapses to instant via duration, not display ───
+   Every beat the board owns — arrivals AND the ambient layers (the aurora
+   veil, the lamp pool, the deck glow, the pot's glint, the token's pulse,
+   the seat's glow, the GO halo) — folds to instant here. */
 @media (prefers-reduced-motion: reduce) {
   .estates-aurora,
   .estates-tile-houses,
+  .estates-tile-kind-go,
   .est-cube,
   .estates-reveal,
   .estates-hall,
@@ -6737,7 +7122,14 @@ body .music-root .now-playing-ring {
   .estates-result-card,
   .estates-confetti b,
   .estates-tile-flare-ring,
-  .estates-gavel {
+  .estates-gavel,
+  .estates-lamp,
+  .estates-deck-card,
+  .estates-pot,
+  .estates-token-active::before,
+  .estates-seat-active,
+  .estates-streetcard,
+  .estates-status {
     animation-duration: 0.01ms !important;
     animation-delay: 0ms !important;
   }

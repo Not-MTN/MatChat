@@ -222,6 +222,7 @@ Everything an operator needs, in `docs/`:
 | [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
 | [`MUSIC.md`](docs/MUSIC.md) | Free music player: providers, zero-cost rules, and what works on iOS / Android / desktop |
 | [`GAMES.md`](docs/GAMES.md) | Turn-based games: the two-table model, one card per session, server-authoritative play, the No-Polling Rule, and the four touches that add a game |
+| [`ESTATES_PLAYABILITY_REVIEW.md`](docs/ESTATES_PLAYABILITY_REVIEW.md) | The Monopoly (Estates) playability pass: what was found and fixed across moves, races, dice, ownership, controls and context, and what still needs a deployed multi-device soak |
 | [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |
 | [`DEPENDENCIES.md`](docs/DEPENDENCIES.md) | Every dependency and why it is installed, what was removed, and the advisories accepted with reasons |
 | [`HARDENING_PLAN.md`](docs/HARDENING_PLAN.md) | The production-hardening plan, phase by phase, with what each phase verified |

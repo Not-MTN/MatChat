@@ -25,6 +25,30 @@ export const classic: EstatesMap = {
     startingMoney: 1500,
     utilityMultipliers: [4, 10],
   },
+  /* The painted wards — one postcard per color group (the deed's picture)
+     and the little glyph a tile face carries, so the city reads from
+     across the table: smoke and brick where the bus drops you, the gilded
+     quarter where the loop ends. */
+  art: {
+    ember: "/games/estates-group-ember.jpg",
+    frost: "/games/estates-group-frost.jpg",
+    rose: "/games/estates-group-rose.jpg",
+    amber: "/games/estates-group-amber.jpg",
+    crimson: "/games/estates-group-crimson.jpg",
+    gold: "/games/estates-group-gold.jpg",
+    jade: "/games/estates-group-jade.jpg",
+    indigo: "/games/estates-group-indigo.jpg",
+  },
+  glyphs: {
+    ember: "🏭",
+    frost: "❄️",
+    rose: "🌸",
+    amber: "🌾",
+    crimson: "🔥",
+    gold: "👑",
+    jade: "🍃",
+    indigo: "💎",
+  },
   spaces: [
     /* The departure corner, and the cheap side of town. */
     { kind: "go", name: "Departure" },

@@ -238,6 +238,14 @@ function isMessageRow(value: unknown): value is MessageRow {
 }
 
 export function useRealtimeSync(queryClient: QueryClient) {
+  const streamConnected = useRealtimeStatus();
+  useEffect(() => {
+    if (!streamConnected) return;
+    // Replay may be truncated after a long absence. Reconcile mounted games
+    // on connection, not on a timer, through their authorized endpoints.
+    void queryClient.invalidateQueries({ queryKey: ["game"] });
+    void queryClient.invalidateQueries({ queryKey: ["games"] });
+  }, [queryClient, streamConnected]);
   useEffect(() => {
     return subscribeRealtime((frame) => {
       // Typing is ephemeral UI state, not cached data — useTypingIndicator
@@ -331,6 +339,10 @@ export function useRealtimeSync(queryClient: QueryClient) {
           });
         }
       } else {
+        // Cross-instance fallback frames have no gameId. Games must reconcile
+        // too, otherwise a remote move can remain invisible indefinitely.
+        void queryClient.invalidateQueries({ queryKey: ["game"], refetchType: "active" });
+        void queryClient.invalidateQueries({ queryKey: ["games"], refetchType: "active" });
         // Fallback tick: we know something changed but not where. Refresh only
         // the threads already in the cache, and only those being observed, so
         // this cannot fan out into a request per chat ever opened.

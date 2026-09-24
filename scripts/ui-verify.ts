@@ -497,6 +497,42 @@ async function main() {
     offC();
   }
 
+    // Drive actual SSE listeners, including the cross-instance fallback path.
+    {
+      const { useRealtimeSync } = await import("../lib/realtime-client");
+      const original = g.EventSource;
+      const handlers = new Map<string, (event: { data: string }) => void>();
+      let disconnect: (() => void) | null = null;
+      g.EventSource = class {
+        addEventListener(type: string, callback: (event: { data: string }) => void) { handlers.set(type, callback); }
+        set onerror(callback: () => void) { disconnect = callback; }
+        close() {}
+      };
+      const client = new QueryClient();
+      const invalidated: string[] = [];
+      client.invalidateQueries = async (filters) => { invalidated.push(JSON.stringify(filters?.queryKey)); };
+      function SyncProbe() { useRealtimeSync(client); return null; }
+      const { root } = await render(el(SyncProbe, null));
+      await act(async () => { handlers.get("ready")?.({ data: "{}" }); });
+      check(invalidated.includes('["game"]') && invalidated.includes('["games"]'),
+        "SSE connection reconciles games even if replay history was truncated");
+      invalidated.length = 0;
+      await act(async () => { handlers.get("game")?.({ data: JSON.stringify({ gameId: "live", chatId: "chat" }) }); });
+      check(invalidated.includes('["game","live"]') && !invalidated.some(k => k.includes("messages")),
+        "a game pointer updates the matching board without refetching the transcript");
+      invalidated.length = 0;
+      await act(async () => { handlers.get("chat")?.({ data: JSON.stringify({ chatId: null }) }); });
+      check(invalidated.includes('["game"]') && invalidated.includes('["games"]'),
+        "cross-instance fallback reconciles games, not just chat messages");
+      await act(async () => { if (disconnect) disconnect(); });
+      invalidated.length = 0;
+      await act(async () => { handlers.get("ready")?.({ data: "{}" }); });
+      check(invalidated.includes('["game"]'), "reconnecting after a drop refreshes the board again");
+      await act(async () => root.unmount());
+      client.clear();
+      g.EventSource = original;
+    }
+
   // ══ 5. NOTIFICATIONS ═════════════════════════════════════════════════════════
   section("5. Notifications (title badge + suppression rules)");
 
@@ -15294,6 +15330,90 @@ async function main() {
       );
       return { host, sent };
     };
+
+    // Regression: ownership must be legible without relying on set colors.
+    {
+      const state = fresh() as unknown as Record<string, unknown>;
+      state.deeds = (state.deeds as unknown[]).map((d, i) =>
+        i === 1 ? { owner: 0, houses: 0, mortgaged: false } :
+        i === 3 ? { owner: 1, houses: 0, mortgaged: true } : d);
+      state.phase = { t: "end" };
+      const { host } = await paint(state, 0);
+      const a = host.querySelector('[data-space="1"][data-testid="estates-tile"]') as HTMLElement;
+      const b = host.querySelector('[data-space="3"][data-testid="estates-tile"]') as HTMLElement;
+      check(a.style.getPropertyValue("--owner") !== b.style.getPropertyValue("--owner") &&
+        a.getAttribute("aria-label")!.includes("Ada") && b.getAttribute("aria-label")!.includes("Bo") &&
+        b.getAttribute("aria-label")!.includes("mortgaged"),
+        "same-set deeds distinguish owners by outline, mascot, and accessible owner name");
+      check(host.querySelector('[data-testid="estates-status"]')!.textContent!.includes("end your turn"),
+        "the end phase asks to end, never to roll again");
+      check([...host.querySelectorAll("button")].filter(b => b.textContent?.includes("End Turn")).length === 1,
+        "one primary End Turn action, not duplicate disabled buttons");
+      await tap(a);
+      check(host.querySelector(".estates-right-open") !== null,
+        "tapping a tile opens the inspector on narrow screens too");
+    }
+    // Regression: inspecting somebody else's deed must not build on a fallback deed.
+    {
+      const state = fresh() as unknown as Record<string, unknown>;
+      state.deeds = (state.deeds as unknown[]).map((d, i) =>
+        i === 1 || i === 3 ? { owner: 0, houses: 0, mortgaged: false } : d);
+      const { host } = await paint(state, 0);
+      await tap(host.querySelector('[data-testid="estates-tile"][data-space="39"]'));
+      check((host.querySelector(".estates-btn-build") as HTMLButtonElement).disabled,
+        "inspector never builds somewhere else when the selected deed is unavailable");
+    }
+    {
+      const { latestGameView } = await import("../lib/games/client");
+      const old = { id: "race", moveCount: 4, updatedAt: "2026-09-24T10:00:00Z" } as import("../lib/games/client").GameView;
+      const next = { ...old, moveCount: 5 };
+      check(latestGameView(next, old) === next && latestGameView(old, next) === next,
+        "late HTTP responses cannot rewind an observed move, in either response order");
+      const terminal = { ...next, status: "finished", updatedAt: "2026-09-24T10:01:00Z" } as typeof old;
+      check(latestGameView(terminal, next) === terminal && latestGameView(next, terminal) === terminal,
+        "equal-move lifecycle updates respect the server timestamp");
+    }
+
+    // Every navigation destination has its own useful content, including off-turn/endgame.
+    {
+      const state = fresh() as unknown as Record<string, unknown>;
+      state.deeds = (state.deeds as unknown[]).map((d, i) => i === 3 ? { owner: 1, houses: 0, mortgaged: false } : d);
+      const { host, sent } = await paint(state, 0);
+      const tab = (name: string) => host.querySelector(`[data-testid="estates-tab-${name}"]`);
+      await tap(tab("properties"));
+      check(!!host.querySelector('[data-testid="estates-hall"]') && !host.querySelector('[data-testid="estates-inspector-card"]'),
+        "Properties opens the portfolio directly, not below an unrelated deed card");
+      await tap(host.querySelectorAll('[data-testid="estates-portfolio-player"]')[1]!);
+      const deed = host.querySelector('[data-testid="estates-hall-deed"][data-space="3"]');
+      check(!!deed && !deed.querySelector('[data-testid="estates-verb-build"]'),
+        "Properties can compare another player's holdings without showing unusable management buttons");
+      await tap(deed!.querySelector(".estates-deed-link"));
+      check(!!host.querySelector('[data-testid="estates-inspector-card"]') && sent.length === 0,
+        "portfolio deed names open rent inspection without sending a move");
+      await tap(tab("settings"));
+      check(!!host.querySelector(".estates-settings") && !host.querySelector('[data-testid="estates-hall"]') && !host.querySelector('[data-testid="estates-inspector-card"]') && tab("settings")?.getAttribute("aria-pressed") === "true",
+        "Rules replaces other panel content and announces its selected state");
+      await tap(tab("cards"));
+      check(!!host.querySelector('[data-testid="estates-log"]') && !host.querySelector(".estates-settings") && !host.querySelector('[data-testid="estates-inspector-card"]'),
+        "Activity shows recent events without unrelated rules or inspector content");
+      await tap(tab("board"));
+      check(!host.querySelector(".estates-right-open") && tab("board")?.getAttribute("aria-pressed") === "true",
+        "Board closes the mobile panel and resets navigation selection");
+      const { host: waiting, sent: waitingMoves } = await paint(state, 1);
+      await tap(waiting.querySelector('[data-testid="estates-tab-trade"]'));
+      check(waiting.querySelector('[data-testid="estates-trade-help"]')?.textContent?.includes("Wait for your turn") === true && !waiting.querySelector('[data-testid="estates-trade"]') && waitingMoves.length === 0,
+        "Trade is useful off-turn: it explains availability rather than being a dead tab");
+      state.result = { winner: 0, reason: "bankruptcy", order: [0, 1], wealth: [1500, 0], fell: [1] };
+      const { host: ended } = await paint(state, 0);
+      await tap(ended.querySelector('[data-testid="estates-tab-properties"]'));
+      check(!!ended.querySelector('[data-testid="estates-hall"]') && !ended.querySelector('[data-testid="estates-verb-build"]'),
+        "finished games keep portfolios available in read-only mode");
+      await tap(ended.querySelector('[data-testid="estates-tab-cards"]'));
+      check(!!ended.querySelector('[data-testid="estates-log"]'), "finished games retain their Activity panel");
+      await tap(ended.querySelector('[data-testid="estates-tab-trade"]'));
+      check(ended.querySelector('[data-testid="estates-trade-help"]')?.textContent?.includes("game has ended") === true,
+        "Trade explains the finished state instead of opening an empty composer");
+    }
 
     // ── the ring, freshly dealt ───────────────────────────────────────────────
     {

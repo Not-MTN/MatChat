@@ -121,8 +121,8 @@ export const gameKeys = {
   history: ["games", "history"] as const,
 };
 
-async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url);
+async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { signal, cache: "no-store" });
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(res.status, apiErrorMessage(res.status, body));
   return body as T;
@@ -141,6 +141,14 @@ async function postJson<T>(url: string, payload: unknown): Promise<T> {
 
 /* ── Reads ─────────────────────────────────────────────────────────────────── */
 
+/** Late HTTP responses must never rewind an already-observed move. */
+export function latestGameView(previous: GameView | undefined, incoming: GameView): GameView {
+  if (!previous || previous.id !== incoming.id) return incoming;
+  if (previous.moveCount > incoming.moveCount) return previous;
+  if (previous.moveCount === incoming.moveCount && previous.updatedAt > incoming.updatedAt) return previous;
+  return incoming;
+}
+
 /**
  * One session, live. staleTime mirrors the poll tally: the realtime frame says
  * when it changed, so a timer would only duplicate work the stream already does.
@@ -148,8 +156,9 @@ async function postJson<T>(url: string, payload: unknown): Promise<T> {
 export function useGame(gameId: string | null) {
   return useQuery({
     queryKey: gameKeys.game(gameId ?? ""),
-    queryFn: () =>
-      getJson<{ game: GameView }>(`/api/games/${encodeURIComponent(gameId!)}`).then((r) => r.game),
+    queryFn: ({ signal }) =>
+      getJson<{ game: GameView }>(`/api/games/${encodeURIComponent(gameId!)}`, signal).then((r) => r.game),
+    structuralSharing: (old, incoming) => latestGameView(old as GameView | undefined, incoming as GameView),
     enabled: !!gameId,
     staleTime: 30_000,
   });
@@ -224,7 +233,7 @@ function cacheTransition(
   game: GameView
 ): void {
   // One key, one value: every card and hub row showing this game repaints.
-  queryClient.setQueryData(gameKeys.game(game.id), game);
+  queryClient.setQueryData<GameView>(gameKeys.game(game.id), (previous) => latestGameView(previous, game));
   void queryClient.invalidateQueries({ queryKey: gameKeys.games });
 }
 

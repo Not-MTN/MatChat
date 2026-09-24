@@ -5729,7 +5729,7 @@ body .music-root .now-playing-ring {
   position: relative;
   transform-style: preserve-3d;
   display: inline-block;
-  animation: estates-cube-tumble 440ms cubic-bezier(0.2, 1.35, 0.35, 1) backwards;
+  animation: estates-cube-tumble 600ms ease-out backwards;
 }
 .est-cube-1 { animation-delay: 100ms; }
 .est-cube-face {
@@ -5759,8 +5759,10 @@ body .music-root .now-playing-ring {
 .est-cube-face-top { transform: rotateX(90deg) translateZ(calc(var(--die) / 2)); }
 .est-cube-face-bottom { transform: rotateX(-90deg) translateZ(calc(var(--die) / 2)); }
 @keyframes estates-cube-tumble {
-  0% { transform: rotateX(0) rotateY(0) scale(0.3); opacity: 0; }
-  100% { opacity: 1; }
+  0% { transform: translateY(-16px) rotateX(540deg) rotateY(360deg); }
+  45% { transform: translateY(-8px) rotateX(270deg) rotateY(180deg); }
+  75% { transform: translateY(-4px) var(--rest); }
+  100% { transform: var(--rest); }
 }
 .estates-pot {
   display: inline-flex;
@@ -6883,3 +6885,23 @@ body .music-root .now-playing-ring {
   border-color: color-mix(in srgb, var(--color-accent) 80%, transparent);
 }
 .game-config-switch-on i { transform: translateX(17px); }
+
+/* Ownership is separate from the printed set band, and redundant with mascots. */
+.estates-tile[data-owner] { box-shadow: inset 0 0 0 3px var(--owner); }
+.estates-tile[data-owner] .estates-tile-ownerchip { min-width: 16px; height: 16px; border: 1px solid white; z-index: 3; }
+.estates-tile[data-owner] .estates-tile-ownerchip-mascot { font-size: 11px; }
+.estates-ownership-key { font-size: 11px; line-height: 1.5; color: #cbd5e1; padding: 8px 12px; }
+.estates-settings p { font-size: 12px; line-height: 1.6; margin: 10px 0; color: #cbd5e1; }
+.estates-tab:disabled { opacity: .5; cursor: not-allowed; }
+.est-cube-face { backface-visibility: hidden; }
+
+.estates-seat-portfolio { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.estates-portfolio-deed { width: 20px; height: 24px; border: 1px solid #ffffff80; border-radius: 3px; color: white; font-size: 11px; font-weight: 800; text-shadow: 0 1px 2px black; cursor: pointer; }
+.estates-portfolio-deed:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.estates-roll-summary { color: white; font-size: clamp(9px, 1.8cqw, 13px); margin: 5px 0; text-align: center; }
+
+/* Panels show one task at a time; portfolio selection also works on touch. */
+.estates-portfolio-picker { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.estates-portfolio-picker [aria-pressed="true"] { background: #334155; border-color: #e2e8f0; color: white; }
+.estates-deed-link { background: none; border: 0; padding: 6px 0; text-align: left; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.estates-deed-link:focus-visible { outline: 2px solid #e2e8f0; outline-offset: 2px; border-radius: 3px; }

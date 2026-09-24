@@ -15508,6 +15508,70 @@ async function main() {
       );
     }
 
+    // ── the cubes: the arithmetic of the landing ──────────────────────────────
+    // A cube is a claim about geometry, so the claim is checkable without a
+    // browser: take the board's own face map and rest orientations, put the
+    // cube through its rotations in the plane, and ask which face actually
+    // points at the camera for each of the twelve rest poses. It must be the
+    // face carrying the number that was rolled — a die showing one eye less
+    // than it rolled is the single most corrosive thing a table can do.
+    {
+      const boardSrc = readFileSync(new URL("../components/games/EstatesBoard.tsx", import.meta.url), "utf8");
+      const orientBlock = boardSrc.slice(boardSrc.indexOf("const CUBE_ORIENT"));
+      const orientSrc = orientBlock.slice(0, orientBlock.indexOf("];"));
+      const rots = [...orientSrc.matchAll(/(\d+): "rotateX\((-?[\d.]+)deg\) rotateY\((-?[\d.]+)deg\)"/g)].map((m) => ({
+        v: Number(m[1]),
+        ax: (Number(m[2]) * Math.PI) / 180,
+        ay: (Number(m[3]) * Math.PI) / 180,
+      }));
+      const facesBlock = boardSrc.slice(boardSrc.indexOf("const CUBE_FACES"));
+      const facesSrc = facesBlock.slice(0, facesBlock.indexOf("];"));
+      const normals: [number, number, number][] = [
+        [0, 0, 1], // front
+        [0, 0, -1], // back
+        [1, 0, 0], // right
+        [-1, 0, 0], // left
+        [0, -1, 0], // top
+        [0, 1, 0], // bottom
+      ];
+      const faceValues = new Map<string, number>();
+      for (const m of facesSrc.matchAll(/\{ v: (\d+), pos: "(\w+)" \}/g)) faceValues.set(m[2]!, Number(m[1]));
+      const rotate = (v: [number, number, number], ax: number, ay: number): [number, number, number] => {
+        // CSS applies rotateX after rotateY; the camera looks down -z.
+        let [x, y, z] = v;
+        [x, y, z] = [x * Math.cos(ay) + z * Math.sin(ay), y, -x * Math.sin(ay) + z * Math.cos(ay)];
+        return [x, y * Math.cos(ax) - z * Math.sin(ax), y * Math.sin(ax) + z * Math.cos(ax)];
+      };
+      const shows = (ax: number, ay: number): number => {
+        let best = -Infinity;
+        let value = 0;
+        const order = ["front", "back", "right", "left", "top", "bottom"];
+        normals.forEach((n, i) => {
+          const z = rotate(n, ax, ay)[2];
+          if (z > best) {
+            best = z;
+            value = faceValues.get(order[i]!) ?? 0;
+          }
+        });
+        return value;
+      };
+      const poses = rots.map((r) => shows(r.ax, r.ay));
+      const right = rots.every((r, i) => poses[i] === r.v);
+      check(
+        rots.length === 12 && right && new Set(rots.map((r) => r.v)).size === 6,
+        "every rest pose of both dice points its rolled face at the camera — twelve orientations run through the rotation maths, and each one shows the number it was thrown for",
+        right ? "" : `mismatches at ${rots.filter((r, i) => poses[i] !== r.v).map((r) => r.v).join(", ")}`
+      );
+      check(
+        faceValues.size === 6 &&
+          [1, 6, 2, 5, 3, 4].every((v, i) => faceValues.get(["front", "back", "right", "left", "top", "bottom"][i]!) === v) &&
+          faceValues.get("front")! + faceValues.get("back")! === 7 &&
+          faceValues.get("right")! + faceValues.get("left")! === 7 &&
+          faceValues.get("top")! + faceValues.get("bottom")! === 7,
+        "…and the cube is a real die while it rests: six distinct values, and every opposing pair summing to seven, exactly as a printed die does"
+      );
+    }
+
     // ── the lamp stays where the last traveller landed ────────────────────────
     {
       const state = fresh();

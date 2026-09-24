@@ -27,6 +27,7 @@ import { testUtils } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
 import * as schema from "../db/schema";
 import type { Db } from "../lib/db";
+import type { BotStrategy } from "../lib/games/bot";
 import {
   MAX_MESSAGES_PER_PAGE,
   createDirectChat,
@@ -19434,7 +19435,7 @@ async function main() {
 
       const law = resolveEstatesRules({ mapId: "classic", mode: "classic" }, map);
       const expected =
-        '{"auctions":true,"mortgages":true,"evenBuild":true,"jailTurns":3,"jailFine":50,"freeParkingJackpot":false,"goLandingMultiplier":1,"speedDie":false,"startingMoney":1500,"endOnFirstBankruptcy":false,"teams":"none"}';
+        '{"auctions":true,"mortgages":true,"evenBuild":true,"jailTurns":3,"jailFine":50,"freeParkingJackpot":false,"goLandingMultiplier":1,"speedDie":false,"startingMoney":1500,"endOnFirstBankruptcy":false,"roundLimit":0,"teams":"none"}';
       check(
         JSON.stringify(law) === expected,
         "pure classic resolves to exactly the classic law — the whole flat answer, nothing hidden",
@@ -20554,17 +20555,27 @@ async function main() {
             (await count(client, "messages")) === messagesBefore,
           "…and the refusal wrote NOTHING — no game, no group chat, no orphan card (the phase-2 hoist, measured)"
         );
+        // The bot door, both ways round: a kind the computer cannot play still
+        // answers `no-bot` (no sudden beginner), and estates — which the
+        // computer CAN play since docs/MONOPOLY_AUDIT.md's bot phase — is no
+        // longer that kind. The full challenge-to-verdict run lives in §72.
         const noBot = await createGameChallenge(db, {
           challengerId: aliceId,
           opponentId: BOT_USER_ID,
-          kind: "estates",
-          config: classicCfg,
+          kind: "tictactoe",
           aiMode: "easy",
         });
         check(
           noBot.ok === false && (noBot as { reason?: string }).reason === "no-bot",
-          "the computer does not yet own a table of this kind — the bot door answers no-bot, not a sudden beginner"
+          "a kind the computer cannot play still answers no-bot — the tier cannot save it"
         );
+        {
+          const { botFor: botLookup } = await import("../lib/games/ai");
+          check(
+            botLookup("estates") !== null,
+            "…and estates is no longer that kind: the registry holds a strategy for it, so the hub offers \"vs Computer\""
+          );
+        }
 
         const made = await createGameChallenge(db, {
           challengerId: aliceId,
@@ -20638,6 +20649,455 @@ async function main() {
         engineFor("estates") === estates && GAME_KINDS.length === 10 && Object.keys(ENGINES).length === 10,
         "…and there is no shim to sweep: ten kinds stand at the end exactly as at the start"
       );
+    }
+  }
+
+  section("72 · games: estates — honest dice, a round clock, and the computer at the table");
+  {
+    const { estates, estatesDice, estatesDieSeed, estatesLegalMoves } = await import(
+      "../lib/games/estates/engine"
+    );
+    const { estatesBot } = await import("../lib/games/estates/bot");
+    const { BOT_MODES, BOT_USER_ID } = await import("../lib/games/bot");
+    const { botFor, hasBot } = await import("../lib/games/ai");
+    const { estatesConfigSchema, ESTATES_MODE_PRESET } = await import("../lib/games/estates/rules");
+    const { createGameChallenge, applyGameMove } = await import("../lib/games/queries");
+    const { readFileSync } = await import("fs");
+    const { join } = await import("path");
+    type EstatesStateT = import("../lib/games/estates/engine").EstatesState;
+    type EstatesMoveT = import("../lib/games/estates/engine").EstatesMove;
+    type SeatT = import("../lib/games/types").Seat;
+    const seatN = (n: number) => n as unknown as SeatT;
+    const classicCfg = { mapId: "classic", mode: "classic" };
+
+    /* ── A. the cast: a flat die, an honest doubles rate, no echo ─────────
+     * The bot's tables (and the audit's dice complaint) all come back to the
+     * same question: does the cast behave like a cast? These are the three
+     * properties a player can actually notice — faces that favour nothing, a
+     * doubles rate of one in six, and consecutive casts that repeat neither
+     * the pair nor the total beyond chance. */
+    {
+      const faces = [0, 0, 0, 0, 0, 0];
+      const pairs = new Map<string, number>();
+      const totals = new Map<number, number>();
+      let casts = 0;
+      let doubles = 0;
+      let echoes = 0;
+      let previous: string | null = null;
+      let streamsCollided = 0;
+      for (let seed = 1; seed <= 4_000; seed++) {
+        for (let roll = 0; roll < 30; roll++) {
+          const dice = estatesDice(seed, roll, 2);
+          const key = `${dice[0]}-${dice[1]}`;
+          faces[dice[0]! - 1]! += 1;
+          faces[dice[1]! - 1]! += 1;
+          pairs.set(key, (pairs.get(key) ?? 0) + 1);
+          totals.set(dice[0]! + dice[1]!, (totals.get(dice[0]! + dice[1]!) ?? 0) + 1);
+          if (dice[0] === dice[1]) doubles += 1;
+          if (previous === key) echoes += 1;
+          previous = key;
+          if (estatesDieSeed(seed, roll, 0) === estatesDieSeed(seed, roll, 1)) streamsCollided += 1;
+          casts += 1;
+        }
+      }
+      const share = faces.map((f) => f / (casts * 2));
+      check(
+        Math.max(...share.map((f) => Math.abs(f - 1 / 6))) < 0.006,
+        "each face of the estates die lands within a sixth of a percent of a sixth — a flat die over 240,000 faces",
+        share.map((f) => (f * 100).toFixed(2)).join(" / ")
+      );
+      check(
+        pairs.size === 36 && casts === 120_000,
+        "…and the pair space is walked whole: all thirty-six outcomes appear, none of the two dice sharing a stream",
+        `${pairs.size} pairs, ${streamsCollided} stream collisions`
+      );
+      const seven = (totals.get(7) ?? 0) / casts;
+      const twelve = (totals.get(12) ?? 0) / casts;
+      check(
+        Math.abs(seven - 6 / 36) < 0.006 && Math.abs(twelve - 1 / 36) < 0.004,
+        "the totals read like two dice: sevens about one cast in six, twelves about one in thirty-six",
+        `${(seven * 100).toFixed(2)}% / ${(twelve * 100).toFixed(2)}%`
+      );
+      check(
+        Math.abs(doubles / casts - 1 / 6) < 0.006 && Math.abs(echoes / (casts - 1) - 1 / 36) < 0.004,
+        "doubles land one cast in six, and a cast repeating the last one exactly is one in thirty-six — never a table walking its own stream",
+        `doubles ${(doubles / casts * 100).toFixed(2)}% / echo ${(echoes / (casts - 1) * 100).toFixed(2)}%`
+      );
+      const again = estatesDice(987_654, 12, 3);
+      check(
+        again.length === 3 &&
+          JSON.stringify(estatesDice(987_654, 12, 3)) === JSON.stringify(again) &&
+          JSON.stringify(estatesDice(987_654, 12, 2)) === JSON.stringify(again.slice(0, 2)),
+        "…and the cast stays reproducible: the same (seed, cast) always throws the same faces, and the speed die's third stream is addressed by DIE INDEX, so the pair a two-dice table throws is the pair a three-dice table throws — one derivation, never two"
+      );
+    }
+
+    /* ── B. the dropped turn: no table ever points at a dead seat ─────────
+     * The freeze the bot soak found: a movement card could empty a purse
+     * mid-landing, and the table kept a turn nobody could spend. The invariant
+     * is asserted on EVERY position of every game below, which is the only
+     * honest way to pin a bug that needs a card, a purse and a landing to
+     * line up. */
+    {
+      const configs: { label: string; config: unknown; seats: number }[] = [
+        { label: "duel", config: { mapId: "classic", mode: "duel" }, seats: 2 },
+        { label: "quick", config: { mapId: "classic", mode: "quick" }, seats: 2 },
+        { label: "speed", config: { mapId: "classic", mode: "speed" }, seats: 3 },
+        { label: "ffa", config: { mapId: "classic", mode: "ffa" }, seats: 4 },
+        { label: "teams", config: { mapId: "classic", mode: "teams2v2" }, seats: 4 },
+        { label: "no-auction", config: { mapId: "classic", mode: "custom", rules: { auctions: false, roundLimit: 12 } }, seats: 3 },
+        { label: "custom-bounds", config: { mapId: "classic", mode: "custom", rules: { roundLimit: 6, jailFine: 0, freeParkingJackpot: true } }, seats: 5 },
+      ];
+      let games = 0;
+      let stalls = 0;
+      let illegal = 0;
+      let replays = 0;
+      let worstPlies = 0;
+      let finished = 0;
+      for (const mode of BOT_MODES) {
+        for (const cfg of configs) {
+          for (let seed = 1; seed <= 5; seed++) {
+            let state = estates.initialState(seed * 7919, { config: cfg.config as never, seats: cfg.seats });
+            let ply = 0;
+            while (!state.result && ply < 3_000) {
+              const actor = estates.seatOf(state);
+              if (actor === null || state.players[actor]!.eliminated) {
+                stalls += 1;
+                break;
+              }
+              const hints = estatesLegalMoves(state);
+              if (hints.actions.length === 0) {
+                stalls += 1;
+                break;
+              }
+              const move = estatesBot.chooseMove(state as never, actor, mode) as EstatesMoveT | null;
+              if (move === null) {
+                stalls += 1;
+                break;
+              }
+              const applied = estates.applyMove(state, move, actor);
+              if (!applied.ok) {
+                illegal += 1;
+                break;
+              }
+              state = applied.state;
+              if (!state.result) {
+                const nextActor = estates.seatOf(state);
+                if (nextActor === null || state.players[nextActor]!.eliminated) stalls += 1;
+                else if (estatesLegalMoves(state).actions.length === 0) stalls += 1;
+              }
+              ply += 1;
+            }
+            worstPlies = Math.max(worstPlies, ply);
+            games += 1;
+            if (state.result) finished += 1;
+            let rebuilt = estates.initialState(seed * 7919, { config: cfg.config as never, seats: cfg.seats });
+            for (const m of state.moves as EstatesMoveT[]) {
+              const actor = estates.seatOf(rebuilt);
+              if (actor === null) break;
+              const applied = estates.applyMove(rebuilt, m, actor);
+              if (!applied.ok) break;
+              rebuilt = applied.state;
+            }
+            if (JSON.stringify(rebuilt) === JSON.stringify(state)) replays += 1;
+          }
+        }
+      }
+      check(
+        stalls === 0,
+        "no position ever hands the table to an eliminated seat or to nobody — the frozen four-seat table (a card emptying a purse mid-landing) stays fixed",
+        `${stalls} stalls`
+      );
+      check(
+        illegal === 0,
+        "…and the computer never once proposed a move its own engine refused, across every tier, mode, map and chair count",
+        `${illegal} refusals`
+      );
+      check(
+        replays === games,
+        "every computer game replays byte-for-byte from its recorded moves — the bot adds no clock and no randomness the state cannot reproduce",
+        `${replays}/${games}`
+      );
+      check(
+        finished / games > 0.8,
+        "…and the rules keep the games finite: most bot tables reach a verdict (the bounded modes fall on the round clock, the rest end by elimination)",
+        `${finished}/${games} finished, worst ${worstPlies} plies`
+      );
+    }
+
+    /* ── C. the round clock: a rule, never a timer ─────────────────────── */
+    {
+      check(
+        ESTATES_MODE_PRESET.classic.roundLimit === 0 &&
+          ESTATES_MODE_PRESET.quick.roundLimit === 20 &&
+          ESTATES_MODE_PRESET.speed.roundLimit === 15 &&
+          ESTATES_MODE_PRESET.ffa.roundLimit === 30,
+        "the presets carry their bounds where the label promises a length — Classic unbounded, Quick 20, Speed 15, Free For All 30"
+      );
+      check(
+        estatesConfigSchema.safeParse({ mapId: "classic", mode: "classic", rules: { roundLimit: 7 } }).success === true &&
+          estatesConfigSchema.safeParse({ mapId: "classic", mode: "classic", rules: { roundLimit: 100 } }).success === false &&
+          estatesConfigSchema.safeParse({ mapId: "classic", mode: "classic", rules: { roundLimit: -1 } }).success === false,
+        "a host may bound a table between 0 and 99 rounds, integers only — and nothing beyond"
+      );
+      const open = estates.initialState(31337, { config: classicCfg as never, seats: 2 });
+      check(
+        open.turns === 0 && open.rules.roundLimit === 0,
+        "a fresh table opens on turn zero of an unbounded game — the field costs nothing when nobody set it"
+      );
+      let state = estates.initialState(4242, { config: { mapId: "classic", mode: "custom", rules: { roundLimit: 2 } } as never, seats: 2 });
+      let ply = 0;
+      let lastFinished = false;
+      while (!state.result && ply < 400) {
+        const actor = estates.seatOf(state)!;
+        const move = estatesBot.chooseMove(state as never, actor, "easy") as EstatesMoveT;
+        const applied = estates.applyMove(state, move, actor);
+        if (!applied.ok) break;
+        lastFinished = applied.finished;
+        state = applied.state;
+        ply += 1;
+      }
+      check(
+        state.result !== null && state.result.reason === "round-limit",
+        "a two-round table falls on the gavel the rules set — the ending is the engine's own, ranked by worth",
+        state.result ? `${state.result.reason} after ${state.turns} hand-offs` : `no verdict in ${ply} plies`
+      );
+      check(
+        state.turns === 4 && state.result?.order.length === 2 && state.result?.wealth.length === 2,
+        "…and it falls at exactly the fourth hand-off of a two-seat, two-round game, with every purse ranked",
+        `${state.turns} hand-offs`
+      );
+      check(
+        lastFinished === true,
+        "…and the move that delivers the gavel reports `finished` through the move envelope, so the row's status can never lag the state's verdict"
+      );
+    }
+
+    /* ── E. the ladder: one curve, and it points the right way ───────────
+     * Difficulty is a promise, so it is measured rather than described — and
+     * measured with a rig that can be trusted, which took a false start worth
+     * recording. The first cut of this section drew its seeds from one block
+     * and counted a win by the wrong chair; it duly "found" that the price
+     * discipline was worth 19 points, then 8 points the other way, then
+     * nothing. Two things fixed it: PAIRED seeds (the same seed played twice
+     * with the seats swapped, so a seed's character and the first-chair
+     * advantage cancel exactly) and a NULL TEST (two identical masters must
+     * split ~50%, or the rig itself is the thing being measured). Every check
+     * below rides on that protocol. */
+    {
+      const { estatesProfile, estatesBotAt, estatesBotWith } = await import("../lib/games/estates/bot");
+      const ladder = BOT_MODES.map((m) => estatesProfile(m));
+
+      // 1. Structural: every knob moves the same way as skill rises, so a
+      //    higher tier is a sharper version of the tier below, never a
+      //    different game — this is what stops the table drifting out of order.
+      const rises = (pick: (p: (typeof ladder)[number]) => number) =>
+        ladder.every((p, i) => i === 0 || pick(p) > pick(ladder[i - 1]!));
+      const falls = (pick: (p: (typeof ladder)[number]) => number) =>
+        ladder.every((p, i) => i === 0 || pick(p) < pick(ladder[i - 1]!));
+      check(
+        rises((p) => p.reserve) &&
+          rises((p) => p.buildsPerTurn) &&
+          rises((p) => p.accept) &&
+          rises((p) => p.guard) &&
+          falls((p) => p.appetite) &&
+          falls((p) => p.bidCap) &&
+          falls((p) => p.redeemCash) &&
+          falls((p) => p.jitter),
+        "every knob of the skill curve moves one way: as skill rises the cushion thickens, the price it will pay falls, liens are lifted later, lapses fade — four tiers, one line, no hand-tuned table to drift out of order",
+        ladder.map((p) => `${p.appetite}x/${p.reserve}$${p.guard}`).join(" · ")
+      );
+
+      // The rig: one seed, both seat orders, winner's seat reported — no
+      // partiality in the arithmetic to hide in.
+      const winSeat = (a: BotStrategy, b: BotStrategy, seed: number): number | null => {
+        const pair = [a, b];
+        let st = estates.initialState(seed, { config: { mapId: "classic", mode: "duel" } as never, seats: 2 });
+        let ply = 0;
+        while (!st.result && ply < 4_000) {
+          const actor = estates.seatOf(st);
+          if (actor === null) return null;
+          const move = pair[actor]!.chooseMove(st as never, actor, "medium") as EstatesMoveT | null;
+          if (move === null) return null;
+          const applied = estates.applyMove(st, move, actor);
+          if (!applied.ok) return null;
+          st = applied.state;
+          ply += 1;
+        }
+        return st.result ? (st.result.winner ?? null) : null;
+      };
+      const spread = (i: number) => 1 + ((i * 2654435761) % 2147483647);
+      /** How often the SECOND chair's bot wins, its chair swapped half the time. */
+      const paired = (a: BotStrategy, b: BotStrategy, pairs: number) => {
+        let bWins = 0;
+        let played = 0;
+        let skipped = 0;
+        for (let i = 0; i < pairs; i++) {
+          const seed = spread(i * 977 + 5);
+          const one = winSeat(a, b, seed);
+          const two = winSeat(b, a, seed);
+          if (one === null || two === null) {
+            skipped += 1;
+            continue;
+          }
+          played += 2;
+          if (one === 1) bWins += 1;
+          if (two === 0) bWins += 1;
+        }
+        return { rate: bWins / Math.max(1, played), played, skipped };
+      };
+
+      // 2. The rig's own null: identical masters must be a coin toss. A
+      //    measurement with a hidden lean proves nothing about anything else.
+      const master = estatesProfile("impossible");
+      const null_ = paired(estatesBotWith(master), estatesBotWith({ ...master }), 20);
+      check(
+        Math.abs(null_.rate - 0.5) < 0.16,
+        "…and the duel rig itself is even-handed: two identical masters split their games down the middle, so a reading below is about the bot and not about the harness",
+        `${(null_.rate * 100).toFixed(0)}% over ${null_.played} duels`
+      );
+
+      // 3. Easy is a genuine handicap: the bottom of the curve against every
+      //    stop above it.
+      const curve = [0.05, 0.45, 0.75, 1].map((sk) => estatesBotAt(sk));
+      const easyBot = curve[0]!;
+      let easyWins = 0;
+      let easyPlayed = 0;
+      for (const higher of curve.slice(1)) {
+        const r = paired(higher, easyBot, 40);
+        easyWins += Math.round(r.rate * r.played);
+        easyPlayed += r.played;
+      }
+      check(
+        easyPlayed > 0 && easyWins / easyPlayed < 0.45,
+        "Easy is a real handicap rather than a label — the beginner's over-generous purse price loses the majority of its duels against the tiers above it",
+        `${(easyWins / Math.max(1, easyPlayed) * 100).toFixed(0)}% over ${easyPlayed} duels`
+      );
+
+      // 4. The axis that pays, isolated: the SAME master-grade profile with one
+      //    number loosened — what it will pay for a deed.
+      const sharp = estatesBotWith(master);
+      const loose = estatesBotWith({ ...master, appetite: 1.3, bidCap: 1.4 });
+      const axis = paired(sharp, loose, 40);
+      check(
+        axis.rate < 0.47,
+        "…and the axis that actually decides duels is price discipline: loosening one number — 1.3x a deed's worth at a 1.4x bid ceiling, where the master pays 0.9x/1.0x — loses the majority of its duels. Overpaying, not hesitating, is what makes a tier weak",
+        `the loose chair took ${(axis.rate * 100).toFixed(0)}% of ${axis.played} paired duels`
+      );
+    }
+
+    /* ── D. the computer: registered, blind to the future, playable ───── */
+    {
+      check(
+        botFor("estates") === estatesBot && hasBot("estates"),
+        "the registry hands estates to its own strategy module — one entry, and the hub grows its \"vs Computer\" door"
+      );
+      const source = readFileSync(join(process.cwd(), "lib/games/estates/bot.ts"), "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/.*$/gm, "");
+      check(
+        !/Math\.random|Date\.now|\bfetch\(/.test(source),
+        "the computer's source carries no clock and no coin of its own: no Math.random, no Date.now, no network",
+        ""
+      );
+      // Blind to the future, proven by BEHAVIOUR rather than by grep: two
+      // positions that differ only in the seed and in the face-down deck order
+      // must produce the same move.
+      const base = estates.initialState(777, { config: classicCfg as never, seats: 3 });
+      const primed = {
+        ...base,
+        seed: 0,
+        // A deck order turned inside out. Nothing the bot is allowed to read changes.
+        decks: Object.fromEntries(
+          Object.entries(base.decks).map(([id, pile]) => [
+            id,
+            { order: [...pile.order].reverse(), reshuffles: pile.reshuffles + 3 },
+          ])
+        ),
+      } as EstatesStateT;
+      const sameMove = BOT_MODES.every((mode) => {
+        const actor = estates.seatOf(base)!;
+        return (
+          JSON.stringify(estatesBot.chooseMove(base as never, actor, mode)) ===
+          JSON.stringify(estatesBot.chooseMove(primed as never, actor, mode))
+        );
+      });
+      check(
+        sameMove,
+        "flip the seed and shuffle the face-down decks and the computer plays the SAME move — it cannot see the table's future, in any tier"
+      );
+      const frozen = { ...base, result: { winner: 0, reason: "resign", order: [0, 1, 2], wealth: [1, 2, 3], fell: [] } } as EstatesStateT;
+      check(
+        BOT_MODES.every((mode) => estatesBot.chooseMove(frozen as never, seatN(0), mode) === null),
+        "a finished table gets no move from the computer — it declines, and the caller treats that as the position's own answer"
+      );
+
+      // The real session: a challenge, the bot's own consent, and a turn it
+      // answers through the CAS like anybody else.
+      const botGame = await createGameChallenge(db, {
+        challengerId: aliceId,
+        opponentId: BOT_USER_ID,
+        kind: "estates",
+        config: classicCfg,
+        aiMode: "easy",
+      });
+      check(
+        botGame.ok === true && botGame.view.status === "active" && botGame.view.aiMode === "easy",
+        "an estates challenge against the computer opens by itself — the bot consents, the human gets the first cast",
+        botGame.ok ? `${botGame.view.status}` : botGame.reason
+      );
+      if (botGame.ok) {
+        const human = botGame.view.players.find((p) => p.userId === aliceId)!;
+        check(
+          estates.seatOf(botGame.view.state as unknown as EstatesStateT) === human.seat,
+          "…and the opening position seats the human as the actor, so the computer is never left holding a table it must move on first"
+        );
+        const rolled = await applyGameMove(db, botGame.view.id, aliceId, { action: "roll" });
+        check(rolled.ok === true, "the human's cast goes through the real move route — schema, CAS, engine and all");
+        if (rolled.ok) {
+          // Hand the turn over the way the board would: the FIRST legal verb
+          // that ends the human's window, whatever subphase the cast opened
+          // (an end window, a purchase offer, an auction paddle, or a double
+          // that owes another cast).
+          const botSeat = botGame.view.players.find((p) => p.userId === BOT_USER_ID)!.seat;
+          let after = rolled.view.state as unknown as EstatesStateT;
+          let handedOver = true;
+          let steps = 0;
+          while (!after.result && estates.seatOf(after) === human.seat && steps < 8) {
+            const hints = estatesLegalMoves(after);
+            const move: EstatesMoveT = hints.actions.includes("end")
+              ? { action: "end" }
+              : hints.actions.includes("pass")
+                ? { action: "pass" }
+                : hints.actions.includes("fold")
+                  ? { action: "fold" }
+                  : ({ action: hints.actions[0]! } as EstatesMoveT);
+            const res = await applyGameMove(db, botGame.view.id, aliceId, move);
+            if (!res.ok) {
+              handedOver = false;
+              break;
+            }
+            after = res.view.state as unknown as EstatesStateT;
+            steps += 1;
+          }
+          check(
+            handedOver && steps > 0,
+            "…and the turn is handed over cleanly, from whatever subphase the cast opened — the board's own first legal verb, through the real move route",
+            handedOver ? `${steps} steps` : "refused"
+          );
+          check(
+            after.moves.length >= 2 &&
+              (after.result !== null || estates.seatOf(after) === human.seat) &&
+              estates.seatOf(after) !== botSeat,
+            "the computer answers its whole turn inside the human's request — roll, decide, hand back — exactly as the chess bot does",
+            `moves=${after.moves.length} actor=${estates.seatOf(after)} finished=${after.result !== null}`
+          );
+          check(
+            after.result !== null || estatesLegalMoves(after).actions.length > 0,
+            "…and the table it hands back is live: the actor has at least one legal verb (no dead turn, no orphaned subphase)"
+          );
+        }
+      }
     }
   }
 

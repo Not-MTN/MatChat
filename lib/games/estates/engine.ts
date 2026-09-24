@@ -96,6 +96,46 @@ function mixSeed(seed: number, roll: number): number {
   return (seed ^ Math.imul(roll + 1, 0x85ebca6b)) >>> 0;
 }
 
+/**
+ * A 32-bit avalanche (MurmurHash3's finalizer). Every input bit reaches every
+ * output bit — the property the cast below is built on, and the reason a
+ * single changed coordinate (this cast, this die) lands nowhere near the other.
+ */
+function avalanche32(value: number): number {
+  let h = value >>> 0;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+/**
+ * ONE DIE'S SEED — the cast's honesty contract, in one place.
+ *
+ * A cast is addressed by three coordinates: the table's seed, which cast of
+ * the table this is, and which die inside that cast. All three are folded
+ * through the avalanche above, so:
+ *
+ *   • the two (or three) dice of one cast draw from SEPARATE streams — the
+ *     second die is not the next draw off the first's, which is the cheapest
+ *     way a "random" pair can look scripted;
+ *   • consecutive casts share no stream either, so a table cannot walk a
+ *     pattern (and two tables seeded a moment apart cannot walk one together);
+ *   • the same (seed, cast, die) always resolves to the same face, which is
+ *     what makes a game replay byte-for-byte (the engine contract).
+ *
+ * It is exported because the verify harness pins the fairness properties of
+ * THIS function rather than re-deriving them from a cast.
+ */
+export function estatesDieSeed(seed: number, roll: number, die: number): number {
+  const table = avalanche32((seed ^ 0x9e3779b9) >>> 0);
+  const cast = avalanche32(Math.imul(roll + 1, 0x85ebca6b) >>> 0);
+  const slot = avalanche32(Math.imul(die + 1, 0xc2b2ae35) >>> 0);
+  return avalanche32((table ^ cast ^ Math.imul(slot, 0x27d4eb2f)) >>> 0);
+}
+
 /** A seed for a fresh table. The server mints it; the state keeps it. */
 function randomSeed(): number {
   const bytes = new Uint32Array(1);
@@ -107,10 +147,24 @@ function randomSeed(): number {
  * One cast of the dice: two under the classic roll, three under the speed
  * roll. The CAST is derived from (seed, rolls) so nothing is ever re-rolled;
  * what the table does with a cast is rules, not randomness.
+ *
+ * Fairness, in full (docs/MONOPOLY_AUDIT.md §dice): each die is its own
+ * avalanche-mixed stream (see `estatesDieSeed`), each stream is warmed one
+ * draw before it speaks, and the face is `1 + floor(u × 6)` over a uniform
+ * 32-bit draw — the modulo bias of that mapping is ~2 × 10⁻¹⁰ against a fair
+ * die, i.e. below the resolution of any game. The verify harness pins the
+ * three properties a player actually cares about: a flat face distribution,
+ * the published doubles rate, and consecutive casts that repeat neither the
+ * total nor the pair beyond chance.
  */
 export function estatesDice(seed: number, roll: number, count: 2 | 3): number[] {
-  const rand = mulberry32(mixSeed(seed, roll));
-  return Array.from({ length: count }, () => 1 + Math.floor(rand() * 6));
+  return Array.from({ length: count }, (_, die) => {
+    const rand = mulberry32(estatesDieSeed(seed, roll, die));
+    // One warm-up draw: it costs nothing and it means the first face the
+    // table ever sees is never the raw first output of a freshly mixed state.
+    rand();
+    return 1 + Math.floor(rand() * 6);
+  });
 }
 
 /**
@@ -310,6 +364,12 @@ export type EstatesState = StateEnvelope & {
   seed: number | null;
   /** How many casts have been thrown — the seed's counter. */
   rolls: number;
+  /**
+   * How many turns have been HANDED ON since the opening — the round counter
+   * of the rules' `roundLimit`, and the board's "Round 4 of 20". Zero reads as
+   * the first round, so the number a viewer sees is floor(turns / seats) + 1.
+   */
+  turns: number;
   turn: Seat;
   phase: EstatesPhase;
   /** Consecutive doubles by the current turner; the third sends them to the Lockup. */
@@ -1057,11 +1117,24 @@ function closeAuction(
 
 /* ── Turn hand-off ───────────────────────────────────────────────────────── */
 
-/** End the current turn and seat the next live player. */
+/**
+ * End the current turn and seat the next live player.
+ *
+ * The hand-off is also where the rules' round bound is read: a table with a
+ * `roundLimit` falls when the last seat of the limit's round hands on, and it
+ * falls the way every other ending does — ranked by net worth, exactly like
+ * `finish` does for a bankruptcy. A limit of 0 is the founding marathon and
+ * costs one comparison; a table that never reaches its bound behaves as if the
+ * field were not there.
+ */
 function advanceTurn(state: EstatesState): EstatesState {
   const next = nextLive(state.players, state.turn);
   if (next === null) return state;
-  const handoff: EstatesState = { ...state, turn: next, phase: { t: "decide" }, doubles: 0, lastRoll: null };
+  const turns = state.turns + 1;
+  const handoff: EstatesState = { ...state, turns, turn: next, phase: { t: "decide" }, doubles: 0, lastRoll: null };
+  if (state.rules.roundLimit > 0 && turns >= state.rules.roundLimit * state.seats) {
+    return finish(handoff, "round-limit");
+  }
   return handoff;
 }
 
@@ -1239,6 +1312,28 @@ export function estatesRedeemCost(map: EstatesMap, spaceIndex: number): number {
 /* ── The engine ──────────────────────────────────────────────────────────── */
 
 /**
+ * The ONE way a legal move is answered: the successor plus the envelope's
+ * verdict, read off the successor rather than assumed.
+ *
+ * The distinction matters because MatChat Estates has more than one way for a
+ * move the actor DIDN'T just watch finish the table: a charge can bankrupt
+ * them mid-landing, their own card can empty the purse, and the rules' round
+ * bound falls on the hand-off at the end of a turn. Every branch here returns
+ * through this helper, so a finished table can never be reported as active
+ * (which would leave the row's status behind the state's own verdict).
+ */
+function settled(state: EstatesState, moves: EstatesMove[]): ApplyResult<EstatesState> {
+  const result = state.result;
+  return {
+    ok: true,
+    state: { ...state, moves },
+    finished: result !== null,
+    winnerSeat: result?.winner ?? null,
+    reason: result?.reason,
+  };
+}
+
+/**
  * The seat law each mode answers for — the SAME law `initialState` enforces
  * when the table is built (a duel is two, ffa is three or more, teams an even
  * four or more). Declared beside the choice that wants it so the start sheet
@@ -1336,6 +1431,16 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
       kind: "toggle",
       preset: false,
     },
+    {
+      id: "rules.roundLimit",
+      label: "Round limit",
+      blurb: "Full rounds (one turn each) before the gavel falls on the clock and the richest purse takes the city. 0 plays it out.",
+      kind: "stepper",
+      min: 0,
+      max: 60,
+      step: 5,
+      preset: 0,
+    },
   ],
 
   initialState(seed = randomSeed(), options): EstatesState {
@@ -1366,6 +1471,7 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
       result: null,
       seed,
       rolls: 0,
+      turns: 0,
       turn: 0,
       phase: { t: "decide" },
       doubles: 0,
@@ -1439,7 +1545,12 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
     switch (move.action) {
       case "roll": {
         if (phase.t !== "decide") return { ok: false, reason: "invalid-move" };
-        const after = castAndMove(state, seat, player.inJail);
+        // A cast can kill its own thrower — the rent they landed on, the levy,
+        // a card that emptied the purse — and a bankrupt seat cannot say
+        // "end". Before this guard the table could be left pointing at an
+        // eliminated player with no legal move on earth: the frozen table the
+        // 4-seat soak found (docs/MONOPOLY_AUDIT.md §the-dropped-turn).
+        const after = resumeIfFallen(castAndMove(state, seat, player.inJail), seat);
         return { ok: true, state: { ...after, moves }, finished: after.result !== null, winnerSeat: after.result?.winner ?? null, reason: after.result?.reason };
       }
       case "pay-fine": {
@@ -1448,10 +1559,10 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
         let next = logged(state, { kind: "fine", seat, amount: fine });
         next = estatesPay(next, seat, fine, null);
         if (next.result) return { ok: true, state: { ...next, moves }, finished: true, winnerSeat: next.result.winner, reason: next.result.reason };
-        if (next.players[seat]!.eliminated) return { ok: true, state: { ...resumeAfterFall(next), moves }, finished: false, winnerSeat: null };
+        if (next.players[seat]!.eliminated) return settled(resumeAfterFall(next), moves);
         next = { ...next, players: next.players.map((p, s) => (s === seat ? { ...p, inJail: false, jailAttempts: 0 } : p)) };
         next = logged(next, { kind: "key", seat });
-        return { ok: true, state: { ...next, moves }, finished: false, winnerSeat: null };
+        return settled(next, moves);
       }
       case "use-key": {
         if (phase.t !== "decide" || !player.inJail || player.jailFreeCards < 1) return { ok: false, reason: "invalid-move" };
@@ -1460,7 +1571,7 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
           players: state.players.map((p, s) => (s === seat ? { ...p, inJail: false, jailAttempts: 0, jailFreeCards: p.jailFreeCards - 1 } : p)),
         };
         next = logged(next, { kind: "key", seat });
-        return { ok: true, state: { ...next, moves }, finished: false, winnerSeat: null };
+        return settled(next, moves);
       }
       case "buy": {
         if (phase.t !== "offer") return { ok: false, reason: "invalid-move" };
@@ -1471,7 +1582,7 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
         const players = state.players.map((p, s) => (s === seat ? { ...p, cash: p.cash - space.price } : p));
         let next: EstatesState = { ...state, deeds, players, phase: { t: phase.extra ? "decide" : "end" } };
         next = logged(next, { kind: "buy", seat, amount: space.price, space: phase.space });
-        return { ok: true, state: { ...next, moves }, finished: false, winnerSeat: null };
+        return settled(next, moves);
       }
       case "pass": {
         if (phase.t !== "offer") return { ok: false, reason: "invalid-move" };
@@ -1481,7 +1592,7 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
         } else {
           next = { ...next, phase: { t: phase.extra ? "decide" : "end" } };
         }
-        return { ok: true, state: { ...next, moves }, finished: false, winnerSeat: null };
+        return settled(next, moves);
       }
       case "bid": {
         if (phase.t !== "auction") return { ok: false, reason: "invalid-move" };
@@ -1490,7 +1601,7 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
         const auction = { ...phase, topBid: move.amount, topBidder: seat, cursor: (phase.cursor + 1) % phase.bidders.length };
         let next: EstatesState = { ...state, phase: auction };
         next = logged(next, { kind: "bid", seat, amount: move.amount, space: phase.space });
-        return { ok: true, state: { ...next, moves }, finished: false, winnerSeat: null };
+        return settled(next, moves);
       }
       case "fold": {
         if (phase.t !== "auction") return { ok: false, reason: "invalid-move" };
@@ -1511,7 +1622,7 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
           const cursor = phase.cursor % Math.max(1, bidders.length);
           next = { ...next, phase: { ...phase, bidders, cursor, topBid, topBidder } };
         }
-        return { ok: true, state: { ...next, moves }, finished: false, winnerSeat: null };
+        return settled(next, moves);
       }
       case "build": {
         if (phase.t !== "decide" && phase.t !== "end") return { ok: false, reason: "invalid-move" };
@@ -1528,7 +1639,7 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
           },
           { kind: "build", seat, amount: space.houseCost, space: move.space }
         );
-        return { ok: true, state: { ...next, moves }, finished: false, winnerSeat: null };
+        return settled(next, moves);
       }
       case "sell": {
         if (phase.t !== "decide" && phase.t !== "end" && phase.t !== "debt") return { ok: false, reason: "invalid-move" };
@@ -1588,7 +1699,7 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
           },
           { kind: "redeem", seat, amount: cost, space: move.space }
         );
-        return { ok: true, state: { ...next, moves }, finished: false, winnerSeat: null };
+        return settled(next, moves);
       }
       case "trade-offer": {
         if (phase.t !== "decide" && phase.t !== "end" && phase.t !== "debt") return { ok: false, reason: "invalid-move" };
@@ -1607,14 +1718,14 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
           { ...state, phase: { t: "trade", offer, resume: phase } },
           { kind: "trade-open", seat, other: offer.to, amount: offer.giveMoney }
         );
-        return { ok: true, state: { ...next, moves }, finished: false, winnerSeat: null };
+        return settled(next, moves);
       }
       case "trade-answer": {
         if (phase.t !== "trade" || seat !== phase.offer.to) return { ok: false, reason: "invalid-move" };
         const { offer, resume } = phase;
         if (!move.accept) {
           const next = logged({ ...state, phase: resume }, { kind: "trade-no", seat, other: offer.by });
-          return { ok: true, state: { ...trySettleDebt(next), moves }, finished: false, winnerSeat: null };
+          return settled(trySettleDebt(next), moves);
         }
         // Re-validate at the hammer: the table stood still while the question
         // hung, but a bystander's concede may have changed the guest list.
@@ -1632,9 +1743,14 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
       }
       case "end": {
         if (phase.t !== "end") return { ok: false, reason: "invalid-move" };
+        // Handing on can now END the table (the rules' round bound), so the
+        // finish is read off the successor rather than assumed away.
         const next = advanceTurn(state);
+        if (next.result) {
+          return { ok: true, state: { ...next, moves }, finished: true, winnerSeat: next.result.winner, reason: next.result.reason };
+        }
         if (this.seatOf(next) === null) return { ok: false, reason: "invalid-move" };
-        return { ok: true, state: { ...next, moves }, finished: false, winnerSeat: null };
+        return settled(next, moves);
       }
     }
     return { ok: false, reason: "invalid-move" };
@@ -1737,6 +1853,9 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
         ? { ...next, turn: nextLive(next.players, seat)! }
         : advanceTurn({ ...next, phase: { t: "end" } })
       : next;
+    // The hand-off the exit caused can itself end the table (the rules' round
+    // bound), so the verdict is read off the successor here too.
+    if (continued.result) return settled(continued, continued.moves);
     if (this.seatOf(continued) === null) return { ok: false, reason: "invalid-move" };
     return { ok: true, state: continued, finished: false, winnerSeat: null };
   },
@@ -1842,4 +1961,29 @@ export function estatesLegalMoves(state: EstatesState): EstatesLegalMoves {
  */
 function resumeAfterFall(state: EstatesState): EstatesState {
   return advanceTurn({ ...state, phase: { t: "end" } });
+}
+
+/**
+ * "Did the move leave the table pointing at a corpse?" — the last gate before
+ * a cast is answered.
+ *
+ * Most actor-killing branches already hand the turn on by themselves (the rent
+ * and levy paths inside `resolveLanding` call `resumeAfterFall` the moment
+ * their payer falls), so this guard must NOT fire twice: it looks for the one
+ * shape that actually dangles — the state's actor is an eliminated seat. That
+ * shape is what a movement card can produce: the drawer's card empties the
+ * purse mid-landing, `applyCardEffects` breaks out with the phase it started
+ * in, and the table is left with a turn nobody can spend. (It is also the
+ * frozen 4-seat table the computer soak found — docs/MONOPOLY_AUDIT.md
+ * §the-dropped-turn.)
+ */
+function resumeIfFallen(state: EstatesState, seat: Seat): EstatesState {
+  if (state.result || !state.players[seat]?.eliminated) return state;
+  const dead =
+    state.phase.t === "auction"
+      ? state.phase.bidders[state.phase.cursor] === seat
+      : state.phase.t === "trade"
+        ? state.phase.offer.to === seat
+        : state.turn === seat;
+  return dead ? resumeAfterFall(state) : state;
 }

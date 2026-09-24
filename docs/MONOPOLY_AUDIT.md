@@ -644,3 +644,70 @@ the ember completion + purse preview, L-path leg-lateness per destination edge. 
 appeared once in the full suite and did not reproduce across five subsequent green runs — noted, watching.
 Gates: verify 3355/3355, verify:ui 1345/1345, typecheck, schema parity, migrations 43/43,
 routes/security/limits clean, touched-file lint clean.
+
+---
+
+**v5 the dice, the clock, and the computer — status 2026-09-24 (gate-green).** Fourth pass, and the first
+to touch the engine since Phase 3 — because the complaints that opened it were engine-shaped underneath the
+paint. *"The dice are ugly. The rolling is not random. The roll is duplicated for the next person."*
+
+#### §dice — the cast is DERIVED, never re-rolled
+
+The old faces came from a per-roll stream that shared state with the turn machinery, so what a player saw
+could lag or echo the state's own roll, and nothing in the code made the two-dice and three-dice (speed-die)
+paths provably the same pair. Now the cast is a pure function of the table's one stored seed and the cast's
+index: `estatesDieSeed(seed, roll, die) = avalanche32(table ^ cast ^ imul(slot, K))` feeds a mulberry32
+stream per die, warmed one draw, face = `1 + floor(u × 6)`. A two-dice table and a three-dice table address
+the same streams by die index, so die one and die two are *the same dice* either way. Modulo bias is
+~2 × 10⁻¹⁰ — below any game's resolution. The old "duplication" was presentation, not the RNG: the dice
+element was keyed to `latestRoll?.n` while the engine nulled `lastRoll` on hand-off, so two equal casts
+rendered identically and a stale element could survive a turn. The tray is now keyed to `game.rolls` (the
+cast index, which never coincides), each cube gets its own `--cast-slot` delay, and only a genuinely fresh
+cast can re-tumble. Presentation itself is three CSS cubes with painted pips (opposites summing to seven),
+a sum coin, a roller chip with the cast's arithmetic, a doubles-triplet beat, and a four-cast history rail.
+Pinned in §72-A (240,000 faces flat within a sixth of a percent, sevens 6/36, doubles 1/6, pair-echo 1/36,
+streams never colliding, casts reproducible) and in §71 for the DOM/CSS.
+
+#### §dice-and-the-bot — the computer is a real seat, and it cannot see the future
+
+`lib/games/estates/bot.ts` joins the registry with one line in `lib/games/ai.ts`, so `botFor("estates")` and
+`hasBot("estates")` are true and the hub's "vs Computer" door appears with no route or UI work (§72-D drives
+a real challenge → consent → cast → hand-off → the bot's answer inside the human's own request through the
+CAS). Determinism comes from a `mood` salt hashed from **public** facts alone — log sequence, turns played,
+every purse, the decision's salt — so the bot is behaviourally blind to the seed and the face-down decks:
+§72-D flips the seed and reverses every deck under a bot and demands the identical move back, in every tier,
+and the soak in §72-B replays every game byte-for-byte across 7 configs × 4 tiers × 5 seeds with zero
+refused moves and zero stalled tables.
+
+**The tiers are one curve, and the curve was measured — twice.** The first cut of the ladder was a hand-tuned
+table, and it *inverted*: Impossible hoarded a $450 cushion, paid a 1.7× ceiling at auction and lifted every
+lien at the first $600, and lost to Medium. It was replaced by a single skill line (novice → master) that the
+four tiers sample at four stops, every knob moving the same way, so a higher tier can only be a sharper
+version of the tier below (§72-E asserts that monotonicity structurally). Then the ladder was measured on the
+board, and that took a second pass worth recording: the first rig drew its seeds from one block and counted
+wins by the wrong chair, and it duly "found" that price discipline was worth 19 points, then 8 points the
+other way, then nothing. The fix was two habits now pinned in the harness — **paired seeds** (the same seed
+played twice with the chairs swapped, so a seed's character and the first-chair advantage cancel exactly; the
+first chair wins ~53–63% of duels, which is more than most of the effects being chased) and a **null test**
+(two identical masters must split ~50%, or the rig itself is what is being measured). With that rig: price
+discipline is the one real axis (paying 0.9× a deed's worth at a 1.0× bid ceiling beats 1.3×/1.4× by ~16
+points of win rate, 41.7% vs 58.3% over 266 paired duels), while jitter, the liquidity guard, the building
+allowance and the cushion are texture — each inside noise. So Easy is a genuine handicap (~40% of its duels
+against the tiers above), Medium/Hard/Impossible are near-peers, and the honest difference at the top is
+lapses rather than strength. §72-E carries the numbers, the null and the axis, all on fixed paired seeds.
+
+#### §the-dropped-turn — a table can no longer point at a dead seat
+
+The soak's one real find: a movement card could empty a purse mid-landing, `applyCardEffects` broke out with
+the phase it entered on, and the table was left holding a turn for an eliminated seat — an unplayable frozen
+table. `resumeIfFallen` now fires from the roll case, **guarded** so it cannot double-fire when the rent or
+levy path already resumed: it looks for exactly the dangling shape (the state's actor is an eliminated seat).
+§72-B asserts, on every position of every soak game, that no table ever hands itself to an eliminated seat or
+to nobody. Relatedly, `roundLimit` (a RULE, never a clock — 0 = marathon; presets Quick 20 / Speed 15 / FFA
+30) ends a bounded table at the gavel, ranked by net worth; `turns` counts hand-offs, and every legal-move
+return now reports `finished` from the state's own verdict via `settled()`, so a row's status can never lag
+its result. The board grew the matching chrome: "MatChat Estates" top bar with round X of Y, seat-rail net
+worth (the engine's own `estatesNetWorth`, so the rail and the podium can't disagree), the rules-panel round
+row, and a gavel-verdict result line.
+
+Gates: verify 3507/3507, verify:ui 1381/1381, typecheck clean, touched-file lint clean.

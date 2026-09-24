@@ -5039,6 +5039,13 @@ body .music-root .now-playing-ring {
   cursor: pointer;
   white-space: nowrap;
   transition: all 140ms ease;
+  border: 1px solid transparent;
+  background: transparent;
+  font-family: inherit;
+}
+.estates-tab:hover {
+  color: #fff;
+  background: rgba(255,255,255,0.06);
 }
 .estates-tab-active {
   background: linear-gradient(180deg, rgba(255,255,255,0.1), rgba(255,255,255,0.04));
@@ -6347,6 +6354,31 @@ body .music-root .now-playing-ring {
   color: #fff;
   transform: rotate(6deg);
 }
+.estates-settings {
+  background: linear-gradient(180deg, #1e2a4a 0%, #151e32 100%);
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.estates-settings b {
+  font-size: 13px;
+  font-weight: 800;
+  color: #fff;
+}
+.estates-settings-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255,255,255,0.04);
+  font-size: 12px;
+}
+.estates-settings-row:last-child { border-bottom: 0; }
+.estates-settings-row span { color: var(--est-mist); }
+.estates-settings-row b { color: #fff; font-weight: 700; font-size: 12px; }
 
 /* Inspector verbs */
 .estates-inspector-verbs {

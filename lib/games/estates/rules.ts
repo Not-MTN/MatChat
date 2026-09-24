@@ -137,7 +137,12 @@ const estatesRulesOverrides = z.strictObject({
  */
 export const estatesConfigSchema = z
   .strictObject({
-    mapId: z.string().min(1),
+    // The settings sheet sends ONLY the knobs the host touched, so a config
+    // with one rule and no map is the NORMAL one-knob send — the founding map
+    // answers, exactly as `mode` already answers with its default. A host who
+    // names a map still overrides (the superRefine below still refuses an
+    // unknown one by name).
+    mapId: z.string().min(1).default("classic"),
     mode: z.enum(ESTATES_MODES).default("classic"),
     rules: estatesRulesOverrides.optional(),
   })

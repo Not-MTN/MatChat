@@ -15,6 +15,7 @@ import {
   ESTATES_MODE_LABEL,
   ESTATES_MODE_BLURB,
   type EstatesConfig,
+  type EstatesMode,
 } from "./rules";
 import type { EstatesCardEffect, EstatesMap, EstatesRules } from "./types";
 
@@ -1237,6 +1238,20 @@ export function estatesRedeemCost(map: EstatesMap, spaceIndex: number): number {
 
 /* ── The engine ──────────────────────────────────────────────────────────── */
 
+/**
+ * The seat law each mode answers for — the SAME law `initialState` enforces
+ * when the table is built (a duel is two, ffa is three or more, teams an even
+ * four or more). Declared beside the choice that wants it so the start sheet
+ * can shut the chip a chair count cannot satisfy, and the challenge path can
+ * strip a misfit before the wire. A mode absent here fits any table this kind
+ * seats.
+ */
+const MODE_SEAT_RULE: Partial<Record<EstatesMode, { min?: number; max?: number; even?: boolean }>> = {
+  duel: { min: 2, max: 2 },
+  ffa: { min: 3 },
+  teams2v2: { min: 4, even: true },
+};
+
 export const estates: GameEngine<EstatesState, EstatesMove> = {
   kind: "estates",
   label: "MatChat Estates",
@@ -1256,7 +1271,14 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
       label: "Game mode",
       blurb: "The house style — every preset changes named rules, never cosmetics.",
       kind: "select",
-      options: ESTATES_MODES.map((m) => ({ value: m, label: ESTATES_MODE_LABEL[m], blurb: ESTATES_MODE_BLURB[m] })),
+      // Seat law per mode comes from MODE_SEAT_RULE — the chips the current
+      // chair count cannot satisfy draw disabled in the sheet.
+      options: ESTATES_MODES.map((m) => ({
+        value: m,
+        label: ESTATES_MODE_LABEL[m],
+        blurb: ESTATES_MODE_BLURB[m],
+        seatRule: MODE_SEAT_RULE[m],
+      })),
       preset: "classic",
     },
     {

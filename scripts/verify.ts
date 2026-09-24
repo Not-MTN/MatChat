@@ -19404,6 +19404,16 @@ async function main() {
         bare.success === true && bare.data.mode === "classic" && bare.data.rules === undefined,
         "a host who names only the map plays classic — the mode default speaks"
       );
+      // The reported bug, pinned at the door: the sheet sends ONLY the knobs
+      // the host touched, so one rule and no map is the normal one-knob send.
+      const touchedKnob = estatesConfigSchema.safeParse({ rules: { startingMoney: 2500 } });
+      check(
+        touchedKnob.success === true &&
+          touchedKnob.data.mapId === "classic" &&
+          touchedKnob.data.mode === "classic" &&
+          touchedKnob.data.rules?.startingMoney === 2500,
+        "a host who touches one knob and names no map is not refused — the founding map and the mode default answer for the rest"
+      );
       check(estatesConfigSchema.safeParse({ mapId: "classic", mode: "warp" }).success === false, "a mode that does not exist is not a config");
       check(estatesConfigSchema.safeParse({ mapId: "classic", flavor: "spicy" }).success === false, "unknown keys are refused at the door — strict, like a move body");
       const ghost = estatesConfigSchema.safeParse({ mapId: "elburz" });

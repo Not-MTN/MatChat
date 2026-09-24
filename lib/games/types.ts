@@ -356,6 +356,16 @@ export interface GameConfigOption {
   readonly label: string;
   /** One line under the label — what this choice actually changes. */
   readonly blurb?: string;
+  /**
+   * The table shape this choice needs (engine-declared, next to the choice
+   * that wants it): a minimum, a maximum, or an even-table requirement. The
+   * start sheets disable a chip whose rule the current seat count cannot
+   * satisfy — so the sheet cannot send a duel to a table of five — and the
+   * challenge path strips a misfit choice before the wire, falling back to
+   * the engine's default for the field. Absent = the choice fits any table
+   * the kind seats (most of them do).
+   */
+  readonly seatRule?: { readonly min?: number; readonly max?: number; readonly even?: boolean };
 }
 
 /** A setting a host may touch before the game exists. */

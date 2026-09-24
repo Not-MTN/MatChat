@@ -14907,6 +14907,59 @@ async function main() {
         "…sending the duel's own wire shape: one opponentId, no list",
         JSON.stringify(posted[1])
       );
+
+      // The reported flow, end to end: a host who opens Estates and touches
+      // ONE knob (starting money) sends exactly that knob — no map, no mode —
+      // and the seat-fit guard strips a mode the table no longer seats.
+      const city = await open("estates");
+      check(
+        !!city.host.querySelector("[data-testid='hub-config-section']") &&
+          !!city.host.querySelector("[data-testid='game-config-mode']"),
+        "estates opens with its table settings: the settings block and the mode row are both on screen"
+      );
+      const modeChip = (value: string) =>
+        city.host.querySelector(`[data-testid='game-config-mode-${value}']`) as HTMLButtonElement | null;
+      check(
+        (modeChip("teams2v2")?.disabled ?? false) === true,
+        "…and alone at the table the sheet shuts the chips it cannot seat — teams 2v2 needs an even four or more"
+      );
+      await city.click("button[aria-label='More Starting money']");
+      check(
+        city.host.querySelector("[data-testid='game-config-rules-startingMoney-value']")?.textContent === "$1,600",
+        "one tapped knob, and the sheet's value reads back what the host set",
+        city.host.querySelector("[data-testid='game-config-rules-startingMoney-value']")?.textContent ?? ""
+      );
+      await city.click("[data-testid='hub-opponent']", 0);
+      await city.click("[data-testid='hub-opponent']", 1);
+      await city.click("[data-testid='game-config-mode-ffa']");
+      check(
+        modeChip("ffa")?.getAttribute("aria-pressed") === "true",
+        "…at three chairs the free-for-all chip is open and takes the press"
+      );
+      await city.click("[data-testid='hub-opponent']", 0);
+      check(
+        (modeChip("ffa")?.disabled ?? false) === true,
+        "deselect a chair and the pressed chip closes — two chairs cannot seat a three-or-more mode"
+      );
+      await city.click("[data-testid='hub-start-party']");
+      await until(() => posted.length === 3, 40);
+      const sent = posted[2] as
+        | { opponentId?: string; opponentIds?: string[]; kind?: string; config?: Record<string, unknown> }
+        | undefined;
+      check(
+        posted.length === 3 &&
+          sent?.config !== undefined &&
+          JSON.stringify(sent.config) === JSON.stringify({ rules: { startingMoney: 1600 } }) &&
+          sent.config.mapId === undefined &&
+          sent.config.mode === undefined,
+        "…and the misfit mode is stripped at send time: the wire carries EXACTLY the one touched knob — no map, no mode",
+        JSON.stringify(posted[2])
+      );
+      check(
+        sent?.opponentId === "u-bo" && sent?.opponentIds === undefined,
+        "…on the duel's wire shape: one opponentId, no list",
+        JSON.stringify(posted[2])
+      );
       g.fetch = real;
     }
   }

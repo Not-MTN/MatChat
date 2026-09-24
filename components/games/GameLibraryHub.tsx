@@ -7,7 +7,7 @@ import { useOverlayBack } from "@/components/use-back-navigation";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { userLabel, type ChatSummary } from "@/lib/chat-format";
 import { ENGINES, GAME_KINDS, engineFor, kindIcon, kindLabel, seatRangeOf } from "@/lib/games";
-import { GameConfigFields } from "./GameConfigFields";
+import { GameConfigFields, sanitizeConfigForSeats } from "./GameConfigFields";
 import { hasBot } from "@/lib/games/ai";
 import {
   BOT_MODES,
@@ -675,6 +675,20 @@ export function NewGameBody({
   const configFields = engineFor(kind)?.configFields ?? [];
   const [config, setConfig] = useState<Record<string, unknown>>({});
   const configDirty = Object.keys(config).length > 0;
+  /**
+   * The config THIS table gets: the knobs the host touched, minus the
+   * seat-fit guard — a select whose chosen option's seat rule the chair
+   * count cannot satisfy is stripped out here (the engine's own law, applied
+   * at send time) and the host is told what fell: "Left at the default: …".
+   * Empty (untouched, or all stripped) is `undefined` — no config at all,
+   * and the engine's defaults speak for the rest.
+   */
+  const configFor = (ids: string[]): Record<string, unknown> | undefined => {
+    if (!configDirty) return undefined;
+    const { config: clean, dropped } = sanitizeConfigForSeats(configFields, config, ids.length + 1);
+    if (dropped.length > 0) toast(`Left at the default: ${dropped.join(", ")}.`);
+    return Object.keys(clean).length > 0 ? clean : undefined;
+  };
 
   const opponents = useMemo(() => {
     const chats = chatsQuery.data ?? [];
@@ -733,7 +747,7 @@ export function NewGameBody({
       return;
     }
     try {
-      const payloadConfig = configDirty ? config : undefined;
+      const payloadConfig = configFor(ids);
       const res = await challenge.mutateAsync(
         party && ids.length > 1
           ? { opponentIds: ids, kind, config: payloadConfig }
@@ -762,6 +776,11 @@ export function NewGameBody({
         opponentId: BOT_USER_ID,
         kind,
         aiMode: mode,
+        // The vs-computer table is the host and the bot — two chairs — so the
+        // host's settings ride along the same seat-fit guard as a human
+        // table (a duel preset sent to a one-on-one fits; an ffa preset falls
+        // back to the default with the same toast).
+        config: configFor([BOT_USER_ID]),
       });
       toast.success(`Match started · ${BOT_MODE_LABEL[mode]}`);
       window.dispatchEvent(
@@ -837,7 +856,12 @@ export function NewGameBody({
             </button>
           </p>
           <div className="mt-2.5">
-            <GameConfigFields fields={configFields} value={config} onChange={setConfig} />
+            <GameConfigFields
+              fields={configFields}
+              value={config}
+              onChange={setConfig}
+              seats={selected.length + 1}
+            />
           </div>
         </div>
       )}

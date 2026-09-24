@@ -7,6 +7,7 @@ import { useOverlayBack } from "@/components/use-back-navigation";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { userLabel, type ChatSummary } from "@/lib/chat-format";
 import { ENGINES, GAME_KINDS, engineFor, kindIcon, kindLabel, seatRangeOf } from "@/lib/games";
+import { GameConfigFields } from "./GameConfigFields";
 import { hasBot } from "@/lib/games/ai";
 import {
   BOT_MODES,
@@ -669,6 +670,11 @@ export function NewGameBody({
   const challenge = useGameChallenge();
   const [peerQuery, setPeerQuery] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
+  // The host's table settings — declared by the engine, judged by the engine's
+  // own schema on the server. Untouched knobs stay out of the wire entirely.
+  const configFields = engineFor(kind)?.configFields ?? [];
+  const [config, setConfig] = useState<Record<string, unknown>>({});
+  const configDirty = Object.keys(config).length > 0;
 
   const opponents = useMemo(() => {
     const chats = chatsQuery.data ?? [];
@@ -727,8 +733,11 @@ export function NewGameBody({
       return;
     }
     try {
+      const payloadConfig = configDirty ? config : undefined;
       const res = await challenge.mutateAsync(
-        party && ids.length > 1 ? { opponentIds: ids, kind } : { opponentId: ids[0]!, kind }
+        party && ids.length > 1
+          ? { opponentIds: ids, kind, config: payloadConfig }
+          : { opponentId: ids[0]!, kind, config: payloadConfig }
       );
       toast.success("Challenge sent!");
       window.dispatchEvent(
@@ -804,6 +813,31 @@ export function NewGameBody({
                 </span>
               </button>
             ))}
+          </div>
+        </div>
+      )}
+
+      {configFields.length > 0 && (
+        <div className="rounded-xl border border-line bg-inset/60 px-3 py-2.5" data-testid="hub-config-section">
+          <p className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-mist">
+            <span aria-hidden>⚙</span> Table settings
+            {configDirty && (
+              <span className="rounded-full bg-accent/15 px-1.5 py-px text-[9.5px] font-bold text-accent">
+                customized
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={!configDirty}
+              data-testid="hub-config-reset"
+              className="ms-auto rounded-md px-1.5 py-0.5 text-[10px] font-bold text-accent disabled:opacity-0"
+              onClick={() => setConfig({})}
+            >
+              Reset
+            </button>
+          </p>
+          <div className="mt-2.5">
+            <GameConfigFields fields={configFields} value={config} onChange={setConfig} />
           </div>
         </div>
       )}

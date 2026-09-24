@@ -15264,7 +15264,7 @@ async function main() {
       );
       check(
         [...host.querySelectorAll("[data-testid='estates-seat']")].length === 2 &&
-          host.textContent!.includes("◈1500"),
+          host.textContent!.includes("$1,500"),
         "the rail of chairs tells the founding purse aloud"
       );
       check(
@@ -15446,7 +15446,7 @@ async function main() {
         "the terms sheet warns when Coalwalk would walk into a set — the street-smart count, surfaced"
       );
       check(
-        asked.textContent!.includes("purse after the coin") && asked.textContent!.includes("◈1400"),
+        asked.textContent!.includes("purse after the coin") && asked.textContent!.includes("$1,400"),
         "…and both purses read their after-coin figures before the answer is given"
       );
     }
@@ -15483,7 +15483,7 @@ async function main() {
       const { host, sent } = await paint(forced as never as Record<string, unknown>, 0);
       const buy = host.querySelector("[data-testid='estates-buy']") as HTMLButtonElement;
       check(
-        buy !== null && buy.textContent!.includes("Soot Alley") && buy.textContent!.includes("◈60"),
+        buy !== null && buy.textContent!.includes("Soot Alley") && buy.textContent!.includes("$60"),
         "the buy button quotes the street and its price — both from the map, not from code"
       );
       const pass = host.querySelector("[data-testid='estates-pass']") as HTMLButtonElement;
@@ -15509,7 +15509,7 @@ async function main() {
       state.phase = { t: "debt", amount: 50, creditor: 1, resume: "end" };
       const { host, sent } = await paint(state, 0);
       check(
-        host.textContent!.includes("You owe ◈50") && host.textContent!.includes("Bo"),
+        host.textContent!.includes("You owe $50") && host.textContent!.includes("Bo"),
         "the debt banner names the charge and its creditor in plain words"
       );
       check(
@@ -15543,7 +15543,7 @@ async function main() {
       check(
         asked.querySelector("[data-testid='estates-trade-accept']") !== null &&
           asked.querySelector("[data-testid='estates-trade-decline']") !== null &&
-          asked.textContent!.includes("◈100"),
+          asked.textContent!.includes("$100"),
         "the asked sees the terms and the two answers — accept or decline, nothing in between"
       );
       const { host: proposer } = await paint(base, 0, { players: players3 });
@@ -15577,7 +15577,7 @@ async function main() {
       check(
         host.querySelector("[data-testid='estates-result']") !== null &&
           host.textContent!.includes("You broke them all") &&
-          host.textContent!.includes("◈2100"),
+          host.textContent!.includes("$2,100"),
         "the winner hears the city's own verdict, with the final purse named"
       );
       check(

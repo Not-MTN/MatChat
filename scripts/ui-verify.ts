@@ -15655,6 +15655,49 @@ async function main() {
       );
     }
 
+    // ── the fullscreen frame: a definite height at every link ────────────────
+    {
+      // The sheet (GameBoardSurface) hands a live or finished game a fixed
+      // frame, and the ring sizes itself to the stage with container-query
+      // units — but a size container against an indefinite parent collapses,
+      // so every link between the frame and the stage must carry the height
+      // down. One missing link and the board looks fine as an invite (the
+      // pending sheet never takes this posture) and shrinks to nothing the
+      // moment the game starts.
+      const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
+      check(
+        /\.games-sheet-fs-board\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/.test(css) &&
+          /\.games-sheet-fs-board\s*>\s*\.estates-shell\s*\{[^}]*flex:\s*1[^}]*min-height:\s*0/.test(css),
+        "the fullscreen frame and the shell both fill what they are given"
+      );
+      check(
+        /\.games-sheet-fs-board\s*>\s*\.estates-shell\s+\.estates-shell-inner\s*\{[^}]*flex:\s*1[^}]*min-height:\s*0/.test(css),
+        "…and the inner column takes its own flex share, so the stage's size containment resolves against a definite height instead of collapsing the ring"
+      );
+      check(
+        /\.games-sheet-fs-board\s*>\s*\.estates-shell\s+\.estates-stage\s*\{[^}]*container-type:\s*size/.test(css) &&
+          /\.games-sheet-fs-board\s*>\s*\.estates-shell\s+\.estates-ring\s*\{[^}]*100cqh/.test(css),
+        "…which is what the query-unit ring needs: a stage with a real box to measure"
+      );
+      const surface = readFileSync(join(process.cwd(), "components/games/GameBoardSurface.tsx"), "utf8");
+      check(
+        /view\.status\s*===\s*"active"\s*\|\|\s*view\.status\s*===\s*"finished"/.test(surface) &&
+          /fullscreen\s*===\s*true/.test(surface),
+        "…and the posture is still reserved for live and finished games, so a pending invite keeps the sheet it always had"
+      );
+      // The selectors above are only as true as the tree they style: the
+      // frame's whole chain has to exist in the board's own markup, or the
+      // stylesheet is styling a room that was never built.
+      const state = fresh();
+      const { host } = await paint(state as unknown as never as Record<string, unknown>, 0);
+      check(
+        host.querySelector(
+          ".estates-shell .estates-shell-inner .estates-main .estates-stage-wrap .estates-stage .estates-ring"
+        ) !== null,
+        "…and the board renders the chain the frame styles — shell, inner, main, wrap, stage, ring"
+      );
+    }
+
     // ── the seams: dispatcher, timers, storage — machine-checked ─────────────
     {
       const dispatch = readFileSync(join(process.cwd(), "components/games/GameBoard.tsx"), "utf8");

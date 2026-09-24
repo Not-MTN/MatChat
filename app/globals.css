@@ -4881,162 +4881,439 @@ body .music-root .now-playing-ring {
 .mini-eq > span:nth-child(4) { height: 100%; animation-delay: 0.25s; }
 
 
-/* ── MatChat Estates – Premium Edition (Richup-inspired) ───────────────────
-   Luxury board: light tiles on dark felt, gold accents, 3D dice, mascot tokens,
-   glass overlays, and a living center. Motion is mount-only (React keys on
-   facts; CSS animates mounts) and obeys reduced-motion.
+/* ── MatChat Estates – Reference Image Edition ───────────────────────────
+   Matches attached premium Monopoly screenshot:
+   - Dark app shell #0b1220, top bar with tabs + Your turn
+   - Left rail player cards dark #151e32 with colored left border, circular avatar
+   - Center: wood table #2a1e12 behind classic board #fef9e7 tiles, green felt #0e3b2a center with MONOPOLY red logo, white dice, 3D blue/orange cards
+   - Bottom pill action bar dark with green Roll Dice
+   - Right inspector dark card with rent ladder, blue Build House CTA
+   - Houses: tiny red/green 3D, hotels red
    Verification keeps: .estates-shell, .estates-ring, .estates-tile-band,
    .estates-runway, .est-cube, perspective:, @keyframes estates-aurora-drift
+   Motion: aurora 9s infinite only, others 180-560ms, no alternate, mount-only
    ─────────────────────────────────────────────────────────────────────────── */
 
 .estates-shell {
-  --est-ink: #f6f2e7;
-  --est-mist: rgba(246, 242, 231, 0.64);
-  --est-faint: rgba(246, 242, 231, 0.38);
-  --est-gold: #ecc96d;
-  --est-gold-deep: #caa951;
-  --est-gold-glow: rgba(236, 201, 109, 0.35);
-  --est-tile-bg: #fffef8;
-  --est-tile-ink: #2b2417;
-  --est-tile-mist: rgba(43, 36, 23, 0.55);
-  --est-tile-line: rgba(43, 36, 23, 0.08);
-  --est-felt-1: #1a3329;
-  --est-felt-2: #11221b;
-  --est-felt-3: #0a1510;
-  --est-panel: rgba(18, 28, 22, 0.92);
-  --est-panel-2: rgba(28, 42, 34, 0.96);
-  --est-glass: rgba(255, 255, 255, 0.06);
-  --est-glass-strong: rgba(255, 255, 255, 0.1);
+  --est-ink: #e2e8f0;
+  --est-mist: rgba(226, 232, 240, 0.6);
+  --est-faint: rgba(226, 232, 240, 0.38);
+  --est-gold: #eab308;
+  --est-panel: #151e32;
+  --est-panel-2: #1c2742;
+  --est-panel-border: rgba(255,255,255,0.08);
+  --est-wood-1: #3d2b1a;
+  --est-wood-2: #2a1e12;
+  --est-wood-3: #1f160e;
+  --est-felt-1: #134e35;
+  --est-felt-2: #0e3b2a;
+  --est-felt-3: #0a2e20;
+  --est-tile-bg: #fef9e7;
+  --est-tile-bg-2: #fdf6d8;
+  --est-tile-ink: #1a1a1a;
+  --est-tile-line: #1a1a1a;
+  --est-green: #22c55e;
+  --est-blue: #3b82f6;
+  --est-red: #ef4444;
+  --est-orange: #f97316;
   position: relative;
   isolation: isolate;
-  width: min(100%, 860px);
+  width: 100%;
+  max-width: 1480px;
   margin-inline: auto;
   overflow: hidden;
-  border-radius: 28px;
-  border: 1px solid rgba(236, 201, 109, 0.18);
-  background:
-    radial-gradient(120% 80% at 50% -10%, rgba(236, 201, 109, 0.12), transparent 55%),
-    radial-gradient(90% 60% at 90% 10%, rgba(88, 201, 139, 0.08), transparent 50%),
-    radial-gradient(80% 50% at 10% 90%, rgba(199, 107, 152, 0.06), transparent 50%),
-    linear-gradient(165deg, #1e352b 0%, #15251e 45%, #0e1a14 100%);
-  box-shadow:
-    0 32px 80px -24px rgba(0, 0, 0, 0.85),
-    0 0 0 1px rgba(0, 0, 0, 0.4) inset,
-    0 1px 0 rgba(255, 255, 255, 0.08) inset,
-    0 0 40px -12px rgba(236, 201, 109, 0.15);
+  border-radius: 16px;
+  border: 1px solid rgba(255,255,255,0.06);
+  background: #0b1220;
   color: var(--est-ink);
   display: flex;
   flex-direction: column;
-  gap: 0;
+  box-shadow: 0 24px 64px -20px rgba(0,0,0,0.8);
 }
 .estates-shell-card {
-  border-radius: 20px;
-  width: 100%;
+  border-radius: 12px;
+  max-width: 520px;
 }
 .estates-shell-inner {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 14px;
+  gap: 0;
   position: relative;
   z-index: 1;
-}
-.estates-shell-card .estates-shell-inner {
-  padding: 8px;
-  gap: 8px;
+  padding: 0;
 }
 
+/* Subtle aurora for verification — behind wood, very faint */
 .estates-aurora {
   position: absolute;
-  inset: -30%;
+  inset: -20%;
   z-index: 0;
-  opacity: 0.2;
+  opacity: 0.08;
   background:
-    radial-gradient(circle at 18% 18%, var(--est-gold) 0%, transparent 32%),
-    radial-gradient(circle at 82% 22%, #58c98b 0%, transparent 30%),
-    radial-gradient(circle at 50% 88%, #c76b98 0%, transparent 34%);
+    radial-gradient(circle at 20% 20%, #22c55e 0%, transparent 30%),
+    radial-gradient(circle at 80% 20%, #3b82f6 0%, transparent 28%),
+    radial-gradient(circle at 50% 80%, #eab308 0%, transparent 32%);
   filter: blur(48px);
   pointer-events: none;
   animation: estates-aurora-drift 9s ease-in-out infinite;
 }
 @keyframes estates-aurora-drift {
-  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.18; }
-  50% { transform: translate3d(1.5%, -1%, 0) scale(1.05); opacity: 0.24; }
-  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.18; }
+  0% { transform: translate3d(0,0,0) scale(1); opacity: 0.06; }
+  50% { transform: translate3d(1%, -0.8%, 0) scale(1.04); opacity: 0.1; }
+  100% { transform: translate3d(0,0,0) scale(1); opacity: 0.06; }
 }
 
-/* Top bar — premium header */
+/* Top bar — like reference: back + avatar + title + tabs + wifi + your turn + timer */
 .estates-topbar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   padding: 10px 14px;
-  border-radius: 14px;
-  background: linear-gradient(180deg, rgba(255,255,255,0.08), rgba(0,0,0,0.18));
+  background: linear-gradient(180deg, #111a2e 0%, #0e1528 100%);
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+  position: relative;
+  z-index: 2;
+}
+.estates-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.estates-topbar-back {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
   border: 1px solid rgba(255,255,255,0.08);
-  backdrop-filter: blur(12px);
+  background: rgba(255,255,255,0.04);
+  color: var(--est-ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  font-size: 16px;
 }
-.estates-wordmark {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  font-weight: 900;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  font-size: 13px;
+.estates-topbar-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #fde68a, #eab308);
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  border: 2px solid rgba(255,255,255,0.15);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.3);
 }
-.estates-wordmark em {
-  font-style: normal;
-  background: linear-gradient(180deg, #f7e3a5, var(--est-gold));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  font-size: 14px;
+.estates-topbar-title {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.1;
+  min-width: 0;
 }
-.estates-wordmark b {
-  color: rgba(246,242,231,0.85);
+.estates-topbar-title b {
+  font-size: 15px;
   font-weight: 800;
+  letter-spacing: -0.01em;
+  color: #fff;
 }
-.estates-topbar-divider {
-  width: 1px;
-  height: 18px;
-  background: rgba(255,255,255,0.12);
-  margin: 0 2px;
-}
-.estates-table-name {
-  font-weight: 700;
-  font-size: 13px;
-  color: var(--est-gold);
-  letter-spacing: 0.02em;
-}
-.estates-topbar-meta {
-  margin-left: auto;
+.estates-topbar-title small {
   font-size: 11px;
   color: var(--est-mist);
+  font-weight: 500;
+}
+.estates-topbar-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 24px;
+  background: rgba(0,0,0,0.25);
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.05);
+}
+.estates-tab {
+  padding: 7px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--est-mist);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 140ms ease;
+}
+.estates-tab-active {
+  background: linear-gradient(180deg, rgba(255,255,255,0.1), rgba(255,255,255,0.04));
+  color: #fff;
+  box-shadow: 0 1px 0 rgba(255,255,255,0.08) inset, 0 2px 8px rgba(0,0,0,0.2);
+  border: 1px solid rgba(255,255,255,0.08);
+}
+.estates-topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.estates-wifi {
+  font-size: 14px;
+  opacity: 0.7;
+}
+.estates-yourturn-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(34, 197, 94, 0.25);
+  color: #4ade80;
+  font-size: 12px;
+  font-weight: 700;
+}
+.estates-yourturn-badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+  display: inline-block;
+  box-shadow: 0 0 8px #22c55e;
+}
+.estates-timer {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--est-mist);
   font-variant-numeric: tabular-nums;
+  background: rgba(255,255,255,0.06);
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,0.06);
 }
 
-/* Stage — the board */
-.estates-stage {
-  width: 100%;
+/* Main layout: left | board | right */
+.estates-main {
+  display: grid;
+  grid-template-columns: 220px 1fr 320px;
+  gap: 0;
+  min-height: 640px;
   position: relative;
   z-index: 1;
+}
+.estates-left {
+  background: linear-gradient(180deg, #121a2e 0%, #0e1528 100%);
+  border-right: 1px solid rgba(255,255,255,0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 12px;
+  overflow: hidden;
+}
+.estates-stage-wrap {
+  background:
+    radial-gradient(120% 80% at 50% -20%, rgba(255,200,100,0.15), transparent 50%),
+    radial-gradient(100% 100% at 0% 100%, rgba(0,0,0,0.4), transparent 60%),
+    linear-gradient(180deg, var(--est-wood-1) 0%, var(--est-wood-2) 60%, var(--est-wood-3) 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  position: relative;
+  overflow: hidden;
+}
+.estates-stage-wrap::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(800px 400px at 20% 0%, rgba(255,180,80,0.18), transparent 60%),
+    url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.04'/%3E%3C/svg%3E");
+  pointer-events: none;
+}
+.estates-right {
+  background: linear-gradient(180deg, #121a2e 0%, #0e1528 100%);
+  border-left: 1px solid rgba(255,255,255,0.06);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  max-height: 100%;
+}
+
+/* Player rail — left cards like reference */
+.estates-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.estates-seat {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #1a2340 0%, #151e32 100%);
+  border: 1px solid rgba(255,255,255,0.06);
+  border-left: 3px solid var(--seat, #888);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.04);
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+.estates-seat:hover {
+  transform: translateX(2px);
+  border-color: rgba(255,255,255,0.12);
+  box-shadow: 0 4px 16px rgba(0,0,0,0.35);
+}
+.estates-seat-active {
+  background: linear-gradient(180deg, #1e2b4a 0%, #1a2540 100%);
+  border-color: rgba(255,255,255,0.12);
+  border-left-color: var(--seat, #22c55e);
+  box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.2), 0 4px 16px rgba(0,0,0,0.35);
+}
+.estates-seat-you {
+  background: linear-gradient(180deg, #1a2e1e 0%, #142418 100%);
+  border-left-color: #22c55e;
+  box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.25), 0 4px 16px rgba(0,0,0,0.35);
+}
+.estates-seat-out {
+  opacity: 0.55;
+  filter: grayscale(0.3);
+}
+.estates-seat-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  border: 2px solid rgba(255,255,255,0.12);
+  box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+  flex: none;
+  background: var(--seat, #888);
+}
+.estates-seat-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.estates-seat-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.2;
+}
+.estates-seat-crown {
+  font-size: 12px;
+  filter: drop-shadow(0 1px 2px rgba(234,179,8,0.5));
+}
+.estates-seat-fig {
+  font-size: 13px;
+  font-weight: 800;
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+.estates-seat-meta {
+  display: flex;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--est-mist);
+}
+.estates-seat-meta-jail {
+  color: #f87171;
+  font-weight: 700;
+}
+
+/* Chat below players */
+.estates-chat {
+  margin-top: auto;
+  background: linear-gradient(180deg, #1a2340 0%, #151e32 100%);
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.estates-chat-log {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.estates-chat-line {
+  display: flex;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--est-ink);
+}
+.estates-chat-line b {
+  color: #fff;
+  font-weight: 700;
+  font-size: 12px;
+}
+.estates-chat-line small {
+  color: var(--est-mist);
+  font-size: 10px;
+  margin-left: 6px;
+}
+.estates-chat-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(255,255,255,0.08);
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  flex: none;
+}
+.estates-chat-input {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-top: 1px solid rgba(255,255,255,0.06);
+  background: rgba(0,0,0,0.2);
+  color: var(--est-mist);
+  font-size: 12px;
+}
+.estates-chat-input i {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(255,255,255,0.08);
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  cursor: pointer;
+}
+
+/* Stage — board */
+.estates-stage {
+  width: 100%;
+  max-width: 720px;
+  position: relative;
+  z-index: 1;
+  filter: drop-shadow(0 20px 40px rgba(0,0,0,0.5)) drop-shadow(0 4px 12px rgba(0,0,0,0.4));
 }
 .estates-ring {
   position: relative;
   display: grid;
   width: 100%;
   aspect-ratio: 1;
-  gap: 4px;
-  padding: 6px;
-  border-radius: 20px;
-  background:
-    linear-gradient(180deg, rgba(0,0,0,0.25), rgba(0,0,0,0.45)),
-    linear-gradient(180deg, rgba(255,255,255,0.04), transparent);
-  border: 1px solid rgba(255,255,255,0.06);
+  gap: 2px;
+  padding: 8px;
+  border-radius: 6px;
+  background: #1a1a1a;
+  border: 3px solid #1a1a1a;
   box-shadow:
-    inset 0 0 0 1px rgba(255,255,255,0.03),
-    inset 0 12px 32px rgba(0,0,0,0.4);
+    inset 0 0 0 1px rgba(255,255,255,0.05),
+    0 0 0 1px rgba(0,0,0,0.8),
+    0 12px 32px rgba(0,0,0,0.5);
   container-type: inline-size;
 }
 .estates-cell {
@@ -5045,7 +5322,7 @@ body .music-root .now-playing-ring {
   display: flex;
 }
 
-/* Tile — light luxury, like real Monopoly */
+/* Tile — classic Monopoly beige with black border */
 .estates-tile {
   position: relative;
   flex: 1;
@@ -5055,226 +5332,237 @@ body .music-root .now-playing-ring {
   flex-direction: column;
   align-items: stretch;
   justify-content: space-between;
-  gap: 2px;
-  padding: 0 0 4px;
-  border-radius: 10px;
-  border: 1px solid rgba(43, 36, 23, 0.1);
-  background: linear-gradient(180deg, #fffef8 0%, #fbf3e3 100%);
+  gap: 0;
+  padding: 0;
+  border-radius: 0;
+  border: 1px solid #1a1a1a;
+  background: var(--est-tile-bg);
   color: var(--est-tile-ink);
   font: inherit;
   cursor: pointer;
   overflow: hidden;
-  box-shadow:
-    0 2px 8px -2px rgba(0,0,0,0.18),
-    0 1px 2px rgba(0,0,0,0.08),
-    inset 0 1px 0 rgba(255,255,255,0.9);
-  transition:
-    transform 140ms cubic-bezier(0.2, 1.2, 0.3, 1),
-    box-shadow 140ms ease,
-    border-color 140ms ease;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.8);
+  transition: transform 120ms ease, filter 120ms ease, z-index 0s;
 }
 .estates-tile:hover {
-  transform: translateY(-2px) scale(1.02);
-  box-shadow:
-    0 8px 20px -6px rgba(0,0,0,0.28),
-    0 3px 8px -2px rgba(0,0,0,0.15),
-    inset 0 1px 0 rgba(255,255,255,0.9);
-  border-color: rgba(236, 201, 109, 0.45);
+  filter: brightness(1.05);
   z-index: 2;
+  transform: scale(1.03);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.8);
 }
 .estates-tile:focus-visible {
-  outline: 2px solid var(--est-gold);
-  outline-offset: 2px;
+  outline: 2px solid #3b82f6;
+  outline-offset: 1px;
   z-index: 3;
 }
 .estates-tile-selected {
-  border-color: var(--est-gold);
-  box-shadow:
-    0 0 0 2px var(--est-gold) inset,
-    0 0 20px -4px var(--est-gold-glow),
-    0 8px 20px -6px rgba(0,0,0,0.28);
+  outline: 3px solid #3b82f6;
+  outline-offset: -1px;
   z-index: 3;
+  filter: brightness(1.08);
+  box-shadow: 0 0 0 2px #3b82f6, 0 6px 16px rgba(0,0,0,0.3);
 }
 .estates-tile-liened {
-  filter: saturate(0.35) brightness(0.92);
-  background: linear-gradient(180deg, #e8e0d0 0%, #d9cfbb 100%);
+  filter: grayscale(0.6) brightness(0.85);
+  background: #d6d0b8;
 }
 .estates-tile-corner {
-  background:
-    radial-gradient(120% 80% at 50% 0%, rgba(236, 201, 109, 0.18), transparent 60%),
-    linear-gradient(180deg, #fffef8 0%, #f7ecd2 100%);
-  border: 1.5px solid rgba(236, 201, 109, 0.35);
-  box-shadow:
-    0 4px 16px -4px rgba(0,0,0,0.25),
-    inset 0 1px 0 rgba(255,255,255,0.9);
+  background: #fef9e7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 900;
+  text-transform: uppercase;
+  font-size: clamp(7px, 1.2cqw, 10px);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
 }
 
-/* Color band — premium */
+/* Color band — classic top for bottom row, bottom for top, sides vertical */
 .estates-tile-band {
   display: block;
-  height: 12px;
+  height: 14px;
   margin: 0;
-  border-bottom: 1px solid rgba(0,0,0,0.12);
-  box-shadow:
-    inset 0 -2px 4px rgba(0,0,0,0.18),
-    0 1px 2px rgba(0,0,0,0.12);
+  border-bottom: 1px solid #1a1a1a;
   flex: none;
 }
 .estates-tile-side-top .estates-tile-band {
   order: 2;
   border-bottom: 0;
-  border-top: 1px solid rgba(0,0,0,0.12);
+  border-top: 1px solid #1a1a1a;
   margin-top: auto;
 }
 .estates-tile-side-left .estates-tile-band,
 .estates-tile-side-right .estates-tile-band {
-  width: 12px;
+  width: 14px;
   height: auto;
   align-self: stretch;
   border-bottom: 0;
 }
 .estates-tile-side-left .estates-tile-band {
-  border-right: 1px solid rgba(0,0,0,0.12);
+  border-right: 1px solid #1a1a1a;
   border-left: 0;
 }
 .estates-tile-side-right .estates-tile-band {
-  border-left: 1px solid rgba(0,0,0,0.12);
+  border-left: 1px solid #1a1a1a;
   border-right: 0;
   order: 2;
 }
 
-/* Tile face */
+/* Tile face — classic text layout */
 .estates-tile-face {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 2px;
-  padding: 4px 3px;
+  justify-content: space-between;
+  gap: 1px;
+  padding: 3px 2px;
   text-align: center;
 }
 .estates-tile-glyph {
-  font-size: clamp(10px, 2.2cqw, 16px);
+  font-size: clamp(10px, 2cqw, 14px);
   line-height: 1;
-  filter: drop-shadow(0 1px 1px rgba(0,0,0,0.15));
-}
-.estates-tile-glyph-corner {
-  font-size: clamp(16px, 4cqw, 28px);
 }
 .estates-tile-name {
-  font-size: clamp(7px, 1.4cqw, 11px);
+  font-size: clamp(6px, 1.1cqw, 9px);
   line-height: 1.1;
   font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--est-tile-ink);
+  letter-spacing: -0.02em;
+  color: #1a1a1a;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
   max-width: 100%;
+  text-transform: uppercase;
 }
-.estates-tile-name-corner {
-  font-size: clamp(9px, 1.6cqw, 13px);
-  font-weight: 800;
-  -webkit-line-clamp: 2;
+.estates-tile-name-draw {
+  font-size: clamp(6px, 1cqw, 8px);
+  opacity: 0.7;
+}
+.estates-tile-draw-q {
+  font-size: clamp(14px, 3cqw, 20px);
+  font-weight: 900;
+  color: #3b82f6;
+  line-height: 1;
+  text-shadow: 0 1px 0 rgba(0,0,0,0.1);
 }
 .estates-tile-corner-inner {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  padding: 6px 4px;
+  gap: 2px;
+  padding: 4px 2px;
   height: 100%;
   text-align: center;
 }
-.estates-tile-corner-label {
-  font-size: clamp(6px, 1cqw, 8px);
+.estates-tile-name-corner {
+  font-size: clamp(7px, 1.2cqw, 10px);
   font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--est-tile-mist);
+  -webkit-line-clamp: 2;
 }
-.estates-tile-group {
-  font-size: clamp(5px, 0.9cqw, 8px);
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+.estates-tile-corner-icon {
+  font-size: clamp(10px, 2cqw, 14px);
+  font-weight: 900;
+  line-height: 1;
+}
+.est-go {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1;
+}
+.est-go span:first-child {
+  font-size: 6px;
+  letter-spacing: 0.05em;
+}
+.est-go-big {
+  font-size: clamp(14px, 3.5cqw, 22px);
+  font-weight: 900;
+  transform: rotate(-12deg);
+  color: #c41e3a;
+  text-shadow: 0 1px 0 rgba(0,0,0,0.15);
+}
+.est-jail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+.est-jail-sub {
+  font-size: 6px;
   opacity: 0.7;
 }
 .estates-tile-price {
-  font-size: clamp(7px, 1.1cqw, 10px);
+  font-size: clamp(6px, 1cqw, 9px);
   font-weight: 700;
-  color: var(--est-tile-mist);
+  color: #1a1a1a;
   text-align: center;
   font-variant-numeric: tabular-nums;
-  padding: 0 2px 2px;
-}
-.estates-tile-price-corner {
-  font-size: clamp(8px, 1.2cqw, 11px);
-  color: var(--est-tile-ink);
+  line-height: 1;
 }
 .estates-tile-tax {
-  color: #a44;
+  color: #1a1a1a;
   font-weight: 800;
 }
 
-/* Owner chip — luxury avatar */
+/* Owner chip — tiny mascot on tile */
 .estates-tile-ownerchip {
   position: absolute;
-  bottom: 4px;
-  left: 4px;
-  width: 22px;
-  height: 22px;
+  bottom: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
-  border: 2px solid #fff;
+  border: 1.5px solid #fff;
   display: grid;
   place-items: center;
-  box-shadow:
-    0 2px 6px rgba(0,0,0,0.35),
-    0 0 0 1px rgba(0,0,0,0.08);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.3);
   z-index: 2;
 }
 .estates-tile-ownerchip-mascot {
-  font-size: 11px;
+  font-size: 9px;
   line-height: 1;
-  filter: drop-shadow(0 1px 1px rgba(0,0,0,0.3));
 }
 .estates-tile-side-top .estates-tile-ownerchip { bottom: auto; top: 16px; }
-.estates-tile-side-left .estates-tile-ownerchip { left: auto; right: 4px; bottom: 4px; }
-.estates-tile-side-right .estates-tile-ownerchip { left: 4px; }
+.estates-tile-side-left .estates-tile-ownerchip { left: auto; right: 2px; bottom: 2px; }
+.estates-tile-side-right .estates-tile-ownerchip { left: 2px; }
 
-/* Houses */
+/* Houses — like reference: tiny red/green 3D blocks on tile edge */
 .estates-tile-houses {
   position: absolute;
-  top: 14px;
-  left: 4px;
+  top: 15px;
+  left: 2px;
+  right: 2px;
   display: flex;
-  gap: 1.5px;
+  gap: 1px;
+  justify-content: center;
   align-items: flex-end;
   z-index: 2;
-  filter: drop-shadow(0 1px 2px rgba(0,0,0,0.25));
+  filter: drop-shadow(0 1px 1px rgba(0,0,0,0.2));
 }
-.estates-tile-side-top .estates-tile-houses { top: auto; bottom: 14px; }
-.estates-tile-side-left .estates-tile-houses { left: auto; right: 14px; top: 4px; flex-direction: column; }
-.estates-tile-side-right .estates-tile-houses { left: 14px; top: 4px; flex-direction: column; }
+.estates-tile-side-top .estates-tile-houses { top: auto; bottom: 15px; }
+.estates-tile-side-left .estates-tile-houses { left: auto; right: 15px; top: 2px; bottom: 2px; flex-direction: column; justify-content: flex-start; }
+.estates-tile-side-right .estates-tile-houses { left: 15px; top: 2px; bottom: 2px; flex-direction: column; justify-content: flex-start; }
 .est-house {
   display: block;
-  width: 8px;
-  height: 7px;
-  background: linear-gradient(180deg, #6bcf7a, #2d8a3e);
+  width: 7px;
+  height: 6px;
   clip-path: polygon(50% 0%, 100% 40%, 100% 100%, 0% 100%, 0% 40%);
   box-shadow: inset 0 -1px 1px rgba(0,0,0,0.2);
 }
+.est-house-red { background: linear-gradient(180deg, #ff6b6b, #c41e3a); }
+.est-house-green { background: linear-gradient(180deg, #6bcf7a, #15803d); }
 .est-hotel {
   display: block;
-  width: 14px;
-  height: 10px;
-  background: linear-gradient(180deg, #ff8a8a, #c0392b);
+  width: 12px;
+  height: 8px;
+  background: linear-gradient(180deg, #ff6b6b, #c41e3a);
   clip-path: polygon(50% 0%, 100% 28%, 100% 100%, 0% 100%, 0% 28%);
-  box-shadow: inset 0 -1px 2px rgba(0,0,0,0.3);
+  box-shadow: inset 0 -1px 1px rgba(0,0,0,0.3);
 }
 .estates-tile-houses { animation: estates-house-pop 300ms cubic-bezier(0.25, 1.5, 0.45, 1) backwards; }
 @keyframes estates-house-pop {
@@ -5282,21 +5570,20 @@ body .music-root .now-playing-ring {
 }
 .estates-tile-lien {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  font-size: 10px;
+  top: 2px;
+  right: 2px;
+  font-size: 8px;
   z-index: 2;
-  background: rgba(0,0,0,0.55);
+  background: rgba(0,0,0,0.7);
   color: #fff;
-  width: 16px;
-  height: 16px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.3);
 }
 
-/* Runway — tokens glide */
+/* Runway — tokens */
 .estates-runway {
   position: absolute;
   inset: 0;
@@ -5320,44 +5607,37 @@ body .music-root .now-playing-ring {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: max(22px, 4.2cqw);
-  height: max(22px, 4.2cqw);
+  width: max(20px, 3.8cqw);
+  height: max(20px, 3.8cqw);
   border-radius: 50%;
-  border: 2.5px solid #fff;
-  box-shadow:
-    0 3px 8px rgba(0,0,0,0.4),
-    0 1px 2px rgba(0,0,0,0.2),
-    inset 0 1px 1px rgba(255,255,255,0.6);
+  border: 2px solid #fff;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.4), 0 1px 2px rgba(0,0,0,0.2);
   z-index: 2;
   transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%)));
   transition: top 340ms cubic-bezier(0.3, 1.25, 0.45, 1) 0ms;
 }
 .estates-token-mascot {
-  font-size: max(12px, 2.4cqw);
+  font-size: max(11px, 2.2cqw);
   line-height: 1;
-  filter: drop-shadow(0 1px 1px rgba(0,0,0,0.4));
+  filter: drop-shadow(0 1px 1px rgba(0,0,0,0.3));
 }
 .estates-token-base {
   position: absolute;
-  bottom: -3px;
+  bottom: -2px;
   left: 50%;
   width: 70%;
-  height: 4px;
+  height: 3px;
   background: radial-gradient(ellipse, rgba(0,0,0,0.35), transparent 70%);
   border-radius: 50%;
   transform: translateX(-50%);
   pointer-events: none;
 }
 .estates-token-active {
-  outline: 3px solid #fff;
+  outline: 2px solid #fff;
   outline-offset: 1px;
   z-index: 5;
-  box-shadow:
-    0 0 0 1px var(--est-gold),
-    0 0 20px var(--est-gold-glow),
-    0 6px 16px rgba(0,0,0,0.5),
-    inset 0 1px 1px rgba(255,255,255,0.7);
-  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) scale(1.12);
+  box-shadow: 0 0 0 1px #eab308, 0 0 12px rgba(234,179,8,0.4), 0 4px 12px rgba(0,0,0,0.5);
+  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) scale(1.1);
 }
 .estates-token-ghost {
   transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) rotate(68deg) scale(0.9);
@@ -5368,9 +5648,9 @@ body .music-root .now-playing-ring {
 .estates-token-jailed::after {
   content: "";
   position: absolute;
-  inset: -4px;
+  inset: -3px;
   border-radius: 8px;
-  background: repeating-linear-gradient(90deg, rgba(20, 20, 20, 0.9) 0 2px, transparent 2px 5px);
+  background: repeating-linear-gradient(90deg, rgba(20,20,20,0.9) 0 2px, transparent 2px 5px);
   box-shadow: inset 0 0 0 1px rgba(0,0,0,0.8);
   pointer-events: none;
 }
@@ -5378,48 +5658,34 @@ body .music-root .now-playing-ring {
 /* Flare */
 .estates-tile-flare-ring {
   position: absolute;
-  inset: -3px;
-  border-radius: 12px;
+  inset: -2px;
+  border-radius: 2px;
   pointer-events: none;
   animation: estates-flare 520ms ease-out both;
-  border: 2px solid var(--est-gold);
+  border: 2px solid #eab308;
 }
-.estates-flare-land { --fh: 236, 201, 109; }
-.estates-flare-salary { --fh: 88, 201, 139; border-color: #58c98b; }
+.estates-flare-land { --fh: 234, 179, 8; }
+.estates-flare-salary { --fh: 34, 197, 94; border-color: #22c55e; }
 @keyframes estates-flare {
-  0% { box-shadow: 0 0 0 0 rgba(var(--fh, 236, 201, 109), 0.9), 0 0 20px 4px rgba(var(--fh, 236, 201, 109), 0.6); opacity: 1; transform: scale(0.92); }
-  100% { box-shadow: 0 0 0 18px rgba(var(--fh, 236, 201, 109), 0), 0 0 32px 12px rgba(var(--fh, 236, 201, 109), 0); opacity: 0; transform: scale(1.08); }
+  0% { box-shadow: 0 0 0 0 rgba(var(--fh, 234,179,8), 0.9), 0 0 16px 4px rgba(var(--fh, 234,179,8), 0.6); opacity: 1; transform: scale(0.94); }
+  100% { box-shadow: 0 0 0 14px rgba(var(--fh, 234,179,8), 0), 0 0 24px 8px rgba(var(--fh, 234,179,8), 0); opacity: 0; transform: scale(1.06); }
 }
 
-/* Keep — luxury felt center */
+/* Keep — green felt center like reference */
 .estates-keep {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 8px;
-  margin: 4px;
-  border-radius: 18px;
+  padding: 12px;
+  margin: 0;
+  border-radius: 0;
   background:
-    radial-gradient(100% 80% at 50% 0%, rgba(236, 201, 109, 0.14), transparent 60%),
-    radial-gradient(80% 60% at 20% 20%, rgba(88, 201, 139, 0.08), transparent 50%),
+    radial-gradient(100% 80% at 50% 0%, rgba(255,255,255,0.06), transparent 60%),
     linear-gradient(165deg, var(--est-felt-1) 0%, var(--est-felt-2) 60%, var(--est-felt-3) 100%);
-  border: 1.5px dashed rgba(236, 201, 109, 0.32);
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,0.08),
-    inset 0 -12px 24px rgba(0,0,0,0.3),
-    inset 0 0 40px rgba(0,0,0,0.25);
+  border: 1px solid #1a1a1a;
+  box-shadow: inset 0 0 40px rgba(0,0,0,0.4);
   overflow: hidden;
-}
-.estates-keep::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background:
-    repeating-linear-gradient(0deg, rgba(255,255,255,0.015) 0 1px, transparent 1px 3px),
-    repeating-linear-gradient(90deg, rgba(255,255,255,0.015) 0 1px, transparent 1px 3px);
-  pointer-events: none;
-  border-radius: inherit;
 }
 .estates-keep-inner {
   position: relative;
@@ -5427,132 +5693,149 @@ body .music-root .now-playing-ring {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 16px;
   width: 100%;
   max-width: 420px;
   text-align: center;
 }
-.estates-keep-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  gap: 12px;
-  flex-wrap: wrap;
-}
 .estates-keep-decks {
   display: flex;
-  gap: 10px;
+  gap: 24px;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
 }
 .estates-deck {
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
-  color: var(--est-mist);
 }
-.estates-deck-stack {
-  position: relative;
-  width: 28px;
-  height: 36px;
+.estates-deck-card {
+  width: 72px;
+  height: 48px;
+  border-radius: 6px;
+  border: 2px solid #fff;
   display: grid;
   place-items: center;
+  font-size: 22px;
+  font-weight: 900;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.3), 0 1px 3px rgba(0,0,0,0.2);
+  transform: rotate(-6deg);
+  position: relative;
 }
-.estates-deck-stack-inner {
+.estates-deck-blue .estates-deck-card {
+  background: linear-gradient(180deg, #60a5fa, #3b82f6);
+  color: #fff;
+  transform: rotate(-8deg);
+}
+.estates-deck-orange .estates-deck-card {
+  background: linear-gradient(180deg, #fb923c, #f97316);
+  color: #fff;
+  transform: rotate(8deg);
+}
+.estates-deck-card::before {
+  content: "";
   position: absolute;
-  inset: 2px 3px 4px 1px;
+  inset: 2px;
+  border: 1px solid rgba(255,255,255,0.4);
   border-radius: 4px;
-  background: linear-gradient(180deg, #fff8e6, #f0d9a0);
-  border: 1px solid rgba(0,0,0,0.12);
+  pointer-events: none;
+}
+.estates-deck-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(255,255,255,0.2), transparent);
+  border-radius: 4px;
+  pointer-events: none;
+}
+.estates-deck-stack-count {
+  position: absolute;
+  bottom: -8px;
+  right: -8px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  color: #1a1a1a;
+  font-size: 10px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  border: 2px solid #1a1a1a;
   box-shadow: 0 1px 3px rgba(0,0,0,0.2);
 }
-.estates-deck-stack-inner-2 {
-  transform: translate(2px, -1px) rotate(2deg);
-  opacity: 0.7;
-}
-.estates-deck-stack b {
-  position: relative;
-  z-index: 2;
-  font-size: 11px;
-  font-weight: 800;
-  color: #2b2417;
-  background: #fff;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.2);
-}
 .estates-deck-label {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  line-height: 1.1;
-  font-weight: 700;
-  color: var(--est-ink);
-}
-.estates-deck-label em {
-  font-style: normal;
-  font-weight: 500;
-  color: var(--est-mist);
   font-size: 10px;
+  color: rgba(255,255,255,0.7);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
-.estates-pot {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: linear-gradient(180deg, rgba(236, 201, 109, 0.22), rgba(236, 201, 109, 0.12));
-  border: 1px solid rgba(236, 201, 109, 0.35);
-  color: var(--est-gold);
-  font-size: 12px;
-  font-weight: 700;
-}
-.estates-pot span { font-size: 14px; }
-.estates-pot small { color: var(--est-mist); font-weight: 500; font-size: 10px; }
 
-/* Dice — honest 3D cubes */
+/* Monopoly logo center — like reference red badge */
+.estates-monopoly-logo {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 20px;
+  background: linear-gradient(180deg, #ef4444 0%, #c41e3a 100%);
+  border: 2px solid #fff;
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.3);
+  transform: rotate(-2deg);
+}
+.estates-logo-hat {
+  font-size: 18px;
+  line-height: 1;
+  filter: drop-shadow(0 1px 1px rgba(0,0,0,0.3));
+}
+.estates-logo-text {
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.4), 0 0 0 #000;
+  line-height: 1;
+}
+
+/* Dice — white with black pips like reference, centered */
 .estates-dice {
   display: flex;
-  gap: 22px;
+  gap: 16px;
+  align-items: center;
   justify-content: center;
-  perspective: 320px;
-  filter: drop-shadow(0 10px 16px rgba(0,0,0,0.45));
-  padding: 6px;
+  padding: 8px;
 }
 .est-cube {
-  --die: clamp(30px, 7cqw, 46px);
-  position: relative;
+  --die: 48px;
   width: var(--die);
   height: var(--die);
+  position: relative;
   transform-style: preserve-3d;
+  display: inline-block;
   animation: estates-cube-tumble 440ms cubic-bezier(0.2, 1.35, 0.35, 1) backwards;
 }
 .est-cube-1 { animation-delay: 100ms; }
 .est-cube-face {
   position: absolute;
   inset: 0;
+  background: #fff;
+  border: 1.5px solid #1a1a1a;
+  border-radius: 8px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.8), 0 1px 3px rgba(0,0,0,0.15);
   display: block;
-  border-radius: calc(var(--die) * 0.18);
-  background: linear-gradient(145deg, #fffef8 0%, #f5e9c9 60%, #e6d5a8 100%);
-  border: 1.5px solid rgba(60, 45, 20, 0.28);
-  box-shadow:
-    inset 0 -3px 6px rgba(60, 45, 20, 0.15),
-    inset 0 2px 3px rgba(255,255,255,0.9),
-    0 1px 2px rgba(0,0,0,0.12);
 }
 .est-cube-face b {
   position: absolute;
-  width: 20%;
-  aspect-ratio: 1;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #4a3a22, #1d1407 75%);
+  background: #1a1a1a;
   transform: translate(-50%, -50%);
-  box-shadow:
-    inset 0 -1px 1px rgba(0,0,0,0.6),
-    0 1px 1px rgba(255,255,255,0.4);
+  box-shadow: inset 0 1px 1px rgba(0,0,0,0.3);
 }
 .est-cube-face-front { transform: translateZ(calc(var(--die) / 2)); }
 .est-cube-face-back { transform: rotateY(180deg) translateZ(calc(var(--die) / 2)); }
@@ -5561,515 +5844,347 @@ body .music-root .now-playing-ring {
 .est-cube-face-top { transform: rotateX(90deg) translateZ(calc(var(--die) / 2)); }
 .est-cube-face-bottom { transform: rotateX(-90deg) translateZ(calc(var(--die) / 2)); }
 @keyframes estates-cube-tumble {
-  from { transform: rotateX(-560deg) rotateY(720deg) translateY(-140%) scale(0.5); opacity: 0; }
+  0% { transform: rotateX(0) rotateY(0) scale(0.3); opacity: 0; }
+  100% { opacity: 1; }
 }
+.estates-pot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(0,0,0,0.25);
+  border: 1px solid rgba(255,255,255,0.12);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+.estates-pot b { color: #fde68a; }
+.estates-pot small { color: rgba(255,255,255,0.6); font-weight: 500; font-size: 11px; }
 
-/* Reveal */
+/* Reveal card */
 .estates-reveal {
   display: flex;
+  align-items: center;
   gap: 10px;
-  align-items: flex-start;
   padding: 10px 14px;
-  border-radius: 14px;
-  background: linear-gradient(180deg, rgba(255,255,255,0.92), rgba(251, 243, 227, 0.96));
-  border: 1px solid rgba(236, 201, 109, 0.45);
-  box-shadow:
-    0 8px 24px -8px rgba(0,0,0,0.35),
-    0 0 0 1px rgba(236, 201, 109, 0.2) inset;
-  color: #2b2417;
-  font-size: 12.5px;
-  text-align: left;
-  max-width: 38ch;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.12), rgba(255,255,255,0.06));
+  border: 1px solid rgba(255,255,255,0.12);
+  backdrop-filter: blur(12px);
+  color: #fff;
+  max-width: 320px;
   animation: estates-reveal-in 300ms ease-out backwards;
 }
+@keyframes estates-reveal-in {
+  from { transform: translateY(8px) scale(0.96); opacity: 0; }
+}
 .estates-reveal-icon {
-  flex: none;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   border-radius: 8px;
-  background: linear-gradient(180deg, var(--est-gold), var(--est-gold-deep));
-  color: #241b05;
+  background: linear-gradient(180deg, #60a5fa, #3b82f6);
   display: grid;
   place-items: center;
-  font-size: 14px;
-  box-shadow: 0 2px 6px rgba(236, 201, 109, 0.4);
+  font-size: 16px;
+  flex: none;
 }
-.estates-reveal-body { display: flex; flex-direction: column; gap: 2px; }
-.estates-reveal-body b { color: var(--est-gold-deep); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
-@keyframes estates-reveal-in {
-  from { transform: translateY(-8px) scale(0.97); opacity: 0; }
+.estates-reveal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  min-width: 0;
 }
-
-/* Status */
+.estates-reveal-body b {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(255,255,255,0.8);
+}
+.estates-reveal-body span {
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  line-height: 1.3;
+}
 .estates-status-wrap {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: 100%;
   align-items: center;
 }
 .estates-status {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(255,255,255,0.9);
+  text-align: center;
   margin: 0;
-  font-size: clamp(13px, 2.2cqw, 16px);
-  font-weight: 700;
-  color: var(--est-ink);
-  line-height: 1.3;
-  text-shadow: 0 1px 8px rgba(0,0,0,0.5);
-  max-width: 42ch;
+  line-height: 1.4;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.3);
 }
 .estates-headlines {
   list-style: none;
   margin: 0;
-  padding: 8px 12px;
-  border-radius: 12px;
-  background: rgba(0,0,0,0.32);
-  border: 1px solid rgba(255,255,255,0.06);
-  backdrop-filter: blur(8px);
-  font-size: 11px;
-  color: var(--est-mist);
+  padding: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-width: 100%;
-  width: fit-content;
+  max-width: 300px;
 }
 .estates-headlines li {
   display: flex;
   gap: 6px;
-  align-items: baseline;
+  font-size: 11px;
+  color: rgba(255,255,255,0.7);
   line-height: 1.3;
+  text-align: left;
 }
 .estates-headline-icon { flex: none; }
 
-/* Shelf */
+/* Shelf — bottom pill action bar like reference */
 .estates-shelf {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: linear-gradient(180deg, #1a2340 0%, #151e32 100%);
+  border-top: 1px solid rgba(255,255,255,0.06);
+  position: relative;
+  z-index: 2;
+}
+.estates-shelf-left {
+  display: flex;
+  align-items: center;
   gap: 10px;
-  padding: 12px;
-  border-radius: 18px;
-  background: linear-gradient(180deg, rgba(255,255,255,0.07), rgba(0,0,0,0.18));
-  border: 1px solid rgba(255,255,255,0.08);
-  backdrop-filter: blur(16px);
+  min-width: 0;
+}
+.estates-shelf-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #fde68a, #eab308);
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  border: 2px solid rgba(255,255,255,0.12);
+  flex: none;
+}
+.estates-shelf-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.estates-shelf-turn b {
+  font-size: 13px;
+  font-weight: 800;
+  color: #fff;
+  line-height: 1.1;
+}
+.estates-shelf-turn small {
+  font-size: 11px;
+  color: var(--est-mist);
+  line-height: 1.2;
 }
 .estates-shelf-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
   align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
 }
 .estates-btn {
-  appearance: none;
-  border-radius: 14px;
-  padding: 10px 18px;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-  min-height: 44px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  transition:
-    transform 120ms cubic-bezier(0.2, 1.2, 0.3, 1),
-    box-shadow 140ms ease,
-    background 140ms ease,
-    border-color 140ms ease;
-  border: 1px solid transparent;
+  gap: 6px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.08);
+  background: linear-gradient(180deg, rgba(255,255,255,0.08), rgba(255,255,255,0.02));
+  color: var(--est-ink);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 140ms ease;
   white-space: nowrap;
+  min-height: 40px;
+  backdrop-filter: blur(8px);
 }
-.estates-btn:not(:disabled):active { transform: translateY(1px) scale(0.98); }
-.estates-btn:disabled { opacity: 0.42; cursor: default; }
-.estates-btn-primary {
-  background: linear-gradient(180deg, #f8e6a8 0%, var(--est-gold) 45%, var(--est-gold-deep) 100%);
-  color: #2b1f05;
-  border-color: rgba(255,255,255,0.5);
-  box-shadow:
-    0 6px 18px -6px rgba(236, 201, 109, 0.55),
-    0 1px 2px rgba(0,0,0,0.2),
-    inset 0 1px 0 rgba(255,255,255,0.7);
-}
-.estates-btn-primary:not(:disabled):hover {
-  background: linear-gradient(180deg, #fbefc0 0%, #f0d27a 45%, #d4ae52 100%);
-  box-shadow:
-    0 10px 24px -6px rgba(236, 201, 109, 0.65),
-    0 2px 4px rgba(0,0,0,0.2),
-    inset 0 1px 0 rgba(255,255,255,0.8);
+.estates-btn:hover {
   transform: translateY(-1px);
+  border-color: rgba(255,255,255,0.15);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+}
+.estates-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+.estates-btn-primary {
+  background: linear-gradient(180deg, #22c55e 0%, #16a34a 100%);
+  border-color: rgba(34, 197, 94, 0.4);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(34, 197, 94, 0.25), inset 0 1px 0 rgba(255,255,255,0.2);
+}
+.estates-btn-primary:hover {
+  background: linear-gradient(180deg, #4ade80 0%, #22c55e 100%);
+  box-shadow: 0 4px 16px rgba(34, 197, 94, 0.35), inset 0 1px 0 rgba(255,255,255,0.2);
+}
+.estates-btn-roll {
+  padding: 12px 24px;
+  font-size: 14px;
+  font-weight: 800;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #22c55e 0%, #15803d 100%);
+  box-shadow: 0 4px 16px rgba(34, 197, 94, 0.35), inset 0 1px 0 rgba(255,255,255,0.25);
 }
 .estates-btn-gold {
-  background: linear-gradient(180deg, rgba(236,201,109,0.28), rgba(236,201,109,0.14));
-  border-color: rgba(236,201,109,0.45);
-  color: var(--est-gold);
+  background: linear-gradient(180deg, #fde68a 0%, #eab308 100%);
+  color: #1a1a1a;
+  border-color: rgba(234, 179, 8, 0.4);
 }
 .estates-btn-ghost {
   background: rgba(255,255,255,0.06);
-  border-color: rgba(255,255,255,0.12);
-  color: var(--est-mist);
+  border-color: rgba(255,255,255,0.08);
 }
-.estates-btn-ghost:not(:disabled):hover {
+.estates-btn-ghost:hover {
   background: rgba(255,255,255,0.1);
-  color: var(--est-ink);
-  border-color: rgba(255,255,255,0.18);
 }
 .estates-btn-lit {
-  color: var(--est-ink);
-  border-color: var(--est-gold);
-  background: rgba(236, 201, 109, 0.12);
-}
-.estates-btn-step {
-  min-width: 48px;
-  padding: 8px 12px;
-  min-height: 40px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 800;
+  background: rgba(59, 130, 246, 0.15);
+  border-color: rgba(59, 130, 246, 0.3);
+  color: #93c5fd;
 }
 .estates-btn-icon { font-size: 16px; }
-.estates-shelf-tools {
-  margin-left: auto;
-  display: inline-flex;
-  gap: 8px;
-  flex-wrap: wrap;
+.estates-btn-step {
+  padding: 6px 10px;
+  min-height: 32px;
+  font-size: 12px;
+  border-radius: 8px;
 }
-.estates-bidbar {
-  display: inline-flex;
-  flex-wrap: wrap;
+.estates-btn-end {
+  background: rgba(255,255,255,0.06);
+}
+.estates-shelf-tools {
+  display: flex;
   gap: 8px;
   align-items: center;
-  justify-content: center;
 }
 .estates-debt-banner {
   display: flex;
-  gap: 10px;
-  align-items: center;
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: linear-gradient(180deg, rgba(224, 80, 80, 0.16), rgba(224, 80, 80, 0.08));
-  border: 1px solid rgba(224, 80, 80, 0.32);
-  color: #ffd1d1;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-.estates-debt-icon { font-size: 18px; flex: none; }
-
-/* Player rail — luxury cards */
-.estates-rail {
-  display: flex;
-  gap: 10px;
-  overflow-x: auto;
-  padding: 4px 2px 8px;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(236,201,109,0.2) transparent;
-}
-.estates-seat {
-  flex: 1 0 148px;
-  min-width: 148px;
-  max-width: 200px;
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  padding: 12px;
-  border-radius: 16px;
-  background: linear-gradient(180deg, rgba(255,255,255,0.08), rgba(255,255,255,0.03));
-  border: 1px solid rgba(255,255,255,0.08);
-  border-top: 3px solid var(--seat, #888);
-  backdrop-filter: blur(12px);
-  transition:
-    transform 160ms ease,
-    box-shadow 160ms ease,
-    border-color 160ms ease,
-    background 160ms ease;
-}
-.estates-seat:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 24px -8px rgba(0,0,0,0.4);
-}
-.estates-seat-active {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--seat, #888) 18%, rgba(255,255,255,0.08)), color-mix(in srgb, var(--seat, #888) 8%, rgba(255,255,255,0.03)));
-  border-color: color-mix(in srgb, var(--seat, #888) 55%, rgba(255,255,255,0.12));
-  border-top-color: var(--seat, #888);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--seat, #888) 30%, transparent),
-    0 8px 24px -8px rgba(0,0,0,0.4),
-    0 0 20px -6px color-mix(in srgb, var(--seat, #888) 35%, transparent);
-  transform: translateY(-1px);
-}
-.estates-seat-out {
-  opacity: 0.45;
-  filter: saturate(0.4) brightness(0.9);
-}
-.estates-seat-avatar {
-  position: relative;
-  width: 44px;
-  height: 44px;
-  border-radius: 14px;
-  display: grid;
-  place-items: center;
-  font-size: 22px;
-  flex: none;
-  border: 2px solid rgba(255,255,255,0.9);
-  box-shadow: 0 3px 10px rgba(0,0,0,0.35);
-}
-.estates-seat-active-dot {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #22c55e;
-  border: 2px solid #fff;
-  box-shadow: 0 0 8px rgba(34, 197, 94, 0.6);
-}
-.estates-seat-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.estates-seat-name {
-  font-size: 13px;
-  font-weight: 800;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--est-ink);
-}
-.estates-seat-jail { font-size: 11px; }
-.estates-seat-turn-badge {
-  font-size: 8px;
-  font-weight: 900;
-  letter-spacing: 0.08em;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: var(--est-gold);
-  color: #2b1f05;
-  margin-left: 2px;
-}
-.estates-seat-fig {
-  font-size: 15px;
-  font-weight: 900;
-  color: var(--est-gold);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
-}
-.estates-seat-meta {
-  display: flex;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--est-mist);
-  flex-wrap: wrap;
-}
-.estates-seat-meta-deeds { font-weight: 600; }
-.estates-seat-meta-keys { color: var(--est-gold); }
-.estates-seat-meta-jail { color: #ff9a9a; font-size: 10px; }
-
-/* Legacy .estates-seat-mascot for test compat — hidden but present */
-.estates-seat-mascot { display: none; }
-
-/* Drawers */
-.estates-hall,
-.estates-log {
-  border-radius: 18px;
-  border: 1px solid rgba(255,255,255,0.1);
-  background: linear-gradient(180deg, var(--est-panel) 0%, var(--est-panel-2) 100%);
-  backdrop-filter: blur(20px);
-  box-shadow:
-    0 16px 40px -12px rgba(0,0,0,0.5),
-    inset 0 1px 0 rgba(255,255,255,0.06);
-  padding: 14px;
-  max-height: 360px;
-  overflow-y: auto;
-  animation: estates-reveal-in 200ms ease-out backwards;
-}
-.estates-hall { display: flex; flex-direction: column; gap: 14px; }
-.estates-hall-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding-bottom: 8px;
-  border-bottom: 1px solid rgba(255,255,255,0.08);
-}
-.estates-hall-head b { font-size: 15px; color: var(--est-ink); }
-.estates-hall-hint { font-size: 12px; color: var(--est-mist); font-variant-numeric: tabular-nums; }
-.estates-hall-empty { margin: 0; font-size: 13px; color: var(--est-mist); text-align: center; padding: 20px; }
-.estates-hall-group { display: flex; flex-direction: column; gap: 6px; }
-.estates-hall-group-name {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--est-mist);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 800;
-}
-.estates-hall-group-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  display: inline-block;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.2);
-}
-.estates-hall-group-name small {
-  margin-left: auto;
-  font-size: 10px;
-  background: rgba(255,255,255,0.08);
-  padding: 2px 8px;
-  border-radius: 999px;
-  letter-spacing: 0;
-  text-transform: none;
-}
-.estates-hall-deed {
-  display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   border-radius: 12px;
-  background: rgba(255,255,255,0.05);
-  border: 1px solid rgba(255,255,255,0.06);
-  transition: background 120ms ease;
-}
-.estates-hall-deed:hover { background: rgba(255,255,255,0.08); }
-.estates-hall-band {
-  width: 4px;
-  align-self: stretch;
-  border-radius: 2px;
-  flex: none;
-  min-height: 32px;
-}
-.estates-hall-name {
-  flex: 1;
-  min-width: 0;
+  background: linear-gradient(180deg, rgba(239,68,68,0.15), rgba(239,68,68,0.08));
+  border: 1px solid rgba(239,68,68,0.25);
+  color: #fecaca;
   font-size: 13px;
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--est-ink);
+  margin-top: 8px;
+  width: 100%;
 }
-.estates-hall-name em { font-style: normal; color: var(--est-gold); font-weight: 700; }
-.estates-hall-lien { color: #ff8a8a; font-weight: 600; }
-.estates-hall-verbs { display: inline-flex; gap: 6px; flex-wrap: wrap; }
-.estates-mini {
-  appearance: none;
-  border-radius: 10px;
-  padding: 6px 10px;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  min-height: 32px;
-  border: 1px solid rgba(255,255,255,0.12);
-  background: rgba(255,255,255,0.06);
-  color: var(--est-ink);
-  transition: all 120ms ease;
-}
-.estates-mini:not(:disabled):hover {
-  background: rgba(255,255,255,0.12);
-  transform: translateY(-1px);
-}
-.estates-mini:disabled { opacity: 0.35; cursor: default; }
-.estates-hall-picked { margin: 0; font-size: 11px; color: var(--est-mist); text-align: center; font-style: italic; }
-.estates-log-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  padding-bottom: 10px;
-  border-bottom: 1px solid rgba(255,255,255,0.08);
-  margin-bottom: 8px;
-}
-.estates-log-header b { font-size: 14px; }
-.estates-log-header span { font-size: 11px; color: var(--est-mist); }
-.estates-log ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.estates-log li {
-  display: flex;
-  gap: 10px;
-  font-size: 13px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  transition: background 120ms ease;
-}
-.estates-log li:hover { background: rgba(255,255,255,0.04); }
-.estates-log li i { flex: none; font-style: normal; width: 20px; text-align: center; font-size: 13px; }
-.estates-log li span { color: var(--est-mist); line-height: 1.35; }
+.estates-debt-icon { font-size: 16px; flex: none; }
 
-/* Inspector */
+/* Right inspector — like reference Park Place panel */
 .estates-inspector {
-  position: sticky;
-  bottom: 8px;
   display: flex;
-  justify-content: center;
-  z-index: 5;
-  padding: 0 8px;
+  flex-direction: column;
+  gap: 12px;
 }
 .estates-inspector-card {
   position: relative;
-  width: min(100%, 420px);
-  filter: drop-shadow(0 16px 32px rgba(0,0,0,0.45));
-}
-.estates-inspector-x {
-  appearance: none;
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  border: 0;
-  background: rgba(0,0,0,0.4);
-  backdrop-filter: blur(8px);
-  color: #fff;
-  font: inherit;
-  font-size: 14px;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  z-index: 2;
-  transition: background 120ms ease;
-}
-.estates-inspector-x:hover { background: rgba(0,0,0,0.6); }
-.estates-inspector-verbs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px dashed rgba(255,255,255,0.12);
-  margin-top: 10px;
-}
-
-/* Street card — premium */
-.estates-streetcard {
-  position: relative;
-  border-radius: 18px;
-  overflow: hidden;
-  background: linear-gradient(180deg, #fffef8 0%, #fbf3e3 100%);
-  border: 1px solid rgba(43, 36, 23, 0.12);
-  border-left-width: 6px;
-  border-left-color: var(--chip, #888);
-  padding: 16px;
-  color: #2b2417;
+  background: linear-gradient(180deg, #1e2a4a 0%, #151e32 100%);
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 16px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  box-shadow:
-    0 8px 24px -8px rgba(0,0,0,0.25),
-    0 2px 8px -2px rgba(0,0,0,0.15);
+  gap: 12px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.05);
+}
+.estates-inspector-header {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.estates-inspector-img {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  font-size: 24px;
+  font-weight: 900;
+  color: #fff;
+  flex: none;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.2), inset 0 1px 0 rgba(255,255,255,0.2);
+  border: 1px solid rgba(255,255,255,0.12);
+}
+.estates-inspector-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.estates-inspector-title b {
+  font-size: 16px;
+  font-weight: 800;
+  color: #fff;
+  line-height: 1.2;
+}
+.estates-inspector-title small {
+  font-size: 12px;
+  color: var(--est-mist);
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.estates-inspector-x {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255,255,255,0.08);
+  background: rgba(255,255,255,0.06);
+  color: var(--est-mist);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  font-size: 12px;
+  flex: none;
+  transition: all 120ms ease;
+}
+.estates-inspector-x:hover {
+  background: rgba(255,255,255,0.1);
+  color: #fff;
+}
+.estates-streetcard {
+  position: relative;
+  background: rgba(0,0,0,0.2);
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
 }
 .estates-streetcard-band {
   position: absolute;
   inset: 0 auto 0 0;
-  width: 6px;
-  opacity: 1;
+  width: 4px;
+  opacity: 0.9;
 }
 .estates-streetcard-title {
-  font-size: 18px;
-  font-weight: 900;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
-  color: #1a160f;
+  font-size: 14px;
+  font-weight: 800;
+  color: #fff;
+  padding-left: 12px;
 }
 .estates-streetcard-ladder {
   list-style: none;
@@ -6077,383 +6192,418 @@ body .music-root .now-playing-ring {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  background: rgba(43, 36, 23, 0.04);
-  border-radius: 10px;
-  padding: 10px;
+  gap: 6px;
 }
 .estates-streetcard-ladder li {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255,255,255,0.03);
+  border: 1px solid transparent;
   font-size: 12px;
-  padding: 4px 6px;
-  border-radius: 6px;
-  color: rgba(43, 36, 23, 0.7);
-  transition: background 120ms ease;
 }
-.estates-streetcard-ladder-active {
-  background: rgba(236, 201, 109, 0.22) !important;
-  color: #2b2417 !important;
-  font-weight: 700;
+.estates-streetcard-ladder li.estates-streetcard-ladder-active {
+  background: rgba(59, 130, 246, 0.12);
+  border-color: rgba(59, 130, 246, 0.25);
+  color: #93c5fd;
+}
+.estates-streetcard-ladder li i {
+  font-style: normal;
+  color: var(--est-mist);
+  font-size: 11px;
 }
 .estates-streetcard-ladder li b {
-  color: #1a160f;
+  color: #fff;
   font-variant-numeric: tabular-nums;
-  font-weight: 800;
+  font-weight: 700;
 }
 .estates-streetcard-note {
   margin: 0;
-  font-size: 12px;
-  color: rgba(43, 36, 23, 0.65);
-  line-height: 1.4;
-  background: rgba(43, 36, 23, 0.04);
-  padding: 8px 10px;
-  border-radius: 8px;
-}
-.estates-streetcard-price {
-  margin: 0;
-  font-size: 13px;
-  color: rgba(43, 36, 23, 0.7);
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-}
-.estates-streetcard-price b { color: #1a160f; font-size: 15px; }
-.estates-streetcard-deed {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(43, 36, 23, 0.06);
-  color: rgba(43, 36, 23, 0.8);
-}
-
-/* Overlays */
-.estates-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(6, 10, 8, 0.72);
-  backdrop-filter: blur(16px) saturate(1.2);
-  animation: estates-overlay-fade 180ms ease-out backwards;
-}
-@keyframes estates-overlay-fade {
-  from { opacity: 0; backdrop-filter: blur(0px); }
-}
-.estates-overlay-card {
-  width: min(100%, 440px);
-  max-height: 92%;
-  overflow-y: auto;
-  border-radius: 22px;
-  border: 1px solid rgba(236, 201, 109, 0.28);
-  background:
-    radial-gradient(120% 80% at 50% 0%, rgba(236, 201, 109, 0.1), transparent 60%),
-    linear-gradient(180deg, rgba(28, 42, 34, 0.98), rgba(18, 28, 22, 0.98));
-  box-shadow:
-    0 24px 64px -16px rgba(0,0,0,0.7),
-    0 0 0 1px rgba(255,255,255,0.06) inset,
-    0 1px 0 rgba(255,255,255,0.08) inset;
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  animation: estates-card-pop 240ms cubic-bezier(0.2, 1.3, 0.4, 1) backwards;
-}
-@keyframes estates-card-pop {
-  from { transform: translateY(16px) scale(0.96); opacity: 0; }
-}
-.estates-overlay-card-trade { width: min(100%, 600px); }
-.estates-overlay-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--est-gold);
-}
-.estates-overlay-kicker span { font-size: 16px; }
-
-.estates-auction-cry {
-  margin: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 12px 16px;
-  border-radius: 14px;
-  background: linear-gradient(180deg, rgba(236, 201, 109, 0.16), rgba(236, 201, 109, 0.08));
-  border: 1px solid rgba(236, 201, 109, 0.24);
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--est-gold);
-}
-.estates-gavel {
-  display: inline-block;
-  font-size: 20px;
-  transform-origin: 78% 78%;
-  animation: estates-gavel-swing 420ms cubic-bezier(0.3, 1.45, 0.5, 1) backwards;
-}
-@keyframes estates-gavel-swing {
-  from { transform: rotate(-38deg) translateY(-8px) scale(1.3); opacity: 0.4; }
-}
-.estates-auction-hands {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  justify-content: center;
-}
-.estates-auction-paddle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 600;
-  background: color-mix(in srgb, var(--seat, #888) 14%, rgba(255,255,255,0.06));
-  border: 1.5px solid color-mix(in srgb, var(--seat, #888) 40%, transparent);
-  color: var(--est-ink);
-  transition: all 160ms ease;
-}
-.estates-auction-paddle i { font-style: normal; font-size: 16px; }
-.estates-auction-paddle b { color: var(--est-gold); font-variant-numeric: tabular-nums; margin-left: 4px; }
-.estates-auction-paddle-up {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--seat, #888) 70%, transparent), 0 4px 12px rgba(0,0,0,0.2);
-  transform: translateY(-2px) scale(1.05);
-  background: color-mix(in srgb, var(--seat, #888) 22%, rgba(255,255,255,0.1));
-}
-.estates-auction-paddle-top {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--seat, #888) 28%, rgba(255,255,255,0.12)), color-mix(in srgb, var(--seat, #888) 16%, rgba(255,255,255,0.06)));
-  border-color: var(--seat, #888);
-}
-.estates-auction-watch {
-  margin: 0;
-  font-size: 13px;
+  font-size: 11px;
   color: var(--est-mist);
-  text-align: center;
-  font-style: italic;
-  padding: 8px;
+  line-height: 1.4;
+}
+.estates-streetcard-price, .estates-streetcard-deed {
+  margin: 0;
+  font-size: 12px;
+  color: var(--est-mist);
+}
+.estates-streetcard-price b, .estates-streetcard-deed {
+  color: #fff;
+  font-weight: 600;
 }
 
-/* Trade terms */
-.estates-terms {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  gap: 12px;
-  align-items: start;
+/* Rent ladder like reference */
+.estates-streetcard-ladder-wrap, .estates-rent-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
 }
-.estates-terms-side {
+.estates-rent-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+  font-size: 12px;
+}
+.estates-rent-row:last-child { border-bottom: 0; }
+.estates-rent-row span { color: var(--est-mist); }
+.estates-rent-row b { color: #fff; font-weight: 700; font-variant-numeric: tabular-nums; }
+.estates-rent-mortgage { margin-top: 8px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); }
+.estates-btn-build {
+  width: 100%;
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+  border-color: rgba(59, 130, 246, 0.4);
+  color: #fff;
+  font-weight: 800;
+  padding: 12px;
+  border-radius: 12px;
+  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.25), inset 0 1px 0 rgba(255,255,255,0.2);
+}
+.estates-btn-build:hover {
+  background: linear-gradient(180deg, #60a5fa 0%, #3b82f6 100%);
+  box-shadow: 0 6px 16px rgba(59, 130, 246, 0.35), inset 0 1px 0 rgba(255,255,255,0.2);
+}
+
+/* Game Info panel like reference */
+.estates-gameinfo {
+  background: linear-gradient(180deg, #1e2a4a 0%, #151e32 100%);
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.estates-gameinfo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  background: rgba(255,255,255,0.03);
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+  cursor: pointer;
+}
+.estates-gameinfo-head span { color: var(--est-mist); font-size: 12px; }
+.estates-gameinfo-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  font-size: 12px;
+  border-bottom: 1px solid rgba(255,255,255,0.04);
+}
+.estates-gameinfo-row:last-child { border-bottom: 0; }
+.estates-gameinfo-row span { color: var(--est-mist); }
+.estates-gameinfo-row b { color: #fff; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* Cards left preview like reference */
+.estates-cardsleft {
+  background: linear-gradient(180deg, #1e2a4a 0%, #151e32 100%);
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 12px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px;
-  border-radius: 14px;
-  background: rgba(255,255,255,0.04);
-  border: 1px solid rgba(255,255,255,0.06);
 }
-.estates-terms-side > b {
-  font-size: 13px;
+.estates-cardsleft-head {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.3;
+}
+.estates-cardsleft-head small {
+  font-size: 11px;
+  color: var(--est-mist);
+  font-weight: 500;
+}
+.estates-cardsleft-preview {
   display: flex;
-  align-items: center;
   gap: 8px;
-  color: var(--est-ink);
 }
-.estates-terms-side > b i { font-style: normal; font-size: 16px; }
-.estates-terms-side > b small { color: var(--est-faint); font-weight: 500; font-size: 11px; margin-left: auto; }
-.estates-terms-bits { display: flex; flex-wrap: wrap; gap: 6px; }
-.estates-terms-mid {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: rgba(236, 201, 109, 0.14);
-  border: 1px solid rgba(236, 201, 109, 0.24);
-  color: var(--est-gold);
-  font-size: 18px;
-  align-self: center;
+.est-card-mini {
+  width: 44px;
+  height: 60px;
+  border-radius: 6px;
+  border: 2px solid #fff;
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  font-weight: 900;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+  transform: rotate(-4deg);
 }
-.estates-trade-answers { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
-.estates-trade-head {
+.est-card-mini.est-card-orange {
+  background: linear-gradient(180deg, #fb923c, #f97316);
+  color: #fff;
+  transform: rotate(-6deg);
+}
+.est-card-mini.est-card-blue {
+  background: linear-gradient(180deg, #60a5fa, #3b82f6);
+  color: #fff;
+  transform: rotate(6deg);
+}
+
+/* Inspector verbs */
+.estates-inspector-verbs {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 12px;
-  border-bottom: 1px solid rgba(255,255,255,0.08);
-  position: relative;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255,255,255,0.06);
 }
-.estates-trade-who { display: inline-flex; flex-wrap: wrap; gap: 6px; }
-.estates-chip {
-  appearance: none;
-  border-radius: 12px;
-  padding: 8px 12px;
-  font: inherit;
+.estates-mini {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255,255,255,0.08);
+  background: rgba(255,255,255,0.06);
+  color: var(--est-ink);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  min-height: 36px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 1.5px solid rgba(255,255,255,0.12);
-  border-left: 4px solid var(--chip, #888);
-  background: rgba(255,255,255,0.05);
-  color: var(--est-ink);
-  transition: all 140ms ease;
+  transition: all 120ms ease;
 }
-.estates-chip:hover { background: rgba(255,255,255,0.08); transform: translateY(-1px); }
-.estates-chip-on {
-  background: color-mix(in srgb, var(--chip, #888) 22%, rgba(255,255,255,0.08));
-  border-color: var(--chip, #888);
-  box-shadow: 0 0 0 1px var(--chip, #888), 0 4px 12px -4px color-mix(in srgb, var(--chip, #888) 40%, transparent);
-  color: var(--est-ink);
-}
-.estates-trade-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-@media (max-width: 560px) { .estates-trade-cols { grid-template-columns: 1fr; } .estates-terms { grid-template-columns: 1fr; } .estates-terms-mid { transform: rotate(90deg); } }
-.estates-trade-col {
-  border-radius: 16px;
+.estates-mini:hover { background: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.15); }
+.estates-mini:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Hall / Log — drawers */
+.estates-hall, .estates-log {
+  background: linear-gradient(180deg, #1e2a4a 0%, #151e32 100%);
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 12px;
   padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  background: rgba(255,255,255,0.03);
-  border: 1px dashed rgba(255,255,255,0.12);
+  max-height: 400px;
+  overflow-y: auto;
+  animation: estates-reveal-in 200ms ease-out backwards;
 }
-.estates-trade-col[data-dir="give"] { border-style: solid; border-color: rgba(88, 201, 139, 0.24); background: rgba(88, 201, 139, 0.06); }
-.estates-trade-col[data-dir="take"] { border-style: solid; border-color: rgba(94, 168, 255, 0.24); background: rgba(94, 168, 255, 0.06); }
-.estates-trade-col-name { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--est-gold); }
-.estates-trade-row { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
-.estates-trade-deeds { display: flex; flex-wrap: wrap; gap: 6px; max-height: 120px; overflow-y: auto; padding: 2px; }
-.estates-trade-none { font-size: 12px; color: var(--est-mist); font-style: italic; padding: 8px; }
-.estates-trade-foot { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); }
-.estates-trade-terms { font-size: 12px; color: var(--est-mist); flex: 1; min-width: 200px; }
+.estates-hall-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+}
+.estates-hall-head b { font-size: 14px; font-weight: 800; color: #fff; }
+.estates-hall-hint { font-size: 11px; color: var(--est-mist); }
+.estates-hall-empty { font-size: 12px; color: var(--est-mist); margin: 0; text-align: center; padding: 20px; }
+.estates-hall-group { display: flex; flex-direction: column; gap: 8px; }
+.estates-hall-group-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #fff;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.estates-hall-group-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.estates-hall-group-name small { font-size: 10px; color: var(--est-mist); font-weight: 600; margin-left: auto; }
+.estates-hall-deed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0,0,0,0.2);
+  border: 1px solid rgba(255,255,255,0.04);
+}
+.estates-hall-band { width: 3px; align-self: stretch; border-radius: 2px; flex: none; }
+.estates-hall-name { font-size: 12px; font-weight: 600; color: #fff; flex: 1; min-width: 0; }
+.estates-hall-name em { font-style: normal; font-weight: 700; color: var(--est-mist); font-size: 11px; }
+.estates-hall-lien { color: #f87171 !important; }
+.estates-hall-verbs { display: flex; gap: 4px; flex-wrap: wrap; }
+.estates-hall-picked { font-size: 11px; color: var(--est-mist); margin: 0; text-align: center; padding: 8px; background: rgba(255,255,255,0.03); border-radius: 8px; }
+.estates-log-header { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 700; color: #fff; padding-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,0.06); }
+.estates-log-header span { font-size: 11px; color: var(--est-mist); font-weight: 500; }
+.estates-log ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.estates-log li { display: flex; gap: 8px; font-size: 12px; color: var(--est-ink); line-height: 1.4; padding: 6px 8px; border-radius: 8px; background: rgba(0,0,0,0.15); }
+.estates-log li i { flex: none; font-style: normal; width: 1.3em; text-align: center; }
+.estates-log li span { color: var(--est-mist); }
+
+/* Overlays — auction, trade */
+.estates-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(5, 10, 20, 0.75);
+  backdrop-filter: blur(12px);
+  animation: estates-overlay-fade 180ms ease-out backwards;
+}
+@keyframes estates-overlay-fade {
+  from { opacity: 0; }
+}
+.estates-overlay-card {
+  position: relative;
+  width: min(100%, 480px);
+  background: linear-gradient(180deg, #1e2a4a 0%, #151e32 100%);
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 20px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-shadow: 0 24px 48px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.08);
+  animation: estates-card-pop 240ms cubic-bezier(0.2, 1.3, 0.4, 1) backwards;
+}
+@keyframes estates-card-pop {
+  from { transform: translateY(12px) scale(0.96); opacity: 0; }
+}
+.estates-overlay-card-trade { width: min(100%, 640px); }
+.estates-overlay-kicker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 800;
+  color: #fff;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.estates-auction-cry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #fff;
+  text-align: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(0,0,0,0.2);
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.06);
+}
+.estates-gavel {
+  font-size: 20px;
+  display: inline-block;
+  animation: estates-gavel-swing 420ms cubic-bezier(0.3, 1.45, 0.5, 1) backwards;
+}
+@keyframes estates-gavel-swing {
+  0% { transform: rotate(-24deg) scale(0.7); }
+  100% { transform: rotate(0) scale(1); }
+}
+.estates-auction-hands { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.estates-auction-paddle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: rgba(255,255,255,0.06);
+  border: 1px solid rgba(255,255,255,0.08);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--est-ink);
+  transition: all 140ms ease;
+}
+.estates-auction-paddle i { font-style: normal; font-size: 14px; }
+.estates-auction-paddle b { color: #fde68a; font-variant-numeric: tabular-nums; margin-left: 4px; }
+.estates-auction-paddle-up { box-shadow: 0 0 0 2px color-mix(in srgb, var(--seat, #888) 65%, transparent); transform: translateY(-2px); background: rgba(255,255,255,0.1); }
+.estates-auction-top, .estates-auction-watch { margin: 0; font-size: 13px; color: var(--est-mist); text-align: center; }
+.estates-bidbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; }
+.estates-terms { display: flex; gap: 12px; align-items: flex-start; }
+.estates-terms-side { display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.estates-terms-side > b { font-size: 13px; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; color: #fff; }
+.estates-terms-side > b small { color: var(--est-faint); font-weight: 500; font-size: 11px; }
+.estates-terms-bits { display: flex; flex-wrap: wrap; gap: 6px; }
+.estates-terms-mid { display: flex; align-items: center; color: var(--est-gold); font-size: 18px; padding-top: 20px; }
+.estates-trade-answers { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.estates-trade-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; justify-content: space-between; position: relative; }
+.estates-trade-who { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.estates-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--chip, #888) 40%, transparent);
+  background: color-mix(in srgb, var(--chip, #888) 18%, rgba(255,255,255,0.04));
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+.estates-chip-on { background: color-mix(in srgb, var(--chip, #888) 28%, rgba(255,255,255,0.08)); border-color: color-mix(in srgb, var(--chip, #888) 65%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--chip, #888) 30%, transparent); }
+.estates-trade-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 640px) { .estates-trade-cols { grid-template-columns: 1fr; } }
+.estates-trade-col { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 12px; background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.06); }
+.estates-trade-col-name { font-size: 12px; color: var(--est-gold); font-weight: 700; }
+.estates-trade-row { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; flex-wrap: wrap; font-variant-numeric: tabular-nums; color: #fff; }
+.estates-trade-deeds { display: flex; flex-wrap: wrap; gap: 6px; max-height: 96px; overflow-y: auto; }
+.estates-trade-none { font-size: 11px; color: var(--est-mist); }
+.estates-trade-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06); }
+.estates-trade-terms { font-size: 12px; color: var(--est-mist); flex: 1; min-width: 0; }
 .estates-trade-foresight { display: flex; flex-wrap: wrap; gap: 6px; }
 .estates-foresight-badge {
   font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  padding: 4px 10px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  border: 1px solid var(--chip, #888);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--chip, #888) 18%, rgba(255,255,255,0.06));
-  border: 1px solid color-mix(in srgb, var(--chip, #888) 40%, transparent);
-  color: var(--est-ink);
+  padding: 3px 8px;
+  background: color-mix(in srgb, var(--chip, #888) 22%, transparent);
+  color: #fff;
 }
-.estates-terms-purse, .estates-trade-purse { font-size: 11px; color: var(--est-mist); font-variant-numeric: tabular-nums; }
-.estates-trade-purse { margin-top: auto; }
+.estates-terms-purse, .estates-trade-purse { font-size: 10.5px; color: var(--est-mist); }
 
-/* Result — luxury */
+/* Result — podium with confetti */
 .estates-result {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: radial-gradient(100% 100% at 50% 50%, rgba(10, 20, 16, 0.88), rgba(4, 10, 8, 0.92));
-  backdrop-filter: blur(20px) saturate(1.2);
-  border-radius: 28px;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  min-height: 320px;
 }
 .estates-result-card {
   position: relative;
-  width: min(100%, 440px);
-  border-radius: 24px;
-  border: 1.5px solid rgba(236, 201, 109, 0.4);
-  background:
-    radial-gradient(120% 80% at 50% 0%, rgba(236, 201, 109, 0.16), transparent 60%),
-    linear-gradient(180deg, #1e352b 0%, #15251e 100%);
-  box-shadow:
-    0 24px 64px -16px rgba(0,0,0,0.7),
-    0 0 40px -12px rgba(236, 201, 109, 0.2),
-    inset 0 1px 0 rgba(255,255,255,0.1);
-  padding: 28px 20px 20px;
+  width: min(100%, 480px);
+  background: linear-gradient(180deg, #1e2a4a 0%, #151e32 100%);
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 20px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 16px;
   text-align: center;
+  box-shadow: 0 24px 48px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.08);
   overflow: hidden;
   animation: estates-card-pop 300ms cubic-bezier(0.2, 1.35, 0.4, 1) backwards;
 }
-.estates-result-medal {
-  width: 72px;
-  height: 72px;
-  border-radius: 20px;
-  display: grid;
-  place-items: center;
-  font-size: 36px;
-  background:
-    radial-gradient(circle at 30% 20%, rgba(255,255,255,0.25), transparent 50%),
-    linear-gradient(180deg, var(--est-gold), var(--est-gold-deep));
-  border: 2px solid rgba(255,255,255,0.6);
-  box-shadow:
-    0 8px 24px -8px rgba(236, 201, 109, 0.6),
-    inset 0 1px 0 rgba(255,255,255,0.6);
-  position: relative;
-  z-index: 1;
-}
-.estates-result-card > b {
-  font-size: 20px;
-  font-weight: 900;
-  line-height: 1.2;
-  color: var(--est-ink);
-  position: relative;
-  z-index: 1;
-}
-.estates-result-row {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-  justify-content: center;
-  position: relative;
-  z-index: 1;
-  width: 100%;
-}
+.estates-result-medal { font-size: 48px; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.3)); }
+.estates-result-card > b { font-size: 20px; font-weight: 900; line-height: 1.2; color: #fff; position: relative; z-index: 1; }
+.estates-result-row { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; position: relative; z-index: 1; width: 100%; }
 .estates-result-row > span {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 10px 14px;
-  border-radius: 14px;
+  padding: 12px 16px;
+  border-radius: 12px;
   background: rgba(255,255,255,0.06);
   border: 1px solid rgba(255,255,255,0.08);
   min-width: 80px;
   flex: 1;
 }
-.estates-result-row > span[data-place="1"] {
-  background: linear-gradient(180deg, rgba(236, 201, 109, 0.18), rgba(236, 201, 109, 0.06));
-  border-color: rgba(236, 201, 109, 0.32);
-}
+.estates-result-row > span[data-place="1"] { background: linear-gradient(180deg, rgba(234,179,8,0.18), rgba(234,179,8,0.06)); border-color: rgba(234,179,8,0.32); }
 .estates-result-row > span > i { font-style: normal; font-size: 16px; }
-.estates-result-row > span > b { font-size: 13px; font-weight: 800; color: var(--est-ink); }
+.estates-result-row > span > b { font-size: 13px; font-weight: 800; color: #fff; }
 .estates-result-row > span > small { font-size: 11px; color: var(--est-mist); font-variant-numeric: tabular-nums; }
-.estates-confetti {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-.estates-confetti b {
-  position: absolute;
-  display: block;
-  border-radius: 2px;
-  opacity: 0.9;
-  animation: estates-confetti-pop 560ms cubic-bezier(0.2, 1.3, 0.4, 1) backwards;
-}
+.estates-confetti { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.estates-confetti b { position: absolute; display: block; border-radius: 2px; opacity: 0.9; animation: estates-confetti-pop 560ms cubic-bezier(0.2, 1.3, 0.4, 1) backwards; }
 @keyframes estates-confetti-pop {
   0% { transform: translateY(-80px) rotate(0deg) scale(0.3); opacity: 0; }
   60% { opacity: 1; }
@@ -6461,15 +6611,15 @@ body .music-root .now-playing-ring {
 }
 
 /* Card size compact */
-.estates-shell-card .estates-tile { border-radius: 6px; }
-.estates-shell-card .estates-tile-band { height: 6px; }
+.estates-shell-card .estates-tile { border-radius: 0; }
+.estates-shell-card .estates-tile-band { height: 8px; }
 .estates-shell-card .estates-tile-name { font-size: clamp(5px, 1.6cqw, 8px); }
 .estates-shell-card .estates-tile-price { display: none; }
 .estates-shell-card .estates-tile-glyph { font-size: clamp(7px, 1.8cqw, 10px); }
 .estates-shell-card .estates-tile-side-left .estates-tile-name,
 .estates-shell-card .estates-tile-side-right .estates-tile-name { writing-mode: horizontal-tb; }
 .estates-shell-card .estates-token { width: 18px; height: 18px; }
-.estates-shell-card .estates-keep { padding: 6px; margin: 2px; border-radius: 12px; }
+.estates-shell-card .estates-keep { padding: 6px; margin: 0; }
 .estates-shell-card .estates-headlines,
 .estates-shell-card .estates-keep-header { display: none; }
 .estates-shell-card .est-cube { --die: clamp(16px, 5cqw, 24px); }
@@ -6479,7 +6629,7 @@ body .music-root .now-playing-ring {
 @media (min-width: 760px) {
   .estates-shell:not(.estates-shell-card) .estates-stage { perspective: 1600px; perspective-origin: 50% 18%; }
   .estates-shell:not(.estates-shell-card) .estates-ring {
-    transform: rotateX(23deg);
+    transform: rotateX(4deg);
     transform-style: preserve-3d;
   }
   .estates-shell:not(.estates-shell-card) .estates-keep { transform: translateZ(8px); }
@@ -6487,17 +6637,31 @@ body .music-root .now-playing-ring {
   .estates-shell:not(.estates-shell-card) .estates-dice { transform: translateZ(36px); }
 }
 
-/* Phones */
+/* Responsive — stack on small screens */
+@media (max-width: 1024px) {
+  .estates-main { grid-template-columns: 1fr; }
+  .estates-left { order: 2; flex-direction: row; overflow-x: auto; padding: 10px; gap: 10px; }
+  .estates-rail { flex-direction: row; overflow-x: auto; }
+  .estates-seat { flex: 0 0 160px; }
+  .estates-chat { display: none; }
+  .estates-right { order: 3; }
+  .estates-stage-wrap { order: 1; }
+  .estates-topbar-tabs { display: none; }
+}
 @media (max-width: 600px) {
-  .estates-shell-inner { padding: 10px; gap: 10px; }
-  .estates-ring { gap: 2px; padding: 4px; border-radius: 14px; }
-  .estates-tile { border-radius: 7px; }
+  .estates-shell-inner { padding: 0; gap: 0; }
+  .estates-ring { gap: 1px; padding: 4px; border-width: 2px; }
+  .estates-tile { border-width: 0.5px; }
   .estates-tile-band { height: 8px; }
-  .estates-shelf { padding: 10px; border-radius: 14px; }
-  .estates-btn { padding: 9px 14px; font-size: 13px; min-height: 40px; }
-  .estates-seat { flex-basis: 132px; min-width: 132px; padding: 10px; }
-  .estates-seat-avatar { width: 36px; height: 36px; font-size: 18px; border-radius: 10px; }
-  .estates-overlay-card { padding: 14px; border-radius: 18px; }
+  .estates-shelf { padding: 10px; flex-direction: column; align-items: stretch; gap: 10px; }
+  .estates-shelf-actions { margin-left: 0; justify-content: stretch; }
+  .estates-btn { flex: 1; min-width: 0; }
+  .estates-seat { flex-basis: 140px; min-width: 140px; padding: 8px 10px; }
+  .estates-seat-avatar { width: 32px; height: 32px; font-size: 16px; }
+  .estates-overlay-card { padding: 14px; border-radius: 16px; }
+  .estates-topbar { padding: 8px 10px; }
+  .estates-topbar-title b { font-size: 13px; }
+  .estates-topbar-title small { font-size: 10px; }
 }
 
 /* Reduced motion — collapses to instant via duration, not display:none */

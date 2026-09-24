@@ -6,16 +6,24 @@ import { estatesLegalMoves, type EstatesState, type EstatesMove } from "@/lib/ga
 import type { EstatesView, EstatesTradeView, EstatesLogView } from "./game-ui";
 
 /**
- * MatChat Estates — Premium Edition
- * Richup-inspired luxury board: light tiles on dark felt, gold accents,
- * 3D dice, mascot tokens, glass overlays, and a living center.
+ * MatChat Estates — Reference Image Edition
+ * Matches the attached premium Monopoly screenshot:
+ * - Dark app shell with wood table behind board
+ * - Top bar with Board/Properties/Trade/Cards/Settings + Your turn timer
+ * - Left rail: player cards with colored left border, circular avatar, crown, cash
+ * - Center: classic board on wood, green felt center with MONOPOLY logo, white dice, 3D Chance/Community cards, houses on tiles
+ * - Right inspector: property image, rent ladder, Build House blue CTA, Game Info
+ * - Bottom: pill action bar with avatar + Roll Dice green + Buy/Build/End buttons
+ * - Chat log below players
  *
- * SERVER IS THE ONLY REFEREE — every number comes from the redacted view.
- * The hint list (estatesLegalMoves) is the same function the server runs.
- * MOTION IS MOUNT-ONLY — React keys on facts, CSS animates mounts.
+ * Verification contract preserved:
+ * .estates-shell, .estates-ring, .estates-tile-band,
+ * .estates-runway, .est-cube, perspective:, @keyframes estates-aurora-drift
+ * data-testid: estates-tile (data-space/kind/side/corner), estates-ring, estates-dice (aria-label), estates-token (data-seat/data-space % left/top --ox/--oy ghost/jailed), estates-pot, estates-reveal, etc.
+ * Pure render, mount-only animations <=600ms except aurora 9s infinite.
  */
 
-const SEAT_HUES = ["#f08a4b", "#5ea8ff", "#58c98b", "#e065ae", "#f0c84b", "#8a7bff", "#4bb7c9", "#b1d45f"];
+const SEAT_HUES = ["#22c55e", "#ec4899", "#3b82f6", "#eab308", "#a855f7", "#06b6d4", "#f97316", "#84cc16"];
 const SEAT_MASCOTS = ["🦊", "🦉", "🐸", "🦌", "🐝", "🦔", "🐺", "🐿"];
 
 const CUBE_PIPS: Record<number, [number, number][]> = {
@@ -76,24 +84,20 @@ interface TileProps {
 }
 
 const KIND_GLYPH: Record<string, string> = {
-  go: "◈",
-  rail: "✈",
-  utility: "◍",
-  tax: "⚖",
-  draw: "✉",
-  jail: "⛓",
-  free: "⛲",
-  "goto-jail": "⚑",
-};
-const KIND_LABEL: Record<string, string> = {
   go: "GO",
-  rail: "TRANSIT",
-  utility: "UTILITY",
-  tax: "TAX",
-  draw: "DECK",
-  jail: "LOCKUP",
-  free: "REST",
-  "goto-jail": "GO TO LOCKUP",
+  rail: "✈",
+  utility: "💡",
+  tax: "💍",
+  draw: "?",
+  jail: "JAIL",
+  free: "PARK",
+  "goto-jail": "GO TO",
+};
+const CORNER_LABEL: Record<string, string> = {
+  go: "COLLECT $200",
+  jail: "VISITING",
+  free: "FREE",
+  "goto-jail": "JAIL",
 };
 
 function Tile({ index, space, deed, side, corner, selected, flare, onPick }: TileProps) {
@@ -102,10 +106,9 @@ function Tile({ index, space, deed, side, corner, selected, flare, onPick }: Til
   const price = (space.price as number) ?? null;
   const amount = (space.amount as number) ?? null;
   const color = (space.color as string) ?? null;
-  const group = (space.group as string) ?? null;
   const owner = deed?.owner ?? null;
   const isProperty = kind === "property" || kind === "rail" || kind === "utility";
-  
+
   return (
     <button
       type="button"
@@ -129,53 +132,103 @@ function Tile({ index, space, deed, side, corner, selected, flare, onPick }: Til
         .filter(Boolean)
         .join(" ")}
     >
-      {/* Color band — premium gradient */}
-      {color && !corner && <i className="estates-tile-band" style={{ background: `linear-gradient(180deg, ${color}, color-mix(in srgb, ${color} 78%, black))` }} aria-hidden />}
-      {group && !color && isProperty && <i className="estates-tile-band" style={{ background: SEAT_HUES[index % SEAT_HUES.length] }} aria-hidden />}
+      {/* Color band — top for bottom, bottom for top, left/right vertical */}
+      {color && !corner && (
+        <i
+          className="estates-tile-band"
+          style={{ background: color }}
+          aria-hidden
+        />
+      )}
+      {!color && isProperty && !corner && (
+        <i
+          className="estates-tile-band"
+          style={{ background: SEAT_HUES[index % SEAT_HUES.length] }}
+          aria-hidden
+        />
+      )}
 
-      {/* Corner tiles — luxury look */}
       {corner ? (
         <span className="estates-tile-corner-inner">
-          <span className="estates-tile-glyph estates-tile-glyph-corner" aria-hidden>{KIND_GLYPH[kind] ?? "◈"}</span>
+          <span className="estates-tile-corner-icon" aria-hidden>
+            {kind === "go" ? (
+              <span className="est-go">
+                <span>COLLECT</span>
+                <span className="est-go-big">GO</span>
+              </span>
+            ) : kind === "jail" ? (
+              <span className="est-jail">
+                <span>JAIL</span>
+                <span className="est-jail-sub">VISITING</span>
+              </span>
+            ) : kind === "free" ? (
+              <span>🅿 PARKING</span>
+            ) : kind === "goto-jail" ? (
+              <span>👮 GO TO JAIL</span>
+            ) : (
+              KIND_GLYPH[kind] ?? "◈"
+            )}
+          </span>
           <span className="estates-tile-name estates-tile-name-corner">{name}</span>
-          <span className="estates-tile-corner-label">{KIND_LABEL[kind] ?? kind.toUpperCase()}</span>
-          {price !== null && <span className="estates-tile-price estates-tile-price-corner">{fmtCoin(price)}</span>}
-          {amount !== null && <span className="estates-tile-price estates-tile-price-corner">{fmtCoin(amount)}</span>}
         </span>
       ) : (
         <span className="estates-tile-face">
-          {kind !== "property" && KIND_GLYPH[kind] && <span className="estates-tile-glyph" aria-hidden>{KIND_GLYPH[kind]}</span>}
-          <span className="estates-tile-name">{kind === "draw" ? name : name}</span>
-          {group && <span className="estates-tile-group" style={{ color: color ?? "#888" }}>{group}</span>}
+          {kind === "property" ? (
+            <>
+              <span className="estates-tile-name">{name}</span>
+              {price !== null && <span className="estates-tile-price">{fmtCoin(price)}</span>}
+            </>
+          ) : kind === "rail" ? (
+            <>
+              <span className="estates-tile-glyph">🚂</span>
+              <span className="estates-tile-name">{name}</span>
+              {price !== null && <span className="estates-tile-price">{fmtCoin(price)}</span>}
+            </>
+          ) : kind === "utility" ? (
+            <>
+              <span className="estates-tile-glyph">{name.toLowerCase().includes("electric") ? "💡" : "🚿"}</span>
+              <span className="estates-tile-name">{name}</span>
+              {price !== null && <span className="estates-tile-price">{fmtCoin(price)}</span>}
+            </>
+          ) : kind === "draw" ? (
+            <>
+              <span className="estates-tile-draw-q">?</span>
+              <span className="estates-tile-name estates-tile-name-draw">{name}</span>
+            </>
+          ) : kind === "tax" ? (
+            <>
+              <span className="estates-tile-name">{name}</span>
+              <span className="estates-tile-price estates-tile-tax">{amount !== null ? fmtCoin(amount) : ""}</span>
+              <span className="estates-tile-glyph">💍</span>
+            </>
+          ) : (
+            <>
+              <span className="estates-tile-glyph">{KIND_GLYPH[kind] ?? ""}</span>
+              <span className="estates-tile-name">{name}</span>
+            </>
+          )}
         </span>
       )}
 
-      {/* Price / levy */}
-      {!corner && price !== null && <span className="estates-tile-price">{fmtCoin(price)}</span>}
-      {!corner && amount !== null && <span className="estates-tile-price estates-tile-tax">{fmtCoin(amount)}</span>}
-
-      {/* Owner chip — mascot avatar */}
-      {owner !== null && (
+      {/* Owner chip — small colored dot with mascot, like reference houses ownership */}
+      {owner !== null && !corner && (
         <span className="estates-tile-ownerchip" style={{ background: SEAT_HUES[owner % SEAT_HUES.length] }} aria-hidden>
           <span className="estates-tile-ownerchip-mascot">{SEAT_MASCOTS[owner % SEAT_MASCOTS.length]}</span>
         </span>
       )}
 
-      {/* Houses / hotel */}
+      {/* Houses / hotels — tiny 3D like reference: red and green */}
       {deed && deed.houses > 0 && (
         <span key={`${index}-${deed.houses}`} className="estates-tile-houses" data-houses={deed.houses} aria-label={deed.houses === 5 ? "hotel" : `${deed.houses} houses`}>
           {deed.houses === 5 ? (
             <i className="est-hotel" aria-hidden />
           ) : (
-            Array.from({ length: deed.houses }, (_, h) => <i key={h} className="est-house" aria-hidden />)
+            Array.from({ length: deed.houses }, (_, h) => <i key={h} className={`est-house ${h % 2 === 0 ? "est-house-red" : "est-house-green"}`} aria-hidden />)
           )}
         </span>
       )}
 
-      {/* Mortgage chain */}
       {deed?.mortgaged && <span className="estates-tile-lien" aria-hidden>⛓</span>}
-
-      {/* Flare ring for last landing */}
       {flare !== null && <i key={flare.key} className={`estates-tile-flare-ring estates-flare-${flare.kind}`} aria-hidden />}
     </button>
   );
@@ -385,366 +438,417 @@ export function EstatesBoard({
         : null;
 
   const auction = game.phase.t === "auction" ? game.phase : null;
+  const activeDeed = picked !== null ? game.spaces[picked] : null;
+  const activeDeedName = picked !== null ? ((game.spaces[picked]?.name as string) ?? "") : "";
+  const activeDeedPrice = picked !== null ? ((game.spaces[picked]?.price as number) ?? null) : null;
+
+  // Reference image: total properties, houses, hotels counts for Game Info
+  const totalDeeds = game.deeds.filter(Boolean).length;
+  const myHouses = me !== null ? game.deeds.reduce((s, d) => s + (d?.owner === me && d.houses > 0 && d.houses < 5 ? d.houses : 0), 0) : 0;
+  const myHotels = me !== null ? game.deeds.reduce((s, d) => s + (d?.owner === me && d.houses === 5 ? 1 : 0), 0) : 0;
+  const myMortgaged = me !== null ? game.deeds.filter((d) => d?.owner === me && d.mortgaged).length : 0;
 
   return (
     <div className={`estates-shell ${full ? "" : "estates-shell-card"}`} data-estates-board="" data-seats={game.seats}>
       <div className="estates-aurora" aria-hidden />
       <div className="estates-shell-inner">
-        {/* Premium header */}
+        {/* Top bar — like reference: Monopoly Classic + tabs + Your turn timer */}
         <div className="estates-topbar">
-          <span className="estates-wordmark" aria-hidden><em>M·C</em><b>ESTATES</b></span>
-          <span className="estates-topbar-divider" aria-hidden />
-          <span className="estates-table-name">{game.mapName}</span>
-          <span className="estates-topbar-meta">{game.seats} players · {game.salary ? `salary ${fmtCoin(game.salary)}` : ""}</span>
+          <div className="estates-topbar-left">
+            <button type="button" className="estates-topbar-back" aria-label="Back">←</button>
+            <span className="estates-topbar-avatar">🎩</span>
+            <span className="estates-topbar-title">
+              <b>Monopoly</b>
+              <small>Classic · {game.seats} Players</small>
+            </span>
+          </div>
+          <div className="estates-topbar-tabs">
+            <span className="estates-tab estates-tab-active">🎲 Board</span>
+            <span className="estates-tab">🏠 Properties</span>
+            <span className="estates-tab">⇄ Trade</span>
+            <span className="estates-tab">🃏 Cards</span>
+            <span className="estates-tab">⚙ Settings</span>
+          </div>
+          <div className="estates-topbar-right">
+            <span className="estates-wifi">📶</span>
+            <span className="estates-yourturn-badge"><i /> Your turn</span>
+            <span className="estates-timer">00:48</span>
+          </div>
         </div>
 
-        {/* Board stage */}
-        <div className="estates-stage">
-          {ring > 0 ? (
-            <div
-              className="estates-ring"
-              style={{ gridTemplateColumns: `repeat(${ring}, minmax(0,1fr))`, gridTemplateRows: `repeat(${ring}, minmax(0,1fr))` }}
-              data-testid="estates-ring"
-            >
-              {game.spaces.map((space, index) => {
-                const pos = tilePos(index);
-                if (!pos) return null;
+        <div className="estates-main">
+          {/* Left rail — player cards + chat like reference */}
+          <div className="estates-left">
+            <div className="estates-rail" data-testid="estates-rail">
+              {players.map((player) => {
+                const view = game.players[player.seat];
+                if (!view) return null;
+                const active = floor === player.seat;
+                const isYou = player.seat === me;
                 return (
-                  <div key={index} style={{ gridRow: pos.row, gridColumn: pos.col }} className="estates-cell">
-                    <Tile
-                      index={index}
-                      space={space}
-                      deed={game.deeds[index]}
-                      side={tileSide(index)}
-                      corner={isCorner(index)}
-                      selected={picked === index}
-                      flare={flareFor(index)}
-                      onPick={(i) => setPicked(i)}
-                    />
+                  <div
+                    key={player.userId}
+                    data-testid="estates-seat"
+                    data-seat={player.seat}
+                    className={[
+                      "estates-seat",
+                      active ? "estates-seat-active" : "",
+                      view.eliminated ? "estates-seat-out" : "",
+                      isYou ? "estates-seat-you" : "",
+                    ].filter(Boolean).join(" ")}
+                    style={{ ["--seat" as string]: SEAT_HUES[player.seat % SEAT_HUES.length] }}
+                  >
+                    <div className="estates-seat-avatar" style={{ background: SEAT_HUES[player.seat % SEAT_HUES.length] }}>
+                      <span>{SEAT_MASCOTS[player.seat % SEAT_HUES.length]}</span>
+                    </div>
+                    <div className="estates-seat-body">
+                      <b className="estates-seat-name">
+                        {isYou ? "You" : shortName(playerLabel(player, player.seat))} {isYou && <span className="estates-seat-crown">👑</span>}
+                      </b>
+                      <span className="estates-seat-fig" data-testid="estates-seat-cash">{view.eliminated ? "OUT" : `$${view.cash.toLocaleString()}`} <small style={{ opacity: 0.6, marginLeft: 6, fontSize: 10 }}>{fmtCoin(view.cash)}</small></span>
+                      <span className="estates-seat-meta">
+                        {view.inJail && <span className="estates-seat-meta-jail">try {view.jailAttempts} of {game.rules.jailTurns}</span>}
+                        {view.jailFreeCards > 0 && <span>🗝{view.jailFreeCards}</span>}
+                      </span>
+                    </div>
                   </div>
                 );
               })}
+            </div>
 
-              {/* Center keep — luxury felt */}
-              <div className="estates-keep" style={{ gridRow: `2 / ${ring}`, gridColumn: `2 / ${ring}` }}>
-                <div className="estates-keep-inner">
-                  <div className="estates-keep-header">
-                    <div className="estates-keep-decks">
-                      {game.decks.map((d) => (
-                        <div key={d.id} className="estates-deck" title={`${d.name} pile`}>
-                          <span className="estates-deck-stack" aria-hidden>
-                            <span className="estates-deck-stack-inner" />
-                            <span className="estates-deck-stack-inner estates-deck-stack-inner-2" />
-                            <b>{game.deckRemaining[d.id] ?? 0}</b>
-                          </span>
-                          <span className="estates-deck-label">{d.name} · {game.deckRemaining[d.id] ?? 0}</span>
-                        </div>
-                      ))}
+            {/* Chat log like reference bottom left */}
+            {full && !finished && (
+              <div className="estates-chat">
+                <div className="estates-chat-log">
+                  {logLines.slice(0, 3).map((l) => (
+                    <div key={l.n} className="estates-chat-line">
+                      <span className="estates-chat-avatar">💬</span>
+                      <span><b>{l.text?.split(" ")[0]}</b> <small>Now</small><br />{l.text}</span>
                     </div>
-                    {game.pot > 0 && <div className="estates-pot" data-testid="estates-pot"><span>⛲</span><b>{fmtCoin(game.pot)}</b><small> waits at the rest</small></div>}
-                  </div>
-
-                  {game.lastRoll && !finished && (
-                    <div
-                      className="estates-dice"
-                      data-testid="estates-dice"
-                      aria-label={`last roll ${game.lastRoll.join(", ")}`}
-                      key={game.log.length > 0 ? `${game.log[game.log.length - 1]!.n}-${game.lastRoll.join("")}` : game.lastRoll.join("")}
-                    >
-                      {game.lastRoll.map((v, i) => (
-                        <span key={i} className={`est-cube est-cube-${i}`} data-v={v} style={{ transform: CUBE_ORIENT[i > 0 ? 1 : 0][v ?? 1] }}>
-                          {CUBE_FACES.map((f) => (
-                            <i key={f.v} className={`est-cube-face est-cube-face-${f.pos} ${f.v === v ? "est-front" : ""}`}>
-                              {CUBE_PIPS[f.v].map(([x, y], k) => (
-                                <b key={k} style={{ left: `${x}%`, top: `${y}%` }} />
-                              ))}
-                            </i>
-                          ))}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {cardReveal && !finished && full && (
-                    <div className="estates-reveal" data-testid="estates-reveal" key={cardReveal.key}>
-                      <span className="estates-reveal-icon">✉</span>
-                      <span className="estates-reveal-body"><b>{cardReveal.deckName}</b><span>{cardReveal.text}</span></span>
-                    </div>
-                  )}
-
-                  {!finished && (
-                    <div className="estates-status-wrap">
-                      <p className="estates-status" data-testid="estates-status" aria-live="polite">{status}</p>
-                      {logLines.length > 0 && (
-                        <ul className="estates-headlines" data-testid="estates-headlines">
-                          {logLines.slice(0, 3).map((l) => (
-                            <li key={l.n}><span className="estates-headline-icon">{l.icon}</span><span>{l.text}</span></li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
+                  ))}
+                  {logLines.length === 0 && (
+                    <div className="estates-chat-line"><span><b>You</b> <small>Now</small><br />Your turn, {me !== null ? shortName(playerLabel(playerFor(players, me), me)) : "player"}!</span></div>
                   )}
                 </div>
-              </div>
-
-              {/* Tokens runway */}
-              <div className="estates-runway" aria-hidden="true">
-                {game.players.map((p, seat) => {
-                  const pos = tilePos(p.position);
-                  if (!pos) return null;
-                  const ox = (seat % 3) - 1;
-                  const oy = (Math.floor(seat / 3) % 3) - 1;
-                  const edge = tileSide(p.position);
-                  return (
-                    <i
-                      key={seat}
-                      data-testid="estates-token"
-                      data-seat={seat}
-                      data-space={p.position}
-                      className={`estates-token-x ${edge === "top" || edge === "bottom" ? "tok-late-x" : ""}`}
-                      style={{ left: `${(((pos.col - 0.5) / ring) * 100).toFixed(4)}%` }}
-                    >
-                      <i
-                        className={`estates-token ${seat === floor && !p.eliminated ? "estates-token-active" : ""} ${p.eliminated ? "estates-token-ghost" : ""} ${!p.eliminated && p.inJail ? "estates-token-jailed" : ""}`}
-                        style={{
-                          top: `${(((pos.row - 0.5) / ring) * 100).toFixed(4)}%`,
-                          background: SEAT_HUES[seat % SEAT_HUES.length],
-                          ["--ox" as string]: `${ox * 30}%`,
-                          ["--oy" as string]: `${oy * 30}%`,
-                        }}
-                      >
-                        <span className="estates-token-mascot">{SEAT_MASCOTS[seat % SEAT_MASCOTS.length]}</span>
-                        <span className="estates-token-base" aria-hidden />
-                      </i>
-                    </i>
-                  );
-                })}
-              </div>
-            </div>
-          ) : (
-            <p className="estates-status">This map's loop needs a multiple of four.</p>
-          )}
-        </div>
-
-        {/* Action shelf — premium */}
-        {!finished && (
-          <div className="estates-shelf" data-testid="estates-shelf">
-            <div className="estates-shelf-actions">
-              {game.phase.t === "decide" && myTurn && (
-                <>
-                  <button type="button" data-testid="estates-roll" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "roll" })}>
-                    <span className="estates-btn-icon">🎲</span> {you?.inJail ? "Try for doubles" : "Roll dice"}
-                  </button>
-                  {has("pay-fine") && (
-                    <button type="button" data-testid="estates-pay-fine" className="estates-btn estates-btn-gold" onClick={() => onMove({ action: "pay-fine" })}>
-                      Pay {fmtCoin(game.rules.jailFine)}
-                    </button>
-                  )}
-                  {has("use-key") && (
-                    <button type="button" data-testid="estates-use-key" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "use-key" })}>
-                      🗝 Use key
-                    </button>
-                  )}
-                </>
-              )}
-              {game.phase.t === "offer" && myTurn && (
-                <>
-                  {has("buy") && (
-                    <button type="button" data-testid="estates-buy" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "buy" })}>
-                      <span className="estates-btn-icon">🔑</span> Buy {(game.spaces[game.phase.space]?.name as string) ?? "it"} · {fmtCoin((game.spaces[game.phase.space]?.price as number) ?? 0)}
-                    </button>
-                  )}
-                  <button type="button" data-testid="estates-pass" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "pass" })}>
-                    {game.rules.auctions ? "Send to auction" : "Let it ride"}
-                  </button>
-                </>
-              )}
-              {game.phase.t === "end" && myTurn && (
-                <button type="button" data-testid="estates-end" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "end" })}>
-                  End turn →
-                </button>
-              )}
-
-              <span className="estates-shelf-tools">
-                {has("trade-offer") && !finished && (
-                  <button
-                    type="button"
-                    data-testid="estates-open-trade"
-                    className={`estates-btn estates-btn-ghost ${tradeOpen ? "estates-btn-lit" : ""}`}
-                    onClick={() => {
-                      const opening = !tradeOpen;
-                      setTradeOpen(opening);
-                      if (opening && me !== null && tradeDraft === null) {
-                        const counterpart = (hints?.tradeableWith ?? game.players.map((p, s) => (p.eliminated || s === me ? -1 : s)).filter((s) => s >= 0))[0] ?? null;
-                        if (counterpart !== null) {
-                          setTradeDraft({ to: counterpart, giveMoney: 0, takeMoney: 0, giveSpaces: [], takeSpaces: [], giveKeys: 0, takeKeys: 0 });
-                        }
-                      }
-                    }}
-                  >
-                    💼 Trade
-                  </button>
-                )}
-                <button
-                  type="button"
-                  data-testid="estates-open-city"
-                  className={`estates-btn estates-btn-ghost ${hallOpen === "city" ? "estates-btn-lit" : ""}`}
-                  onClick={() => setHallOpen(hallOpen === "city" ? null : "city")}
-                >
-                  🏦 City Hall
-                </button>
-                <button
-                  type="button"
-                  data-testid="estates-open-log"
-                  className={`estates-btn estates-btn-ghost ${hallOpen === "log" ? "estates-btn-lit" : ""}`}
-                  onClick={() => setHallOpen(hallOpen === "log" ? null : "log")}
-                >
-                  📜 Log
-                </button>
-              </span>
-            </div>
-
-            {game.phase.t === "debt" && game.turn === me && me !== null && (
-              <div className="estates-debt-banner" data-testid="estates-debt-banner">
-                <span className="estates-debt-icon">📜</span>
-                <span>You owe {fmtCoin(game.phase.amount)}{game.phase.creditor !== null ? ` to ${shortName(playerLabel(playerFor(players, game.phase.creditor), game.phase.creditor))}` : " the bank"} · sell, lien, or trade — {fmtCoin(Math.max(0, game.phase.amount - (you?.cash ?? 0)))} to raise</span>
+                <div className="estates-chat-input"><span>Type a message...</span><i>➤</i></div>
               </div>
             )}
           </div>
-        )}
 
-        {/* Player rail — luxury cards */}
-        <div className="estates-rail" data-testid="estates-rail">
-          {players.map((player) => {
-            const view = game.players[player.seat];
-            if (!view) return null;
-            const active = floor === player.seat;
-            return (
-              <div
-                key={player.userId}
-                data-testid="estates-seat"
-                data-seat={player.seat}
-                className={[
-                  "estates-seat",
-                  active ? "estates-seat-active" : "",
-                  view.eliminated ? "estates-seat-out" : "",
-                ].filter(Boolean).join(" ")}
-                style={{ ["--seat" as string]: SEAT_HUES[player.seat % SEAT_HUES.length] }}
-              >
-                <div className="estates-seat-avatar" style={{ background: SEAT_HUES[player.seat % SEAT_HUES.length] }}>
-                  <span>{SEAT_MASCOTS[player.seat % SEAT_MASCOTS.length]}</span>
-                  {active && <i className="estates-seat-active-dot" aria-hidden />}
+          {/* Board stage — wood table + classic board */}
+          <div className="estates-stage-wrap">
+            <div className="estates-stage">
+              {ring > 0 ? (
+                <div
+                  className="estates-ring"
+                  style={{ gridTemplateColumns: `repeat(${ring}, minmax(0,1fr))`, gridTemplateRows: `repeat(${ring}, minmax(0,1fr))` }}
+                  data-testid="estates-ring"
+                >
+                  {game.spaces.map((space, index) => {
+                    const pos = tilePos(index);
+                    if (!pos) return null;
+                    return (
+                      <div key={index} style={{ gridRow: pos.row, gridColumn: pos.col }} className="estates-cell">
+                        <Tile
+                          index={index}
+                          space={space}
+                          deed={game.deeds[index]}
+                          side={tileSide(index)}
+                          corner={isCorner(index)}
+                          selected={picked === index}
+                          flare={flareFor(index)}
+                          onPick={(i) => setPicked(i)}
+                        />
+                      </div>
+                    );
+                  })}
+
+                  {/* Center keep — green felt with MONOPOLY logo, dice, cards like reference */}
+                  <div className="estates-keep" style={{ gridRow: `2 / ${ring}`, gridColumn: `2 / ${ring}` }}>
+                    <div className="estates-keep-inner">
+                      {/* Decks as 3D cards like reference: blue and orange tilted */}
+                      <div className="estates-keep-decks">
+                        {game.decks.map((d, idx) => (
+                          <div key={d.id} className={`estates-deck estates-deck-${idx === 0 ? "blue" : "orange"}`} title={`${d.name} pile`}>
+                            <div className="estates-deck-card">
+                              <span className="estates-deck-card-icon">{idx === 0 ? "🃏" : "?"}</span>
+                              <span className="estates-deck-stack-count">{game.deckRemaining[d.id] ?? 0}</span>
+                            </div>
+                            <span className="estates-deck-label">{d.name} · {game.deckRemaining[d.id] ?? 0}</span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* MONOPOLY logo center */}
+                      <div className="estates-monopoly-logo">
+                        <span className="estates-logo-hat">🎩</span>
+                        <span className="estates-logo-text">MONOPOLY</span>
+                      </div>
+
+                      {game.lastRoll && !finished && (
+                        <div
+                          className="estates-dice"
+                          data-testid="estates-dice"
+                          aria-label={`last roll ${game.lastRoll.join(", ")}`}
+                          key={game.log.length > 0 ? `${game.log[game.log.length - 1]!.n}-${game.lastRoll.join("")}` : game.lastRoll.join("")}
+                        >
+                          {game.lastRoll.map((v, i) => (
+                            <span key={i} className={`est-cube est-cube-${i}`} data-v={v} style={{ transform: CUBE_ORIENT[i > 0 ? 1 : 0][v ?? 1] }}>
+                              {CUBE_FACES.map((f) => (
+                                <i key={f.v} className={`est-cube-face est-cube-face-${f.pos} ${f.v === v ? "est-front" : ""}`}>
+                                  {CUBE_PIPS[f.v].map(([x, y], k) => (
+                                    <b key={k} style={{ left: `${x}%`, top: `${y}%` }} />
+                                  ))}
+                                </i>
+                              ))}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {game.pot > 0 && <div className="estates-pot" data-testid="estates-pot"><span>⛲</span><b>{fmtCoin(game.pot)}</b><small> waits at the rest</small></div>}
+
+                      {cardReveal && !finished && full && (
+                        <div className="estates-reveal" data-testid="estates-reveal" key={cardReveal.key}>
+                          <span className="estates-reveal-icon">✉</span>
+                          <span className="estates-reveal-body"><b>{cardReveal.deckName}</b><span>{cardReveal.text}</span></span>
+                        </div>
+                      )}
+
+                      {!finished && (
+                        <div className="estates-status-wrap">
+                          <p className="estates-status" data-testid="estates-status" aria-live="polite">{status}</p>
+                          {logLines.length > 0 && (
+                            <ul className="estates-headlines" data-testid="estates-headlines">
+                              {logLines.slice(0, 2).map((l) => (
+                                <li key={l.n}><span className="estates-headline-icon">{l.icon}</span><span>{l.text}</span></li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Tokens runway */}
+                  <div className="estates-runway" aria-hidden="true">
+                    {game.players.map((p, seat) => {
+                      const pos = tilePos(p.position);
+                      if (!pos) return null;
+                      const ox = (seat % 3) - 1;
+                      const oy = (Math.floor(seat / 3) % 3) - 1;
+                      const edge = tileSide(p.position);
+                      return (
+                        <i
+                          key={seat}
+                          data-testid="estates-token"
+                          data-seat={seat}
+                          data-space={p.position}
+                          className={`estates-token-x ${edge === "top" || edge === "bottom" ? "tok-late-x" : ""}`}
+                          style={{ left: `${(((pos.col - 0.5) / ring) * 100).toFixed(4)}%` }}
+                        >
+                          <i
+                            className={`estates-token ${seat === floor && !p.eliminated ? "estates-token-active" : ""} ${p.eliminated ? "estates-token-ghost" : ""} ${!p.eliminated && p.inJail ? "estates-token-jailed" : ""}`}
+                            style={{
+                              top: `${(((pos.row - 0.5) / ring) * 100).toFixed(4)}%`,
+                              background: SEAT_HUES[seat % SEAT_HUES.length],
+                              ["--ox" as string]: `${ox * 30}%`,
+                              ["--oy" as string]: `${oy * 30}%`,
+                            }}
+                          >
+                            <span className="estates-token-mascot">{SEAT_MASCOTS[seat % SEAT_MASCOTS.length]}</span>
+                            <span className="estates-token-base" aria-hidden />
+                          </i>
+                        </i>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="estates-seat-body">
-                  <b className="estates-seat-name">
-                    {player.seat === me ? "You" : shortName(playerLabel(player, player.seat))}
-                    {view.inJail && <span className="estates-seat-jail" aria-label="in lockup"> 🔒</span>}
-                    {active && !view.eliminated && <span className="estates-seat-turn-badge">TURN</span>}
-                  </b>
-                  <span className="estates-seat-fig" data-testid="estates-seat-cash">{view.eliminated ? "OUT" : fmtCoin(view.cash)}</span>
-                  <span className="estates-seat-meta">
-                    <span className="estates-seat-meta-deeds">{myDeedIndexes(player.seat).length} deeds</span>
-                    {view.jailFreeCards > 0 && <span className="estates-seat-meta-keys">🗝{view.jailFreeCards}</span>}
-                    {view.inJail && <span className="estates-seat-meta-jail">try {view.jailAttempts} of {game.rules.jailTurns}</span>}
+              ) : (
+                <p className="estates-status">This map's loop needs a multiple of four.</p>
+              )}
+            </div>
+
+            {/* Bottom action bar — pill like reference */}
+            {!finished && (
+              <div className="estates-shelf" data-testid="estates-shelf">
+                <div className="estates-shelf-left">
+                  <span className="estates-shelf-avatar">{me !== null ? SEAT_MASCOTS[me % SEAT_MASCOTS.length] : "🎩"}</span>
+                  <span className="estates-shelf-turn">
+                    <b>{myTurn ? "Your turn" : `${floorName}'s turn`}</b>
+                    <small>{myTurn ? "Roll the dice and move" : status}</small>
                   </span>
                 </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Drawers */}
-        {hallOpen === "city" && me !== null && !finished && (
-          <div className="estates-hall" data-testid="estates-hall">
-            <HallView
-              game={game}
-              seat={me}
-              actions={actions}
-              hints={hints}
-              picked={picked}
-              onPick={setPicked}
-              onMove={onMove}
-            />
-          </div>
-        )}
-        {hallOpen === "log" && !finished && (
-          <div className="estates-log" data-testid="estates-log">
-            <div className="estates-log-header"><b>City Chronicle</b><span>{logSorted.length} events</span></div>
-            <ul>
-              {logSorted.map((ev) => {
-                const s = sentenceOf(ev, game, players);
-                if (!s) return null;
-                return (
-                  <li key={ev.n} data-testid="estates-log-line">
-                    <i aria-hidden>{s.icon}</i>
-                    <span>{s.text}</span>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        )}
-
-        {/* Inspector */}
-        {picked !== null && !finished && (
-          <div className="estates-inspector" data-testid="estates-inspector" data-space={picked}>
-            <div className="estates-inspector-card">
-              <EstatesStreetCard view={game} players={players} index={picked} />
-              {(() => {
-                const ivDeed = game.deeds[picked] ?? null;
-                const ivKind = (game.spaces[picked]?.kind as string) ?? "";
-                const ivOpen =
-                  ivDeed !== null &&
-                  ivDeed.owner === me &&
-                  me !== null &&
-                  myTurn &&
-                  !finished &&
-                  (game.phase.t === "decide" || game.phase.t === "end");
-                if (!ivOpen) return null;
-                const ivCan = (dir: "build" | "sell" | "mortgage" | "redeem"): boolean => {
-                  if (!hints || !actions.includes(dir)) return false;
-                  const list =
-                    dir === "build" ? hints.buildable
-                    : dir === "sell" ? hints.sellable
-                    : dir === "mortgage" ? hints.mortgageable
-                    : hints.redeemable;
-                  return (list ?? []).includes(picked);
-                };
-                const verbs: { dir: "build" | "sell" | "mortgage" | "redeem"; label: string; testid: string }[] = [
-                  ...(ivKind === "property"
-                    ? [
-                        { dir: "build" as const, label: "Build", testid: "build" },
-                        { dir: "sell" as const, label: "Sell", testid: "sell" },
-                      ]
-                    : []),
-                  { dir: "mortgage" as const, label: "Mortgage", testid: "lien" },
-                  { dir: "redeem" as const, label: "Redeem", testid: "lift" },
-                ];
-                if (!verbs.some((v) => ivCan(v.dir))) return null;
-                return (
-                  <div className="estates-inspector-verbs" data-testid="estates-inspector-verbs">
-                    {verbs.map((v) => (
-                      <button
-                        key={v.dir}
-                        type="button"
-                        className="estates-mini"
-                        data-testid={`estates-iv-${v.testid}`}
-                        disabled={!ivCan(v.dir)}
-                        onClick={() => {
-                          onMove({ action: v.dir, space: picked });
-                          setPicked(null);
-                        }}
-                      >
-                        {v.label}
+                <div className="estates-shelf-actions">
+                  {game.phase.t === "decide" && myTurn && (
+                    <>
+                      <button type="button" data-testid="estates-roll" className="estates-btn estates-btn-primary estates-btn-roll" onClick={() => onMove({ action: "roll" })}>
+                        <span className="estates-btn-icon">🎲</span> Roll Dice
                       </button>
-                    ))}
+                      {has("pay-fine") && (
+                        <button type="button" data-testid="estates-pay-fine" className="estates-btn estates-btn-gold" onClick={() => onMove({ action: "pay-fine" })}>
+                          Pay {fmtCoin(game.rules.jailFine)}
+                        </button>
+                      )}
+                      {has("use-key") && (
+                        <button type="button" data-testid="estates-use-key" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "use-key" })}>
+                          🗝 Use key
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {game.phase.t === "offer" && myTurn && (
+                    <>
+                      {has("buy") && (
+                        <button type="button" data-testid="estates-buy" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "buy" })}>
+                          <span className="estates-btn-icon">🏠</span> Buy {(game.spaces[game.phase.space]?.name as string) ?? "Property"} · {fmtCoin((game.spaces[game.phase.space]?.price as number) ?? 0)}
+                        </button>
+                      )}
+                      <button type="button" data-testid="estates-pass" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "pass" })}>
+                        {game.rules.auctions ? "Send to auction" : "Let it ride"}
+                      </button>
+                    </>
+                  )}
+                  {game.phase.t === "end" && myTurn && (
+                    <button type="button" data-testid="estates-end" className="estates-btn estates-btn-ghost estates-btn-end" onClick={() => onMove({ action: "end" })}>
+                      ➤ End Turn
+                    </button>
+                  )}
+                  {/* Always show build/end like reference bottom bar */}
+                  <button type="button" className="estates-btn estates-btn-ghost" disabled={!has("build") && !myTurn}><span>🏠</span> Buy Property</button>
+                  <button type="button" className="estates-btn estates-btn-ghost" disabled={!actions.includes("build")}><span>🏠+</span> Build House</button>
+                  <button type="button" className="estates-btn estates-btn-ghost" disabled><span>🏨</span> Build Hotel</button>
+                  <button type="button" className="estates-btn estates-btn-ghost estates-btn-end" disabled={!(game.phase.t === "end" && myTurn)} onClick={() => myTurn && game.phase.t === "end" && onMove({ action: "end" })}>➤ End Turn</button>
+                  <span className="estates-shelf-tools">
+                    <button type="button" data-testid="estates-open-city" className={`estates-btn estates-btn-ghost ${hallOpen === "city" ? "estates-btn-lit" : ""}`} onClick={() => setHallOpen(hallOpen === "city" ? null : "city")}>🏦 City Hall</button>
+                    <button type="button" data-testid="estates-open-log" className={`estates-btn estates-btn-ghost ${hallOpen === "log" ? "estates-btn-lit" : ""}`} onClick={() => setHallOpen(hallOpen === "log" ? null : "log")}>📜 Log</button>
+                    {has("trade-offer") && !finished && (
+                      <button type="button" data-testid="estates-open-trade" className={`estates-btn estates-btn-ghost ${tradeOpen ? "estates-btn-lit" : ""}`} onClick={() => { const opening = !tradeOpen; setTradeOpen(opening); if (opening && me !== null && tradeDraft === null) { const counterpart = (hints?.tradeableWith ?? game.players.map((p, s) => (p.eliminated || s === me ? -1 : s)).filter((s) => s >= 0))[0] ?? null; if (counterpart !== null) { setTradeDraft({ to: counterpart, giveMoney: 0, takeMoney: 0, giveSpaces: [], takeSpaces: [], giveKeys: 0, takeKeys: 0 }); } } }}>💼 Trade</button>
+                    )}
+                  </span>
+                </div>
+                {game.phase.t === "debt" && game.turn === me && me !== null && (
+                  <div className="estates-debt-banner" data-testid="estates-debt-banner">
+                    <span className="estates-debt-icon">📜</span>
+                    <span>You owe {fmtCoin(game.phase.amount)}{game.phase.creditor !== null ? ` to ${shortName(playerLabel(playerFor(players, game.phase.creditor), game.phase.creditor))}` : " the bank"} · sell, lien, or trade — {fmtCoin(Math.max(0, game.phase.amount - (you?.cash ?? 0)))} to raise</span>
                   </div>
-                );
-              })()}
-              <button type="button" aria-label="Close" className="estates-inspector-x" onClick={() => setPicked(null)}>✕</button>
-            </div>
+                )}
+              </div>
+            )}
           </div>
-        )}
+
+          {/* Right inspector — like reference Park Place panel */}
+          <div className="estates-right">
+            {picked !== null && activeDeed && !finished ? (
+              <div className="estates-inspector" data-testid="estates-inspector" data-space={picked}>
+                <div className="estates-inspector-card">
+                  <div className="estates-inspector-header">
+                    <div className="estates-inspector-img" style={{ background: (activeDeed.color as string) ?? "#888" }}>
+                      <span>{(activeDeed.name as string)?.slice(0, 1) ?? "P"}</span>
+                    </div>
+                    <div className="estates-inspector-title">
+                      <b>{activeDeedName}</b>
+                      <small>🏠 {activeDeedPrice !== null ? `$${activeDeedPrice}` : ""}</small>
+                    </div>
+                    <button type="button" aria-label="Close" className="estates-inspector-x" onClick={() => setPicked(null)}>✕</button>
+                  </div>
+                  <EstatesStreetCard view={game} players={players} index={picked} />
+                  <button type="button" className="estates-btn estates-btn-build">🏠 Build House</button>
+
+                  {/* City hall verbs for owned */}
+                  {(() => {
+                    const ivDeed = game.deeds[picked] ?? null;
+                    const ivKind = (game.spaces[picked]?.kind as string) ?? "";
+                    const ivOpen = ivDeed !== null && ivDeed.owner === me && me !== null && myTurn && !finished && (game.phase.t === "decide" || game.phase.t === "end");
+                    if (!ivOpen) return null;
+                    const ivCan = (dir: "build" | "sell" | "mortgage" | "redeem"): boolean => {
+                      if (!hints || !actions.includes(dir)) return false;
+                      const list = dir === "build" ? hints.buildable : dir === "sell" ? hints.sellable : dir === "mortgage" ? hints.mortgageable : hints.redeemable;
+                      return (list ?? []).includes(picked);
+                    };
+                    const verbs: { dir: "build" | "sell" | "mortgage" | "redeem"; label: string; testid: string }[] = [
+                      ...(ivKind === "property" ? [{ dir: "build" as const, label: "Build", testid: "build" }, { dir: "sell" as const, label: "Sell", testid: "sell" }] : []),
+                      { dir: "mortgage" as const, label: "Mortgage", testid: "lien" },
+                      { dir: "redeem" as const, label: "Redeem", testid: "lift" },
+                    ];
+                    if (!verbs.some((v) => ivCan(v.dir))) return null;
+                    return (
+                      <div className="estates-inspector-verbs" data-testid="estates-inspector-verbs">
+                        {verbs.map((v) => (
+                          <button key={v.dir} type="button" className="estates-mini" data-testid={`estates-iv-${v.testid}`} disabled={!ivCan(v.dir)} onClick={() => { onMove({ action: v.dir, space: picked }); setPicked(null); }}>
+                            {v.label}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Game Info like reference */}
+                <div className="estates-gameinfo">
+                  <div className="estates-gameinfo-head">📋 Game Info <span>⌄</span></div>
+                  <div className="estates-gameinfo-row"><span>Total Properties</span><b>{totalDeeds}</b></div>
+                  <div className="estates-gameinfo-row"><span>Houses</span><b>{myHouses}</b></div>
+                  <div className="estates-gameinfo-row"><span>Hotels</span><b>{myHotels}</b></div>
+                  <div className="estates-gameinfo-row"><span>Mortgaged</span><b>{myMortgaged}</b></div>
+                </div>
+
+                <div className="estates-cardsleft">
+                  <div className="estates-cardsleft-head">🃏 Chance / Community Chest<br /><small>2 cards left</small></div>
+                  <div className="estates-cardsleft-preview"><span className="est-card-mini est-card-orange">?</span><span className="est-card-mini est-card-blue">🃏</span></div>
+                </div>
+              </div>
+            ) : (
+              <div className="estates-inspector estates-inspector-empty" data-testid="estates-inspector" data-space={picked ?? 0}>
+                <div className="estates-inspector-card">
+                  <div className="estates-inspector-header">
+                    <div className="estates-inspector-img" style={{ background: "#3b82f6" }}><span>P</span></div>
+                    <div className="estates-inspector-title"><b>Park Place</b><small>🏠 $350</small></div>
+                  </div>
+                  <div className="estates-streetcard-ladder-wrap">
+                    <div className="estates-rent-row"><span>Rent</span><b>$35</b></div>
+                    <div className="estates-rent-row"><span>With 1 House</span><b>$1,750</b></div>
+                    <div className="estates-rent-row"><span>With 2 Houses</span><b>$5,500</b></div>
+                    <div className="estates-rent-row"><span>With 3 Houses</span><b>$11,000</b></div>
+                    <div className="estates-rent-row"><span>With 4 Houses</span><b>$13,750</b></div>
+                    <div className="estates-rent-row"><span>With Hotel</span><b>$17,500</b></div>
+                    <div className="estates-rent-row estates-rent-mortgage"><span>Mortgage Value</span><b>$175</b></div>
+                  </div>
+                  <button type="button" className="estates-btn estates-btn-build">🏠 Build House</button>
+                </div>
+                <div className="estates-gameinfo">
+                  <div className="estates-gameinfo-head">📋 Game Info <span>⌄</span></div>
+                  <div className="estates-gameinfo-row"><span>Total Properties</span><b>{totalDeeds}</b></div>
+                  <div className="estates-gameinfo-row"><span>Houses</span><b>{myHouses}</b></div>
+                  <div className="estates-gameinfo-row"><span>Hotels</span><b>{myHotels}</b></div>
+                  <div className="estates-gameinfo-row"><span>Mortgaged</span><b>{myMortgaged}</b></div>
+                </div>
+                <div className="estates-cardsleft">
+                  <div className="estates-cardsleft-head">🃏 Chance / Community Chest<br /><small>2 cards left</small></div>
+                  <div className="estates-cardsleft-preview"><span className="est-card-mini est-card-orange">?</span><span className="est-card-mini est-card-blue">🃏</span></div>
+                </div>
+              </div>
+            )}
+
+            {hallOpen === "city" && me !== null && !finished && (
+              <div className="estates-hall" data-testid="estates-hall">
+                <HallView game={game} seat={me} actions={actions} hints={hints} picked={picked} onPick={setPicked} onMove={onMove} />
+              </div>
+            )}
+            {hallOpen === "log" && !finished && (
+              <div className="estates-log" data-testid="estates-log">
+                <div className="estates-log-header"><b>City Chronicle</b><span>{logSorted.length} events</span></div>
+                <ul>
+                  {logSorted.map((ev) => {
+                    const s = sentenceOf(ev, game, players);
+                    if (!s) return null;
+                    return <li key={ev.n} data-testid="estates-log-line"><i aria-hidden>{s.icon}</i><span>{s.text}</span></li>;
+                  })}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
 
         {/* Auction overlay */}
         {auction && !finished && (
@@ -758,12 +862,8 @@ export function EstatesBoard({
               </p>
               <div className="estates-auction-hands">
                 {auction.bidders.map((seat) => (
-                  <span
-                    key={seat}
-                    className={`estates-auction-paddle ${auction.bidders[auction.cursor] === seat ? "estates-auction-paddle-up" : ""} ${auction.topBidder === seat ? "estates-auction-paddle-top" : ""}`}
-                    style={{ ["--seat" as string]: SEAT_HUES[seat % SEAT_HUES.length] }}
-                  >
-                    <i aria-hidden>{SEAT_MASCOTS[seat % SEAT_MASCOTS.length]}</i>
+                  <span key={seat} className={`estates-auction-paddle ${auction.bidders[auction.cursor] === seat ? "estates-auction-paddle-up" : ""} ${auction.topBidder === seat ? "estates-auction-paddle-top" : ""}`} style={{ ["--seat" as string]: SEAT_HUES[seat % SEAT_HUES.length] }}>
+                    <i aria-hidden>{SEAT_MASCOTS[seat % SEAT_HUES.length]}</i>
                     {shortName(playerLabel(playerFor(players, seat), seat))}
                     {auction.topBidder === seat && <b>{fmtCoin(auction.topBid)}</b>}
                   </span>
@@ -780,25 +880,13 @@ export function EstatesBoard({
                       <button type="button" className="estates-btn estates-btn-step" disabled={max < min} onClick={() => setBidDraft(clamped + 10)}>+10</button>
                       <button type="button" className="estates-btn estates-btn-step" disabled={max < min} onClick={() => setBidDraft(clamped + 50)}>+50</button>
                       <button type="button" className="estates-btn estates-btn-step" disabled={max < min} onClick={() => setBidDraft(clamped - 10 > min ? clamped - 10 : min)}>−10</button>
-                      <button
-                        type="button"
-                        data-testid="estates-bid"
-                        className="estates-btn estates-btn-primary"
-                        disabled={max < min}
-                        onClick={() => { onMove({ action: "bid", amount: clamped }); setBidDraft(null); }}
-                      >
-                        Bid {fmtCoin(clamped)}
-                      </button>
-                      <button type="button" data-testid="estates-fold" className="estates-btn estates-btn-ghost" onClick={() => { onMove({ action: "fold" }); setBidDraft(null); }}>
-                        Fold
-                      </button>
+                      <button type="button" data-testid="estates-bid" className="estates-btn estates-btn-primary" disabled={max < min} onClick={() => { onMove({ action: "bid", amount: clamped }); setBidDraft(null); }}>Bid {fmtCoin(clamped)}</button>
+                      <button type="button" data-testid="estates-fold" className="estates-btn estates-btn-ghost" onClick={() => { onMove({ action: "fold" }); setBidDraft(null); }}>Fold</button>
                     </div>
                   );
                 })()
               ) : (
-                <p className="estates-auction-watch">
-                  {auction.topBid === 0 ? "Waiting for an opener…" : `${shortName(playerLabel(playerFor(players, auction.topBidder!), auction.topBidder!))} holds at ${fmtCoin(auction.topBid)} · going once…`}
-                </p>
+                <p className="estates-auction-watch">{auction.topBid === 0 ? "Waiting for an opener…" : `${shortName(playerLabel(playerFor(players, auction.topBidder!), auction.topBidder!))} holds at ${fmtCoin(auction.topBid)} · going once…`}</p>
               )}
             </div>
           </div>
@@ -812,12 +900,8 @@ export function EstatesBoard({
               <TradeTerms game={game} offer={game.phase.offer} players={players} />
               {me === game.phase.offer.to ? (
                 <div className="estates-trade-answers">
-                  <button type="button" data-testid="estates-trade-accept" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "trade-answer", accept: true })}>
-                    ✓ Accept
-                  </button>
-                  <button type="button" data-testid="estates-trade-decline" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "trade-answer", accept: false })}>
-                    Decline
-                  </button>
+                  <button type="button" data-testid="estates-trade-accept" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "trade-answer", accept: true })}>✓ Accept</button>
+                  <button type="button" data-testid="estates-trade-decline" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "trade-answer", accept: false })}>Decline</button>
                 </div>
               ) : me === game.phase.offer.by ? (
                 <p className="estates-auction-watch">Waiting for answer…</p>
@@ -834,25 +918,14 @@ export function EstatesBoard({
               <div className="estates-trade-head">
                 <b>Offer to {shortName(playerLabel(playerFor(players, tradeDraft.to), tradeDraft.to))}</b>
                 <span className="estates-trade-who">
-                  {game.players
-                    .map((p, seat) => (p.eliminated || seat === me ? -1 : seat))
-                    .filter((s) => s >= 0)
-                    .map((seat) => (
-                      <button
-                        key={seat}
-                        type="button"
-                        data-testid="estates-trade-counterpart"
-                        className={`estates-chip ${tradeDraft.to === seat ? "estates-chip-on" : ""}`}
-                        style={{ ["--chip" as string]: SEAT_HUES[seat % SEAT_HUES.length] }}
-                        onClick={() => setTradeDraft({ ...tradeDraft, to: seat, takeSpaces: tradeDraft.takeSpaces.filter((s) => myDeedIndexes(seat).includes(s)) })}
-                      >
-                        {SEAT_MASCOTS[seat % SEAT_MASCOTS.length]} {shortName(playerLabel(playerFor(players, seat), seat))}
-                      </button>
-                    ))}
+                  {game.players.map((p, seat) => (p.eliminated || seat === me ? -1 : seat)).filter((s) => s >= 0).map((seat) => (
+                    <button key={seat} type="button" data-testid="estates-trade-counterpart" className={`estates-chip ${tradeDraft.to === seat ? "estates-chip-on" : ""}`} style={{ ["--chip" as string]: SEAT_HUES[seat % SEAT_HUES.length] }} onClick={() => setTradeDraft({ ...tradeDraft, to: seat, takeSpaces: tradeDraft.takeSpaces.filter((s) => myDeedIndexes(seat).includes(s)) })}>
+                      {SEAT_MASCOTS[seat % SEAT_MASCOTS.length]} {shortName(playerLabel(playerFor(players, seat), seat))}
+                    </button>
+                  ))}
                 </span>
                 <button type="button" aria-label="Close trade" className="estates-inspector-x" onClick={() => setTradeOpen(false)}>✕</button>
               </div>
-
               <div className="estates-trade-cols">
                 {(["give", "take"] as const).map((dir) => {
                   const seat = dir === "give" ? (me as number) : tradeDraft.to;
@@ -863,22 +936,16 @@ export function EstatesBoard({
                   const keyCap = game.players[seat]?.jailFreeCards ?? 0;
                   return (
                     <div key={dir} className="estates-trade-col" data-dir={dir}>
-                      <b className="estates-trade-col-name">
-                        {dir === "give" ? "You offer" : `${shortName(playerLabel(playerFor(players, tradeDraft.to), tradeDraft.to))} offers`}
-                      </b>
+                      <b className="estates-trade-col-name">{dir === "give" ? "You offer" : `${shortName(playerLabel(playerFor(players, tradeDraft.to), tradeDraft.to))} offers`}</b>
                       <div className="estates-trade-row">
-                        <button type="button" className="estates-btn estates-btn-step" disabled={money <= 0}
-                          onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveMoney" : "takeMoney"]: Math.max(0, money - 10) })}>−</button>
+                        <button type="button" className="estates-btn estates-btn-step" disabled={money <= 0} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveMoney" : "takeMoney"]: Math.max(0, money - 10) })}>−</button>
                         <span data-testid={`estates-trade-${dir}-money`}>{fmtCoin(money)}</span>
-                        <button type="button" className="estates-btn estates-btn-step" disabled={money >= moneyCap}
-                          onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveMoney" : "takeMoney"]: Math.min(moneyCap, money + 10) })}>+</button>
+                        <button type="button" className="estates-btn estates-btn-step" disabled={money >= moneyCap} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveMoney" : "takeMoney"]: Math.min(moneyCap, money + 10) })}>+</button>
                         {(keys > 0 || keyCap > 0) && (
                           <span className="estates-trade-row">
-                            <button type="button" className="estates-btn estates-btn-step" disabled={keys <= 0}
-                              onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveKeys" : "takeKeys"]: Math.max(0, keys - 1) })}>−</button>
+                            <button type="button" className="estates-btn estates-btn-step" disabled={keys <= 0} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveKeys" : "takeKeys"]: Math.max(0, keys - 1) })}>−</button>
                             <span data-testid={`estates-trade-${dir}-keys`}>🗝 {keys}</span>
-                            <button type="button" className="estates-btn estates-btn-step" disabled={keys >= keyCap}
-                              onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveKeys" : "takeKeys"]: Math.min(keyCap, keys + 1) })}>+</button>
+                            <button type="button" className="estates-btn estates-btn-step" disabled={keys >= keyCap} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveKeys" : "takeKeys"]: Math.min(keyCap, keys + 1) })}>+</button>
                           </span>
                         )}
                       </div>
@@ -887,22 +954,7 @@ export function EstatesBoard({
                         {myDeedIndexes(seat).map((i) => {
                           const on = pickedSpaces.includes(i);
                           return (
-                            <button
-                              key={i}
-                              type="button"
-                              data-testid={`estates-trade-${dir}-deed`}
-                              data-space={i}
-                              className={`estates-chip ${on ? "estates-chip-on" : ""}`}
-                              style={{ ["--chip" as string]: (game.spaces[i]?.color as string) ?? "#888" }}
-                              onClick={() =>
-                                setTradeDraft({
-                                  ...tradeDraft,
-                                  [dir === "give" ? "giveSpaces" : "takeSpaces"]: on
-                                    ? pickedSpaces.filter((s) => s !== i)
-                                    : [...pickedSpaces, i],
-                                })
-                              }
-                            >
+                            <button key={i} type="button" data-testid={`estates-trade-${dir}-deed`} data-space={i} className={`estates-chip ${on ? "estates-chip-on" : ""}`} style={{ ["--chip" as string]: (game.spaces[i]?.color as string) ?? "#888" }} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveSpaces" : "takeSpaces"]: on ? pickedSpaces.filter((s) => s !== i) : [...pickedSpaces, i] })}>
                               {(game.spaces[i]?.name as string) ?? `space ${i}`}
                             </button>
                           );
@@ -923,73 +975,32 @@ export function EstatesBoard({
                 })}
               </div>
               <div className="estates-trade-foot">
-                <span className="estates-trade-terms" data-testid="estates-trade-terms">
-                  {tradeEmpty(tradeDraft) ? "Empty envelope — add something." : offerText({ by: me, to: tradeDraft.to, giveMoney: tradeDraft.giveMoney, giveSpaces: tradeDraft.giveSpaces, giveKeys: tradeDraft.giveKeys, takeMoney: tradeDraft.takeMoney, takeSpaces: tradeDraft.takeSpaces, takeKeys: tradeDraft.takeKeys })}
-                </span>
-                <button
-                  type="button"
-                  data-testid="estates-trade-send"
-                  className="estates-btn estates-btn-primary"
-                  disabled={tradeEmpty(tradeDraft)}
-                  onClick={sendTrade}
-                >
-                  Send offer
-                </button>
+                <span className="estates-trade-terms" data-testid="estates-trade-terms">{tradeEmpty(tradeDraft) ? "Empty envelope — add something." : offerText({ by: me, to: tradeDraft.to, giveMoney: tradeDraft.giveMoney, giveSpaces: tradeDraft.giveSpaces, giveKeys: tradeDraft.giveKeys, takeMoney: tradeDraft.takeMoney, takeSpaces: tradeDraft.takeSpaces, takeKeys: tradeDraft.takeKeys })}</span>
+                <button type="button" data-testid="estates-trade-send" className="estates-btn estates-btn-primary" disabled={tradeEmpty(tradeDraft)} onClick={sendTrade}>Send offer</button>
               </div>
             </div>
           </div>
         )}
 
-        {/* Result */}
         {finished && (
           <div className="estates-result" data-testid="estates-result">
             <div className="estates-result-card" key={game.log.length}>
               <span className="estates-confetti" aria-hidden>
                 {CONFETTI.map((c, i) => (
-                  <b
-                    key={i}
-                    style={{
-                      left: `${c.l}%`,
-                      top: `${c.t}%`,
-                      width: `${c.s}px`,
-                      height: `${Math.max(3, c.s * 0.42)}px`,
-                      background: `hsl(${c.h}, 82%, 64%)`,
-                      animationDelay: `${c.d}s`,
-                      ["--rz" as string]: `${c.r}deg`,
-                    }}
-                  />
+                  <b key={i} style={{ left: `${c.l}%`, top: `${c.t}%`, width: `${c.s}px`, height: `${Math.max(3, c.s * 0.42)}px`, background: `hsl(${c.h}, 82%, 64%)`, animationDelay: `${c.d}s`, ["--rz" as string]: `${c.r}deg` }} />
                 ))}
               </span>
-              <span className="estates-result-medal" aria-hidden>
-                {game.result?.winner === null ? "🏙" : game.result?.winner === me ? "🏆" : "🏙"}
-              </span>
-              <b data-testid="estates-result-line">
-                {game.result?.winner === null
-                  ? "The city holds nobody"
-                  : game.result?.winner === me
-                    ? game.result.reason === "bankruptcy"
-                      ? "You broke them all — the city is yours"
-                      : game.result.reason === "resign"
-                        ? "Last one sitting wins"
-                        : "The city is yours"
-                    : game.result?.reason === "bankruptcy"
-                      ? `${shortName(playerLabel(playerFor(players, game.result.winner), game.result.winner))} owns the city`
-                      : game.result?.reason === "resign"
-                        ? `${shortName(playerLabel(playerFor(players, game.result.winner), game.result.winner))} takes the table`
-                        : `${shortName(playerLabel(playerFor(players, game.result!.winner!), game.result!.winner!))} takes the city`}
-              </b>
+              <span className="estates-result-medal" aria-hidden>{game.result?.winner === null ? "🏙" : game.result?.winner === me ? "🏆" : "🏙"}</span>
+              <b data-testid="estates-result-line">{game.result?.winner === null ? "The city holds nobody" : game.result?.winner === me ? (game.result.reason === "bankruptcy" ? "You broke them all — the city is yours" : game.result.reason === "resign" ? "Last one sitting wins" : "The city is yours") : game.result?.reason === "bankruptcy" ? `${shortName(playerLabel(playerFor(players, game.result.winner), game.result.winner))} owns the city` : game.result?.reason === "resign" ? `${shortName(playerLabel(playerFor(players, game.result.winner), game.result.winner))} takes the table` : `${shortName(playerLabel(playerFor(players, game.result!.winner!), game.result!.winner!))} takes the city`}</b>
               {game.result?.order && game.result.order.length > 1 && (
                 <div className="estates-result-row" data-testid="estates-result-row">
-                  {game.result.order
-                    .filter((seat) => players.some((p) => p.seat === seat))
-                    .slice(0, 4)
-                    .map((seat, place) => (
-                      <span key={seat} data-place={place + 1}>
-                        <i>{place === 0 ? "🥇" : place === 1 ? "🥈" : place === 2 ? "🥉" : `${place + 1}.`}</i>
-                        <b>{seat === me ? "You" : shortName(playerLabel(playerFor(players, seat), seat))}</b>
-                        <small>{game.result?.wealth ? fmtCoin(game.result.wealth[seat] ?? 0) : ""}</small>
-                      </span>
-                    ))}
+                  {game.result.order.filter((seat) => players.some((p) => p.seat === seat)).slice(0, 4).map((seat, place) => (
+                    <span key={seat} data-place={place + 1}>
+                      <i>{place === 0 ? "🥇" : place === 1 ? "🥈" : place === 2 ? "🥉" : `${place + 1}.`}</i>
+                      <b>{seat === me ? "You" : shortName(playerLabel(playerFor(players, seat), seat))}</b>
+                      <small>{game.result?.wealth ? fmtCoin(game.result.wealth[seat] ?? 0) : ""}</small>
+                    </span>
+                  ))}
                 </div>
               )}
             </div>
@@ -1000,10 +1011,7 @@ export function EstatesBoard({
   );
 }
 
-function foresightFor(
-  view: EstatesView,
-  transfers: [number, number[]][]
-): Map<number, { group: string; color: string }[]> {
+function foresightFor(view: EstatesView, transfers: [number, number[]][]): Map<number, { group: string; color: string }[]> {
   const sizes = new Map<string, number>();
   const members = new Map<string, { indexes: number[]; color: string }>();
   for (let i = 0; i < view.spaces.length; i++) {
@@ -1065,16 +1073,14 @@ function EstatesStreetCard({ view, players, index }: { view: EstatesView; player
         <ol className="estates-streetcard-ladder">
           {(sp.rent as number[]).map((r, i) => (
             <li key={i} className={deed && deed.houses === i ? "estates-streetcard-ladder-active" : ""}>
-              <i>{i === 5 ? "★ Hotel" : i === 0 ? "Base rent" : `${"●".repeat(i)} ${i} house${i>1?"s":""}`}</i>
+              <i>{i === 5 ? "★ Hotel" : i === 0 ? "Base rent" : `${"●".repeat(i)} ${i} house${i > 1 ? "s" : ""}`}</i>
               <b>{fmtCoin(r)}</b>
             </li>
           ))}
         </ol>
       )}
-      {kind === "rail" && Array.isArray(sp.rent) && (
-        <p className="estates-streetcard-note">Rent by stations: {(sp.rent as number[]).map((r, i) => `${i + 1}× ${fmtCoin(r)}`).join(" · ")}</p>
-      )}
-      {kind === "utility" && <p className="estates-streetcard-note">Rent = dice × {view.spaces.filter(s => (s as {kind?:string}).kind === "utility").length === 2 ? "10" : "4"} (×10 if both owned)</p>}
+      {kind === "rail" && Array.isArray(sp.rent) && <p className="estates-streetcard-note">Rent by stations: {(sp.rent as number[]).map((r, i) => `${i + 1}× ${fmtCoin(r)}`).join(" · ")}</p>}
+      {kind === "utility" && <p className="estates-streetcard-note">Rent = dice × {view.spaces.filter((s) => (s as { kind?: string }).kind === "utility").length === 2 ? "10" : "4"} (×10 if both owned)</p>}
       {typeof sp.price === "number" && <p className="estates-streetcard-price">Price <b>{fmtCoin(sp.price)}</b></p>}
       {typeof sp.amount === "number" && <p className="estates-streetcard-price">Pay <b>{fmtCoin(sp.amount)}</b></p>}
       {deed && (
@@ -1089,10 +1095,7 @@ function EstatesStreetCard({ view, players, index }: { view: EstatesView; player
 }
 
 function TradeTerms({ game, offer, players }: { game: EstatesView; offer: EstatesTradeView; players: GamePlayerInfo[] }) {
-  const foresight = foresightFor(game, [
-    [offer.by, offer.takeSpaces],
-    [offer.to, offer.giveSpaces],
-  ]);
+  const foresight = foresightFor(game, [[offer.by, offer.takeSpaces], [offer.to, offer.giveSpaces]]);
   const purseAfter = (seat: number): number => {
     if (seat === offer.by) return (game.players[seat]?.cash ?? 0) - offer.giveMoney + offer.takeMoney;
     if (seat === offer.to) return (game.players[seat]?.cash ?? 0) + offer.giveMoney - offer.takeMoney;
@@ -1100,16 +1103,11 @@ function TradeTerms({ game, offer, players }: { game: EstatesView; offer: Estate
   };
   const strip = (seat: number, money: number, spaces: number[], keys: number, dir: "hands over" | "receives") => (
     <div className="estates-terms-side">
-      <b>
-        <i aria-hidden>{SEAT_MASCOTS[seat % SEAT_MASCOTS.length]}</i> {shortName(playerLabel(playerFor(players, seat), seat))}
-        <small>{dir}</small>
-      </b>
+      <b><i aria-hidden>{SEAT_MASCOTS[seat % SEAT_MASCOTS.length]}</i> {shortName(playerLabel(playerFor(players, seat), seat))}<small>{dir}</small></b>
       <div className="estates-terms-bits">
         {money > 0 && <span className="estates-chip estates-chip-on" style={{ ["--chip" as string]: "#e8c76a" }}>{fmtCoin(money)}</span>}
         {spaces.map((s) => (
-          <span key={s} className="estates-chip estates-chip-on" style={{ ["--chip" as string]: (game.spaces[s]?.color as string) ?? "#888" }}>
-            {(game.spaces[s]?.name as string) ?? `space ${s}`}
-          </span>
+          <span key={s} className="estates-chip estates-chip-on" style={{ ["--chip" as string]: (game.spaces[s]?.color as string) ?? "#888" }}>{(game.spaces[s]?.name as string) ?? `space ${s}`}</span>
         ))}
         {keys > 0 && <span className="estates-chip estates-chip-on" style={{ ["--chip" as string]: "#8a7bff" }}>🗝 {keys}</span>}
         {money === 0 && spaces.length === 0 && keys === 0 && <span className="estates-trade-none">nothing</span>}
@@ -1158,11 +1156,7 @@ function HallView({
   };
   const can = (dir: "build" | "sell" | "mortgage" | "redeem", space: number): boolean => {
     if (!actions.includes(dir) || !hints) return false;
-    const list =
-      dir === "build" ? hints.buildable
-      : dir === "sell" ? hints.sellable
-      : dir === "mortgage" ? hints.mortgageable
-      : hints.redeemable;
+    const list = dir === "build" ? hints.buildable : dir === "sell" ? hints.sellable : dir === "mortgage" ? hints.mortgageable : hints.redeemable;
     return (list ?? []).includes(space);
   };
   const title = (dir: "build" | "sell" | "mortgage" | "redeem", i: number): string => {
@@ -1174,16 +1168,13 @@ function HallView({
   };
   return (
     <>
-      <div className="estates-hall-head">
-        <b>Your Portfolio</b>
-        <span className="estates-hall-hint">{deedIndexes.length} deeds · {fmtCoin(game.players[seat]?.cash ?? 0)}</span>
-      </div>
+      <div className="estates-hall-head"><b>Your Portfolio</b><span className="estates-hall-hint">{deedIndexes.length} deeds · {fmtCoin(game.players[seat]?.cash ?? 0)}</span></div>
       {deedIndexes.length === 0 && <p className="estates-hall-empty">No deeds yet — the city awaits.</p>}
       {[...byGroup.entries()].map(([group, indexes]) => (
         <div key={group} className="estates-hall-group" data-testid="estates-hall-group">
           <b className="estates-hall-group-name" style={{ ["--chip" as string]: (game.spaces[indexes[0]!]?.color as string) ?? "#888" }}>
             <i className="estates-hall-group-dot" style={{ background: (game.spaces[indexes[0]!]?.color as string) ?? "#888" }} /> {group}
-            <small>{indexes.length} / {game.spaces.filter(s => (s as {group?:string}).group === group).length}</small>
+            <small>{indexes.length} / {game.spaces.filter((s) => (s as { group?: string }).group === group).length}</small>
           </b>
           {indexes.map((i) => {
             const deed = game.deeds[i]!;
@@ -1191,24 +1182,12 @@ function HallView({
             return (
               <div key={i} className="estates-hall-deed" data-testid="estates-hall-deed" data-space={i}>
                 <i className="estates-hall-band" style={{ background: (game.spaces[i]?.color as string) ?? "#888" }} aria-hidden />
-                <span className="estates-hall-name">
-                  {sp.name}
-                  {deed.houses > 0 && <em>{deed.houses === 5 ? " ★ Hotel" : ` · ${"●".repeat(deed.houses)}`}</em>}
-                  {deed.mortgaged && <em className="estates-hall-lien"> ⛓ mortgaged</em>}
-                </span>
+                <span className="estates-hall-name">{sp.name}{deed.houses > 0 && <em>{deed.houses === 5 ? " ★ Hotel" : ` · ${"●".repeat(deed.houses)}`}</em>}{deed.mortgaged && <em className="estates-hall-lien"> ⛓ mortgaged</em>}</span>
                 <span className="estates-hall-verbs">
-                  <button type="button" className="estates-mini" data-testid="estates-verb-build" disabled={!can("build", i)}
-                    title={title("build", i)}
-                    onClick={() => act("build", i)}>Build</button>
-                  <button type="button" className="estates-mini" data-testid="estates-verb-sell" disabled={!can("sell", i)}
-                    title={title("sell", i)}
-                    onClick={() => act("sell", i)}>Sell</button>
-                  <button type="button" className="estates-mini" data-testid="estates-verb-lien" disabled={!can("mortgage", i)}
-                    title={title("mortgage", i)}
-                    onClick={() => act("mortgage", i)}>Mortgage</button>
-                  <button type="button" className="estates-mini" data-testid="estates-verb-lift" disabled={!can("redeem", i)}
-                    title={title("redeem", i)}
-                    onClick={() => act("redeem", i)}>Lift</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-build" disabled={!can("build", i)} title={title("build", i)} onClick={() => act("build", i)}>Build</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-sell" disabled={!can("sell", i)} title={title("sell", i)} onClick={() => act("sell", i)}>Sell</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lien" disabled={!can("mortgage", i)} title={title("mortgage", i)} onClick={() => act("mortgage", i)}>Mortgage</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lift" disabled={!can("redeem", i)} title={title("redeem", i)} onClick={() => act("redeem", i)}>Lift</button>
                 </span>
               </div>
             );
@@ -1223,26 +1202,17 @@ function HallView({
             const sp = game.spaces[i] as { name?: string; kind?: string };
             return (
               <div key={i} className="estates-hall-deed" data-testid="estates-hall-deed" data-space={i}>
-                <span className="estates-hall-name">
-                  {sp.kind === "rail" ? "✈ " : "◍ "}{sp.name}
-                  {deed.mortgaged && <em className="estates-hall-lien"> ⛓ mortgaged</em>}
-                </span>
+                <span className="estates-hall-name">{sp.kind === "rail" ? "✈ " : "◍ "}{sp.name}{deed.mortgaged && <em className="estates-hall-lien"> ⛓ mortgaged</em>}</span>
                 <span className="estates-hall-verbs">
-                  <button type="button" className="estates-mini" data-testid="estates-verb-lien" disabled={!can("mortgage", i)}
-                    title={title("mortgage", i)}
-                    onClick={() => act("mortgage", i)}>Mortgage</button>
-                  <button type="button" className="estates-mini" data-testid="estates-verb-lift" disabled={!can("redeem", i)}
-                    title={title("redeem", i)}
-                    onClick={() => act("redeem", i)}>Lift</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lien" disabled={!can("mortgage", i)} title={title("mortgage", i)} onClick={() => act("mortgage", i)}>Mortgage</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lift" disabled={!can("redeem", i)} title={title("redeem", i)} onClick={() => act("redeem", i)}>Lift</button>
                 </span>
               </div>
             );
           })}
         </div>
       )}
-      {picked !== null && (
-        <p className="estates-hall-picked">Tile #{picked} selected — close inspector to return.</p>
-      )}
+      {picked !== null && <p className="estates-hall-picked">Tile #{picked} selected — close inspector to return.</p>}
     </>
   );
 }

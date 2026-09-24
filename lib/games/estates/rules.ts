@@ -65,9 +65,17 @@ const BASE: Preset = {
   goLandingMultiplier: 1,
   speedDie: false,
   endOnFirstBankruptcy: false,
+  roundLimit: 0,
   teams: "none",
 };
 
+/**
+ * The presets. `roundLimit` is set only where the mode's own blurb promises a
+ * shorter evening — Classic, Duel and Custom keep the founding marathon (0),
+ * and a host may put a bound on any table from the start sheet. A table whose
+ * limit is 0 behaves exactly as it did before the field existed, which is what
+ * keeps this a new lever rather than a new game.
+ */
 export const ESTATES_MODE_PRESET: Record<EstatesMode, Preset> = {
   classic: { ...BASE },
   quick: {
@@ -76,6 +84,7 @@ export const ESTATES_MODE_PRESET: Record<EstatesMode, Preset> = {
     jailTurns: 2,
     startingMoney: 2000,
     endOnFirstBankruptcy: true,
+    roundLimit: 20,
   },
   speed: {
     ...BASE,
@@ -85,6 +94,7 @@ export const ESTATES_MODE_PRESET: Record<EstatesMode, Preset> = {
     startingMoney: 2500,
     freeParkingJackpot: true,
     endOnFirstBankruptcy: true,
+    roundLimit: 15,
   },
   duel: {
     ...BASE,
@@ -95,10 +105,12 @@ export const ESTATES_MODE_PRESET: Record<EstatesMode, Preset> = {
     ...BASE,
     freeParkingJackpot: true,
     endOnFirstBankruptcy: true,
+    roundLimit: 30,
   },
   teams2v2: {
     ...BASE,
     teams: "duos",
+    roundLimit: 30,
   },
   custom: { ...BASE },
 };
@@ -123,6 +135,7 @@ const estatesRulesOverrides = z.strictObject({
   speedDie: z.boolean().optional(),
   startingMoney: z.number().int().min(500).max(5000).optional(),
   endOnFirstBankruptcy: z.boolean().optional(),
+  roundLimit: z.number().int().min(0).max(99).optional(),
 });
 
 /**
@@ -176,6 +189,7 @@ export function resolveEstatesRules(config: EstatesConfig, map: EstatesMap): Est
     speedDie: over.speedDie ?? preset.speedDie,
     startingMoney: over.startingMoney ?? preset.startingMoney ?? map.economy.startingMoney,
     endOnFirstBankruptcy: over.endOnFirstBankruptcy ?? preset.endOnFirstBankruptcy,
+    roundLimit: over.roundLimit ?? preset.roundLimit,
     teams: preset.teams,
   };
 }

@@ -18,6 +18,7 @@
 import type { GameKind } from "./types";
 import type { BotStrategy } from "./bot";
 import { chessBot } from "./chess-bot";
+import { estatesBot } from "./estates/bot";
 
 export type { BotStrategy };
 
@@ -28,6 +29,7 @@ export type { BotStrategy };
  */
 export const BOTS: Partial<Record<GameKind, BotStrategy>> = {
   chess: chessBot,
+  estates: estatesBot,
 };
 
 export function botFor(kind: string): BotStrategy | null {

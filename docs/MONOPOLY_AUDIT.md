@@ -644,3 +644,54 @@ the ember completion + purse preview, L-path leg-lateness per destination edge. 
 appeared once in the full suite and did not reproduce across five subsequent green runs — noted, watching.
 Gates: verify 3355/3355, verify:ui 1345/1345, typecheck, schema parity, migrations 43/43,
 routes/security/limits clean, touched-file lint clean.
+
+---
+
+**v5 the dice, the clock, and the computer — status 2026-09-24 (gate-green).** Fourth pass, and the first
+to touch the engine since Phase 3 — because the complaints that opened it were engine-shaped underneath the
+paint. *"The dice are ugly. The rolling is not random. The roll is duplicated for the next person."*
+
+#### §dice — the cast is DERIVED, never re-rolled
+
+The old faces came from a per-roll stream that shared state with the turn machinery, so what a player saw
+could lag or echo the state's own roll, and nothing in the code made the two-dice and three-dice (speed-die)
+paths provably the same pair. Now the cast is a pure function of the table's one stored seed and the cast's
+index: `estatesDieSeed(seed, roll, die) = avalanche32(table ^ cast ^ imul(slot, K))` feeds a mulberry32
+stream per die, warmed one draw, face = `1 + floor(u × 6)`. A two-dice table and a three-dice table address
+the same streams by die index, so die one and die two are *the same dice* either way. Modulo bias is
+~2 × 10⁻¹⁰ — below any game's resolution. The old "duplication" was presentation, not the RNG: the dice
+element was keyed to `latestRoll?.n` while the engine nulled `lastRoll` on hand-off, so two equal casts
+rendered identically and a stale element could survive a turn. The tray is now keyed to `game.rolls` (the
+cast index, which never coincides), each cube gets its own `--cast-slot` delay, and only a genuinely fresh
+cast can re-tumble. Presentation itself is three CSS cubes with painted pips (opposites summing to seven),
+a sum coin, a roller chip with the cast's arithmetic, a doubles-triplet beat, and a four-cast history rail.
+Pinned in §72-A (240,000 faces flat within a sixth of a percent, sevens 6/36, doubles 1/6, pair-echo 1/36,
+streams never colliding, casts reproducible) and in §71 for the DOM/CSS.
+
+#### §dice-and-the-bot — the computer is a real seat, and it cannot see the future
+
+`lib/games/estates/bot.ts` joins the registry with one line in `lib/games/ai.ts`, so `botFor("estates")` and
+`hasBot("estates")` are true and the hub's "vs Computer" door appears with no route or UI work (§72-D drives
+a real challenge → consent → cast → hand-off → the bot's answer inside the human's own request through the
+CAS). Four tiers (easy/medium/hard/impossible) vary reserve, buying appetite, bid cap, build count and
+jitter only. Determinism comes from a `mood` salt hashed from **public** facts alone — log sequence, turns
+played, every purse, the decision's salt — so the bot is behaviourally blind to the seed and the face-down
+decks: §72-D flips the seed and reverses every deck under a bot and demands the identical move back, in every
+tier, and the whole 392-game soak replays byte-for-byte. The soak (7 configs × 4 tiers × 14 seeds, ~3 s)
+crosses every mode and seat count, refusing zero moves and stalling zero tables.
+
+#### §the-dropped-turn — a table can no longer point at a dead seat
+
+The soak's one real find: a movement card could empty a purse mid-landing, `applyCardEffects` broke out with
+the phase it entered on, and the table was left holding a turn for an eliminated seat — an unplayable frozen
+table. `resumeIfFallen` now fires from the roll case, **guarded** so it cannot double-fire when the rent or
+levy path already resumed: it looks for exactly the dangling shape (the state's actor is an eliminated seat).
+§72-B asserts, on every position of every soak game, that no table ever hands itself to an eliminated seat or
+to nobody. Relatedly, `roundLimit` (a RULE, never a clock — 0 = marathon; presets Quick 20 / Speed 15 / FFA
+30) ends a bounded table at the gavel, ranked by net worth; `turns` counts hand-offs, and every legal-move
+return now reports `finished` from the state's own verdict via `settled()`, so a row's status can never lag
+its result. The board grew the matching chrome: "MatChat Estates" top bar with round X of Y, seat-rail net
+worth (the engine's own `estatesNetWorth`, so the rail and the podium can't disagree), the rules-panel round
+row, and a gavel-verdict result line.
+
+Gates: verify 3503/3503, verify:ui 1379/1379, typecheck clean, touched-file lint clean.

@@ -320,6 +320,21 @@ export interface EstatesRules {
    */
   endOnFirstBankruptcy: boolean;
   /**
+   * The OTHER short-game lever, and the one that bounds a table no elimination
+   * ever reaches: after this many FULL rounds (a round is one turn each), the
+   * gavel falls on the clock the rules set and the table is ranked by net
+   * worth — the richest purse takes the city. `0` is the founding marathon,
+   * and the reason the default is still zero: Classic's whole promise is
+   * "until somebody owns it all". Quick and Speed — the modes that advertise a
+   * midweek length — are where an honest bound belongs, and a host may set one
+   * on any table.
+   *
+   * This is a RULE, not a clock: nothing in the engine reads the wall time,
+   * the counter is stored in the state, and a table that never reaches the
+   * limit behaves exactly as it did before the field existed.
+   */
+  roundLimit: number;
+  /**
    * Team structure — "none" for every classic table, "duos" for the
    * partnership game (explicit team economy: shared victory, individual
    * purses, free transfers between partners, group completion counting the

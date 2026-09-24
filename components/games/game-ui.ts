@@ -365,6 +365,10 @@ export interface EstatesView {
   seats: number;
   turn: number;
   doubles: number;
+  /** Casts thrown at this table so far — the board's per-cast animation key. */
+  rolls: number;
+  /** Turns handed on since the opening — the round counter of the round limit. */
+  turns: number;
   phase: EstatesPhaseView;
   players: EstatesPlayerView[];
   deeds: (EstatesDeedView | null)[];
@@ -391,6 +395,8 @@ export interface EstatesView {
     jailTurns: number;
     freeParkingJackpot: boolean;
     endOnFirstBankruptcy: boolean;
+    /** Full rounds before the gavel falls on the richest purse; 0 = play it out. */
+    roundLimit: number;
     teams: "none" | "duos";
   };
   result: {
@@ -455,6 +461,8 @@ export function estatesFromState(state: Record<string, unknown>): EstatesView | 
     seats,
     turn: num((state as { turn?: unknown }).turn, 0),
     doubles: num((state as { doubles?: unknown }).doubles, 0),
+    rolls: num((state as { rolls?: unknown }).rolls, 0),
+    turns: num((state as { turns?: unknown }).turns, 0),
     phase: phaseRaw as EstatesPhaseView,
     players: players as EstatesPlayerView[],
     deeds: deeds as (EstatesDeedView | null)[],
@@ -476,6 +484,7 @@ export function estatesFromState(state: Record<string, unknown>): EstatesView | 
       jailTurns: num(rulesRaw.jailTurns, 3),
       freeParkingJackpot: bool(rulesRaw.freeParkingJackpot),
       endOnFirstBankruptcy: bool(rulesRaw.endOnFirstBankruptcy),
+      roundLimit: num(rulesRaw.roundLimit, 0),
       teams: rulesRaw.teams === "duos" ? "duos" : "none",
     },
     result: resultRaw

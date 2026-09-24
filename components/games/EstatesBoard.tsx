@@ -2,7 +2,8 @@
 
 import React, { useState } from "react";
 import type { GamePlayerInfo } from "@/lib/games/client";
-import { estatesLegalMoves, type EstatesState, type EstatesMove } from "@/lib/games/estates/engine";
+import type { Seat } from "@/lib/games/types";
+import { estatesLegalMoves, estatesNetWorth, type EstatesState, type EstatesMove } from "@/lib/games/estates/engine";
 import type { EstatesView, EstatesTradeView, EstatesLogView } from "./game-ui";
 
 /**
@@ -155,6 +156,29 @@ function shortName(label: string): string {
 }
 function playerFor(players: GamePlayerInfo[], seat: number): GamePlayerInfo | undefined {
   return players.find((p) => p.seat === seat);
+}
+
+/**
+ * THE CUBES' CHOREOGRAPHY — one performance per cast.
+ *
+ * The old tumble was the same 600ms script every time, so two casts of the
+ * same table (or the next player's cast) spun identically and read as "the
+ * dice repeated". This derives the spin, the toss height and the drift from
+ * the cast itself: the table's cast counter and the faces that came up. It is
+ * a pure function — no `Math.random`, no clock — so the server and the
+ * browser paint byte-identical markup, and no two consecutive casts can look
+ * alike.
+ */
+function tumbleOf(rolls: number, dice: number[]): React.CSSProperties {
+  const seed = dice.reduce((sum, die, i) => (sum + die * (i + 1) * 97) % 1_000_003, rolls * 2654435761);
+  const spin = 720 + 360 * (seed % 3) + (seed % 97);
+  const drift = ((seed >>> 3) % 71) - 35;
+  const toss = 18 + ((seed >>> 5) % 17);
+  return {
+    ["--cast-spin" as string]: `${spin}deg`,
+    ["--cast-drift" as string]: `${drift}deg`,
+    ["--cast-toss" as string]: `${toss}px`,
+  };
 }
 
 interface TileProps {
@@ -471,6 +495,17 @@ export function EstatesBoard({
 
   const logSorted = [...game.log].sort((a, b) => b.n - a.n);
   const latestRoll = logSorted.find((ev) => ev.kind === "roll");
+  // The recent casts, newest first: four seats' worth of proof that the dice
+  // are the table's dice, not the last player's. A cast is identified by the
+  // log's own monotonic sequence number, so the strip can never repeat a row.
+  const castHistory = logSorted
+    .filter((ev): ev is typeof ev & { dice: number[] } => ev.kind === "roll" && (ev.dice?.length ?? 0) > 0)
+    .slice(0, 4);
+  const rollTotal = game.lastRoll ? game.lastRoll.reduce((a, b) => a + b, 0) : 0;
+  const rollDoubles = game.lastRoll ? game.lastRoll.every((d) => d === game.lastRoll![0]) : false;
+  // The rules' round clock, as a viewer reads it: turns handed on, divided by
+  // the table, plus the round being played.
+  const round = Math.floor(game.turns / Math.max(1, game.seats)) + 1;
   const latestCard = logSorted.find((ev) => ev.kind === "card" && ev.card);
   const cardReveal = (() => {
     if (!latestCard || latestCard.n <= (logSorted.find((ev) => ev.kind === "roll")?.n ?? -1)) return null;
@@ -506,6 +541,19 @@ export function EstatesBoard({
     return best;
   }, -1);
   const activeDeed = showcase >= 0 ? game.spaces[showcase] : null;
+
+  /**
+   * Net worth, read from the ENGINE rather than re-derived here: the same
+   * function that ranks the final table is the one the rail quotes, so a
+   * player can never be shown two different versions of their own standing.
+   */
+  const worthSeat = (seat: number): number => {
+    try {
+      return estatesNetWorth(state as unknown as EstatesState, seat as Seat);
+    } catch {
+      return game.players[seat]?.cash ?? 0;
+    }
+  };
 
   const totalDeeds = game.deeds.filter(Boolean).length;
   const myHouses = me !== null ? game.deeds.reduce((s, d) => s + (d?.owner === me && d.houses > 0 && d.houses < 5 ? d.houses : 0), 0) : 0;
@@ -614,8 +662,11 @@ export function EstatesBoard({
           <div className="estates-topbar-left">
             <span className="estates-topbar-avatar" aria-hidden>🎩</span>
             <span className="estates-topbar-title">
-              <b>Monopoly</b>
-              <small>Classic · {game.seats} Players</small>
+              <b>MatChat Estates</b>
+              <small>
+                {game.mapName} · {game.seats} players
+                {game.rules.roundLimit > 0 ? ` · Round ${round} of ${game.rules.roundLimit}` : ` · Round ${round}`}
+              </small>
             </span>
           </div>
           <nav className="estates-topbar-tabs" aria-label="Game panels">
@@ -657,6 +708,11 @@ export function EstatesBoard({
                       </b>
                       <span className="estates-seat-fig" data-testid="estates-seat-cash">
                         {view.eliminated ? "OUT" : fmtCoin(view.cash)}
+                        {!view.eliminated && (
+                          <small className="estates-seat-worth" title="Net worth — purse plus deeds plus lumber. The game is ranked by this.">
+                            ≈{fmtCoin(worthSeat(player.seat))}
+                          </small>
+                        )}
                       </span>
                       <span className="estates-seat-meta">
                         <span className="estates-seat-meta-deeds">{myDeedIndexes(player.seat).length} deeds</span>
@@ -744,7 +800,7 @@ export function EstatesBoard({
                     <div className="estates-keep-inner">
                       <div className="estates-monopoly-logo">
                         <span className="estates-logo-hat" aria-hidden>🎩</span>
-                        <span className="estates-logo-text">MONOPOLY</span>
+                        <span className="estates-logo-text">ESTATES</span>
                       </div>
 
                       <div className="estates-keep-decks">
@@ -760,25 +816,80 @@ export function EstatesBoard({
                       </div>
 
                       {game.lastRoll && !finished && (
-                        <div className="estates-dice" data-testid="estates-dice" aria-label={`last roll ${game.lastRoll.join(", ")}`} key={latestRoll?.n ?? "initial"} data-roll={latestRoll?.n}>
-                          {game.lastRoll.map((v, i) => (
-                            <span key={i} className={`est-cube est-cube-${i}`} data-v={v} style={{ transform: CUBE_ORIENT[i > 0 ? 1 : 0][v ?? 1], ["--rest" as string]: CUBE_ORIENT[i > 0 ? 1 : 0][v ?? 1] }}>
-                              {CUBE_FACES.map((f) => (
-                                <i key={f.v} className={`est-cube-face est-cube-face-${f.pos} ${f.v === v ? "est-front" : ""}`}>
-                                  {CUBE_PIPS[f.v].map(([x, y], k) => (
-                                    <b key={k} style={{ left: `${x}%`, top: `${y}%` }} />
-                                  ))}
-                                </i>
-                              ))}
+                        <div
+                          className="estates-dice"
+                          data-testid="estates-dice"
+                          aria-label={`last roll ${game.lastRoll.join(", ")}`}
+                          key={`cast-${game.rolls}`}
+                          data-roll={latestRoll?.n}
+                          data-cast={game.rolls}
+                          data-seat={latestRoll?.seat ?? undefined}
+                          data-doubles={rollDoubles ? "1" : undefined}
+                          style={tumbleOf(game.rolls, game.lastRoll)}
+                        >
+                          <div className="estates-dice-tray">
+                            {game.lastRoll.map((v, i) => (
+                              <span
+                                key={i}
+                                className={`est-cube est-cube-${i}`}
+                                data-v={v}
+                                style={{
+                                  transform: CUBE_ORIENT[i > 0 ? 1 : 0][v ?? 1],
+                                  ["--rest" as string]: CUBE_ORIENT[i > 0 ? 1 : 0][v ?? 1],
+                                  ["--cast-slot" as string]: `${i * 90}ms`,
+                                }}
+                              >
+                                {CUBE_FACES.map((f) => (
+                                  <i key={f.v} className={`est-cube-face est-cube-face-${f.pos} ${f.v === v ? "est-front" : ""}`}>
+                                    {CUBE_PIPS[f.v].map(([x, y], k) => (
+                                      <b key={k} style={{ left: `${x}%`, top: `${y}%` }} />
+                                    ))}
+                                  </i>
+                                ))}
+                                <i className="est-cube-sheen" aria-hidden />
+                              </span>
+                            ))}
+                            <span className="estates-dice-sum" aria-hidden>
+                              <small>total</small>
+                              {rollTotal}
                             </span>
-                          ))}
+                          </div>
+                          <p className="estates-dice-caption" aria-live="polite">
+                            {latestRoll ? (
+                              <b className="estates-dice-who" style={{ ["--seat" as string]: SEAT_HUES[latestRoll.seat % SEAT_HUES.length] }}>
+                                <i aria-hidden>{SEAT_MASCOTS[latestRoll.seat % SEAT_MASCOTS.length]}</i>
+                                {shortName(playerLabel(playerFor(players, latestRoll.seat), latestRoll.seat))}
+                              </b>
+                            ) : (
+                              <b className="estates-dice-who">The table</b>
+                            )}
+                            <span className="estates-dice-math">
+                              {game.lastRoll.join(" + ")} = {rollTotal}
+                            </span>
+                            {rollDoubles && (
+                              <em className="estates-dice-doubles">
+                                {game.lastRoll.length > 2 ? "Triplet" : "Doubles"} — roll again
+                              </em>
+                            )}
+                          </p>
+                          {castHistory.length > 0 && (
+                            <ol className="estates-casts" data-testid="estates-casts" aria-label="Recent casts">
+                              {castHistory.map((cast, i) => (
+                                <li
+                                  key={cast.n}
+                                  data-seat={cast.seat}
+                                  data-latest={i === 0 ? "1" : undefined}
+                                  style={{ ["--seat" as string]: SEAT_HUES[cast.seat % SEAT_HUES.length] }}
+                                >
+                                  <i aria-hidden>{SEAT_MASCOTS[cast.seat % SEAT_MASCOTS.length]}</i>
+                                  <span>{cast.dice.join(" + ")}</span>
+                                  <b>{cast.dice.reduce((a, b) => a + b, 0)}</b>
+                                </li>
+                              ))}
+                            </ol>
+                          )}
                         </div>
                       )}
-
-                      {game.lastRoll && !finished && <p className="estates-roll-summary" aria-live="polite">
-                        {latestRoll ? `${shortName(playerLabel(playerFor(players, latestRoll.seat), latestRoll.seat))} rolled` : "Last roll"} {game.lastRoll.join(" + ")} = {game.lastRoll.reduce((sum, die) => sum + die, 0)}
-                        {game.lastRoll[0] === game.lastRoll[1] ? " · Doubles" : ""}
-                      </p>}
 
                       {game.pot > 0 && <div className="estates-pot" data-testid="estates-pot"><span>⛲</span><b>{fmtCoin(game.pot)}</b><small> waits at the rest</small></div>}
 
@@ -846,8 +957,17 @@ export function EstatesBoard({
                 <div className="estates-shelf-actions">
                   {game.phase.t === "decide" && myTurn && (
                     <>
-                      <button type="button" data-testid="estates-roll" className="estates-btn estates-btn-primary estates-btn-roll" onClick={() => onMove({ action: "roll" })}>
-                        <EstIcon name="dice" size={18} /> <span className="estates-btn-text">Roll Dice</span>
+                      <button
+                        type="button"
+                        data-testid="estates-roll"
+                        className="estates-btn estates-btn-primary estates-btn-roll"
+                        data-your-turn="1"
+                        title="The server throws the dice; every client sees the same cast, and every cast is its own throw."
+                        onClick={() => onMove({ action: "roll" })}
+                      >
+                        <EstIcon name="dice" size={18} />
+                        <span className="estates-btn-text">{game.lastRoll && game.lastRoll.length > 2 ? "Roll Three" : "Roll Dice"}</span>
+                        <span className="estates-btn-kbd" aria-hidden>{game.doubles > 0 ? "again" : `${game.seats}`}</span>
                       </button>
                       {has("pay-fine") && <button type="button" data-testid="estates-pay-fine" className="estates-btn estates-btn-gold" onClick={() => onMove({ action: "pay-fine" })}><EstIcon name="coin" size={15} /> <span className="estates-btn-text">Pay {fmtCoin(game.rules.jailFine)}</span></button>}
                       {has("use-key") && <button type="button" data-testid="estates-use-key" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "use-key" })}><EstIcon name="key" size={15} /> <span className="estates-btn-text">Use key</span></button>}
@@ -910,7 +1030,7 @@ export function EstatesBoard({
                     ))}
                   </span>
                   <span className="estates-result-medal" aria-hidden>{game.result?.winner === null ? "🏙" : game.result?.winner === me ? "🏆" : "🏙"}</span>
-                  <b data-testid="estates-result-line">{game.result?.winner === null ? "The city holds nobody" : game.result?.winner === me ? (game.result.reason === "bankruptcy" ? "You broke them all — the city is yours" : game.result.reason === "resign" ? "Last one sitting wins" : "The city is yours") : game.result?.reason === "bankruptcy" ? `${shortName(playerLabel(playerFor(players, game.result.winner), game.result.winner))} owns the city` : game.result?.reason === "resign" ? `${shortName(playerLabel(playerFor(players, game.result.winner), game.result.winner))} takes the table` : `${shortName(playerLabel(playerFor(players, game.result!.winner!), game.result!.winner!))} takes the city`}</b>
+                  <b data-testid="estates-result-line">{game.result?.winner === null ? "The city holds nobody" : game.result?.winner === me ? (game.result.reason === "bankruptcy" ? "You broke them all — the city is yours" : game.result.reason === "resign" ? "Last one sitting wins" : game.result.reason === "round-limit" ? "The gavel fell — the richest purse is yours" : "The city is yours") : game.result?.reason === "bankruptcy" ? `${shortName(playerLabel(playerFor(players, game.result.winner), game.result.winner))} owns the city` : game.result?.reason === "resign" ? `${shortName(playerLabel(playerFor(players, game.result.winner), game.result.winner))} takes the table` : game.result?.reason === "round-limit" ? `${shortName(playerLabel(playerFor(players, game.result.winner), game.result.winner))} leads the richest purse at the gavel` : `${shortName(playerLabel(playerFor(players, game.result!.winner!), game.result!.winner!))} takes the city`}</b>
                   {game.result?.order && game.result.order.length > 1 && (
                     <div className="estates-result-row" data-testid="estates-result-row">
                       {game.result.order.filter((seat) => players.some((p) => p.seat === seat)).slice(0, 4).map((seat, place) => (
@@ -992,6 +1112,7 @@ export function EstatesBoard({
                 <p>Manage and trade on your turn. During debt, sell buildings or mortgage properties to raise cash; payment resumes automatically.</p>
                 <div className="estates-settings-row"><span>Parking jackpot</span><b>{game.rules.freeParkingJackpot ? "On" : "Off"}</b></div>
                 <div className="estates-settings-row"><span>Ending</span><b>{game.rules.endOnFirstBankruptcy ? "First bankruptcy" : "Last surviving side"}</b></div>
+                <div className="estates-settings-row"><span>Round limit</span><b>{game.rules.roundLimit > 0 ? `${game.rules.roundLimit} rounds · round ${round}` : "None — play it out"}</b></div>
                 <div className="estates-settings-row"><span>Auctions</span><b>{game.rules.auctions ? "On" : "Off"}</b></div>
                 <div className="estates-settings-row"><span>Even Build</span><b>{game.rules.evenBuild ? "On" : "Off"}</b></div>
                 <div className="estates-settings-row"><span>Jail Fine</span><b>{fmtCoin(game.rules.jailFine)}</b></div>

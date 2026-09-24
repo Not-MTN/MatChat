@@ -5894,60 +5894,103 @@ body .music-root .now-playing-ring {
   line-height: 1.05;
 }
 
-/* Dice — honest 3D cubes; the perspective lives here, not on the board */
+/* ── THE DICE TRAY ─────────────────────────────────────────────────────────
+   The cubes live in a shallow inlay of their own — a warm rim, an inner
+   shadow, a contact shadow under each cube — so a cast reads as something
+   that happened ON the table rather than two squares floating over it. The
+   throw is one mount-only arrival per cast (keyed to the cast counter, so a
+   new roll always replays it and a round of bidding never re-rolls), with the
+   spin, the toss and the drift carried in as custom properties by the board:
+   pure numbers derived from the faces, so no two casts tumble alike and the
+   server's markup is the browser's markup. */
 .estates-dice {
-  display: flex;
-  gap: clamp(10px, 3cqw, 18px);
-  align-items: center;
-  justify-content: center;
-  padding: 4px;
-  perspective: 700px;
-  perspective-origin: 50% 40%;
   position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  perspective: 760px;
+  perspective-origin: 50% 22%;
 }
-/* The felt shadow the cubes cast — a soft ellipse under both, one paint. */
-.estates-dice::after {
+.estates-dice-tray {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: clamp(9px, 2.6cqw, 16px);
+  padding: clamp(8px, 2cqw, 13px) clamp(11px, 3.2cqw, 22px);
+  border-radius: 16px;
+  background:
+    radial-gradient(120% 150% at 50% 0%, rgba(255, 255, 255, 0.09), rgba(0, 0, 0, 0.34) 72%),
+    linear-gradient(180deg, rgba(30, 22, 11, 0.6), rgba(13, 9, 4, 0.55));
+  border: 1px solid rgba(232, 199, 106, 0.3);
+  box-shadow:
+    inset 0 2px 7px rgba(0, 0, 0, 0.55),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.07),
+    0 7px 18px rgba(0, 0, 0, 0.38);
+}
+.estates-dice-tray::before {
   content: "";
   position: absolute;
-  bottom: -4px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 120%;
-  height: 10px;
-  border-radius: 50%;
-  background: radial-gradient(ellipse, rgba(0, 0, 0, 0.4) 0%, transparent 70%);
+  inset: 3px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
   pointer-events: none;
-  z-index: -1;
 }
 .est-cube {
-  --die: clamp(26px, 5.8cqw, 44px);
+  --die: clamp(38px, 7.4cqw, 60px);
   width: var(--die);
   height: var(--die);
   position: relative;
   transform-style: preserve-3d;
   display: inline-block;
-  animation: estates-cube-tumble 600ms ease-out backwards;
+  animation: estates-cube-tumble 560ms cubic-bezier(0.2, 0.9, 0.24, 1.05) var(--cast-slot, 0ms) backwards;
+  filter: drop-shadow(0 9px 9px rgba(0, 0, 0, 0.42));
 }
-.est-cube-1 { animation-delay: 100ms; }
+.estates-dice[data-doubles="1"] .est-cube { filter: drop-shadow(0 9px 9px rgba(0, 0, 0, 0.42)) drop-shadow(0 0 9px rgba(253, 230, 138, 0.5)); }
 .est-cube-face {
   position: absolute;
   inset: 0;
-  background: linear-gradient(160deg, #ffffff, #f1ead6);
-  border: 1.5px solid #26221c;
-  border-radius: 18%;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 2px 5px rgba(0, 0, 0, 0.3);
+  background:
+    radial-gradient(120% 120% at 30% 18%, #ffffff 0%, #f7f0dd 46%, #e4d8bb 100%);
+  border: 1.5px solid #221d16;
+  border-radius: 22%;
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -2px 5px rgba(150, 128, 88, 0.35),
+    0 2px 5px rgba(0, 0, 0, 0.32);
   display: block;
+  overflow: hidden;
 }
 .est-cube-face b {
   position: absolute;
-  width: 16%;
-  height: 16%;
-  min-width: 3px;
-  min-height: 3px;
+  width: 17%;
+  height: 17%;
+  min-width: 4px;
+  min-height: 4px;
   border-radius: 50%;
-  background: #1d1a15;
+  background: radial-gradient(circle at 34% 28%, #55493a 0%, #241d14 58%, #100d09 100%);
   transform: translate(-50%, -50%);
-  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.35);
+  box-shadow:
+    inset 0 1px 1px rgba(0, 0, 0, 0.5),
+    0 0.5px 0 rgba(255, 255, 255, 0.55);
+}
+/* The face the cast came to rest on gets the gloss the others never show. */
+.est-cube-face.est-front {
+  background:
+    radial-gradient(130% 130% at 28% 14%, #ffffff 0%, #fbf6e8 40%, #e8dcbf 100%);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 1),
+    inset 0 -2px 6px rgba(158, 134, 92, 0.32),
+    0 0 0 1px rgba(255, 255, 255, 0.25),
+    0 2px 6px rgba(0, 0, 0, 0.34);
+}
+.est-cube-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: 22%;
+  background: linear-gradient(148deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0.12) 26%, rgba(255, 255, 255, 0) 52%);
+  transform: translateZ(calc(var(--die) / 2 + 0.6px));
+  pointer-events: none;
 }
 .est-cube-face-front { transform: translateZ(calc(var(--die) / 2)); }
 .est-cube-face-back { transform: rotateY(180deg) translateZ(calc(var(--die) / 2)); }
@@ -5956,11 +5999,102 @@ body .music-root .now-playing-ring {
 .est-cube-face-top { transform: rotateX(90deg) translateZ(calc(var(--die) / 2)); }
 .est-cube-face-bottom { transform: rotateX(-90deg) translateZ(calc(var(--die) / 2)); }
 @keyframes estates-cube-tumble {
-  0% { transform: translateY(-16px) rotateX(540deg) rotateY(360deg); }
-  45% { transform: translateY(-8px) rotateX(270deg) rotateY(180deg); }
-  75% { transform: translateY(-4px) var(--rest); }
+  0% { transform: translateY(calc(var(--cast-toss, 22px) * -1)) rotateX(0deg) rotateY(0deg) rotateZ(0deg); }
+  38% { transform: translateY(calc(var(--cast-toss, 22px) * -0.5)) rotateX(calc(var(--cast-spin, 1080deg) * 0.42)) rotateY(calc(var(--cast-spin, 1080deg) * -0.28)) rotateZ(calc(var(--cast-drift, 12deg) * 0.5)); }
+  72% { transform: translateY(-2px) rotateX(calc(var(--cast-spin, 1080deg) * 0.84)) rotateY(calc(var(--cast-spin, 1080deg) * -0.64)) rotateZ(var(--cast-drift, 12deg)); }
+  90% { transform: var(--rest) rotateX(calc(var(--cast-spin, 1080deg) * 0.03)) rotateY(calc(var(--cast-spin, 1080deg) * -0.02)); }
   100% { transform: var(--rest); }
 }
+/* The running total, cast as a coin so the eye has somewhere to land. */
+.estates-dice-sum {
+  display: grid;
+  place-items: center;
+  min-width: clamp(30px, 5.4cqw, 44px);
+  min-height: clamp(30px, 5.4cqw, 44px);
+  border-radius: 50%;
+  background: radial-gradient(120% 120% at 34% 22%, #fdf3cf 0%, #e8c76a 52%, #b8892c 100%);
+  border: 1px solid rgba(255, 246, 214, 0.75);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 4px 10px rgba(0, 0, 0, 0.42);
+  color: #2c2109;
+  font-weight: 900;
+  font-size: clamp(13px, 2.4cqw, 20px);
+  line-height: 1;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.estates-dice-sum small {
+  font-size: 0.5em;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.66;
+}
+/* Who cast it, what it read, and what it bought them. */
+.estates-dice-caption {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin: 0;
+  font-size: clamp(9.5px, 1.8cqw, 13px);
+}
+.estates-dice-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--seat, #e8c76a) 22%, rgba(0, 0, 0, 0.45));
+  border: 1px solid color-mix(in srgb, var(--seat, #e8c76a) 55%, transparent);
+  color: #fff;
+  font-weight: 800;
+}
+.estates-dice-who i { font-style: normal; font-size: 1.15em; }
+.estates-dice-math { color: rgba(255, 255, 255, 0.78); font-variant-numeric: tabular-nums; font-weight: 600; }
+.estates-dice-doubles {
+  font-style: normal;
+  font-weight: 800;
+  color: #fde68a;
+  text-shadow: 0 0 10px rgba(253, 230, 138, 0.45);
+  animation: estates-dice-doubles-beat 520ms ease-out backwards;
+}
+@keyframes estates-dice-doubles-beat {
+  0% { transform: scale(0.6); opacity: 0; }
+  60% { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+/* The cast strip: the table's last four throws, newest first. It exists to
+   answer the one question a player actually asks about dice — "did the next
+   person really roll that, or did the game repeat mine?" */
+.estates-casts {
+  display: flex;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.estates-casts li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: clamp(9px, 1.7cqw, 12px);
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid color-mix(in srgb, var(--seat, #888) 40%, transparent);
+  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+}
+.estates-casts li[data-latest="1"] {
+  background: color-mix(in srgb, var(--seat, #e8c76a) 26%, rgba(0, 0, 0, 0.4));
+  border-color: color-mix(in srgb, var(--seat, #e8c76a) 70%, transparent);
+  color: #fff;
+  font-weight: 700;
+}
+.estates-casts li i { font-style: normal; }
+.estates-casts li b { color: #fde68a; }
 .estates-pot {
   display: inline-flex;
   align-items: center;
@@ -7290,7 +7424,7 @@ body .music-root .now-playing-ring {
 .estates-seat-portfolio { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .estates-portfolio-deed { width: 20px; height: 24px; border: 1px solid #ffffff80; border-radius: 3px; color: white; font-size: 11px; font-weight: 800; text-shadow: 0 1px 2px black; cursor: pointer; }
 .estates-portfolio-deed:focus-visible { outline: 2px solid white; outline-offset: 2px; }
-.estates-roll-summary { color: white; font-size: clamp(9px, 1.8cqw, 13px); margin: 5px 0; text-align: center; }
+.estates-seat-worth { margin-left: 6px; font-size: 0.78em; font-weight: 600; color: rgba(255, 255, 255, 0.55); }
 
 /* Panels show one task at a time; portfolio selection also works on touch. */
 .estates-portfolio-picker { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }

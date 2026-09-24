@@ -27,6 +27,7 @@ import { testUtils } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
 import * as schema from "../db/schema";
 import type { Db } from "../lib/db";
+import type { BotStrategy } from "../lib/games/bot";
 import {
   MAX_MESSAGES_PER_PAGE,
   createDirectChat,
@@ -20869,6 +20870,119 @@ async function main() {
       check(
         lastFinished === true,
         "…and the move that delivers the gavel reports `finished` through the move envelope, so the row's status can never lag the state's verdict"
+      );
+    }
+
+    /* ── E. the ladder: one curve, and it points the right way ───────────
+     * Difficulty is a promise, so it is measured rather than described — and
+     * measured with a rig that can be trusted, which took a false start worth
+     * recording. The first cut of this section drew its seeds from one block
+     * and counted a win by the wrong chair; it duly "found" that the price
+     * discipline was worth 19 points, then 8 points the other way, then
+     * nothing. Two things fixed it: PAIRED seeds (the same seed played twice
+     * with the seats swapped, so a seed's character and the first-chair
+     * advantage cancel exactly) and a NULL TEST (two identical masters must
+     * split ~50%, or the rig itself is the thing being measured). Every check
+     * below rides on that protocol. */
+    {
+      const { estatesProfile, estatesBotAt, estatesBotWith } = await import("../lib/games/estates/bot");
+      const ladder = BOT_MODES.map((m) => estatesProfile(m));
+
+      // 1. Structural: every knob moves the same way as skill rises, so a
+      //    higher tier is a sharper version of the tier below, never a
+      //    different game — this is what stops the table drifting out of order.
+      const rises = (pick: (p: (typeof ladder)[number]) => number) =>
+        ladder.every((p, i) => i === 0 || pick(p) > pick(ladder[i - 1]!));
+      const falls = (pick: (p: (typeof ladder)[number]) => number) =>
+        ladder.every((p, i) => i === 0 || pick(p) < pick(ladder[i - 1]!));
+      check(
+        rises((p) => p.reserve) &&
+          rises((p) => p.buildsPerTurn) &&
+          rises((p) => p.accept) &&
+          rises((p) => p.guard) &&
+          falls((p) => p.appetite) &&
+          falls((p) => p.bidCap) &&
+          falls((p) => p.redeemCash) &&
+          falls((p) => p.jitter),
+        "every knob of the skill curve moves one way: as skill rises the cushion thickens, the price it will pay falls, liens are lifted later, lapses fade — four tiers, one line, no hand-tuned table to drift out of order",
+        ladder.map((p) => `${p.appetite}x/${p.reserve}$${p.guard}`).join(" · ")
+      );
+
+      // The rig: one seed, both seat orders, winner's seat reported — no
+      // partiality in the arithmetic to hide in.
+      const winSeat = (a: BotStrategy, b: BotStrategy, seed: number): number | null => {
+        const pair = [a, b];
+        let st = estates.initialState(seed, { config: { mapId: "classic", mode: "duel" } as never, seats: 2 });
+        let ply = 0;
+        while (!st.result && ply < 4_000) {
+          const actor = estates.seatOf(st);
+          if (actor === null) return null;
+          const move = pair[actor]!.chooseMove(st as never, actor, "medium") as EstatesMoveT | null;
+          if (move === null) return null;
+          const applied = estates.applyMove(st, move, actor);
+          if (!applied.ok) return null;
+          st = applied.state;
+          ply += 1;
+        }
+        return st.result ? (st.result.winner ?? null) : null;
+      };
+      const spread = (i: number) => 1 + ((i * 2654435761) % 2147483647);
+      /** How often the SECOND chair's bot wins, its chair swapped half the time. */
+      const paired = (a: BotStrategy, b: BotStrategy, pairs: number) => {
+        let bWins = 0;
+        let played = 0;
+        let skipped = 0;
+        for (let i = 0; i < pairs; i++) {
+          const seed = spread(i * 977 + 5);
+          const one = winSeat(a, b, seed);
+          const two = winSeat(b, a, seed);
+          if (one === null || two === null) {
+            skipped += 1;
+            continue;
+          }
+          played += 2;
+          if (one === 1) bWins += 1;
+          if (two === 0) bWins += 1;
+        }
+        return { rate: bWins / Math.max(1, played), played, skipped };
+      };
+
+      // 2. The rig's own null: identical masters must be a coin toss. A
+      //    measurement with a hidden lean proves nothing about anything else.
+      const master = estatesProfile("impossible");
+      const null_ = paired(estatesBotWith(master), estatesBotWith({ ...master }), 20);
+      check(
+        Math.abs(null_.rate - 0.5) < 0.16,
+        "…and the duel rig itself is even-handed: two identical masters split their games down the middle, so a reading below is about the bot and not about the harness",
+        `${(null_.rate * 100).toFixed(0)}% over ${null_.played} duels`
+      );
+
+      // 3. Easy is a genuine handicap: the bottom of the curve against every
+      //    stop above it.
+      const curve = [0.05, 0.45, 0.75, 1].map((sk) => estatesBotAt(sk));
+      const easyBot = curve[0]!;
+      let easyWins = 0;
+      let easyPlayed = 0;
+      for (const higher of curve.slice(1)) {
+        const r = paired(higher, easyBot, 40);
+        easyWins += Math.round(r.rate * r.played);
+        easyPlayed += r.played;
+      }
+      check(
+        easyPlayed > 0 && easyWins / easyPlayed < 0.45,
+        "Easy is a real handicap rather than a label — the beginner's over-generous purse price loses the majority of its duels against the tiers above it",
+        `${(easyWins / Math.max(1, easyPlayed) * 100).toFixed(0)}% over ${easyPlayed} duels`
+      );
+
+      // 4. The axis that pays, isolated: the SAME master-grade profile with one
+      //    number loosened — what it will pay for a deed.
+      const sharp = estatesBotWith(master);
+      const loose = estatesBotWith({ ...master, appetite: 1.3, bidCap: 1.4 });
+      const axis = paired(sharp, loose, 40);
+      check(
+        axis.rate < 0.47,
+        "…and the axis that actually decides duels is price discipline: loosening one number — 1.3x a deed's worth at a 1.4x bid ceiling, where the master pays 0.9x/1.0x — loses the majority of its duels. Overpaying, not hesitating, is what makes a tier weak",
+        `the loose chair took ${(axis.rate * 100).toFixed(0)}% of ${axis.played} paired duels`
       );
     }
 

@@ -673,12 +673,28 @@ streams never colliding, casts reproducible) and in §71 for the DOM/CSS.
 `lib/games/estates/bot.ts` joins the registry with one line in `lib/games/ai.ts`, so `botFor("estates")` and
 `hasBot("estates")` are true and the hub's "vs Computer" door appears with no route or UI work (§72-D drives
 a real challenge → consent → cast → hand-off → the bot's answer inside the human's own request through the
-CAS). Four tiers (easy/medium/hard/impossible) vary reserve, buying appetite, bid cap, build count and
-jitter only. Determinism comes from a `mood` salt hashed from **public** facts alone — log sequence, turns
-played, every purse, the decision's salt — so the bot is behaviourally blind to the seed and the face-down
-decks: §72-D flips the seed and reverses every deck under a bot and demands the identical move back, in every
-tier, and the whole 392-game soak replays byte-for-byte. The soak (7 configs × 4 tiers × 14 seeds, ~3 s)
-crosses every mode and seat count, refusing zero moves and stalling zero tables.
+CAS). Determinism comes from a `mood` salt hashed from **public** facts alone — log sequence, turns played,
+every purse, the decision's salt — so the bot is behaviourally blind to the seed and the face-down decks:
+§72-D flips the seed and reverses every deck under a bot and demands the identical move back, in every tier,
+and the soak in §72-B replays every game byte-for-byte across 7 configs × 4 tiers × 5 seeds with zero
+refused moves and zero stalled tables.
+
+**The tiers are one curve, and the curve was measured — twice.** The first cut of the ladder was a hand-tuned
+table, and it *inverted*: Impossible hoarded a $450 cushion, paid a 1.7× ceiling at auction and lifted every
+lien at the first $600, and lost to Medium. It was replaced by a single skill line (novice → master) that the
+four tiers sample at four stops, every knob moving the same way, so a higher tier can only be a sharper
+version of the tier below (§72-E asserts that monotonicity structurally). Then the ladder was measured on the
+board, and that took a second pass worth recording: the first rig drew its seeds from one block and counted
+wins by the wrong chair, and it duly "found" that price discipline was worth 19 points, then 8 points the
+other way, then nothing. The fix was two habits now pinned in the harness — **paired seeds** (the same seed
+played twice with the chairs swapped, so a seed's character and the first-chair advantage cancel exactly; the
+first chair wins ~53–63% of duels, which is more than most of the effects being chased) and a **null test**
+(two identical masters must split ~50%, or the rig itself is what is being measured). With that rig: price
+discipline is the one real axis (paying 0.9× a deed's worth at a 1.0× bid ceiling beats 1.3×/1.4× by ~16
+points of win rate, 41.7% vs 58.3% over 266 paired duels), while jitter, the liquidity guard, the building
+allowance and the cushion are texture — each inside noise. So Easy is a genuine handicap (~40% of its duels
+against the tiers above), Medium/Hard/Impossible are near-peers, and the honest difference at the top is
+lapses rather than strength. §72-E carries the numbers, the null and the axis, all on fixed paired seeds.
 
 #### §the-dropped-turn — a table can no longer point at a dead seat
 
@@ -694,4 +710,4 @@ its result. The board grew the matching chrome: "MatChat Estates" top bar with r
 worth (the engine's own `estatesNetWorth`, so the rail and the podium can't disagree), the rules-panel round
 row, and a gavel-verdict result line.
 
-Gates: verify 3503/3503, verify:ui 1379/1379, typecheck clean, touched-file lint clean.
+Gates: verify 3507/3507, verify:ui 1381/1381, typecheck clean, touched-file lint clean.

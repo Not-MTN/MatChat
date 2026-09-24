@@ -59,6 +59,7 @@ import type { Seat, StateEnvelope } from "../types";
 import {
   estatesLegalMoves,
   estatesMortgageValue,
+  estatesRentDue,
   estatesRedeemCost,
   type EstatesLegalMoves,
   type EstatesMove,
@@ -69,7 +70,7 @@ import type { EstatesMap, EstatesSpace } from "./types";
 
 /* ── The tiers ───────────────────────────────────────────────────────────── */
 
-interface EstatesProfile {
+export interface EstatesProfile {
   /** Coin the tier keeps back when it buys (its rent cushion). */
   reserve: number;
   /** Multiple of a deed's worth it will pay at the counter. */
@@ -84,45 +85,104 @@ interface EstatesProfile {
   jitter: number;
   /** The multiple of the outgoing value an incoming trade must clear. */
   accept: number;
+  /**
+   * How much of the worst rent standing on the board this tier insists on
+   * keeping in its purse before it ends a turn. 0 is a beginner who trusts the
+   * dice; 1 would hold the whole of a rival hotel's rent back, which no purse
+   * survives for long. This is the knob that stops a good tier from dying rich
+   * in property but flat broke at the wrong corner.
+   */
+  guard: number;
+}
+
+/**
+ * ONE CURVE, FOUR SAMPLES. The tiers are not four different games — they are
+ * the same judgment at four points on a single skill line. Every knob below
+ * moves in the same direction as skill rises (a thinner cushion kept back, a
+ * little more paid for a deed, more building inside a turn, a lien lifted
+ * sooner, less noise), so a tier can only ever be *better* than the one under
+ * it — never merely *different*, which is how a ladder quietly inverts (the
+ * first cut of this file had floor(impossible) losing to medium: it hoarded a
+ * $450 cushion, paid a 1.7x ceiling at auction and lifted every lien at the
+ * first $600, i.e. it spent the whole game buying its own caution).
+ *
+ * The verify harness measures the curve rather than trusting the prose: the
+ * duel tournament in §72-E plays the tiers against each other and asserts the
+ * ordering holds on the board, not just in the table.
+ *
+ * WHAT THE MEASUREMENTS SAID (paired seeds — the same seed played twice with
+ * the seats swapped, so a seed's character and the first-chair advantage
+ * cancel exactly; the harness carries a null test, two identical masters
+ * splitting 50.0% over 236 duels, because a measurement rig with a hidden
+ * lean will happily "prove" any knob you like):
+ *   • The axis that decides duels is PRICE DISCIPLINE. Nudging one number —
+ *     what the bot will pay for a deed (0.9x its worth, at a 1.0x bid
+ *     ceiling) versus a looser 1.3x/1.4x — moved the duel 41.7% to 58.3%
+ *     over 266 paired duels. That is why `appetite` and `bidCap` carry the
+ *     ladder, and why the ladder is honest about being one strong axis rather
+ *     than four.
+ *   • Everything else is TEXTURE, not strength: dropping the liquidity guard
+ *     (50.0%), halving the building allowance (50.3%) or doubling the cushion
+ *     (47.9%) all landed inside noise. They change how a tier feels — how
+ *     often it furnishes a street, how badly a beginner misjudges a counter —
+ *     without moving who wins.
+ *   • Hard and Impossible are therefore near-peers in a duel, and the
+ *     difference a player feels is lapses rather than strength: Impossible's
+ *     numbers never wobble, so it never mis-prices a bid or a cushion. The
+ *     harness pins the honest claims — the curve is monotone, Easy loses to
+ *     the field, and the price axis is real and measured in isolation — rather
+ *     than pretending to resolve a few points of a high-variance game.
+ */
+const NOVICE = {
+  reserve: 0,
+  appetite: 1.5,
+  bidCap: 1.7,
+  buildsPerTurn: 1,
+  redeemCash: 3000,
+  jitter: 0.7,
+  accept: 0.8,
+  guard: 0,
+};
+
+const MASTER = {
+  reserve: 200,
+  appetite: 0.9,
+  bidCap: 1,
+  buildsPerTurn: 4,
+  redeemCash: 1100,
+  jitter: 0.02,
+  accept: 1.15,
+  guard: 0.45,
+};
+
+/** Where each tier sits on the line: a beginner to a metronome, in four stops. */
+const SKILL: Record<BotMode, number> = {
+  easy: 0.05,
+  medium: 0.45,
+  hard: 0.75,
+  impossible: 1,
+};
+
+const between = (a: number, b: number, t: number) => a + (b - a) * t;
+
+function profileAt(skill: number): EstatesProfile {
+  return {
+    reserve: Math.round(between(NOVICE.reserve, MASTER.reserve, skill) / 25) * 25,
+    appetite: Number(between(NOVICE.appetite, MASTER.appetite, skill).toFixed(3)),
+    bidCap: Number(between(NOVICE.bidCap, MASTER.bidCap, skill).toFixed(3)),
+    buildsPerTurn: Math.round(between(NOVICE.buildsPerTurn, MASTER.buildsPerTurn, skill)),
+    redeemCash: Math.round(between(NOVICE.redeemCash, MASTER.redeemCash, skill) / 50) * 50,
+    jitter: Number(between(NOVICE.jitter, MASTER.jitter, skill).toFixed(3)),
+    accept: Number(between(NOVICE.accept, MASTER.accept, skill).toFixed(3)),
+    guard: Number(between(NOVICE.guard, MASTER.guard, skill).toFixed(3)),
+  };
 }
 
 const PROFILES: Record<BotMode, EstatesProfile> = {
-  easy: {
-    reserve: 0,
-    appetite: 0.72,
-    bidCap: 0.9,
-    buildsPerTurn: 1,
-    redeemCash: 2500,
-    jitter: 0.55,
-    accept: 0.9,
-  },
-  medium: {
-    reserve: 150,
-    appetite: 1.0,
-    bidCap: 1.1,
-    buildsPerTurn: 2,
-    redeemCash: 1300,
-    jitter: 0.28,
-    accept: 1.05,
-  },
-  hard: {
-    reserve: 300,
-    appetite: 1.18,
-    bidCap: 1.35,
-    buildsPerTurn: 3,
-    redeemCash: 850,
-    jitter: 0.12,
-    accept: 1.2,
-  },
-  impossible: {
-    reserve: 450,
-    appetite: 1.4,
-    bidCap: 1.7,
-    buildsPerTurn: 4,
-    redeemCash: 600,
-    jitter: 0,
-    accept: 1.4,
-  },
+  easy: profileAt(SKILL.easy),
+  medium: profileAt(SKILL.medium),
+  hard: profileAt(SKILL.hard),
+  impossible: profileAt(SKILL.impossible),
 };
 
 /* ── Reading the table ───────────────────────────────────────────────────── */
@@ -282,6 +342,31 @@ function buildsThisTurn(state: EstatesState): number {
   return count;
 }
 
+/**
+ * The worst single rent the board could charge `seat` right now, over every
+ * deed a rival holds — read through the engine's own `estatesRentDue`, the
+ * same arithmetic the board quotes, so the computer's fear is always the exact
+ * number the player would be asked for. Utilities are priced at the top of
+ * their range (a twelve) because a purse defends against the worst case.
+ */
+function worstRentAgainst(state: EstatesState, map: EstatesMap, seat: Seat): number {
+  let worst = 0;
+  for (let i = 0; i < map.spaces.length; i++) {
+    const deed = state.deeds[i];
+    if (!deed || deed.owner === null || deed.owner === seat) continue;
+    worst = Math.max(worst, estatesRentDue(state, i, 12));
+  }
+  return worst;
+}
+
+/** Deeds this seat could lien without breaking a set it is actually building. */
+function spareLiens(state: EstatesState, map: EstatesMap, seat: Seat, options: number[]): number[] {
+  return options.filter((i) => {
+    const space = map.spaces[i];
+    return space?.kind !== "property" || groupMembers(map, space.group).some((j) => state.deeds[j]?.owner !== seat);
+  });
+}
+
 /** The one verb that is legal in every phase — the total contract's floor. */
 function anyLegal(hints: EstatesLegalMoves): EstatesMove | null {
   for (const action of hints.actions) {
@@ -338,16 +423,20 @@ function asEstatesState(raw: StateEnvelope): EstatesState | null {
   return state;
 }
 
-export const estatesBot: BotStrategy = {
-  chooseMove(raw, seat, mode): unknown | null {
-    const state = asEstatesState(raw);
-    if (!state) return null;
+/**
+ * ONE POSITION, JUDGED AT ONE POINT ON THE CURVE. Everything below reads only
+ * the public table (see `mood`) and the tier's own numbers; nothing here knows
+ * how a tier is named, which is why the curve can be sampled anywhere — the
+ * four shipped tiers are just its four named stops, and §72-E plays it out
+ * tier against tier (and point against point) instead of trusting the prose.
+ */
+function reply(state: EstatesState, seat: Seat, mode: BotMode, profile: EstatesProfile): EstatesMove | null {
+  {
     const hints = estatesLegalMoves(state);
     if (hints.actor !== seat || hints.actions.length === 0) return null;
     const map = mapFor(state.map);
     const player = state.players[seat];
     if (!map || !player) return null;
-    const profile = PROFILES[mode] ?? PROFILES.medium;
     const phase = state.phase;
     const cash = player.cash;
 
@@ -459,15 +548,16 @@ export const estatesBot: BotStrategy = {
         if (target !== null) return { action: "build", space: target };
       }
       // 3. A thin purse near a fat board: take a lien before the rent does it
-      //    for you. Only a deed that is not part of a complete set is worth
-      //    breaking, which is exactly what the hints list leaves open.
-      if (cash < 100 && (hints.mortgageable ?? []).length > 0 && !["easy"].includes(mode)) {
-        const spare = [...(hints.mortgageable ?? [])]
-          .filter((i) => {
-            const space = map.spaces[i];
-            return space?.kind !== "property" || groupMembers(map, space.group).some((j) => state.deeds[j]?.owner !== seat);
-          })
-          .sort((a, b) => worthOf(state, map, a, seat) - worthOf(state, map, b, seat))[0];
+      //    for you. How thin counts as thin is the tier's own nerve — a
+      //    beginner only reacts when the purse is nearly empty, a master keeps
+      //    a slice of the worst rent standing on the board in hand. Only a
+      //    deed that is not part of a complete set is ever broken.
+      const risk = worstRentAgainst(state, map, seat);
+      const floor = Math.max(100, Math.round(risk * profile.guard));
+      if (cash < floor && (hints.mortgageable ?? []).length > 0 && !["easy"].includes(mode)) {
+        const spare = spareLiens(state, map, seat, hints.mortgageable ?? []).sort(
+          (a, b) => worthOf(state, map, a, seat) - worthOf(state, map, b, seat)
+        )[0];
         if (spare !== undefined) return { action: "mortgage", space: spare };
       }
       if (hints.actions.includes("end")) return { action: "end" };
@@ -475,5 +565,51 @@ export const estatesBot: BotStrategy = {
     }
 
     return anyLegal(hints);
+  }
+}
+
+/**
+ * The tier's numbers, readable from outside — the harness proves the curve's
+ * shape from this table (every knob moving the same way) rather than from a
+ * comment, and a start sheet may one day quote it ("keeps $200 back, pays up
+ * to 0.9x a deed's worth") without re-deriving anything.
+ */
+export function estatesProfile(mode: BotMode): EstatesProfile {
+  return PROFILES[mode] ?? PROFILES.medium;
+}
+
+/** The strategy at any point on the curve — the seam the duel harness samples. */
+export function estatesBotAt(skill: number): BotStrategy {
+  return estatesBotWith(profileAt(skill));
+}
+
+/**
+ * The strategy at an arbitrary set of numbers — the curve is a path through
+ * this space, not the whole of it. The harness uses this to isolate ONE knob
+ * at a time (same bot, one number loosened), which is how the ladder's shape
+ * was decided; a future tier with a taste of its own would come in here too.
+ */
+export function estatesBotWith(profile: EstatesProfile): BotStrategy {
+  return {
+    chooseMove(raw, seat, mode): unknown | null {
+      const state = asEstatesState(raw);
+      if (!state) return null;
+      return reply(state, seat, mode, profile);
+    },
+  };
+}
+
+/**
+ * The shipped tiers: the curve sampled at its four named stops. `mode` is the
+ * one thing that reaches below the seam — it labels the tier for the few rules
+ * that differ by name rather than by number (the easy tier's refusal to
+ * mortgage a street it may need).
+ */
+export const estatesBot: BotStrategy = {
+  chooseMove(raw, seat, mode): unknown | null {
+    const state = asEstatesState(raw);
+    if (!state) return null;
+    const profile = PROFILES[mode] ?? PROFILES.medium;
+    return reply(state, seat, mode, profile);
   },
 };

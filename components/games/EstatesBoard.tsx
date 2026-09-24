@@ -45,8 +45,8 @@ const CUBE_FACES: { v: number; pos: "front" | "back" | "right" | "left" | "top" 
   { v: 4, pos: "bottom" },
 ];
 const CUBE_ORIENT: [Record<number, string>, Record<number, string>] = [
-  { 1: "rotateX(-18deg) rotateY(14deg)", 6: "rotateX(-18deg) rotateY(194deg)", 2: "rotateX(-18deg) rotateY(-76deg)", 5: "rotateX(-18deg) rotateY(104deg)", 3: "rotateX(72deg) rotateY(14deg)", 4: "rotateX(-108deg) rotateY(14deg)" },
-  { 1: "rotateX(-14deg) rotateY(-14deg)", 6: "rotateX(-14deg) rotateY(166deg)", 2: "rotateX(-14deg) rotateY(-104deg)", 5: "rotateX(-14deg) rotateY(76deg)", 3: "rotateX(76deg) rotateY(-14deg)", 4: "rotateX(-104deg) rotateY(-14deg)" },
+  { 1: "rotateX(-18deg) rotateY(14deg)", 6: "rotateX(-18deg) rotateY(194deg)", 2: "rotateX(-18deg) rotateY(-76deg)", 5: "rotateX(-18deg) rotateY(104deg)", 3: "rotateX(-72deg) rotateY(14deg)", 4: "rotateX(108deg) rotateY(14deg)" },
+  { 1: "rotateX(-14deg) rotateY(-14deg)", 6: "rotateX(-14deg) rotateY(166deg)", 2: "rotateX(-14deg) rotateY(-104deg)", 5: "rotateX(-14deg) rotateY(76deg)", 3: "rotateX(-76deg) rotateY(-14deg)", 4: "rotateX(104deg) rotateY(-14deg)" },
 ];
 const CONFETTI: { l: number; t: number; d: number; h: number; r: number; s: number }[] = (() => {
   let seed = 20260923;

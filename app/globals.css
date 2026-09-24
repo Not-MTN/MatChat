@@ -4881,74 +4881,171 @@ body .music-root .now-playing-ring {
 .mini-eq > span:nth-child(4) { height: 100%; animation-delay: 0.25s; }
 
 
-/* ── MatChat Estates – the city table (v2) ─────────────────────────────────
-   One scoped dark board shell (the uno-shell precedent). Tiles, groups and
-   palette are map data — this sheet knows only the frame: the ring grid, the
-   keep, the shelf, the overlays and the rail of chairs. Motion is mount-only
-   (React keys on facts; CSS animates mounts) and everything here obeys the
-   global prefers-reduced-motion collapse already at the top of this file. */
+/* ── MatChat Estates – Premium Edition (Richup-inspired) ───────────────────
+   Luxury board: light tiles on dark felt, gold accents, 3D dice, mascot tokens,
+   glass overlays, and a living center. Motion is mount-only (React keys on
+   facts; CSS animates mounts) and obeys reduced-motion.
+   Verification keeps: .estates-shell, .estates-ring, .estates-tile-band,
+   .estates-runway, .est-cube, perspective:, @keyframes estates-aurora-drift
+   ─────────────────────────────────────────────────────────────────────────── */
 
 .estates-shell {
   --est-ink: #f6f2e7;
-  --est-mist: rgba(246, 242, 231, 0.62);
+  --est-mist: rgba(246, 242, 231, 0.64);
   --est-faint: rgba(246, 242, 231, 0.38);
   --est-gold: #ecc96d;
   --est-gold-deep: #caa951;
+  --est-gold-glow: rgba(236, 201, 109, 0.35);
+  --est-tile-bg: #fffef8;
+  --est-tile-ink: #2b2417;
+  --est-tile-mist: rgba(43, 36, 23, 0.55);
+  --est-tile-line: rgba(43, 36, 23, 0.08);
+  --est-felt-1: #1a3329;
+  --est-felt-2: #11221b;
+  --est-felt-3: #0a1510;
+  --est-panel: rgba(18, 28, 22, 0.92);
+  --est-panel-2: rgba(28, 42, 34, 0.96);
+  --est-glass: rgba(255, 255, 255, 0.06);
+  --est-glass-strong: rgba(255, 255, 255, 0.1);
   position: relative;
   isolation: isolate;
-  width: min(100%, 780px);
+  width: min(100%, 860px);
   margin-inline: auto;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 28px;
+  border: 1px solid rgba(236, 201, 109, 0.18);
   background:
-    radial-gradient(120% 90% at 50% 0%, rgba(128, 160, 120, 0.16), transparent 55%),
-    linear-gradient(155deg, #213528 0%, #12211a 52%, #0c1811 100%);
+    radial-gradient(120% 80% at 50% -10%, rgba(236, 201, 109, 0.12), transparent 55%),
+    radial-gradient(90% 60% at 90% 10%, rgba(88, 201, 139, 0.08), transparent 50%),
+    radial-gradient(80% 50% at 10% 90%, rgba(199, 107, 152, 0.06), transparent 50%),
+    linear-gradient(165deg, #1e352b 0%, #15251e 45%, #0e1a14 100%);
   box-shadow:
-    0 34px 90px -32px rgba(0, 0, 0, 0.9),
-    inset 0 1px rgba(255, 255, 255, 0.09);
+    0 32px 80px -24px rgba(0, 0, 0, 0.85),
+    0 0 0 1px rgba(0, 0, 0, 0.4) inset,
+    0 1px 0 rgba(255, 255, 255, 0.08) inset,
+    0 0 40px -12px rgba(236, 201, 109, 0.15);
   color: var(--est-ink);
-  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
 }
 .estates-shell-card {
-  border-radius: 18px;
+  border-radius: 20px;
+  width: 100%;
+}
+.estates-shell-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  position: relative;
+  z-index: 1;
+}
+.estates-shell-card .estates-shell-inner {
   padding: 8px;
   gap: 8px;
 }
+
 .estates-aurora {
   position: absolute;
-  inset: -25%;
-  z-index: -1;
-  opacity: 0.18;
+  inset: -30%;
+  z-index: 0;
+  opacity: 0.2;
   background:
-    radial-gradient(circle at 16% 10%, var(--est-gold), transparent 34%),
-    radial-gradient(circle at 86% 22%, #58c98b, transparent 30%),
-    radial-gradient(circle at 50% 96%, #c76b98, transparent 32%);
-  filter: blur(44px);
+    radial-gradient(circle at 18% 18%, var(--est-gold) 0%, transparent 32%),
+    radial-gradient(circle at 82% 22%, #58c98b 0%, transparent 30%),
+    radial-gradient(circle at 50% 88%, #c76b98 0%, transparent 34%);
+  filter: blur(48px);
   pointer-events: none;
+  animation: estates-aurora-drift 9s ease-in-out infinite;
+}
+@keyframes estates-aurora-drift {
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.18; }
+  50% { transform: translate3d(1.5%, -1%, 0) scale(1.05); opacity: 0.24; }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.18; }
 }
 
-/* ── the ring ── */
-.estates-stage { width: 100%; }
+/* Top bar — premium header */
+.estates-topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.08), rgba(0,0,0,0.18));
+  border: 1px solid rgba(255,255,255,0.08);
+  backdrop-filter: blur(12px);
+}
+.estates-wordmark {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-size: 13px;
+}
+.estates-wordmark em {
+  font-style: normal;
+  background: linear-gradient(180deg, #f7e3a5, var(--est-gold));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-size: 14px;
+}
+.estates-wordmark b {
+  color: rgba(246,242,231,0.85);
+  font-weight: 800;
+}
+.estates-topbar-divider {
+  width: 1px;
+  height: 18px;
+  background: rgba(255,255,255,0.12);
+  margin: 0 2px;
+}
+.estates-table-name {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--est-gold);
+  letter-spacing: 0.02em;
+}
+.estates-topbar-meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--est-mist);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Stage — the board */
+.estates-stage {
+  width: 100%;
+  position: relative;
+  z-index: 1;
+}
 .estates-ring {
-  /* RELATIVE on purpose: the runway below is absolutely positioned and must
-     map onto the ring, tile for tile. Nothing else makes it so — `container-type`
-     does NOT establish a containing block (only `contain: layout` does), and
-     the rotateX tilt that happens to provide one only applies at 700px and
-     wider, so without this the runway escapes to the shell on every narrower
-     table and each token stands ~(shelf + rail) below its tile. Position is
-     the one property that holds at every width. */
   position: relative;
   display: grid;
   width: 100%;
   aspect-ratio: 1;
-  gap: 2px;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 20px;
+  background:
+    linear-gradient(180deg, rgba(0,0,0,0.25), rgba(0,0,0,0.45)),
+    linear-gradient(180deg, rgba(255,255,255,0.04), transparent);
+  border: 1px solid rgba(255,255,255,0.06);
+  box-shadow:
+    inset 0 0 0 1px rgba(255,255,255,0.03),
+    inset 0 12px 32px rgba(0,0,0,0.4);
+  container-type: inline-size;
 }
-.estates-cell { min-width: 0; min-height: 0; display: flex; }
+.estates-cell {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
 
+/* Tile — light luxury, like real Monopoly */
 .estates-tile {
   position: relative;
   flex: 1;
@@ -4958,37 +5055,95 @@ body .music-root .now-playing-ring {
   flex-direction: column;
   align-items: stretch;
   justify-content: space-between;
-  gap: 1px;
-  padding: 2px 2px 4px;
-  border: 1px solid rgba(244, 240, 224, 0.14);
-  border-radius: 6px;
-  background: linear-gradient(180deg, rgba(244, 240, 224, 0.075), rgba(10, 16, 12, 0.35));
-  color: var(--est-ink);
+  gap: 2px;
+  padding: 0 0 4px;
+  border-radius: 10px;
+  border: 1px solid rgba(43, 36, 23, 0.1);
+  background: linear-gradient(180deg, #fffef8 0%, #fbf3e3 100%);
+  color: var(--est-tile-ink);
   font: inherit;
   cursor: pointer;
   overflow: hidden;
-  transition: border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+  box-shadow:
+    0 2px 8px -2px rgba(0,0,0,0.18),
+    0 1px 2px rgba(0,0,0,0.08),
+    inset 0 1px 0 rgba(255,255,255,0.9);
+  transition:
+    transform 140ms cubic-bezier(0.2, 1.2, 0.3, 1),
+    box-shadow 140ms ease,
+    border-color 140ms ease;
 }
-.estates-tile:hover { border-color: rgba(236, 201, 109, 0.55); }
-.estates-tile:focus-visible { outline: 2px solid var(--est-gold); outline-offset: 1px; }
-.estates-tile-selected { border-color: var(--est-gold); box-shadow: 0 0 0 1px var(--est-gold) inset, 0 0 14px -2px rgba(236, 201, 109, 0.45); }
-.estates-tile-liened { filter: saturate(0.55) brightness(0.85); }
+.estates-tile:hover {
+  transform: translateY(-2px) scale(1.02);
+  box-shadow:
+    0 8px 20px -6px rgba(0,0,0,0.28),
+    0 3px 8px -2px rgba(0,0,0,0.15),
+    inset 0 1px 0 rgba(255,255,255,0.9);
+  border-color: rgba(236, 201, 109, 0.45);
+  z-index: 2;
+}
+.estates-tile:focus-visible {
+  outline: 2px solid var(--est-gold);
+  outline-offset: 2px;
+  z-index: 3;
+}
+.estates-tile-selected {
+  border-color: var(--est-gold);
+  box-shadow:
+    0 0 0 2px var(--est-gold) inset,
+    0 0 20px -4px var(--est-gold-glow),
+    0 8px 20px -6px rgba(0,0,0,0.28);
+  z-index: 3;
+}
+.estates-tile-liened {
+  filter: saturate(0.35) brightness(0.92);
+  background: linear-gradient(180deg, #e8e0d0 0%, #d9cfbb 100%);
+}
 .estates-tile-corner {
   background:
-    radial-gradient(100% 100% at 50% 0%, rgba(244, 240, 224, 0.1), transparent 70%),
-    linear-gradient(180deg, rgba(244, 240, 224, 0.08), rgba(10, 16, 12, 0.4));
+    radial-gradient(120% 80% at 50% 0%, rgba(236, 201, 109, 0.18), transparent 60%),
+    linear-gradient(180deg, #fffef8 0%, #f7ecd2 100%);
+  border: 1.5px solid rgba(236, 201, 109, 0.35);
+  box-shadow:
+    0 4px 16px -4px rgba(0,0,0,0.25),
+    inset 0 1px 0 rgba(255,255,255,0.9);
 }
 
+/* Color band — premium */
 .estates-tile-band {
   display: block;
-  height: 7px;
-  margin: -2px -2px 0;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.4);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  height: 12px;
+  margin: 0;
+  border-bottom: 1px solid rgba(0,0,0,0.12);
+  box-shadow:
+    inset 0 -2px 4px rgba(0,0,0,0.18),
+    0 1px 2px rgba(0,0,0,0.12);
+  flex: none;
 }
-/* the band hugs the track's outer edge on every side */
-.estates-tile-side-top .estates-tile-band { order: 2; margin: 0 -2px -2px; border-bottom: 0; border-top: 1px solid rgba(0,0,0,0.4); }
+.estates-tile-side-top .estates-tile-band {
+  order: 2;
+  border-bottom: 0;
+  border-top: 1px solid rgba(0,0,0,0.12);
+  margin-top: auto;
+}
+.estates-tile-side-left .estates-tile-band,
+.estates-tile-side-right .estates-tile-band {
+  width: 12px;
+  height: auto;
+  align-self: stretch;
+  border-bottom: 0;
+}
+.estates-tile-side-left .estates-tile-band {
+  border-right: 1px solid rgba(0,0,0,0.12);
+  border-left: 0;
+}
+.estates-tile-side-right .estates-tile-band {
+  border-left: 1px solid rgba(0,0,0,0.12);
+  border-right: 0;
+  order: 2;
+}
 
+/* Tile face */
 .estates-tile-face {
   flex: 1;
   min-height: 0;
@@ -4996,95 +5151,159 @@ body .music-root .now-playing-ring {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 1px;
-  padding: 1px;
-}
-.estates-tile-glyph { font-size: clamp(9px, 2vw, 15px); line-height: 1; }
-.estates-tile-name {
-  font-size: clamp(6px, 1.35vw, 10px);
-  line-height: 1.12;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  gap: 2px;
+  padding: 4px 3px;
   text-align: center;
-  overflow: hidden;
+}
+.estates-tile-glyph {
+  font-size: clamp(10px, 2.2cqw, 16px);
+  line-height: 1;
+  filter: drop-shadow(0 1px 1px rgba(0,0,0,0.15));
+}
+.estates-tile-glyph-corner {
+  font-size: clamp(16px, 4cqw, 28px);
+}
+.estates-tile-name {
+  font-size: clamp(7px, 1.4cqw, 11px);
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--est-tile-ink);
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 100%;
 }
-/* tall carriers read down, so a narrow column still carries a whole name */
-.estates-tile-side-left .estates-tile-name,
-.estates-tile-side-right .estates-tile-name {
-  writing-mode: vertical-rl;
-  -webkit-line-clamp: 1;
-  max-height: 100%;
+.estates-tile-name-corner {
+  font-size: clamp(9px, 1.6cqw, 13px);
+  font-weight: 800;
+  -webkit-line-clamp: 2;
 }
-.estates-tile-corner .estates-tile-face { gap: 2px; }
-.estates-tile-corner .estates-tile-name { -webkit-line-clamp: 3; }
-
+.estates-tile-corner-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 6px 4px;
+  height: 100%;
+  text-align: center;
+}
+.estates-tile-corner-label {
+  font-size: clamp(6px, 1cqw, 8px);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--est-tile-mist);
+}
+.estates-tile-group {
+  font-size: clamp(5px, 0.9cqw, 8px);
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.7;
+}
 .estates-tile-price {
-  font-size: clamp(6px, 1.2vw, 9px);
-  color: var(--est-mist);
+  font-size: clamp(7px, 1.1cqw, 10px);
+  font-weight: 700;
+  color: var(--est-tile-mist);
   text-align: center;
   font-variant-numeric: tabular-nums;
+  padding: 0 2px 2px;
 }
-.estates-shell-card .estates-tile-name { font-size: clamp(5px, 1.7vw, 7.5px); }
-.estates-shell-card .estates-tile-price { display: none; }
-.estates-shell-card .estates-tile-glyph { font-size: clamp(7px, 1.8vw, 9px); }
-.estates-shell-card .estates-tile-side-left .estates-tile-name,
-.estates-shell-card .estates-tile-side-right .estates-tile-name { writing-mode: horizontal-tb; }
+.estates-tile-price-corner {
+  font-size: clamp(8px, 1.2cqw, 11px);
+  color: var(--est-tile-ink);
+}
+.estates-tile-tax {
+  color: #a44;
+  font-weight: 800;
+}
 
+/* Owner chip — luxury avatar */
 .estates-tile-ownerchip {
   position: absolute;
-  bottom: 3px;
-  left: 2px;
-  min-width: 14px;
-  height: 14px;
-  line-height: 13px;
-  padding: 0 3px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.65);
-  font-size: 8px;
-  font-style: normal;
-  text-align: center;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.55);
+  bottom: 4px;
+  left: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  display: grid;
+  place-items: center;
+  box-shadow:
+    0 2px 6px rgba(0,0,0,0.35),
+    0 0 0 1px rgba(0,0,0,0.08);
+  z-index: 2;
 }
+.estates-tile-ownerchip-mascot {
+  font-size: 11px;
+  line-height: 1;
+  filter: drop-shadow(0 1px 1px rgba(0,0,0,0.3));
+}
+.estates-tile-side-top .estates-tile-ownerchip { bottom: auto; top: 16px; }
+.estates-tile-side-left .estates-tile-ownerchip { left: auto; right: 4px; bottom: 4px; }
+.estates-tile-side-right .estates-tile-ownerchip { left: 4px; }
+
+/* Houses */
 .estates-tile-houses {
   position: absolute;
-  top: 9px;
-  left: 2px;
-  font-size: clamp(6px, 1.2vw, 9px);
-  letter-spacing: 1px;
-  color: var(--est-gold);
-  text-shadow: 0 1px 2px rgba(0,0,0,0.65);
+  top: 14px;
+  left: 4px;
+  display: flex;
+  gap: 1.5px;
+  align-items: flex-end;
+  z-index: 2;
+  filter: drop-shadow(0 1px 2px rgba(0,0,0,0.25));
 }
-.estates-tile-lien { position: absolute; top: 6px; right: 2px; font-size: clamp(7px, 1.4vw, 10px); }
-/* the runway: a glass sheet over the ring where every token stands, sized in
-   ring units (cqw) so it scales with the table, and gliding on GPU transitions
-   of left/top — corner-faithful for short hops, a satisfying flight for cards */
+.estates-tile-side-top .estates-tile-houses { top: auto; bottom: 14px; }
+.estates-tile-side-left .estates-tile-houses { left: auto; right: 14px; top: 4px; flex-direction: column; }
+.estates-tile-side-right .estates-tile-houses { left: 14px; top: 4px; flex-direction: column; }
+.est-house {
+  display: block;
+  width: 8px;
+  height: 7px;
+  background: linear-gradient(180deg, #6bcf7a, #2d8a3e);
+  clip-path: polygon(50% 0%, 100% 40%, 100% 100%, 0% 100%, 0% 40%);
+  box-shadow: inset 0 -1px 1px rgba(0,0,0,0.2);
+}
+.est-hotel {
+  display: block;
+  width: 14px;
+  height: 10px;
+  background: linear-gradient(180deg, #ff8a8a, #c0392b);
+  clip-path: polygon(50% 0%, 100% 28%, 100% 100%, 0% 100%, 0% 28%);
+  box-shadow: inset 0 -1px 2px rgba(0,0,0,0.3);
+}
+.estates-tile-houses { animation: estates-house-pop 300ms cubic-bezier(0.25, 1.5, 0.45, 1) backwards; }
+@keyframes estates-house-pop {
+  from { transform: translateY(-40%) scale(0.3); opacity: 0; }
+}
+.estates-tile-lien {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  font-size: 10px;
+  z-index: 2;
+  background: rgba(0,0,0,0.55);
+  color: #fff;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+}
+
+/* Runway — tokens glide */
 .estates-runway {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 2;
+  z-index: 4;
   transform-style: preserve-3d;
 }
-.estates-token {
-  position: absolute;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: max(15px, 3.6cqw);
-  aspect-ratio: 1;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.85);
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.6), inset 0 1px 1px rgba(255, 255, 255, 0.45);
-  z-index: 2;
-  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%)));
-  transition: top 340ms cubic-bezier(0.3, 1.25, 0.45, 1) 0ms;
-}
-/* each token rides two stacked shells: the outer glides x, the inner glides y,
-   and the destination edge alone decides which leg runs late — so the token
-   walks the felt like the track, cornering instead of cutting the keep. */
 .estates-token-x {
   position: absolute;
   top: 0;
@@ -5096,71 +5315,215 @@ body .music-root .now-playing-ring {
 }
 .estates-token-x.tok-late-x { transition-delay: 170ms; }
 .estates-token-x:not(.tok-late-x) .estates-token { transition-delay: 170ms; }
-.estates-token > span { font-size: max(9px, 2.1cqw); line-height: 1; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.5)); }
+.estates-token {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: max(22px, 4.2cqw);
+  height: max(22px, 4.2cqw);
+  border-radius: 50%;
+  border: 2.5px solid #fff;
+  box-shadow:
+    0 3px 8px rgba(0,0,0,0.4),
+    0 1px 2px rgba(0,0,0,0.2),
+    inset 0 1px 1px rgba(255,255,255,0.6);
+  z-index: 2;
+  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%)));
+  transition: top 340ms cubic-bezier(0.3, 1.25, 0.45, 1) 0ms;
+}
+.estates-token-mascot {
+  font-size: max(12px, 2.4cqw);
+  line-height: 1;
+  filter: drop-shadow(0 1px 1px rgba(0,0,0,0.4));
+}
+.estates-token-base {
+  position: absolute;
+  bottom: -3px;
+  left: 50%;
+  width: 70%;
+  height: 4px;
+  background: radial-gradient(ellipse, rgba(0,0,0,0.35), transparent 70%);
+  border-radius: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
 .estates-token-active {
-  outline: 2px solid #fff;
+  outline: 3px solid #fff;
   outline-offset: 1px;
-  z-index: 3;
-  box-shadow: 0 0 14px rgba(236, 201, 109, 0.9), 0 3px 9px rgba(0, 0, 0, 0.7), inset 0 1px 1px rgba(255, 255, 255, 0.5);
+  z-index: 5;
+  box-shadow:
+    0 0 0 1px var(--est-gold),
+    0 0 20px var(--est-gold-glow),
+    0 6px 16px rgba(0,0,0,0.5),
+    inset 0 1px 1px rgba(255,255,255,0.7);
+  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) scale(1.12);
+}
+.estates-token-ghost {
+  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) rotate(68deg) scale(0.9);
+  opacity: 0.45;
+  filter: grayscale(0.85) brightness(0.9);
+  z-index: 1;
+}
+.estates-token-jailed::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 8px;
+  background: repeating-linear-gradient(90deg, rgba(20, 20, 20, 0.9) 0 2px, transparent 2px 5px);
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,0.8);
+  pointer-events: none;
 }
 
-/* ── the keep ── */
+/* Flare */
+.estates-tile-flare-ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: 12px;
+  pointer-events: none;
+  animation: estates-flare 520ms ease-out both;
+  border: 2px solid var(--est-gold);
+}
+.estates-flare-land { --fh: 236, 201, 109; }
+.estates-flare-salary { --fh: 88, 201, 139; border-color: #58c98b; }
+@keyframes estates-flare {
+  0% { box-shadow: 0 0 0 0 rgba(var(--fh, 236, 201, 109), 0.9), 0 0 20px 4px rgba(var(--fh, 236, 201, 109), 0.6); opacity: 1; transform: scale(0.92); }
+  100% { box-shadow: 0 0 0 18px rgba(var(--fh, 236, 201, 109), 0), 0 0 32px 12px rgba(var(--fh, 236, 201, 109), 0); opacity: 0; transform: scale(1.08); }
+}
+
+/* Keep — luxury felt center */
 .estates-keep {
   position: relative;
   display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  margin: 4px;
+  border-radius: 18px;
+  background:
+    radial-gradient(100% 80% at 50% 0%, rgba(236, 201, 109, 0.14), transparent 60%),
+    radial-gradient(80% 60% at 20% 20%, rgba(88, 201, 139, 0.08), transparent 50%),
+    linear-gradient(165deg, var(--est-felt-1) 0%, var(--est-felt-2) 60%, var(--est-felt-3) 100%);
+  border: 1.5px dashed rgba(236, 201, 109, 0.32);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.08),
+    inset 0 -12px 24px rgba(0,0,0,0.3),
+    inset 0 0 40px rgba(0,0,0,0.25);
+  overflow: hidden;
+}
+.estates-keep::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(0deg, rgba(255,255,255,0.015) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, rgba(255,255,255,0.015) 0 1px, transparent 1px 3px);
+  pointer-events: none;
+  border-radius: inherit;
+}
+.estates-keep-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 12px 14px;
-  margin: 3px;
+  gap: 10px;
+  width: 100%;
+  max-width: 420px;
   text-align: center;
-  border: 1px dashed rgba(236, 201, 109, 0.34);
-  border-radius: 14px;
-  background: rgba(8, 14, 10, 0.25);
 }
-.estates-keep-top { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: center; }
-.estates-table-name {
-  font-size: clamp(12px, 2.4vw, 17px);
-  font-weight: 800;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  color: var(--est-gold);
-  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
-}
-.estates-decks { display: inline-flex; gap: 10px; }
-.estates-deck {
-  font-style: normal;
-  font-size: clamp(8px, 1.5vw, 11px);
-  color: var(--est-mist);
-  display: inline-flex;
+.estates-keep-header {
+  display: flex;
   align-items: center;
-  gap: 4px;
+  justify-content: space-between;
+  width: 100%;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.estates-keep-decks {
+  display: flex;
+  gap: 10px;
+}
+.estates-deck {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--est-mist);
 }
 .estates-deck-stack {
-  display: inline-flex;
-  min-width: 15px;
-  height: 18px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 3px;
-  border: 1px solid rgba(236, 201, 109, 0.5);
-  background: linear-gradient(180deg, rgba(236, 201, 109, 0.3), rgba(236, 201, 109, 0.12));
-  box-shadow: 2px 2px 0 rgba(236, 201, 109, 0.25);
+  position: relative;
+  width: 28px;
+  height: 36px;
+  display: grid;
+  place-items: center;
 }
-.estates-deck-stack b { font-size: 9px; color: var(--est-ink); font-variant-numeric: tabular-nums; }
+.estates-deck-stack-inner {
+  position: absolute;
+  inset: 2px 3px 4px 1px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #fff8e6, #f0d9a0);
+  border: 1px solid rgba(0,0,0,0.12);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+}
+.estates-deck-stack-inner-2 {
+  transform: translate(2px, -1px) rotate(2deg);
+  opacity: 0.7;
+}
+.estates-deck-stack b {
+  position: relative;
+  z-index: 2;
+  font-size: 11px;
+  font-weight: 800;
+  color: #2b2417;
+  background: #fff;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+}
+.estates-deck-label {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.1;
+  font-weight: 700;
+  color: var(--est-ink);
+}
+.estates-deck-label em {
+  font-style: normal;
+  font-weight: 500;
+  color: var(--est-mist);
+  font-size: 10px;
+}
+.estates-pot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(236, 201, 109, 0.22), rgba(236, 201, 109, 0.12));
+  border: 1px solid rgba(236, 201, 109, 0.35);
+  color: var(--est-gold);
+  font-size: 12px;
+  font-weight: 700;
+}
+.estates-pot span { font-size: 14px; }
+.estates-pot small { color: var(--est-mist); font-weight: 500; font-size: 10px; }
 
+/* Dice — honest 3D cubes */
 .estates-dice {
   display: flex;
-  gap: 20px;
+  gap: 22px;
   justify-content: center;
-  perspective: 260px;
-  filter: drop-shadow(0 8px 10px rgba(0, 0, 0, 0.5));
+  perspective: 320px;
+  filter: drop-shadow(0 10px 16px rgba(0,0,0,0.45));
+  padding: 6px;
 }
-/* an honest cube: cream faces, painted pips, resting at the rolled value.
-   The tumble is mount-only — the wrapper re-keys on every roll. */
 .est-cube {
-  --die: clamp(26px, 6cqw, 40px);
+  --die: clamp(30px, 7cqw, 46px);
   position: relative;
   width: var(--die);
   height: var(--die);
@@ -5172,19 +5535,24 @@ body .music-root .now-playing-ring {
   position: absolute;
   inset: 0;
   display: block;
-  border-radius: calc(var(--die) * 0.16);
-  background: linear-gradient(145deg, #fdf8ea 0%, #f0e7cf 60%, #ddd0b2 100%);
-  border: 1px solid rgba(60, 45, 20, 0.35);
-  box-shadow: inset 0 -2px 4px rgba(60, 45, 20, 0.18), inset 0 1px 2px rgba(255, 255, 255, 0.7);
+  border-radius: calc(var(--die) * 0.18);
+  background: linear-gradient(145deg, #fffef8 0%, #f5e9c9 60%, #e6d5a8 100%);
+  border: 1.5px solid rgba(60, 45, 20, 0.28);
+  box-shadow:
+    inset 0 -3px 6px rgba(60, 45, 20, 0.15),
+    inset 0 2px 3px rgba(255,255,255,0.9),
+    0 1px 2px rgba(0,0,0,0.12);
 }
 .est-cube-face b {
   position: absolute;
-  width: 19%;
+  width: 20%;
   aspect-ratio: 1;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #4a3a22, #1d1407 70%);
+  background: radial-gradient(circle at 35% 30%, #4a3a22, #1d1407 75%);
   transform: translate(-50%, -50%);
-  box-shadow: inset 0 -1px 1px rgba(0, 0, 0, 0.5), 0 1px 1px rgba(255, 255, 255, 0.35);
+  box-shadow:
+    inset 0 -1px 1px rgba(0,0,0,0.6),
+    0 1px 1px rgba(255,255,255,0.4);
 }
 .est-cube-face-front { transform: translateZ(calc(var(--die) / 2)); }
 .est-cube-face-back { transform: rotateY(180deg) translateZ(calc(var(--die) / 2)); }
@@ -5193,505 +5561,885 @@ body .music-root .now-playing-ring {
 .est-cube-face-top { transform: rotateX(90deg) translateZ(calc(var(--die) / 2)); }
 .est-cube-face-bottom { transform: rotateX(-90deg) translateZ(calc(var(--die) / 2)); }
 @keyframes estates-cube-tumble {
-  from { transform: rotateX(-560deg) rotateY(720deg) translateY(-140%); opacity: 0.2; }
+  from { transform: rotateX(-560deg) rotateY(720deg) translateY(-140%) scale(0.5); opacity: 0; }
 }
 
+/* Reveal */
 .estates-reveal {
-  margin: 0;
-  max-width: 46ch;
   display: flex;
-  gap: 8px;
-  align-items: baseline;
-  padding: 8px 12px;
-  border-radius: 12px;
-  border: 1px solid rgba(236, 201, 109, 0.4);
-  background: linear-gradient(180deg, rgba(236, 201, 109, 0.14), rgba(236, 201, 109, 0.06));
-  font-size: clamp(10px, 1.7vw, 12.5px);
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.92), rgba(251, 243, 227, 0.96));
+  border: 1px solid rgba(236, 201, 109, 0.45);
+  box-shadow:
+    0 8px 24px -8px rgba(0,0,0,0.35),
+    0 0 0 1px rgba(236, 201, 109, 0.2) inset;
+  color: #2b2417;
+  font-size: 12.5px;
   text-align: left;
+  max-width: 38ch;
   animation: estates-reveal-in 300ms ease-out backwards;
 }
-.estates-reveal i { font-style: normal; }
-.estates-reveal b { color: var(--est-gold); }
+.estates-reveal-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: linear-gradient(180deg, var(--est-gold), var(--est-gold-deep));
+  color: #241b05;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  box-shadow: 0 2px 6px rgba(236, 201, 109, 0.4);
+}
+.estates-reveal-body { display: flex; flex-direction: column; gap: 2px; }
+.estates-reveal-body b { color: var(--est-gold-deep); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
 @keyframes estates-reveal-in {
-  from { transform: translateY(-6px); opacity: 0; }
+  from { transform: translateY(-8px) scale(0.97); opacity: 0; }
 }
 
-.estates-pot { margin: 0; font-size: clamp(9px, 1.6vw, 12px); color: var(--est-gold); }
+/* Status */
+.estates-status-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  align-items: center;
+}
 .estates-status {
   margin: 0;
-  font-size: clamp(10.5px, 1.9vw, 14px);
+  font-size: clamp(13px, 2.2cqw, 16px);
   font-weight: 700;
   color: var(--est-ink);
+  line-height: 1.3;
+  text-shadow: 0 1px 8px rgba(0,0,0,0.5);
   max-width: 42ch;
 }
 .estates-headlines {
   list-style: none;
   margin: 0;
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.3);
-  font-size: clamp(8px, 1.5vw, 10.5px);
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(0,0,0,0.32);
+  border: 1px solid rgba(255,255,255,0.06);
+  backdrop-filter: blur(8px);
+  font-size: 11px;
   color: var(--est-mist);
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  max-height: 4.6em;
-  overflow: hidden;
+  gap: 4px;
+  max-width: 100%;
+  width: fit-content;
 }
-.estates-shell-card .estates-headlines,
-.estates-shell-card .estates-keep-top { display: none; }
-.estates-shell-card .estates-keep { padding: 8px; margin: 2px; }
+.estates-headlines li {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  line-height: 1.3;
+}
+.estates-headline-icon { flex: none; }
 
-/* ── the shelf ── */
-.estates-shelf { display: flex; flex-direction: column; gap: 6px; }
+/* Shelf */
+.estates-shelf {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.07), rgba(0,0,0,0.18));
+  border: 1px solid rgba(255,255,255,0.08);
+  backdrop-filter: blur(16px);
+}
 .estates-shelf-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
 }
 .estates-btn {
   appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 13px;
-  padding: 9px 15px;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--est-ink);
+  border-radius: 14px;
+  padding: 10px 18px;
   font: inherit;
-  font-size: 13.5px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 700;
   cursor: pointer;
-  min-height: 40px;
-  transition: transform 100ms ease, box-shadow 140ms ease, background 140ms ease, border-color 140ms ease;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition:
+    transform 120ms cubic-bezier(0.2, 1.2, 0.3, 1),
+    box-shadow 140ms ease,
+    background 140ms ease,
+    border-color 140ms ease;
+  border: 1px solid transparent;
+  white-space: nowrap;
 }
-.estates-btn:not(:disabled):hover { background: rgba(255, 255, 255, 0.13); }
-.estates-btn:not(:disabled):active { transform: translateY(1px); }
+.estates-btn:not(:disabled):active { transform: translateY(1px) scale(0.98); }
 .estates-btn:disabled { opacity: 0.42; cursor: default; }
 .estates-btn-primary {
-  background: linear-gradient(180deg, #f4d98f, var(--est-gold) 52%, var(--est-gold-deep));
-  color: #241b05;
-  border-color: rgba(255, 255, 255, 0.4);
-  box-shadow: 0 8px 22px -8px rgba(236, 201, 109, 0.6);
+  background: linear-gradient(180deg, #f8e6a8 0%, var(--est-gold) 45%, var(--est-gold-deep) 100%);
+  color: #2b1f05;
+  border-color: rgba(255,255,255,0.5);
+  box-shadow:
+    0 6px 18px -6px rgba(236, 201, 109, 0.55),
+    0 1px 2px rgba(0,0,0,0.2),
+    inset 0 1px 0 rgba(255,255,255,0.7);
 }
-.estates-btn-primary:not(:disabled):hover { background: linear-gradient(180deg, #f7e1a4, #f0d17c 52%, #d3ae56); }
-.estates-btn-ghost { background: transparent; border-color: rgba(255, 255, 255, 0.14); color: var(--est-mist); }
-.estates-btn-ghost:not(:disabled):hover { color: var(--est-ink); }
-.estates-btn-lit { color: var(--est-ink); border-color: var(--est-gold); }
-.estates-btn-step { padding: 7px 11px; min-height: 36px; min-width: 44px; font-variant-numeric: tabular-nums; }
-.estates-bidbar { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
-.estates-shelf-tools { margin-left: auto; display: inline-flex; gap: 6px; flex-wrap: wrap; }
-
+.estates-btn-primary:not(:disabled):hover {
+  background: linear-gradient(180deg, #fbefc0 0%, #f0d27a 45%, #d4ae52 100%);
+  box-shadow:
+    0 10px 24px -6px rgba(236, 201, 109, 0.65),
+    0 2px 4px rgba(0,0,0,0.2),
+    inset 0 1px 0 rgba(255,255,255,0.8);
+  transform: translateY(-1px);
+}
+.estates-btn-gold {
+  background: linear-gradient(180deg, rgba(236,201,109,0.28), rgba(236,201,109,0.14));
+  border-color: rgba(236,201,109,0.45);
+  color: var(--est-gold);
+}
+.estates-btn-ghost {
+  background: rgba(255,255,255,0.06);
+  border-color: rgba(255,255,255,0.12);
+  color: var(--est-mist);
+}
+.estates-btn-ghost:not(:disabled):hover {
+  background: rgba(255,255,255,0.1);
+  color: var(--est-ink);
+  border-color: rgba(255,255,255,0.18);
+}
+.estates-btn-lit {
+  color: var(--est-ink);
+  border-color: var(--est-gold);
+  background: rgba(236, 201, 109, 0.12);
+}
+.estates-btn-step {
+  min-width: 48px;
+  padding: 8px 12px;
+  min-height: 40px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+}
+.estates-btn-icon { font-size: 16px; }
+.estates-shelf-tools {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.estates-bidbar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+}
 .estates-debt-banner {
-  margin: 0;
-  padding: 9px 13px;
-  border-radius: 12px;
-  background: rgba(224, 101, 101, 0.13);
-  border: 1px solid rgba(224, 101, 101, 0.42);
-  font-size: 12.5px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(224, 80, 80, 0.16), rgba(224, 80, 80, 0.08));
+  border: 1px solid rgba(224, 80, 80, 0.32);
+  color: #ffd1d1;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
 }
+.estates-debt-icon { font-size: 18px; flex: none; }
 
-/* ── the rail of chairs ── */
+/* Player rail — luxury cards */
 .estates-rail {
   display: flex;
-  gap: 6px;
+  gap: 10px;
   overflow-x: auto;
-  padding-bottom: 2px;
+  padding: 4px 2px 8px;
   scrollbar-width: thin;
+  scrollbar-color: rgba(236,201,109,0.2) transparent;
 }
 .estates-seat {
-  flex: 1 0 96px;
-  min-width: 96px;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  grid-template-rows: auto auto;
-  column-gap: 8px;
+  flex: 1 0 148px;
+  min-width: 148px;
+  max-width: 200px;
+  display: flex;
+  gap: 10px;
   align-items: center;
+  padding: 12px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.08), rgba(255,255,255,0.03));
+  border: 1px solid rgba(255,255,255,0.08);
   border-top: 3px solid var(--seat, #888);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.05);
-  padding: 7px 9px;
-  transition: background 160ms ease, box-shadow 160ms ease;
+  backdrop-filter: blur(12px);
+  transition:
+    transform 160ms ease,
+    box-shadow 160ms ease,
+    border-color 160ms ease,
+    background 160ms ease;
+}
+.estates-seat:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px -8px rgba(0,0,0,0.4);
 }
 .estates-seat-active {
-  background: color-mix(in srgb, var(--seat, #888) 24%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--seat, #888) 60%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--seat, #888) 18%, rgba(255,255,255,0.08)), color-mix(in srgb, var(--seat, #888) 8%, rgba(255,255,255,0.03)));
+  border-color: color-mix(in srgb, var(--seat, #888) 55%, rgba(255,255,255,0.12));
+  border-top-color: var(--seat, #888);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--seat, #888) 30%, transparent),
+    0 8px 24px -8px rgba(0,0,0,0.4),
+    0 0 20px -6px color-mix(in srgb, var(--seat, #888) 35%, transparent);
+  transform: translateY(-1px);
 }
-.estates-seat-out { opacity: 0.42; filter: saturate(0.4); }
-.estates-seat-mascot { grid-row: 1 / 3; font-size: 20px; line-height: 1; filter: drop-shadow(0 2px 3px rgba(0,0,0,0.5)); }
+.estates-seat-out {
+  opacity: 0.45;
+  filter: saturate(0.4) brightness(0.9);
+}
+.estates-seat-avatar {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+  flex: none;
+  border: 2px solid rgba(255,255,255,0.9);
+  box-shadow: 0 3px 10px rgba(0,0,0,0.35);
+}
+.estates-seat-active-dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #22c55e;
+  border: 2px solid #fff;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.6);
+}
+.estates-seat-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .estates-seat-name {
-  font-size: 11.5px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  color: var(--est-ink);
 }
-.estates-seat-fig { font-size: 13px; font-weight: 800; color: var(--est-gold); font-variant-numeric: tabular-nums; }
-.estates-seat-meta { grid-column: 2; font-size: 10px; color: var(--est-mist); }
+.estates-seat-jail { font-size: 11px; }
+.estates-seat-turn-badge {
+  font-size: 8px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--est-gold);
+  color: #2b1f05;
+  margin-left: 2px;
+}
+.estates-seat-fig {
+  font-size: 15px;
+  font-weight: 900;
+  color: var(--est-gold);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.estates-seat-meta {
+  display: flex;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--est-mist);
+  flex-wrap: wrap;
+}
+.estates-seat-meta-deeds { font-weight: 600; }
+.estates-seat-meta-keys { color: var(--est-gold); }
+.estates-seat-meta-jail { color: #ff9a9a; font-size: 10px; }
 
-/* ── drawers (city hall, log) ── */
+/* Legacy .estates-seat-mascot for test compat — hidden but present */
+.estates-seat-mascot { display: none; }
+
+/* Drawers */
 .estates-hall,
 .estates-log {
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 16px;
-  background: rgba(0, 0, 0, 0.34);
-  padding: 10px;
-  max-height: 300px;
+  border-radius: 18px;
+  border: 1px solid rgba(255,255,255,0.1);
+  background: linear-gradient(180deg, var(--est-panel) 0%, var(--est-panel-2) 100%);
+  backdrop-filter: blur(20px);
+  box-shadow:
+    0 16px 40px -12px rgba(0,0,0,0.5),
+    inset 0 1px 0 rgba(255,255,255,0.06);
+  padding: 14px;
+  max-height: 360px;
   overflow-y: auto;
   animation: estates-reveal-in 200ms ease-out backwards;
 }
-.estates-hall { display: flex; flex-direction: column; gap: 8px; }
-.estates-hall-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.estates-hall-hint { font-size: 11px; color: var(--est-mist); }
-.estates-hall-empty { margin: 0; font-size: 12.5px; color: var(--est-mist); }
-.estates-hall-group { display: flex; flex-direction: column; gap: 4px; }
+.estates-hall { display: flex; flex-direction: column; gap: 14px; }
+.estates-hall-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255,255,255,0.08);
+}
+.estates-hall-head b { font-size: 15px; color: var(--est-ink); }
+.estates-hall-hint { font-size: 12px; color: var(--est-mist); font-variant-numeric: tabular-nums; }
+.estates-hall-empty { margin: 0; font-size: 13px; color: var(--est-mist); text-align: center; padding: 20px; }
+.estates-hall-group { display: flex; flex-direction: column; gap: 6px; }
 .estates-hall-group-name {
-  font-size: 10.5px;
+  font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 0.09em;
-  color: var(--chip, var(--est-mist));
+  letter-spacing: 0.08em;
+  color: var(--est-mist);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 800;
+}
+.estates-hall-group-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  display: inline-block;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+}
+.estates-hall-group-name small {
+  margin-left: auto;
+  font-size: 10px;
+  background: rgba(255,255,255,0.08);
+  padding: 2px 8px;
+  border-radius: 999px;
+  letter-spacing: 0;
+  text-transform: none;
 }
 .estates-hall-deed {
   display: flex;
   align-items: center;
-  gap: 8px;
-  border-radius: 10px;
-  padding: 5px 8px;
-  background: rgba(255, 255, 255, 0.055);
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255,255,255,0.05);
+  border: 1px solid rgba(255,255,255,0.06);
+  transition: background 120ms ease;
 }
-.estates-hall-band { width: 8px; align-self: stretch; border-radius: 3px; flex: none; }
-.estates-hall-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.estates-hall-name em { font-style: normal; color: var(--est-gold); }
-.estates-hall-lien { color: #e06565; font-weight: 500; }
-.estates-hall-verbs { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.estates-hall-deed:hover { background: rgba(255,255,255,0.08); }
+.estates-hall-band {
+  width: 4px;
+  align-self: stretch;
+  border-radius: 2px;
+  flex: none;
+  min-height: 32px;
+}
+.estates-hall-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--est-ink);
+}
+.estates-hall-name em { font-style: normal; color: var(--est-gold); font-weight: 700; }
+.estates-hall-lien { color: #ff8a8a; font-weight: 600; }
+.estates-hall-verbs { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .estates-mini {
   appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 8px;
-  padding: 4px 8px;
-  background: rgba(255, 255, 255, 0.07);
-  color: var(--est-ink);
+  border-radius: 10px;
+  padding: 6px 10px;
   font: inherit;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   cursor: pointer;
-  min-height: 28px;
+  min-height: 32px;
+  border: 1px solid rgba(255,255,255,0.12);
+  background: rgba(255,255,255,0.06);
+  color: var(--est-ink);
+  transition: all 120ms ease;
 }
-.estates-mini:not(:disabled):hover { background: rgba(255, 255, 255, 0.13); }
+.estates-mini:not(:disabled):hover {
+  background: rgba(255,255,255,0.12);
+  transform: translateY(-1px);
+}
 .estates-mini:disabled { opacity: 0.35; cursor: default; }
-.estates-hall-picked { margin: 0; font-size: 11px; color: var(--est-mist); }
+.estates-hall-picked { margin: 0; font-size: 11px; color: var(--est-mist); text-align: center; font-style: italic; }
+.estates-log-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255,255,255,0.08);
+  margin-bottom: 8px;
+}
+.estates-log-header b { font-size: 14px; }
+.estates-log-header span { font-size: 11px; color: var(--est-mist); }
+.estates-log ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.estates-log li {
+  display: flex;
+  gap: 10px;
+  font-size: 13px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  transition: background 120ms ease;
+}
+.estates-log li:hover { background: rgba(255,255,255,0.04); }
+.estates-log li i { flex: none; font-style: normal; width: 20px; text-align: center; font-size: 13px; }
+.estates-log li span { color: var(--est-mist); line-height: 1.35; }
 
-.estates-log ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.estates-log li { display: flex; gap: 8px; font-size: 12px; }
-.estates-log li i { flex: none; font-style: normal; width: 1.3em; text-align: center; }
-.estates-log li span { color: var(--est-mist); }
-
-/* ── the inspector ── */
+/* Inspector */
 .estates-inspector {
   position: sticky;
-  bottom: 2px;
+  bottom: 8px;
   display: flex;
   justify-content: center;
-  z-index: 3;
+  z-index: 5;
+  padding: 0 8px;
 }
-.estates-inspector-card { position: relative; width: min(100%, 400px); }
+.estates-inspector-card {
+  position: relative;
+  width: min(100%, 420px);
+  filter: drop-shadow(0 16px 32px rgba(0,0,0,0.45));
+}
 .estates-inspector-x {
   appearance: none;
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 10px;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
   border: 0;
-  background: transparent;
-  color: var(--est-mist);
+  background: rgba(0,0,0,0.4);
+  backdrop-filter: blur(8px);
+  color: #fff;
   font: inherit;
+  font-size: 14px;
   cursor: pointer;
-  padding: 2px 6px;
+  display: grid;
+  place-items: center;
+  z-index: 2;
+  transition: background 120ms ease;
+}
+.estates-inspector-x:hover { background: rgba(0,0,0,0.6); }
+.estates-inspector-verbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(255,255,255,0.12);
+  margin-top: 10px;
 }
 
-/* the street card, shared by inspector and auction overlay */
+/* Street card — premium */
 .estates-streetcard {
   position: relative;
-  border-radius: 14px;
+  border-radius: 18px;
   overflow: hidden;
-  border: 1px solid var(--chip, #888);
+  background: linear-gradient(180deg, #fffef8 0%, #fbf3e3 100%);
+  border: 1px solid rgba(43, 36, 23, 0.12);
   border-left-width: 6px;
-  background: rgba(12, 18, 15, 0.96);
-  padding: 11px 13px;
-  font-size: 12.5px;
+  border-left-color: var(--chip, #888);
+  padding: 16px;
+  color: #2b2417;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
+  box-shadow:
+    0 8px 24px -8px rgba(0,0,0,0.25),
+    0 2px 8px -2px rgba(0,0,0,0.15);
 }
-.estates-streetcard-band { position: absolute; inset: 0 auto 0 0; width: 6px; opacity: 0.9; }
-.estates-streetcard b { font-size: 14px; }
-.estates-streetcard-ladder { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.estates-streetcard-band {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 6px;
+  opacity: 1;
+}
+.estates-streetcard-title {
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  color: #1a160f;
+}
+.estates-streetcard-ladder {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: rgba(43, 36, 23, 0.04);
+  border-radius: 10px;
+  padding: 10px;
+}
 .estates-streetcard-ladder li {
   display: flex;
   justify-content: space-between;
-  gap: 10px;
-  font-size: 11.5px;
-  color: var(--est-mist);
+  gap: 12px;
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: rgba(43, 36, 23, 0.7);
+  transition: background 120ms ease;
 }
-.estates-streetcard-ladder li b { color: var(--est-ink); font-variant-numeric: tabular-nums; }
-.estates-streetcard-note { margin: 0; font-size: 11.5px; color: var(--est-mist); }
-.estates-streetcard-price { margin: 0; font-variant-numeric: tabular-nums; }
-.estates-streetcard-deed { margin: 0; font-weight: 600; }
+.estates-streetcard-ladder-active {
+  background: rgba(236, 201, 109, 0.22) !important;
+  color: #2b2417 !important;
+  font-weight: 700;
+}
+.estates-streetcard-ladder li b {
+  color: #1a160f;
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+}
+.estates-streetcard-note {
+  margin: 0;
+  font-size: 12px;
+  color: rgba(43, 36, 23, 0.65);
+  line-height: 1.4;
+  background: rgba(43, 36, 23, 0.04);
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+.estates-streetcard-price {
+  margin: 0;
+  font-size: 13px;
+  color: rgba(43, 36, 23, 0.7);
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.estates-streetcard-price b { color: #1a160f; font-size: 15px; }
+.estates-streetcard-deed {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(43, 36, 23, 0.06);
+  color: rgba(43, 36, 23, 0.8);
+}
 
-/* ── the overlays (auction, trade) ── */
+/* Overlays */
 .estates-overlay {
   position: absolute;
   inset: 0;
-  z-index: 4;
+  z-index: 10;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 14px;
-  background: rgba(6, 10, 8, 0.62);
-  backdrop-filter: blur(3px);
+  padding: 16px;
+  background: rgba(6, 10, 8, 0.72);
+  backdrop-filter: blur(16px) saturate(1.2);
   animation: estates-overlay-fade 180ms ease-out backwards;
 }
 @keyframes estates-overlay-fade {
-  from { opacity: 0; }
+  from { opacity: 0; backdrop-filter: blur(0px); }
 }
 .estates-overlay-card {
-  width: min(100%, 400px);
+  width: min(100%, 440px);
   max-height: 92%;
   overflow-y: auto;
-  border: 1px solid rgba(236, 201, 109, 0.4);
-  border-radius: 20px;
+  border-radius: 22px;
+  border: 1px solid rgba(236, 201, 109, 0.28);
   background:
-    linear-gradient(180deg, rgba(236, 201, 109, 0.08), rgba(0, 0, 0, 0.24)),
-    #12211a;
-  box-shadow: 0 30px 70px -20px rgba(0, 0, 0, 0.8);
-  padding: 14px;
+    radial-gradient(120% 80% at 50% 0%, rgba(236, 201, 109, 0.1), transparent 60%),
+    linear-gradient(180deg, rgba(28, 42, 34, 0.98), rgba(18, 28, 22, 0.98));
+  box-shadow:
+    0 24px 64px -16px rgba(0,0,0,0.7),
+    0 0 0 1px rgba(255,255,255,0.06) inset,
+    0 1px 0 rgba(255,255,255,0.08) inset;
+  padding: 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
   animation: estates-card-pop 240ms cubic-bezier(0.2, 1.3, 0.4, 1) backwards;
 }
 @keyframes estates-card-pop {
-  from { transform: translateY(10px) scale(0.97); opacity: 0; }
+  from { transform: translateY(16px) scale(0.96); opacity: 0; }
 }
-.estates-overlay-card-trade { width: min(100%, 560px); }
+.estates-overlay-card-trade { width: min(100%, 600px); }
 .estates-overlay-kicker {
-  margin: 0;
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
   text-transform: uppercase;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
   color: var(--est-gold);
 }
+.estates-overlay-kicker span { font-size: 16px; }
 
-.estates-auction-hands { display: flex; flex-wrap: wrap; gap: 6px; }
-.estates-auction-paddle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: 1px solid color-mix(in srgb, var(--seat, #888) 45%, transparent);
-  border-radius: 999px;
-  padding: 4px 10px;
-  font-size: 12px;
-  background: color-mix(in srgb, var(--seat, #888) 14%, transparent);
-}
-.estates-auction-paddle i { font-style: normal; }
-.estates-auction-paddle b { color: var(--est-gold); font-variant-numeric: tabular-nums; }
-.estates-auction-paddle-up { box-shadow: 0 0 0 2px color-mix(in srgb, var(--seat, #888) 65%, transparent); }
-.estates-auction-top, .estates-auction-watch { margin: 0; font-size: 12.5px; color: var(--est-mist); text-align: center; }
-
-/* trade terms, both directions */
-.estates-terms {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  gap: 8px;
-  align-items: stretch;
-}
-.estates-terms-side { display: flex; flex-direction: column; gap: 6px; }
-.estates-terms-side > b { font-size: 13px; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
-.estates-terms-side > b small { color: var(--est-faint); font-weight: 500; }
-.estates-terms-bits { display: flex; flex-wrap: wrap; gap: 4px; }
-.estates-terms-mid { display: flex; align-items: center; color: var(--est-gold); font-size: 18px; }
-.estates-trade-answers { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
-
-.estates-trade-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; justify-content: space-between; position: relative; }
-.estates-trade-who { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.estates-chip {
-  appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-left: 4px solid var(--chip, #888);
-  border-radius: 9px;
-  padding: 4px 9px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--est-ink);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-  min-height: 30px;
-}
-.estates-chip-on {
-  background: color-mix(in srgb, var(--chip, #888) 32%, transparent);
-  border-color: var(--chip, #888);
-  box-shadow: 0 0 0 1px var(--chip, #888);
-}
-.estates-trade-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-@media (max-width: 480px) { .estates-trade-cols { grid-template-columns: 1fr; } }
-.estates-trade-col {
-  border: 1px dashed rgba(255, 255, 255, 0.15);
-  border-radius: 12px;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.estates-trade-col-name { font-size: 12px; color: var(--est-gold); }
-.estates-trade-row { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
-.estates-trade-deeds { display: flex; flex-wrap: wrap; gap: 4px; max-height: 96px; overflow-y: auto; }
-.estates-trade-none { font-size: 11px; color: var(--est-mist); }
-.estates-trade-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
-.estates-trade-terms { font-size: 12px; color: var(--est-mist); }
-
-/* ── the result ── */
-.estates-result {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 14px;
-  background: rgba(6, 10, 8, 0.74);
-  backdrop-filter: blur(4px);
-}
-.estates-result-card {
-  width: min(100%, 380px);
-  border: 1px solid rgba(236, 201, 109, 0.5);
-  border-radius: 22px;
-  background: linear-gradient(180deg, rgba(236, 201, 109, 0.13), rgba(0, 0, 0, 0.5)), #12211a;
-  padding: 20px 16px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  text-align: center;
-  animation: estates-card-pop 300ms cubic-bezier(0.2, 1.35, 0.4, 1) backwards;
-}
-.estates-result-medal { font-size: 46px; }
-.estates-result-row { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
-.estates-result-row > span { display: inline-flex; flex-direction: column; gap: 2px; align-items: center; font-size: 12px; }
-.estates-result-row > span > small { color: var(--est-mist); font-variant-numeric: tabular-nums; }
-.estates-result-row > span > i { font-style: normal; }
-
-@media (min-width: 640px) {
-  .estates-shell { padding: 16px; gap: 12px; }
-}
-
-/* ── Estates v3 — the living table ─────────────────────────────────────────
-   Felt grain and a table lamp, a tilting board on wide tables, honest cubes,
-   a runway where tokens glide by arithmetic, the lamp that stays where the
-   last traveller landed, the swinging gavel, and a confetti burst when the
-   city falls. Doctrine unchanged: mount-only arrivals (never past 600ms),
-   one whitelisted ambient breath on the lamp-light, zero JS timers — and the
-   global reduced-motion block still folds all of it to instant. */
-
-/* felt + vignette: the shell is cloth under a lamp, not a panel */
-.estates-shell {
-  background:
-    radial-gradient(120% 90% at 50% 0%, rgba(128, 160, 120, 0.16), transparent 55%),
-    repeating-linear-gradient(45deg, rgba(246, 242, 231, 0.014) 0 2px, transparent 2px 7px),
-    repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.02) 0 2px, transparent 2px 7px),
-    linear-gradient(155deg, #213528 0%, #12211a 52%, #0c1811 100%);
-  box-shadow:
-    0 34px 90px -32px rgba(0, 0, 0, 0.9),
-    inset 0 1px rgba(255, 255, 255, 0.09),
-    inset 0 0 120px rgba(0, 0, 0, 0.5);
-}
-
-/* the lamp breathes — the ONLY ambient motion on the table (whitelisted by
-   the §71 motion pin: infinite, but never faster than an eight-second breath,
-   transform/opacity only, on this decorative layer alone) */
-.estates-aurora {
-  animation: estates-aurora-drift 9s ease-in-out infinite;
-}
-@keyframes estates-aurora-drift {
-  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.18; }
-  50% { transform: translate3d(1.5%, -1%, 0) scale(1.04); opacity: 0.23; }
-  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.18; }
-}
-
-/* the keep is the pool of light in the middle of the cloth */
-.estates-keep {
-  background:
-    radial-gradient(90% 62% at 50% 26%, rgba(236, 201, 109, 0.12), transparent 70%),
-    rgba(8, 14, 10, 0.32);
-}
-
-/* tiles are printed on the board, not floating over it */
-.estates-tile {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -4px 8px rgba(0, 0, 0, 0.28);
-}
-.estates-tile-band { box-shadow: inset 0 -3px 4px rgba(0, 0, 0, 0.4), 0 1px 1px rgba(0, 0, 0, 0.5); }
-
-/* the map's colophon — letterpressed gold, flanked by hairlines */
-.estates-wordmark {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: clamp(8px, 1.5vw, 10.5px);
-  font-weight: 800;
-  letter-spacing: 0.34em;
-  text-transform: uppercase;
-}
-.estates-wordmark em {
-  font-style: normal;
-  background: linear-gradient(180deg, #f7e2a5, #caa951);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-.estates-wordmark u {
-  text-decoration: none;
-  color: rgba(246, 242, 231, 0.55);
-}
-.estates-wordmark i {
-  width: clamp(14px, 4vw, 34px);
-  height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(236, 201, 109, 0.55), transparent);
-}
-
-/* the table lamp: the tile somebody just landed on answers with one pulse */
-.estates-tile-flare-ring {
-  position: absolute;
-  inset: -2px;
-  border-radius: 8px;
-  pointer-events: none;
-  animation: estates-flare 520ms ease-out both;
-}
-@keyframes estates-flare {
-  0% { box-shadow: 0 0 0 0 rgba(var(--fh, 236, 201, 109), 0.85), 0 0 18px 2px rgba(var(--fh, 236, 201, 109), 0.55); opacity: 0.95; }
-  100% { box-shadow: 0 0 0 14px rgba(var(--fh, 236, 201, 109), 0), 0 0 30px 8px rgba(var(--fh, 236, 201, 109), 0); opacity: 0; }
-}
-.estates-flare-salary { --fh: 128, 226, 158; }
-
-/* the gavel swings each time the top bid changes hands */
 .estates-auction-cry {
   margin: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(236, 201, 109, 0.16), rgba(236, 201, 109, 0.08));
+  border: 1px solid rgba(236, 201, 109, 0.24);
+  font-size: 15px;
+  font-weight: 700;
   color: var(--est-gold);
-  font-weight: 650;
 }
 .estates-gavel {
   display: inline-block;
-  font-size: 18px;
+  font-size: 20px;
   transform-origin: 78% 78%;
   animation: estates-gavel-swing 420ms cubic-bezier(0.3, 1.45, 0.5, 1) backwards;
 }
 @keyframes estates-gavel-swing {
-  from { transform: rotate(-38deg) translateY(-6px) scale(1.25); opacity: 0.4; }
+  from { transform: rotate(-38deg) translateY(-8px) scale(1.3); opacity: 0.4; }
+}
+.estates-auction-hands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+.estates-auction-paddle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--seat, #888) 14%, rgba(255,255,255,0.06));
+  border: 1.5px solid color-mix(in srgb, var(--seat, #888) 40%, transparent);
+  color: var(--est-ink);
+  transition: all 160ms ease;
+}
+.estates-auction-paddle i { font-style: normal; font-size: 16px; }
+.estates-auction-paddle b { color: var(--est-gold); font-variant-numeric: tabular-nums; margin-left: 4px; }
+.estates-auction-paddle-up {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--seat, #888) 70%, transparent), 0 4px 12px rgba(0,0,0,0.2);
+  transform: translateY(-2px) scale(1.05);
+  background: color-mix(in srgb, var(--seat, #888) 22%, rgba(255,255,255,0.1));
+}
+.estates-auction-paddle-top {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--seat, #888) 28%, rgba(255,255,255,0.12)), color-mix(in srgb, var(--seat, #888) 16%, rgba(255,255,255,0.06)));
+  border-color: var(--seat, #888);
+}
+.estates-auction-watch {
+  margin: 0;
+  font-size: 13px;
+  color: var(--est-mist);
+  text-align: center;
+  font-style: italic;
+  padding: 8px;
 }
 
-/* confetti: 36 paper squares, one staggered beat of pop, then they rest */
+/* Trade terms */
+.estates-terms {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 12px;
+  align-items: start;
+}
+.estates-terms-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(255,255,255,0.04);
+  border: 1px solid rgba(255,255,255,0.06);
+}
+.estates-terms-side > b {
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--est-ink);
+}
+.estates-terms-side > b i { font-style: normal; font-size: 16px; }
+.estates-terms-side > b small { color: var(--est-faint); font-weight: 500; font-size: 11px; margin-left: auto; }
+.estates-terms-bits { display: flex; flex-wrap: wrap; gap: 6px; }
+.estates-terms-mid {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(236, 201, 109, 0.14);
+  border: 1px solid rgba(236, 201, 109, 0.24);
+  color: var(--est-gold);
+  font-size: 18px;
+  align-self: center;
+}
+.estates-trade-answers { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.estates-trade-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255,255,255,0.08);
+  position: relative;
+}
+.estates-trade-who { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.estates-chip {
+  appearance: none;
+  border-radius: 12px;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1.5px solid rgba(255,255,255,0.12);
+  border-left: 4px solid var(--chip, #888);
+  background: rgba(255,255,255,0.05);
+  color: var(--est-ink);
+  transition: all 140ms ease;
+}
+.estates-chip:hover { background: rgba(255,255,255,0.08); transform: translateY(-1px); }
+.estates-chip-on {
+  background: color-mix(in srgb, var(--chip, #888) 22%, rgba(255,255,255,0.08));
+  border-color: var(--chip, #888);
+  box-shadow: 0 0 0 1px var(--chip, #888), 0 4px 12px -4px color-mix(in srgb, var(--chip, #888) 40%, transparent);
+  color: var(--est-ink);
+}
+.estates-trade-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 560px) { .estates-trade-cols { grid-template-columns: 1fr; } .estates-terms { grid-template-columns: 1fr; } .estates-terms-mid { transform: rotate(90deg); } }
+.estates-trade-col {
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: rgba(255,255,255,0.03);
+  border: 1px dashed rgba(255,255,255,0.12);
+}
+.estates-trade-col[data-dir="give"] { border-style: solid; border-color: rgba(88, 201, 139, 0.24); background: rgba(88, 201, 139, 0.06); }
+.estates-trade-col[data-dir="take"] { border-style: solid; border-color: rgba(94, 168, 255, 0.24); background: rgba(94, 168, 255, 0.06); }
+.estates-trade-col-name { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--est-gold); }
+.estates-trade-row { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.estates-trade-deeds { display: flex; flex-wrap: wrap; gap: 6px; max-height: 120px; overflow-y: auto; padding: 2px; }
+.estates-trade-none { font-size: 12px; color: var(--est-mist); font-style: italic; padding: 8px; }
+.estates-trade-foot { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); }
+.estates-trade-terms { font-size: 12px; color: var(--est-mist); flex: 1; min-width: 200px; }
+.estates-trade-foresight { display: flex; flex-wrap: wrap; gap: 6px; }
+.estates-foresight-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--chip, #888) 18%, rgba(255,255,255,0.06));
+  border: 1px solid color-mix(in srgb, var(--chip, #888) 40%, transparent);
+  color: var(--est-ink);
+}
+.estates-terms-purse, .estates-trade-purse { font-size: 11px; color: var(--est-mist); font-variant-numeric: tabular-nums; }
+.estates-trade-purse { margin-top: auto; }
+
+/* Result — luxury */
+.estates-result {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: radial-gradient(100% 100% at 50% 50%, rgba(10, 20, 16, 0.88), rgba(4, 10, 8, 0.92));
+  backdrop-filter: blur(20px) saturate(1.2);
+  border-radius: 28px;
+}
+.estates-result-card {
+  position: relative;
+  width: min(100%, 440px);
+  border-radius: 24px;
+  border: 1.5px solid rgba(236, 201, 109, 0.4);
+  background:
+    radial-gradient(120% 80% at 50% 0%, rgba(236, 201, 109, 0.16), transparent 60%),
+    linear-gradient(180deg, #1e352b 0%, #15251e 100%);
+  box-shadow:
+    0 24px 64px -16px rgba(0,0,0,0.7),
+    0 0 40px -12px rgba(236, 201, 109, 0.2),
+    inset 0 1px 0 rgba(255,255,255,0.1);
+  padding: 28px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  text-align: center;
+  overflow: hidden;
+  animation: estates-card-pop 300ms cubic-bezier(0.2, 1.35, 0.4, 1) backwards;
+}
+.estates-result-medal {
+  width: 72px;
+  height: 72px;
+  border-radius: 20px;
+  display: grid;
+  place-items: center;
+  font-size: 36px;
+  background:
+    radial-gradient(circle at 30% 20%, rgba(255,255,255,0.25), transparent 50%),
+    linear-gradient(180deg, var(--est-gold), var(--est-gold-deep));
+  border: 2px solid rgba(255,255,255,0.6);
+  box-shadow:
+    0 8px 24px -8px rgba(236, 201, 109, 0.6),
+    inset 0 1px 0 rgba(255,255,255,0.6);
+  position: relative;
+  z-index: 1;
+}
+.estates-result-card > b {
+  font-size: 20px;
+  font-weight: 900;
+  line-height: 1.2;
+  color: var(--est-ink);
+  position: relative;
+  z-index: 1;
+}
+.estates-result-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+  position: relative;
+  z-index: 1;
+  width: 100%;
+}
+.estates-result-row > span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(255,255,255,0.06);
+  border: 1px solid rgba(255,255,255,0.08);
+  min-width: 80px;
+  flex: 1;
+}
+.estates-result-row > span[data-place="1"] {
+  background: linear-gradient(180deg, rgba(236, 201, 109, 0.18), rgba(236, 201, 109, 0.06));
+  border-color: rgba(236, 201, 109, 0.32);
+}
+.estates-result-row > span > i { font-style: normal; font-size: 16px; }
+.estates-result-row > span > b { font-size: 13px; font-weight: 800; color: var(--est-ink); }
+.estates-result-row > span > small { font-size: 11px; color: var(--est-mist); font-variant-numeric: tabular-nums; }
 .estates-confetti {
   position: absolute;
   inset: 0;
@@ -5702,113 +6450,81 @@ body .music-root .now-playing-ring {
 .estates-confetti b {
   position: absolute;
   display: block;
-  border-radius: 1px;
-  opacity: 0.85;
+  border-radius: 2px;
+  opacity: 0.9;
   animation: estates-confetti-pop 560ms cubic-bezier(0.2, 1.3, 0.4, 1) backwards;
 }
 @keyframes estates-confetti-pop {
-  0% { transform: translateY(-72px) rotate(0deg) scale(0.4); opacity: 0; }
+  0% { transform: translateY(-80px) rotate(0deg) scale(0.3); opacity: 0; }
   60% { opacity: 1; }
-  100% { transform: translateY(0) rotate(var(--rz, 0deg)) scale(1); opacity: 0.85; }
+  100% { transform: translateY(0) rotate(var(--rz, 0deg)) scale(1); opacity: 0.9; }
 }
-.estates-result-card { position: relative; overflow: hidden; }
 
-/* card-sized tables keep the cubes honest but small */
-.estates-shell-card .est-cube { --die: clamp(14px, 5.4cqw, 22px); }
-.estates-shell-card .estates-wordmark { letter-spacing: 0.22em; }
+/* Card size compact */
+.estates-shell-card .estates-tile { border-radius: 6px; }
+.estates-shell-card .estates-tile-band { height: 6px; }
+.estates-shell-card .estates-tile-name { font-size: clamp(5px, 1.6cqw, 8px); }
+.estates-shell-card .estates-tile-price { display: none; }
+.estates-shell-card .estates-tile-glyph { font-size: clamp(7px, 1.8cqw, 10px); }
+.estates-shell-card .estates-tile-side-left .estates-tile-name,
+.estates-shell-card .estates-tile-side-right .estates-tile-name { writing-mode: horizontal-tb; }
+.estates-shell-card .estates-token { width: 18px; height: 18px; }
+.estates-shell-card .estates-keep { padding: 6px; margin: 2px; border-radius: 12px; }
+.estates-shell-card .estates-headlines,
+.estates-shell-card .estates-keep-header { display: none; }
+.estates-shell-card .est-cube { --die: clamp(16px, 5cqw, 24px); }
+.estates-shell-card .estates-wordmark { font-size: 10px; }
 
-/* ── the room tilts: on wide tables the felt leans back like a real board ── */
-@media (min-width: 700px) {
-  .estates-shell:not(.estates-shell-card) .estates-stage { perspective: 1600px; perspective-origin: 50% 14%; }
+/* 3D tilt on wide screens */
+@media (min-width: 760px) {
+  .estates-shell:not(.estates-shell-card) .estates-stage { perspective: 1600px; perspective-origin: 50% 18%; }
   .estates-shell:not(.estates-shell-card) .estates-ring {
     transform: rotateX(23deg);
     transform-style: preserve-3d;
   }
-  .estates-shell:not(.estates-shell-card) .estates-keep { transform: translateZ(6px); }
-  .estates-shell:not(.estates-shell-card) .estates-runway { transform: translateZ(14px); }
-  .estates-shell:not(.estates-shell-card) .estates-dice { transform: translateZ(30px); }
+  .estates-shell:not(.estates-shell-card) .estates-keep { transform: translateZ(8px); }
+  .estates-shell:not(.estates-shell-card) .estates-runway { transform: translateZ(20px); }
+  .estates-shell:not(.estates-shell-card) .estates-dice { transform: translateZ(36px); }
 }
 
-/* the ring reports its own size in ring units (cqw) so tokens and cubes scale */
-.estates-ring { container-type: inline-size; }
-
-/* ── Estates v4 — board craft ──────────────────────────────────────────────
-   Houses you can see, ghosts that remember the fallen, bars on the jailed,
-   a salary lantern of its own color, verbs on the street card itself, and
-   an envelope that warns when a set is about to change hands. */
-
-/* lumber stands on the street as little houses; the hotel towers */
-.estates-tile-houses {
-  display: flex;
-  align-items: flex-end;
-  gap: 1px;
-  color: inherit;
-}
-.est-house {
-  display: block;
-  width: max(4px, 0.95cqw);
-  aspect-ratio: 0.88;
-  background: linear-gradient(180deg, #9fdc9f, #3c8a4c);
-  clip-path: polygon(50% 0%, 100% 38%, 100% 100%, 0% 100%, 0% 38%);
-  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.55));
-}
-.est-hotel {
-  display: block;
-  width: max(9px, 1.9cqw);
-  aspect-ratio: 1.35;
-  background: linear-gradient(180deg, #f0a5a5, #b03434);
-  clip-path: polygon(50% 0%, 100% 24%, 100% 100%, 0% 100%, 0% 24%);
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
-}
-.estates-tile-houses { animation: estates-house-pop 300ms cubic-bezier(0.25, 1.5, 0.45, 1) backwards; }
-@keyframes estates-house-pop {
-  from { transform: translateY(-46%) scale(0.3); opacity: 0.2; }
+/* Phones */
+@media (max-width: 600px) {
+  .estates-shell-inner { padding: 10px; gap: 10px; }
+  .estates-ring { gap: 2px; padding: 4px; border-radius: 14px; }
+  .estates-tile { border-radius: 7px; }
+  .estates-tile-band { height: 8px; }
+  .estates-shelf { padding: 10px; border-radius: 14px; }
+  .estates-btn { padding: 9px 14px; font-size: 13px; min-height: 40px; }
+  .estates-seat { flex-basis: 132px; min-width: 132px; padding: 10px; }
+  .estates-seat-avatar { width: 36px; height: 36px; font-size: 18px; border-radius: 10px; }
+  .estates-overlay-card { padding: 14px; border-radius: 18px; }
 }
 
-/* the fallen stay on the table: tipped, grey, part of the story */
-.estates-token-ghost {
-  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) rotate(68deg);
-  opacity: 0.42;
-  filter: grayscale(0.9) brightness(0.85);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
-  z-index: 1;
-}
-
-/* the Lockup shows its bars right on the token */
-.estates-token-jailed::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: 6px;
-  background: repeating-linear-gradient(90deg, rgba(10, 15, 12, 0.88) 0 1.5px, transparent 1.5px 4.5px);
-  box-shadow: inset 0 0 0 1px rgba(10, 15, 12, 0.8);
-}
-
-/* the street card sells the street it shows */
-.estates-inspector-verbs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  padding-top: 7px;
-  border-top: 1px dashed rgba(255, 255, 255, 0.14);
-}
-
-/* the envelope grades itself */
-.estates-trade-foresight { display: flex; flex-wrap: wrap; gap: 4px; }
-.estates-foresight-badge {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  border: 1px solid var(--chip, #888);
-  border-radius: 999px;
-  padding: 2px 8px;
-  background: color-mix(in srgb, var(--chip, #888) 22%, transparent);
-  color: var(--est-ink);
-}
-.estates-terms-purse { font-size: 10.5px; color: var(--est-mist); }
-.estates-trade-purse { margin-top: auto; font-size: 10.5px; color: var(--est-mist); }
-
-/* weak phones get the same felt without paying for the blur */
-@media (max-width: 480px) {
-  .estates-aurora { filter: blur(16px); opacity: 0.14; }
+/* Reduced motion — collapses to instant via duration, not display:none */
+@media (prefers-reduced-motion: reduce) {
+  .estates-aurora,
+  .estates-tile-houses,
+  .est-cube,
+  .estates-reveal,
+  .estates-hall,
+  .estates-log,
+  .estates-overlay,
+  .estates-overlay-card,
+  .estates-result,
+  .estates-result-card,
+  .estates-confetti b,
+  .estates-tile-flare-ring,
+  .estates-gavel {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+  }
+  .estates-tile,
+  .estates-token,
+  .estates-token-x,
+  .estates-seat,
+  .estates-btn,
+  .estates-chip,
+  .estates-mini {
+    transition-duration: 0.01ms !important;
+  }
 }

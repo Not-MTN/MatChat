@@ -8,7 +8,14 @@ import {
   type StateEnvelope,
 } from "../types";
 import { mapFor } from "./maps";
-import { estatesConfigSchema, resolveEstatesRules, type EstatesConfig } from "./rules";
+import {
+  estatesConfigSchema,
+  resolveEstatesRules,
+  ESTATES_MODES,
+  ESTATES_MODE_LABEL,
+  ESTATES_MODE_BLURB,
+  type EstatesConfig,
+} from "./rules";
 import type { EstatesCardEffect, EstatesMap, EstatesRules } from "./types";
 
 /**
@@ -1238,6 +1245,76 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
   configSchema: estatesConfigSchema,
   maxStateBytes: ESTATES_MAX_STATE_BYTES,
   seats: { min: 2, max: 8 } as const,
+  // The board is a room: the sheet plays edge-to-edge (GameBoardSurface reads
+  // this to drop its scrolling chrome).
+  fullscreen: true,
+  // The host's table settings, drawn by the start sheets from this one
+  // declaration — the schema is what actually judges whatever is sent.
+  configFields: [
+    {
+      id: "mode",
+      label: "Game mode",
+      blurb: "The house style — every preset changes named rules, never cosmetics.",
+      kind: "select",
+      options: ESTATES_MODES.map((m) => ({ value: m, label: ESTATES_MODE_LABEL[m], blurb: ESTATES_MODE_BLURB[m] })),
+      preset: "classic",
+    },
+    {
+      id: "rules.startingMoney",
+      label: "Starting money",
+      blurb: "Everyone's opening purse — the map's own is $1,500.",
+      kind: "stepper",
+      min: 500,
+      max: 5000,
+      step: 100,
+      preset: 1500,
+    },
+    {
+      id: "rules.auctions",
+      label: "Auctions",
+      blurb: "A declined street goes under the hammer instead of resting with the bank.",
+      kind: "toggle",
+      preset: true,
+    },
+    {
+      id: "rules.evenBuild",
+      label: "Even build",
+      blurb: "Lumber must rise level across a set — no lumping four houses on one street.",
+      kind: "toggle",
+      preset: true,
+    },
+    {
+      id: "rules.freeParkingJackpot",
+      label: "Fountain jackpot",
+      blurb: "Taxes and fines pool at Fountain Rest for the first one to rest there.",
+      kind: "toggle",
+      preset: false,
+    },
+    {
+      id: "rules.speedDie",
+      label: "Speed die",
+      blurb: "A third die rolls with the pair — more hops, more buses, more chaos.",
+      kind: "toggle",
+      preset: false,
+    },
+    {
+      id: "rules.jailFine",
+      label: "Lockup fine",
+      blurb: "What it costs to buy your way out of the Lockup.",
+      kind: "stepper",
+      min: 0,
+      max: 500,
+      step: 10,
+      preset: 50,
+    },
+    {
+      id: "rules.endOnFirstBankruptcy",
+      label: "End at first fall",
+      blurb: "The game closes the moment the first purse empties — ranked by worth.",
+      kind: "toggle",
+      preset: false,
+    },
+  ],
 
   initialState(seed = randomSeed(), options): EstatesState {
     // Defensive: the queries layer already parsed the config against this

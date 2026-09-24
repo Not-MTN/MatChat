@@ -43,6 +43,20 @@ export function GameBoardSurface({
   const topbarRef = useTopbarHeight();
   const dark = variant === "dark";
 
+  /**
+   * The fullscreen posture: a kind whose engine declares `fullscreen` (the
+   * room-shaped boards) plays edge-to-edge — the scroll column becomes a
+   * fixed frame, the board fills it, and the sheet's own status line and
+   * resign move under the shell instead of above it. Pending sessions keep
+   * the classic scrollable sheet, because the invite answers live there.
+   * The decision reads a registry CAPABILITY, never a kind name.
+   */
+  const fs =
+    dark &&
+    !!view &&
+    (view.status === "active" || view.status === "finished") &&
+    engineFor(view.kind)?.fullscreen === true;
+
   const openChat = () => {
     if (!view) return;
     window.dispatchEvent(
@@ -152,7 +166,37 @@ export function GameBoardSurface({
         </div>
       </header>
 
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-3 py-3 sm:px-4 sm:py-6">
+      {fs && view ? (
+        <div className="games-sheet-fs relative z-10 flex min-h-0 flex-1 flex-col">
+          <div className="games-sheet-fs-board min-h-0 w-full text-white">
+            {engineFor(view.kind) ? (
+              <GameBoard view={view} actions={actions} size="full" />
+            ) : (
+              <p className="p-4 text-[13px] text-white/60">No board to draw for this game.</p>
+            )}
+          </div>
+          {view.status === "active" && !actions.isInvitee && !actions.isInviter && (
+            <div className="flex shrink-0 justify-center pb-1">
+              <ResignButton pending={actions.resign.isPending} onResign={actions.giveUp} dark={dark} />
+            </div>
+          )}
+          {view.status === "finished" && view.rematchId ? (
+            <p className="shrink-0 py-2 text-center text-[13px] font-medium text-white/60">Rematch proposed</p>
+          ) : view.status === "finished" ? (
+            <div className="flex shrink-0 justify-center pb-1">
+              <button
+                type="button"
+                onClick={actions.proposeRematch}
+                disabled={actions.rematch.isPending}
+                className="flex min-h-9 items-center rounded-lg bg-accent px-4 text-[13px] font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
+              >
+                {actions.rematch.isPending ? "Sending…" : "Play again"}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-3 py-3 sm:px-4 sm:py-6">
         {query.isError ? (
           <div className={t.errorBox}>
             <p className={t.errorText}>This game isn&apos;t available anymore.</p>
@@ -242,6 +286,7 @@ export function GameBoardSurface({
           </>
         )}
       </div>
+      )}
     </div>
   );
 }

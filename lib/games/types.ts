@@ -283,6 +283,25 @@ export interface GameEngine<S extends StateEnvelope = StateEnvelope, M = unknown
    * register alongside their engine, so a playable kind never sets this.
    */
   readonly uiPlayable?: boolean;
+  /**
+   * Sheet posture for kinds whose board is a ROOM rather than a table: when
+   * true, the full-size sheet drops its scrolling column (status line,
+   * resign/rest buttons live inside or under the shell instead) and the board
+   * fills the viewport — the game is the screen. Absent means the classic
+   * scrollable sheet every other kind plays in. Purely presentational; the
+   * routes, queries and cards never read it.
+   */
+  readonly fullscreen?: boolean;
+  /**
+   * Creation-time table settings, DECLARED by the engine so the start sheets
+   * can render them without naming a kind (the `configSchema` companion: the
+   * schema is the law the server enforces, these fields are the controls the
+   * client draws — one source, two consumers). Optional; an engine without
+   * the field simply has no settings panel anywhere it is offered. Values the
+   * player leaves untouched are absent from the sent config, so the wire
+   * carries only what the host actually chose.
+   */
+  readonly configFields?: readonly GameConfigField[];
   /** Whose turn it is; null once `result` is set. */
   seatOf(state: S): Seat | null;
   /**
@@ -327,6 +346,34 @@ export interface GameEngine<S extends StateEnvelope = StateEnvelope, M = unknown
    * covers move-driven games, and a concede is a session-layer event.
    */
   concede?(state: S, seat: Seat): ApplyResult<S>;
+}
+
+/* ── Creation-time settings vocabulary (see GameEngine.configFields) ─────── */
+
+/** One choice inside a `select` field. */
+export interface GameConfigOption {
+  readonly value: string;
+  readonly label: string;
+  /** One line under the label — what this choice actually changes. */
+  readonly blurb?: string;
+}
+
+/** A setting a host may touch before the game exists. */
+export interface GameConfigField {
+  /** Dot-path into the config object ("mode", "rules.startingMoney"). */
+  readonly id: string;
+  readonly label: string;
+  /** One line under the label — what this knob does. */
+  readonly blurb?: string;
+  readonly kind: "select" | "stepper" | "toggle";
+  /** select only. */
+  readonly options?: readonly GameConfigOption[];
+  /** stepper bounds; the field is omitted from the config until touched. */
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  /** What the engine falls back to when the field is left untouched. */
+  readonly preset?: number | string | boolean;
 }
 
 /**

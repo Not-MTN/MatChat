@@ -6798,6 +6798,19 @@ body .music-root .now-playing-ring {
   border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
   color: var(--color-ink);
 }
+/* Seat-fit guard: a chip whose table shape the current chair count cannot
+   satisfy is shut — dim, not-allowed, and its title says what it would need
+   (a pressed-but-now-misfitting chip keeps its pressed colours, dimmed). */
+.game-config-chip:disabled,
+.game-config-chip.game-config-chip-off {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.game-config-chip:disabled:hover,
+.game-config-chip.game-config-chip-off:hover {
+  background: var(--color-hover);
+  color: var(--color-mist);
+}
 .game-config-stepper {
   display: inline-flex;
   align-items: center;

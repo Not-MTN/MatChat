@@ -379,6 +379,10 @@ export interface EstatesView {
   deckRemaining: Record<string, number>;
   /** card id → its map-printed face text, for the log's reading. */
   cardTexts: Record<string, string>;
+  /** Map-declared face art: group id → public asset path (the deed postcard). */
+  art: Record<string, string>;
+  /** Map-declared tile glyphs: group id → the one picture a tile face shows. */
+  glyphs: Record<string, string>;
   salary: number;
   rules: {
     auctions: boolean;
@@ -441,6 +445,8 @@ export function estatesFromState(state: Record<string, unknown>): EstatesView | 
       cardTexts[card.id] = card.text;
     }
   }
+  const art = (map?.art as Record<string, string> | undefined) ?? {};
+  const glyphs = (map?.glyphs as Record<string, string> | undefined) ?? {};
 
   const logRaw = (state as { log?: unknown }).log;
   const resultRaw = (state as { result?: unknown }).result as Record<string, unknown> | null;
@@ -460,6 +466,8 @@ export function estatesFromState(state: Record<string, unknown>): EstatesView | 
     decks: mapDecks,
     deckRemaining,
     cardTexts,
+    art,
+    glyphs,
     salary: typeof (map?.economy as { salary?: unknown } | undefined)?.salary === "number" ? (map!.economy as { salary: number }).salary : 0,
     rules: {
       auctions: rulesRaw.auctions !== false,

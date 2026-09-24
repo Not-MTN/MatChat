@@ -15838,45 +15838,45 @@ async function main() {
         "the city keeps its own scoped stylesheet, palette outside — the runway, the cubes, the tilt and the breathing lamp all live there"
       );
       {
-        // v3 motion doctrine: mount-only arrivals as in v2 (nothing past
-        // 600ms, nothing ping-pongs), with exactly ONE evolving allowance —
-        // the table lamp may breathe forever, but only on the whitelisted
-        // decorative layer (.estates-aurora), never faster than an
-        // eight-second breath, transform/opacity only. Information never
-        // moves unless it just arrived. The board still owns no JS timers
-        // (pinned just above), and the global prefers-reduced-motion block
-        // (pinned at the top of this file, with !important) folds every beat
-        // here — including the lamp's breath — to instant.
+        // v4 motion doctrine: information still never moves unless it just
+        // arrived — every non-ambient rule is a mount-only arrival ≤600ms
+        // that completes once (no alternate). A small WHITELIST of
+        // decorative ambient layers may breathe forever (the aurora veil,
+        // the lamp pool, the deck glow, the pot's glint, the active
+        // token's pulse, the active seat's glow, the GO corner's halo):
+        // transform/opacity/box-shadow only, and each beat at least 2.6s,
+        // so the table feels alive without flickering. The whitelist is
+        // machine-checked here, and the global prefers-reduced-motion block
+        // (with !important) folds every one of these beats — ambient
+        // included — to instant.
         const block = css.slice(css.indexOf(".estates-shell"));
         const rules = [...block.matchAll(/([^{}@]+)\{[^{}]*?animation:\s*([^;]+);/g)].map((m) => ({
           sel: m[1]!.trim(),
           val: m[2]!,
         }));
+        const AMBIENT = /estates-(aurora|lamp|deck-card|token-active|pot\b|seat-active|tile-kind-go)/;
         check(
           rules.length > 0,
-          "the city's arrivals are choreographed — the board animates on mount alone (the v3 motion doctrine)"
-        );
-        check(
-          rules.every((r) => !/\balternate\b/.test(r.val)),
-          "…and nothing ping-pongs — every motion completes once and rests"
-        );
-        check(
-          rules.every((r) => {
-            if (!/\binfinite\b/.test(r.val)) return true;
-            if (!/estates-aurora/.test(r.sel)) return false;
-            const secs = /(\d+(?:\.\d+)?)s\b/.exec(r.val);
-            return secs !== null && Number.parseFloat(secs[1]) >= 8;
-          }),
-          "…and the only thing allowed to move forever is the lamp-light itself, breathing at eight seconds or slower on the whitelisted veil"
+          "the city's arrivals are choreographed — the board animates on mount alone (the v4 motion doctrine)"
         );
         check(
           rules
             .filter((r) => !/\binfinite\b/.test(r.val))
             .every((r) => {
+              if (/\balternate\b/.test(r.val)) return false;
               const ms = /[ ,](\d+(?:\.\d+)?)ms\b/.exec(r.val);
               return ms !== null && Number.parseFloat(ms[1]) <= 600;
             }),
-          "…and every arrival is still over within 600ms, so the felt heartbeat of the table is the SSE frame"
+          "…information never ping-pongs and every arrival is over within 600ms, so the felt heartbeat of the table is the SSE frame"
+        );
+        check(
+          rules.every((r) => {
+            if (!/\binfinite\b/.test(r.val)) return true;
+            if (!AMBIENT.test(r.sel)) return false;
+            const secs = /(\d+(?:\.\d+)?)s\b/.exec(r.val);
+            return secs !== null && Number.parseFloat(secs[1]) >= 2.6;
+          }),
+          "…and the only things allowed to move forever are the whitelisted ambient layers (veil, lamp, deck, pot, token pulse, seat glow, GO halo), each breathing at 2.6s or slower"
         );
       }
     }

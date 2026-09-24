@@ -183,6 +183,17 @@ export const estatesMapSchema = z.strictObject({
   }),
   decks: z.array(estatesDeckSchema).min(1),
   spaces: z.array(estatesSpaceSchema).min(12),
+  /**
+   * Per-group face art: group id → public asset path (the deed postcard the
+   * inspector shows for any deed of the group). Map CONTENT, drawn by the
+   * board: a map without art falls back to its group color and glyph. Paths
+   * must stay inside /games/ — map content is never a URL to the internet.
+   */
+  art: z
+    .record(z.string().min(1), z.string().regex(/^\/games\/[a-z0-9-]+\.(png|jpe?g|webp)$/))
+    .optional(),
+  /** Per-group tile glyph: group id → the one picture a tile face shows. */
+  glyphs: z.record(z.string().min(1), z.string().min(1)).optional(),
 });
 export type EstatesMap = z.infer<typeof estatesMapSchema>;
 

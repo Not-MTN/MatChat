@@ -6583,6 +6583,17 @@ body .music-root .now-playing-ring {
   border-bottom: 0;
   max-width: none;
 }
+/* The inner column is the link the whole frame hangs on: shell (definite) →
+   inner → main → stage-wrap → stage (the size container) → ring. Without a
+   flex share of its own the inner is content-height, so the stage's size
+   containment resolves against an indefinite parent and collapses — and the
+   ring, `min(100cqw, 100cqh, …)` against a zero box, shrinks to nothing the
+   moment an invite becomes a game. (The pending sheet never takes this
+   posture, which is why the board looks fine right up until it starts.) */
+.games-sheet-fs-board > .estates-shell .estates-shell-inner {
+  flex: 1 1 auto;
+  min-height: 0;
+}
 /* The bottom-sheet's own close control — desktop keeps the inline column. */
 .estates-right-close { display: none; }
 

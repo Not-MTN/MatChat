@@ -15572,6 +15572,81 @@ async function main() {
       );
     }
 
+    // ── the cubes keep their 3D context: no filter may touch the cube ────────
+    // A filter, overflow or opacity on the cube's OWN box forces
+    // `transform-style: flat` — the six faces collapse into one painted
+    // stack, the die renders 2D, and it rests on a face the table never
+    // threw while the chat keeps naming the real numbers. The perspective
+    // must stand on the tray, the cubes' direct parent, or it never
+    // reaches them at all (an ancestor's perspective skips a flat link).
+    {
+      const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
+      const cubeRule = /\.est-cube\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      const trayRule = /\.estates-dice-tray\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      check(
+        /transform-style:\s*preserve-3d/.test(cubeRule) &&
+          !/[^-]\bfilter\s*:/.test(cubeRule) &&
+          !/[^-]\boverflow\s*:/.test(cubeRule) &&
+          !/[^-]\bopacity\s*:/.test(cubeRule),
+        "the cube's own box keeps its 3D context — preserve-3d with no filter, overflow or opacity to flatten it into a painted sticker",
+        cubeRule.replace(/\s+/g, " ").slice(0, 160)
+      );
+      check(
+        /[^-]\bperspective:\s*\d/.test(trayRule),
+        "…and the perspective stands on the tray, the cubes' direct parent, so the rest pose actually foreshortens",
+        trayRule.replace(/\s+/g, " ").slice(0, 120)
+      );
+      // The map may not shrink back into a slab: the fullscreen ring fills
+      // the frame (its cap is a ceiling for ultrawides, not a target), and
+      // the scroll posture's stage stands at least as tall as a laptop
+      // board has a right to be. A cap under these floors is the
+      // "minimized board" complaint machine-checked.
+      const fsRing = /\.games-sheet-fs-board\s*>\s*\.estates-shell\s+\.estates-ring\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      const ringCap = /100cqh,\s*(\d+)px/.exec(fsRing);
+      check(
+        ringCap !== null && Number(ringCap[1]) >= 900,
+        "the fullscreen ring may grow with the frame — its ceiling sits at 900px or above, so a desktop table plays on a desktop board",
+        ringCap ? `cap ${ringCap[1]}px` : fsRing.replace(/\s+/g, " ").slice(0, 140)
+      );
+      const stageRule = /\.estates-stage\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      const stageCap = /max-width:\s*(\d+)px/.exec(stageRule);
+      check(
+        stageCap !== null && Number(stageCap[1]) >= 900,
+        "…and the scroll posture's stage carries the same floor",
+        stageCap ? `max-width ${stageCap[1]}px` : stageRule.replace(/\s+/g, " ").slice(0, 140)
+      );
+    }
+
+    // ── the tray renders the LOG — the chat and the cubes cannot part ways ───
+    // The engine clears `lastRoll` at every handoff while the chronicle
+    // keeps the cast. The board must paint the SAME newest roll event the
+    // chat prints — the log is the table's one memory — and a dead cast
+    // must stop claiming the turn ("roll again" belongs to the thrower).
+    {
+      const handed = fresh() as never as Record<string, unknown>;
+      handed.lastRoll = null;
+      handed.log = [
+        { n: 1, kind: "start", seat: 0 },
+        { n: 2, kind: "roll", seat: 1, dice: [4, 4] },
+      ];
+      const { host } = await paint(handed, 0);
+      const tray = host.querySelector("[data-testid='estates-dice']") as HTMLElement | null;
+      const cubes = [...host.querySelectorAll(".est-cube")] as HTMLElement[];
+      check(
+        tray !== null &&
+          cubes.length === 2 &&
+          cubes[0]!.getAttribute("data-v") === "4" &&
+          cubes[1]!.getAttribute("data-v") === "4" &&
+          (tray.getAttribute("aria-label") ?? "").includes("last roll 4, 4"),
+        "after the handoff takes the engine's pointer, the tray still shows the cast the chat named — same log, same numbers, one memory",
+        tray?.getAttribute("aria-label") ?? "no tray"
+      );
+      check(
+        tray !== null && tray.getAttribute("data-doubles") === null && !host.textContent!.includes("roll again"),
+        "…and a dead cast stops claiming the turn: the faces stay, the doubles glow and its \"roll again\" do not"
+      );
+    }
+
     // ── the lamp stays where the last traveller landed ────────────────────────
     {
       const state = fresh();

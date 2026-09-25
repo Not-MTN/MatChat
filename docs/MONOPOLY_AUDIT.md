@@ -710,4 +710,46 @@ its result. The board grew the matching chrome: "MatChat Estates" top bar with r
 worth (the engine's own `estatesNetWorth`, so the rail and the podium can't disagree), the rules-panel round
 row, and a gavel-verdict result line.
 
-Gates: verify 3507/3507, verify:ui 1381/1381, typecheck clean, touched-file lint clean.
+#### §the-flat-dice-and-the-slab — the player's verdict, taken literally
+
+The playtest this pass answers: *"the dice are2D and always land on one but the chat says different
+numbers; the map is so minimized you don't know where you're going or landing; the pawns are bad."*
+Each complaint turned out to be a machine-checkable defect, not a taste question.
+
+- **The dice were literally 2D.** `.est-cube` carried a `drop-shadow` filter — and a filter (like
+  overflow or opacity) on an element's own box forces `transform-style: flat`. The six faces collapsed
+  into one painted stack, the cube stopped being a cube, and the face the camera saw became paint
+  order rather than the cast: a fixed face, every roll, while the chat named the real numbers. The
+  twelve-pose geometry check always passed because it tests the *maths*; the browser was simply never
+  allowed to render it. The filter moved off the cube (doubles glow included — it now lights the tray's
+  rim), `perspective` moved from the cubes' grandparent onto the tray, their direct parent (perspective
+  skips a flat link, so it never reached them), faces gained `backface-visibility: hidden` plus
+  inset-shadow wall shading (never a filter), rest tilts went to 16–24° — 66–70° for the top/bottom
+  faces — so the walls actually show, and the die grew (`clamp(44px, 7.2cqw, 84px)`; card size
+  `clamp(20px, 6cqw, 34px)`). §71 now pins the cube's own rule as filter/overflow/opacity-free with
+  the perspective on the tray, next to the twelve-pose check that still passes.
+- **The tray renders THE LOG.** The engine clears `lastRoll` at every handoff, so the tray could vanish
+  while the chronicle kept naming numbers. `shownRoll` prefers the newest roll **event** — the exact
+  row the table talk prints — falling back to the engine pointer only for a state with no history.
+  Cubes, caption, sum coin and the "Roll Three" label read it; the doubles glow and "roll again" stay
+  gated on the live pointer (`castLive`), so a dead cast keeps its faces and loses its claim on the
+  turn. Pinned: a handoff state (`lastRoll: null`, log carrying `[4, 4]`) must paint two fours, read
+  "last roll 4, 4", and show neither the doubles glow nor "roll again".
+- **The board is no longer a slab.** The fullscreen ring's ceiling went 620 → 1120px (the viewport
+  axis, not the constant, is what stops it now) and the scroll stage 620 → 980px; tile names, prices,
+  corner type, glyphs, owner chips, lumber and the die all scale on cqw with higher caps, so the
+  bigger ring buys readable text instead of whitespace. Both floors are pinned at ≥900px — the
+  "minimized map" complaint as a machine check.
+- **Wayfinding.** The landing flare now leaves a steady gold keepsake ring on the tile after its
+  pulse (`estates-tile-recent`); the viewer's own tile wears a seat-coloured edge ring and announces
+  "you are here" to assistive tech; your piece wears a YOU flag; and the newest cast draws its walk —
+  map-pin dots on every tile between the throw and the landing (`estates-trail-dot`), derived from the
+  log's own arithmetic and gated so they go dark the moment a card, a detour or a newer cast would make
+  them lie. Trail, rings and flags are static or mount-only: the arrival doctrine survives.
+- **Pawns.** The sticker became a piece: a lacquered medallion (gloss, rim, seat colour) seated on a
+  machined pedestal, bigger (`clamp(21px, 4.3cqw, 52px)`), with tokens sharing a tile fanning out
+  around its centre and shrinking together (`--ox/--oy/--tok-scale`), so eight chairs can crowd one
+  corner without eating each other. The cluster derives from positions alone — still no timers, no
+  effects, no storage: the SSE frames do the driving.
+
+Gates: verify 3507/3507, verify:ui 1387/1387 (six new pins), typecheck clean, touched-file lint clean.

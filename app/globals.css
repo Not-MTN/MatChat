@@ -5275,9 +5275,12 @@ body .music-root .now-playing-ring {
   flex: none;
 }
 /* ── The board ───────────────────────────────────────────────────────── */
+/* The ring wants to be as large as the frame can hold: on desktop it fills
+   the stage (the 620px cap made a 1560px table play on a laptop-sized
+   slab — the board reads BIG now, with the tile text scaling on cqw). */
 .estates-stage {
   width: 100%;
-  max-width: 620px;
+  max-width: 980px;
   margin: auto 0;
   position: relative;
   z-index: 1;
@@ -5295,7 +5298,7 @@ body .music-root .now-playing-ring {
   container-type: size;
 }
 .games-sheet-fs-board > .estates-shell .estates-ring {
-  width: min(100cqw, 100cqh, 620px);
+  width: min(100cqw, 100cqh, 1120px);
   max-width: none;
 }
 .estates-ring {
@@ -5371,7 +5374,7 @@ body .music-root .now-playing-ring {
   justify-content: center;
   font-weight: 900;
   text-transform: uppercase;
-  font-size: clamp(7px, 1.2cqw, 10px);
+  font-size: clamp(7.5px, 1.3cqw, 12px);
   line-height: 1.05;
   letter-spacing: -0.02em;
 }
@@ -5436,16 +5439,16 @@ body .music-root .now-playing-ring {
   padding: 3px 2px;
   text-align: center;
 }
-.estates-tile-glyph { font-size: clamp(9px, 2.1cqw, 14px); line-height: 1; }
+.estates-tile-glyph { font-size: clamp(10px, 2.2cqw, 17px); line-height: 1; }
 /* The map-declared picture of the tile's ward — the little illustration the
    classic tiles print above the name, so a row of streets reads at a glance. */
 .estates-tile-glyph-group {
-  font-size: clamp(8px, 1.85cqw, 12.5px);
+  font-size: clamp(9px, 1.95cqw, 15px);
   line-height: 1;
   filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.18));
 }
 .estates-tile-name {
-  font-size: clamp(5.5px, 1.08cqw, 9px);
+  font-size: clamp(6px, 1.1cqw, 11.5px);
   line-height: 1.12;
   font-weight: 750;
   letter-spacing: -0.02em;
@@ -5457,9 +5460,9 @@ body .music-root .now-playing-ring {
   max-width: 100%;
   text-transform: uppercase;
 }
-.estates-tile-name-draw { font-size: clamp(5.5px, 1cqw, 8px); opacity: 0.7; }
+.estates-tile-name-draw { font-size: clamp(6px, 1.04cqw, 9.5px); opacity: 0.7; }
 .estates-tile-draw-q {
-  font-size: clamp(13px, 3cqw, 20px);
+  font-size: clamp(14px, 3.1cqw, 24px);
   font-weight: 900;
   color: #2f6fd0;
   line-height: 1;
@@ -5509,7 +5512,7 @@ body .music-root .now-playing-ring {
   text-align: center;
 }
 .estates-tile-name-corner {
-  font-size: clamp(6.5px, 1.15cqw, 10px);
+  font-size: clamp(7px, 1.22cqw, 11.5px);
   font-weight: 800;
   -webkit-line-clamp: 2;
 }
@@ -5521,7 +5524,7 @@ body .music-root .now-playing-ring {
 .est-go { display: flex; flex-direction: column; align-items: center; line-height: 1; }
 .est-go span:first-child { font-size: 6px; letter-spacing: 0.06em; color: #8a6a14; font-weight: 800; }
 .est-go-big {
-  font-size: clamp(14px, 3.6cqw, 23px);
+  font-size: clamp(15px, 3.8cqw, 27px);
   font-weight: 900;
   transform: rotate(-12deg);
   color: #c22331;
@@ -5561,7 +5564,7 @@ body .music-root .now-playing-ring {
 .est-goto-jail span { font-size: clamp(6px, 1.2cqw, 8px); font-weight: 800; letter-spacing: 0.06em; color: #3a2f26; }
 .est-goto-jail-word { font-size: clamp(9px, 1.9cqw, 13px) !important; font-weight: 900 !important; color: #201d18 !important; }
 .estates-tile-price {
-  font-size: clamp(5.5px, 1cqw, 8.5px);
+  font-size: clamp(6px, 1.04cqw, 10.5px);
   font-weight: 700;
   color: #4c463c;
   text-align: center;
@@ -5573,8 +5576,8 @@ body .music-root .now-playing-ring {
   position: absolute;
   bottom: 2px;
   left: 2px;
-  width: 15px;
-  height: 15px;
+  width: clamp(15px, 1.7cqw, 21px);
+  height: clamp(15px, 1.7cqw, 21px);
   border-radius: 50%;
   border: 1.5px solid #fff;
   display: grid;
@@ -5582,7 +5585,7 @@ body .music-root .now-playing-ring {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
   z-index: 2;
 }
-.estates-tile-ownerchip-mascot { font-size: 8.5px; line-height: 1; }
+.estates-tile-ownerchip-mascot { font-size: clamp(8.5px, 1.05cqw, 12px); line-height: 1; }
 .estates-tile-side-top .estates-tile-ownerchip { bottom: auto; top: 2px; }
 .estates-tile-side-left .estates-tile-ownerchip { left: 2px; }
 .estates-tile-side-right .estates-tile-ownerchip { left: auto; right: 2px; }
@@ -5605,8 +5608,8 @@ body .music-root .now-playing-ring {
 .estates-tile-side-right .estates-tile-houses { left: 16px; top: 3px; bottom: 3px; flex-direction: column; justify-content: flex-start; }
 .est-house {
   display: block;
-  width: 7px;
-  height: 6px;
+  width: clamp(7px, 1cqw, 11px);
+  height: clamp(6px, 0.85cqw, 9px);
   clip-path: polygon(50% 0%, 100% 40%, 100% 100%, 0% 100%, 0% 40%);
   box-shadow: inset 0 -1px 1px rgba(0, 0, 0, 0.2);
 }
@@ -5614,8 +5617,8 @@ body .music-root .now-playing-ring {
 .est-house-green { background: linear-gradient(180deg, #6bcf7a, #15803d); }
 .est-hotel {
   display: block;
-  width: 12px;
-  height: 8px;
+  width: clamp(12px, 1.7cqw, 18px);
+  height: clamp(8px, 1.15cqw, 12px);
   background: linear-gradient(180deg, #ff6b6b, #c22331);
   clip-path: polygon(50% 0%, 100% 28%, 100% 100%, 0% 100%, 0% 28%);
   box-shadow: inset 0 -1px 1px rgba(0, 0, 0, 0.3);
@@ -5639,7 +5642,13 @@ body .music-root .now-playing-ring {
   place-items: center;
 }
 
-/* Runway — tokens stand just inside the tile ring, gliding on transforms */
+/* Runway — tokens stand just inside the tile ring, gliding on transforms.
+   The piece itself is a lacquered medallion: the seat colour under a glass
+   gloss, a white rim, and a small machined pedestal it sits IN — a pawn on
+   a board, not a sticker on a square. Tokens sharing one tile fan out
+   around the centre (the board sends --ox/--oy) and shrink together
+   (--tok-scale), so eight chairs can crowd one corner and every piece
+   still reads. */
 .estates-runway {
   position: absolute;
   inset: 1.4%;
@@ -5662,28 +5671,57 @@ body .music-root .now-playing-ring {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: max(19px, 3.8cqw);
-  height: max(19px, 3.8cqw);
+  width: clamp(21px, 4.3cqw, 52px);
+  height: clamp(21px, 4.3cqw, 52px);
   border-radius: 50%;
-  border: 2px solid #fff;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.25);
+  border: clamp(2px, 0.35cqw, 3px) solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    inset 0 3px 3px rgba(255, 255, 255, 0.55),
+    inset 0 -4px 7px rgba(0, 0, 0, 0.4),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.28),
+    0 3px 8px rgba(0, 0, 0, 0.5),
+    0 1px 2px rgba(0, 0, 0, 0.4);
   z-index: 2;
-  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%)));
-  transition: top 340ms cubic-bezier(0.3, 1.25, 0.45, 1) 0ms;
+  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) scale(var(--tok-scale, 1));
+  transition:
+    top 340ms cubic-bezier(0.3, 1.25, 0.45, 1) 0ms,
+    transform 340ms cubic-bezier(0.3, 1.25, 0.45, 1) 0ms;
 }
 .estates-token-mascot {
-  font-size: max(10px, 2.2cqw);
+  font-size: clamp(12px, 2.7cqw, 30px);
   line-height: 1;
   filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
 }
+/* Your own piece wears the flag — "where am I" answered on the felt. */
+.estates-token-tag {
+  position: absolute;
+  top: calc(100% + 1px);
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: clamp(6px, 1cqw, 9.5px);
+  font-weight: 900;
+  letter-spacing: 0.07em;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: rgba(8, 12, 24, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  color: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 6;
+}
 .estates-token-base {
   position: absolute;
-  bottom: -2px;
+  bottom: -3px;
   left: 50%;
-  width: 70%;
-  height: 3px;
-  background: radial-gradient(ellipse, rgba(0, 0, 0, 0.35), transparent 70%);
+  width: 78%;
+  height: clamp(5px, 0.8cqw, 8px);
+  background: linear-gradient(180deg, #eef2f9 0%, #98a2b5 45%, #4b5468 100%);
+  border: 1px solid rgba(18, 22, 32, 0.8);
   border-radius: 50%;
+  box-shadow: 0 3px 4px rgba(0, 0, 0, 0.45);
   transform: translateX(-50%);
   pointer-events: none;
 }
@@ -5691,8 +5729,14 @@ body .music-root .now-playing-ring {
   outline: 2px solid #fff;
   outline-offset: 1px;
   z-index: 5;
-  box-shadow: 0 0 0 1px #eab308, 0 0 12px rgba(234, 179, 8, 0.4), 0 4px 12px rgba(0, 0, 0, 0.5);
-  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) scale(1.1);
+  box-shadow:
+    inset 0 3px 3px rgba(255, 255, 255, 0.55),
+    inset 0 -4px 7px rgba(0, 0, 0, 0.4),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.28),
+    0 0 0 1px #eab308,
+    0 0 14px rgba(234, 179, 8, 0.5),
+    0 4px 12px rgba(0, 0, 0, 0.5);
+  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) scale(calc(var(--tok-scale, 1) * 1.1));
 }
 /* The active traveller's ring — a slow gold pulse under the token (one of
    the whitelisted ambient layers; box-shadow only, 2.8s per beat). */
@@ -5709,7 +5753,7 @@ body .music-root .now-playing-ring {
   to { box-shadow: 0 0 0 7px rgba(234, 179, 8, 0), 0 0 14px 4px rgba(234, 179, 8, 0.45); }
 }
 .estates-token-ghost {
-  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) rotate(68deg) scale(0.9);
+  transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) rotate(68deg) scale(calc(var(--tok-scale, 1) * 0.9));
   opacity: 0.45;
   z-index: 1;
 }
@@ -5737,6 +5781,52 @@ body .music-root .now-playing-ring {
 @keyframes estates-flare {
   0% { box-shadow: 0 0 0 0 rgba(var(--fh, 234, 179, 8), 0.9), 0 0 16px 4px rgba(var(--fh, 234, 179, 8), 0.6); opacity: 1; transform: scale(0.94); }
   100% { box-shadow: 0 0 0 14px rgba(var(--fh, 234, 179, 8), 0), 0 0 24px 8px rgba(var(--fh, 234, 179, 8), 0); opacity: 0; transform: scale(1.06); }
+}
+/* …and the ring STAYS: once the pulse has spent itself the tile still
+   wears a steady gold keepsake (static — the arrival doctrine allows a
+   marker that simply is), so "where did I land" survives the 520ms. */
+.estates-tile-recent::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 2px solid rgba(234, 179, 8, 0.9);
+  border-radius: 3px;
+  box-shadow: inset 0 0 8px -3px rgba(234, 179, 8, 0.7);
+  pointer-events: none;
+  z-index: 1;
+}
+/* Your own tile wears your colour around its edge — where am I, answered
+   before you finish reading the status line. */
+.estates-tile-here::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2.5px solid var(--here, #eab308);
+  box-shadow: inset 0 0 12px -5px var(--here, #eab308);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* The last cast's walk — little map-pins on every tile the roll stepped
+   over, in the thrower's colour. Mount-only arrival, then they simply sit
+   (the board unmounts them when a newer cast or a detour makes them lie). */
+.estates-trail-dot {
+  position: absolute;
+  width: clamp(8px, 1.3cqw, 13px);
+  height: clamp(8px, 1.3cqw, 13px);
+  border-radius: 50% 50% 50% 0;
+  transform: translate(-50%, -62%) rotate(-45deg);
+  background:
+    radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0) 42%),
+    var(--trail, #eab308);
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.55);
+  z-index: 1;
+  pointer-events: none;
+  animation: estates-trail-in 300ms cubic-bezier(0.25, 1.4, 0.45, 1) backwards;
+}
+@keyframes estates-trail-in {
+  from { opacity: 0; transform: translate(-50%, -62%) rotate(-45deg) scale(0.2); }
 }
 
 /* ── The keep — green felt, badge, decks, dice ───────────────────────── */
@@ -5788,9 +5878,9 @@ body .music-root .now-playing-ring {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: clamp(8px, 1.8cqw, 14px);
+  gap: clamp(8px, 1.8cqw, 16px);
   width: 100%;
-  max-width: 420px;
+  max-width: min(560px, 100%);
   text-align: center;
 }
 .estates-keep-decks {
@@ -5902,15 +5992,19 @@ body .music-root .now-playing-ring {
    new roll always replays it and a round of bidding never re-rolls), with the
    spin, the toss and the drift carried in as custom properties by the board:
    pure numbers derived from the faces, so no two casts tumble alike and the
-   server's markup is the browser's markup. */
+   server's markup is the browser's markup.
+   THE 3D CONTRACT: the perspective lives on the TRAY, the cubes' direct
+   parent, so every rest pose and every tumble is foreshortened. And NOTHING
+   in the cube's own box may carry a filter, overflow or opacity — any of
+   those forces `transform-style: flat`, collapses the six faces into one
+   painted stack and the die stops being a die (it renders 2D and shows a
+   face the table never threw). The drop-shadow lives on the tray instead. */
 .estates-dice {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 7px;
-  perspective: 760px;
-  perspective-origin: 50% 22%;
 }
 .estates-dice-tray {
   position: relative;
@@ -5919,6 +6013,8 @@ body .music-root .now-playing-ring {
   gap: clamp(9px, 2.6cqw, 16px);
   padding: clamp(8px, 2cqw, 13px) clamp(11px, 3.2cqw, 22px);
   border-radius: 16px;
+  perspective: 720px;
+  perspective-origin: 50% 30%;
   background:
     radial-gradient(120% 150% at 50% 0%, rgba(255, 255, 255, 0.09), rgba(0, 0, 0, 0.34) 72%),
     linear-gradient(180deg, rgba(30, 22, 11, 0.6), rgba(13, 9, 4, 0.55));
@@ -5937,16 +6033,24 @@ body .music-root .now-playing-ring {
   pointer-events: none;
 }
 .est-cube {
-  --die: clamp(38px, 7.4cqw, 60px);
+  --die: clamp(44px, 7.2cqw, 84px);
   width: var(--die);
   height: var(--die);
   position: relative;
   transform-style: preserve-3d;
   display: inline-block;
   animation: estates-cube-tumble 560ms cubic-bezier(0.2, 0.9, 0.24, 1.05) var(--cast-slot, 0ms) backwards;
-  filter: drop-shadow(0 9px 9px rgba(0, 0, 0, 0.42));
 }
-.estates-dice[data-doubles="1"] .est-cube { filter: drop-shadow(0 9px 9px rgba(0, 0, 0, 0.42)) drop-shadow(0 0 9px rgba(253, 230, 138, 0.5)); }
+/* Doubles light the TRAY, never the cube — a filter on the cube itself
+   would flatten the very preserve-3d that makes it a cube. */
+.estates-dice[data-doubles="1"] .estates-dice-tray {
+  border-color: rgba(253, 230, 138, 0.75);
+  box-shadow:
+    inset 0 2px 7px rgba(0, 0, 0, 0.55),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.07),
+    0 7px 18px rgba(0, 0, 0, 0.38),
+    0 0 18px 3px rgba(253, 230, 138, 0.38);
+}
 .est-cube-face {
   position: absolute;
   inset: 0;
@@ -5960,6 +6064,35 @@ body .music-root .now-playing-ring {
     0 2px 5px rgba(0, 0, 0, 0.32);
   display: block;
   overflow: hidden;
+  /* Only the outward face of the shell ever paints — the far wall of the
+     cube can never ghost through the one the camera is looking at. */
+  backface-visibility: hidden;
+}
+/* Depth shading on the walls — via inset shadow layers (never `filter`:
+   a filter anywhere near the cube's 3D context is what flattened the dice
+   in the first place). The light comes from above, so the die reads as a
+   solid object even in the flat light of a screen. */
+.est-cube-face-right,
+.est-cube-face-left {
+  box-shadow:
+    inset 0 0 0 999px rgba(64, 48, 18, 0.11),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -2px 5px rgba(150, 128, 88, 0.35),
+    0 2px 5px rgba(0, 0, 0, 0.32);
+}
+.est-cube-face-top {
+  box-shadow:
+    inset 0 0 0 999px rgba(255, 255, 255, 0.17),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -2px 5px rgba(150, 128, 88, 0.35),
+    0 2px 5px rgba(0, 0, 0, 0.32);
+}
+.est-cube-face-bottom {
+  box-shadow:
+    inset 0 0 0 999px rgba(38, 28, 8, 0.22),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -2px 5px rgba(150, 128, 88, 0.35),
+    0 2px 5px rgba(0, 0, 0, 0.32);
 }
 .est-cube-face b {
   position: absolute;
@@ -7033,7 +7166,7 @@ body .music-root .now-playing-ring {
 .estates-shell-card .estates-token { width: 16px; height: 16px; }
 .estates-shell-card .estates-keep { padding: 6px; }
 .estates-shell-card .estates-headlines { display: none; }
-.estates-shell-card .est-cube { --die: clamp(16px, 5cqw, 24px); }
+.estates-shell-card .est-cube { --die: clamp(20px, 6cqw, 34px); }
 .estates-shell-card .estates-monopoly-logo { padding: 4px 12px; border-width: 2px; }
 .estates-shell-card .estates-logo-text { font-size: clamp(9px, 2.6cqw, 13px); }
 .estates-shell-card .estates-deck-card { width: clamp(30px, 8cqw, 44px); border-width: 2px; }

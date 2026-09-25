@@ -45,8 +45,8 @@ const CUBE_FACES: { v: number; pos: "front" | "back" | "right" | "left" | "top" 
   { v: 4, pos: "bottom" },
 ];
 const CUBE_ORIENT: [Record<number, string>, Record<number, string>] = [
-  { 1: "rotateX(-18deg) rotateY(14deg)", 6: "rotateX(-18deg) rotateY(194deg)", 2: "rotateX(-18deg) rotateY(-76deg)", 5: "rotateX(-18deg) rotateY(104deg)", 3: "rotateX(-72deg) rotateY(14deg)", 4: "rotateX(108deg) rotateY(14deg)" },
-  { 1: "rotateX(-14deg) rotateY(-14deg)", 6: "rotateX(-14deg) rotateY(166deg)", 2: "rotateX(-14deg) rotateY(-104deg)", 5: "rotateX(-14deg) rotateY(76deg)", 3: "rotateX(-76deg) rotateY(-14deg)", 4: "rotateX(104deg) rotateY(-14deg)" },
+  { 1: "rotateX(-20deg) rotateY(24deg)", 6: "rotateX(-20deg) rotateY(204deg)", 2: "rotateX(-20deg) rotateY(-66deg)", 5: "rotateX(-20deg) rotateY(114deg)", 3: "rotateX(-66deg) rotateY(24deg)", 4: "rotateX(114deg) rotateY(24deg)" },
+  { 1: "rotateX(-16deg) rotateY(20deg)", 6: "rotateX(-16deg) rotateY(200deg)", 2: "rotateX(-16deg) rotateY(-70deg)", 5: "rotateX(-16deg) rotateY(110deg)", 3: "rotateX(-70deg) rotateY(20deg)", 4: "rotateX(110deg) rotateY(20deg)" },
 ];
 const CONFETTI: { l: number; t: number; d: number; h: number; r: number; s: number }[] = (() => {
   let seed = 20260923;
@@ -190,6 +190,10 @@ interface TileProps {
   side: "bottom" | "left" | "top" | "right";
   corner: boolean;
   selected: boolean;
+  /** The viewer's own token stands on this tile — seat-ringed so "you are HERE" reads at a glance. */
+  here?: boolean;
+  /** The seat hue of the viewer, for the here-ring. */
+  hereHue?: string;
   /** The map-declared picture of the tile's group (the little tile illustration). */
   glyph?: string | null;
   /** The draw well's deck color ("estates-tile-deck-blue" / "…-orange"). */
@@ -208,7 +212,7 @@ const KIND_GLYPH: Record<string, string> = {
   "goto-jail": "GO TO",
 };
 
-function Tile({ index, space, deed, side, corner, selected, flare, ownerName, glyph, deckClass, onPick }: TileProps) {
+function Tile({ index, space, deed, side, corner, selected, flare, ownerName, glyph, deckClass, here, hereHue, onPick }: TileProps) {
   const kind = space.kind as string;
   const name = (space.name as string) ?? (kind === "draw" ? "Deck" : kind);
   const price = (space.price as number) ?? null;
@@ -226,17 +230,22 @@ function Tile({ index, space, deed, side, corner, selected, flare, ownerName, gl
       data-side={side}
       data-corner={corner ? "1" : undefined}
       onClick={() => onPick(index)}
-      aria-label={`${name}${owner !== null ? ` — owned by ${ownerName ?? `Player ${owner + 1}`}` : isProperty ? " — available" : ""}${deed?.mortgaged ? " — mortgaged" : ""}`}
-      title={`${name}${owner !== null ? ` · ${ownerName}` : ""}`}
+      aria-label={`${name}${owner !== null ? ` — owned by ${ownerName ?? `Player ${owner + 1}`}` : isProperty ? " — available" : ""}${deed?.mortgaged ? " — mortgaged" : ""}${here ? " — you are here" : ""}`}
+      title={`${name}${owner !== null ? ` · ${ownerName}` : ""}${here ? " · you are here" : ""}`}
       data-owner={owner ?? undefined}
-      style={owner !== null ? { ["--owner" as string]: SEAT_HUES[owner % SEAT_HUES.length] } : undefined}
+      style={{
+        ...(owner !== null ? { ["--owner" as string]: SEAT_HUES[owner % SEAT_HUES.length] } : {}),
+        ...(here ? { ["--here" as string]: hereHue ?? "#eab308" } : {}),
+      }}
       className={[
         "estates-tile",
         `estates-tile-side-${side}`,
         `estates-tile-kind-${kind}`,
         corner ? "estates-tile-corner" : "",
         selected ? "estates-tile-selected" : "",
+        here ? "estates-tile-here" : "",
         flare !== null ? "estates-tile-flare" : "",
+        flare !== null ? "estates-tile-recent" : "",
         deed?.mortgaged ? "estates-tile-liened" : "",
       ]
         .filter(Boolean)
@@ -501,8 +510,18 @@ export function EstatesBoard({
   const castHistory = logSorted
     .filter((ev): ev is typeof ev & { dice: number[] } => ev.kind === "roll" && (ev.dice?.length ?? 0) > 0)
     .slice(0, 4);
-  const rollTotal = game.lastRoll ? game.lastRoll.reduce((a, b) => a + b, 0) : 0;
-  const rollDoubles = game.lastRoll ? game.lastRoll.every((d) => d === game.lastRoll![0]) : false;
+  // THE TRAY RENDERS THE LOG — the same newest cast the chronicle and the
+  // table talk print. `lastRoll` is the engine's live pointer and it is
+  // cleared at every handoff; reading it alone meant the tray could vanish
+  // (or, before, disagree) while the chat kept naming numbers. The log is
+  // the table's one memory, so the cubes and the chat can never part ways.
+  const shownRoll: number[] | null = (latestRoll?.dice?.length ? latestRoll.dice : null) ?? game.lastRoll;
+  // The engine clears `lastRoll` at handoff — while it stands, the cast is
+  // still the table's business ("roll again" belongs to the thrower alone);
+  // once it leaves, the tray keeps the faces but stops claiming the turn.
+  const castLive = game.lastRoll !== null;
+  const rollTotal = shownRoll ? shownRoll.reduce((a, b) => a + b, 0) : 0;
+  const rollDoubles = shownRoll ? shownRoll.every((d) => d === shownRoll[0]) : false;
   // The rules' round clock, as a viewer reads it: turns handed on, divided by
   // the table, plus the round being played.
   const round = Math.floor(game.turns / Math.max(1, game.seats)) + 1;
@@ -527,6 +546,36 @@ export function EstatesBoard({
   const lastSalary = logSorted.find((ev) => ev.kind === "salary");
   const salaryFlare = !finished && lastSalary && lastSalary.n >= newest - 3 && lastSalary.n > (lastLand?.n ?? -1) ? { space: 0, key: lastSalary.n, kind: "salary" as const } : null;
   const flareFor = (index: number): { key: number; kind: "land" | "salary" } | null => (salaryFlare && salaryFlare.space === index ? salaryFlare : landFlare && landFlare.space === index ? landFlare : null);
+
+  /**
+   * The last cast's walk — a dot on every tile between the throw and the
+   * landing, so the table can see WHERE a roll went, not just where it ended.
+   * It is drawn from the log's own arithmetic and only while the story is
+   * still true: the newest cast, its arrival still the seat's position, and
+   * nothing between them but the two events a walk may pass through (the
+   * Departure salary, the Lockup fine). Anything else — a card that moved
+   * them further, a newer cast — and the trail goes dark rather than lie.
+   */
+  const castTrail = (() => {
+    if (!latestRoll || !lastLand || lastLand.n <= latestRoll.n || lastLand.space === undefined) return null;
+    if (lastLand.seat !== latestRoll.seat || latestRoll.n < newest - 5) return null;
+    const between = logSorted.filter((e) => e.n > latestRoll.n && e.n < lastLand.n);
+    if (between.some((e) => e.kind !== "salary" && e.kind !== "fine")) return null;
+    const seat = lastLand.seat;
+    const to = game.players[seat]?.position ?? -1;
+    if (to !== lastLand.space) return null;
+    const total = (latestRoll.dice ?? []).reduce((a, b) => a + b, 0);
+    if (total <= 1) return null;
+    const steps: number[] = [];
+    for (let k = 1; k < total; k++) steps.push((((to - total + k) % n) + n) % n);
+    return { seat, steps };
+  })();
+
+  /** Who stands on each tile — the runway clusters tokens from this alone. */
+  const seatsAt = new Map<number, number[]>();
+  game.players.forEach((p, s) => {
+    seatsAt.set(p.position, [...(seatsAt.get(p.position) ?? []), s]);
+  });
 
   const auction = game.phase.t === "auction" ? game.phase : null;
 
@@ -786,6 +835,8 @@ export function EstatesBoard({
                           side={tileSide(index)}
                           corner={isCorner(index)}
                           selected={picked === index}
+                          here={me !== null && game.players[me]?.position === index}
+                          hereHue={me !== null ? SEAT_HUES[me % SEAT_HUES.length] : undefined}
                           flare={flareFor(index)}
                           glyph={spGroup ? (game.glyphs[spGroup] ?? null) : null}
                           deckClass={spKind === "draw" ? (game.decks.findIndex((d) => d.id === (space.deck as string)) === 1 ? "estates-tile-deck-orange" : "estates-tile-deck-blue") : null}
@@ -815,20 +866,20 @@ export function EstatesBoard({
                         ))}
                       </div>
 
-                      {game.lastRoll && !finished && (
+                      {shownRoll && !finished && (
                         <div
                           className="estates-dice"
                           data-testid="estates-dice"
-                          aria-label={`last roll ${game.lastRoll.join(", ")}`}
+                          aria-label={`last roll ${shownRoll.join(", ")}`}
                           key={`cast-${game.rolls}`}
                           data-roll={latestRoll?.n}
                           data-cast={game.rolls}
                           data-seat={latestRoll?.seat ?? undefined}
-                          data-doubles={rollDoubles ? "1" : undefined}
-                          style={tumbleOf(game.rolls, game.lastRoll)}
+                          data-doubles={castLive && rollDoubles ? "1" : undefined}
+                          style={tumbleOf(game.rolls, shownRoll)}
                         >
                           <div className="estates-dice-tray">
-                            {game.lastRoll.map((v, i) => (
+                            {shownRoll.map((v, i) => (
                               <span
                                 key={i}
                                 className={`est-cube est-cube-${i}`}
@@ -864,11 +915,11 @@ export function EstatesBoard({
                               <b className="estates-dice-who">The table</b>
                             )}
                             <span className="estates-dice-math">
-                              {game.lastRoll.join(" + ")} = {rollTotal}
+                              {shownRoll.join(" + ")} = {rollTotal}
                             </span>
-                            {rollDoubles && (
+                            {castLive && rollDoubles && (
                               <em className="estates-dice-doubles">
-                                {game.lastRoll.length > 2 ? "Triplet" : "Doubles"} — roll again
+                                {shownRoll.length > 2 ? "Triplet" : "Doubles"} — roll again
                               </em>
                             )}
                           </p>
@@ -919,19 +970,53 @@ export function EstatesBoard({
                   </div>
 
                   <div className="estates-runway" aria-hidden="true">
+                    {castTrail &&
+                      castTrail.steps.map((space) => {
+                        const pos = tilePos(space);
+                        if (!pos) return null;
+                        return (
+                          <i
+                            key={`trail-${space}`}
+                            data-testid="estates-trail-dot"
+                            data-space={space}
+                            className="estates-trail-dot"
+                            style={{
+                              left: `${(((pos.col - 0.5) / ring) * 100).toFixed(4)}%`,
+                              top: `${(((pos.row - 0.5) / ring) * 100).toFixed(4)}%`,
+                              ["--trail" as string]: SEAT_HUES[castTrail.seat % SEAT_HUES.length],
+                            }}
+                          />
+                        );
+                      })}
                     {game.players.map((p, seat) => {
                       const pos = tilePos(p.position);
                       if (!pos) return null;
-                      const ox = (seat % 3) - 1;
-                      const oy = (Math.floor(seat / 3) % 3) - 1;
+                      // Tokens sharing a tile fan out around its centre — one on
+                      // the middle, pairs stacked, trios and quartets in a ring —
+                      // so every pawn stays visible no matter who visits.
+                      const cluster = seatsAt.get(p.position) ?? [seat];
+                      const k = Math.max(0, cluster.indexOf(seat));
+                      const c = cluster.length;
+                      const radius = c === 1 ? 0 : c <= 4 ? 42 : 54;
+                      const angle = ((-90 + (360 * k)) / c) * (Math.PI / 180);
+                      const ox = Math.round(Math.cos(angle) * radius * 10) / 10;
+                      const oy = Math.round(Math.sin(angle) * radius * 10) / 10;
+                      const scale = c === 1 ? 1 : c <= 3 ? 0.88 : 0.76;
                       const edge = tileSide(p.position);
                       return (
                         <i key={seat} data-testid="estates-token" data-seat={seat} data-space={p.position} className={`estates-token-x ${edge === "top" || edge === "bottom" ? "tok-late-x" : ""}`} style={{ left: `${(((pos.col - 0.5) / ring) * 100).toFixed(4)}%` }}>
                           <i
                             className={`estates-token ${seat === floor && !p.eliminated ? "estates-token-active" : ""} ${p.eliminated ? "estates-token-ghost" : ""} ${!p.eliminated && p.inJail ? "estates-token-jailed" : ""}`}
-                            style={{ top: `${(((pos.row - 0.5) / ring) * 100).toFixed(4)}%`, background: SEAT_HUES[seat % SEAT_HUES.length], ["--ox" as string]: `${ox * 30}%`, ["--oy" as string]: `${oy * 30}%` }}
+                            style={{
+                              top: `${(((pos.row - 0.5) / ring) * 100).toFixed(4)}%`,
+                              background: SEAT_HUES[seat % SEAT_HUES.length],
+                              ["--ox" as string]: `${ox}%`,
+                              ["--oy" as string]: `${oy}%`,
+                              ["--tok-scale" as string]: `${scale}`,
+                            }}
                           >
                             <span className="estates-token-mascot">{SEAT_MASCOTS[seat % SEAT_MASCOTS.length]}</span>
+                            {seat === me && !p.eliminated && <span className="estates-token-tag">YOU</span>}
                             <span className="estates-token-base" aria-hidden />
                           </i>
                         </i>
@@ -966,7 +1051,7 @@ export function EstatesBoard({
                         onClick={() => onMove({ action: "roll" })}
                       >
                         <EstIcon name="dice" size={18} />
-                        <span className="estates-btn-text">{game.lastRoll && game.lastRoll.length > 2 ? "Roll Three" : "Roll Dice"}</span>
+                        <span className="estates-btn-text">{shownRoll && shownRoll.length > 2 ? "Roll Three" : "Roll Dice"}</span>
                         <span className="estates-btn-kbd" aria-hidden>{game.doubles > 0 ? "again" : `${game.seats}`}</span>
                       </button>
                       {has("pay-fine") && <button type="button" data-testid="estates-pay-fine" className="estates-btn estates-btn-gold" onClick={() => onMove({ action: "pay-fine" })}><EstIcon name="coin" size={15} /> <span className="estates-btn-text">Pay {fmtCoin(game.rules.jailFine)}</span></button>}

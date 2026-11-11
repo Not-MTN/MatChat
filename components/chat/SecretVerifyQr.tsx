@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { judgeVerifyQrPayload, buildVerifyQrPayload, type VerifyQrVerdict } from "@/lib/secret-verify-qr";
 
@@ -173,9 +174,9 @@ export function SecretVerifyQr({
 
   return (
     <section className="mt-4 rounded-xl border border-line bg-pop/60 p-3">
-      <h3 className="text-[12px] font-semibold text-ink">Or scan instead of reading</h3>
+      <h3 className="text-[12px] font-semibold text-ink"><PersianText text={"Or scan instead of reading"} /></h3>
       <p className="mb-3 text-[11px] leading-snug text-mist">
-        Show this to {peerName} and scan the code on their screen. The code carries the
+        <PersianText text={"Show this to"} /> {peerName} and scan the code on their screen. The code carries the
         safety number, not a key — and it only counts if you are somewhere you already
         trust them.
       </p>
@@ -193,7 +194,7 @@ export function SecretVerifyQr({
           />
         ) : (
           <div className="flex h-[168px] w-[168px] items-center justify-center rounded-lg border border-dashed border-line text-[11px] text-mist">
-            Building code…
+            <PersianText text={"Building code…"} />
           </div>
         )}
 
@@ -203,10 +204,10 @@ export function SecretVerifyQr({
             onClick={() => void startCamera()}
             className="rounded-full border border-line px-4 py-2 text-[13px] font-semibold text-mist transition hover:text-ink"
           >
-            Scan their code
+            <PersianText text={"Scan their code"} />
           </button>
           <label className="cursor-pointer rounded-full border border-line px-4 py-2 text-center text-[13px] font-semibold text-mist transition hover:text-ink">
-            Upload a screenshot
+            <PersianText text={"Upload a screenshot"} />
             <input
               type="file"
               accept="image/*"

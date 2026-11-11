@@ -34,6 +34,7 @@ export function Modal({
   children,
   size = "md",
   label,
+  abovePlayer = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -41,6 +42,8 @@ export function Modal({
   size?: "sm" | "md" | "lg";
   /** Accessible name. Falls back to the first heading inside the dialog. */
   label?: string;
+  /** Used by sheets launched above the full-screen music player. */
+  abovePlayer?: boolean;
 }) {
   // Must be called unconditionally, above the `if (!open) return null` below —
   // the hook manages its own open/closed transitions.
@@ -121,7 +124,7 @@ export function Modal({
 
   return (
     <div
-      className="mc-backdrop fade-in fixed inset-0 z-50 flex flex-col overflow-y-auto p-4 backdrop-blur-[3px]"
+      className={`mc-backdrop fade-in fixed inset-0 ${abovePlayer ? "z-[70]" : "z-50"} flex flex-col overflow-y-auto p-4 backdrop-blur-[3px]`}
       onClick={onClose}
       role="presentation"
     >

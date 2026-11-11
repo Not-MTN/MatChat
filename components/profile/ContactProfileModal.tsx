@@ -1,5 +1,8 @@
 "use client";
-import React from "react";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
+import React, { useState } from "react";
+import { ReportForm } from "@/components/chat/ReportForm";
 import { toast } from "sonner";
 import {
   useAddContact,
@@ -33,6 +36,9 @@ export function ContactProfileModal({
   /** Start (or resume) an end-to-end encrypted chat with this person. */
   onStartSecretChat?: (userId: string) => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
+  const [reporting, setReporting] = useState(false);
   const { data: profile, isLoading, isError } = useUserProfile(userId);
   const { data: contacts } = useContacts();
   const addContact = useAddContact();
@@ -67,12 +73,12 @@ export function ContactProfileModal({
   };
 
   return (
-    <Modal open={open && !!userId} onClose={onClose} size="sm">
+    <Modal open={open && !!userId} onClose={() => { setReporting(false); onClose(); }} size="sm">
       <div className="flex flex-col">
         <div className="flex justify-end p-2">
           <button
-            onClick={onClose}
-            aria-label="Close profile"
+            onClick={() => { setReporting(false); onClose(); }}
+            aria-label={translateStaticLabel("Close profile")}
             className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
           >
             <X />
@@ -119,10 +125,10 @@ export function ContactProfileModal({
             >
               <span className={`h-1.5 w-1.5 rounded-full ${online ? "bg-online" : "bg-fog"}`} />
               {profile?.isOnline
-                ? "Online"
+                ? localizedUi("Online")
                 : profile?.lastSeen
                   ? lastSeenText(profile.lastSeen)
-                  : "Offline"}
+                  : localizedUi("Offline")}
             </span>
 
             {(profile?.location || profile?.website || (profile?.sharedChatCount ?? 0) > 0) && (
@@ -153,7 +159,7 @@ export function ContactProfileModal({
                   disabled={toggling || !!profile.blocked}
                   className="mt-3 w-full rounded-xl bg-accent py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
                 >
-                  {isSaved ? "Remove from contacts" : "Add to contacts"}
+                  {isSaved ? localizedUi("Remove from contacts") : localizedUi("Add to contacts")}
                 </button>
 
                 {onStartSecretChat && (
@@ -166,7 +172,7 @@ export function ContactProfileModal({
                     disabled={!!profile.blocked}
                     className="mt-2 w-full rounded-xl border border-accent/40 py-2 text-sm font-semibold text-accent transition-colors hover:bg-accent/10 disabled:opacity-50"
                   >
-                    🔒 Start Secret Chat
+                    <PersianText text={"🔒 Start Secret Chat"} />
                   </button>
                 )}
 
@@ -197,17 +203,20 @@ export function ContactProfileModal({
                   }`}
                 >
                   {setBlocked.isPending
-                    ? "Saving…"
+                    ? localizedUi("Saving…")
                     : profile.blocked
                       ? "Unblock"
-                      : "Block user"}
+                      : localizedUi("Block user")}
                 </button>
 
 
+                {!reporting ? (
+                  <button type="button" className="mt-2 w-full rounded-xl border border-line py-2 text-sm text-mist hover:bg-hover-2" onClick={() => setReporting(true)}><PersianText text={"Report user"} /></button>
+                ) : userId ? <ReportForm key={userId} targetType="user" targetId={userId} onClose={() => setReporting(false)} /> : null}
+
                 {profile.blocked && (
                   <p className="mt-2 text-center text-xs text-fog">
-                    You blocked this person. You can&apos;t message each other until you unblock
-                    them.
+                    <PersianText text={"You blocked this person. You can't message each other until you unblock them."} />
                   </p>
                 )}
               </>
@@ -216,7 +225,7 @@ export function ContactProfileModal({
         </div>
 
         {isError && !profile && (
-          <p className="px-6 pb-6 text-center text-sm text-fog">Couldn&apos;t load this profile.</p>
+          <p className="px-6 pb-6 text-center text-sm text-fog"><PersianText text={"Couldn't load this profile."} /></p>
         )}
 
         {profile && (
@@ -229,7 +238,7 @@ export function ContactProfileModal({
               </div>
             ) : (
               <div className="mx-4 border-t border-line px-4 py-4 text-center text-sm text-fog">
-                No bio yet
+                <PersianText text={"No bio yet"} />
               </div>
             )}
 
@@ -237,13 +246,13 @@ export function ContactProfileModal({
               {profile.sharedChatCount ? (
                 <Row label="In common" icon={<GroupGlyph />}>
                   {profile.sharedChatCount}{" "}
-                  {profile.sharedChatCount === 1 ? "shared chat" : "shared chats"}
+                  {profile.sharedChatCount === 1 ? localizedUi("shared chat") : localizedUi("shared chats")}
                 </Row>
               ) : null}
               <Row label="Username" icon={<AtIcon />}>
                 <span className="inline-flex items-center gap-1" data-profile-username="">
                   @{profile.username}
-                  {official ? <VerifiedTick size={12} title="Official MatChat account" /> : null}
+                  {official ? <VerifiedTick size={12} title={translateStaticLabel("Official MatChat account")} /> : null}
                 </span>
               </Row>
               {profile.personalChannel ? (

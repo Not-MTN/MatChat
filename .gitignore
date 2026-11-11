@@ -12,6 +12,11 @@
 
 # testing
 /coverage
+# Playwright: run artifacts, and the signed-in sessions e2e/auth.setup.ts saves
+/test-results/
+/playwright-report/
+/blob-report/
+/e2e/.auth/
 
 # next.js
 /.next/

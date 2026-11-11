@@ -122,6 +122,7 @@ export function MusicPlayerBridge() {
     return () => window.removeEventListener("keydown", onKey);
   }, [queueOpen, shareTrack, closeShare, closeQueue]);
 
+
   if (!showMini && !fullOpen && !shareTrack && !queueOpen) return null;
 
   return (
@@ -155,6 +156,7 @@ export function MusicPlayerBridge() {
       ) : null}
       <FullPlayerSheet
         open={fullOpen}
+        covered={!!shareTrack || queueOpen}
         onClose={closeFull}
         onShare={openShare}
         onInvite={openInvite}

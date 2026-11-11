@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { toast } from "sonner";
 import { pollRefFromMessage, type MessageRow } from "@/lib/chat-format";
@@ -30,6 +32,7 @@ import { CheckMini, Spinner } from "./icons";
  * because there is no moment at which a half-built selection is a ballot.
  */
 export function PollBubble({ message, mine }: { message: MessageRow; mine: boolean }) {
+  const localizedUi = useUiText();
   // The row's own copy of the poll; null means this is not a poll we can draw
   // (a malformed metadata object renders nothing rather than a broken bubble).
   const ref = pollRefFromMessage(message);
@@ -99,18 +102,18 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
           {question}
         </p>
       ) : (
-        <p className="mb-0.5 text-[15px] font-semibold leading-snug text-inherit">Poll</p>
+        <p className="mb-0.5 text-[15px] font-semibold leading-snug text-inherit"><PersianText text={"Poll"} /></p>
       )}
 
       {query.isError ? (
         <div className="rounded-lg border border-line bg-black/10 px-2.5 py-2">
-          <p className="text-[13px] text-inherit">The results couldn&apos;t be loaded.</p>
+          <p className="text-[13px] text-inherit"><PersianText text={"The results couldn't be loaded."} /></p>
           <button
             type="button"
             onClick={() => void query.refetch()}
             className="mt-1 text-[13px] font-semibold text-accent hover:underline"
           >
-            Try again
+            <PersianText text={"Try again"} />
           </button>
         </div>
       ) : (
@@ -187,7 +190,7 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
           disabled={vote.isPending}
           className="rounded-lg bg-accent px-2.5 py-1.5 text-[13px] font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
         >
-          {vote.isPending ? "Saving…" : pending && pending.length === 0 ? "Retract vote" : "Vote"}
+          {vote.isPending ? localizedUi("Saving…") : pending && pending.length === 0 ? localizedUi("Retract vote") : localizedUi("Vote")}
         </button>
       ) : null}
 
@@ -195,10 +198,10 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
         <span className={mine ? "text-out-meta" : "text-mist/80"} data-poll-voters="">
           {!ready && query.isLoading ? (
             <span className="inline-flex items-center gap-1">
-              <Spinner className="h-3 w-3" /> counting
+              <Spinner className="h-3 w-3" /> <PersianText text={"counting"} />
             </span>
           ) : totalVoters === 1 ? (
-            "1 vote"
+            localizedUi("1 vote")
           ) : (
             `${totalVoters} votes`
           )}
@@ -209,7 +212,7 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
               mine ? "bg-white/15 text-out-meta" : "bg-accent/15 text-accent"
             }`}
           >
-            Closed
+            <PersianText text={"Closed"} />
           </span>
         )}
         {/*
@@ -230,7 +233,7 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
             disabled={close.isPending}
             className="ms-auto font-semibold text-accent transition-colors hover:underline disabled:opacity-50"
           >
-            {close.isPending ? "Closing…" : "Close poll"}
+            {close.isPending ? localizedUi("Closing…") : localizedUi("Close poll")}
           </button>
         )}
       </div>

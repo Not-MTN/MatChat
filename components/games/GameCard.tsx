@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText } from "@/lib/i18n";
 import React from "react";
 import { gameRefFromMessage, type MessageRow } from "@/lib/chat-format";
 import { useGame } from "@/lib/games/client";
@@ -174,7 +175,7 @@ export function GameCard({ message, mine }: { message: MessageRow; mine: boolean
                 disabled={pending}
                 className={`min-h-9 rounded-xl px-3 py-1.5 text-[13px] font-bold transition-colors disabled:opacity-60 ${quietBtn}`}
               >
-                Decline
+                <PersianText text={"Decline"} />
               </button>
             </>
           )}

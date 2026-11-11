@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import { Trans as PersianText } from "@/lib/i18n";
+import React, { useState } from "react";
 import type { GamePlayerInfo } from "@/lib/games/client";
 import { BACKGAMMON_BAR, backgammonLegalMoves } from "@/lib/games/backgammon";
 import type { Seat } from "@/lib/games/types";
@@ -82,6 +83,28 @@ function shortName(label: string): string {
 function pointName(index: number, viewer: number): string {
   const own = viewer === 0 ? index : 23 - index;
   return `${own + 1}-point`;
+}
+
+/** "No remembered roll". One shared array, so comparing against it is cheap. */
+const NO_DICE: number[] = [];
+
+/** Same dice, same order. */
+function sameDice(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((die, i) => die === b[i]);
+}
+
+/**
+ * Whether every die in `dice` can be matched to its own copy in `pool`
+ * (multiset containment): [6] fits in [6, 3]; [6, 6] does not.
+ */
+function isSubsetOfDice(dice: readonly number[], pool: readonly number[]): boolean {
+  const left = [...pool];
+  for (const die of dice) {
+    const at = left.indexOf(die);
+    if (at < 0) return false;
+    left.splice(at, 1);
+  }
+  return true;
 }
 
 /** A die: its pips, nothing else. Spent dice stay on the table, dimmed. */
@@ -197,8 +220,17 @@ export function BackgammonBoard({
    * is spent. A double is remembered the same way — four copies, identical, so
    * "which copy" is the wrong question and dimming by count is the whole of it.
    */
-  const rollStartRef = useRef<number[]>([]);
-  if (game.lastEvent?.kind === "roll") rollStartRef.current = game.lastEvent.dice;
+  /*
+   * The memory is STATE, not a ref. It decides what is painted (which dice are
+   * dimmed), and a ref read during render is invisible to React: the compiler
+   * may reuse a render that never saw the write, and `react-hooks/refs`
+   * rejects it for exactly that reason. This is React's own pattern for
+   * "remember something from an earlier render" — compare, and set during
+   * render only when the value really changed, so it settles in one extra
+   * pass and can never loop.
+   */
+  const [rollStart, setRollStart] = useState<number[]>([]);
+  const thrown = game.lastEvent?.kind === "roll" ? game.lastEvent.dice : rollStart;
   /**
    * The remembered pair is only usable while the dice on the table are a
    * subset of it. A turn that began with a pass keeps the pass — not the roll
@@ -206,20 +238,11 @@ export function BackgammonBoard({
    * memory of what was thrown and falls back to painting exactly what is on
    * the table (nothing dimmed) rather than the wrong pair.
    */
-  const diceTable = (() => {
-    const remembered = rollStartRef.current;
-    if (remembered.length === 0) return game.dice;
-    const check = [...remembered];
-    for (const die of game.dice) {
-      const at = check.indexOf(die);
-      if (at < 0) {
-        rollStartRef.current = [];
-        return game.dice;
-      }
-      check.splice(at, 1);
-    }
-    return remembered;
-  })();
+  const thrownStillFits = thrown.length > 0 && isSubsetOfDice(game.dice, thrown);
+  const diceTable = thrownStillFits ? thrown : game.dice;
+  // Keep the pair while it fits, forget it the moment it does not.
+  const nextRollStart = thrownStillFits ? thrown : NO_DICE;
+  if (!sameDice(rollStart, nextRollStart)) setRollStart(nextRollStart);
   const spentFlags = (() => {
     const remaining = [...game.dice];
     return diceTable.map((die) => {
@@ -296,9 +319,11 @@ export function BackgammonBoard({
 
   /* ── a selection dies with the position it was made for ─────────────────── */
   const posKey = `${game.turn}|${game.dice.join(",")}|${game.points.join(",")}|${game.bar.join(",")}`;
-  const lastPos = useRef(posKey);
-  if (lastPos.current !== posKey) {
-    lastPos.current = posKey;
+  // State for the same reason as `rollStart` above: this is compared during
+  // render, and a ref must not be.
+  const [lastPos, setLastPos] = useState(posKey);
+  if (lastPos !== posKey) {
+    setLastPos(posKey);
     if (picked !== null) setPicked(null);
   }
 
@@ -624,7 +649,7 @@ export function BackgammonBoard({
             onClick={() => onMove({ action: "pass" })}
             className="bg-pass"
           >
-            Pass — no legal move
+            <PersianText text={"Pass — no legal move"} />
           </button>
         )}
       </div>
@@ -663,7 +688,7 @@ export function BackgammonBoard({
                   <span key={seat} data-testid="bg-score" data-seat={seat}>
                     <i>{shortName(playerLabel(playerFor(players, seat), seat))}</i>
                     <b>{game.result?.points?.[seat] ?? 0}</b>
-                    <em>{total(seat)} still on board</em>
+                    <em>{total(seat)} <PersianText text={"still on board"} /></em>
                   </span>
                 ))}
               </div>

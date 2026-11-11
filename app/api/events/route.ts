@@ -1,7 +1,8 @@
 import { db } from "@/lib/db";
 import { increment } from "@/lib/log";
 import { activityFingerprint } from "@/lib/queries";
-import { requireUnlockedUser } from "@/lib/api";
+import { activeSessionExists } from "@/lib/moderation";
+import { requireSession, requireUnlockedUser } from "@/lib/api";
 import { formatSseFrame, subscribe, type RealtimeEvent } from "@/lib/realtime";
 import { latestEventId, listEventsAfter, type ChatEventRow } from "@/lib/events";
 import {
@@ -31,9 +32,9 @@ import { flushDueScheduled } from "@/lib/scheduled";
  *      may see since that id, oldest first. This is what makes a disconnect
  *       *recoverable* rather than merely retried: events produced while the
  *      client was gone arrive in order instead of being silently skipped.
- *   2. The in-process bus — instant for same-instance publishes, which is the
- *      common case. Deduplicated against the cursor, because the same event can
- *      legitimately arrive from both sources.
+ *   2. The in-process bus — instant same-instance hints, without advancing the
+ *      durable cursor. The corresponding durable event may arrive again; clients
+ *      treat notifications as idempotent hints and re-read authorized state.
  *   3. A poll of the event table (cross-instance publishes) plus the old
  *      activity fingerprint (changes that never produced an event at all). Both
  *      are safety nets, so they may be slow.
@@ -70,6 +71,9 @@ export async function GET(req: Request) {
   const gate = await requireUnlockedUser(req);
   if (!gate.ok) return gate.response;
   const userId = gate.user.id;
+  const session = await requireSession(req);
+  if (!session.user || session.user.id !== userId || !session.token) return new Response(null, { status: 401 });
+  const sessionToken = session.token;
 
   const url = new URL(req.url);
   // `Last-Event-ID` wins: it is the browser's own resume token, present on every
@@ -87,21 +91,33 @@ export async function GET(req: Request) {
       // the lifetime cap, or a write failure, and doing it twice would throw.
       const timers: ReturnType<typeof setInterval>[] = [];
       let unsubscribe: () => void = () => {};
+      let lifetime: ReturnType<typeof setTimeout> | null = null;
 
+      // A stream outlives its initial authorization. Recheck the session and
+      // account immediately before each frame, including in-process fan-out;
+      // one ordered queue prevents slow DB checks from reordering frames. Fail
+      // closed on DB error and bound backlog rather than leaking a stale stream.
+      let sends = Promise.resolve();
+      let pendingSends = 0;
       const send = (chunk: string) => {
         if (closed) return;
-        try {
-          controller.enqueue(encoder.encode(chunk));
-        } catch {
-          // The peer vanished between our check and the write.
-          shutdown();
-        }
+        if (++pendingSends > 200) { shutdown(); return; }
+        sends = sends.then(async () => {
+          try {
+            if (closed) return;
+            if (!(await activeSessionExists(db, userId, sessionToken))) { shutdown(); return; }
+            if (!closed) controller.enqueue(encoder.encode(chunk));
+          } catch { shutdown(); }
+          finally { pendingSends--; }
+        });
       };
 
       function shutdown() {
         if (closed) return;
         closed = true;
         unsubscribe();
+        req.signal.removeEventListener("abort", shutdown);
+        if (lifetime !== null) clearTimeout(lifetime);
         for (const t of timers) clearInterval(t);
         try {
           controller.close();
@@ -110,24 +126,25 @@ export async function GET(req: Request) {
         }
       }
 
+      // A disconnect can happen while the initial database queries are pending.
+      // Register immediately, not after those awaits, so no subscriber or timer
+      // survives a stream that the client has already abandoned.
+      req.signal.addEventListener("abort", shutdown, { once: true });
+      if (req.signal.aborted) { shutdown(); return; }
+
       /*
        * The cursor is per-connection state, so a slow client and a fast one never
-       * share a position. `advance` is the only writer: it rejects anything at or
-       * below the current position, which is both the dedupe for the bus/poll
-       * overlap and the guard against a replay racing a live publish.
+       * share a position. `advance` rejects durable rows at or below the current
+       * position. The bus does not advance it: replay and the serialized database
+       * poll are the only sources of durable cursor progress.
        */
       let cursor = 0;
       let cursorReady: Promise<void> | null = null;
-      const seenRecently = new Set<number>();
 
       function advance(id: number | undefined): boolean {
         if (typeof id !== "number" || !Number.isFinite(id)) return true; // un-cursored event: always deliver
         if (id <= cursor) return false;
         cursor = id;
-        // A bounded set, not a growing one: this only needs to cover the window
-        // in which the same event can arrive twice, which is one poll interval.
-        seenRecently.add(id);
-        if (seenRecently.size > 2000) seenRecently.clear();
         return true;
       }
 
@@ -140,7 +157,10 @@ export async function GET(req: Request) {
         // A typing indicator is a claim about the last couple of seconds. On
         // replay it is almost always a lie — so a reconnect (and only a reconnect)
         // drops those rows and waits for the live ones.
-        if (opts.skipTyping && row.type === "typing") return;
+        if (opts.skipTyping && row.type === "typing") {
+          if (advance(row.id)) send(`id: ${row.id}\nevent: cursor\ndata: {}\n\n`);
+          return;
+        }
         /*
          * Never echo a typist their own signal.
          *
@@ -154,7 +174,10 @@ export async function GET(req: Request) {
          * self as well (lib/use-typing.ts); not sending the frame at all is the
          * cheaper half of the same guarantee.
          */
-        if (row.type === "typing" && String(row.payload.actorId ?? "") === userId) return;
+        if (row.type === "typing" && String(row.payload.actorId ?? "") === userId) {
+          if (advance(row.id)) send(`id: ${row.id}\nevent: cursor\ndata: {}\n\n`);
+          return;
+        }
         const event: RealtimeEvent = {
           type: row.type,
           chatId: row.chatId,
@@ -195,9 +218,12 @@ export async function GET(req: Request) {
       // lands during the replay is not delivered twice out of order.
       try {
         cursorReady = (async () => {
-          const start = requested ?? (await latestEventId(db));
-          cursor = start;
-          send(`event: ready\ndata: ${JSON.stringify({ at: Date.now(), cursor: start })}\n\n`);
+          const start = await latestEventId(db);
+          // A reconnect starts at its own cursor; a fresh stream starts at the
+          // latest row. Keep the high-water mark separate from the resume point,
+          // otherwise requested < start is impossible and replay never runs.
+          cursor = requested ?? start;
+          send(`event: ready\ndata: ${JSON.stringify({ at: Date.now(), cursor })}\n\n`);
           if (requested !== null && requested < start) {
             // Replay page by page: a client that was away for a day gets its
             // events, in order, without one unbounded query.
@@ -211,15 +237,20 @@ export async function GET(req: Request) {
               if (rows.length < SSE_REPLAY_PAGE) break;
             }
           }
-        })();
+        })().catch(() => { shutdown(); });
       } catch {
-        send(`event: ready\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
+        shutdown();
       }
 
-      // 1. Fast path: same-instance publishes. Gated on the replay finishing so
-      //    ordering holds even when the first query is slow.
+      // 1. Fast path: same-instance publishes are hints, not cursor advances.
+      // Another instance may already have written a lower-id event that this
+      // stream has not polled yet. Advancing directly to this event's id would
+      // permanently skip it. The durable poll sends the authoritative frame
+      // later; consumers must tolerate a duplicate notification.
       unsubscribe = subscribe(userId, (event: RealtimeEvent) => {
-        void cursorReady?.then(() => emitEvent(event), () => emitEvent(event));
+        void cursorReady?.then(() => {
+          if (!closed) send(formatSseFrame(event, { transient: true }));
+        });
       });
 
       /*
@@ -235,15 +266,21 @@ export async function GET(req: Request) {
        * cursor cannot be used to read another conversation: rows the requester is
        * not a participant of are never returned.
        */
+      let pollInFlight = false;
       timers.push(
         setInterval(async () => {
-          if (closed) return;
+          if (closed || pollInFlight) return;
+          pollInFlight = true;
           try {
+            await cursorReady;
+            if (closed) return;
             const rows = await listEventsAfter(db, userId, cursor, SSE_REPLAY_PAGE);
             for (const row of rows) emitRow(row);
           } catch {
             // A transient DB error must not tear the stream down; the bus still
             // works and the next tick retries.
+          } finally {
+            pollInFlight = false;
           }
         }, SSE_DB_TICK_MS)
       );
@@ -253,6 +290,7 @@ export async function GET(req: Request) {
       //    later without notifyChat). It can only say "something changed", which
       //    is exactly what a safety net should be able to say.
       let fingerprint = await activityFingerprint(db, userId).catch(() => null);
+      if (closed) return;
       timers.push(
         setInterval(async () => {
           if (closed) return;
@@ -260,7 +298,7 @@ export async function GET(req: Request) {
             const next = await activityFingerprint(db, userId);
             if (fingerprint && (next.latest !== fingerprint.latest || next.chats !== fingerprint.chats)) {
               send(
-                `event: chat\ndata: ${JSON.stringify({ type: "chat", chatId: null, at: Date.now() })}\n\n`
+                `event: chat\ndata: ${JSON.stringify({ type: "chat", chatId: null, at: Date.now(), transient: true })}\n\n`
               );
             }
             fingerprint = next;
@@ -307,13 +345,7 @@ export async function GET(req: Request) {
       );
 
       // 6. Close before the platform's function timeout can kill us mid-frame.
-      const lifetime = setTimeout(shutdown, SSE_MAX_STREAM_MS);
-      // setTimeout is not in `timers` (that array is cleared as intervals), so
-      // clear it explicitly when the client leaves.
-      req.signal.addEventListener("abort", () => {
-        clearTimeout(lifetime);
-        shutdown();
-      });
+      lifetime = setTimeout(shutdown, SSE_MAX_STREAM_MS);
     },
   });
 

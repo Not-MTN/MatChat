@@ -9,7 +9,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm run lint && npm run check:migrations && npm run verify:schema && npm run verify:limits && npm run verify && npm run verify:ui && npm run verify:storage && npm run verify:blob-pools && npm run verify:auth && npm run verify:email-change && npm run audit:routes && npm run audit:security",
+    "check": "npm run typecheck && npm run lint && npm run check:migrations && npm run verify:schema && npm run verify:limits && npm run verify && npm run verify:moderation && npm run verify:lyrics && npm run verify:ui && npm run verify:storage && npm run verify:blob-pools && npm run verify:auth && npm run verify:email-change && npm run audit:routes && npm run audit:security",
     "verify": "tsx scripts/verify.ts",
     "verify:ui": "tsx scripts/ui-verify.ts",
     "verify:storage": "tsx scripts/verify-storage.ts",
@@ -29,22 +29,24 @@
     "jobs:scheduled": "tsx scripts/run-scheduled.ts",
     "db:generate": "drizzle-kit generate",
     "db:push": "drizzle-kit push",
-    "db:migrate": "node scripts/vercel-migrate.mjs"
+    "db:migrate": "node scripts/vercel-migrate.mjs",
+    "verify:lyrics": "tsx scripts/verify-lyrics.ts",
+    "verify:moderation": "tsx scripts/verify-moderation.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1127.0",
     "@aws-sdk/s3-request-presigner": "^3.1127.0",
-    "@better-auth/core": "^1.6.26",
-    "@better-auth/passkey": "^1.6.26",
+    "@better-auth/core": "^1.7.20",
+    "@better-auth/passkey": "^1.7.20",
     "@neondatabase/serverless": "^1.1.0",
     "@tanstack/react-query": "^5.101.4",
-    "@vercel/blob": "^2.8.0",
-    "better-auth": "^1.6.26",
+    "@vercel/blob": "^2.9.0",
+    "better-auth": "^1.7.20",
     "drizzle-orm": "^0.45.2",
     "framer-motion": "^13.0.0",
     "jsqr": "^1.4.0",
-    "next": "16.3.5",
-    "nodemailer": "^10.0.1",
+    "next": "16.4.6",
+    "nodemailer": "^10.5.0",
     "pg": "^8.23.0",
     "qrcode": "^1.5.4",
     "react": "19.2.8",
@@ -52,7 +54,7 @@
     "sonner": "^2.0.7",
     "tsx": "^4.23.10",
     "web-push": "^3.6.7",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.8",
@@ -68,7 +70,7 @@
     "@types/web-push": "^3.6.4",
     "drizzle-kit": "^0.31.10",
     "eslint": "^9",
-    "eslint-config-next": "16.3.0",
+    "eslint-config-next": "16.4.6",
     "jsdom": "^30.0.1",
     "pngjs": "^7.0.0",
     "tailwindcss": "^4",
@@ -76,7 +78,8 @@
   },
   "description": "MatChat - Production realtime messaging platform",
   "overrides": {
+    "@vercel/cli-config": "0.3.8",
     "nanoid": "^3.3.18",
-    "sharp": "0.35.4"
+    "sharp": "0.35.5"
   }
 }

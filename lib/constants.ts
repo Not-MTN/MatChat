@@ -269,9 +269,9 @@ export const TYPING_TTL_MS = 5_500;
 /**
  * How often the client reconciles typing against GET /api/typing.
  *
- * SSE is the instant path. This poll exists because a proxy that buffers
- * text/event-stream would otherwise hide the indicator entirely. It reads the
- * same in-process map the publisher writes — never a database column.
+ * SSE is the instant path. This poll runs only while the realtime stream is
+ * unavailable; it reconciles against the same in-process map the publisher
+ * writes, never a database column.
  */
 export const TYPING_POLL_MS = 1_200;
 

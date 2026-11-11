@@ -3,6 +3,7 @@
 import { createAuthClient } from "better-auth/react";
 import { passkeyClient } from "@better-auth/passkey/client";
 import { describeVerifyEmailError } from "@/lib/verify-email-copy";
+import { leaveAfterAuthChange } from "@/lib/auth-boundary";
 
 export const authClient = createAuthClient({
   // Same-origin on purpose: the browser reaches the auth API through whatever
@@ -29,7 +30,7 @@ export const { signIn, signUp, useSession } = authClient;
  * scopes rows by participation) but pointless, and the kind of stale state that
  * turns into a "messages are missing on the first load" bug report.
  */
-export const signOut = async (...args: Parameters<typeof authClient.signOut>) => {
+const signOut = async (...args: Parameters<typeof authClient.signOut>) => {
   try {
     return await authClient.signOut(...args);
   } finally {
@@ -43,6 +44,25 @@ export const signOut = async (...args: Parameters<typeof authClient.signOut>) =>
     stopPlayer();
   }
 };
+
+/**
+ * Sign out, then replace the document.
+ *
+ * This is the only sign-out the app exports, on purpose. Signing out and
+ * staying in the same document is how the next person to sign in on this
+ * browser was shown the previous account's chats (lib/auth-boundary.ts has the
+ * whole story), and "remember to navigate properly afterwards" is not a rule
+ * that survives five call sites. With one function there is no way to do the
+ * first half without the second.
+ *
+ * The request is allowed to fail: the destination is an auth screen, and the
+ * server decides what a browser that reaches it is — a dead cookie is cleared
+ * on the way (app/api/session/expire), a live one is sent back into the app.
+ */
+export async function signOutAndLeave(target = "/login"): Promise<void> {
+  await signOut({ fetchOptions: { cache: "no-store" } }).catch(() => {});
+  leaveAfterAuthChange(target);
+}
 
 /**
  * Recovery flows (forgot password / reset / verify email).
@@ -164,8 +184,10 @@ export async function verifyEmailToken(token: string): Promise<AuthFlowResult> {
  * enumeration guard turns any message containing "not found" into a SUCCESS
  * ("If that address has an account, a link is on its way"). That is right for
  * forgot-password and badly wrong here — a spent or superseded change link
- * arrives as USER_NOT_FOUND ("User not found") and used to render a green
- * success panel for a login move that never happened. Every code this
+ * used to arrive as USER_NOT_FOUND ("User not found") and render a green
+ * success panel for a login move that never happened. (Better Auth 1.7
+ * answers that case with INVALID_TOKEN; USER_NOT_FOUND still exists for an
+ * account that is gone, so the guard stays.) Every code this
  * endpoint can answer with gets an actionable sentence instead; only
  * genuinely unknown failures fall through.
  */

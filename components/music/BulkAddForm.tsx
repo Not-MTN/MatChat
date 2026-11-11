@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useCallback, useRef, useState } from "react";
 import { useCreateSong, useCreateSongsBatch } from "@/lib/music/client";
 import { uploadFile, probeFile, compressImage, formatBytes, formatDuration, type UploadMeta } from "@/components/chat/uploads";
@@ -42,6 +44,8 @@ type BulkItem = {
 };
 
 export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   // Remembered metadata seeds the empty fields. The form only mounts when the
   // sheet's bulk tab is open — never during SSR — so reading localStorage in
   // the initializers cannot cause a hydration mismatch.
@@ -227,23 +231,23 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
 
   return (
     <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
-      <p className="text-[11px] text-fog">Bulk add: one cover for many tracks. Drop album — audio uploads ×6 parallel, preview each before adding. 10× faster.</p>
+      <p className="text-[11px] text-fog"><PersianText text={"Bulk add: one cover for many tracks. Drop album — audio uploads ×6 parallel, preview each before adding. 10× faster."} /></p>
       <div className="grid grid-cols-2 gap-2.5">
-        <div><label className={label}>Artist * (shared)</label><input className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder="Artist for all" maxLength={200} /></div>
-        <div><label className={label}>Album * (shared)</label><input className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder="Album for all" maxLength={200} /></div>
-        <div><label className={label}>Genre (optional)</label><input className={field} value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="pop…" maxLength={60} /></div>
-        <div><label className={label}>Year (optional)</label><input className={field} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2024" maxLength={4} inputMode="numeric" /></div>
+        <div><label className={label}><PersianText text={"Artist * (shared)"} /></label><input className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder={translateStaticLabel("Artist for all")} maxLength={200} /></div>
+        <div><label className={label}><PersianText text={"Album * (shared)"} /></label><input className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder={translateStaticLabel("Album for all")} maxLength={200} /></div>
+        <div><label className={label}><PersianText text={"Genre (optional)"} /></label><input className={field} value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="pop…" maxLength={60} /></div>
+        <div><label className={label}><PersianText text={"Year (optional)"} /></label><input className={field} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2024" maxLength={4} inputMode="numeric" /></div>
       </div>
       <div className="flex gap-2.5">
         <button type="button" onClick={() => coverInput.current?.click()} className={`flex flex-1 min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-3 text-center ${cover ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
           {cover ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={cover.url} alt="" className="h-14 w-14 rounded-lg object-cover" />
-          ) : <><span className="text-lg">🖼️</span><span className="text-[12px] font-semibold">Shared cover *</span><span className="text-[10px] text-fog">Auto-compressed</span></>}
+          ) : <><span className="text-lg">🖼️</span><span className="text-[12px] font-semibold"><PersianText text={"Shared cover *"} /></span><span className="text-[10px] text-fog"><PersianText text={"Auto-compressed"} /></span></>}
           {coverProg != null && <span className="text-[10px] text-accent">{Math.round(coverProg * 100)}%</span>}
         </button>
         <button type="button" onClick={() => bulkInput.current?.click()} className="flex flex-1 min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line p-3 text-center hover:bg-hover">
-          <span className="text-lg">🎵</span><span className="text-[12px] font-semibold">{items.length ? `${items.length} tracks` : "Add audio files *"}</span><span className="text-[10px] text-fog">Select many, or drop folder</span>
+          <span className="text-lg">🎵</span><span className="text-[12px] font-semibold">{items.length ? `${items.length} tracks` : localizedUi("Add audio files *")}</span><span className="text-[10px] text-fog"><PersianText text={"Select many, or drop folder"} /></span>
         </button>
       </div>
       <input ref={coverInput} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickCover(f); }} />
@@ -254,13 +258,13 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
             <div key={it.id} className={`px-2.5 py-2 ${idx > 0 ? "border-t border-line/60" : ""}`}>
               <div className="flex items-center gap-2">
                 <div className="min-w-0 flex-1">
-                  <input className="w-full bg-transparent text-[12px] font-medium text-ink outline-none" value={it.title} onChange={(e) => updateItem(it.id, { title: e.target.value })} placeholder="Title" />
+                  <input className="w-full bg-transparent text-[12px] font-medium text-ink outline-none" value={it.title} onChange={(e) => updateItem(it.id, { title: e.target.value })} placeholder={translateStaticLabel("Title")} />
                   <div className="flex gap-1 text-[10px] text-mist"><span className="truncate">{it.file.name} · {formatBytes(it.file.size)}</span>{it.durationMs ? <span>· {formatDuration(it.durationMs)}</span> : null}</div>
                   {it.status === "uploading" && it.progress != null && <div className="mt-1 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full bg-accent" style={{ width: `${Math.round(it.progress * 100)}%` }} /></div>}
                   {it.status === "error" && <p className="text-[10px] text-danger">{it.error}</p>}
-                  {it.status === "done" && <p className="text-[10px] text-accent">✓ Added</p>}
-                  {it.status === "creating" && <p className="text-[10px] text-mist">Creating…</p>}
-                  {it.status === "uploaded" && <p className="text-[10px] text-accent">✓ Uploaded — ready to preview & add</p>}
+                  {it.status === "done" && <p className="text-[10px] text-accent"><PersianText text={"✓ Added"} /></p>}
+                  {it.status === "creating" && <p className="text-[10px] text-mist"><PersianText text={"Creating…"} /></p>}
+                  {it.status === "uploaded" && <p className="text-[10px] text-accent"><PersianText text={"✓ Uploaded — ready to preview & add"} /></p>}
                 </div>
                 <div className="flex items-center gap-1">
                   <button
@@ -277,7 +281,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
                 <div className="mt-2">
                   <AudioPreviewPlayer file={it.file} url={it.url} title={it.title} />
                   <p className="mt-1 text-[10px] text-fog">
-                    {it.url ? "Preview from uploaded file — what listeners will hear" : "Preview from local file — uploading…"}
+                    {it.url ? localizedUi("Preview from uploaded file — what listeners will hear") : localizedUi("Preview from local file — uploading…")}
                   </p>
                 </div>
               )}
@@ -286,7 +290,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
         </div>
       )}
       <button type="button" disabled={!canUpload} onClick={() => void runUpload()} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md disabled:opacity-50">
-        {busy ? "Uploading…" : `Upload ${items.length} song${items.length === 1 ? "" : "s"} fast (×6)`}
+        {busy ? localizedUi("Uploading…") : `Upload ${items.length} song${items.length === 1 ? "" : "s"} fast (×6)`}
       </button>
       <p className="text-center text-[11px] text-fog">Preview each track before adding · Cover once, audio ×6 parallel · Auto quality 320→120</p>
     </div>

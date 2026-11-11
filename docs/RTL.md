@@ -1,4 +1,4 @@
-# Persian RTL — how the interface mirrors
+# Persian interface and RTL
 
 Settings → Appearance → Language offers English and فارسی. Choosing Persian
 mirrors the entire chrome — sidebar, headers, modals, the music surface, the
@@ -41,13 +41,16 @@ so Persian and English messages sit correctly inside either chrome.
   transform itself is always physical, so the pairing lives in one CSS class
   rather than being re-derived at each call site.
 
-## What this is not (yet)
+## Translation coverage and limitations
 
-The interface **chrome** mirrors; the **strings** are still English. `lang`
-is set correctly so browsers and screen readers use Persian rules for
-hyphenation, fonts and voices, but a full translation layer is a separate
-project. The `fa` label in the picker is native (فارسی); the rest of the
-settings labels remain English.
+`lib/i18n.ts` and `lib/i18n-extra.ts` provide explicit Persian translations
+used across navigation, chat, settings and security, reporting, music, groups,
+contacts, parts of the games and authentication screens. `useT` is used for labels and attributes, while
+`Trans` marks static interface text. User names, messages, lyrics and other
+user-provided content are never passed through the dictionary. Untranslated
+strings fall back to English. Coverage is **not complete**: various dialogs,
+dynamic messages, games, authentication screens and accessibility labels still
+need translations and review by a Persian speaker.
 
 ## Verification
 
@@ -55,3 +58,7 @@ settings labels remain English.
 unknown-value clamp, the pre-paint boot script, the physical-token audit with
 its allowlist, the `abs-center-x` pattern, the `rtl-mirror` glyphs, the CSS
 rules backing both, and the Settings radiogroup.
+
+`e2e/persian.spec.ts` checks a representative language switch, settings,
+navigation, channel discovery, contacts and composer flow, including untranslated
+user content; it does not assert complete coverage.

@@ -94,53 +94,151 @@ function loadKeyring(): Record<string, SecretKeyPair> {
 }
 
 function saveKeyring(ring: Record<string, SecretKeyPair>): void {
-  storage()?.setItem(KEYRING_KEY, JSON.stringify(ring));
+  const store = storage();
+  if (!store) throw new Error("Secret chats require persistent browser storage for encryption keys.");
+  store.setItem(KEYRING_KEY, JSON.stringify(ring));
+}
+
+/**
+ * Key pairs being generated right now, by chat.
+ *
+ * "Get the key, or make one" is asked by several things at once. When a secret
+ * chat appears, the chat list wants its key published, the open thread wants a
+ * session, and the encrypted-chat strip wants a safety number — all in the same
+ * render, each through this function. Generating a key is asynchronous, so every
+ * one of them found the keyring empty and made its OWN pair: five pairs for one
+ * new chat in a development build, the last one written winning the keyring.
+ *
+ * Each caller then carried on with the pair it had made. The server was sent
+ * one key and then another; the verification sheet drew a safety number from a
+ * pair that no longer existed anywhere, so two people comparing numbers were
+ * shown "these do not match — this chat may be intercepted" about a chat with
+ * nothing wrong with it; and if the publishes landed out of order, the device
+ * kept one key while everyone else was told the other, which is a chat that
+ * can never be read again.
+ *
+ * So there is one generation per chat, and everybody who asks while it is in
+ * flight gets that one.
+ */
+const pendingKeyPairs = new Map<string, Promise<SecretKeyPair>>();
+
+/** The name two tabs of the same profile agree on before touching the keyring. */
+const KEYRING_LOCK = "matchat.secretChatKeys";
+
+/**
+ * Run `task` while no other tab of this profile is inside one.
+ *
+ * The map above only covers one page. Two tabs share the keyring and the device
+ * id, and they hear about a new secret chat at the same moment, so the same
+ * race exists between them with nothing in memory to settle it. The Web Locks
+ * API is exactly this: one holder at a time, across tabs. Browser environments
+ * without it fail closed instead of risking different keys or reused ratchet
+ * positions across tabs. Non-browser harnesses retain their in-process path.
+ */
+function withKeyringLock<T>(task: () => Promise<T>): Promise<T> {
+  const locks = (globalThis.navigator as (Navigator & { locks?: LockManager }) | undefined)?.locks;
+  if (!locks || typeof locks.request !== "function") {
+    if (typeof window !== "undefined") throw new Error("Secret chats require a browser with Web Locks support. Update your browser and use a secure HTTPS connection.");
+    return task();
+  }
+  return locks.request(KEYRING_LOCK, task) as Promise<T>;
 }
 
 /** Get this device's key pair for a chat, generating one if it does not exist. */
 export async function ensureLocalKeyPair(chatId: string): Promise<SecretKeyPair & { isNew: boolean }> {
-  const ring = loadKeyring();
-  const existing = ring[chatId];
+  const existing = loadKeyring()[chatId];
   if (existing) return { ...existing, isNew: false };
 
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) throw new Error("WebCrypto is unavailable in this browser");
-  const pair = (await subtle.generateKey("X25519", true, ["deriveKey", "deriveBits"])) as CryptoKeyPair;
-  const pubRaw = await subtle.exportKey("raw", pair.publicKey);
-  const privPkcs8 = await subtle.exportKey("pkcs8", pair.privateKey);
-  const entry: SecretKeyPair = { priv: bufToB64(privPkcs8), pub: bufToB64(pubRaw), published: false };
-  ring[chatId] = entry;
-  saveKeyring(ring);
-  return { ...entry, isNew: true };
+  const inFlight = pendingKeyPairs.get(chatId);
+  if (inFlight) return { ...(await inFlight), isNew: false };
+
+  const generation = withKeyringLock(async (): Promise<{ entry: SecretKeyPair; isNew: boolean }> => {
+    // Another tab may have made it while this one waited for the lock.
+    const fromOtherTab = loadKeyring()[chatId];
+    if (fromOtherTab) return { entry: fromOtherTab, isNew: false };
+
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) throw new Error("WebCrypto is unavailable in this browser");
+    const pair = (await subtle.generateKey("X25519", true, ["deriveKey", "deriveBits"])) as CryptoKeyPair;
+    const pubRaw = await subtle.exportKey("raw", pair.publicKey);
+    const privPkcs8 = await subtle.exportKey("pkcs8", pair.privateKey);
+    const entry: SecretKeyPair = { priv: bufToB64(privPkcs8), pub: bufToB64(pubRaw), published: false };
+
+    // The keyring is read again HERE, at the moment of writing. The copy from
+    // before the awaits is stale: saving it would erase any key written in the
+    // meantime — another chat's, generated alongside this one — and that chat
+    // would mint a new key on its next visit and show up to the other person as
+    // a changed identity.
+    const ring = loadKeyring();
+    const late = ring[chatId];
+    if (late) return { entry: late, isNew: false };
+    ring[chatId] = entry;
+    saveKeyring(ring);
+    return { entry, isNew: true };
+  });
+
+  const shared = generation.then((made) => made.entry);
+  // Waiters attach their own handlers; this one only keeps a failed generation
+  // from being reported as unhandled when nobody else was waiting.
+  shared.catch(() => {});
+  pendingKeyPairs.set(chatId, shared);
+  try {
+    const { entry, isNew } = await generation;
+    return { ...entry, isNew };
+  } finally {
+    if (pendingKeyPairs.get(chatId) === shared) pendingKeyPairs.delete(chatId);
+  }
 }
 
-function markPublished(chatId: string): void {
+/**
+ * Record that `pub` is on the server — if it is still the key this device holds.
+ * A restore can replace the keyring while a publish is in flight, and marking the
+ * restored key "published" on the strength of the old one would stop it ever
+ * being sent.
+ */
+function markPublished(chatId: string, pub: string): void {
   const ring = loadKeyring();
   const entry = ring[chatId];
-  if (!entry) return;
+  if (!entry || entry.pub !== pub) return;
   ring[chatId] = { ...entry, published: true };
   saveKeyring(ring);
 }
 
+/** Publishes in flight, by chat — the same several callers ask for this too. */
+const pendingPublishes = new Map<string, Promise<void>>();
+
 /** Publish this device's public key to the server for a chat (idempotent). */
-export async function publishSecretKey(chatId: string): Promise<void> {
-  const { isNew } = await ensureLocalKeyPair(chatId);
-  if (!isNew && (loadKeyring()[chatId]?.published ?? false)) return;
-  const pub = loadKeyring()[chatId]!.pub;
-  const res = await fetch(`/api/secret/${encodeURIComponent(chatId)}/key`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    // The key is published WITH the device it belongs to. Without that, a second
-    // device overwrites the first — same person, same chat, different key, and
-    // the other side cannot tell a new laptop from an attacker.
-    body: JSON.stringify({
-      publicKey: pub,
-      deviceId: thisDeviceId(),
-      deviceLabel: thisDeviceLabel(),
-    }),
-  });
-  if (!res.ok) throw new Error(`Key publish failed (${res.status})`);
-  markPublished(chatId);
+export function publishSecretKey(chatId: string): Promise<void> {
+  const inFlight = pendingPublishes.get(chatId);
+  if (inFlight) return inFlight;
+
+  const run = (async () => {
+    await ensureLocalKeyPair(chatId);
+    // Hold the shared keyring lock through publication. A restore or another
+    // tab must not replace the identity while an older publish is in flight.
+    await withKeyringLock(async () => {
+      const entry = loadKeyring()[chatId];
+      if (!entry || entry.published) return;
+      const res = await fetch(`/api/secret/${encodeURIComponent(chatId)}/key`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          publicKey: entry.pub,
+          deviceId: thisDeviceId(),
+          deviceLabel: thisDeviceLabel(),
+        }),
+      });
+      if (!res.ok) throw new Error(`Key publish failed (${res.status})`);
+      markPublished(chatId, entry.pub);
+    });
+  })();
+
+  pendingPublishes.set(chatId, run);
+  const done = () => {
+    if (pendingPublishes.get(chatId) === run) pendingPublishes.delete(chatId);
+  };
+  run.then(done, done);
+  return run;
 }
 
 /**
@@ -158,24 +256,26 @@ export async function publishSecretKey(chatId: string): Promise<void> {
  * verification screen.
  */
 export async function republishSecretKeyLabel(): Promise<{ ok: number; failed: string[] }> {
-  const label = thisDeviceLabel();
-  const deviceId = thisDeviceId();
-  const failed: string[] = [];
-  let ok = 0;
-  for (const [chatId, pair] of Object.entries(loadKeyring())) {
-    try {
-      const res = await fetch(`/api/secret/${encodeURIComponent(chatId)}/key`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ publicKey: pair.pub, deviceId, deviceLabel: label }),
-      });
-      if (res.ok) ok += 1;
-      else failed.push(chatId);
-    } catch {
-      failed.push(chatId);
+  return withKeyringLock(async () => {
+    const label = thisDeviceLabel();
+    const deviceId = thisDeviceId();
+    const failed: string[] = [];
+    let ok = 0;
+    for (const [chatId, pair] of Object.entries(loadKeyring())) {
+      try {
+        const res = await fetch(`/api/secret/${encodeURIComponent(chatId)}/key`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ publicKey: pair.pub, deviceId, deviceLabel: label }),
+        });
+        if (res.ok) ok += 1;
+        else failed.push(chatId);
+      } catch {
+        failed.push(chatId);
+      }
     }
-  }
-  return { ok, failed };
+    return { ok, failed };
+  });
 }
 
 /** The server's view of a chat's keys: the peer's public key and the number it derives. */
@@ -273,7 +373,24 @@ export async function fetchPeerPublicKey(chatId: string): Promise<string | null>
 const aesKeyCache = new Map<string, CryptoKey>();
 /** Raw ECDH output, so the ratchet can derive several different keys from it. */
 const bitsCache = new Map<string, Uint8Array>();
-const peerPubCache = new Map<string, string | null>();
+const peerPubCache = new Map<string, string>();
+/**
+ * When each chat was last found to have NO peer key, so a burst of callers
+ * shares one "not yet" instead of asking the server once each.
+ *
+ * Deliberately short-lived, and deliberately not stored in `peerPubCache`. The
+ * absence of a key used to be cached there exactly like a key — for the life of
+ * the page. The person who STARTS a secret chat always opens it before the
+ * other side has published anything, so their device recorded "no key" on the
+ * first look and never looked again: the three-second re-check in
+ * useSecretChatSession ran, was answered from the cache, and the screen stayed
+ * on "waiting for the other person's key…" long after that person had come
+ * online — until a reload, or until the identity check happened to refetch.
+ * "Not yet" is an answer with a shelf life; a key is not.
+ */
+const peerKeyMissAt = new Map<string, number>();
+/** Just under the session hook's 3 s re-check, so every re-check really asks. */
+const PEER_KEY_MISS_TTL_MS = 2_500;
 /**
  * Every device the peer has published, by device id.
  *
@@ -282,6 +399,77 @@ const peerPubCache = new Map<string, string | null>();
  * right chain. Filled by the key relay, which the client already reads.
  */
 const peerDevicesCache = new Map<string, Map<string, string>>();
+/**
+ * The relay read in flight for a chat.
+ *
+ * Opening a chat asks for the same thing from several places at once: the session
+ * wants the peer's key, and every row on the page wants the sender's device and
+ * then the session. Unshared, a page of fifty messages is fifty-one identical
+ * requests in the same tick. Shared, it is one — whoever asks first makes the
+ * read and everybody else waits on it.
+ */
+const relayReads = new Map<string, Promise<SecretKeyRelay | null>>();
+
+function readRelayShared(chatId: string): Promise<SecretKeyRelay | null> {
+  let read = relayReads.get(chatId);
+  if (!read) {
+    read = fetchSecretKeyRelay(chatId)
+      .catch(() => null)
+      .then((relay) => {
+        // The rows asked for a device and the session is about to ask for the
+        // peer's key; it is the same answer, so it is kept for both. Without this
+        // the page's one shared read is followed at once by a second one.
+        if (relay?.peerPublicKey && !peerPubCache.has(chatId)) {
+          peerPubCache.set(chatId, relay.peerPublicKey);
+          peerKeyMissAt.delete(chatId);
+        }
+        return relay;
+      })
+      .finally(() => {
+        relayReads.delete(chatId);
+      });
+    relayReads.set(chatId, read);
+  }
+  return read;
+}
+/**
+ * When a device id was last looked for and not found. A page of fifty messages
+ * naming a device the relay does not list costs one request, not fifty, and a
+ * device that publishes a moment later is found on the next poll.
+ */
+const deviceMissAt = new Map<string, number>();
+const DEVICE_MISS_TTL_MS = 5_000;
+
+/**
+ * The public key of one of the peer's devices, reading the relay if this device
+ * has not heard of it.
+ *
+ * This used to be a bare lookup in `peerDevicesCache`, and that cache is only
+ * filled by a relay read somebody else happens to have made. Opening a chat
+ * starts two things at once — the page of messages and the session — and on a
+ * fast server the messages land first: every one of them was "from a device with
+ * no known key", failed to open, and was put on screen as the raw envelope.
+ * Decrypting must not depend on who wins that race, so the lookup does its own
+ * asking — through the shared read above, so a page of rows costs one request.
+ */
+async function peerDevicePub(chatId: string, deviceId: string): Promise<string | null> {
+  const known = peerDevicesCache.get(chatId)?.get(deviceId);
+  if (known) return known;
+  const missKey = `${chatId}:${deviceId}`;
+  const missedAt = deviceMissAt.get(missKey);
+  if (missedAt !== undefined && Date.now() - missedAt < DEVICE_MISS_TTL_MS) return null;
+  await readRelayShared(chatId);
+  const found = peerDevicesCache.get(chatId)?.get(deviceId) ?? null;
+  if (found) {
+    deviceMissAt.delete(missKey);
+  } else {
+    // Bounded: a peer chooses the ids in its envelopes, and this must not grow
+    // for as long as somebody keeps inventing them.
+    if (deviceMissAt.size > 500) deviceMissAt.clear();
+    deviceMissAt.set(missKey, Date.now());
+  }
+  return found;
+}
 
 /**
  * The raw X25519 shared secret, cached per (chat, peer key).
@@ -370,12 +558,18 @@ export async function establishSecretSession(chatId: string): Promise<"ready" | 
   if (!pair.published) {
     await publishSecretKey(chatId).catch(() => {});
   }
-  let peerPub = peerPubCache.get(chatId);
-  if (peerPub === undefined) {
-    peerPub = await fetchPeerPublicKey(chatId).catch(() => null);
+  let peerPub = peerPubCache.get(chatId) ?? null;
+  if (!peerPub) {
+    const missedAt = peerKeyMissAt.get(chatId);
+    if (missedAt !== undefined && Date.now() - missedAt < PEER_KEY_MISS_TTL_MS) return "waiting";
+    peerPub = (await readRelayShared(chatId))?.peerPublicKey ?? null;
+    if (!peerPub) {
+      peerKeyMissAt.set(chatId, Date.now());
+      return "waiting";
+    }
+    peerKeyMissAt.delete(chatId);
     peerPubCache.set(chatId, peerPub);
   }
-  if (!peerPub) return "waiting";
   await deriveAesKey(chatId, pair, peerPub);
   return "ready";
 }
@@ -383,6 +577,7 @@ export async function establishSecretSession(chatId: string): Promise<"ready" | 
 /** Invalidate the cached peer key/session so the next use re-fetches (used after a chat list refresh). */
 export function invalidateSecretSession(chatId: string): void {
   peerPubCache.delete(chatId);
+  peerKeyMissAt.delete(chatId);
 }
 
 /**
@@ -408,21 +603,44 @@ async function sessionKey(chatId: string): Promise<CryptoKey | null> {
  * the file it belongs to, say — cannot both take the same key. The key itself is
  * never stored: once the item is sealed, its chain position is gone for good.
  */
+// All ratchet records share one localStorage document. Serialize the whole
+// read/derive/write operation, including between chats, so a later write cannot
+// overwrite a concurrently advanced record. Web Locks coordinate tabs of the
+// same browser profile; the promise queue also protects non-browser harnesses.
+const RATCHET_LOCK = "matchat.secretRatchet.lock.v1";
+let ratchetTail: Promise<void> = Promise.resolve();
+function withRatchetLock<T>(task: () => Promise<T>): Promise<T> {
+  const run = ratchetTail.then(() => {
+    const locks = (globalThis.navigator as (Navigator & { locks?: LockManager }) | undefined)?.locks;
+    if (locks && typeof locks.request === "function") return locks.request(RATCHET_LOCK, task) as Promise<T>;
+    if (typeof window !== "undefined") throw new Error("Secret chats require a browser with Web Locks support. Update your browser and use a secure HTTPS connection.");
+    return task();
+  });
+  ratchetTail = run.then(() => {}, () => {});
+  return run;
+}
+
 async function claimSendKey(
   chatId: string,
   peerPub?: string
 ): Promise<{ key: CryptoKey; epoch: string; n: number } | null> {
-  const ctx = await sessionContext(chatId, peerPub);
-  if (!ctx) return null;
-  const rec = ratchetRecord(chatId, ctx.myPub, ctx.peerPub);
-  const chains = chainIdFor(ctx.myPub, ctx.peerPub);
-  const n = rec.counter;
-  const walked = await chainKeyAt(ctx.bits, chains.send, rec.epoch, rec.send ? [rec.send] : [], n);
-  if (!walked) return null;
-  rec.counter = n + 1;
-  rec.send = { i: n, ck: bufToB64(walked.ck) };
-  persistRatchet(chatId, rec);
-  return { key: await messageKeyFrom(walked.ck), epoch: rec.epoch, n };
+  return withRatchetLock(async () => {
+    // Resolve the local identity inside the same lock as restore. Otherwise a
+    // send waiting behind a restore can write a claim for the previous keyring.
+    const ctx = await sessionContext(chatId, peerPub);
+    if (!ctx) return null;
+    const rec = ratchetRecord(chatId, ctx.myPub, ctx.peerPub);
+    const chains = chainIdFor(ctx.myPub, ctx.peerPub);
+    const n = rec.counter;
+    const walked = await chainKeyAt(ctx.bits, chains.send, rec.epoch, rec.send ? [rec.send] : [], n);
+    if (!walked) return null;
+    rec.counter = n + 1;
+    rec.send = { i: n, ck: bufToB64(walked.ck) };
+    // Never emit ciphertext if the claim could not be durably recorded. A
+    // subsequent send would otherwise reuse the same position and message key.
+    persistRatchet(chatId, rec, true);
+    return { key: await messageKeyFrom(walked.ck), epoch: rec.epoch, n };
+  });
 }
 
 /**
@@ -463,6 +681,31 @@ export async function encryptSecretText(
 }
 
 /**
+ * Seal a message again after the server refused it for missing a device.
+ *
+ * The list of the other person's devices is read once and then trusted for as
+ * long as the page lives, which is fine until they open the chat somewhere new.
+ * The server holds the current list and refuses an envelope that leaves a device
+ * out (`secret_devices_changed`); this is the other half — forget what this
+ * device believed, read the relay, and seal for what is actually there.
+ *
+ * Refreshing the peer key also affects subsequent file encryption. It cannot
+ * re-encrypt an attachment already uploaded with the old session key; file
+ * delivery across device changes remains a separate limitation.
+ */
+export async function resealSecretText(chatId: string, plaintext: string): Promise<string> {
+  // Forgetting the peer key is what makes establishSecretSession read the relay
+  // again, and that read replaces the device list. The list itself is left in
+  // place until then: if the read fails there is still something to fall back on
+  // the next time, rather than a chat that has forgotten everybody.
+  invalidateSecretSession(chatId);
+  if ((await establishSecretSession(chatId)) !== "ready") {
+    throw new Error("Couldn't re-check the other person's devices. Check your connection and send again.");
+  }
+  return encryptSecretText(chatId, plaintext);
+}
+
+/**
  * The 1:1 path: one copy per device the other person has.
  *
  * Exported separately because group-key distribution uses it directly — routing
@@ -473,6 +716,15 @@ export async function encryptPairwiseSecretText(
   chatId: string,
   plaintext: string
 ): Promise<string> {
+  // The device list is filled by the relay read that establishing the session
+  // makes, so the session comes first. Looked at the other way round, a first
+  // send in a chat nobody had opened on this page found no list, fell through to
+  // the single-copy envelope below, and went out sealed for ONE of the other
+  // person's devices — a downgrade no check can see, because a single-copy
+  // envelope has no device list to be held to.
+  if ((await establishSecretSession(chatId)) !== "ready") {
+    throw new Error("The other person has not shared a key yet");
+  }
   const roster = peerDevicesCache.get(chatId);
   const body = enc.encode(plaintext);
 
@@ -486,17 +738,16 @@ export async function encryptPairwiseSecretText(
    * per-device identities exist to prevent.
    *
    * Devices are claimed in a stable order (sorted by id) so the ratchet
-   * positions are reproducible if a send is retried, and a device that cannot be
-   * claimed is skipped rather than failing the whole message — a half-published
-   * device should cost that device the message, not the sender their send.
+   * positions are claimed in a stable order. If a device cannot be claimed,
+   * fail the send instead of creating a message that device cannot read.
    */
   if (roster && roster.size > 0) {
     const per: Record<string, { e: string; n: number; iv: string; ct: string }> = {};
     for (const deviceId of [...roster.keys()].sort()) {
       const peerPub = roster.get(deviceId);
-      if (!peerPub) continue;
+      if (!peerPub) throw new Error("A recipient device has no encryption key. Reopen the chat and try again.");
       const claimed = await claimSendKey(chatId, peerPub);
-      if (!claimed) continue;
+      if (!claimed) throw new Error("Could not encrypt for every recipient device. Reopen the chat and try again.");
       const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
       const ct = await globalThis.crypto.subtle.encrypt(
         { name: "AES-GCM", iv, additionalData: enc.encode(chatId) },
@@ -551,9 +802,7 @@ async function messageKeyFor(
    * device published last and get the wrong key — which fails closed, but for the
    * wrong reason and on every message from their other devices.
    */
-  const senderPub = senderDeviceId
-    ? peerDevicesCache.get(chatId)?.get(senderDeviceId) ?? null
-    : null;
+  const senderPub = senderDeviceId ? await peerDevicePub(chatId, senderDeviceId) : null;
   if (senderDeviceId && !senderPub) return null;
 
   const ctx = await sessionContext(chatId, senderPub ?? undefined);
@@ -590,33 +839,150 @@ async function chainKeyForReceive(
   epoch: string,
   n: number
 ): Promise<CryptoKey | null> {
-  const rec = ratchetRecord(chatId, ctx.myPub, ctx.peerPub);
   const chains = chainIdFor(ctx.myPub, ctx.peerPub);
-  const cacheKey = `${chatId}:${chains.recv}:${epoch}:${n}`;
+  const cacheKey = `${chatId}:${ctx.myPub}:${ctx.peerPub}:${chains.recv}:${epoch}:${n}`;
   const cached = messageKeyCache.get(cacheKey);
   if (cached) return cached;
 
-  const walked = await chainKeyAt(ctx.bits, chains.recv, epoch, rec.recv[epoch] ?? [], n);
-  if (!walked) return null;
-  rec.recv[epoch] = walked.checkpoints;
-  persistRatchet(chatId, rec);
+  return withRatchetLock(async () => {
+    const existing = messageKeyCache.get(cacheKey);
+    if (existing) return existing;
+    const rec = ratchetRecord(chatId, ctx.myPub, ctx.peerPub);
+    const walked = await chainKeyAt(ctx.bits, chains.recv, epoch, rec.recv[epoch] ?? [], n);
+    if (!walked) return null;
+    rec.recv[epoch] = walked.checkpoints;
+    persistRatchet(chatId, rec);
 
-  const key = await messageKeyFrom(walked.ck);
+    const key = await messageKeyFrom(walked.ck);
+    messageKeyCache.set(cacheKey, key);
+    if (messageKeyCache.size > MESSAGE_KEY_CACHE_LIMIT) {
+      const oldest = messageKeyCache.keys().next().value;
+      if (oldest) messageKeyCache.delete(oldest);
+    }
+    return key;
+  });
+}
+
+/** Where each of this device's own send chains has been walked to, in memory only. */
+const ownSendCheckpoints = new Map<string, ChainCheckpoint[]>();
+/** One walk per chain at a time, so a page of rows steps along it instead of restarting. */
+const ownSendWalks = new Map<string, Promise<void>>();
+const OWN_SEND_CHAINS_LIMIT = 200;
+
+/**
+ * The key this device sealed one of ITS OWN messages with.
+ *
+ * A message is sealed once per device the other person has, and never for the
+ * device that wrote it. The sender therefore has no copy addressed to it — and
+ * until this existed it could not read its own messages at all: the words were
+ * on screen for as long as the optimistic row lasted, and the moment the server's
+ * row replaced it (or the page was reloaded) the bubble turned into the raw
+ * envelope. Nothing was lost on the wire; the sender had simply never been given
+ * a way back in.
+ *
+ * The way back is the one the recipient uses, pointed at the other chain. Both
+ * chains start from the session secret, which this device holds for as long as it
+ * holds its key pair, and the envelope names the epoch and the position. So the
+ * key for a copy sealed for one of their devices is derivable here from
+ * (my key pair, that device's public key, epoch, position) — exactly what
+ * `claimSendKey` computed when the message was written.
+ *
+ * Nothing extra is written to storage for this: the walk is redone from the
+ * session secret after a reload, and its checkpoints live in memory. It does make
+ * one thing plain that the ratchet's own notes now say outright — dropping a
+ * chain key never put a sent message out of this device's reach, because the
+ * secret that seeds the chain is kept.
+ */
+async function ownSendKey(
+  chatId: string,
+  peerPub: string,
+  epoch: string,
+  n: number
+): Promise<CryptoKey | null> {
+  if (!Number.isInteger(n) || n < 0) return null;
+  const ctx = await sessionContext(chatId, peerPub);
+  if (!ctx) return null;
+  const chain = `${chatId}:${ctx.myPub}:${ctx.peerPub}:${epoch}`;
+  const cacheKey = `${chain}:sent:${n}`;
+  const cached = messageKeyCache.get(cacheKey);
+  if (cached) return cached;
+
+  const chains = chainIdFor(ctx.myPub, ctx.peerPub);
+  const turn = (ownSendWalks.get(chain) ?? Promise.resolve()).then(async () => {
+    const walked = await chainKeyAt(ctx.bits, chains.send, epoch, ownSendCheckpoints.get(chain) ?? [], n);
+    if (!walked) return null;
+    if (!ownSendCheckpoints.has(chain) && ownSendCheckpoints.size >= OWN_SEND_CHAINS_LIMIT) {
+      const oldest = ownSendCheckpoints.keys().next().value;
+      if (oldest) ownSendCheckpoints.delete(oldest);
+    }
+    ownSendCheckpoints.set(chain, walked.checkpoints);
+    return messageKeyFrom(walked.ck);
+  });
+  const settled = turn.then(
+    () => {},
+    () => {}
+  );
+  ownSendWalks.set(chain, settled);
+  void settled.then(() => {
+    if (ownSendWalks.get(chain) === settled) ownSendWalks.delete(chain);
+  });
+
+  const key = await turn.catch(() => null);
+  if (!key) return null;
   messageKeyCache.set(cacheKey, key);
   if (messageKeyCache.size > MESSAGE_KEY_CACHE_LIMIT) {
-    // Oldest first: a chat re-rendering its newest page is the common case, and
-    // a dropped key is only ever re-derived from a checkpoint.
     const oldest = messageKeyCache.keys().next().value;
     if (oldest) messageKeyCache.delete(oldest);
   }
   return key;
 }
 
+/** AES-GCM open against this chat, or null when it does not authenticate. */
+async function openSealed(chatId: string, key: CryptoKey, iv: string, ct: string): Promise<string | null> {
+  try {
+    return dec.decode(
+      await globalThis.crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: b64ToBuf(iv), additionalData: enc.encode(chatId) },
+        key,
+        b64ToBuf(ct)
+      )
+    );
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Decrypt one envelope. Returns null when the key is not available yet (the
- * peer has not published theirs) or the ciphertext does not authenticate —
- * both render as a locked placeholder, because a failed authentication is
- * indistinguishable from "not for me" and must not be retried loudly.
+ * Open a v3 envelope this device wrote, through any one of the copies it made.
+ *
+ * Every copy holds the same words, so the first that opens is the answer. A copy
+ * can fail to open for honest reasons — that device of theirs has re-keyed since,
+ * or is no longer listed — which is why the others are tried rather than the
+ * first one trusted.
+ */
+async function openOwnEnvelope(
+  chatId: string,
+  per: Record<string, { e: string; n: number; iv: string; ct: string }>
+): Promise<string | null> {
+  for (const deviceId of Object.keys(per).sort()) {
+    const copy = per[deviceId];
+    const peerPub = await peerDevicePub(chatId, deviceId);
+    if (!peerPub) continue;
+    const key = await ownSendKey(chatId, peerPub, copy.e, copy.n);
+    if (!key) continue;
+    const plain = await openSealed(chatId, key, copy.iv, copy.ct);
+    if (plain != null) return plain;
+  }
+  return null;
+}
+
+/**
+ * Decrypt one envelope. Returns null when the key is not available (the peer
+ * has not published theirs, or this device no longer holds the pair the message
+ * was sealed for) or the ciphertext does not authenticate. Both are shown as a
+ * locked placeholder — see `secretLocked` on the row — because a failed
+ * authentication is indistinguishable from "not for me" and must not be retried
+ * loudly.
  */
 export async function decryptSecretContent(chatId: string, content: string): Promise<string | null> {
   // A group message is a different shape (`gv`, not `v`) and a different key, so
@@ -639,7 +1005,12 @@ export async function decryptSecretContent(chatId: string, content: string): Pro
   let senderDeviceId: string | undefined;
   if (envelope.v === 3) {
     const mine = envelope.per[thisDeviceId()];
-    if (!mine) return null;
+    if (!mine) {
+      // No copy for this device. If this device is the one that WROTE it, that
+      // is expected — a message is never sealed for its own author — and it is
+      // read back through the copies it made for the other side.
+      return envelope.d === thisDeviceId() ? openOwnEnvelope(chatId, envelope.per) : null;
+    }
     iv = mine.iv;
     ct = mine.ct;
     entry = { e: mine.e, n: mine.n };
@@ -650,23 +1021,33 @@ export async function decryptSecretContent(chatId: string, content: string): Pro
   }
 
   const key = await messageKeyFor(chatId, envelope, entry, senderDeviceId);
-  if (!key) return null;
-  try {
-    return dec.decode(
-      await globalThis.crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: b64ToBuf(iv), additionalData: enc.encode(chatId) },
-        key,
-        b64ToBuf(ct)
-      )
-    );
-  } catch {
-    return null;
+  const plain = key ? await openSealed(chatId, key, iv, ct) : null;
+  if (plain != null) return plain;
+
+  /*
+   * A v2 envelope does not say who wrote it, so "it did not open on the receive
+   * chain" has two readings: it is not for this device, or this device sent it.
+   * The second is answered the same way as above — on the send chain, with the
+   * chat's one peer key, which is all a chat from before devices ever had.
+   */
+  if (envelope.v === 2 && typeof envelope.e === "string" && typeof envelope.n === "number") {
+    const peerPub = peerPubCache.get(chatId);
+    const own = peerPub ? await ownSendKey(chatId, peerPub, envelope.e, envelope.n) : null;
+    return own ? openSealed(chatId, own, iv, ct) : null;
   }
+  return null;
 }
 
 export interface SecretMessageRowLike {
   content: string | null;
-  replyTo?: { content?: string | null } | null;
+  replyTo?: { content?: string | null; secretLocked?: boolean } | null;
+  /**
+   * Set when the row is an envelope this device could not open. The content is
+   * blanked at the same time: an envelope is a wall of base64 that means nothing
+   * to a person, and every renderer that prints `content` — the bubble, a quote,
+   * the pinned banner, "copy text" — would otherwise print it.
+   */
+  secretLocked?: boolean;
   /**
    * Set when the row turned out to be a group key rather than something a person
    * wrote. The key is absorbed on the way through, and the row carries this so the
@@ -698,11 +1079,20 @@ function looksEncrypted(content: string): boolean {
 }
 
 export async function decryptSecretRow<T extends SecretMessageRowLike>(chatId: string, row: T): Promise<T> {
-  if (!row || row.content == null) return row;
-  if (!looksEncrypted(row.content)) return row;
-  const plain = await decryptSecretContent(chatId, row.content);
+  if (!row) return row;
+  const bodyEncrypted = row.content != null && looksEncrypted(row.content);
+  const replyEncrypted = row.replyTo?.content != null && looksEncrypted(row.replyTo.content);
+  if (!bodyEncrypted && !replyEncrypted) return row;
+  const plain = bodyEncrypted ? await decryptSecretContent(chatId, row.content!) : null;
   const next: T = { ...row };
-  if (plain != null) next.content = plain;
+  if (bodyEncrypted) {
+    if (plain != null) {
+      next.content = plain;
+    } else {
+      next.content = null;
+      next.secretLocked = true;
+    }
+  }
 
   /*
    * A group key arrives as an ordinary secret message, so this is the only place
@@ -729,7 +1119,10 @@ export async function decryptSecretRow<T extends SecretMessageRowLike>(chatId: s
   }
   if (row.replyTo && row.replyTo.content != null && looksEncrypted(row.replyTo.content)) {
     const replyPlain = await decryptSecretContent(chatId, row.replyTo.content);
-    if (replyPlain != null) next.replyTo = { ...row.replyTo, content: replyPlain };
+    next.replyTo =
+      replyPlain != null
+        ? { ...row.replyTo, content: replyPlain }
+        : { ...row.replyTo, content: null, secretLocked: true };
   }
   return next;
 }
@@ -966,7 +1359,7 @@ export function untrustSecretIdentity(chatId: string, peerDeviceId?: string | nu
   storage()?.setItem(VERIFY_KEY, JSON.stringify(all));
 }
 
-// ── Forward secrecy: a symmetric ratchet over the session key ────────────────
+// ── Symmetric ratchet over the static session key ────────────────────────────
 /**
  * Why this is here.
  *
@@ -974,8 +1367,8 @@ export function untrustSecretIdentity(chatId: string, peerDeviceId?: string | nu
  * over once — an old backup, a debug log, one coerced unlock — and every message
  * ever sent in the chat reads out, past and future. A ratchet makes the damage
  * finite: each message gets its own key, derived from the one before it, and the
- * key behind a sent message is dropped on the spot. Reading the chain today then
- * exposes only what is still ahead of it.
+ * chain key behind a sent message is not kept in the ratchet record. A message key
+ * or a chain key that leaks then exposes only what is still ahead of it.
  *
  * The scheme is a symmetric ratchet — one HKDF chain per direction, split into
  * windows so a position far ahead is still cheap to reach (see chainKeyAt):
@@ -993,13 +1386,19 @@ export function untrustSecretIdentity(chatId: string, peerDeviceId?: string | nu
  *
  * Its limits, stated rather than implied:
  *
+ *   • It protects against a leaked KEY, not a leaked DEVICE. Every chain starts
+ *     from the session secret, the session secret comes from the private key in
+ *     this device's keyring, and the keyring is kept for the life of the chat —
+ *     it has to be, or a reload could not open the history again. Whoever copies
+ *     the keyring can re-derive every key on both chains, past ones included.
+ *     This device does exactly that, legitimately, to show its owner the
+ *     messages it sent: see ownSendKey.
  *   • This is NOT the Signal double ratchet. There are no asymmetric steps, so
  *     the chain does not heal after a compromise — whoever holds the current
  *     chain key can still follow it forward. What is lost is the past.
- *   • Attachments are still sealed with the long-lived session key: a fresh
- *     random nonce each, but one key for the life of the chat. Putting files on
- *     the chain means carrying the ratchet position in the stored marker too —
- *     see lib/secret-attachment.ts.
+ *   • Current attachments use per-file keys and pairwise ratchet wraps; older
+ *     markers can still use legacy keys. Device removal or key rotation may make
+ *     older files unreadable — see lib/secret-attachment.ts.
  *   • The receive side only walks forward. Window starts are recorded in local
  *     storage as they are passed, so a reload, an out-of-order delivery or a
  *     long absence costs a few dozen derivations rather than one per message.
@@ -1090,51 +1489,41 @@ function writeRatchetStore(all: Record<string, RatchetRecord>): void {
   try {
     storage()?.setItem(RATCHET_STORAGE_KEY, JSON.stringify(all));
   } catch {
-    // Storage that will not hold the ratchet means this device restarts its
-    // chain from zero every load. That is still sealed, just not ratcheted.
+    // Receive checkpoints are an optimization; they can be recomputed. Send
+    // claims use the required write path and must never ignore this failure.
   }
 }
 
-/**
- * This device's ratchet position for a chat.
- *
- * A record whose public key does not match the keyring belongs to a previous key
- * pair and is discarded: continuing that chain would hand the peer a counter it
- * already saw under a different session secret — precisely the reuse this module
- * exists to prevent.
- */
+/** One independent record per chat and pair of public keys. Null separators
+ * cannot occur in UUID chat ids or base64 keys. Older stores used the chat id
+ * alone; a matching legacy record is migrated on the next persisted write. */
+function ratchetStoreKey(chatId: string, myPub: string, peerPub: string): string {
+  return `${chatId}\u0000${myPub}\u0000${peerPub}`;
+}
+
 function ratchetRecord(chatId: string, myPub: string, peerPub: string): RatchetRecord {
   const all = readRatchetStore();
-  const rec = all[chatId];
+  const rec = all[ratchetStoreKey(chatId, myPub, peerPub)] ?? all[chatId];
   if (
-    rec &&
-    rec.pub === myPub &&
-    rec.peerPub === peerPub &&
-    typeof rec.epoch === "string" &&
-    Number.isInteger(rec.counter) &&
-    rec.counter >= 0 &&
-    typeof rec.recv === "object" &&
-    rec.recv !== null
-  ) {
-    return rec;
-  }
-  const fresh: RatchetRecord = {
-    pub: myPub,
-    peerPub,
-    epoch: randomEpoch(),
-    counter: 0,
-    send: null,
-    recv: {},
-  };
-  all[chatId] = fresh;
-  writeRatchetStore(all);
-  return fresh;
+    rec && rec.pub === myPub && rec.peerPub === peerPub &&
+    typeof rec.epoch === "string" && Number.isInteger(rec.counter) && rec.counter >= 0 &&
+    typeof rec.recv === "object" && rec.recv !== null
+  ) return rec;
+  return { pub: myPub, peerPub, epoch: randomEpoch(), counter: 0, send: null, recv: {} };
 }
 
-function persistRatchet(chatId: string, rec: RatchetRecord): void {
+function persistRatchet(chatId: string, rec: RatchetRecord, required = false): void {
   const all = readRatchetStore();
-  all[chatId] = rec;
-  writeRatchetStore(all);
+  const legacy = all[chatId];
+  if (legacy?.pub === rec.pub && legacy.peerPub === rec.peerPub) delete all[chatId];
+  all[ratchetStoreKey(chatId, rec.pub, rec.peerPub)] = rec;
+  if (required) {
+    const store = storage();
+    if (!store) throw new Error("Secret chat storage is unavailable");
+    store.setItem(RATCHET_STORAGE_KEY, JSON.stringify(all));
+  } else {
+    writeRatchetStore(all);
+  }
 }
 
 function b64Bytes(value: string): Uint8Array {
@@ -1156,8 +1545,8 @@ function b64Bytes(value: string): Uint8Array {
  * one derivation per window rather than per message — and every window start
  * passed on the way is recorded, so the jump is paid once.
  *
- * Both levels are one-way, so the forward secrecy is unchanged: a key that has
- * been passed cannot be recovered from anything this device keeps.
+ * The chains are one-way, but this is not forward secrecy against device
+ * compromise: the retained X25519 identity can rederive past chain keys.
  *
  * (The v2 envelope's derivation was refined this way before it shipped anywhere:
  * a flat chain was already written here, and a device that had been away for
@@ -1247,22 +1636,8 @@ function chainIdFor(myPub: string, peerPub: string): { send: string; recv: strin
   return myPub < peerPub ? { send: "lo", recv: "hi" } : { send: "hi", recv: "lo" };
 }
 
-/**
- * Everything a restore needs to pick this device's secret chats back up: the
- * keyring and the ratchet state, as stored.
- *
- * The two have to travel together and the reason is not obvious from either on
- * its own. Message keys come from a chain whose position is stored next to the
- * keys; restoring the keys without the position starts the counter at zero under
- * an epoch the other side has already seen, which reuses message keys — the exact
- * failure the ratchet exists to prevent. So a caller that takes one without the
- * other is a bug, and the shape here makes that hard to do by accident.
- *
- * What is deliberately absent is the record of which safety numbers this device
- * verified. That is a claim about a comparison a person made on a screen they
- * were looking at, and it does not survive a move to a device that never showed
- * it. A restored device starts unverified and asks again.
- */
+/** Export the keyring and receive checkpoints. Never treat a backed-up send
+ * counter as current: the original device may have sent more since the backup. */
 export function exportSecretKeyState(): SecretKeyState {
   const rawKeys = storage()?.getItem(KEYRING_KEY) ?? "{}";
   const rawRatchet = storage()?.getItem(RATCHET_STORAGE_KEY) ?? "{}";
@@ -1278,53 +1653,78 @@ export function exportSecretKeyState(): SecretKeyState {
 }
 
 /**
- * Replace this device's secret-chat key state with a restored copy.
+ * Restore identities and receive checkpoints, but start NEW send epochs. A
+ * backup can be old or restored on more than one device, so resuming its send
+ * counter would reuse keys already claimed by the original or another restore.
+ * Existing ciphertext names its old epoch and remains independently readable.
  *
- * Every derived value in memory is dropped on the way in: the session keys, the
- * raw shared secrets and the message-key cache were all computed from the OLD
- * keys, and keeping them would mean sealing new messages with a key the restored
- * chain knows nothing about.
+ * Serialize with claims/receive writes (and other tabs where Web Locks exist).
+ * Store the re-epoched ratchets first: if writing the keyring fails, no new
+ * identity is paired with a stale send counter. Storage failures propagate.
  */
-export function importSecretKeyState(state: SecretKeyState): void {
-  const store = storage();
-  if (!store) throw new Error("This browser has no storage for the keys");
-  /*
-   * Restored keys are marked unpublished, whatever the backup said.
-   *
-   * The server knows these keys under the device that took the backup. This is a
-   * different device with a different id, and a keyring that still claims
-   * `published` would never re-publish — so the peer would keep addressing the old
-   * device's id and every new message would arrive undecryptable here. Readable
-   * history and a chat that has silently stopped working is the worst shape this
-   * bug could take, because nothing errors.
-   *
-   * The next publish registers these keys under this device's own id, which is also
-   * the honest outcome: a restored device is a new device, and the verify screen
-   * already says identities have to be checked again.
-   */
-  const restored: Record<string, unknown> = {};
-  for (const [chatId, entry] of Object.entries((state.keys ?? {}) as Record<string, unknown>)) {
-    restored[chatId] =
-      entry && typeof entry === "object" ? { ...(entry as object), published: false } : entry;
-  }
-  store.setItem(KEYRING_KEY, JSON.stringify(restored));
-  store.setItem(RATCHET_STORAGE_KEY, JSON.stringify(state.ratchet ?? {}));
-  aesKeyCache.clear();
-  bitsCache.clear();
-  peerPubCache.clear();
-  messageKeyCache.clear();
+export async function importSecretKeyState(state: SecretKeyState): Promise<void> {
+  await withRatchetLock(() => withKeyringLock(async () => {
+    const store = storage();
+    if (!store) throw new Error("This browser has no storage for the keys");
+    const restored: Record<string, unknown> = {};
+    for (const [chatId, entry] of Object.entries((state.keys ?? {}) as Record<string, unknown>)) {
+      restored[chatId] =
+        entry && typeof entry === "object" ? { ...(entry as object), published: false } : entry;
+    }
+    const ratchets: Record<string, unknown> = {};
+    for (const [id, entry] of Object.entries(state.ratchet ?? {})) {
+      if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        ratchets[id] = { ...entry, epoch: randomEpoch(), counter: 0, send: null };
+      }
+    }
+    // Verification is a claim made on this device about its previous keyring;
+    // it cannot safely carry over when that keyring is replaced.
+    store.removeItem(VERIFY_KEY);
+    store.setItem(RATCHET_STORAGE_KEY, JSON.stringify(ratchets));
+    store.setItem(KEYRING_KEY, JSON.stringify(restored));
+    aesKeyCache.clear();
+    bitsCache.clear();
+    peerPubCache.clear();
+    peerKeyMissAt.clear();
+    peerDevicesCache.clear();
+    deviceMissAt.clear();
+    messageKeyCache.clear();
+    ownSendCheckpoints.clear();
+  }));
 }
 
-/** Forget a chat's ratchet state: a new peer key, a logout, or a test. */
-export function invalidateSecretRatchet(chatId: string): void {
-  const all = readRatchetStore();
-  if (chatId in all) {
-    delete all[chatId];
-    writeRatchetStore(all);
-  }
-  for (const key of [...messageKeyCache.keys()]) {
-    if (key.startsWith(`${chatId}:`)) messageKeyCache.delete(key);
-  }
+/** Forget a chat's ratchet state, coordinating with active ratchet operations. */
+export async function invalidateSecretRatchet(chatId: string): Promise<void> {
+  await withRatchetLock(async () => {
+    const all = readRatchetStore();
+    let changed = false;
+    for (const key of Object.keys(all)) {
+      if (key === chatId || key.startsWith(`${chatId}\u0000`)) {
+        delete all[key];
+        changed = true;
+      }
+    }
+    if (changed) writeRatchetStore(all);
+    for (const key of [...messageKeyCache.keys()]) {
+      if (key.startsWith(`${chatId}:`)) messageKeyCache.delete(key);
+    }
+  });
+}
+
+// A backup may be restored in another tab. Cached keys and checkpoints belong
+// to the previous local identity; drop them when the shared keyring changes.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== KEYRING_KEY && event.key !== null) return;
+    aesKeyCache.clear();
+    bitsCache.clear();
+    peerPubCache.clear();
+    peerKeyMissAt.clear();
+    peerDevicesCache.clear();
+    deviceMissAt.clear();
+    messageKeyCache.clear();
+    ownSendCheckpoints.clear();
+  });
 }
 
 // ── Attachments: the bytes, not just the words ───────────────────────────────
@@ -1437,6 +1837,12 @@ export async function encryptSecretFile(
     };
   }
 
+  // Populate the device roster before deciding the attachment format, just as
+  // text sends do. Otherwise the first file sent on a fresh page could fall back
+  // to a single-device key even when the peer has multiple devices.
+  if ((await establishSecretSession(chatId)) !== "ready") {
+    throw new Error("The other person has not shared a key yet");
+  }
   const plaintextBytes = asBytes(bytes);
 
   /*
@@ -1473,9 +1879,9 @@ export async function encryptSecretFile(
     // Sorted by id, so ratchet positions are reproducible if the upload is retried.
     for (const deviceId of [...roster.keys()].sort()) {
       const peerPub = roster.get(deviceId);
-      if (!peerPub) continue;
+      if (!peerPub) throw new Error("A recipient device has no encryption key. Reopen the chat and try again.");
       const claimed = await claimSendKey(chatId, peerPub);
-      if (!claimed) continue;
+      if (!claimed) throw new Error("Could not encrypt the file for every recipient device. Reopen the chat and try again.");
       const wrapIv = globalThis.crypto.getRandomValues(new Uint8Array(12));
       const wrapped = await globalThis.crypto.subtle.encrypt(
         { name: "AES-GCM", iv: wrapIv, additionalData: enc.encode(chatId) },
@@ -1542,49 +1948,46 @@ export async function decryptSecretFile(
   const bytes = asBytes(ciphertext);
   if (bytes.byteLength !== envelope.len) return null;
 
-  // A 1:1 file sealed once per recipient device: find this device's wrapped copy of
-  // the file key and unwrap it with that device's own ratchet position.
+  // A 1:1 file contains a separate wrapped file key for each recipient device.
   if (envelope.v === 4) {
     if (!envelope.k || !envelope.d) return null;
     const mine = thisDeviceId();
-    const entry = envelope.k[mine];
-    if (!entry) return null;
-    try {
-      // The marker names the device that SENT the file, and the chain is per device
-      // pair, so the sender's public key has to be looked up before any key can be
-      // derived — the same lookup the text path does. Passing the device id here
-      // instead would walk whichever device published last and get the wrong key:
-      // fails closed, but for the wrong reason and on every file from their other
-      // devices.
-      const senderPub = peerDevicesCache.get(chatId)?.get(envelope.d) ?? null;
-      if (!senderPub) return null;
-      const ctx = await sessionContext(chatId, senderPub);
-      if (!ctx) return null;
-      const wrapKey = await chainKeyForReceive(chatId, ctx, entry.e, entry.n);
-      if (!wrapKey) return null;
-      const fileKeyBytes = await globalThis.crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: b64ToBuf(entry.iv), additionalData: enc.encode(chatId) },
-        wrapKey,
-        asBytes(b64ToBuf(entry.ct))
-      );
-      const fileKey = await globalThis.crypto.subtle.importKey(
-        "raw",
-        new Uint8Array(fileKeyBytes) as Uint8Array<ArrayBuffer>,
-        { name: "AES-GCM" },
-        false,
-        ["decrypt"]
-      );
-      return new Uint8Array(
-        await globalThis.crypto.subtle.decrypt(
+    const own = envelope.d === mine;
+    const entries = own
+      ? Object.entries(envelope.k).sort(([a], [b]) => a.localeCompare(b))
+      : envelope.k[mine] ? [[mine, envelope.k[mine]] as const] : [];
+    for (const [recipientId, entry] of entries) {
+      try {
+        // The author has no copy addressed to itself. It can re-derive the send
+        // key for a recipient's copy; a recipient uses only its own copy and the
+        // sender's device key. Fetch missing roster entries rather than depending
+        // on an unrelated session request winning a race with the file download.
+        const peerPub = await peerDevicePub(chatId, own ? recipientId : envelope.d);
+        if (!peerPub) continue;
+        const ctx = await sessionContext(chatId, peerPub);
+        if (!ctx) continue;
+        const wrapKey = own
+          ? await ownSendKey(chatId, peerPub, entry.e, entry.n)
+          : await chainKeyForReceive(chatId, ctx, entry.e, entry.n);
+        if (!wrapKey) continue;
+        const fileKeyBytes = await globalThis.crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: b64ToBuf(entry.iv), additionalData: enc.encode(chatId) },
+          wrapKey,
+          asBytes(b64ToBuf(entry.ct))
+        );
+        const fileKey = await globalThis.crypto.subtle.importKey(
+          "raw", fileKeyBytes, { name: "AES-GCM" }, false, ["decrypt"]
+        );
+        return new Uint8Array(await globalThis.crypto.subtle.decrypt(
           { name: "AES-GCM", iv: b64ToBuf(envelope.iv), additionalData: enc.encode(chatId) },
-          fileKey,
-          bytes
-        )
-      );
-    } catch {
-      // Not addressed to this device, or the ciphertext is from another chat.
-      return null;
+          fileKey, bytes
+        ));
+      } catch {
+        // Wrong key, removed device, or corrupt ciphertext. Try another own
+        // copy when there is one; never try someone else's copy as recipient.
+      }
     }
+    return null;
   }
 
   // A group file: unwrap its own key with the group key of the named generation.

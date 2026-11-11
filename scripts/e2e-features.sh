@@ -307,8 +307,13 @@ R=$(call GET "/api/invites/$CCODE" "$OUTSIDER")
 expect_status "…and the same preview route serves a channel invite" "${R%%$'\t'*}" 200 401 403 404
 
 section "Contacts, email, sessions, login history"
+R=$(call POST /api/contacts "$OWNER" "{\"userId\":\"$KENJI_ID\"}")
+expect_status "a manually saved contact exists before the sync-delete request" "${R%%$'\t'*}" 200 201
+CONTACTS_BEFORE=$(callj GET /api/contacts "$OWNER" "" 'JSON.stringify(o.map(x=>x.id).sort())')
 R=$(call DELETE /api/contacts/synced "$OWNER")
-expect_status "DELETE /api/contacts/synced clears the sync marker" "${R%%$'\t'*}" 200 204
+expect_status "DELETE /api/contacts/synced refuses rather than deleting manually saved contacts" "${R%%$'\t'*}" 501
+CONTACTS_AFTER=$(callj GET /api/contacts "$OWNER" "" 'JSON.stringify(o.map(x=>x.id).sort())')
+ck "the saved contacts are unchanged by the refused delete" "$([ -n "$CONTACTS_BEFORE" ] && [ "$CONTACTS_BEFORE" = "$CONTACTS_AFTER" ] && [ "$CONTACTS_BEFORE" != '[]' ] && echo 0 || echo 1)"
 R=$(call GET /api/me/email-verification "$OWNER")
 expect_status "GET /api/me/email-verification reports the state" "${R%%$'\t'*}" 200
 R=$(call POST /api/me/email-verification "$OWNER")
@@ -333,6 +338,53 @@ expect_status "an unknown upload kind is a 400" "${R%%$'\t'*}" 400
 ck "…which names the kind it rejected, so a client bug is findable" "$(printf '%s' "${R#*$'\t'}" | grep -q 'bogus-kind' && echo 0 || echo 1)"
 R=$(call POST /api/uploads/complete "$OWNER" '{"intentId":"not-a-uuid"}')
 expect_status "…and a malformed intent id is a 400, not a 500" "${R%%$'\t'*}" 400
+
+section "Secret chats: a message has to be sealed for every device the other person has"
+# The server cannot read a secret message, but it can read who it is FOR: the device
+# ids are the keys of the envelope. A sender whose list of the other person's devices
+# is out of date would have every message stored and none of them readable on the
+# device now in use — and nothing would fail, which is why this is checked over HTTP.
+#
+# The bytes in these envelopes are not real ciphertext. They do not need to be: the
+# rule under test is about addressing, and the server never opens one.
+SECRET=$(callj POST /api/secret "$OWNER" "{\"userId\":\"$KENJI_ID\"}" 'o.id')
+must_be_set "a secret chat between Demo and Kenji" "$SECRET"
+KEY_A="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+KEY_B="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+KEY_C="CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+DEMO_DEV="e2e-demo-device-$RANDOM"
+PHONE="e2e-kenji-phone-$RANDOM"
+LAPTOP="e2e-kenji-laptop-$RANDOM"
+# envelope <sender device> <recipient device>… — a well-formed v3 envelope.
+envelope() {
+  local from="$1"; shift
+  ENV_FROM="$from" node -e '
+    const copy = { e: "AAAAAAAAAAAAAAAA", n: 0, iv: "AAAAAAAAAAAAAAAA", ct: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" };
+    const per = Object.fromEntries(process.argv.slice(1).map((id) => [id, copy]));
+    process.stdout.write(JSON.stringify(JSON.stringify({ v: 3, d: process.env.ENV_FROM, per })));' "$@"
+}
+R=$(call POST "/api/secret/$SECRET/key" "$OWNER" "{\"publicKey\":\"$KEY_A\",\"deviceId\":\"$DEMO_DEV\"}")
+expect_status "Demo's device publishes its key" "${R%%$'\t'*}" 200
+R=$(call POST "/api/secret/$SECRET/key" "$OUTSIDER" "{\"publicKey\":\"$KEY_B\",\"deviceId\":\"$PHONE\"}")
+expect_status "Kenji's phone publishes its key" "${R%%$'\t'*}" 200
+R=$(call POST /api/messages "$OWNER" "{\"chatId\":\"$SECRET\",\"content\":$(envelope "$DEMO_DEV" "$PHONE")}")
+expect_status "a message sealed for Kenji's one device is accepted" "${R%%$'\t'*}" 200 201
+# Kenji opens the chat on a laptop. Demo's tab has not looked since.
+R=$(call POST "/api/secret/$SECRET/key" "$OUTSIDER" "{\"publicKey\":\"$KEY_C\",\"deviceId\":\"$LAPTOP\"}")
+expect_status "Kenji's laptop publishes its key" "${R%%$'\t'*}" 200
+R=$(call POST /api/messages "$OWNER" "{\"chatId\":\"$SECRET\",\"content\":$(envelope "$DEMO_DEV" "$PHONE")}")
+expect_status "the same addressing is now refused: 409, the list it was built from has moved on" "${R%%$'\t'*}" 409
+ck "…with the code the client acts on (it seals again and resends by itself)" "$(printf '%s' "${R#*$'\t'}" | grep -q '"code":"secret_devices_changed"' && echo 0 || echo 1)"
+STORED=$(curl -s -b "$OWNER" "$BASE/api/messages?chatId=$SECRET" | jget 'o.length')
+ck "…and the refused message was not stored (still 1 row, got $STORED)" "$([ "$STORED" = "1" ] && echo 0 || echo 1)"
+R=$(call POST /api/messages "$OWNER" "{\"chatId\":\"$SECRET\",\"content\":$(envelope "$DEMO_DEV" "$PHONE" "$LAPTOP")}")
+expect_status "sealed for both of Kenji's devices, it is accepted" "${R%%$'\t'*}" 200 201
+# The rule is about the OTHER person's devices. Kenji replying has to cover Demo's one
+# device and nothing else — his own laptop is not a recipient of his own message.
+R=$(call POST /api/messages "$OUTSIDER" "{\"chatId\":\"$SECRET\",\"content\":$(envelope "$PHONE" "$DEMO_DEV")}")
+expect_status "the sender's own other devices are not required" "${R%%$'\t'*}" 200 201
+R=$(call POST /api/messages "$OWNER" "{\"chatId\":\"$SECRET\",\"content\":\"in the clear\"}")
+expect_status "…and plaintext is still a 400, not a 409 — a different mistake, a different answer" "${R%%$'\t'*}" 400
 
 section "The outsider half: same routes, another person's resources"
 for path in "/api/messages/context?chatId=$CHAT&messageId=$MSG&radius=1" "/api/messages?chatId=$CHAT"; do

@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { toast } from "sonner";
 import { Modal } from "@/components/ui/Modal";
@@ -139,7 +140,7 @@ function Body({
   return (
     <div className="flex flex-col gap-1">
       <h2 className="px-1 pb-1 text-[15px] font-semibold text-ink">
-        Challenge {opponentName}
+        <PersianText text={"Challenge"} /> {opponentName}
       </h2>
       <p className="px-1 pb-2 text-[12.5px] text-mist">
         {againstBot
@@ -178,7 +179,7 @@ function Body({
                 </span>
               )}
               {!botKind && picked === kind && challenge.isPending && (
-                <span className="ms-auto text-[12px] text-mist">Sending…</span>
+                <span className="ms-auto text-[12px] text-mist"><PersianText text={"Sending…"} /></span>
               )}
             </button>
             {botKind && modePick === kind && (
@@ -197,7 +198,7 @@ function Body({
                       {BOT_MODE_LABEL[mode]}
                     </span>
                     {picked === kind && challenge.isPending && (
-                      <span className="ms-auto text-[12px] text-mist">Starting…</span>
+                      <span className="ms-auto text-[12px] text-mist"><PersianText text={"Starting…"} /></span>
                     )}
                   </button>
                 ))}
@@ -211,7 +212,7 @@ function Body({
         onClick={onClose}
         className="mt-1 self-end rounded-lg px-2.5 py-1.5 text-[13px] font-semibold text-mist transition-colors hover:bg-black/10"
       >
-        Cancel
+        <PersianText text={"Cancel"} />
       </button>
     </div>
   );

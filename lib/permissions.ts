@@ -23,6 +23,7 @@
  */
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
+import { platformRows, platformWrite } from "@/lib/platform-write-lock";
 import { platformGrants, users } from "@/db/schema";
 import {
   can,
@@ -220,31 +221,43 @@ export async function setPlatformRole(
 
   if (opts.actorId && opts.actorId === target.id) return { ok: false, reason: "no-self-edit" };
 
-  if (!opts.assumeOperator) {
-    if (!opts.actorId) return { ok: false, reason: "forbidden" };
-    if (!can(await getPlatformRole(db, opts.actorId), "platform.grant")) {
-      return { ok: false, reason: "forbidden" };
-    }
-  }
+  if (!opts.assumeOperator && !opts.actorId) return { ok: false, reason: "forbidden" };
 
-  // Never strand the deployment without somebody who can manage roles.
-  if (target.role === "owner" && desired !== "owner") {
-    if ((await countOwners(db)) <= 1) return { ok: false, reason: "last-owner" };
-  }
-
-  if (target.role === desired) return { ok: true, role: desired, changed: false };
-
-  await db.update(users).set({ platformRole: desired }).where(eq(users.id, target.id));
-  await db.insert(platformGrants).values({
-    actorId: opts.actorId,
-    targetId: target.id,
-    targetUsername: target.username,
-    role: desired,
-    action,
-    note: opts.note?.trim().slice(0, 300) || null,
-  });
-
-  return { ok: true, role: desired, changed: true };
+  // Authority, owner count and current role must be read after the shared
+  // platform-write lock is acquired, not from the earlier handle lookup. The
+  // mutation and its audit record commit together on Neon HTTP and PGlite.
+  const result = await platformWrite(db, sql`
+    WITH target_row AS (
+      SELECT id, username, platform_role FROM users WHERE id = ${target.id}::uuid
+    ), decision AS (
+      SELECT CASE
+        WHEN NOT EXISTS (SELECT 1 FROM target_row) THEN 'unknown-target'
+        WHEN NOT ${!!opts.assumeOperator} AND NOT EXISTS (
+          SELECT 1 FROM users WHERE id = ${opts.actorId}::uuid
+            AND account_status = 'active' AND platform_role = 'owner'
+        ) THEN 'forbidden'
+        WHEN (SELECT platform_role FROM target_row) = 'owner' AND ${desired} <> 'owner'
+          AND (SELECT count(*) FROM users WHERE platform_role = 'owner') <= 1 THEN 'last-owner'
+        WHEN (SELECT platform_role FROM target_row) = ${desired} THEN 'unchanged'
+        ELSE 'change'
+      END AS state
+    ), changed AS (
+      UPDATE users SET platform_role = ${desired}, updated_at = now()
+      WHERE id = ${target.id}::uuid AND (SELECT state FROM decision) = 'change'
+      RETURNING id, username
+    ), logged AS (
+      INSERT INTO platform_grants (actor_id, target_id, target_username, role, action, note)
+      SELECT ${opts.actorId}::uuid, id, username, ${desired}, ${action}, ${opts.note?.trim().slice(0, 300) || null}
+      FROM changed RETURNING id
+    )
+    SELECT (SELECT state FROM decision) AS state, (SELECT count(*) FROM logged) AS logged
+  `);
+  const row = platformRows<{ state: string; logged: string | number }>(result)[0];
+  if (!row) return { ok: false, reason: "forbidden" };
+  if (row.state === "unchanged") return { ok: true, role: desired, changed: false };
+  if (row.state === "change" && Number(row.logged) === 1) return { ok: true, role: desired, changed: true };
+  if (row.state === "last-owner" || row.state === "unknown-target") return { ok: false, reason: row.state };
+  return { ok: false, reason: "forbidden" };
 }
 
 /**

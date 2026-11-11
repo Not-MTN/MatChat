@@ -1,4 +1,5 @@
 "use client";
+import { useT as usePersianText } from "@/lib/i18n";
 import React from "react";
 import type { UploadMeta } from "./uploads";
 import { FileBoxIcon, XMini } from "./icons";
@@ -15,10 +16,11 @@ export function DraftAttachmentChips({
   attachments: UploadMeta[];
   onRemove: (index: number) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   if (attachments.length === 0) return null;
 
   return (
-    <div className="mb-1.5 flex flex-wrap gap-1.5" aria-label="Attachments waiting to send">
+    <div className="mb-1.5 flex flex-wrap gap-1.5" aria-label={translateStaticLabel("Attachments waiting to send")}>
       {attachments.map((a, i) => (
         <div
           key={`${a.key || a.url}-${i}`}
@@ -34,7 +36,7 @@ export function DraftAttachmentChips({
           )}
           <span className="max-w-[180px] truncate text-xs font-medium text-ink">{a.filename || a.type}</span>
           <button
-            aria-label="Remove attachment"
+            aria-label={translateStaticLabel("Remove attachment")}
             onClick={() => onRemove(i)}
             className="flex h-6 w-6 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
           >

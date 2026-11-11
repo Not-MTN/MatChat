@@ -74,6 +74,13 @@ export function useMainPaneBack(open: boolean, onClose: () => void): void {
    */
   const selfPop = useRef(false);
 
+  /**
+   * Whether this page is holding the entry for a pane IT opened. Distinct from
+   * "the current entry is flagged", which is also true right after a reload,
+   * when the flag is a leftover from the page before.
+   */
+  const held = useRef(false);
+
   // Mirrored into refs in effects, never during render: the popstate listener
   // is registered once and must still see the current handler without being
   // re-subscribed on every render.
@@ -87,15 +94,47 @@ export function useMainPaneBack(open: boolean, onClose: () => void): void {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (claim && !ownsCurrentEntry()) {
-      window.history.pushState({ ...window.history.state, [FLAG]: true }, "");
-    } else if (!claim && ownsCurrentEntry()) {
+    if (claim) {
+      // Standing on a flagged entry already means there is nothing to push —
+      // see "after a reload" below for how that happens.
+      if (!ownsCurrentEntry()) {
+        window.history.pushState({ ...window.history.state, [FLAG]: true }, "");
+      }
+      held.current = true;
+    } else if (held.current) {
       // Closed from inside the app (the header arrow, "back to chats"): retire
-      // the entry we pushed, so the next system back does not land on a phantom
-      // and eat a press the user meant for something else.
-      selfPop.current = true;
-      window.history.back();
+      // the entry we were holding, so the next system back does not land on a
+      // phantom and eat a press the user meant for something else.
+      held.current = false;
+      if (ownsCurrentEntry()) {
+        selfPop.current = true;
+        window.history.back();
+      }
     }
+    /*
+     * ── After a reload ───────────────────────────────────────────────────────
+     * History state survives a reload and React state does not: reload with a
+     * chat open and the app comes back showing the list, standing on the entry
+     * the pane pushed. Nothing above runs for that case, on purpose — `held` is
+     * false, because THIS page never opened anything.
+     *
+     * It used to be "retired" like any other close, with a `history.back()` as
+     * the page mounted. Two things were wrong with a traversal nobody asked for:
+     *
+     *   • a history traversal cancels whatever navigation is in flight. A link
+     *     or a notification followed in the moment after a reload simply did
+     *     not happen;
+     *   • React's development mode runs mount effects twice, and `back()` is
+     *     asynchronous, so the second run still saw the flagged entry and went
+     *     back a second step — out of the app, to whatever came before it. In
+     *     `next dev` a reload with a chat open could land on /login.
+     *
+     * So the entry is left where it is and reused: the next chat to open finds
+     * the flag already set and pushes nothing, and back closes it as usual. The
+     * cost is one press that does nothing if the person goes back from the list
+     * before opening anything — against a page that navigates by itself, that
+     * is the right way round.
+     */
   }, [claim]);
 
   useEffect(() => {
@@ -144,6 +183,33 @@ const OVERLAY_FLAG = "matchatOverlay";
  */
 const overlayStack: string[] = [];
 
+/** What to do when the PERSON pops an overlay's entry, by overlay. */
+const overlayPopped = new Map<string, () => void>();
+
+/**
+ * Entries of ours that are being retired: `history.back()` has been called and
+ * the `popstate` that answers it has not arrived yet.
+ *
+ * This used to be a flag on each hook, which was enough to stop a sheet hearing
+ * its own pop as a back press — and not enough for the commonest thing two
+ * sheets do, which is hand over. "Settings → Password & sessions" closes one
+ * modal and opens another in the same tap. The first asked for its entry to be
+ * popped; `back()` is asynchronous, so the second pushed its own entry on top
+ * before that happened; the pop then removed the NEW entry, and the second
+ * modal — which had never heard of the first one's flag — took it for the back
+ * button and closed. The screen simply never appeared.
+ *
+ * So the bookkeeping is shared. While a pop of ours is in flight, the popstate
+ * that answers it belongs to nobody, and nothing new is pushed until it lands.
+ */
+let overlayPopsInFlight = 0;
+let lastOverlayPopAt = 0;
+let overlayPushesWaiting: Array<() => void> = [];
+let overlayListening = false;
+
+/** A pop that never comes back must not hold every later sheet hostage. */
+const OVERLAY_POP_GIVE_UP_MS = 1_500;
+
 function topOverlayIs(id: string): boolean {
   return overlayStack[overlayStack.length - 1] === id;
 }
@@ -152,6 +218,46 @@ function currentEntryIs(id: string): boolean {
   if (typeof window === "undefined") return false;
   const state = window.history.state as Record<string, unknown> | null;
   return state?.[OVERLAY_FLAG] === id;
+}
+
+function flushOverlayPushes(): void {
+  const waiting = overlayPushesWaiting;
+  overlayPushesWaiting = [];
+  for (const push of waiting) push();
+}
+
+/** Retire the entry we are standing on, and remember that its popstate is ours. */
+function retireOverlayEntry(): void {
+  overlayPopsInFlight += 1;
+  lastOverlayPopAt = Date.now();
+  window.history.back();
+}
+
+/** Push now — or, if one of our pops is still in flight, as soon as it lands. */
+function pushWhenHistorySettles(push: () => void): void {
+  if (overlayPopsInFlight > 0 && Date.now() - lastOverlayPopAt > OVERLAY_POP_GIVE_UP_MS) {
+    overlayPopsInFlight = 0;
+    flushOverlayPushes();
+  }
+  if (overlayPopsInFlight === 0) push();
+  else overlayPushesWaiting.push(push);
+}
+
+/** One listener for every overlay: a pop is either ours, or the innermost sheet's. */
+function onOverlayPopState(): void {
+  if (overlayPopsInFlight > 0) {
+    overlayPopsInFlight -= 1;
+    if (overlayPopsInFlight === 0) flushOverlayPushes();
+    return;
+  }
+  // The person pressed back. Only the innermost overlay owns the entry the
+  // browser just popped; the rest stay exactly as they are, or one press would
+  // tear the whole stack down.
+  const top = overlayStack.pop();
+  if (top === undefined) return;
+  const closed = overlayPopped.get(top);
+  overlayPopped.delete(top);
+  closed?.();
 }
 
 /**
@@ -170,7 +276,6 @@ export function useOverlayBack(open: boolean, onClose: () => void): void {
   const id = useId();
   const closeRef = useRef(onClose);
   const claimed = useRef(false);
-  const selfPop = useRef(false);
 
   useEffect(() => {
     closeRef.current = onClose;
@@ -178,11 +283,24 @@ export function useOverlayBack(open: boolean, onClose: () => void): void {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    if (!overlayListening) {
+      overlayListening = true;
+      window.addEventListener("popstate", onOverlayPopState);
+    }
 
     if (open && !claimed.current) {
       claimed.current = true;
       overlayStack.push(id);
-      window.history.pushState({ ...window.history.state, [OVERLAY_FLAG]: id }, "");
+      overlayPopped.set(id, () => {
+        claimed.current = false;
+        closeRef.current();
+      });
+      pushWhenHistorySettles(() => {
+        // It may have been closed again while it waited, and a development
+        // double-mount arrives here standing on the entry it already pushed.
+        if (!claimed.current || currentEntryIs(id)) return;
+        window.history.pushState({ ...window.history.state, [OVERLAY_FLAG]: id }, "");
+      });
       return;
     }
 
@@ -191,6 +309,7 @@ export function useOverlayBack(open: boolean, onClose: () => void): void {
       const wasTop = topOverlayIs(id);
       const at = overlayStack.lastIndexOf(id);
       if (at !== -1) overlayStack.splice(at, 1);
+      overlayPopped.delete(id);
       /*
        * Retire our entry only when nothing is stacked above it. history.back()
        * pops whatever is on top, so calling it from underneath another overlay
@@ -198,29 +317,24 @@ export function useOverlayBack(open: boolean, onClose: () => void): void {
        * entry, which costs one dead press and needs a lower sheet closed while
        * an upper one is still open.
        */
-      if (wasTop && currentEntryIs(id)) {
-        selfPop.current = true;
-        window.history.back();
-      }
+      if (wasTop && currentEntryIs(id)) retireOverlayEntry();
     }
   }, [open, id]);
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const onPopState = () => {
-      if (selfPop.current) {
-        selfPop.current = false;
-        return;
-      }
-      // Every open overlay hears the same popstate. Only the innermost one owns
-      // the entry the browser just popped; the rest must stay exactly as they
-      // are, or one back press would tear the whole stack down.
-      if (!topOverlayIs(id)) return;
+  /*
+   * An overlay that is unmounted while open leaves the stack. It used to stay
+   * there for the life of the page — innermost for ever, with nobody listening
+   * for it — so every sheet opened afterwards lost its back button. The history
+   * entry is left alone: unmounting is not a reason to move the page.
+   */
+  useEffect(
+    () => () => {
+      if (!claimed.current) return;
       claimed.current = false;
-      overlayStack.pop();
-      closeRef.current();
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, [id]);
+      const at = overlayStack.lastIndexOf(id);
+      if (at !== -1) overlayStack.splice(at, 1);
+      overlayPopped.delete(id);
+    },
+    [id]
+  );
 }

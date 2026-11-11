@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useMe, useUpdateMe } from "@/lib/chat-queries";
@@ -23,6 +25,7 @@ const LIMITS = {
  * profile card will look.
  */
 export function EditProfileModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const translateStaticLabel = usePersianText();
   const { data: me, isLoading } = useMe();
   const update = useUpdateMe();
 
@@ -30,10 +33,10 @@ export function EditProfileModal({ open, onClose }: { open: boolean; onClose: ()
     <Modal open={open} onClose={onClose} size="sm">
       <div className="flex flex-col overflow-hidden rounded-2xl">
         <div className="flex items-center justify-between border-b border-line/60 px-5 py-3.5">
-          <h2 className="text-[16px] font-bold text-ink">Edit profile</h2>
+          <h2 className="text-[16px] font-bold text-ink"><PersianText text={"Edit profile"} /></h2>
           <button
             onClick={onClose}
-            aria-label="Close"
+            aria-label={translateStaticLabel("Close")}
             className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
           >
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
@@ -41,7 +44,7 @@ export function EditProfileModal({ open, onClose }: { open: boolean; onClose: ()
         </div>
 
         {isLoading || !me ? (
-          <div className="px-6 py-12 text-center text-sm text-fog">Loading your profile…</div>
+          <div className="px-6 py-12 text-center text-sm text-fog"><PersianText text={"Loading your profile…"} /></div>
         ) : (
           <Editor
             key={me.id}
@@ -84,6 +87,8 @@ function Editor({
   saving: boolean;
   error: unknown;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const [displayName, setDisplayName] = useState(me.displayName ?? me.name ?? "");
   const [status, setStatus] = useState(me.status ?? "");
   const [pronouns, setPronouns] = useState(me.pronouns ?? "");
@@ -157,12 +162,12 @@ function Editor({
       </div>
 
       <Field label="Display name">
-        <input value={displayName} onChange={(e) => setDisplayName(e.target.value.slice(0, LIMITS.name))} maxLength={LIMITS.name} placeholder="How people see you" className="mc-input" />
+        <input value={displayName} onChange={(e) => setDisplayName(e.target.value.slice(0, LIMITS.name))} maxLength={LIMITS.name} placeholder={translateStaticLabel("How people see you")} className="mc-input" />
         <Counter n={displayName.length} max={LIMITS.name} />
       </Field>
 
       <Field label="Status">
-        <input value={status} onChange={(e) => setStatus(e.target.value.slice(0, LIMITS.status))} maxLength={LIMITS.status} placeholder="What are you up to? (optional)" className="mc-input" />
+        <input value={status} onChange={(e) => setStatus(e.target.value.slice(0, LIMITS.status))} maxLength={LIMITS.status} placeholder={translateStaticLabel("What are you up to? (optional)")} className="mc-input" />
       </Field>
 
       <div className="grid grid-cols-2 gap-3">
@@ -176,18 +181,18 @@ function Editor({
 
       <Field label="Website">
         <input value={website} onChange={(e) => setWebsite(e.target.value.slice(0, LIMITS.website))} maxLength={LIMITS.website} placeholder="https://yoursite.com" inputMode="url" autoCapitalize="none" className="mc-input" />
-        {websiteWarning && <p className="mt-1 text-xs text-danger">Add https:// so it opens as a link.</p>}
+        {websiteWarning && <p className="mt-1 text-xs text-danger"><PersianText text={"Add https:// so it opens as a link."} /></p>}
       </Field>
 
       <Field label="About">
-        <textarea value={bio} onChange={(e) => setBio(e.target.value.slice(0, LIMITS.bio))} maxLength={LIMITS.bio} rows={3} placeholder="Tell people a little about yourself" className="mc-textarea resize-none" />
+        <textarea value={bio} onChange={(e) => setBio(e.target.value.slice(0, LIMITS.bio))} maxLength={LIMITS.bio} rows={3} placeholder={translateStaticLabel("Tell people a little about yourself")} className="mc-textarea resize-none" />
         <Counter n={bio.length} max={LIMITS.bio} />
       </Field>
 
       <PhotoPicker image={image} onImage={setImage} />
 
       <div className="rounded-xl bg-panel-2 px-3.5 py-3 text-sm">
-        <div className="text-xs text-fog">Username</div>
+        <div className="text-xs text-fog"><PersianText text={"Username"} /></div>
         <div className="text-ink">@{me.username}</div>
       </div>
 
@@ -200,7 +205,7 @@ function Editor({
         disabled={saving || !hasChanges}
         className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-3 text-[15px] font-semibold text-white shadow-md transition-all hover:shadow-lg active:scale-[0.99] disabled:opacity-60"
       >
-        {saving ? "Saving…" : hasChanges ? "Save changes" : "No changes to save"}
+        {saving ? localizedUi("Saving…") : hasChanges ? localizedUi("Save changes") : localizedUi("No changes to save")}
       </button>
     </div>
   );
@@ -215,6 +220,8 @@ function Editor({
  * still available behind a toggle for anyone who already hosts their avatar.
  */
 function PhotoPicker({ image, onImage }: { image: string; onImage: (next: string) => void }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -254,7 +261,7 @@ function PhotoPicker({ image, onImage }: { image: string; onImage: (next: string
 
   return (
     <div>
-      <span className="mb-1.5 block text-xs font-medium text-mist">Profile photo</span>
+      <span className="mb-1.5 block text-xs font-medium text-mist"><PersianText text={"Profile photo"} /></span>
 
       <div
         onDragOver={(e) => {
@@ -275,7 +282,7 @@ function PhotoPicker({ image, onImage }: { image: string; onImage: (next: string
           type="button"
           onClick={() => inputRef.current?.click()}
           disabled={busy}
-          aria-label="Upload a profile photo"
+          aria-label={translateStaticLabel("Upload a profile photo")}
           className="relative shrink-0 rounded-full transition-transform hover:scale-[1.03] active:scale-95 disabled:opacity-70"
         >
           <span className="block rounded-full ring-2 ring-line">
@@ -292,10 +299,10 @@ function PhotoPicker({ image, onImage }: { image: string; onImage: (next: string
 
         <div className="min-w-0 flex-1">
           <div className="text-sm font-medium text-ink">
-            {busy ? `Uploading… ${Math.round(progress * 100)}%` : image ? "Change photo" : "Upload a photo"}
+            {busy ? `Uploading… ${Math.round(progress * 100)}%` : image ? localizedUi("Change photo") : localizedUi("Upload a photo")}
           </div>
           <p className="mt-0.5 text-xs leading-snug text-fog">
-            {busy ? "Shrunk to 512px automatically." : "Tap to choose a file, or drop one here."}
+            {busy ? localizedUi("Shrunk to 512px automatically.") : localizedUi("Tap to choose a file, or drop one here.")}
           </p>
           <div className="mt-1.5 flex items-center gap-3">
             <button
@@ -304,7 +311,7 @@ function PhotoPicker({ image, onImage }: { image: string; onImage: (next: string
               disabled={busy}
               className="rounded-lg bg-accent/15 px-2.5 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/25 disabled:opacity-60"
             >
-              Choose file
+              <PersianText text={"Choose file"} />
             </button>
             {image && !busy ? (
               <button
@@ -312,7 +319,7 @@ function PhotoPicker({ image, onImage }: { image: string; onImage: (next: string
                 onClick={() => onImage("")}
                 className="rounded-lg px-2 py-1 text-xs font-medium text-danger transition-colors hover:bg-danger/10"
               >
-                Remove
+                <PersianText text={"Remove"} />
               </button>
             ) : null}
           </div>
@@ -336,7 +343,7 @@ function PhotoPicker({ image, onImage }: { image: string; onImage: (next: string
         onClick={() => setShowUrl((v) => !v)}
         className="mt-1.5 text-xs text-fog underline-offset-2 transition-colors hover:text-mist hover:underline"
       >
-        {showUrl ? "Hide the link option" : "Use a picture link instead"}
+        {showUrl ? localizedUi("Hide the link option") : localizedUi("Use a picture link instead")}
       </button>
 
       {showUrl && (
@@ -349,7 +356,7 @@ function PhotoPicker({ image, onImage }: { image: string; onImage: (next: string
             className="mc-input"
           />
           {urlValue.trim() && !isImageUrl(urlValue.trim()) && (
-            <p className="mt-1 text-xs text-danger">That doesn&apos;t look like a valid URL.</p>
+            <p className="mt-1 text-xs text-danger"><PersianText text={"That doesn't look like a valid URL."} /></p>
           )}
         </div>
       )}

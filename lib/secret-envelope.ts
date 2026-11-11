@@ -187,3 +187,35 @@ function isBase64(s: string): boolean {
   if (s.length === 0 || s.length % 4 === 1) return false;
   return /^[A-Za-z0-9+/]*={0,2}$/.test(s);
 }
+
+/**
+ * The machine-readable reason a send is refused when it was sealed for an
+ * out-of-date list of the other person's devices. The client matches on this,
+ * seals again for the current list and resends — see `postSend` in
+ * lib/chat-queries.ts.
+ */
+export const SECRET_DEVICES_CHANGED = "secret_devices_changed";
+
+/**
+ * Which of `required` device ids a message has NO copy for.
+ *
+ * Device ids are not secret — they travel in the clear as the keys of `per` —
+ * so this is something the server can check without being able to read a word.
+ * And it is worth checking, because the sender's list of devices is a cache: a
+ * tab that has been open since before the other person moved to a new phone
+ * goes on sealing for the old one, the server stores every message, and the new
+ * phone can open none of them. Nobody is told, because nothing failed.
+ *
+ * Only a version-3 envelope has a device list. Versions 1 and 2 are a single
+ * copy from before devices existed and are reported as missing nothing: there is
+ * no list to hold them to.
+ */
+export function envelopeMissingDevices(
+  content: string | null | undefined,
+  required: readonly string[]
+): string[] {
+  const envelope = parseSecretEnvelope(content);
+  if (!envelope || envelope.v !== 3) return [];
+  const per = envelope.per;
+  return required.filter((id) => !Object.prototype.hasOwnProperty.call(per, id));
+}

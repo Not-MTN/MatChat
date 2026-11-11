@@ -1,4 +1,7 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
+import { Trans } from "@/lib/i18n";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { useOverlayBack } from "@/components/use-back-navigation";
@@ -80,6 +83,7 @@ function useOnline(): boolean {
 }
 
 export function MusicSurface({ onBack }: { onBack: () => void }) {
+  const translateStaticLabel = usePersianText();
   const [tab, setTab] = useState<Tab>("home");
   const [shareTrack, setShareTrack] = useState<MusicTrack | null>(null);
   const [openPlaylistId, setOpenPlaylistId] = useState<string | null>(null);
@@ -157,7 +161,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
             <button
               type="button"
               onClick={onBack}
-              aria-label="Back"
+              aria-label={translateStaticLabel("Back")}
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-all hover:bg-hover hover:text-ink active:scale-95"
             >
               <ArrowBack />
@@ -165,11 +169,11 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
             <div className="flex min-w-0 items-center gap-2">
               <WaveformLogo />
               <span className="truncate text-[15px] font-extrabold tracking-tight text-ink">
-                MatChat <span className="text-accent">Music</span>
+                MatChat <span className="text-accent"><Trans text={"Music"} /></span>
               </span>
             </div>
           </div>
-          <nav className="hidden items-center sm:flex" role="tablist" aria-label="Music sections">
+          <nav className="hidden items-center sm:flex" role="tablist" aria-label={translateStaticLabel("Music sections")}>
             <TabRow tab={tab} onChange={setTab} />
           </nav>
           <div className="ms-auto flex items-center gap-2 sm:ms-0 sm:justify-self-end">
@@ -181,7 +185,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
                 className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-all hover:text-ink active:scale-95"
               >
                 <ShieldGlyph />
-                Team
+                <Trans text={"Team"} />
               </button>
             ) : null}
             {isAdmin ? (
@@ -192,12 +196,12 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
                 className="flex h-8 shrink-0 items-center gap-1 rounded-full bg-accent px-3.5 text-[12px] font-bold text-white shadow-md transition-all hover:scale-105 active:scale-95"
               >
                 <PlusGlyph />
-                Manage
+                <Trans text={"Manage"} />
               </button>
             ) : null}
           </div>
         </div>
-        <nav className="flex justify-center pb-2 pt-1.5 sm:hidden" role="tablist" aria-label="Music sections">
+        <nav className="flex justify-center pb-2 pt-1.5 sm:hidden" role="tablist" aria-label={translateStaticLabel("Music sections")}>
           <TabRow tab={tab} onChange={setTab} />
         </nav>
       </header>
@@ -350,6 +354,8 @@ function HomeTab({
   onOpenPlaylist: (id: string) => void;
   onNewPlaylist: () => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const saved = useSavedTracks();
   const history = usePlayHistory();
   const recommend = useRecommendations();
@@ -409,7 +415,7 @@ function HomeTab({
                 {greeting().text}{" "}
                 <span className="emoji-text">{greeting().emoji}</span>
               </h2>
-              <p className="mt-0.5 text-[13px] text-white/70">Your music, your way.</p>
+              <p className="mt-0.5 text-[13px] text-white/70"><Trans text={"Your music, your way."} /></p>
               {featured ? (
                 <button
                   type="button"
@@ -436,7 +442,7 @@ function HomeTab({
                 type="button"
                 onClick={onFeaturedPlay}
                 onPointerDown={() => unlockAudio()}
-                aria-label={featuredLive ? "Pause featured" : "Play featured"}
+                aria-label={featuredLive ? localizedUi("Pause featured") : localizedUi("Play featured")}
                 title={featuredLive ? "Pause" : "Play"}
                 className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/40 text-white shadow-xl backdrop-blur-md transition-all hover:scale-105 hover:border-accent hover:bg-accent active:scale-95 sm:flex"
               >
@@ -454,7 +460,7 @@ function HomeTab({
       </div>
 
       <Shelf
-        title="Jump back in"
+        title={translateStaticLabel("Jump back in")}
         loading={history.isLoading}
         count={recent.length}
         onPlayAll={() => playMusicBatch(recent, 0, "library")}
@@ -472,7 +478,7 @@ function HomeTab({
       </Shelf>
 
       <Shelf
-        title="Made for you"
+        title={translateStaticLabel("Made for you")}
         badge={mixMode === "ai" ? "AI" : mixMode === "smart" ? "Smart" : undefined}
         loading={recommend.isLoading}
         count={recItems.length}
@@ -496,7 +502,7 @@ function HomeTab({
       </Shelf>
 
       <Shelf
-        title="Playlists"
+        title={translateStaticLabel("Playlists")}
         loading={playlists.isLoading}
         count={pls.length}
         action={isAdmin ? { label: "New", onClick: onNewPlaylist } : undefined}
@@ -542,7 +548,7 @@ function LikedCard({ liked, loading }: { liked: MusicTrack[]; loading: boolean }
           <Heart size={15} filled />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[15px] font-bold text-ink">Liked Songs</span>
+          <span className="block truncate text-[15px] font-bold text-ink"><Trans text={"Liked Songs"} /></span>
           <span className="block truncate text-[12px] text-mist">
             {loading ? "Loading…" : `${liked.length} song${liked.length === 1 ? "" : "s"}`}
           </span>
@@ -560,7 +566,7 @@ function LikedCard({ liked, loading }: { liked: MusicTrack[]; loading: boolean }
       </span>
       <span className="flex items-center justify-end">
         {liked.length === 0 ? (
-          <span className="text-[11px] text-fog">Tap a heart to fill this</span>
+          <span className="text-[11px] text-fog"><Trans text={"Tap a heart to fill this"} /></span>
         ) : (
           <span className="flex h-10 w-10 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-all group-hover:scale-105 group-active:scale-95">
             <PlayMini />
@@ -580,6 +586,7 @@ function RecentCard({
   loading: boolean;
   onSearch: () => void;
 }) {
+  const localizedUi = useUiText();
   const play = () => {
     if (recent.length) void playMusicBatch(recent, 0, "library");
   };
@@ -599,9 +606,9 @@ function RecentCard({
           <ClockGlyph />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[15px] font-bold text-ink">Recently played</span>
+          <span className="block truncate text-[15px] font-bold text-ink"><Trans text={"Recently played"} /></span>
           <span className="block truncate text-[12px] text-mist">
-            {loading ? "Loading…" : recent.length === 0 ? "Start listening" : "Continue listening"}
+            {loading ? "Loading…" : recent.length === 0 ? localizedUi("Start listening") : localizedUi("Continue listening")}
           </span>
         </span>
         {covers.length > 0 ? (
@@ -621,7 +628,7 @@ function RecentCard({
       </span>
       <span className="flex items-center justify-end">
         <span className="rounded-full bg-accent px-4 py-1.5 text-[12px] font-bold text-white shadow-md transition-all group-hover:scale-105 group-active:scale-95">
-          {recent.length ? "Resume" : "Start listening"}
+          {recent.length ? "Resume" : localizedUi("Start listening")}
         </span>
       </span>
     </button>
@@ -677,7 +684,7 @@ function Shelf({
             data-play-all=""
             className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent transition-all hover:bg-accent/10 active:scale-95"
           >
-            Play all
+            <Trans text={"Play all"} />
           </button>
         ) : null}
         {action && !loading ? (
@@ -944,6 +951,8 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
 const FALLBACK_CHIPS = ["pop", "rock", "acoustic", "workout", "chill"];
 
 function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -995,8 +1004,8 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
             type="search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Songs, artists, albums, genres…"
-            aria-label="Search the catalog"
+            placeholder={translateStaticLabel("Songs, artists, albums, genres…")}
+            aria-label={translateStaticLabel("Search the catalog")}
             className="mc-input w-full border-line/50"
             autoFocus
           />
@@ -1036,13 +1045,13 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
         ) : items.length === 0 ? (
           <Quiet>
             {searching
-              ? "No matches in the catalog yet."
-              : "The catalog is empty — an admin can add songs from Manage."}
+              ? localizedUi("No matches in the catalog yet.")
+              : localizedUi("The catalog is empty — an admin can add songs from Manage.")}
           </Quiet>
         ) : (
           <>
             <p className="mb-2 px-1 text-[12px] text-fog">
-              {searching ? "Results" : "Recently added"} · {items.length}
+              {searching ? "Results" : localizedUi("Recently added")} · {items.length}
             </p>
             <SongList items={items} onShare={onShare} />
           </>
@@ -1084,6 +1093,8 @@ function LibraryTab({
   onOpenAlbum: (album: AlbumView) => void;
   onNewPlaylist: () => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const saved = useSavedTracks();
   const history = usePlayHistory();
   const browse = useCatalogBrowse(true);
@@ -1167,7 +1178,7 @@ function LibraryTab({
     >
       {/* Playlists */}
       <div className="mb-2 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">Playlists {pls.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({pls.length})</span> : null}</h3>
+        <h3 className="text-[15px] font-bold text-ink"><Trans text={"Playlists"} /> {pls.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({pls.length})</span> : null}</h3>
         <div className="flex items-center gap-1">
           {pls.length > PLAYLISTS_CAP && (
             <button
@@ -1175,7 +1186,7 @@ function LibraryTab({
               onClick={() => setShowAllPlaylists((v) => !v)}
               className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
             >
-              {showAllPlaylists ? 'Show less' : `View all (${pls.length})`}
+              {showAllPlaylists ? localizedUi("Show less") : `View all (${pls.length})`}
             </button>
           )}
           {isAdmin ? (
@@ -1190,7 +1201,7 @@ function LibraryTab({
         </div>
       </div>
       {playlists.isLoading ? (
-        <Quiet>Loading…</Quiet>
+        <Quiet><Trans text={"Loading…"} /></Quiet>
       ) : pls.length === 0 ? (
         <EmptyHint icon={<ListGlyph />} text="No playlists yet." action={isAdmin ? { label: 'Create one', onClick: onNewPlaylist } : undefined} />
       ) : (
@@ -1226,7 +1237,7 @@ function LibraryTab({
 
       {/* Albums */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">Albums {albums.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({albums.length})</span> : null}</h3>
+        <h3 className="text-[15px] font-bold text-ink"><Trans text={"Albums"} /> {albums.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({albums.length})</span> : null}</h3>
         <div className="flex items-center gap-1">
           {albums.length > ALBUMS_CAP && (
             <button
@@ -1234,13 +1245,13 @@ function LibraryTab({
               onClick={() => setShowAllAlbums((v) => !v)}
               className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
             >
-              {showAllAlbums ? 'Show less' : `View all (${albums.length})`}
+              {showAllAlbums ? localizedUi("Show less") : `View all (${albums.length})`}
             </button>
           )}
         </div>
       </div>
       {browse.isLoading ? (
-        <Quiet>Loading…</Quiet>
+        <Quiet><Trans text={"Loading…"} /></Quiet>
       ) : albums.length === 0 ? (
         <EmptyHint icon={<MusicGlyph size={22} />} text="No albums yet — albums are grouped from song metadata." />
       ) : (
@@ -1264,7 +1275,7 @@ function LibraryTab({
                   <span className="flex h-full w-full items-center justify-center text-accent/40"><MusicGlyph size={32} /></span>
                 )}
                 <span className="absolute bottom-1.5 end-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
-                  {al.count} {al.count === 1 ? 'song' : 'songs'}
+                  {al.count} {al.count === 1 ? localizedUi("song") : localizedUi("songs")}
                 </span>
               </span>
               <span className="p-2.5">
@@ -1278,7 +1289,7 @@ function LibraryTab({
 
       {/* All songs - capped to 20 */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">All songs {allSongs.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({allSongs.length})</span> : null}</h3>
+        <h3 className="text-[15px] font-bold text-ink"><Trans text={"All songs"} /> {allSongs.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({allSongs.length})</span> : null}</h3>
         <div className="flex items-center gap-1">
           {allSongs.length > SONGS_CAP && (
             <button
@@ -1286,7 +1297,7 @@ function LibraryTab({
               onClick={() => setShowAllSongs((v) => !v)}
               className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
             >
-              {showAllSongs ? 'Show less' : `View all (${allSongs.length})`}
+              {showAllSongs ? localizedUi("Show less") : `View all (${allSongs.length})`}
             </button>
           )}
           {allSongs.length > 1 ? (
@@ -1298,10 +1309,10 @@ function LibraryTab({
               }}
               className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist hover:bg-accent/10 hover:text-ink"
               aria-label={`Sort songs: ${SORT_LABEL[sortMode]}`}
-              title="Sort order — tap to cycle"
+              title={translateStaticLabel("Sort order — tap to cycle")}
               data-sort-songs=""
             >
-              Sort: {SORT_LABEL[sortMode]}
+              <PersianText text={"Sort:"} /> {SORT_LABEL[sortMode]}
             </button>
           ) : null}
           {allSongs.length > 1 ? (
@@ -1314,13 +1325,13 @@ function LibraryTab({
               data-play-all=""
               className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
             >
-              Play all
+              <Trans text={"Play all"} />
             </button>
           ) : null}
         </div>
       </div>
       {browse.isLoading ? (
-        <Quiet>Loading…</Quiet>
+        <Quiet><Trans text={"Loading…"} /></Quiet>
       ) : allSongs.length === 0 ? (
         <EmptyHint
           icon={<MusicGlyph size={22} />}
@@ -1330,18 +1341,18 @@ function LibraryTab({
         <>
           <SongList items={visibleSongs} onShare={onShare} />
           {!showAllSongs && allSongs.length > SONGS_CAP && (
-            <p className="mt-2 px-1 text-[11px] text-fog">Showing {SONGS_CAP} latest of {allSongs.length} songs. Tap View all to see everything.</p>
+            <p className="mt-2 px-1 text-[11px] text-fog"><PersianText text={"Showing"} /> {SONGS_CAP} latest of {allSongs.length} songs. Tap View all to see everything.</p>
           )}
         </>
       )}
 
       {/* Liked songs - capped */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">Liked Songs {liked.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({liked.length})</span> : null}</h3>
+        <h3 className="text-[15px] font-bold text-ink"><Trans text={"Liked Songs"} /> {liked.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({liked.length})</span> : null}</h3>
         <div className="flex items-center gap-1">
           {liked.length > LIKED_CAP && (
             <button type="button" onClick={() => setShowAllLiked((v) => !v)} className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10">
-              {showAllLiked ? 'Show less' : `View all (${liked.length})`}
+              {showAllLiked ? localizedUi("Show less") : `View all (${liked.length})`}
             </button>
           )}
           {visibleLiked.length > 1 ? (
@@ -1353,13 +1364,13 @@ function LibraryTab({
               }}
               className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
             >
-              Play all
+              <Trans text={"Play all"} />
             </button>
           ) : null}
         </div>
       </div>
       {saved.isLoading ? (
-        <Quiet>Loading…</Quiet>
+        <Quiet><Trans text={"Loading…"} /></Quiet>
       ) : liked.length === 0 ? (
         <EmptyHint icon={<Heart size={22} />} text="Songs you heart live here — on every device." />
       ) : (
@@ -1372,18 +1383,18 @@ function LibraryTab({
             ))}
           </ul>
           {!showAllLiked && liked.length > LIKED_CAP && (
-            <p className="mt-2 px-1 text-[11px] text-fog">Showing {LIKED_CAP} of {liked.length} liked songs.</p>
+            <p className="mt-2 px-1 text-[11px] text-fog"><PersianText text={"Showing"} /> {LIKED_CAP} of {liked.length} liked songs.</p>
           )}
         </>
       )}
 
       {/* Recently played - capped to 10 */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
-        <h3 className="text-[15px] font-bold text-ink">Recently played {historyItems.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({historyItems.length})</span> : null}</h3>
+        <h3 className="text-[15px] font-bold text-ink"><Trans text={"Recently played"} /> {historyItems.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({historyItems.length})</span> : null}</h3>
         <div className="flex items-center gap-1">
           {historyItems.length > RECENT_CAP && (
             <button type="button" onClick={() => setShowAllRecent((v) => !v)} className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10">
-              {showAllRecent ? 'Show less' : `View all (${historyItems.length})`}
+              {showAllRecent ? localizedUi("Show less") : `View all (${historyItems.length})`}
             </button>
           )}
           {visibleHistory.length > 1 ? (
@@ -1395,13 +1406,13 @@ function LibraryTab({
               }}
               className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
             >
-              Play all
+              <Trans text={"Play all"} />
             </button>
           ) : null}
         </div>
       </div>
       {history.isLoading ? (
-        <Quiet>Loading…</Quiet>
+        <Quiet><Trans text={"Loading…"} /></Quiet>
       ) : historyItems.length === 0 ? (
         <EmptyHint icon={<ClockGlyph />} text="Play anything and it shows up here — your history, only yours." />
       ) : (
@@ -1414,7 +1425,7 @@ function LibraryTab({
             ))}
           </ul>
           {!showAllRecent && historyItems.length > RECENT_CAP && (
-            <p className="mt-2 px-1 text-[11px] text-fog">Showing {RECENT_CAP} latest of {historyItems.length}.</p>
+            <p className="mt-2 px-1 text-[11px] text-fog"><PersianText text={"Showing"} /> {RECENT_CAP} latest of {historyItems.length}.</p>
           )}
         </>
       )}
@@ -1481,6 +1492,8 @@ function TrackRow({
   /** The public credit for a catalog song ("Added by …"), when this row is one. */
   addedBy?: string | null;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const player = usePlayerState();
   const isCurrent =
     player.current?.provider === track.provider && player.current?.trackId === track.trackId;
@@ -1538,7 +1551,7 @@ function TrackRow({
         </span>
         {addedBy ? (
           <span className="mt-0.5 block truncate text-[10px] text-fog" data-added-by="">
-            Added by {addedBy}
+            <PersianText text={"Added by"} /> {addedBy}
           </span>
         ) : null}
       </button>
@@ -1549,7 +1562,7 @@ function TrackRow({
         aria-label={`Add ${track.title} to queue`}
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover hover:text-ink"
         data-add-queue=""
-        title="Add to queue"
+        title={translateStaticLabel("Add to queue")}
       >
         <QueueMini />
       </button>
@@ -1567,7 +1580,7 @@ function TrackRow({
       <button
         type="button"
         onClick={() => void toggleSave(track, saved)}
-        aria-label={saved ? "Remove from liked songs" : "Save to liked songs"}
+        aria-label={saved ? localizedUi("Remove from liked songs") : localizedUi("Save to liked songs")}
         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
           saved ? "text-accent" : "text-fog hover:bg-hover hover:text-ink"
         }`}
@@ -1595,7 +1608,7 @@ export function OfflineHint({ offline }: { offline: boolean }) {
       data-music-offline=""
       role="status"
     >
-      You&apos;re offline — search and streaming need a connection.
+      <Trans text={"You're offline — search and streaming need a connection."} />
     </div>
   );
 }

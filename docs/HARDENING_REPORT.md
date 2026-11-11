@@ -1,5 +1,9 @@
 # MatChat Production Hardening Report
 
+> Historical session report: the branch, versions, dependency counts, test totals and
+> feature status below describe the earlier snapshot, not the current tree. See
+> the current implementation and topic-specific docs for present behavior and limitations.
+
 Working branch `arena/01a07d03-matchat`, HEAD `abbf7c0`. Phases 0–17 are implemented and verified,
 and so is the feature round that followed them, 18(a)–(f).
 Every claim below is something that was run in this session against this tree, not something

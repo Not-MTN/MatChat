@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useCallback, useRef, useState } from "react";
 import {
   pause,
@@ -56,6 +58,8 @@ export function MiniPlayerBar({
   onShare?: (track: MusicTrack) => void;
   onOpenQueue?: () => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const skin = inMusicSection ? "music-root " : "";
   const state = usePlayerState();
   const { positionMs, durationMs } = usePlayerPosition();
@@ -118,7 +122,7 @@ export function MiniPlayerBar({
             onClick={onOpenFull}
             onPointerDown={() => unlockAudio()}
             className="group flex min-w-0 flex-1 items-center gap-2.5 text-start transition-opacity hover:opacity-90 sm:gap-3"
-            aria-label="Open full player"
+            aria-label={translateStaticLabel("Open full player")}
           >
             <Artwork track={track} size={48} className={playing ? "now-playing-ring rounded-lg" : "rounded-lg"} />
             <span className="min-w-0 flex-1">
@@ -147,7 +151,7 @@ export function MiniPlayerBar({
           <button
             type="button"
             onClick={() => void toggleSave(track, saved)}
-            aria-label={saved ? "Remove from liked songs" : "Save to liked songs"}
+            aria-label={saved ? localizedUi("Remove from liked songs") : localizedUi("Save to liked songs")}
             className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover sm:h-9 sm:w-9 ${
               saved ? "text-accent" : "text-mist hover:text-ink"
             }`}
@@ -187,7 +191,7 @@ export function MiniPlayerBar({
           <div
             ref={barRef}
             role="slider"
-            aria-label="Seek"
+            aria-label={translateStaticLabel("Seek")}
             aria-valuemin={0}
             aria-valuemax={Math.max(0, Math.round(dur))}
             aria-valuenow={Math.round(positionMs)}
@@ -238,9 +242,9 @@ export function MiniPlayerBar({
           <button
             type="button"
             onClick={() => toggleShuffle()}
-            aria-label={state.shuffle ? "Shuffle is on" : "Shuffle is off"}
+            aria-label={state.shuffle ? localizedUi("Shuffle is on") : localizedUi("Shuffle is off")}
             aria-pressed={state.shuffle}
-            title={state.shuffle ? "Shuffle on" : "Shuffle off"}
+            title={state.shuffle ? localizedUi("Shuffle on") : localizedUi("Shuffle off")}
             className={`hidden h-10 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover min-[400px]:flex sm:h-9 sm:w-9 ${
               state.shuffle ? "text-accent" : "text-mist hover:text-ink"
             }`}
@@ -250,7 +254,7 @@ export function MiniPlayerBar({
           <button
             type="button"
             onClick={() => void prev()}
-            aria-label="Previous track"
+            aria-label={translateStaticLabel("Previous track")}
             className="flex h-10 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink sm:h-9 sm:w-9"
             onPointerDown={() => unlockAudio()}
           >
@@ -276,7 +280,7 @@ export function MiniPlayerBar({
           <button
             type="button"
             onClick={() => void next()}
-            aria-label="Next track"
+            aria-label={translateStaticLabel("Next track")}
             className="flex h-10 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink sm:h-9 sm:w-9"
             data-next-from-mini=""
             onPointerDown={() => unlockAudio()}
@@ -300,7 +304,7 @@ export function MiniPlayerBar({
               max={1}
               step={0.01}
               value={state.volume}
-              aria-label="Volume"
+              aria-label={translateStaticLabel("Volume")}
               onPointerDown={() => unlockAudio()}
               onChange={(e) => setVolume(Number(e.target.value))}
               className="music-volume w-24"
@@ -324,13 +328,13 @@ function ResumeStrip({ inMusicSection = false }: { inMusicSection?: boolean }) {
       className={`${skin}pointer-events-auto relative z-30 flex items-center gap-3 border-t border-line/60 bg-panel/95 px-3 py-2 backdrop-blur-2xl`}
       data-mini-player-resume=""
     >
-      <span className="min-w-0 flex-1 text-[13px] text-mist">Continue where you left off?</span>
+      <span className="min-w-0 flex-1 text-[13px] text-mist"><PersianText text={"Continue where you left off?"} /></span>
       <button
         type="button"
         onClick={() => dismissResume()}
         className="shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold text-mist transition-colors hover:bg-hover-2 hover:text-ink"
       >
-        Dismiss
+        <PersianText text={"Dismiss"} />
       </button>
       <button
         type="button"
@@ -338,7 +342,7 @@ function ResumeStrip({ inMusicSection = false }: { inMusicSection?: boolean }) {
         onPointerDown={() => unlockAudio()}
         className="min-h-11 shrink-0 rounded-full bg-accent px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-accent/90 sm:min-h-0 sm:px-3 sm:py-1"
       >
-        Resume
+        <PersianText text={"Resume"} />
       </button>
     </div>
   );

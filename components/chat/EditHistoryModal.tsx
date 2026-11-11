@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText } from "@/lib/i18n";
 import React from "react";
 import type { MessageRow } from "@/lib/chat-format";
 import { useMessageEdits, useRestoreEdit } from "@/lib/chat-queries";
@@ -37,7 +38,7 @@ export function EditHistoryModal({
           and would otherwise be rebuilt on each keystroke in the composer. */}
       {open && (
         <div className="p-4">
-          <h2 className="mb-3 text-sm font-semibold text-ink">Edit history</h2>
+          <h2 className="mb-3 text-sm font-semibold text-ink"><PersianText text={"Edit history"} /></h2>
 
           {isLoading ? (
             <div className="flex items-center justify-center py-6 text-mist">
@@ -62,12 +63,12 @@ export function EditHistoryModal({
                         className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-accent transition-colors hover:bg-hover-2 disabled:opacity-50"
                       >
                         {restore.isPending && <Spinner />}
-                        Restore
+                        <PersianText text={"Restore"} />
                       </button>
                     )}
                   </div>
                   <p className="whitespace-pre-wrap break-words text-[13px] leading-snug text-ink">
-                    {row.content || <span className="text-mist">(empty)</span>}
+                    {row.content || <span className="text-mist"><PersianText text={"(empty)"} /></span>}
                   </p>
                 </li>
               ))}
@@ -75,7 +76,7 @@ export function EditHistoryModal({
           )}
 
           {!isLoading && rows.length === 1 && !rows[0].content && (
-            <p className="py-3 text-center text-xs text-mist">This message has no edit history.</p>
+            <p className="py-3 text-center text-xs text-mist"><PersianText text={"This message has no edit history."} /></p>
           )}
         </div>
       )}

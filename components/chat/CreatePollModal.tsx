@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useRef, useState } from "react";
 import { toast } from "sonner";
 import { useCreatePoll } from "@/lib/chat-queries";
@@ -49,6 +50,7 @@ function Body({
   onClose: () => void;
   onCreated: (result: { pollId: string; messageId: string }) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const [question, setQuestion] = useState("");
   const [options, setOptions] = useState<string[]>(["", ""]);
   const [allowMultiple, setAllowMultiple] = useState(false);
@@ -87,27 +89,27 @@ function Body({
   return (
     <div className="flex flex-col">
       <div className="border-b border-line/60 px-4 py-3">
-        <h2 className="text-[15px] font-semibold text-ink">New poll</h2>
+        <h2 className="text-[15px] font-semibold text-ink"><PersianText text={"New poll"} /></h2>
         <p className="mt-0.5 text-xs text-mist">
-          Everyone in this chat can vote once. The result stays visible after it closes.
+          <PersianText text={"Everyone in this chat can vote once. The result stays visible after it closes."} />
         </p>
       </div>
 
       <div className="px-4 py-3">
         <label className="mb-1.5 block text-xs font-medium text-mist" htmlFor="poll-question">
-          Question
+          <PersianText text={"Question"} />
         </label>
         <input
           id="poll-question"
           value={question}
           onChange={(e) => setQuestion(e.target.value.slice(0, 200))}
           maxLength={200}
-          dir="auto" placeholder="What should we do on Friday?"
+          dir="auto" placeholder={translateStaticLabel("What should we do on Friday?")}
           autoFocus
           className="mc-input"
         />
 
-        <label className="mb-1.5 mt-4 block text-xs font-medium text-mist">Options</label>
+        <label className="mb-1.5 mt-4 block text-xs font-medium text-mist"><PersianText text={"Options"} /></label>
         <div ref={listRef} className="flex flex-col gap-2">
           {options.map((value, index) => (
             <div key={index} className="flex items-center gap-2">
@@ -115,8 +117,8 @@ function Body({
                 value={value}
                 onChange={(e) => setOption(index, e.target.value.slice(0, 100))}
                 maxLength={100}
-                placeholder={`Option ${index + 1}`}
-                aria-label={`Option ${index + 1}`}
+                placeholder={`${translateStaticLabel("Option")} ${index + 1}`}
+                aria-label={`${translateStaticLabel("Option")} ${index + 1}`}
                 onKeyDown={(e) => {
                   if (e.key !== "Enter") return;
                   e.preventDefault();
@@ -131,7 +133,7 @@ function Body({
                 <button
                   type="button"
                   onClick={() => setOptions((prev) => prev.filter((_, i) => i !== index))}
-                  aria-label={`Remove option ${index + 1}`}
+                  aria-label={`${translateStaticLabel("Remove option")} ${index + 1}`}
                   className="shrink-0 rounded-lg px-2 py-1 text-lg leading-none text-mist transition-colors hover:text-ink"
                 >
                   ×
@@ -147,7 +149,7 @@ function Body({
           disabled={options.length >= MAX_OPTIONS}
           className="mt-2 text-[13px] font-semibold text-accent transition-colors hover:underline disabled:opacity-40"
         >
-          + Add option
+          <PersianText text={"+ Add option"} />
         </button>
 
         <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-xl border border-line/60 bg-panel-2/70 p-3 transition-colors hover:bg-panel-2">
@@ -158,9 +160,9 @@ function Body({
             className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
           />
           <span className="min-w-0">
-            <span className="block text-[13px] font-semibold text-ink">Allow multiple answers</span>
+            <span className="block text-[13px] font-semibold text-ink"><PersianText text={"Allow multiple answers"} /></span>
             <span className="block text-[11px] leading-snug text-mist">
-              Voters may pick more than one option. This can&apos;t be changed afterwards.
+              <PersianText text={"Voters may pick more than one option. This can't be changed afterwards."} />
             </span>
           </span>
         </label>
@@ -172,14 +174,14 @@ function Body({
           disabled={!canSend}
           className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-3 text-[15px] font-semibold text-white shadow-md transition-all hover:shadow-lg active:scale-[0.99] disabled:opacity-50"
         >
-          {create.isPending ? "Creating…" : "Create poll"}
+          {translateStaticLabel(create.isPending ? "Creating…" : "Create poll")}
         </button>
         {question.trim().length > 0 && question.trim().length < 3 && (
-          <p className="mt-2 text-center text-[11px] text-mist">Ask a real question.</p>
+          <p className="mt-2 text-center text-[11px] text-mist"><PersianText text={"Ask a real question."} /></p>
         )}
         {question.trim().length >= 3 && filled.length < 2 && (
           <p className="mt-2 text-center text-[11px] text-mist">
-            A poll needs at least two options.
+            <PersianText text={"A poll needs at least two options."} />
           </p>
         )}
       </div>

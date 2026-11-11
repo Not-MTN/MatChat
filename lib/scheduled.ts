@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull, lte, or } from "drizzle-orm";
+import { accountIsActive } from "@/lib/moderation";
 import { scheduledMessages, users } from "@/db/schema";
 import type { Db } from "@/lib/db";
 import { createMessage, isSecretChat, mayPostInChat } from "@/lib/queries";
@@ -202,6 +203,11 @@ export async function sendDueScheduledMessages(
     try {
       // Re-checked at SEND time, not trusted from queue time: membership,
       // blocking and channel permissions all change while a message waits.
+      if (!(await accountIsActive(db, row.userId))) {
+        await markFailed(db, row.id, "Account suspended");
+        failed += 1;
+        continue;
+      }
       const allowed = await mayPostInChat(db, row.chatId, row.userId);
       if (allowed !== "ok") {
         await markFailed(db, row.id, `Not allowed to post (${allowed})`);

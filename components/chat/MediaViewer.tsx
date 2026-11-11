@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { MessageAttachment } from "@/lib/chat-format";
 import { formatBytes } from "./uploads";
@@ -57,6 +58,7 @@ export function MediaViewer({
   /** Timed/self-destructing media: block saving, conceal on capture attempts. */
   protectedView?: boolean;
 }) {
+  const translateStaticLabel = usePersianText();
   const dialogRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<Element | null>(null);
   const [zoomed, setZoomed] = useState(false);
@@ -162,7 +164,7 @@ export function MediaViewer({
       ref={dialogRef}
       role="dialog"
       aria-modal="true"
-      aria-label="Media viewer"
+      aria-label={translateStaticLabel("Media viewer")}
       tabIndex={-1}
       onClick={onClose}
       onContextMenu={protectedView ? (e) => e.preventDefault() : undefined}
@@ -188,7 +190,7 @@ export function MediaViewer({
           <button
             onClick={saveCurrent}
             disabled={!blobUrl}
-            aria-label="Download"
+            aria-label={translateStaticLabel("Download")}
             title={protectedView ? undefined : "Download"}
             className="flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-hover-2 hover:text-white disabled:opacity-40"
           >
@@ -198,15 +200,15 @@ export function MediaViewer({
         {protectedView && (
           <span
             className="flex h-9 items-center gap-1.5 rounded-full bg-danger/20 px-3 text-[11px] font-semibold text-danger"
-            title="Self-destructing media — saving, forwarding and screenshots are blocked"
+            title={translateStaticLabel("Self-destructing media — saving, forwarding and screenshots are blocked")}
           >
             <TimerGlyph />
-            Timed media
+            <PersianText text={"Timed media"} />
           </span>
         )}
         <button
           onClick={onClose}
-          aria-label="Close viewer"
+          aria-label={translateStaticLabel("Close viewer")}
           className="flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-hover-2 hover:text-white"
         >
           <CloseGlyph />
@@ -221,7 +223,7 @@ export function MediaViewer({
               e.stopPropagation();
               go(-1);
             }}
-            aria-label="Previous"
+            aria-label={translateStaticLabel("Previous")}
             className="absolute start-2 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-black/40 text-white/80 transition-colors hover:bg-black/60 hover:text-white"
           >
             <ChevronGlyph dir="left" />
@@ -283,7 +285,7 @@ export function MediaViewer({
               e.stopPropagation();
               go(1);
             }}
-            aria-label="Next"
+            aria-label={translateStaticLabel("Next")}
             className="absolute end-2 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-black/40 text-white/80 transition-colors hover:bg-black/60 hover:text-white"
           >
             <ChevronGlyph dir="right" />
@@ -344,7 +346,7 @@ function LoadStage({
         </div>
         {fraction === null && !onRetry && (
           <p className="mt-1 text-[10px] uppercase tracking-wider text-white/40">
-            size unknown — downloading
+            <PersianText text={"size unknown — downloading"} />
           </p>
         )}
         {onRetry ? (
@@ -356,7 +358,7 @@ function LoadStage({
             }}
             className="mt-3 rounded-full bg-white/15 px-4 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-white/25"
           >
-            Try again
+            <PersianText text={"Try again"} />
           </button>
         ) : null}
       </div>
@@ -374,10 +376,9 @@ function ConcealedNotice() {
       <span className="flex h-14 w-14 items-center justify-center rounded-full bg-danger/20 text-danger">
         <EyeOffGlyph />
       </span>
-      <p className="text-[15px] font-semibold text-white/90">Content hidden</p>
+      <p className="text-[15px] font-semibold text-white/90"><PersianText text={"Content hidden"} /></p>
       <p className="max-w-xs text-[12px] leading-relaxed text-white/55">
-        Timed media conceals itself while this window isn&apos;t focused to block
-        screenshots and capture tools. Click back into the window to keep viewing.
+        <PersianText text={"Timed media conceals itself while this window isn't focused to block screenshots and capture tools. Click back into the window to keep viewing."} />
       </p>
     </div>
   );

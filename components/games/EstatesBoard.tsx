@@ -1,6 +1,8 @@
 "use client";
 
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
+import { useEscapeClose } from "@/components/use-escape-close";
 import type { GamePlayerInfo } from "@/lib/games/client";
 import type { Seat } from "@/lib/games/types";
 import { estatesLegalMoves, estatesNetWorth, type EstatesState, type EstatesMove } from "@/lib/games/estates/engine";
@@ -388,6 +390,7 @@ export function EstatesBoard({
   onMove: (move: EstatesMove) => void;
   size?: "card" | "full";
 }) {
+  const translateStaticLabel = usePersianText();
   const me = yourSeat;
   const you = me !== null ? game.players[me] : null;
   const finished = game.result !== null;
@@ -570,6 +573,13 @@ export function EstatesBoard({
   // On narrow screens the inspector column is a bottom sheet; any panel tab
   // (and City Hall / the chronicle) slides it over the board. "Board" closes.
   const panelOpen = activeTab !== "board" || hallOpen !== null;
+  // An auction or incoming trade is a game phase, not a dismissible dialog.
+  // Escape closes only the local inspector/trade composer, without submitting a move.
+  useEscapeClose(panelOpen || tradeOpen, () => {
+    setTradeOpen(false);
+    setHallOpen(null);
+    setActiveTab("board");
+  });
   const viewingSeat = portfolioSeat ?? me ?? players[0]?.seat ?? 0;
   const canTrade = myTurn && has("trade-offer") && counterpartChips.length > 0;
   const composingTrade = tradeOpen && canTrade;
@@ -646,7 +656,7 @@ export function EstatesBoard({
         );
       })()}
       {picked !== null && (
-        <button type="button" aria-label="Close" className="estates-inspector-x" onClick={() => { setPicked(null); if (hallOpen !== "city") closePanel(); }}>
+        <button type="button" aria-label={translateStaticLabel("Close")} className="estates-inspector-x" onClick={() => { setPicked(null); if (hallOpen !== "city") closePanel(); }}>
           <EstIcon name="close" size={13} />
         </button>
       )}
@@ -664,17 +674,17 @@ export function EstatesBoard({
             <span className="estates-topbar-title">
               <b>MatChat Estates</b>
               <small>
-                {game.mapName} · {game.seats} players
+                {game.mapName} · {game.seats} <PersianText text={"players"} />
                 {game.rules.roundLimit > 0 ? ` · Round ${round} of ${game.rules.roundLimit}` : ` · Round ${round}`}
               </small>
             </span>
           </div>
-          <nav className="estates-topbar-tabs" aria-label="Game panels">
-            <button type="button" aria-label="Board panel" className={`estates-tab ${activeTab === "board" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "board"} data-testid="estates-tab-board" onClick={() => handleTab("board")}><EstIcon name="dice" size={15} /> <span className="estates-tab-label">Board</span></button>
-            <button type="button" aria-label="Properties panel" className={`estates-tab ${activeTab === "properties" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "properties"} data-testid="estates-tab-properties" onClick={() => handleTab("properties")}><EstIcon name="home" size={15} /> <span className="estates-tab-label">Properties</span></button>
-            <button type="button" aria-label="Trade panel" className={`estates-tab ${activeTab === "trade" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "trade"} data-testid="estates-tab-trade" onClick={() => handleTab("trade")}><EstIcon name="swap" size={15} /> <span className="estates-tab-label">Trade</span></button>
-            <button type="button" aria-label="Activity panel" className={`estates-tab ${activeTab === "cards" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "cards"} data-testid="estates-tab-cards" onClick={() => handleTab("cards")}><EstIcon name="cards" size={15} /> <span className="estates-tab-label">Activity</span></button>
-            <button type="button" aria-label="Rules panel" className={`estates-tab ${activeTab === "settings" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "settings"} data-testid="estates-tab-settings" onClick={() => handleTab("settings")}><EstIcon name="gear" size={15} /> <span className="estates-tab-label">Rules</span></button>
+          <nav className="estates-topbar-tabs" aria-label={translateStaticLabel("Game panels")}>
+            <button type="button" aria-label={translateStaticLabel("Board panel")} className={`estates-tab ${activeTab === "board" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "board"} data-testid="estates-tab-board" onClick={() => handleTab("board")}><EstIcon name="dice" size={15} /> <span className="estates-tab-label"><PersianText text={"Board"} /></span></button>
+            <button type="button" aria-label={translateStaticLabel("Properties panel")} className={`estates-tab ${activeTab === "properties" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "properties"} data-testid="estates-tab-properties" onClick={() => handleTab("properties")}><EstIcon name="home" size={15} /> <span className="estates-tab-label"><PersianText text={"Properties"} /></span></button>
+            <button type="button" aria-label={translateStaticLabel("Trade panel")} className={`estates-tab ${activeTab === "trade" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "trade"} data-testid="estates-tab-trade" onClick={() => handleTab("trade")}><EstIcon name="swap" size={15} /> <span className="estates-tab-label"><PersianText text={"Trade"} /></span></button>
+            <button type="button" aria-label={translateStaticLabel("Activity panel")} className={`estates-tab ${activeTab === "cards" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "cards"} data-testid="estates-tab-cards" onClick={() => handleTab("cards")}><EstIcon name="cards" size={15} /> <span className="estates-tab-label"><PersianText text={"Activity"} /></span></button>
+            <button type="button" aria-label={translateStaticLabel("Rules panel")} className={`estates-tab ${activeTab === "settings" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "settings"} data-testid="estates-tab-settings" onClick={() => handleTab("settings")}><EstIcon name="gear" size={15} /> <span className="estates-tab-label"><PersianText text={"Rules"} /></span></button>
           </nav>
           <div className="estates-topbar-right">
             <span className="estates-yourturn-badge" data-testid="estates-turnflag"><i /> {finished ? "Game over" : myTurn ? "Your turn" : `${floorName}'s turn`}</span>
@@ -709,13 +719,13 @@ export function EstatesBoard({
                       <span className="estates-seat-fig" data-testid="estates-seat-cash">
                         {view.eliminated ? "OUT" : fmtCoin(view.cash)}
                         {!view.eliminated && (
-                          <small className="estates-seat-worth" title="Net worth — purse plus deeds plus lumber. The game is ranked by this.">
+                          <small className="estates-seat-worth" title={translateStaticLabel("Net worth — purse plus deeds plus lumber. The game is ranked by this.")}>
                             ≈{fmtCoin(worthSeat(player.seat))}
                           </small>
                         )}
                       </span>
                       <span className="estates-seat-meta">
-                        <span className="estates-seat-meta-deeds">{myDeedIndexes(player.seat).length} deeds</span>
+                        <span className="estates-seat-meta-deeds">{myDeedIndexes(player.seat).length} <PersianText text={"deeds"} /></span>
                         <span>{(game.spaces[view.position]?.name as string) ?? `Space ${view.position}`}</span>
                         {view.jailFreeCards > 0 && <span>🗝{view.jailFreeCards}</span>}
                         {view.inJail && <span className="estates-seat-meta-jail">try {view.jailAttempts} of {game.rules.jailTurns}</span>}
@@ -737,7 +747,7 @@ export function EstatesBoard({
               })}
             </div>
 
-            <p className="estates-ownership-key">Tile stripe = property set. Colored outline + animal = owner. Tap a tile for rent and actions.</p>
+            <p className="estates-ownership-key"><PersianText text={"Tile stripe = property set. Colored outline + animal = owner. Tap a tile for rent and actions."} /></p>
             {full && !finished && (
               <div className="estates-chat">
                 <div className="estates-chat-log">
@@ -745,7 +755,7 @@ export function EstatesBoard({
                     <div key={l.n} className="estates-chat-line">
                       <span className="estates-chat-avatar" aria-hidden>{l.icon || "🏙"}</span>
                       <span>
-                        <b>{l.text?.split(" ")[0]}</b> <small>just now</small>
+                        <b>{l.text?.split(" ")[0]}</b> <small><PersianText text={"just now"} /></small>
                         <br />
                         {l.text}
                       </span>
@@ -755,9 +765,9 @@ export function EstatesBoard({
                     <div className="estates-chat-line">
                       <span className="estates-chat-avatar" aria-hidden>🎩</span>
                       <span>
-                        <b>The table</b> <small>just now</small>
+                        <b><PersianText text={"The table"} /></b> <small><PersianText text={"just now"} /></small>
                         <br />
-                        Your turn, {me !== null ? shortName(playerLabel(playerFor(players, me), me)) : "player"}!
+                        <PersianText text={"Your turn,"} /> {me !== null ? shortName(playerLabel(playerFor(players, me), me)) : "player"}!
                       </span>
                     </div>
                   )}
@@ -850,7 +860,7 @@ export function EstatesBoard({
                               </span>
                             ))}
                             <span className="estates-dice-sum" aria-hidden>
-                              <small>total</small>
+                              <small><PersianText text={"total"} /></small>
                               {rollTotal}
                             </span>
                           </div>
@@ -861,19 +871,19 @@ export function EstatesBoard({
                                 {shortName(playerLabel(playerFor(players, latestRoll.seat), latestRoll.seat))}
                               </b>
                             ) : (
-                              <b className="estates-dice-who">The table</b>
+                              <b className="estates-dice-who"><PersianText text={"The table"} /></b>
                             )}
                             <span className="estates-dice-math">
                               {game.lastRoll.join(" + ")} = {rollTotal}
                             </span>
                             {rollDoubles && (
                               <em className="estates-dice-doubles">
-                                {game.lastRoll.length > 2 ? "Triplet" : "Doubles"} — roll again
+                                {game.lastRoll.length > 2 ? "Triplet" : "Doubles"} <PersianText text={"— roll again"} />
                               </em>
                             )}
                           </p>
                           {castHistory.length > 0 && (
-                            <ol className="estates-casts" data-testid="estates-casts" aria-label="Recent casts">
+                            <ol className="estates-casts" data-testid="estates-casts" aria-label={translateStaticLabel("Recent casts")}>
                               {castHistory.map((cast, i) => (
                                 <li
                                   key={cast.n}
@@ -940,7 +950,7 @@ export function EstatesBoard({
                   </div>
                 </div>
               ) : (
-                <p className="estates-status">This map&apos;s loop needs a multiple of four.</p>
+                <p className="estates-status"><PersianText text={"This map's loop needs a multiple of four."} /></p>
               )}
             </div>
 
@@ -962,40 +972,40 @@ export function EstatesBoard({
                         data-testid="estates-roll"
                         className="estates-btn estates-btn-primary estates-btn-roll"
                         data-your-turn="1"
-                        title="The server throws the dice; every client sees the same cast, and every cast is its own throw."
+                        title={translateStaticLabel("The server throws the dice; every client sees the same cast, and every cast is its own throw.")}
                         onClick={() => onMove({ action: "roll" })}
                       >
                         <EstIcon name="dice" size={18} />
                         <span className="estates-btn-text">{game.lastRoll && game.lastRoll.length > 2 ? "Roll Three" : "Roll Dice"}</span>
                         <span className="estates-btn-kbd" aria-hidden>{game.doubles > 0 ? "again" : `${game.seats}`}</span>
                       </button>
-                      {has("pay-fine") && <button type="button" data-testid="estates-pay-fine" className="estates-btn estates-btn-gold" onClick={() => onMove({ action: "pay-fine" })}><EstIcon name="coin" size={15} /> <span className="estates-btn-text">Pay {fmtCoin(game.rules.jailFine)}</span></button>}
-                      {has("use-key") && <button type="button" data-testid="estates-use-key" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "use-key" })}><EstIcon name="key" size={15} /> <span className="estates-btn-text">Use key</span></button>}
+                      {has("pay-fine") && <button type="button" data-testid="estates-pay-fine" className="estates-btn estates-btn-gold" onClick={() => onMove({ action: "pay-fine" })}><EstIcon name="coin" size={15} /> <span className="estates-btn-text"><PersianText text={"Pay"} /> {fmtCoin(game.rules.jailFine)}</span></button>}
+                      {has("use-key") && <button type="button" data-testid="estates-use-key" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "use-key" })}><EstIcon name="key" size={15} /> <span className="estates-btn-text"><PersianText text={"Use key"} /></span></button>}
                     </>
                   )}
                   {game.phase.t === "offer" && myTurn && (
                     <>
                       {has("buy") && (
                         <button type="button" data-testid="estates-buy" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "buy" })}>
-                          <EstIcon name="home" size={16} /> <span className="estates-btn-text">Buy {(game.spaces[game.phase.space]?.name as string) ?? "Property"} · {fmtCoin((game.spaces[game.phase.space]?.price as number) ?? 0)}</span>
+                          <EstIcon name="home" size={16} /> <span className="estates-btn-text"><PersianText text={"Buy"} /> {(game.spaces[game.phase.space]?.name as string) ?? "Property"} · {fmtCoin((game.spaces[game.phase.space]?.price as number) ?? 0)}</span>
                         </button>
                       )}
                       <button type="button" data-testid="estates-pass" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "pass" })}><span className="estates-btn-text">{game.rules.auctions ? "Send to auction" : "Let it ride"}</span></button>
                     </>
                   )}
                   {game.phase.t === "end" && myTurn && (
-                    <button type="button" data-testid="estates-end" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "end" })}><EstIcon name="end" size={16} /> <span className="estates-btn-text">End Turn</span></button>
+                    <button type="button" data-testid="estates-end" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "end" })}><EstIcon name="end" size={16} /> <span className="estates-btn-text"><PersianText text={"End Turn"} /></span></button>
                   )}
 
                   {myTurn && <button type="button" className="estates-btn estates-btn-ghost" onClick={() => handleTab("properties")}>
-                    <EstIcon name="homeplus" size={18} /> <span className="estates-btn-text">Manage properties{canBuildAny ? " · Build available" : ""}{hotelTarget !== null ? " · Hotel available" : ""}</span>
+                    <EstIcon name="homeplus" size={18} /> <span className="estates-btn-text"><PersianText text={"Manage properties"} />{canBuildAny ? " · Build available" : ""}{hotelTarget !== null ? " · Hotel available" : ""}</span>
                   </button>}
 
                   <span className="estates-shelf-tools">
-                    <button type="button" data-testid="estates-open-city" className={`estates-btn estates-btn-tool ${hallOpen === "city" ? "estates-btn-lit" : ""}`} aria-label="City Hall — your portfolio" title="City Hall — your portfolio" onClick={() => handleTab(hallOpen === "city" ? "board" : "properties")}>
+                    <button type="button" data-testid="estates-open-city" className={`estates-btn estates-btn-tool ${hallOpen === "city" ? "estates-btn-lit" : ""}`} aria-label={translateStaticLabel("City Hall — your portfolio")} title={translateStaticLabel("City Hall — your portfolio")} onClick={() => handleTab(hallOpen === "city" ? "board" : "properties")}>
                       <EstIcon name="briefcase" size={16} />
                     </button>
-                    <button type="button" data-testid="estates-open-log" className={`estates-btn estates-btn-tool ${hallOpen === "log" ? "estates-btn-lit" : ""}`} aria-label="The city chronicle" title="The city chronicle" onClick={() => handleTab(hallOpen === "log" ? "board" : "cards")}>
+                    <button type="button" data-testid="estates-open-log" className={`estates-btn estates-btn-tool ${hallOpen === "log" ? "estates-btn-lit" : ""}`} aria-label={translateStaticLabel("The city chronicle")} title={translateStaticLabel("The city chronicle")} onClick={() => handleTab(hallOpen === "log" ? "board" : "cards")}>
                       <EstIcon name="scroll" size={16} />
                     </button>
                     {has("trade-offer") && !finished && (
@@ -1003,8 +1013,8 @@ export function EstatesBoard({
                         type="button"
                         data-testid="estates-open-trade"
                         className={`estates-btn estates-btn-tool ${tradeOpen ? "estates-btn-lit" : ""}`}
-                        aria-label="Propose a trade"
-                        title="Propose a trade"
+                        aria-label={translateStaticLabel("Propose a trade")}
+                        title={translateStaticLabel("Propose a trade")}
                         onClick={() => handleTab(composingTrade ? "board" : "trade")}
                       >
                         <EstIcon name="swap" size={16} />
@@ -1015,7 +1025,7 @@ export function EstatesBoard({
                 {game.phase.t === "debt" && game.turn === me && me !== null && (
                   <div className="estates-debt-banner" data-testid="estates-debt-banner">
                     <span className="estates-debt-icon" aria-hidden>📜</span>
-                    <span>You owe {fmtCoin(game.phase.amount)}{game.phase.creditor !== null ? ` to ${shortName(playerLabel(playerFor(players, game.phase.creditor), game.phase.creditor))}` : " the bank"} · sell, lien, or trade — {fmtCoin(Math.max(0, game.phase.amount - (you?.cash ?? 0)))} to raise</span>
+                    <span><PersianText text={"You owe"} /> {fmtCoin(game.phase.amount)}{game.phase.creditor !== null ? ` to ${shortName(playerLabel(playerFor(players, game.phase.creditor), game.phase.creditor))}` : " the bank"} · sell, lien, or trade — {fmtCoin(Math.max(0, game.phase.amount - (you?.cash ?? 0)))} to raise</span>
                   </div>
                 )}
               </div>
@@ -1051,7 +1061,7 @@ export function EstatesBoard({
           <aside className={`estates-right ${panelOpen ? "estates-right-open" : ""}`} aria-label={activeTab === "settings" ? "Table rules" : activeTab === "cards" ? "Game activity" : activeTab === "trade" ? "Trading" : "Properties and game information"}>
             <span className="estates-sheet-handle" aria-hidden />
             <button type="button" className="estates-right-close" data-testid="estates-panel-close" onClick={closePanel}>
-              <EstIcon name="chevron" size={15} /> Back to the board
+              <EstIcon name="chevron" size={15} /> <PersianText text={"Back to the board"} />
             </button>
             {showInspector && (inspectorCard ?? (
               <div className="estates-inspector-card" data-testid="estates-inspector-empty">
@@ -1060,8 +1070,8 @@ export function EstatesBoard({
                     <b aria-hidden>🏙</b>
                   </span>
                   <div className="estates-inspector-title">
-                    <b>The city awaits</b>
-                    <small>Tap any tile to read its deed</small>
+                    <b><PersianText text={"The city awaits"} /></b>
+                    <small><PersianText text={"Tap any tile to read its deed"} /></small>
                   </div>
                 </div>
               </div>
@@ -1069,15 +1079,15 @@ export function EstatesBoard({
 
             {activeTab === "board" && <><div className="estates-gameinfo">
               <button type="button" className="estates-gameinfo-head" data-testid="estates-gameinfo-head" aria-expanded={infoOpen} onClick={() => setInfoOpen((v) => !v)}>
-                <EstIcon name="scroll" size={15} /> Game Info
+                <EstIcon name="scroll" size={15} /> <PersianText text={"Game Info"} />
                 <span className={infoOpen ? "" : "estates-gameinfo-caret"}><EstIcon name="chevron" size={13} /></span>
               </button>
               {infoOpen && (
                 <>
-                  <div className="estates-gameinfo-row"><span>Total Properties</span><b>{totalDeeds}</b></div>
-                  <div className="estates-gameinfo-row"><span>Houses</span><b>{myHouses}</b></div>
-                  <div className="estates-gameinfo-row"><span>Hotels</span><b>{myHotels}</b></div>
-                  <div className="estates-gameinfo-row"><span>Mortgaged</span><b>{myMortgaged}</b></div>
+                  <div className="estates-gameinfo-row"><span><PersianText text={"Total Properties"} /></span><b>{totalDeeds}</b></div>
+                  <div className="estates-gameinfo-row"><span><PersianText text={"Houses"} /></span><b>{myHouses}</b></div>
+                  <div className="estates-gameinfo-row"><span><PersianText text={"Hotels"} /></span><b>{myHotels}</b></div>
+                  <div className="estates-gameinfo-row"><span><PersianText text={"Mortgaged"} /></span><b>{myMortgaged}</b></div>
                 </>
               )}
             </div>
@@ -1085,7 +1095,7 @@ export function EstatesBoard({
             <div className="estates-cardsleft">
               <div className="estates-cardsleft-head">
                 <span className="estates-cardsleft-icon" aria-hidden><EstIcon name="cards" size={15} /></span>
-                <span>{game.decks.map((d) => d.name).join(" / ")}<br /><small>{Object.values(game.deckRemaining).reduce((a, b) => a + b, 0)} cards left</small></span>
+                <span>{game.decks.map((d) => d.name).join(" / ")}<br /><small>{Object.values(game.deckRemaining).reduce((a, b) => a + b, 0)} <PersianText text={"cards left"} /></small></span>
               </div>
               <div className="estates-cardsleft-preview"><span className="est-card-mini est-card-orange">?</span><span className="est-card-mini est-card-blue">🃏</span></div>
             </div>
@@ -1094,36 +1104,36 @@ export function EstatesBoard({
 
             {activeTab === "trade" && (
               <section className="estates-settings" data-testid="estates-trade-help">
-                <h3>Trade with a player</h3>
+                <h3><PersianText text={"Trade with a player"} /></h3>
                 <p>{tradeExplanation}</p>
-                <p>Properties with buildings cannot be traded. Sell the buildings across their color set first. Review both players’ cash and the set-completion warnings before accepting.</p>
-                {canTrade && <button type="button" className="estates-btn estates-btn-primary" onClick={() => handleTab("trade")}>Compose an offer</button>}
-                <button type="button" className="estates-btn estates-btn-ghost" onClick={() => handleTab("properties")}>Compare portfolios</button>
+                <p><PersianText text={"Properties with buildings cannot be traded. Sell the buildings across their color set first. Review both players’ cash and the set-completion warnings before accepting."} /></p>
+                {canTrade && <button type="button" className="estates-btn estates-btn-primary" onClick={() => handleTab("trade")}><PersianText text={"Compose an offer"} /></button>}
+                <button type="button" className="estates-btn estates-btn-ghost" onClick={() => handleTab("properties")}><PersianText text={"Compare portfolios"} /></button>
               </section>
             )}
 
             {activeTab === "settings" && (
               <div className="estates-settings">
-                <b>Table Rules</b>
-                <p>Rules are fixed when the game starts. Rent and salary are paid automatically.</p>
-                <p>Buy an unowned property when you land on it{game.rules.auctions ? ", or send it to auction. Players bid in turn; folding leaves that auction" : "; passing leaves it with the bank"}.</p>
-                <p>Own a complete color set to build. {game.rules.evenBuild ? "Build and sell evenly across the set. " : ""}Four houses can become a hotel. Mortgaged properties collect no rent.</p>
+                <b><PersianText text={"Table Rules"} /></b>
+                <p><PersianText text={"Rules are fixed when the game starts. Rent and salary are paid automatically."} /></p>
+                <p><PersianText text={"Buy an unowned property when you land on it"} />{game.rules.auctions ? ", or send it to auction. Players bid in turn; folding leaves that auction" : "; passing leaves it with the bank"}.</p>
+                <p><PersianText text={"Own a complete color set to build."} /> {game.rules.evenBuild ? "Build and sell evenly across the set. " : ""}<PersianText text={"Four houses can become a hotel. Mortgaged properties collect no rent."} /></p>
                 <p>Doubles grant another roll; three consecutive doubles send you to jail. In jail, roll doubles, pay {fmtCoin(game.rules.jailFine)}, or use a release card.</p>
-                <p>Manage and trade on your turn. During debt, sell buildings or mortgage properties to raise cash; payment resumes automatically.</p>
-                <div className="estates-settings-row"><span>Parking jackpot</span><b>{game.rules.freeParkingJackpot ? "On" : "Off"}</b></div>
-                <div className="estates-settings-row"><span>Ending</span><b>{game.rules.endOnFirstBankruptcy ? "First bankruptcy" : "Last surviving side"}</b></div>
-                <div className="estates-settings-row"><span>Round limit</span><b>{game.rules.roundLimit > 0 ? `${game.rules.roundLimit} rounds · round ${round}` : "None — play it out"}</b></div>
-                <div className="estates-settings-row"><span>Auctions</span><b>{game.rules.auctions ? "On" : "Off"}</b></div>
-                <div className="estates-settings-row"><span>Even Build</span><b>{game.rules.evenBuild ? "On" : "Off"}</b></div>
-                <div className="estates-settings-row"><span>Jail Fine</span><b>{fmtCoin(game.rules.jailFine)}</b></div>
-                <div className="estates-settings-row"><span>Salary</span><b>{fmtCoin(game.salary)}</b></div>
-                <div className="estates-settings-row"><span>Map</span><b>{game.mapName}</b></div>
+                <p><PersianText text={"Manage and trade on your turn. During debt, sell buildings or mortgage properties to raise cash; payment resumes automatically."} /></p>
+                <div className="estates-settings-row"><span><PersianText text={"Parking jackpot"} /></span><b>{game.rules.freeParkingJackpot ? "On" : "Off"}</b></div>
+                <div className="estates-settings-row"><span><PersianText text={"Ending"} /></span><b>{game.rules.endOnFirstBankruptcy ? "First bankruptcy" : "Last surviving side"}</b></div>
+                <div className="estates-settings-row"><span><PersianText text={"Round limit"} /></span><b>{game.rules.roundLimit > 0 ? `${game.rules.roundLimit} rounds · round ${round}` : "None — play it out"}</b></div>
+                <div className="estates-settings-row"><span><PersianText text={"Auctions"} /></span><b>{game.rules.auctions ? "On" : "Off"}</b></div>
+                <div className="estates-settings-row"><span><PersianText text={"Even Build"} /></span><b>{game.rules.evenBuild ? "On" : "Off"}</b></div>
+                <div className="estates-settings-row"><span><PersianText text={"Jail Fine"} /></span><b>{fmtCoin(game.rules.jailFine)}</b></div>
+                <div className="estates-settings-row"><span><PersianText text={"Salary"} /></span><b>{fmtCoin(game.salary)}</b></div>
+                <div className="estates-settings-row"><span><PersianText text={"Map"} /></span><b>{game.mapName}</b></div>
               </div>
             )}
 
             {hallOpen === "city" && (
               <div className="estates-hall" data-testid="estates-hall">
-                <div className="estates-portfolio-picker" aria-label="Whose properties">
+                <div className="estates-portfolio-picker" aria-label={translateStaticLabel("Whose properties")}>
                   {players.map((player) => <button key={player.seat} type="button" className="estates-chip"
                     aria-pressed={viewingSeat === player.seat} data-testid="estates-portfolio-player"
                     onClick={() => { setPortfolioSeat(player.seat); setPicked(null); }}>
@@ -1138,9 +1148,9 @@ export function EstatesBoard({
             )}
             {hallOpen === "log" && (
               <div className="estates-log" data-testid="estates-log">
-                <div className="estates-log-header"><b>Game Activity</b><span>{logSorted.length} recent events</span></div>
-                <p className="estates-hall-empty">Newest first · rolls, purchases, rent, cards, and trades. Older events may leave this recent history.</p>
-                {logSorted.length === 0 && <p className="estates-hall-empty">No moves yet. Activity will appear when play begins.</p>}
+                <div className="estates-log-header"><b><PersianText text={"Game Activity"} /></b><span>{logSorted.length} <PersianText text={"recent events"} /></span></div>
+                <p className="estates-hall-empty"><PersianText text={"Newest first · rolls, purchases, rent, cards, and trades. Older events may leave this recent history."} /></p>
+                {logSorted.length === 0 && <p className="estates-hall-empty"><PersianText text={"No moves yet. Activity will appear when play begins."} /></p>}
                 <ul>
                   {logSorted.map((ev) => {
                     const s = sentenceOf(ev, game, players);
@@ -1155,9 +1165,9 @@ export function EstatesBoard({
       </div>
 
       {auction && !finished && (
-        <div className="estates-overlay" data-testid="estates-auction" role="dialog" aria-label="Auction">
+        <div className="estates-overlay" data-testid="estates-auction" role="dialog" aria-label={translateStaticLabel("Auction")}>
           <div className="estates-overlay-card">
-            <div className="estates-overlay-kicker"><span aria-hidden><EstIcon name="gavel" size={15} /></span> Auction</div>
+            <div className="estates-overlay-kicker"><span aria-hidden><EstIcon name="gavel" size={15} /></span> <PersianText text={"Auction"} /></div>
             <EstatesStreetCard view={game} players={players} index={auction.space} />
             <p className="estates-auction-cry" aria-live="polite">
               <span className="estates-gavel" key={`${auction.topBid}-${auction.topBidder ?? "x"}`} aria-hidden><EstIcon name="gavel" size={17} /></span>
@@ -1183,8 +1193,8 @@ export function EstatesBoard({
                     <button type="button" className="estates-btn estates-btn-step" disabled={max < min} onClick={() => setBidDraft(clamped + 10)}>+10</button>
                     <button type="button" className="estates-btn estates-btn-step" disabled={max < min} onClick={() => setBidDraft(clamped + 50)}>+50</button>
                     <button type="button" className="estates-btn estates-btn-step" disabled={max < min} onClick={() => setBidDraft(clamped - 10 > min ? clamped - 10 : min)}>−10</button>
-                    <button type="button" data-testid="estates-bid" className="estates-btn estates-btn-primary" disabled={max < min} onClick={() => { onMove({ action: "bid", amount: clamped }); setBidDraft(null); }}>Bid {fmtCoin(clamped)}</button>
-                    <button type="button" data-testid="estates-fold" className="estates-btn estates-btn-ghost" onClick={() => { onMove({ action: "fold" }); setBidDraft(null); }}>Fold</button>
+                    <button type="button" data-testid="estates-bid" className="estates-btn estates-btn-primary" disabled={max < min} onClick={() => { onMove({ action: "bid", amount: clamped }); setBidDraft(null); }}><PersianText text={"Bid"} /> {fmtCoin(clamped)}</button>
+                    <button type="button" data-testid="estates-fold" className="estates-btn estates-btn-ghost" onClick={() => { onMove({ action: "fold" }); setBidDraft(null); }}><PersianText text={"Fold"} /></button>
                   </div>
                 );
               })()
@@ -1196,29 +1206,29 @@ export function EstatesBoard({
       )}
 
       {game.phase.t === "trade" && !composingTrade && !finished && (
-        <div className="estates-overlay" data-testid="estates-trade-overlay" role="dialog" aria-label="Trade">
+        <div className="estates-overlay" data-testid="estates-trade-overlay" role="dialog" aria-label={translateStaticLabel("Trade")}>
           <div className="estates-overlay-card estates-overlay-card-trade">
-            <p className="estates-overlay-kicker"><span aria-hidden><EstIcon name="briefcase" size={15} /></span> Trade Offer</p>
+            <p className="estates-overlay-kicker"><span aria-hidden><EstIcon name="briefcase" size={15} /></span> <PersianText text={"Trade Offer"} /></p>
             <TradeTerms game={game} offer={game.phase.offer} players={players} />
             {me === game.phase.offer.to ? (
               <div className="estates-trade-answers">
-                <button type="button" data-testid="estates-trade-accept" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "trade-answer", accept: true })}>✓ Accept</button>
-                <button type="button" data-testid="estates-trade-decline" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "trade-answer", accept: false })}>Decline</button>
+                <button type="button" data-testid="estates-trade-accept" className="estates-btn estates-btn-primary" onClick={() => onMove({ action: "trade-answer", accept: true })}><PersianText text={"✓ Accept"} /></button>
+                <button type="button" data-testid="estates-trade-decline" className="estates-btn estates-btn-ghost" onClick={() => onMove({ action: "trade-answer", accept: false })}><PersianText text={"Decline"} /></button>
               </div>
             ) : me === game.phase.offer.by ? (
-              <p className="estates-auction-watch">Waiting for answer…</p>
+              <p className="estates-auction-watch"><PersianText text={"Waiting for answer…"} /></p>
             ) : (
-              <p className="estates-auction-watch" data-testid="estates-trade-banner">Private envelope — not yours to judge.</p>
+              <p className="estates-auction-watch" data-testid="estates-trade-banner"><PersianText text={"Private envelope — not yours to judge."} /></p>
             )}
           </div>
         </div>
       )}
 
       {composingTrade && tradeDraft !== null && me !== null && !finished && (
-        <div className="estates-overlay" role="dialog" aria-label="Compose a trade">
+        <div className="estates-overlay" role="dialog" aria-label={translateStaticLabel("Compose a trade")}>
           <div className="estates-overlay-card estates-overlay-card-trade" data-testid="estates-trade">
             <div className="estates-trade-head">
-              <b>Offer to {shortName(playerLabel(playerFor(players, tradeDraft.to), tradeDraft.to))}</b>
+              <b><PersianText text={"Offer to"} /> {shortName(playerLabel(playerFor(players, tradeDraft.to), tradeDraft.to))}</b>
               <span className="estates-trade-who">
                 {counterpartChips.map((seat) => (
                   <button key={seat} type="button" data-testid="estates-trade-counterpart" className={`estates-chip ${tradeDraft.to === seat ? "estates-chip-on" : ""}`} style={{ ["--chip" as string]: SEAT_HUES[seat % SEAT_HUES.length] }} onClick={() => setTradeDraft({ ...tradeDraft, to: seat, takeSpaces: tradeDraft.takeSpaces.filter((s) => myDeedIndexes(seat).includes(s)) })}>
@@ -1226,7 +1236,7 @@ export function EstatesBoard({
                   </button>
                 ))}
               </span>
-              <button type="button" aria-label="Close trade" className="estates-inspector-x" onClick={() => { setTradeOpen(false); setActiveTab("board"); }}>
+              <button type="button" aria-label={translateStaticLabel("Close trade")} className="estates-inspector-x" onClick={() => { setTradeOpen(false); setActiveTab("board"); }}>
                 <EstIcon name="close" size={13} />
               </button>
             </div>
@@ -1254,7 +1264,7 @@ export function EstatesBoard({
                       )}
                     </div>
                     <div className="estates-trade-deeds">
-                      {myDeedIndexes(seat).length === 0 && <span className="estates-trade-none">no deeds yet</span>}
+                      {myDeedIndexes(seat).length === 0 && <span className="estates-trade-none"><PersianText text={"no deeds yet"} /></span>}
                       {myDeedIndexes(seat).map((i) => {
                         const on = pickedSpaces.includes(i);
                         return (
@@ -1280,7 +1290,7 @@ export function EstatesBoard({
             </div>
             <div className="estates-trade-foot">
               <span className="estates-trade-terms" data-testid="estates-trade-terms">{tradeEmpty(tradeDraft) ? "Empty envelope — add something." : offerText({ by: me, to: tradeDraft.to, giveMoney: tradeDraft.giveMoney, giveSpaces: tradeDraft.giveSpaces, giveKeys: tradeDraft.giveKeys, takeMoney: tradeDraft.takeMoney, takeSpaces: tradeDraft.takeSpaces, takeKeys: tradeDraft.takeKeys })}</span>
-              <button type="button" data-testid="estates-trade-send" className="estates-btn estates-btn-primary" disabled={tradeEmpty(tradeDraft)} onClick={sendTrade}>Send offer</button>
+              <button type="button" data-testid="estates-trade-send" className="estates-btn estates-btn-primary" disabled={tradeEmpty(tradeDraft)} onClick={sendTrade}><PersianText text={"Send offer"} /></button>
             </div>
           </div>
         </div>
@@ -1391,12 +1401,12 @@ function EstatesStreetCard({ view, players, index }: { view: EstatesView; player
               <b>{fmtCoin(r)}</b>
             </li>
           ))}
-          <li className="estates-streetcard-ladder-mortgage"><i>Mortgage Value</i><b>{fmtCoin(Math.floor(((sp.price as number) ?? 0) / 2))}</b></li>
+          <li className="estates-streetcard-ladder-mortgage"><i><PersianText text={"Mortgage Value"} /></i><b>{fmtCoin(Math.floor(((sp.price as number) ?? 0) / 2))}</b></li>
         </ol>
       )}
-      {kind === "rail" && Array.isArray(sp.rent) && <p className="estates-streetcard-note">Rent by stations: {(sp.rent as number[]).map((r, i) => `${i + 1}× ${fmtCoin(r)}`).join(" · ")}</p>}
-      {kind === "utility" && <p className="estates-streetcard-note">Rent = dice × {view.spaces.filter((s) => (s as { kind?: string }).kind === "utility").length === 2 ? "10" : "4"} (×10 if both owned)</p>}
-      {typeof sp.amount === "number" && <p className="estates-streetcard-price">Pay <b>{fmtCoin(sp.amount)}</b></p>}
+      {kind === "rail" && Array.isArray(sp.rent) && <p className="estates-streetcard-note"><PersianText text={"Rent by stations:"} /> {(sp.rent as number[]).map((r, i) => `${i + 1}× ${fmtCoin(r)}`).join(" · ")}</p>}
+      {kind === "utility" && <p className="estates-streetcard-note">Rent = dice × {view.spaces.filter((s) => (s as { kind?: string }).kind === "utility").length === 2 ? "10" : "4"} <PersianText text={"(×10 if both owned)"} /></p>}
+      {typeof sp.amount === "number" && <p className="estates-streetcard-price"><PersianText text={"Pay"} /> <b>{fmtCoin(sp.amount)}</b></p>}
       <p className="estates-streetcard-deed">
         {deed
           ? deed.owner === null
@@ -1426,7 +1436,7 @@ function TradeTerms({ game, offer, players }: { game: EstatesView; offer: Estate
           <span key={s} className="estates-chip estates-chip-on" style={{ ["--chip" as string]: (game.spaces[s]?.color as string) ?? "#888" }}>{(game.spaces[s]?.name as string) ?? `space ${s}`}</span>
         ))}
         {keys > 0 && <span className="estates-chip estates-chip-on" style={{ ["--chip" as string]: "#8a7bff" }}>🗝 {keys}</span>}
-        {money === 0 && spaces.length === 0 && keys === 0 && <span className="estates-trade-none">nothing</span>}
+        {money === 0 && spaces.length === 0 && keys === 0 && <span className="estates-trade-none"><PersianText text={"nothing"} /></span>}
       </div>
       <ForesightChips badges={foresight.get(seat) ?? []} />
       <small className="estates-terms-purse">purse after the coin · {fmtCoin(purseAfter(seat))}</small>
@@ -1487,7 +1497,7 @@ function HallView({
   return (
     <>
       <div className="estates-hall-head"><b>{label}</b><span className="estates-hall-hint">{deedIndexes.length} deeds · {fmtCoin(game.players[seat]?.cash ?? 0)}</span></div>
-      {deedIndexes.length === 0 && <p className="estates-hall-empty">No properties owned yet. Buy an unowned property when you land on it, win an auction, or arrange a trade.</p>}
+      {deedIndexes.length === 0 && <p className="estates-hall-empty"><PersianText text={"No properties owned yet. Buy an unowned property when you land on it, win an auction, or arrange a trade."} /></p>}
       {[...byGroup.entries()].map(([group, indexes]) => (
         <div key={group} className="estates-hall-group" data-testid="estates-hall-group">
           <b className="estates-hall-group-name" style={{ ["--chip" as string]: (game.spaces[indexes[0]!]?.color as string) ?? "#888" }}>
@@ -1500,12 +1510,12 @@ function HallView({
             return (
               <div key={i} className="estates-hall-deed" data-testid="estates-hall-deed" data-space={i}>
                 <i className="estates-hall-band" style={{ background: (game.spaces[i]?.color as string) ?? "#888" }} aria-hidden />
-                <button type="button" className="estates-hall-name estates-deed-link" onClick={() => onPick(i)}>{sp.name}{deed.houses > 0 && <em>{deed.houses === 5 ? " ★ Hotel" : ` · ${"●".repeat(deed.houses)}`}</em>}{deed.mortgaged && <em className="estates-hall-lien"> ⛓ mortgaged</em>}</button>
+                <button type="button" className="estates-hall-name estates-deed-link" onClick={() => onPick(i)}>{sp.name}{deed.houses > 0 && <em>{deed.houses === 5 ? " ★ Hotel" : ` · ${"●".repeat(deed.houses)}`}</em>}{deed.mortgaged && <em className="estates-hall-lien"> <PersianText text={"⛓ mortgaged"} /></em>}</button>
                 {hints !== null && <span className="estates-hall-verbs">
-                  <button type="button" className="estates-mini" data-testid="estates-verb-build" disabled={!can("build", i)} title={title("build", i)} onClick={() => act("build", i)}>Build</button>
-                  <button type="button" className="estates-mini" data-testid="estates-verb-sell" disabled={!can("sell", i)} title={title("sell", i)} onClick={() => act("sell", i)}>Sell</button>
-                  <button type="button" className="estates-mini" data-testid="estates-verb-lien" disabled={!can("mortgage", i)} title={title("mortgage", i)} onClick={() => act("mortgage", i)}>Mortgage</button>
-                  <button type="button" className="estates-mini" data-testid="estates-verb-lift" disabled={!can("redeem", i)} title={title("redeem", i)} onClick={() => act("redeem", i)}>Lift</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-build" disabled={!can("build", i)} title={title("build", i)} onClick={() => act("build", i)}><PersianText text={"Build"} /></button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-sell" disabled={!can("sell", i)} title={title("sell", i)} onClick={() => act("sell", i)}><PersianText text={"Sell"} /></button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lien" disabled={!can("mortgage", i)} title={title("mortgage", i)} onClick={() => act("mortgage", i)}><PersianText text={"Mortgage"} /></button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lift" disabled={!can("redeem", i)} title={title("redeem", i)} onClick={() => act("redeem", i)}><PersianText text={"Lift"} /></button>
                 </span>}
               </div>
             );
@@ -1514,23 +1524,23 @@ function HallView({
       ))}
       {others.length > 0 && (
         <div className="estates-hall-group" data-testid="estates-hall-group" data-group="other">
-          <b className="estates-hall-group-name">Transit & Utilities</b>
+          <b className="estates-hall-group-name"><PersianText text={"Transit & Utilities"} /></b>
           {others.map((i) => {
             const deed = game.deeds[i]!;
             const sp = game.spaces[i] as { name?: string; kind?: string };
             return (
               <div key={i} className="estates-hall-deed" data-testid="estates-hall-deed" data-space={i}>
-                <button type="button" className="estates-hall-name estates-deed-link" onClick={() => onPick(i)}>{sp.kind === "rail" ? "🚂 " : "◍ "}{sp.name}{deed.mortgaged && <em className="estates-hall-lien"> ⛓ mortgaged</em>}</button>
+                <button type="button" className="estates-hall-name estates-deed-link" onClick={() => onPick(i)}>{sp.kind === "rail" ? "🚂 " : "◍ "}{sp.name}{deed.mortgaged && <em className="estates-hall-lien"> <PersianText text={"⛓ mortgaged"} /></em>}</button>
                 {hints !== null && <span className="estates-hall-verbs">
-                  <button type="button" className="estates-mini" data-testid="estates-verb-lien" disabled={!can("mortgage", i)} title={title("mortgage", i)} onClick={() => act("mortgage", i)}>Mortgage</button>
-                  <button type="button" className="estates-mini" data-testid="estates-verb-lift" disabled={!can("redeem", i)} title={title("redeem", i)} onClick={() => act("redeem", i)}>Lift</button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lien" disabled={!can("mortgage", i)} title={title("mortgage", i)} onClick={() => act("mortgage", i)}><PersianText text={"Mortgage"} /></button>
+                  <button type="button" className="estates-mini" data-testid="estates-verb-lift" disabled={!can("redeem", i)} title={title("redeem", i)} onClick={() => act("redeem", i)}><PersianText text={"Lift"} /></button>
                 </span>}
               </div>
             );
           })}
         </div>
       )}
-      {picked !== null && <p className="estates-hall-picked">Tile #{picked} selected — close inspector to return.</p>}
+      {picked !== null && <p className="estates-hall-picked"><PersianText text={"Tile #"} />{picked} selected — close inspector to return.</p>}
     </>
   );
 }

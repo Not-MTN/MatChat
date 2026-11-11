@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MessageSearchHit } from "@/lib/chat-queries";
 import { useSearchMessages, useSecretSearchHits } from "@/lib/chat-queries";
@@ -48,6 +49,7 @@ export function ChatSearchPanel({
   onJump: (messageId: string) => void;
   onClose: () => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const [term, setTerm] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -111,7 +113,7 @@ export function ChatSearchPanel({
     <div
       className="z-10 flex max-h-[60%] shrink-0 flex-col border-b border-line/60 bg-panel/80 backdrop-blur-2xl"
       role="search"
-      aria-label="Search in this chat"
+      aria-label={translateStaticLabel("Search in this chat")}
     >
       <div className="flex items-center gap-1 px-2 py-1.5">
         <IconButton label="Close search" onClick={onClose}>
@@ -123,12 +125,12 @@ export function ChatSearchPanel({
             ref={inputRef}
             value={term}
             onChange={(e) => setTerm(e.target.value)}
-            dir="auto" placeholder="Search in this chat"
-            aria-label="Search in this chat"
+            dir="auto" placeholder={translateStaticLabel("Search in this chat")}
+            aria-label={translateStaticLabel("Search in this chat")}
             className="w-full bg-transparent text-[14px] text-ink placeholder:text-fog"
           />
           {term && (
-            <button onClick={() => setTerm("")} aria-label="Clear search" className="text-fog hover:text-ink">
+            <button onClick={() => setTerm("")} aria-label={translateStaticLabel("Clear search")} className="text-fog hover:text-ink">
               <XGlyph />
             </button>
           )}
@@ -138,11 +140,11 @@ export function ChatSearchPanel({
       <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {!q ? (
           <p className="px-3 py-3 text-[12px] text-fog">
-            Find a message in this conversation. Tapping a result jumps to it.
+            <PersianText text={"Find a message in this conversation. Tapping a result jumps to it."} />
           </p>
         ) : q.length < MIN_SEARCH_QUERY ? (
           <p className="px-3 py-3 text-[12px] text-fog">
-            Keep typing — {MIN_SEARCH_QUERY} characters start a search.
+            <PersianText text={"Keep typing —"} /> {MIN_SEARCH_QUERY} characters start a search.
           </p>
         ) : rows.length === 0 ? (
           <p className="px-3 py-3 text-center text-[13px] text-fog">

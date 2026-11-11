@@ -1030,7 +1030,9 @@ export async function play(ref: MusicTrack, startMs?: number, src: PlayerSource 
     setStatus("error", msg);
     return;
   }
-  if (gen !== playGeneration) return;
+  // A pause may arrive while the browser's play promise is still pending.
+  // Do not let that late resolution undo the user's (or sync host's) pause.
+  if (gen !== playGeneration || el.paused) return;
   setStatus("playing");
   setBuffering(false, getBufferedAheadSec(el));
   persistResume();
@@ -1228,6 +1230,27 @@ export function setQueue(tracks: MusicTrack[], startIndex = 0): void {
   emitCoarse();
 }
 
+/** Read the shared audio clock without subscribing React to animation frames. */
+export function getPlaybackPositionMs(): number {
+  return audio && Number.isFinite(audio.currentTime) ? audio.currentTime * 1000 : positionMs;
+}
+
+/** The actual next track, including repeat and shuffle rules. */
+export function getNextQueuedTrack(): MusicTrack | null {
+  if (!current || queueIndex < 0 || !queue[queueIndex] || !sameRef(current, queue[queueIndex])) return null;
+  if (repeat === "one") return current;
+  if (shuffle && shuffleOrder.length) {
+    const here = queue[queueIndex];
+    const at = shuffleOrder.findIndex((k) => k.provider === here.provider && k.trackId === here.trackId);
+    for (let step = at < 0 ? 0 : 1; step < shuffleOrder.length; step++) {
+      const index = indexOfKey(shuffleOrder[at < 0 ? step : (at + step) % shuffleOrder.length]);
+      if (index >= 0 && index !== queueIndex) return queue[index];
+    }
+    return null; // Do not reshuffle merely because lyrics were prefetched.
+  }
+  return queue[queueIndex + 1] ?? (repeat === "all" ? queue[0] : null);
+}
+
 export function getQueue(): MusicTrack[] {
   return queue.slice();
 }
@@ -1405,6 +1428,9 @@ function subscribePosition(cb: PositionListener): () => void {
     positionListeners.delete(cb);
   };
 }
+
+/** Snapshot for imperative synchronization without creating another audio element. */
+export function getPlayerState(): PlayerState { return getCoarseSnapshot(); }
 
 export function usePlayerState(): PlayerState {
   return useSyncExternalStore(subscribeCoarse, getCoarseSnapshot, () => SERVER_COARSE);

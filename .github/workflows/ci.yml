@@ -66,6 +66,10 @@ jobs:
       # ── the behavioural harnesses (no network, no server) ──
       - name: Unit + data-layer assertions (in-memory Postgres)
         run: npm run verify
+      - name: Moderation and session enforcement assertions
+        run: npm run verify:moderation
+      - name: Lyrics parser and provider assertions
+        run: npm run verify:lyrics
       - name: UI assertions (jsdom)
         run: npm run verify:ui
       - name: Storage range reads (in-memory Postgres)
@@ -134,3 +138,42 @@ jobs:
       - name: Stop the server
         if: always()
         run: kill "$(cat /tmp/server.pid)" || true
+
+  browser:
+    # Exercise the production build with real WebCrypto and two browser profiles.
+    # Separate from the dev-server HTTP tests: next dev can consume several GB
+    # compiling routes during a browser suite.
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BETTER_AUTH_SECRET: ci-only-browser-test-secret-not-for-production
+      E2E_BASE_URL: http://localhost:3100
+      BETTER_AUTH_URL: http://localhost:3100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - name: Start the demo production build
+        run: |
+          npm run start -- -H 127.0.0.1 -p 3100 > /tmp/browser-server.log 2>&1 &
+          echo $! > /tmp/browser-server.pid
+          for i in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:3100/api/health; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/browser-server.log
+          exit 1
+      - name: Browser suite
+        run: npm run verify:e2e
+      - name: Server log when anything failed
+        if: failure()
+        run: cat /tmp/browser-server.log
+      - name: Stop the server
+        if: always()
+        run: kill "$(cat /tmp/browser-server.pid)" || true

@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import React from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import {
@@ -47,6 +49,7 @@ export function AlbumSheet({
   onBack: () => void;
   onShare?: (track: MusicTrack) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const player = usePlayerState();
   const songs = album.songs;
   const tracks = songs.map(songToTrack);
@@ -74,7 +77,7 @@ export function AlbumSheet({
           type="button"
           onClick={onBack}
           className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink"
-          aria-label="Back"
+          aria-label={translateStaticLabel("Back")}
         >
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M19 12H5M12 19l-7-7 7-7" />
@@ -140,7 +143,7 @@ export function AlbumSheet({
         {/* Tracks */}
         {songs.length === 0 ? (
           <p className="rounded-2xl border border-dashed border-line px-4 py-8 text-center text-[13px] text-mist">
-            Nothing here yet.
+            <PersianText text={"Nothing here yet."} />
           </p>
         ) : (
           <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
@@ -181,6 +184,7 @@ function AlbumRow({
   tracks: MusicTrack[];
   onShare?: (t: MusicTrack) => void;
 }) {
+  const localizedUi = useUiText();
   const track = songToTrack(song);
   const player = usePlayerState();
   const isCurrent =
@@ -248,7 +252,7 @@ function AlbumRow({
       <button
         type="button"
         onClick={() => void toggleSave(track, saved)}
-        aria-label={saved ? "Remove from liked songs" : "Save to liked songs"}
+        aria-label={saved ? localizedUi("Remove from liked songs") : localizedUi("Save to liked songs")}
         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${saved ? "text-accent" : "text-fog hover:bg-hover hover:text-ink"}`}
         data-like-toggle=""
       >

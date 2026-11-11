@@ -20,12 +20,13 @@
  *   • the per-chat key pairs, and
  *   • the RATCHET STATE — epoch, counter and checkpoints.
  *
- * The ratchet half is not optional. Message keys come from a chain that only
- * moves forward, and the chain's position is stored next to the keys. Restore
- * the keys without it and the new device starts its counter at zero under an
- * epoch the other side has already seen, which is the one thing a ratchet exists
- * to prevent: the same message key used twice. A backup that omits it would be
- * worse than no backup.
+ * Ratchet state includes receive checkpoints useful for reading history. Its
+ * send position is a snapshot, not a live counter: the original device may
+ * have sent more messages after export, or the same backup may be restored
+ * multiple times. Import therefore starts a fresh random send epoch on every
+ * restore instead of resuming the backed-up counter. Old messages keep their
+ * own epoch in their envelopes. Key rotation and removed peer devices can still
+ * make some historical messages and attachments unavailable.
  *
  * Deliberately NOT in it: the record of which safety numbers this device has
  * verified. Verification is a statement about a comparison a person made, on a

@@ -324,24 +324,7 @@ const KNOWN_GAPS = new Map<string, string>([
     "POST /api/messages/location",
     "Location pins: sendLocationSchema + createMessage(type=location) exist and lib/chat-format.ts can parse a pin, but nothing renders one and there is no route to write it.",
   ],
-  [
-    "POST /api/reports",
-    "Moderation queue: the reports table, createReportSchema and the client hooks exist; the inbox itself (lib/reports.ts: fileReport/resolveReport/requireAdmin) was never written. See the status table at the top of docs/MODERATION.md.",
-  ],
-  [
-    "GET /api/admin/reports",
-    "Moderation queue: the operator's list endpoint — same missing layer as POST /api/reports.",
-  ],
-  [
-    // Dynamic segments are written as `*` here, matching how a call site reads
-    // once it is resolved (`/api/admin/reports/${id}` is one dynamic segment).
-    "GET /api/admin/reports/*",
-    "Moderation queue: the snapshot endpoint an operator opens a report with — same missing layer.",
-  ],
-  [
-    "POST /api/admin/reports/*",
-    "Moderation queue: the disposition endpoint (dismiss / actioned) — same missing layer as the queue itself.",
-  ],
+
 ]);
 
 type CallSite = { file: string; line: number; helper: string; method: string; raw: string };

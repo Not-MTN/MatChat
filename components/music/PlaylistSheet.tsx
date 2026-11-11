@@ -1,4 +1,7 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
+import { useEscapeClose } from "@/components/use-escape-close";
 import React, { useRef, useState } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import {
@@ -45,6 +48,8 @@ export function PlaylistSheet({
   onBack: () => void;
   isAdmin: boolean;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const playlist = usePlaylist(playlistId);
   const detail: PlaylistDetail | undefined = playlist.data?.playlist;
   const player = usePlayerState();
@@ -83,14 +88,14 @@ export function PlaylistSheet({
           type="button"
           onClick={onBack}
           className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink"
-          aria-label="Back"
+          aria-label={translateStaticLabel("Back")}
         >
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M19 12H5M12 19l-7-7 7-7" />
           </svg>
         </button>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-[16px] font-bold text-ink">{detail?.title ?? "Playlist"}</h1>
+          <h1 className="truncate text-[16px] font-bold text-ink">{detail?.title ?? localizedUi("Playlist")}</h1>
           <p className="truncate text-[11px] text-fog">
             {detail
               ? `${detail.songCount} song${detail.songCount === 1 ? "" : "s"}${detail.origin === "ai" ? " · made by AI" : " · curated"}${detail.createdByLabel ? ` · by ${detail.createdByLabel}` : ""}`
@@ -107,7 +112,7 @@ export function PlaylistSheet({
               }}
               className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist hover:bg-hover hover:text-ink"
             >
-              Rename
+              <PersianText text={"Rename"} />
             </button>
             {confirmDelete ? (
               <button
@@ -122,7 +127,7 @@ export function PlaylistSheet({
                 }}
                 className="rounded-full bg-danger/15 px-2.5 py-1 text-[12px] font-bold text-danger"
               >
-                Really delete
+                <PersianText text={"Really delete"} />
               </button>
             ) : (
               <button
@@ -130,7 +135,7 @@ export function PlaylistSheet({
                 onClick={() => setConfirmDelete(true)}
                 className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist hover:bg-hover hover:text-danger"
               >
-                Delete
+                <PersianText text={"Delete"} />
               </button>
             )}
           </span>
@@ -156,14 +161,14 @@ export function PlaylistSheet({
             }}
             className="rounded-full bg-accent px-3 py-1.5 text-[12px] font-semibold text-white"
           >
-            Save
+            <PersianText text={"Save"} />
           </button>
           <button
             type="button"
             onClick={() => setRenaming(false)}
             className="rounded-full px-2.5 py-1.5 text-[12px] font-semibold text-mist"
           >
-            Cancel
+            <PersianText text={"Cancel"} />
           </button>
         </div>
       ) : null}
@@ -218,7 +223,7 @@ export function PlaylistSheet({
         {/* Songs */}
         {songs.length === 0 ? (
           <p className="rounded-2xl border border-dashed border-line px-4 py-8 text-center text-[13px] text-mist">
-            {isAdmin ? "Empty — search below to add the first song." : "Nothing here yet."}
+            {isAdmin ? localizedUi("Empty — search below to add the first song.") : "Nothing here yet."}
           </p>
         ) : (
           <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
@@ -241,13 +246,13 @@ export function PlaylistSheet({
         {isAdmin ? (
           <div className="mt-5" data-playlist-add="">
             <h3 className="mb-2 px-1 text-[12px] font-semibold uppercase tracking-wide text-fog">
-              Add songs
+              <PersianText text={"Add songs"} />
             </h3>
             <input
               type="search"
               value={addQ}
               onChange={(e) => setAddQ(e.target.value)}
-              dir="auto" placeholder="Search the catalog…"
+              dir="auto" placeholder={translateStaticLabel("Search the catalog…")}
               className="mc-input w-full"
             />
             {addQ.trim().length >= 2 && (
@@ -290,12 +295,13 @@ function AddResults({
   onAddMany: (ids: string[]) => void;
   adding: boolean;
 }) {
+  const localizedUi = useUiText();
   const search = useCatalogSearch(q);
   const items: CatalogSong[] = search.data?.items ?? [];
   const addable = items.filter((s) => !existingIds.has(s.id));
 
-  if (search.isLoading) return <p className="px-1 py-4 text-[13px] text-mist">Searching…</p>;
-  if (items.length === 0) return <p className="px-1 py-4 text-[13px] text-mist">No matches.</p>;
+  if (search.isLoading) return <p className="px-1 py-4 text-[13px] text-mist"><PersianText text={"Searching…"} /></p>;
+  if (items.length === 0) return <p className="px-1 py-4 text-[13px] text-mist"><PersianText text={"No matches."} /></p>;
 
   return (
     <div className="mt-2">
@@ -307,7 +313,7 @@ function AddResults({
             onClick={() => onAddMany(addable.map((s) => s.id))}
             className="rounded-full px-3 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10 disabled:opacity-50"
           >
-            {adding ? "Adding…" : `Add all · ${addable.length}`}
+            {adding ? localizedUi("Adding…") : `Add all · ${addable.length}`}
           </button>
         </div>
       ) : null}
@@ -324,7 +330,7 @@ function AddResults({
                 <span className="block truncate text-[13px] font-semibold text-ink">{s.title}</span>
                 <span className="block truncate text-[11px] text-mist">{s.artist} · {s.album}</span>
               </span>
-              <span className="shrink-0 rounded-full bg-accent/10 px-2.5 py-1 text-[11px] font-bold text-accent">Add</span>
+              <span className="shrink-0 rounded-full bg-accent/10 px-2.5 py-1 text-[11px] font-bold text-accent"><PersianText text={"Add"} /></span>
             </button>
           </li>
         ))}
@@ -346,6 +352,7 @@ function PlaylistRow({
   isAdmin: boolean;
   onRemove: () => void;
 }) {
+  const localizedUi = useUiText();
   const track = songToTrack(song);
   const player = usePlayerState();
   const isCurrent =
@@ -390,7 +397,7 @@ function PlaylistRow({
         </span>
         {song.addedBy ? (
           <span className="mt-0.5 block truncate text-[10px] text-fog" data-added-by="">
-            Added by {song.addedBy}
+            <PersianText text={"Added by"} /> {song.addedBy}
           </span>
         ) : null}
       </button>
@@ -418,7 +425,7 @@ function PlaylistRow({
       <button
         type="button"
         onClick={() => void toggleSave(track, saved)}
-        aria-label={saved ? "Remove from liked songs" : "Save to liked songs"}
+        aria-label={saved ? localizedUi("Remove from liked songs") : localizedUi("Save to liked songs")}
         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${saved ? "text-accent" : "text-fog hover:bg-hover hover:text-ink"}`}
       >
         <Heart filled={saved} />
@@ -463,6 +470,8 @@ export function NewPlaylistDialog({
   onClose: () => void;
   onCreated: (playlistId: string) => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const [mode, setMode] = useState<"manual" | "ai">("ai");
   const [title, setTitle] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -470,6 +479,7 @@ export function NewPlaylistDialog({
   const createPl = useCreatePlaylist();
   const aiPl = useAiPlaylist();
   const inputRef = useRef<HTMLInputElement>(null);
+  useEscapeClose(open, onClose);
 
   // Reset-on-open via the remount key: the parent renders this dialog only when
   // open, so state starts fresh every time without a setState-in-effect.
@@ -502,11 +512,11 @@ export function NewPlaylistDialog({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="New playlist"
+        aria-label={translateStaticLabel("New playlist")}
         onClick={(e) => e.stopPropagation()}
         className="absolute inset-x-4 top-1/2 mx-auto max-w-md -translate-y-1/2 rounded-3xl border border-line bg-pop p-5 shadow-modal"
       >
-        <h2 className="text-[15px] font-bold text-ink">New playlist</h2>
+        <h2 className="text-[15px] font-bold text-ink"><PersianText text={"New playlist"} /></h2>
 
         <div className="mt-3 flex gap-1.5">
           {(
@@ -531,7 +541,7 @@ export function NewPlaylistDialog({
         {mode === "ai" ? (
           <div className="mt-3.5">
             <label className="mb-1 block text-[12px] font-semibold text-mist" htmlFor="ai-prompt">
-              Describe the mood or occasion
+              <PersianText text={"Describe the mood or occasion"} />
             </label>
             <input
               id="ai-prompt"
@@ -565,7 +575,7 @@ export function NewPlaylistDialog({
         ) : (
           <div className="mt-3.5">
             <label className="mb-1 block text-[12px] font-semibold text-mist" htmlFor="pl-title">
-              Playlist name
+              <PersianText text={"Playlist name"} />
             </label>
             <input
               id="pl-title"
@@ -579,7 +589,7 @@ export function NewPlaylistDialog({
                 if (e.key === "Enter" && canGo && !busy) void create();
               }}
             />
-            <p className="mt-2.5 text-[11px] text-fog">You can add songs right after creating it.</p>
+            <p className="mt-2.5 text-[11px] text-fog"><PersianText text={"You can add songs right after creating it."} /></p>
           </div>
         )}
 
@@ -589,7 +599,7 @@ export function NewPlaylistDialog({
             onClick={onClose}
             className="rounded-full px-3 py-1.5 text-[12px] font-semibold text-mist hover:bg-hover hover:text-ink"
           >
-            Cancel
+            <PersianText text={"Cancel"} />
           </button>
           <button
             type="button"
@@ -597,7 +607,7 @@ export function NewPlaylistDialog({
             onClick={() => void create()}
             className="rounded-full bg-accent px-4 py-1.5 text-[12px] font-bold text-white transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
           >
-            {busy ? (mode === "ai" ? "Thinking…" : "Creating…") : mode === "ai" ? "Create with AI" : "Create"}
+            {busy ? (mode === "ai" ? localizedUi("Thinking…") : "Creating…") : mode === "ai" ? localizedUi("Create with AI") : localizedUi("Create")}
           </button>
         </div>
       </div>

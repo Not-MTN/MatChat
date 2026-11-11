@@ -51,9 +51,11 @@ import {
  * live Neon connection. Keep it that way — the registration bug survived five
  * commits precisely because none of this code had ever been executed.
  *
- * Note: the Neon HTTP driver does not support multi-statement transactions, so
- * these helpers are written as portable sequential statements. Do not reach for
- * db.transaction() or db.batch() here without also updating the harness.
+ * Neon HTTP does not support interactive transaction callbacks, but supports
+ * predeclared atomic batches. Most helpers still use sequential statements;
+ * where a batch is used, the PGlite demo/test adapter needs an equivalent real
+ * transaction and regression coverage. Do not silently substitute sequential
+ * writes when atomicity is required.
  */
 
 // ── Shared response shapes ───────────────────────────────────────────────────
@@ -92,7 +94,6 @@ import type {
   UserSummary,
   UserPrivacy,
 } from "@/lib/chat-format";
-import { DEFAULT_PRIVACY } from "@/lib/chat-format";
 import type { ReadByPerson, ReadByResult } from "@/lib/chat-format";
 import { normalizeRole } from "@/lib/platform-roles";
 import { plainTextOf } from "@/lib/message-entities";
@@ -102,7 +103,6 @@ import {
   MAX_CHANNEL_MEMBERS,
   MAX_INVITES_PER_CHAT,
   MAX_PINNED_CHATS,
-  PRESENCE_ONLINE_THRESHOLD_MS,
   SAVED_CHAT_NAME,
   SAVED_CHAT_TYPE,
   SECRET_CHAT_TYPE,
@@ -113,217 +113,19 @@ import { isAvatarKey } from "@/lib/blob-stores";
 import { computeSafetyNumber } from "@/lib/secret-fingerprint";
 import { buildSecretAttachmentEnvelope, type SecretAttachmentEnvelope } from "@/lib/secret-attachment";
 
-// ── Privacy ──────────────────────────────────────────────────────────────────
-// Privacy preferences live in the users.privacy_settings JSON column. The value
-// that ships to the DB is a small, stable object, parsed defensively here.
-
-/** Parse the stored JSON privacy object, tolerating missing/corrupt values. */
-export function parsePrivacySettings(raw: string | null): UserPrivacy {
-  if (!raw) return { ...DEFAULT_PRIVACY };
-  try {
-    const p: unknown = JSON.parse(raw);
-    const obj = p as Record<string, unknown>;
-    const lastSeen =
-      obj.lastSeen === "contacts" || obj.lastSeen === "nobody" ? obj.lastSeen : "everyone";
-    const readReceipts = typeof obj.readReceipts === "boolean" ? obj.readReceipts : DEFAULT_PRIVACY.readReceipts;
-    return { lastSeen, readReceipts, ...obj } as UserPrivacy;
-  } catch {
-    return { ...DEFAULT_PRIVACY };
-  }
-}
-
-/**
- * Record that a user is active right now. Called by a light presence heartbeat
- * from the client so that last-seen stays current — which is what the last-seen
- * privacy settings actually gate.
- *
- * Only the timestamp matters. See isPresenceOnline: "online" is DERIVED from
- * how recent this value is, never read from the boolean column, because a
- * closed tab / crashed browser / dropped connection never sends a goodbye and
- * would otherwise leave the flag stuck at true forever. `is_online` is still
- * written so the column does not drift into nonsense for anything reading the
- * table directly, but no application read path depends on it.
- */
-export async function updatePresence(db: Db, userId: string): Promise<void> {
-  await db
-    .update(users)
-    .set({ isOnline: true, lastSeen: new Date() })
-    .where(eq(users.id, userId));
-}
-
-/**
- * Whether a user counts as online, derived purely from their last heartbeat.
- *
- * This is the single definition used by every read path (chat list, profiles,
- * contacts), so all of them agree and none of them can go stale. It needs no
- * background sweep and gives the same answer on every server instance.
- */
-export function isPresenceOnline(
-  lastSeen: Date | string | null | undefined,
-  now: number = Date.now()
-): boolean {
-  if (!lastSeen) return false;
-  const then = lastSeen instanceof Date ? lastSeen.getTime() : new Date(lastSeen).getTime();
-  if (Number.isNaN(then)) return false;
-  return now - then < PRESENCE_ONLINE_THRESHOLD_MS;
-}
-
-// ── Blocking ─────────────────────────────────────────────────────────────────
-
-/**
- * The blocking relationship between two users, resolved in ONE query.
- *
- * `blocked`   — the actor has blocked the target (the actor's own choice).
- * `blockedBy` — the target has blocked the actor (the actor must be stopped).
- *
- * Everything that needs a blocking decision goes through this or the
- * canInteractWithUser wrapper below, rather than re-implementing the lookup, so
- * there is exactly one place where the rule lives.
- */
-export type BlockRelation = { blocked: boolean; blockedBy: boolean };
-
-export async function getBlockRelation(
-  db: Db,
-  actorId: string,
-  targetId: string
-): Promise<BlockRelation> {
-  if (actorId === targetId) return { blocked: false, blockedBy: false };
-  const rows = await db
-    .select({ owner: blockedUsers.ownerUserId, blocked: blockedUsers.blockedUserId })
-    .from(blockedUsers)
-    .where(
-      or(
-        and(eq(blockedUsers.ownerUserId, actorId), eq(blockedUsers.blockedUserId, targetId)),
-        and(eq(blockedUsers.ownerUserId, targetId), eq(blockedUsers.blockedUserId, actorId))
-      )
-    );
-  return {
-    blocked: rows.some((r) => r.owner === actorId),
-    blockedBy: rows.some((r) => r.owner === targetId),
-  };
-}
-
-/** Outcome of an interaction authorization check. */
-export type InteractOutcome = "ok" | "blocked" | "blocked-by";
-
-/**
- * Central authorization gate for one user acting on another: starting a DM,
- * sending into a DM, saving a contact, adding someone to a group, subscribing
- * to their channel.
- *
- * Blocking is symmetric for *interaction* even though it is one-directional as
- * a setting: if either side has blocked the other, neither may open a new line
- * of contact. A blocker who could still be messaged by the person they blocked
- * would make the feature pointless, and a blocker who could still message their
- * target would make it a harassment vector.
- */
-export async function canInteractWithUser(
-  db: Db,
-  actorId: string,
-  targetId: string
-): Promise<InteractOutcome> {
-  if (actorId === targetId) return "ok";
-  const rel = await getBlockRelation(db, actorId, targetId);
-  if (rel.blockedBy) return "blocked-by";
-  if (rel.blocked) return "blocked";
-  return "ok";
-}
-
-/**
- * Every user id that `viewerId` has blocked or been blocked by, in one query.
- *
- * Used where a *set* of people has to be filtered at once (user search, adding
- * group members, listing DM peers) so those paths stay at one round trip
- * instead of one per candidate.
- */
-export async function blockedUserIds(db: Db, viewerId: string): Promise<Set<string>> {
-  const rows = await db
-    .select({ owner: blockedUsers.ownerUserId, blocked: blockedUsers.blockedUserId })
-    .from(blockedUsers)
-    .where(or(eq(blockedUsers.ownerUserId, viewerId), eq(blockedUsers.blockedUserId, viewerId)));
-  const out = new Set<string>();
-  for (const r of rows) out.add(r.owner === viewerId ? r.blocked : r.owner);
-  return out;
-}
-
-/** Whether a scope is revealed to someone who is (or isn't) a contact. */
-export function revealActivity(scope: string, isContact: boolean): boolean {
-  if (scope === "nobody") return false;
-  if (scope === "contacts") return isContact;
-  return true; // everyone, or anything unrecognised → safest public default is true
-}
-
-/**
- * The scope a user has chosen for one privacy-controlled field.
- *
- * `getProfile` grew its own inline copy of this lookup, which meant every other
- * surface that returns the same columns (search results, the contact list, the
- * forward attribution) silently ignored the setting. Setting "Photo → Nobody"
- * hid your picture on your profile page while search results still showed it,
- * so the control was only half true. This is the single definition those
- * surfaces now share.
- *
- * Defaults matter: a field nobody has configured falls back to `fallback`,
- * which is "everyone" for things that were always public (photo, bio) and
- * "contacts" for personal details (phone, birthday).
- */
-export type PrivacyWhoScope = "everyone" | "contacts" | "nobody";
-
-export function privacyScope(
-  privacy: UserPrivacy,
-  key: string,
-  fallback: PrivacyWhoScope = "everyone"
-): PrivacyWhoScope {
-  const raw = (privacy as unknown as Record<string, unknown>)[key];
-  if (raw === "everyone" || raw === "contacts" || raw === "nobody") return raw;
-  return fallback;
-}
-
-/**
- * Resolve one field's visibility for a specific viewer.
- *
- * `blockedBy` overrides everything: someone whose target has blocked them sees
- * no more than a "nobody" scope would allow.
- */
-export function fieldVisible(
-  privacy: UserPrivacy,
-  key: string,
-  opts: { isSelf: boolean; isContact: boolean; blockedBy?: boolean },
-  fallback: PrivacyWhoScope = "everyone"
-): boolean {
-  if (opts.isSelf) return true;
-  if (opts.blockedBy) return false;
-  return revealActivity(privacyScope(privacy, key, fallback), opts.isContact);
-}
-
-/** Whether two users share at least one chat (i.e. they are contacts). */
-export async function areContacts(db: Db, userA: string, userB: string): Promise<boolean> {
-  if (userA === userB) return true;
-  const chatsOf = (u: string) =>
-    db.select({ chatId: chatParticipants.chatId }).from(chatParticipants).where(eq(chatParticipants.userId, u));
-  const [row] = await db
-    .select({ id: chats.id })
-    .from(chats)
-    .where(and(inArray(chats.id, chatsOf(userA)), inArray(chats.id, chatsOf(userB))))
-    .limit(1);
-  return !!row;
-}
-
-/**
- * How many chats two users are both participants in. Used for the "N chats in
- * common" stat on a profile. An intersection count via subselects is portable
- * on both the Neon HTTP and PGlite drivers.
- */
-export async function countSharedChats(db: Db, userA: string, userB: string): Promise<number> {
-  if (userA === userB) return 0;
-  const chatsOf = (u: string) =>
-    db.select({ chatId: chatParticipants.chatId }).from(chatParticipants).where(eq(chatParticipants.userId, u));
-  const rows = await db
-    .select({ id: chats.id })
-    .from(chats)
-    .where(and(inArray(chats.id, chatsOf(userA)), inArray(chats.id, chatsOf(userB))));
-  return rows.length;
-}
+// Preserve the existing query-layer API while keeping privacy/presence logic in
+// a focused module. Existing routes and tests can continue importing from here.
+import {
+  parsePrivacySettings, isPresenceOnline, revealActivity,
+  fieldVisible, areContacts, countSharedChats, getBlockRelation,
+  canInteractWithUser, blockedUserIds, type PrivacyWhoScope,
+} from "@/lib/privacy-queries";
+export {
+  parsePrivacySettings, updatePresence, isPresenceOnline, revealActivity, privacyScope,
+  fieldVisible, areContacts, countSharedChats, getBlockRelation,
+  canInteractWithUser, blockedUserIds,
+} from "@/lib/privacy-queries";
+export type { BlockRelation, InteractOutcome, PrivacyWhoScope } from "@/lib/privacy-queries";
 
 // Profile "identity" fields shared by the self + others' profile readers so the
 // selects stay consistent in one place.
@@ -1548,6 +1350,36 @@ export async function upsertSecretKey(
         ...(deviceLabel !== undefined ? { deviceLabel } : {}),
       },
     });
+}
+
+/**
+ * The devices a message from `senderId` has to be sealed for: every device the
+ * OTHER person in a one-to-one secret chat has published.
+ *
+ * Returns null when there is no such list to enforce:
+ *   • the chat is not secret, or is a secret GROUP — a group message is sealed
+ *     once under the group key, and the pairwise envelopes that carry that key
+ *     are each addressed to one member, which the server cannot tell apart;
+ *   • keys published before devices existed (an empty device id) — they name no
+ *     device, so no envelope could list them.
+ *
+ * The sender's own devices are never required. A message is not sealed for its
+ * author; the device that wrote it reads it back by re-deriving its own key.
+ */
+export async function secretPeerDeviceIds(
+  db: Db,
+  chatId: string,
+  senderId: string
+): Promise<string[] | null> {
+  const [chat] = await db
+    .select({ type: chats.type, name: chats.name })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  // A named secret chat is a group; that is the same test the client uses.
+  if (!chat || chat.type !== SECRET_CHAT_TYPE || chat.name !== null) return null;
+  const keys = await listSecretChatDeviceKeys(db, chatId);
+  return keys.filter((k) => k.userId !== senderId && k.deviceId !== "").map((k) => k.deviceId);
 }
 
 /** Every published key in the chat, one per device, newest first. */
@@ -5800,13 +5632,11 @@ export type PollVoteOutcome =
  * mind about one, and every client that has to diff that itself will eventually
  * get it wrong — so the write is always "here is my ballot now".
  *
- * The delete-then-insert is two statements (no transactions, see the file header).
- * A crash between them leaves the voter with no ballot rather than a duplicated
- * one: the unique (poll, user, option) index makes a duplicate impossible anyway,
- * but a half-written ballot is a state the next read corrects, while a stale vote
- * the user believes they removed is a lie. The indexes are validated against the
- * stored options on the way in, so a ballot can never name option 7 of a 3-option
- * poll — that would be a vote that shows up in no tally.
+ * The delete and insert run atomically: Neon HTTP uses a predeclared batch,
+ * PGlite uses its transaction callback. A transaction-scoped advisory lock
+ * serializes replacements for the same voter and poll, including retractions.
+ * Authorization and poll-closed checks still precede the transaction, so a
+ * concurrent close or membership change can race this operation.
  */
 export async function setPollVotes(
   db: Db,
@@ -5840,12 +5670,25 @@ export async function setPollVotes(
   // options because the client said so is a poll whose tally is wrong forever.
   if (!row.allowMultiple && ballot.length > 1) return { ok: false, reason: "invalid" };
 
-  await db.delete(pollVotes).where(and(eq(pollVotes.pollId, pollId), eq(pollVotes.userId, viewerId)));
-  if (ballot.length > 0) {
-    await db
-      .insert(pollVotes)
-      .values(ballot.map((optionIndex) => ({ pollId, userId: viewerId, optionIndex })))
-      .onConflictDoNothing();
+  const lockName = `matchat:poll-ballot:${pollId}:${viewerId}`;
+  const voterPredicate = and(eq(pollVotes.pollId, pollId), eq(pollVotes.userId, viewerId));
+  const values = ballot.map((optionIndex) => ({ pollId, userId: viewerId, optionIndex }));
+  if (typeof db.batch === "function") {
+    // Neon HTTP sends the pre-built statements in one database transaction.
+    const lock = db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockName}, 0))`);
+    const remove = db.delete(pollVotes).where(voterPredicate);
+    if (values.length) {
+      await db.batch([lock, remove, db.insert(pollVotes).values(values).onConflictDoNothing()]);
+    } else {
+      await db.batch([lock, remove]);
+    }
+  } else {
+    // PGlite's real transaction is used in the demo and verification harness.
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockName}, 0))`);
+      await tx.delete(pollVotes).where(voterPredicate);
+      if (values.length) await tx.insert(pollVotes).values(values).onConflictDoNothing();
+    });
   }
 
   const poll = await pollViewForUser(db, pollId, viewerId);

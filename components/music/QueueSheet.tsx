@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import React, { useEffect } from "react";
 import {
   clearQueue,
@@ -17,6 +19,8 @@ import { Artwork } from "./MiniPlayerBar";
  * so next/prev/ended stay under the user's control.
  */
 export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const state = usePlayerState();
   // Re-read queue on every coarse tick (queue mutations emit coarse).
   const tracks = open ? getQueue() : [];
@@ -39,16 +43,16 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Play queue"
+        aria-label={translateStaticLabel("Play queue")}
         onClick={(e) => e.stopPropagation()}
         className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[min(520px,80vh)] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-panel/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(560px,85vh)] sm:-translate-y-1/2 sm:rounded-3xl"
       >
         <div className="flex items-center justify-between border-b border-line/60 px-4 py-3">
           <div>
-            <h2 className="text-[15px] font-bold text-ink">Queue</h2>
+            <h2 className="text-[15px] font-bold text-ink"><PersianText text={"Queue"} /></h2>
             <p className="text-[11px] text-fog">
               {tracks.length === 0
-                ? "Empty — play a search result or tap Play all"
+                ? localizedUi("Empty — play a search result or tap Play all")
                 : `${tracks.length} track${tracks.length === 1 ? "" : "s"} · this device only`}
             </p>
           </div>
@@ -67,15 +71,15 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
               onClick={onClose}
               className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist hover:bg-hover hover:text-ink"
             >
-              Close
+              <PersianText text={"Close"} />
             </button>
           </div>
         </div>
         <ul className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {tracks.length === 0 ? (
             <li className="px-3 py-10 text-center text-[13px] text-mist">
-              Nothing queued. From Music, tap <span className="font-semibold">Play all</span> or
-              the <span className="font-semibold">+</span> on a row.
+              <PersianText text={"Nothing queued. From Music, tap"} /> <span className="font-semibold"><PersianText text={"Play all"} /></span> or
+              the <span className="font-semibold">+</span> <PersianText text={"on a row."} />
             </li>
           ) : (
             tracks.map((t, i) => (

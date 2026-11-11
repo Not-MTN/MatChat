@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { useState } from "react";
 import { toast } from "sonner";
 import {
@@ -27,6 +29,8 @@ import {
  * with the keys but not its place in the chain would start reusing them.
  */
 export function SecretKeyBackupSection() {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const [passphrase, setPassphrase] = useState("");
   const [blob, setBlob] = useState<string | null>(null);
   const [restoreText, setRestoreText] = useState("");
@@ -73,14 +77,16 @@ export function SecretKeyBackupSection() {
         return;
       }
       const { importSecretKeyState } = await import("@/lib/secret-chat");
-      importSecretKeyState(state);
+      await importSecretKeyState(state);
       setRestoreText("");
       setRestorePass("");
       setRestored(true);
       toast("Keys restored on this device", {
         description:
-          "Secret chats are readable again. You will be asked to verify identities again — that check does not transfer.",
+          "Verify identities again. Some older messages or files may remain unavailable if a peer's device key changed.",
       });
+    } catch (err) {
+      toast("Could not restore the backup", { description: (err as Error)?.message });
     } finally {
       setBusy(false);
     }
@@ -89,27 +95,23 @@ export function SecretKeyBackupSection() {
   return (
     <section className="mb-5">
       <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
-        Secret chat keys
+        <PersianText text={"Secret chat keys"} />
       </h3>
       <div className="rounded-xl border border-line bg-panel-2 p-3">
         <p className="mb-3 text-[12px] leading-snug text-mist">
-          Secret-chat keys live only in this browser. If you lose the profile you
-          lose every secret conversation, and your next device looks to the other
-          person like a stranger. A backup is encrypted here with a passphrase you
-          choose, and stored nowhere by us — lose the passphrase and it is gone for
-          good.
+          <PersianText text={"Secret-chat keys live only in this browser. If you lose the profile you lose every secret conversation, and your next device looks to the other person like a stranger. A backup is encrypted here with a passphrase you choose, and stored nowhere by us — lose the passphrase and it is gone for good."} />
         </p>
 
         {blob ? (
           <div className="mb-3 rounded-lg border border-accent/40 bg-accent/10 p-3">
             <p className="mb-2 text-[12px] font-semibold text-ink">
-              Copy this now — it is not stored anywhere and will not be shown again.
+              <PersianText text={"Copy this now — it is not stored anywhere and will not be shown again."} />
             </p>
             <textarea
               readOnly
               value={blob}
               onFocus={(e) => e.currentTarget.select()}
-              aria-label="Your encrypted key backup"
+              aria-label={translateStaticLabel("Your encrypted key backup")}
               className="h-24 w-full resize-none rounded-md border border-line bg-panel p-2 font-mono text-[11px] text-ink"
               data-key-backup=""
             />
@@ -135,7 +137,7 @@ export function SecretKeyBackupSection() {
                 onClick={() => setBlob(null)}
                 className="ms-auto text-[12px] font-semibold text-mist hover:text-ink"
               >
-                Hide
+                <PersianText text={"Hide"} />
               </button>
             </div>
           </div>
@@ -145,8 +147,8 @@ export function SecretKeyBackupSection() {
               type="password"
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
-              placeholder="Choose a passphrase (8+ characters)"
-              aria-label="Backup passphrase"
+              placeholder={translateStaticLabel("Choose a passphrase (8+ characters)")}
+              aria-label={translateStaticLabel("Backup passphrase")}
               className="min-w-0 flex-1 rounded-full border border-line bg-panel px-3 py-2 text-[13px] text-ink outline-none focus:border-accent"
             />
             <button
@@ -155,24 +157,23 @@ export function SecretKeyBackupSection() {
               disabled={busy}
               className="shrink-0 rounded-full bg-accent px-4 py-2 text-[13px] font-semibold text-white disabled:opacity-50"
             >
-              {busy ? "Encrypting…" : "Create backup"}
+              {busy ? localizedUi("Encrypting…") : localizedUi("Create backup")}
             </button>
           </div>
         )}
 
         <details className="rounded-lg border border-line bg-panel px-3 py-2">
           <summary className="cursor-pointer text-[12px] font-semibold text-mist">
-            Restore from a backup
+            <PersianText text={"Restore from a backup"} />
           </summary>
           <p className="mt-2 text-[11px] leading-snug text-mist">
-            This REPLACES the keys on this device. Do it on a new phone or a fresh
-            browser profile, not over a device that is working.
+            <PersianText text={"This REPLACES the keys on this device. Do it on a new phone or a fresh browser profile, not over a device that is working."} />
           </p>
           <textarea
             value={restoreText}
             onChange={(e) => setRestoreText(e.target.value)}
-            placeholder="Paste the backup code"
-            aria-label="Backup code to restore"
+            placeholder={translateStaticLabel("Paste the backup code")}
+            aria-label={translateStaticLabel("Backup code to restore")}
             className="mt-2 h-20 w-full resize-none rounded-md border border-line bg-panel p-2 font-mono text-[11px] text-ink"
           />
           <div className="mt-2 flex flex-col gap-2 sm:flex-row">
@@ -180,8 +181,8 @@ export function SecretKeyBackupSection() {
               type="password"
               value={restorePass}
               onChange={(e) => setRestorePass(e.target.value)}
-              placeholder="Passphrase"
-              aria-label="Backup passphrase for restore"
+              placeholder={translateStaticLabel("Passphrase")}
+              aria-label={translateStaticLabel("Backup passphrase for restore")}
               className="min-w-0 flex-1 rounded-full border border-line bg-panel px-3 py-2 text-[13px] text-ink outline-none focus:border-accent"
             />
             <button
@@ -190,13 +191,12 @@ export function SecretKeyBackupSection() {
               disabled={busy || !restoreText.trim() || !restorePass}
               className="shrink-0 rounded-full border border-line px-4 py-2 text-[13px] font-semibold text-mist hover:text-ink disabled:opacity-50"
             >
-              Restore
+              <PersianText text={"Restore"} />
             </button>
           </div>
           {restored ? (
             <p className="mt-2 text-[11px] text-online">
-              Restored. Reload the app to pick the keys up, and expect to verify
-              identities again.
+              <PersianText text={"Restored. Reload the app to pick the keys up, and expect to verify identities again."} />
             </p>
           ) : null}
         </details>

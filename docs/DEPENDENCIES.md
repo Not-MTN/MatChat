@@ -14,10 +14,10 @@ deploy, plus the install time of a chat app pretending to be a component library
 | Package | Why it is here | Imported by |
 | --- | --- | --- |
 | `next` | The framework. Pinned to an exact version — a patch bump of the router is a deployment change, not a routine one. | everything |
-| `react`, `react-dom` | Pinned to the version Next 16.3 was built against. | components |
-| `better-auth` | Sessions, credentials, password reset, e-mail verification, account linking. See the pinning note below. | `lib/auth.ts`, `app/api/auth/[...all]` |
-| `@better-auth/passkey` | WebAuthn/passkey login and management (docs/PASSKEYS.md). Split out of `better-auth` core in 1.4.0, so it is pinned to the same 1.6.x family as `better-auth` — see the pinning note. Pulls in `@simplewebauthn/server` (verification) and `@simplewebauthn/browser` (ceremonies) transitively. | `lib/auth.ts` (server), `lib/auth-client.ts` (client) |
-| `@better-auth/core` | The shared endpoint-context types `@better-auth/passkey` builds on; pinned at the top level to 1.6.26 so npm cannot resolve its `^1.6.26` peer to the 1.7.x line and fight `better-auth` 1.6.26's `better-call` 1.3.7. | `lib/auth.ts` (type-only) |
+| `react`, `react-dom` | Pinned to 19.2.8 alongside Next 16.4.6. | components |
+| `better-auth` | Sessions, credentials, password reset, e-mail verification, account linking. See the versioning note below. | `lib/auth.ts`, `app/api/auth/[...all]` |
+| `@better-auth/passkey` | WebAuthn/passkey login and management (docs/PASSKEYS.md). Split out of `better-auth` core in 1.4.0, so it is kept in the same 1.7.x family as `better-auth` — see the versioning note. Pulls in `@simplewebauthn/server` (verification) and `@simplewebauthn/browser` (ceremonies) transitively. | `lib/auth.ts` (server), `lib/auth-client.ts` (client) |
+| `@better-auth/core` | The shared endpoint-context types `@better-auth/passkey` builds on; kept aligned with `better-auth` and the passkey plugin. | `lib/auth.ts` (type-only) |
 | `drizzle-orm` | Query builder + migrations runtime. | `lib/db.ts`, `lib/*` queries |
 | `@neondatabase/serverless` | The Postgres driver that works in a serverless function (no pooled TCP). | `lib/db.ts` |
 | `pg` | **Not redundant.** Used by the deploy-time migrator, which must run before the app's own driver is available: dynamic `await import("pg")` in `app/api/migrate/route.ts` and in `scripts/vercel-migrate.mjs`. | those two files |
@@ -33,7 +33,7 @@ deploy, plus the install time of a chat app pretending to be a component library
 | `jsqr` | Decodes a verification code from a screenshot, which is the only way to scan on a desktop browser — `BarcodeDetector` is not implemented there. Runs entirely on the device; the image is never uploaded. | `components/chat/SecretVerifyQr.tsx` |
 | `tsx` | **In `dependencies` on purpose.** The self-hosted cron path is `npm run jobs:cleanup`, which runs a `.ts` file; on an install without dev dependencies, `tsx` is what makes that possible. | `package.json` scripts |
 
-## Development-only (18)
+## Declared development dependencies (18)
 
 `typescript`, `eslint`, `eslint-config-next`, `tailwindcss`, `@tailwindcss/postcss`,
 `drizzle-kit`, `@electric-sql/pglite`, `jsdom`, `@playwright/test`, `@types/node`,
@@ -46,36 +46,34 @@ scannable, and importing a transitive package on trust is how an install layout
 change becomes a broken test.
 
 `@playwright/test` drives the browser tests in `e2e/` (`npm run verify:e2e`). It is
-kept out of `npm run check` on purpose: it needs a real Chromium, which a
-browser-less CI container cannot provide, and a suite that fails for want of a
-download teaches people to ignore failures. Run it where a browser exists:
+kept out of `npm run check` because it needs a real Chromium. Install the browser
+and run it locally with:
 
     npx playwright install chromium && npm run verify:e2e
 
-Six specs cover what the jsdom suite structurally cannot: a real image the browser
-decoded, a countdown on a real clock, a real service-worker registration, and
-WebCrypto in a page. **They have not been executed yet** — both browser download
-hosts were unreachable where they were written, so no binary could be installed.
-They parse (`npx playwright test --list` finds all six) and they typecheck, but
-"has not been run" is not "passes"; treat the first run as a first run.
+The suite covers browser WebCrypto, verification QR images, real countdowns,
+notifications and two-device secret chats. It has been run in Chromium against a
+production demo build. The browser job in `docs/ci.yml` builds that fixture and
+runs the suite separately; it must be pushed and run before remote CI is verified.
+For an already-running server, set `E2E_BASE_URL`.
 
 Two of these are worth explaining, because both are the kind of decision that gets
 "fixed" wrongly later:
 
-* **`drizzle-kit` is dev-only.** Migration *generation* is authoring; migration
-  *application* at deploy time is `scripts/vercel-migrate.mjs` running the committed
-  SQL in `db/migrations/` with `pg`. So the deploy pipeline never needs the CLI, and
-  a `npm ci --omit=dev` container has one less bundler in it. It is `latest`
-  (0.31.10) at the time of writing, and its ESM loader is the source of the accepted
-  advisory below.
+* **`drizzle-kit` is declared as a dev dependency but is also a Better Auth peer.**
+  Migration *generation* is authoring; migration *application* uses
+  `scripts/vercel-migrate.mjs` and committed SQL with `pg`. npm may still install
+  `drizzle-kit` with `--omit=dev` to satisfy the peer, and its ESM loader is the
+  source of the accepted advisory below. The current lockfile has 0.31.10.
 * **`@types/web-push` is needed, not decorative.** `web-push` ships no `.d.ts`
   (`node_modules/web-push/` contains `src/`, `package.json`, `LICENSE`), so without
   this package `lib/push.ts` does not typecheck.
 
 ## Removed (17)
 
-`pusher`, `pusher-js`, `socket.io`, `socket.io-client` — realtime is Postgres
-LISTEN/NOTIFY plus the event-cursor replay in `lib/realtime.ts`; these were leftovers
+`pusher`, `pusher-js`, `socket.io`, `socket.io-client` — realtime uses
+an in-process bus plus durable event polling and cursor replay (Neon HTTP has no
+LISTEN/NOTIFY); these were leftovers
 from a design that was never deployed. `lucide-react`, `clsx`, `tailwind-merge`,
 `class-variance-authority`, `@hookform/resolvers`, `react-hook-form`, `date-fns`,
 `nanoid`, `dotenv` — nothing imported them (icons are inline SVG, forms are
@@ -98,7 +96,7 @@ tooling rather than by import.
 ## `overrides`
 
 ```json
-"overrides": { "nanoid": "^3.3.18" }
+"overrides": { "@vercel/cli-config": "0.3.8", "nanoid": "^3.3.18", "sharp": "0.35.5" }
 ```
 
 `nanoid < 3.3.18` is **high** severity (GHSA-2v37-7h3g-55p8, an unbounded loop in the
@@ -108,47 +106,37 @@ code path, but a `high` in the production tree fails the CI audit gate, and a ga
 with documented exceptions rots. This is a patch-level pin inside the range postcss
 already allows, so the fix is `overrides` rather than vendoring or waiting.
 
-## Accepted advisories (dev-only, with reasons)
+## Accepted moderate advisories
 
 | Advisory | Path | Why it is accepted rather than silenced |
 | --- | --- | --- |
-| GHSA-67mh-4wv8-2f99 — `esbuild <= 0.24.2`, moderate: its dev server lets any website read responses | `drizzle-kit → @esbuild-kit/esm-loader → @esbuild-kit/core-utils → esbuild@0.18.20` (a nested copy) | The vulnerable behaviour is `esbuild serve`, which MatChat never starts and which is not part of the deployed surface: the loader runs only inside `drizzle-kit generate/push`, on a developer machine. `@esbuild-kit/core-utils` pins `esbuild ~0.18.20` exactly, and `drizzle-kit@0.31.10` *is* the latest stable release, so no fixed version exists to move to. |
-| The same chain, re-attributed to `better-auth` | `better-auth` declares `drizzle-kit` as a **peer** dependency, so npm auto-installs it | Fixing this means either omitting peers at install time (`--omit=peer`, which would also drop peers the app does use) or upgrading the auth library wholesale — see the pinning note. |
+| GHSA-67mh-4wv8-2f99 — `esbuild <= 0.24.2`, moderate: its dev server lets any website read responses | `drizzle-kit → @esbuild-kit/esm-loader → @esbuild-kit/core-utils → esbuild@0.18.20` (a nested copy) | The vulnerable behaviour is `esbuild serve`, which MatChat never starts; the loader is used for `drizzle-kit generate/push`. npm also includes this chain in `--omit=dev` audit because of the Better Auth peer, so it must not be described as absent from the production dependency tree. `@esbuild-kit/core-utils` pins `esbuild ~0.18.20` exactly, and `drizzle-kit@0.31.10` *is* the latest stable release, so no fixed version exists to move to. |
+| The same chain, re-attributed to `better-auth` | `better-auth` declares `drizzle-kit` as a **peer** dependency, so npm auto-installs it | The Better Auth 1.7.20 upgrade did not remove this peer chain. npm suggests a breaking downgrade of drizzle-kit to 0.18.1, which has not been accepted. |
 
 An override forcing the nested esbuild up was tried and **rejected**: `overrides` on
 the nested key left the installed tree reporting `invalid: esbuild@0.18.20 …
 overridden`, i.e. a broken `npm ls`, which is worse than a documented moderate
-dev-only advisory. A top-level `esbuild` override resolves the conflict by
+toolchain advisory. A top-level `esbuild` override resolves the conflict by
 *downgrading* `tsx`'s esbuild from 0.28 to 0.25 — trading a runtime toolchain's
 bundler for a dev-tool advisory. Both were judged worse than recording the issue.
 
 **CI stance:** `npm audit --omit=dev --audit-level=high` is a hard gate (lint job),
-so the production tree must stay clean at high and above. Dev-tree moderates are
+so the production tree must stay clean at high and above. The four moderates reported even with `--omit=dev` are
 documented here instead of being added to an ignore file: an ignore list is where
 vulnerabilities go to become permanent and invisible.
 
-## Pinning `better-auth` at 1.6.x
+## Better Auth version alignment
 
-1.7.3 exists. It is not installed, deliberately and temporarily:
-
-* the two moderate advisories above are **not** fixed by it (same peer chain), so the
-  upgrade buys nothing on the audit;
-* it is the component that decides who is logged in — an 1.6 → 1.7 jump changes
-  session and password-reset semantics, which is its own regression project
-  (`verify:auth`, `e2e-smoke`, `e2e-recovery` green across a full session matrix),
-  not a line in a hardening pass;
-* mid-hardening dependency churn makes any behavioural difference impossible to
-  attribute.
-
-When it is upgraded, do it alone, and re-run `npm run check` plus all three e2e
-suites. The same discipline applies to `@better-auth/passkey` and
-`@better-auth/core`: they are versioned in lockstep with `better-auth` and are
-pinned to the matching 1.6.x release — a passkey upgrade alone would drag in a
-newer `better-call` peer and the same 1.7 chain this section refuses.
+The lockfile currently resolves `better-auth`, `@better-auth/core`, and
+`@better-auth/passkey` to 1.7.20. Their package.json ranges are `^1.7.20`, not
+exact pins. Upgrade the three together and rerun the auth, browser and recovery
+suites; the local test results are not a substitute for remote CI or real-device
+passkey testing. The 1.7 upgrade does not eliminate the moderate drizzle-kit
+peer advisory described above.
 
 ## Telemetry
 
-`better-auth` ships `@better-auth/telemetry`. In 1.6.26 it is **opt-in**: enabled only
+`better-auth` ships `@better-auth/telemetry`. In the installed 1.7.20 package it is **opt-in**: enabled only
 if `BETTER_AUTH_TELEMETRY=1` or `telemetry: { enabled: true }` is set, and it has no
 destination unless `BETTER_AUTH_TELEMETRY_ENDPOINT` is configured. MatChat sets
 neither, so a deployment sends nothing out. Do not add those variables to a private
@@ -158,9 +146,9 @@ deployment: the payload includes hashed project identity, runtime and database t
 
 1. Can it be left out? Every line below exists because something imports it, and the
    17 removals above happened because nothing did.
-2. `npm install --save-exact`? Not by default — but anything that changes request or
-   routing behaviour (`next`, `better-auth`, `react`) is pinned exactly, so a deploy
-   cannot include an unreviewed minor.
+2. Review version ranges and commit the lockfile. Next and React are exact pins;
+   Better Auth uses aligned caret ranges and is locked by `package-lock.json`. Use
+   `npm ci` for repeatable deployments rather than assuming ranges are exact pins.
 3. Check what it drags in: `npm install <p> --dry-run | tail -1`, then
    `npm ls <p>` and `npm audit --omit=dev --audit-level=high`.
 4. Is it a **peer** dependency of something already installed? If so, installing it

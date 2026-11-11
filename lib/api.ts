@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import type { z } from "zod";
 import { auth } from "@/lib/auth";
+import { db } from "@/lib/db";
+import { accountIsActive } from "@/lib/moderation";
 import { enterRequestScope, logger } from "@/lib/log";
 
 /**
@@ -52,6 +54,7 @@ async function resolveSession(req: Request): Promise<SessionIdentity> {
   enterRequestScope(req);
   try {
     const session = await auth.api.getSession({ headers: req.headers });
+    if (session?.user && !(await accountIsActive(db, session.user.id))) return { user: null, token: null };
     return {
       user: (session?.user as AuthUser | undefined) ?? null,
       token: (session?.session as { token?: string } | undefined)?.token ?? null,

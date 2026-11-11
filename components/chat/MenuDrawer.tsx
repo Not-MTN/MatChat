@@ -1,7 +1,7 @@
 "use client";
+import { useT } from "@/lib/i18n";
 import React, { useEffect, useRef } from "react";
-import { useRouter } from "next/navigation";
-import { signOut } from "@/lib/auth-client";
+import { signOutAndLeave } from "@/lib/auth-client";
 import { useMe } from "@/lib/chat-queries";
 import { userLabel } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
@@ -43,8 +43,8 @@ export function MenuDrawer({
   /** Staff & permissions. Offered only to accounts that may read the roster. */
   onOpenStaff?: () => void;
 }) {
+  const t = useT();
   const { data: me } = useMe();
-  const router = useRouter();
   // The same affordance rule the settings menu follows: `me.role` exists so the
   // app can decide what to DRAW, and every admin route re-reads the column from
   // the database. Hiding this row authorizes nothing — see lib/permissions.ts.
@@ -77,11 +77,7 @@ export function MenuDrawer({
 
   if (!open) return null;
 
-  const doSignOut = async () => {
-    await signOut({ fetchOptions: { cache: "no-store" } }).catch(() => {});
-    router.push("/login");
-    router.refresh();
-  };
+  const doSignOut = () => signOutAndLeave();
 
   return (
     <div className="fixed inset-0 z-50">
@@ -91,7 +87,7 @@ export function MenuDrawer({
         ref={asideRef}
         className="mc-drawer-in absolute inset-y-0 start-0 flex w-[min(340px,90vw)] flex-col border-e border-line/30 bg-panel shadow-elevated-3"
         role="dialog"
-        aria-label="Menu"
+        aria-label={t("Menu")}
         tabIndex={-1}
       >
 
@@ -106,7 +102,7 @@ export function MenuDrawer({
           <Avatar label={me ? userLabel(me) : "me"} src={me?.image} size={56} online={me?.isOnline} />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-[16px] font-bold text-ink">
-              <span className="truncate">{me ? userLabel(me) : "My account"}</span>
+              <span className="truncate">{me ? userLabel(me) : t("My account")}</span>
               {/* Your own tick, so the owner is not the one person who has to open
                   their profile to find out the badge is live. Read from the same
                   cached set as every other surface rather than from `me.role`:
@@ -117,7 +113,7 @@ export function MenuDrawer({
             <div className="truncate text-[13px] text-accent">
               {me ? `@${me.username}` : ""}
             </div>
-            <div className="truncate text-xs text-mist">{me?.bio || "Tap to view and edit your profile"}</div>
+            <div className="truncate text-xs text-mist">{me?.bio || t("Tap to view and edit your profile")}</div>
           </div>
         </button>
 
@@ -184,6 +180,7 @@ function MenuRow({
   onClick: () => void;
   danger?: boolean;
 }) {
+  const t = useT();
   return (
     <button
       onClick={onClick}
@@ -197,8 +194,8 @@ function MenuRow({
         {icon}
       </span>
       <span className="min-w-0 flex-1">
-        <span className={`block text-[15px] font-medium ${danger ? "text-danger" : "text-ink"}`}>{label}</span>
-        {hint && <span className="block text-xs text-fog">{hint}</span>}
+        <span className={`block text-[15px] font-medium ${danger ? "text-danger" : "text-ink"}`}>{t(label)}</span>
+        {hint && <span className="block text-xs text-fog">{t(hint)}</span>}
       </span>
       <ChevronRight />
     </button>

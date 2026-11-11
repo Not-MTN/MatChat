@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { IconButton } from "@/components/ui/IconButton";
@@ -40,7 +42,37 @@ export function SecretVerifySheet({
   chatId: string;
   peerName: string;
 }) {
-  const { data, isLoading, refetch } = useSecretIdentity(open ? chatId : null);
+  /*
+   * The contents are their own component, and that is deliberate. A closed Modal
+   * renders nothing, so everything inside it MOUNTS when the sheet opens — which
+   * is the only moment React Query will honour "always read this again". When the
+   * identity hook lived out here, in a component that is mounted for as long as
+   * the chat is, opening the sheet was a change of query key rather than a mount,
+   * and a number read a minute ago was shown as it stood.
+   */
+  return (
+    <Modal open={open} onClose={onClose} size="md">
+      <SecretVerifyContent onClose={onClose} chatId={chatId} peerName={peerName} />
+    </Modal>
+  );
+}
+
+function SecretVerifyContent({
+  onClose,
+  chatId,
+  peerName,
+}: {
+  onClose: () => void;
+  chatId: string;
+  peerName: string;
+}) {
+  const localizedUi = useUiText();
+  // `fresh`: the numbers on this screen are about to be compared with another
+  // person's, so they are read again every time it opens (see useSecretIdentity).
+  // Until that read has come back the numbers are not shown at all: a cached one
+  // would be on screen — and in the QR code — for exactly as long as it takes
+  // somebody to point a camera at it.
+  const { data, isLoading, isFetchedAfterMount, refetch } = useSecretIdentity(chatId, true, { fresh: true });
   const trust = useTrustSecretIdentity(chatId);
   /*
    * Naming this device. The auto-guess ("Chrome on Linux") is the same string on
@@ -89,219 +121,212 @@ export function SecretVerifySheet({
   const match = data?.state === "match";
 
   return (
-    <Modal open={open} onClose={onClose} size="md">
-      <div className="p-4">
-        <div className="mb-3 flex items-start gap-2">
-          <h2 className="flex-1 text-sm font-semibold text-ink">Verify identity</h2>
-          <IconButton label="Close" onClick={onClose}>
-            <XMini />
-          </IconButton>
-        </div>
+    <div className="p-4">
+      <div className="mb-3 flex items-start gap-2">
+        <h2 className="flex-1 text-sm font-semibold text-ink"><PersianText text={"Verify identity"} /></h2>
+        <IconButton label="Close" onClick={onClose}>
+          <XMini />
+        </IconButton>
+      </div>
 
-        <p className="mb-4 text-[13px] leading-snug text-mist">
-          Compare these {SAFETY_NUMBER_DIGITS} digits with {peerName} somewhere you both
-          already trust — a call, or in person. If they read the same, nobody is reading
-          this chat between you.
-        </p>
+      <p className="mb-4 text-[13px] leading-snug text-mist">
+        <PersianText text={"Compare these"} /> {SAFETY_NUMBER_DIGITS} <PersianText text={"digits with"} /> {peerName} <PersianText text={"somewhere you both already trust — a call, or in person. If they read the same, nobody is reading this chat between you."} />
+      </p>
 
-            <div className="mb-3 rounded-xl border border-line/60 bg-pop/80 p-3">
-              <div className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
-                  <span className="text-mist">This device is called </span>
-                  <span className="font-semibold" data-device-label="">
-                    {label}
-                  </span>
+          <div className="mb-3 rounded-xl border border-line/60 bg-pop/80 p-3">
+            <div className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
+                <span className="text-mist"><PersianText text={"This device is called"} /> </span>
+                <span className="font-semibold" data-device-label="">
+                  {label}
                 </span>
-                {editing ? null : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDraft(label);
-                      setEditing(true);
-                      setSaveNote(null);
-                    }}
-                    className="shrink-0 rounded-full border border-line px-2 py-1 text-[11px] font-semibold text-mist transition hover:text-ink"
-                    data-device-rename=""
-                  >
-                    Rename
-                  </button>
-                )}
-              </div>
-              {editing ? (
-                <div className="mt-2 flex items-center gap-2">
-                  <input
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    maxLength={60}
-                    placeholder="Kitchen laptop"
-                    autoFocus
-                    className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-2 py-1.5 text-[12px] text-ink outline-none focus:border-accent"
-                    data-device-name-input=""
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void saveLabel()}
-                    disabled={saving || draft.trim().length === 0}
-                    className="shrink-0 rounded-full bg-accent px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
-                    data-device-name-save=""
-                  >
-                    {saving ? "Saving…" : "Save"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditing(false)}
-                    className="shrink-0 rounded-full border border-line px-2 py-1 text-[11px] text-mist hover:text-ink"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : null}
-              <p className="mt-1.5 text-[11px] leading-snug text-mist">
-                {peerName} sees this name when deciding which of your devices to
-                verify. Saving an empty name goes back to guessing one.
-                {saveNote ? <span className="ms-1 text-ink">{saveNote}</span> : null}
-              </p>
-            </div>
-
-        {isLoading || !data ? (
-          <div className="flex items-center justify-center py-8 text-mist">
-            <Spinner />
-          </div>
-        ) : !mine || !relayed ? (
-          <p className="rounded-xl border border-line/60 bg-pop/80 p-3 text-[13px] text-mist">
-            A safety number needs both keys. {peerName} has not shared theirs on this
-            device yet — this screen fills in as soon as they do.
-          </p>
-        ) : (
-          <>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <NumberHalf
-                label="On this device"
-                hint="derived from the keys this browser holds"
-                groups={mine.groups}
-              />
-              <NumberHalf
-                label={`On record for this chat`}
-                hint="derived from the two published keys"
-                groups={relayed.groups}
-              />
-            </div>
-
-            {/*
-              One row per device they have, each with its own number. A pin is a
-              claim about a specific key pair, so trusting their phone must not
-              mark their laptop trusted — a laptop whose number nobody ever read
-              is exactly the one that should still be asking.
-            */}
-            {(data.devices ?? []).length > 1 ? (
-              <section className="mt-3 rounded-xl border border-line/60 bg-pop/80 p-3">
-                <h3 className="text-[12px] font-semibold text-ink">
-                  {peerName}&apos;s devices
-                </h3>
-                <p className="mb-2 text-[11px] text-mist">
-                  Each one is verified on its own.
-                </p>
-                <ul className="space-y-1.5">
-                  {(data.devices ?? []).map((d) => (
-                    <li key={d.deviceId || "legacy"} className="flex items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
-                        {d.deviceLabel || "A device"}
-                        {d.deviceId === data.peerDeviceId ? (
-                          <span className="ms-1 text-[11px] text-mist">· in use now</span>
-                        ) : null}
-                      </span>
-                      <span className="shrink-0 font-mono text-[10px] text-mist">
-                        {formatSafetyNumber(d.digits).slice(0, 11)}…
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => trust.mutate(d.deviceId)}
-                        disabled={trust.isPending}
-                        className="shrink-0 rounded-full border border-line px-2 py-1 text-[11px] font-semibold text-mist transition hover:text-ink disabled:opacity-50"
-                      >
-                        Verify
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : null}
-
-            <SecretVerifyQr
-              chatId={chatId}
-              digits={mine.digits}
-              peerName={peerName}
-              onMatch={() => {
-                // A matching scan is the comparison the button below asks for, so
-                // it pins the number the same way — but only on a match. A
-                // mismatch or a code from another chat pins nothing.
-                if (!trust.isPending) trust.mutate(undefined);
-              }}
-            />
-
-            {data.changed && (
-              <p
-                role="alert"
-                className="mt-3 rounded-xl border border-danger/40 bg-danger/10 p-3 text-[13px] font-medium text-danger"
-              >
-                The number you verified on {shortDate(data.trusted?.trustedAt)} is no longer
-                the number this chat uses. {peerName} may have moved to a new device — or
-                someone may be intercepting. Check it again before trusting this chat.
-              </p>
-            )}
-
-            {mismatch && (
-              <p
-                role="alert"
-                className="mt-3 rounded-xl border border-danger/40 bg-danger/10 p-3 text-[13px] font-medium text-danger"
-              >
-                These numbers do not match. This chat may be intercepted — do not send
-                anything sensitive in it until you have found out why.
-              </p>
-            )}
-
-            {match && !data.changed && (
-              <p
-                role="status"
-                className="mt-3 rounded-xl border border-line bg-pop/60 p-3 text-[13px] text-ink"
-              >
-                <span className="font-semibold">These numbers match.</span>{" "}
-                <span className="text-mist">
-                  Both halves of this chat are working from the same pair of keys.
-                  {data.verified
-                    ? ` You trusted this number on ${shortDate(data.trusted?.trustedAt)}.`
-                    : " Compare them out of band, then trust the number below."}
-                </span>
-              </p>
-            )}
-
-            <div className="mt-4 flex items-center gap-2">
-              {data.verified && !data.changed ? (
-                <p className="flex-1 text-[12px] text-online">
-                  Verified on this device{shortDate(data.trusted?.trustedAt) ? ` on ${shortDate(data.trusted?.trustedAt)}` : ""}.
-                </p>
-              ) : (
+              </span>
+              {editing ? null : (
                 <button
                   type="button"
-                  disabled={trust.isPending || mismatch}
-                  onClick={() => trust.mutate(undefined)}
-                  className="flex-1 rounded-full bg-gradient-to-r from-accent to-accent-strong px-4 py-2 text-[13px] font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
+                  onClick={() => {
+                    setDraft(label);
+                    setEditing(true);
+                    setSaveNote(null);
+                  }}
+                  className="shrink-0 rounded-full border border-line px-2 py-1 text-[11px] font-semibold text-mist transition hover:text-ink"
+                  data-device-rename=""
                 >
-                  {trust.isPending ? "Trusting…" : "We compared them — trust this number"}
+                  <PersianText text={"Rename"} />
                 </button>
               )}
+            </div>
+            {editing ? (
+              <div className="mt-2 flex items-center gap-2">
+                <input
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  maxLength={60}
+                  placeholder="Kitchen laptop"
+                  autoFocus
+                  className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-2 py-1.5 text-[12px] text-ink outline-none focus:border-accent"
+                  data-device-name-input=""
+                />
+                <button
+                  type="button"
+                  onClick={() => void saveLabel()}
+                  disabled={saving || draft.trim().length === 0}
+                  className="shrink-0 rounded-full bg-accent px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                  data-device-name-save=""
+                >
+                  {saving ? localizedUi("Saving…") : "Save"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditing(false)}
+                  className="shrink-0 rounded-full border border-line px-2 py-1 text-[11px] text-mist hover:text-ink"
+                >
+                  <PersianText text={"Cancel"} />
+                </button>
+              </div>
+            ) : null}
+            <p className="mt-1.5 text-[11px] leading-snug text-mist">
+              {peerName} sees this name when deciding which of your devices to
+              verify. Saving an empty name goes back to guessing one.
+              {saveNote ? <span className="ms-1 text-ink">{saveNote}</span> : null}
+            </p>
+          </div>
+
+      {isLoading || !data || !isFetchedAfterMount ? (
+        <div className="flex items-center justify-center py-8 text-mist">
+          <Spinner />
+        </div>
+      ) : !mine || !relayed ? (
+        <p className="rounded-xl border border-line/60 bg-pop/80 p-3 text-[13px] text-mist">
+          <PersianText text={"A safety number needs both keys."} /> {peerName} has not shared theirs on this
+          device yet — this screen fills in as soon as they do.
+        </p>
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <NumberHalf
+              label="On this device"
+              hint="derived from the keys this browser holds"
+              groups={mine.groups}
+            />
+            <NumberHalf
+              label={`On record for this chat`}
+              hint="derived from the two published keys"
+              groups={relayed.groups}
+            />
+          </div>
+
+          {/*
+            One row per device they have, each with its own number. A pin is a
+            claim about a specific key pair, so trusting their phone must not
+            mark their laptop trusted — a laptop whose number nobody ever read
+            is exactly the one that should still be asking.
+          */}
+          {(data.devices ?? []).length > 1 ? (
+            <section className="mt-3 rounded-xl border border-line/60 bg-pop/80 p-3">
+              <h3 className="text-[12px] font-semibold text-ink">
+                {peerName}&apos;s devices
+              </h3>
+              <p className="mb-2 text-[11px] text-mist">
+                <PersianText text={"Each one is verified on its own."} />
+              </p>
+              <ul className="space-y-1.5">
+                {(data.devices ?? []).map((d) => (
+                  <li key={d.deviceId || "legacy"} className="flex items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
+                      {d.deviceLabel || localizedUi("A device")}
+                      {d.deviceId === data.peerDeviceId ? (
+                        <span className="ms-1 text-[11px] text-mist">· in use now</span>
+                      ) : null}
+                    </span>
+                    <span className="shrink-0 font-mono text-[10px] text-mist">
+                      {formatSafetyNumber(d.digits).slice(0, 11)}…
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => trust.mutate(d.deviceId)}
+                      disabled={trust.isPending}
+                      className="shrink-0 rounded-full border border-line px-2 py-1 text-[11px] font-semibold text-mist transition hover:text-ink disabled:opacity-50"
+                    >
+                      <PersianText text={"Verify"} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          <SecretVerifyQr
+            chatId={chatId}
+            digits={mine.digits}
+            peerName={peerName}
+            onMatch={() => {
+              // A matching scan is the comparison the button below asks for, so
+              // it pins the number the same way — but only on a match. A
+              // mismatch or a code from another chat pins nothing.
+              if (!trust.isPending) trust.mutate(undefined);
+            }}
+          />
+
+          {data.changed && (
+            <p
+              role="alert"
+              className="mt-3 rounded-xl border border-danger/40 bg-danger/10 p-3 text-[13px] font-medium text-danger"
+            >
+              <PersianText text={"The number you verified on"} /> {shortDate(data.trusted?.trustedAt)} <PersianText text={"is no longer the number this chat uses."} /> {peerName} <PersianText text={"may have moved to a new device — or someone may be intercepting. Check it again before trusting this chat."} />
+            </p>
+          )}
+
+          {mismatch && (
+            <p
+              role="alert"
+              className="mt-3 rounded-xl border border-danger/40 bg-danger/10 p-3 text-[13px] font-medium text-danger"
+            >
+              <PersianText text={"These numbers do not match. This chat may be intercepted — do not send anything sensitive in it until you have found out why."} />
+            </p>
+          )}
+
+          {match && !data.changed && (
+            <p
+              role="status"
+              className="mt-3 rounded-xl border border-line bg-pop/60 p-3 text-[13px] text-ink"
+            >
+              <span className="font-semibold"><PersianText text={"These numbers match."} /></span>{" "}
+              <span className="text-mist">
+                <PersianText text={"Both halves of this chat are working from the same pair of keys."} />
+                {data.verified
+                  ? ` You trusted this number on ${shortDate(data.trusted?.trustedAt)}.`
+                  : " Compare them out of band, then trust the number below."}
+              </span>
+            </p>
+          )}
+
+          <div className="mt-4 flex items-center gap-2">
+            {data.verified && !data.changed ? (
+              <p className="flex-1 text-[12px] text-online">
+                <PersianText text={"Verified on this device"} />{shortDate(data.trusted?.trustedAt) ? ` on ${shortDate(data.trusted?.trustedAt)}` : ""}.
+              </p>
+            ) : (
               <button
                 type="button"
-                onClick={() => void refetch()}
-                className="rounded-full border border-line px-4 py-2 text-[13px] font-semibold text-mist transition hover:text-ink"
+                disabled={trust.isPending || mismatch}
+                onClick={() => trust.mutate(undefined)}
+                className="flex-1 rounded-full bg-gradient-to-r from-accent to-accent-strong px-4 py-2 text-[13px] font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
               >
-                Re-check
+                {trust.isPending ? localizedUi("Trusting…") : localizedUi("We compared them — trust this number")}
               </button>
-            </div>
-          </>
-        )}
-      </div>
-    </Modal>
+            )}
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="rounded-full border border-line px-4 py-2 text-[13px] font-semibold text-mist transition hover:text-ink"
+            >
+              <PersianText text={"Re-check"} />
+            </button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 

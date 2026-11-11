@@ -1,7 +1,6 @@
 "use client";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useRealtimeSync } from "@/lib/realtime-client";
 import {
   applyPrefsToDocument,
   DEFAULT_CHAT_PREFS,
@@ -29,11 +28,15 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <RealtimeBridge queryClient={queryClient} />
+      {/*
+        No realtime stream here. These providers also wrap the login screen,
+        where the stream can only be refused; it is opened by AppSessionBridge
+        in the authenticated layout instead.
+      */}
       <PrefsProvider>
         {children}
         {/*
-          Global audio chrome. Same lifetime rationale as RealtimeBridge: the
+          Global audio chrome. Same lifetime rationale as the realtime stream: the
           player must survive every in-app navigation (chat switches, modals,
           the music surface) because the product IS the player. Mounted here,
           not inside any screen. Renders nothing until a track is active.
@@ -42,23 +45,6 @@ export function Providers({ children }: { children: React.ReactNode }) {
       </PrefsProvider>
     </QueryClientProvider>
   );
-}
-
-/**
- * Holds the single SSE connection for the tab and turns incoming events into
- * cache invalidations. Renders nothing.
- *
- * It sits inside QueryClientProvider (it needs the client) but outside the app
- * tree, so the stream's lifetime follows the provider rather than any screen:
- * navigating between chats must not tear the connection down and rebuild it.
- *
- * The stream is opened unconditionally; /api/events answers 401 for a signed-out
- * visitor and EventSource simply stops, which costs one request on the login
- * page and keeps this component free of auth knowledge.
- */
-function RealtimeBridge({ queryClient }: { queryClient: QueryClient }) {
-  useRealtimeSync(queryClient);
-  return null;
 }
 
 const PrefsContext = createContext<{

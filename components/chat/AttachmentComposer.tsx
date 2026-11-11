@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useEffect, useMemo, useState } from "react";
 import { MAX_MESSAGE_LENGTH, TIMED_MEDIA_OPTIONS } from "@/lib/constants";
 import { formatBytes } from "./uploads";
@@ -30,6 +32,8 @@ export function AttachmentComposer({
   onCancel: () => void;
   onSend: () => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   /** Index of the image currently open in the editor, or null. */
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   /** Index of the video currently open in the preview/trimmer, or null. */
@@ -138,7 +142,7 @@ export function AttachmentComposer({
                   aria-label={`Edit ${file.name}`}
                   className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 rounded-b-xl bg-black/55 py-1 text-[10px] font-bold text-white opacity-0 backdrop-blur-[1px] transition-opacity hover:opacity-100 focus-visible:opacity-100 group-hover/img:opacity-100"
                 >
-                  <EditGlyph /> Edit
+                  <EditGlyph /> <PersianText text={"Edit"} />
                 </button>
               </div>
             ) : previews[i] && file.type.startsWith("video/") ? (
@@ -190,11 +194,11 @@ export function AttachmentComposer({
       {canTimeLimit ? (
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <span className="text-[13px] font-semibold text-ink">
-            {timedSeconds ? "Self-destructs" : "Send as"}
+            {timedSeconds ? localizedUi("Self-destructs") : localizedUi("Send as")}
           </span>
           <div
             role="radiogroup"
-            aria-label="Timed media"
+            aria-label={translateStaticLabel("Timed media")}
             className="flex overflow-hidden rounded-full border border-line bg-panel-2"
           >
             <button
@@ -206,7 +210,7 @@ export function AttachmentComposer({
                 !timedSeconds ? "bg-accent text-white" : "text-mist hover:text-ink"
               }`}
             >
-              Normal
+              <PersianText text={"Normal"} />
             </button>
             <button
               type="button"
@@ -217,11 +221,11 @@ export function AttachmentComposer({
                 timedSeconds ? "bg-accent text-white" : "text-mist hover:text-ink"
               }`}
             >
-              Timer
+              <PersianText text={"Timer"} />
             </button>
           </div>
           {timedSeconds ? (
-            <div className="flex items-center gap-1.5" role="radiogroup" aria-label="Timer length">
+            <div className="flex items-center gap-1.5" role="radiogroup" aria-label={translateStaticLabel("Timer length")}>
               {TIMED_MEDIA_OPTIONS.map((sec) => (
                 <button
                   key={sec}
@@ -239,7 +243,7 @@ export function AttachmentComposer({
                 </button>
               ))}
               <span className="ms-1 hidden text-[11px] text-fog sm:inline">
-                Starts when someone opens it
+                <PersianText text={"Starts when someone opens it"} />
               </span>
             </div>
           ) : null}
@@ -256,15 +260,15 @@ export function AttachmentComposer({
               onSend();
             }
           }}
-          placeholder="Add a caption…"
+          placeholder={translateStaticLabel("Add a caption…")}
           maxLength={MAX_MESSAGE_LENGTH}
-          aria-label="Caption"
+          aria-label={translateStaticLabel("Caption")}
           autoFocus
           dir="auto" className="mc-chat-text min-w-0 flex-1 rounded-2xl bg-panel-2 px-3.5 py-2.5 text-ink placeholder:text-fog focus:outline-none focus:ring-2 focus:ring-accent/60"
         />
         <button
           onClick={onSend}
-          aria-label="Send attachment"
+          aria-label={translateStaticLabel("Send attachment")}
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-transform hover:scale-105 active:scale-95"
         >
           <Send />

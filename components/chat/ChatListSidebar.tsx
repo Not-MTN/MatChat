@@ -1,4 +1,7 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
+import { Trans, useT } from "@/lib/i18n";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import type { ChatSummary, ContactSummary } from "@/lib/chat-format";
 import { chatTitle, presenceLabel, userLabel } from "@/lib/chat-format";
@@ -77,6 +80,8 @@ export function ChatListSidebar({
   searchTerm?: string;
   onSearchTermChange?: (term: string) => void;
 }) {
+  const localizedUi = useUiText();
+  const t = useT();
   const { data: me } = useMe();
   const { data: contacts } = useContacts();
   const createChat = useCreateChat();
@@ -296,10 +301,10 @@ export function ChatListSidebar({
     <div className="flex h-full w-full flex-col bg-panel">
       {/* Header: main menu + new chat */}
       <div className="flex items-center gap-0.5 px-1.5 pt-1.5">
-        <IconButton label="Main menu" onClick={onMenu}>
+        <IconButton label={t("Main menu")} onClick={onMenu}>
           <Hamburger />
         </IconButton>
-        <IconButton label="New chat" onClick={onNewChat}>
+        <IconButton label={t("New chat")} onClick={onNewChat}>
           <SquarePen />
         </IconButton>
         <span className="ms-auto flex items-center gap-1.5 px-2 text-[14px] font-bold tracking-tight">
@@ -311,10 +316,10 @@ export function ChatListSidebar({
       {/* Chats / Contacts toggle */}
       <div className="flex items-center gap-1 px-3 pb-2 pt-1">
         <TabButton active={tab === "chats"} onClick={() => setTab("chats")}>
-          Chats
+          {t("Chats")}
         </TabButton>
         <TabButton active={tab === "contacts"} onClick={() => setTab("contacts")}>
-          Contacts{contactCount > 0 ? ` (${contactCount})` : ""}
+          {t("Contacts")}{contactCount > 0 ? ` (${contactCount})` : ""}
         </TabButton>
       </div>
       {/*
@@ -325,7 +330,7 @@ export function ChatListSidebar({
       {tab === "chats" && folder !== "archive" && (folders.length > 0) && (
         <div className="flex flex-wrap gap-1 px-3 pb-2">
           <TabButton active={folder === "inbox"} onClick={() => setFolder("inbox")}>
-            Inbox
+            {t("Inbox")}
           </TabButton>
           {folders.map((f) => (
             <TabButton key={f} active={folder === f} onClick={() => setFolder(f)}>
@@ -343,10 +348,10 @@ export function ChatListSidebar({
             className="flex items-center gap-1.5 rounded-full px-2.5 text-[13px] font-semibold text-mist transition-colors hover:text-ink"
           >
             <BackChevron />
-            Chats
+            {t("Chats")}
           </button>
           <span className="text-[13px] font-semibold text-ink">
-            Archived{archivedCount ? ` (${archivedCount})` : ""}
+            {t("Archived")}{archivedCount ? ` (${archivedCount})` : ""}
           </span>
         </div>
       )}
@@ -358,14 +363,14 @@ export function ChatListSidebar({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            dir="auto" placeholder={tab === "contacts" ? "Search contacts" : "Search"}
+            dir="auto" placeholder={t(tab === "contacts" ? "Search contacts" : "Search")}
             className="w-full bg-transparent text-[15px] text-ink placeholder:text-fog"
-            aria-label={tab === "contacts" ? "Search contacts" : "Search conversations"}
+            aria-label={t(tab === "contacts" ? "Search contacts" : "Search conversations")}
           />
           {query && (
             <button
               onClick={() => setQuery("")}
-              aria-label="Clear search"
+              aria-label={t("Clear search")}
               className="-my-1 shrink-0 rounded-full p-2 text-fog transition-colors hover:bg-hover-2 hover:text-ink"
             >
               <X />
@@ -417,10 +422,10 @@ export function ChatListSidebar({
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[15px] font-semibold text-ink">
-                Saved Messages
+                {t("Saved Messages")}
               </span>
               <span className="block truncate text-[12px] text-fog">
-                your notes, links and media
+                {t("your notes, links and media")}
               </span>
             </span>
           </button>
@@ -456,7 +461,7 @@ export function ChatListSidebar({
                 <ArchiveGlyph />
               </span>
               <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-ink/90">
-                Archived Chats
+                {t("Archived Chats")}
               </span>
               {archivedCount ? (
                 <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-pressed px-1.5 text-[11px] font-semibold tabular-nums text-mist">
@@ -472,7 +477,7 @@ export function ChatListSidebar({
             <ChatListSkeleton label="Loading contacts" />
           ) : contactList.length === 0 ? (
             <div className="px-4 py-10 text-center text-sm text-fog">
-              {q ? `No contacts match “${query}”.` : "No saved contacts yet. Add some from the menu → Contacts."}
+              {q ? `No contacts match “${query}”.` : localizedUi("No saved contacts yet. Add some from the menu → Contacts.")}
             </div>
           ) : (
             <ul>
@@ -522,14 +527,14 @@ export function ChatListSidebar({
             {filtered.length === 0 && query ? (
               archivedHits.length === 0 && (
                 <div className="px-4 py-6 text-center text-sm text-fog">
-                  No chats match “{query}”.
+                  <PersianText text={"No chats match “"} />{query}”.
                 </div>
               )
             ) : filtered.length === 0 ? (
               <div className="px-4 py-8 text-center text-sm leading-relaxed text-fog">
                 {folder === "archive"
-                  ? "Nothing archived yet — archiving keeps a chat out of your inbox without deleting it."
-                  : "No chats in this folder yet."}
+                  ? localizedUi("Nothing archived yet — archiving keeps a chat out of your inbox without deleting it.")
+                  : localizedUi("No chats in this folder yet.")}
               </div>
             ) : (
               <ChatList
@@ -544,7 +549,7 @@ export function ChatListSidebar({
             {archivedHits.length > 0 && (
               <div className="pt-2">
                 <div className="flex items-center gap-2 px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-fog">
-                  Archived
+                  <Trans text={"Archived"} />
                 </div>
                 <ChatList
                   chats={archivedHits}
@@ -558,13 +563,13 @@ export function ChatListSidebar({
             {searchingMessages && (
               <div className="pt-2">
                 <div className="flex items-center gap-2 px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-fog">
-                  Messages
-                  {hitsLoading && <span className="normal-case tracking-normal">searching…</span>}
+                  <Trans text={"Messages"} />
+                  {hitsLoading && <span className="normal-case tracking-normal"><Trans text={"searching…"} /></span>}
                 </div>
                 {hits.length === 0 ? (
                   !hitsLoading && (
                     <div className="px-4 py-4 text-center text-sm text-fog">
-                      No messages match “{query}”.
+                      <PersianText text={"No messages match “"} />{query}”.
                     </div>
                   )
                 ) : (
@@ -594,10 +599,10 @@ export function ChatListSidebar({
         <Avatar label={meName || "me"} src={me?.image} size={42} online={meOnline} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[14px] font-semibold text-ink">
-            {meName || "My profile"}
+            {meName || localizedUi("My profile")}
           </span>
           <span className="block truncate text-xs text-mist">
-            {me ? (me.bio ? me.bio : `@${me.username}`) : "tap to view your profile"}
+            {me ? (me.bio ? me.bio : `@${me.username}`) : localizedUi("tap to view your profile")}
           </span>
         </span>
         <SettingsIcon className="me-1 h-[18px] w-[18px] text-fog transition-transform group-hover:rotate-45" />
@@ -656,7 +661,7 @@ function ChatListEmptyState({
       <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-accent/15 to-accent/5 text-accent">
         <ChatBubbleGlyph />
       </span>
-      <p className="mt-4 text-[15px] font-semibold text-ink">No chats yet</p>
+      <p className="mt-4 text-[15px] font-semibold text-ink"><Trans text={"No chats yet"} /></p>
       <p className="mt-1 max-w-[220px] text-[13px] leading-relaxed text-fog">
         Start a conversation with the pencil, or save notes to yourself in
         {" "}Saved Messages above.
@@ -665,13 +670,13 @@ function ChatListEmptyState({
         onClick={onNewChat}
         className="mc-press mt-5 rounded-full bg-gradient-to-r from-accent to-accent-strong px-6 py-2.5 text-[13px] font-semibold text-white shadow-md hover:shadow-lg glow-accent"
       >
-        New chat
+        <Trans text={"New chat"} />
       </button>
       <button
         onClick={onFindPeople}
         className="mt-2.5 rounded-full px-4 py-1.5 text-[13px] font-semibold text-accent transition-colors hover:bg-accent/10"
       >
-        Find people in Contacts
+        <Trans text={"Find people in Contacts"} />
       </button>
     </div>
   );
@@ -720,6 +725,7 @@ function MessageSearchFiltersBar({
   onBefore: (value: string) => void;
   onClear: () => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const anyActive = Boolean(has || from.trim() || after || before);
   const chipClass = (active: boolean) =>
     `rounded-full border px-2.5 py-1 text-[12px] font-semibold transition-colors ${
@@ -730,7 +736,7 @@ function MessageSearchFiltersBar({
 
   return (
     <div className="px-3 pb-2">
-      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Search by attachment type">
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={translateStaticLabel("Search by attachment type")}>
         {MESSAGE_FILTER_KINDS.map((kind) => {
           const active = has === kind.value;
           return (
@@ -749,31 +755,31 @@ function MessageSearchFiltersBar({
         <input
           value={from}
           onChange={(e) => onFrom(e.target.value)}
-          dir="auto" placeholder="From user…"
-          aria-label="Filter by sender"
+          dir="auto" placeholder={translateStaticLabel("From user…")}
+          aria-label={translateStaticLabel("Filter by sender")}
           className="min-w-0 flex-1 rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-[13px] text-ink placeholder:text-fog focus:border-accent/60 focus:outline-none"
         />
         <input
           type="date"
           value={after}
           onChange={(e) => onAfter(e.target.value)}
-          aria-label="Sent after"
+          aria-label={translateStaticLabel("Sent after")}
           className="rounded-lg border border-line bg-panel-2 px-2 py-1 text-[12px] text-ink focus:border-accent/60 focus:outline-none"
         />
         <input
           type="date"
           value={before}
           onChange={(e) => onBefore(e.target.value)}
-          aria-label="Sent before"
+          aria-label={translateStaticLabel("Sent before")}
           className="rounded-lg border border-line bg-panel-2 px-2 py-1 text-[12px] text-ink focus:border-accent/60 focus:outline-none"
         />
         {anyActive && (
           <button
             onClick={onClear}
-            aria-label="Clear filters"
+            aria-label={translateStaticLabel("Clear filters")}
             className="rounded-lg px-2 py-1 text-[12px] font-semibold text-mist transition-colors hover:text-ink"
           >
-            Clear
+            <Trans text={"Clear"} />
           </button>
         )}
       </div>

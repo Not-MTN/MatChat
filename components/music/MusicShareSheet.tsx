@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import dynamic from "next/dynamic";
 import type { MusicTrack } from "@/lib/player";
@@ -40,8 +41,8 @@ export function MusicShareSheet({
         {submenu === "choose" ? (
           <div className="modal-in overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-xl">
             <div className="border-b border-line/60 px-4 py-3">
-              <p className="text-[15px] font-semibold text-ink">Share music</p>
-              <p className="text-[12px] text-mist">Send a file, or find a track to share</p>
+              <p className="text-[15px] font-semibold text-ink"><PersianText text={"Share music"} /></p>
+              <p className="text-[12px] text-mist"><PersianText text={"Send a file, or find a track to share"} /></p>
             </div>
             <button
               type="button"
@@ -55,8 +56,8 @@ export function MusicShareSheet({
                 <MusicIcon />
               </span>
               <span>
-                <span className="block text-[14px] font-medium text-ink">Send your own file</span>
-                <span className="block text-[12px] text-fog">Upload audio from this device</span>
+                <span className="block text-[14px] font-medium text-ink"><PersianText text={"Send your own file"} /></span>
+                <span className="block text-[12px] text-fog"><PersianText text={"Upload audio from this device"} /></span>
               </span>
             </button>
             <button
@@ -68,7 +69,7 @@ export function MusicShareSheet({
                 <MusicIcon />
               </span>
               <span>
-                <span className="block text-[14px] font-medium text-ink">Search music to share</span>
+                <span className="block text-[14px] font-medium text-ink"><PersianText text={"Search music to share"} /></span>
                 <span className="block text-[12px] text-fog">iTunes previews · Archive full tracks</span>
               </span>
             </button>
@@ -77,7 +78,7 @@ export function MusicShareSheet({
               onClick={close}
               className="w-full border-t border-line/60 px-4 py-2.5 text-center text-[13px] font-semibold text-mist hover:bg-hover hover:text-ink"
             >
-              Cancel
+              <PersianText text={"Cancel"} />
             </button>
           </div>
         ) : (

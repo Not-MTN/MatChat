@@ -975,6 +975,25 @@ function applyCardEffects(
     if (effect.type.startsWith("move") || effect.type === "go-to-jail") break;
     if (next.phase.t === "debt") break;
   }
+  /*
+   * The card has spoken; the turn carries on from where the CAST left it.
+   *
+   * Every other landing ends by writing `extra ? "decide" : "end"` itself. A
+   * card only did so when one of its effects happened to — a move, the Lockup,
+   * a bill the drawer could not cover. A card that merely hands something over
+   * (cash from the bank, the keepable key, a repair bill for an estate with no
+   * houses on it, a fee paid outright) touched no phase at all, so the turn was
+   * still sitting in the "decide" it was cast from and the drawer could simply
+   * cast again: a free second roll, no doubles required. On the classic map
+   * that was one first roll in twenty.
+   *
+   * Only an untouched "decide" is rewritten. Anything an effect chose — "end",
+   * a debt, an offer, an auction — stands, and a fallen drawer is the caller's
+   * to hand on.
+   */
+  if (!next.result && !next.players[seat]!.eliminated && next.phase.t === "decide") {
+    next = { ...next, phase: { t: resume } };
+  }
   return next;
 }
 

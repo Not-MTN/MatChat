@@ -4,7 +4,7 @@ MatChat accepts passkeys: sign in with your face, fingerprint, PIN or a
 hardware security key instead of the password, and register/remove passkeys
 under Settings → Security. The implementation is the
 [`@better-auth/passkey`](https://better-auth.com/docs/plugins/passkey) plugin
-(same 1.6.x line as `better-auth` itself — see `docs/DEPENDENCIES.md`), with
+(same 1.7.x line as `better-auth` itself — see `docs/DEPENDENCIES.md`), with
 SimpleWebAuthn doing the cryptographic ceremonies underneath.
 
 ## What exists
@@ -80,3 +80,7 @@ or platform passkey works the same way.
   item in `docs/HARDENING_REPORT.md` §16's authentication score).
 - Conditional UI is browser-dependent; the explicit button is the fallback
   and always works.
+
+The Chromium browser suite includes `e2e/passkey-suspension.spec.ts`, using a
+virtual authenticator on the demo localhost RP. Real authenticators and live
+Vercel/Neon are not covered by that test.

@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { toast } from "sonner";
 import { useCreateChannel, useSearchUsers } from "@/lib/chat-queries";
@@ -31,6 +32,7 @@ export function NewChannelModal({
 type Pickable = { id: string; username: string; name: string | null; displayName: string | null; image: string | null };
 
 function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId: string) => void }) {
+  const translateStaticLabel = usePersianText();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [query, setQuery] = useState("");
@@ -84,26 +86,26 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
         <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent/15 text-accent">
           <ChannelGlyph />
         </span>
-        <h2 className="flex-1 text-[16px] font-bold text-ink">New channel</h2>
-        <button onClick={onClose} aria-label="Close" className="rounded-full p-1.5 text-fog transition-colors hover:bg-hover-2 hover:text-ink">
+        <h2 className="flex-1 text-[16px] font-bold text-ink"><PersianText text={"New channel"} /></h2>
+        <button onClick={onClose} aria-label={translateStaticLabel("Close")} className="rounded-full p-1.5 text-fog transition-colors hover:bg-hover-2 hover:text-ink">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
         </button>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4">
         <label className="mb-3 block">
-          <span className="mb-1.5 block text-xs font-medium text-mist">Channel name</span>
-          <input value={name} onChange={(e) => setName(e.target.value.slice(0, MAX_GROUP_NAME))} dir="auto" placeholder="e.g. Daily tech digest" autoFocus className="mc-input" />
+          <span className="mb-1.5 block text-xs font-medium text-mist"><PersianText text={"Channel name"} /></span>
+          <input value={name} onChange={(e) => setName(e.target.value.slice(0, MAX_GROUP_NAME))} dir="auto" placeholder={translateStaticLabel("e.g. Daily tech digest")} autoFocus className="mc-input" />
         </label>
         <label className="mb-4 block">
-          <span className="mb-1.5 block text-xs font-medium text-mist">Description (optional)</span>
-          <textarea value={description} onChange={(e) => setDescription(e.target.value.slice(0, 200))} rows={2} dir="auto" placeholder="What's this channel about?" className="mc-textarea resize-none" />
+          <span className="mb-1.5 block text-xs font-medium text-mist"><PersianText text={"Description (optional)"} /></span>
+          <textarea value={description} onChange={(e) => setDescription(e.target.value.slice(0, 200))} rows={2} dir="auto" placeholder={translateStaticLabel("What's this channel about?")} className="mc-textarea resize-none" />
         </label>
 
-        <div className="mb-1 px-1 text-[11px] font-medium uppercase tracking-wide text-fog">Broadcasts — only you can post</div>
+        <div className="mb-1 px-1 text-[11px] font-medium uppercase tracking-wide text-fog"><PersianText text={"Broadcasts — only you can post"} /></div>
         <label className="mb-2 flex items-center gap-2.5 rounded-2xl bg-panel-2 px-3.5 py-2.5 transition focus-within:ring-2 focus-within:ring-accent/60">
           <SearchGlyph />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Add initial subscribers (optional)" className="w-full bg-transparent text-[15px] text-ink placeholder:text-fog" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={translateStaticLabel("Add initial subscribers (optional)")} className="w-full bg-transparent text-[15px] text-ink placeholder:text-fog" />
           {query && (
             <button onClick={() => setQuery("")} aria-label="Clear" className="text-fog hover:text-ink">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
@@ -125,15 +127,15 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
 
         <div>
           {tooShort ? (
-            <p className="px-1 py-2 text-sm text-fog">Keep typing — {MIN_SEARCH_QUERY}+ characters…</p>
+            <p className="px-1 py-2 text-sm text-fog"><PersianText text={"Keep typing —"} /> {MIN_SEARCH_QUERY}<PersianText text={"+ characters…"} /></p>
           ) : search.isError ? (
             <p className="px-1 py-2 text-sm text-danger">{(search.error as Error)?.message ?? "Search failed"}</p>
           ) : query.trim().length === 0 ? (
-            <p className="px-1 py-2 text-sm text-fog">You can invite people now or add subscribers later.</p>
+            <p className="px-1 py-2 text-sm text-fog"><PersianText text={"You can invite people now or add subscribers later."} /></p>
           ) : results.length === 0 && !search.isFetching ? (
-            <p className="px-1 py-2 text-sm text-fog">Nobody found for “{query.trim()}”.</p>
+            <p className="px-1 py-2 text-sm text-fog"><PersianText text={"Nobody found for “"} />{query.trim()}”.</p>
           ) : results.length === 0 ? (
-            <p className="px-1 py-2 text-sm text-fog">Searching…</p>
+            <p className="px-1 py-2 text-sm text-fog"><PersianText text={"Searching…"} /></p>
           ) : (
             <ul className="max-h-40 overflow-y-auto">
               {results.map((u) => {

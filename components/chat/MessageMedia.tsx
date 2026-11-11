@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { MessageAttachment } from "@/lib/chat-format";
@@ -60,6 +62,7 @@ export function MessageAttachments({
   /** Timed/self-destructing media: block saving, conceal on capture attempts. */
   timed?: boolean;
 }) {
+  const translateStaticLabel = usePersianText();
   const [idx, setIdx] = useState(0);
   /** Index currently open in the viewer, or null when it is closed. */
   const [viewing, setViewing] = useState<number | null>(null);
@@ -112,7 +115,7 @@ export function MessageAttachments({
           <button
             type="button"
             onClick={() => setIdx((n) => (n + 1) % attachments.length)}
-            aria-label="Show next attachment"
+            aria-label={translateStaticLabel("Show next attachment")}
             className="mt-1 block w-full text-center text-[11px] opacity-70 transition-opacity hover:opacity-100"
           >
             {idx + 1}/{attachments.length} · tap for next
@@ -173,6 +176,7 @@ function AttachmentView({
   onOpen?: (a: MessageAttachment) => void;
   timed?: boolean;
 }) {
+  const translateStaticLabel = usePersianText();
   switch (a.type) {
     case "sticker":
       // Stickers float on the wallpaper with no frame — the artwork IS the message.
@@ -195,7 +199,7 @@ function AttachmentView({
           <button
             type="button"
             onClick={() => onOpen?.(a)}
-            aria-label="Open GIF"
+            aria-label={translateStaticLabel("Open GIF")}
             className="media-ring relative block overflow-hidden rounded-xl bg-black/20 ring-1 ring-white/10"
             style={{ aspectRatio: String(ratio), width: "min(280px, 100%)" }}
           >
@@ -247,7 +251,7 @@ function DownloadOverlay({
   if (error) {
     return (
       <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/60 text-center backdrop-blur-sm">
-        <p className="px-3 text-[12px] font-semibold text-white">Couldn&apos;t download</p>
+        <p className="px-3 text-[12px] font-semibold text-white"><PersianText text={"Couldn't download"} /></p>
         <button
           type="button"
           onClick={(e) => {
@@ -256,7 +260,7 @@ function DownloadOverlay({
           }}
           className="rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-white"
         >
-          Retry
+          <PersianText text={"Retry"} />
         </button>
       </div>
     );
@@ -324,7 +328,7 @@ function ConcealedVeil() {
     >
       <span className="flex items-center gap-1.5 rounded-full bg-panel/90 px-3 py-1.5 text-[10px] font-semibold text-mist ring-1 ring-line">
         <ShieldGlyph />
-        Hidden while unfocused
+        <PersianText text={"Hidden while unfocused"} />
       </span>
     </div>
   );
@@ -422,6 +426,7 @@ function PhotoBubble({
   timed: boolean;
   onOpen?: (a: MessageAttachment) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const { blobUrl, progress, error, load } = useAttachmentMedia(a, { immediate: timed });
   const concealed = useScreenshotGuard(timed && !!blobUrl);
 
@@ -451,7 +456,7 @@ function PhotoBubble({
           <div
             className="flex aspect-square w-[min(280px,100%)] items-center justify-center bg-black/25"
             role="status"
-            aria-label="Downloading timed photo"
+            aria-label={translateStaticLabel("Downloading timed photo")}
           >
             <div className="w-full max-w-[220px] px-4">
               <p className="text-center text-[12px] font-semibold text-white/85">
@@ -475,7 +480,7 @@ function PhotoBubble({
                   onClick={load}
                   className="mx-auto mt-2 block rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-white"
                 >
-                  Retry
+                  <PersianText text={"Retry"} />
                 </button>
               )}
             </div>
@@ -523,6 +528,7 @@ function VideoBubble({
   timed: boolean;
   onOpen?: (a: MessageAttachment) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const { blobUrl, progress, error, load } = useAttachmentMedia(a, { immediate: timed });
   const videoRef = useRef<HTMLVideoElement>(null);
   const wantPlay = useRef(false);
@@ -579,7 +585,7 @@ function VideoBubble({
           <button
             type="button"
             onClick={() => void startPlayback()}
-            aria-label="Download and play video"
+            aria-label={translateStaticLabel("Download and play video")}
             className="absolute inset-0 flex items-center justify-center text-white"
           >
             <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/45 backdrop-blur-[2px]">
@@ -603,7 +609,7 @@ function VideoBubble({
         <button
           type="button"
           onClick={() => onOpen(a)}
-          aria-label="Open video full screen"
+          aria-label={translateStaticLabel("Open video full screen")}
           className="absolute end-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/50 text-white/85 transition-colors hover:bg-black/70 hover:text-white"
         >
           <ExpandGlyph />
@@ -630,6 +636,7 @@ function VideoMessageCircle({
   timed: boolean;
   onOpen?: (a: MessageAttachment) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -781,7 +788,7 @@ function VideoMessageCircle({
               e.stopPropagation();
               onOpen(a);
             }}
-            aria-label="Open video message full screen"
+            aria-label={translateStaticLabel("Open video message full screen")}
             className="absolute -end-1.5 -top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-panel text-mist shadow-lg ring-1 ring-line transition-colors hover:text-ink"
           >
             <ExpandGlyph />
@@ -910,7 +917,7 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
               onClick={() => void toggle()}
               className="absolute inset-0 flex items-center justify-center text-[9px] font-semibold text-danger"
             >
-              retry download
+              <PersianText text={"retry download"} />
             </button>
           ) : (
             <VoiceFill active={isMine} mine={mine} duration={duration} />
@@ -1026,7 +1033,7 @@ function AudioCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
           </span>
         ) : error ? (
           <button type="button" onClick={() => void toggle()} className="text-xs font-semibold text-danger">
-            Couldn&apos;t download — retry
+            <PersianText text={"Couldn't download — retry"} />
           </button>
         ) : (
           <span className="mt-1 flex items-center gap-1.5">
@@ -1056,6 +1063,7 @@ function AudioCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
  * storage backend.
  */
 function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
+  const localizedUi = useUiText();
   const { blobUrl, progress, error, load } = useAttachmentMedia(a);
   const [opening, setOpening] = useState(false);
   const fraction = progressFraction(progress);
@@ -1118,13 +1126,13 @@ function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
         <FileGlyph />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-semibold text-ink">{a.filename || "File"}</span>
+        <span className="block truncate text-sm font-semibold text-ink">{a.filename || localizedUi("File")}</span>
         {blobUrl ? (
           <span className="block text-xs text-mist/80">
             {formatBytes(a.size) || a.mimeType || "Attachment"} · ready
           </span>
         ) : error ? (
-          <span className="block text-xs font-semibold text-danger">Couldn&apos;t download — tap to retry</span>
+          <span className="block text-xs font-semibold text-danger"><PersianText text={"Couldn't download — tap to retry"} /></span>
         ) : progress ? (
           <span className="mt-1 flex items-center gap-1.5">
             <span className="block h-1 flex-1 overflow-hidden rounded-full bg-black/20">

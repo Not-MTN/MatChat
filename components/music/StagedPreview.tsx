@@ -1,4 +1,5 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
 import React, { useEffect, useRef, useState, useCallback } from "react";
 
 export function AudioPreviewPlayer({
@@ -12,6 +13,7 @@ export function AudioPreviewPlayer({
   title?: string;
   compact?: boolean;
 }) {
+  const localizedUi = useUiText();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -103,7 +105,7 @@ export function AudioPreviewPlayer({
           type="button"
           onClick={toggle}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-sm transition-transform hover:scale-105 active:scale-95"
-          aria-label={playing ? "Pause preview" : "Play preview"}
+          aria-label={playing ? localizedUi("Pause preview") : localizedUi("Play preview")}
         >
           {playing ? (
             <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
@@ -135,7 +137,7 @@ export function AudioPreviewPlayer({
           type="button"
           onClick={toggle}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md transition-transform hover:scale-105 active:scale-95"
-          aria-label={playing ? "Pause preview" : "Play preview"}
+          aria-label={playing ? localizedUi("Pause preview") : localizedUi("Play preview")}
         >
           {playing ? (
             <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
@@ -149,7 +151,7 @@ export function AudioPreviewPlayer({
           )}
         </button>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[12px] font-semibold text-ink">{title || "Preview"}</p>
+          <p className="truncate text-[12px] font-semibold text-ink">{title || localizedUi("Preview")}</p>
           <div className="mt-1 h-1.5 cursor-pointer rounded-full bg-inset" onClick={seek}>
             <div className="h-full rounded-full bg-accent transition-[width] duration-100" style={{ width: `${progress * 100}%` }} />
           </div>

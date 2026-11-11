@@ -37,7 +37,7 @@ export const ROLE_LABELS: Record<PlatformRole, string> = {
 export const ROLE_HINTS: Record<PlatformRole, string> = {
   member: "No platform powers.",
   curator: "The music library: songs, playlists and AI mixes. Nothing else.",
-  admin: "Everything an admin can do, except handing out roles.",
+  admin: "Staff roster and audit log, without handing out roles.",
   owner: "Everything, including granting and revoking roles. Carries the official tick.",
 } as const;
 
@@ -72,9 +72,8 @@ export const FORMER_STAFF_LABEL = "MatChat staff";
  * (moderation, exports, billing) is a new prefix, not a new meaning for a word an
  * existing capability already uses.
  *
- * Deliberately absent: `moderation.review`. The reports queue is described in
- * docs/MODERATION.md but has no route in this tree, and a capability with no code
- * behind it is a promise the schema cannot keep. It lands with the queue.
+ * Moderation routes currently check admin-or-owner directly against a fresh
+ * database role read; moderation is not a capability in this table.
  */
 export const CAPABILITIES = [
   /** Upload and delete songs in the curated catalog. */

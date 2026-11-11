@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText } from "@/lib/i18n";
 import React from "react";
 
 /**
@@ -31,7 +32,7 @@ export function UndoSendBar({
         <span className="block truncate text-sm text-mist">
           Sending “{pending.label}” in {pending.secondsLeft}s
         </span>
-        <span className="block text-xs text-fog">Nothing has left this device yet.</span>
+        <span className="block text-xs text-fog"><PersianText text={"Nothing has left this device yet."} /></span>
       </span>
       {onSendNow ? (
         <button
@@ -40,7 +41,7 @@ export function UndoSendBar({
           onClick={onSendNow}
           className="shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold text-mist transition-colors hover:bg-hover-2 hover:text-ink"
         >
-          Send now
+          <PersianText text={"Send now"} />
         </button>
       ) : null}
       <button
@@ -49,7 +50,7 @@ export function UndoSendBar({
         onClick={onUndo}
         className="shrink-0 rounded-full bg-accent/15 px-3 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/25"
       >
-        Undo
+        <PersianText text={"Undo"} />
       </button>
     </div>
   );

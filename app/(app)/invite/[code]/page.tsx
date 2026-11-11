@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
@@ -19,6 +21,7 @@ import { Avatar } from "@/components/ui/Avatar";
  * them to /login?redirect=/invite/<code> and back here afterwards.
  */
 export default function InvitePage() {
+  const localizedUi = useUiText();
   const params = useParams<{ code: string }>();
   const code = Array.isArray(params.code) ? params.code[0] : params.code;
   const router = useRouter();
@@ -64,16 +67,16 @@ export default function InvitePage() {
     <main className="flex min-h-dvh items-center justify-center bg-app px-4 py-10">
       <div className="w-full max-w-sm rounded-2xl border border-line bg-panel p-6 text-center">
         {preview.isLoading ? (
-          <p className="py-8 text-sm text-fog">Checking invite…</p>
+          <p className="py-8 text-sm text-fog"><PersianText text={"Checking invite…"} /></p>
         ) : error ? (
           <>
-            <h1 className="text-lg font-bold text-ink">Invite unavailable</h1>
+            <h1 className="text-lg font-bold text-ink"><PersianText text={"Invite unavailable"} /></h1>
             <p className="mt-2 text-sm text-mist">{error}</p>
             <button
               onClick={() => router.push("/")}
               className="mt-5 w-full rounded-xl bg-accent py-2.5 text-[14px] font-semibold text-white"
             >
-              Back to MatChat
+              <PersianText text={"Back to MatChat"} />
             </button>
           </>
         ) : group ? (
@@ -83,7 +86,7 @@ export default function InvitePage() {
             </div>
             <h1 className="mt-3 text-xl font-bold text-ink">{group.name}</h1>
             <p className="text-[13px] text-mist">
-              {group.memberCount} {group.memberCount === 1 ? "member" : "members"}
+              {group.memberCount} {group.memberCount === 1 ? localizedUi("member") : localizedUi("members")}
             </p>
             {group.description ? (
               <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-mist">
@@ -96,7 +99,7 @@ export default function InvitePage() {
                 onClick={() => router.push(`/?chat=${encodeURIComponent(group.chatId)}`)}
                 className="mt-5 w-full rounded-xl bg-accent py-2.5 text-[14px] font-semibold text-white"
               >
-                Open group
+                <PersianText text={"Open group"} />
               </button>
             ) : (
               <button
@@ -112,7 +115,7 @@ export default function InvitePage() {
               onClick={() => router.push("/")}
               className="mt-2 w-full rounded-xl py-2.5 text-[14px] font-medium text-mist transition-colors hover:text-ink"
             >
-              Not now
+              <PersianText text={"Not now"} />
             </button>
           </>
         ) : null}

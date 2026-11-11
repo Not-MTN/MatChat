@@ -1,5 +1,7 @@
 "use client";
 
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 /** Catalog media lives under these same-origin prefixes; loose chat files don't. */
 function isCatalogSource(url: string | undefined): boolean {
   return !!url && (url.startsWith("/api/music/files/") || url.startsWith("/demo-audio/"));
@@ -42,9 +44,11 @@ export function ShareTrackToChat({
   currentUserId?: string | null;
   /** Called with the single target when exactly one chat was chosen (jump UX). */
   onShared?: (chatId: string) => void;
-  /** Soft "now playing" invite — recipient plays locally; no position sync. */
+  /** Opt-in invitation; playback state is shared only with the chosen chat. */
   listenInvite?: boolean;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const { data: chats } = useChats();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
@@ -78,6 +82,7 @@ export function ShareTrackToChat({
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(chat.id)) next.delete(chat.id);
+      else if (listenInvite) { next.clear(); next.add(chat.id); }
       else if (next.size < MAX_FORWARD_TARGETS) next.add(chat.id);
       else toast(`You can share to at most ${MAX_FORWARD_TARGETS} chats at once`);
       return next;
@@ -97,6 +102,7 @@ export function ShareTrackToChat({
     setPending(true);
     const body = musicSharePayload(track, { listenInvite });
     let ok = 0;
+    const delivered: string[] = [];
     let lastError = "";
     for (const chatId of chatIds) {
       try {
@@ -115,6 +121,7 @@ export function ShareTrackToChat({
           continue;
         }
         ok += 1;
+        delivered.push(chatId);
       } catch (err) {
         lastError = err instanceof Error ? err.message : "Network error";
       }
@@ -124,6 +131,7 @@ export function ShareTrackToChat({
       toast.error(lastError || "Couldn't share that track");
       return;
     }
+    if (listenInvite && delivered[0]) window.dispatchEvent(new CustomEvent("matchat:listen-host", { detail: { chatId: delivered[0] } }));
     const verb = listenInvite ? "Invited" : "Shared";
     toast(
       ok === chatIds.length
@@ -137,7 +145,7 @@ export function ShareTrackToChat({
   if (!open || !track) return null;
 
   return (
-    <Modal open={open} onClose={close} size="md">
+    <Modal open={open} onClose={close} size="md" abovePlayer>
       <div className="flex flex-col gap-3 p-4" data-share-track-to-chat="">
         <div className="flex items-center justify-between">
           <h2 className="text-[16px] font-bold text-ink">{listenInvite ? "Invite to listen" : "Share music"}</h2>
@@ -146,7 +154,7 @@ export function ShareTrackToChat({
             onClick={close}
             className="rounded-full px-2 py-1 text-[12px] font-semibold text-mist hover:bg-hover hover:text-ink"
           >
-            Close
+            <PersianText text={"Close"} />
           </button>
         </div>
         <div className="flex items-center gap-3 rounded-xl border border-line bg-inset/40 px-3 py-2.5">
@@ -156,7 +164,7 @@ export function ShareTrackToChat({
             <p className="truncate text-[12px] text-mist">{track.artist}</p>
             {listenInvite ? (
               <p className="mt-0.5 text-[11px] text-fog">
-                They tap play on their device — positions stay independent.
+                <PersianText text={"Share your live playback with one chat until you stop sharing. They can choose to join."} />
               </p>
             ) : null}
           </div>
@@ -173,14 +181,14 @@ export function ShareTrackToChat({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              dir="auto" placeholder="Search chats…"
-              aria-label="Search chats"
+              dir="auto" placeholder={translateStaticLabel("Search chats…")}
+              aria-label={translateStaticLabel("Search chats")}
               className="mc-input w-full"
               autoFocus
             />
             <ul className="max-h-[min(360px,50vh)] space-y-0.5 overflow-y-auto">
               {targets.length === 0 ? (
-                <li className="px-2 py-6 text-center text-[13px] text-mist">No chats to share to</li>
+                <li className="px-2 py-6 text-center text-[13px] text-mist"><PersianText text={"No chats to share to"} /></li>
               ) : (
                 targets.map((c) => {
                   const secret = c.type === SECRET_CHAT_TYPE;
@@ -212,11 +220,11 @@ export function ShareTrackToChat({
                           </span>
                           <span className="block truncate text-[11px] text-fog">
                             {secret
-                              ? "Secret · send the file instead"
+                              ? localizedUi("Secret · send the file instead")
                               : c.type === "direct"
                                 ? c.peer?.username
                                   ? `@${c.peer.username}`
-                                  : "Direct"
+                                  : localizedUi("Direct")
                                 : c.type}
                           </span>
                         </span>
@@ -242,7 +250,7 @@ export function ShareTrackToChat({
                 onClick={close}
                 className="rounded-full px-3 py-1.5 text-[13px] font-semibold text-mist hover:bg-hover hover:text-ink"
               >
-                Cancel
+                <PersianText text={"Cancel"} />
               </button>
               <button
                 type="button"
@@ -250,7 +258,7 @@ export function ShareTrackToChat({
                 disabled={selected.size === 0 || pending}
                 className="rounded-full bg-accent px-4 py-1.5 text-[13px] font-semibold text-white transition-opacity disabled:opacity-40"
               >
-                {pending ? (listenInvite ? "Inviting…" : "Sharing…") : selected.size <= 1 ? (listenInvite ? "Invite" : "Share") : (listenInvite ? `Invite ${selected.size}` : `Share to ${selected.size}`)}
+                {pending ? (listenInvite ? localizedUi("Inviting…") : localizedUi("Sharing…")) : selected.size <= 1 ? (listenInvite ? localizedUi("Invite") : "Share") : (listenInvite ? `Invite ${selected.size}` : `Share to ${selected.size}`)}
               </button>
             </div>
           </>

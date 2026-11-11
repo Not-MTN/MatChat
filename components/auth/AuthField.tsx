@@ -1,4 +1,5 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
 import React, { useId, useState } from "react";
 
 /*
@@ -72,6 +73,7 @@ export function AuthPasswordInput({
   /** Sign-up enforces a minimum length; sign-in must not. */
   minLength?: number;
 }) {
+  const localizedUi = useUiText();
   const [shown, setShown] = useState(false);
   return (
     <div className="relative">
@@ -89,7 +91,7 @@ export function AuthPasswordInput({
       <button
         type="button"
         onClick={() => setShown((v) => !v)}
-        aria-label={shown ? "Hide password" : "Show password"}
+        aria-label={shown ? localizedUi("Hide password") : localizedUi("Show password")}
         aria-pressed={shown}
         className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded-lg p-2 text-mist transition-colors hover:bg-hover-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
       >

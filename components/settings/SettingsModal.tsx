@@ -1,11 +1,14 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
+import { Trans, useT } from "@/lib/i18n";
 import React, { useEffect, useMemo, useState } from "react";
 import { parseQuietHours } from "@/lib/quiet-hours";
+import { PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH } from "@/lib/validation";
 import { toast } from "sonner";
-import { useRouter } from "next/navigation";
 import { useMe, useUpdateMe, useUpdateSettings, useSessions, useRevokeSession, useChats, useChangeEmail } from "@/lib/chat-queries";
 import { userLabel, type PrivacyScope, PRIVACY_LABELS, DEFAULT_PRIVACY } from "@/lib/chat-format";
-import { signOut } from "@/lib/auth-client";
+import { signOutAndLeave } from "@/lib/auth-client";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 import { usePrefs } from "@/components/providers";
@@ -29,7 +32,6 @@ import {
   shouldUseNight,
   upsertSavedAccount,
   type AppIconId,
-  type AutoDeleteAway,
   type ChatListView,
   type MessageColorId,
   type MessageCorners,
@@ -83,6 +85,7 @@ function SettingsPanel({
   onOpenEditProfile?: () => void;
   onOpenSecurity?: () => void;
 }) {
+  const t = useT();
   const [page, setPage] = useState<Page>("home");
 
   const title =
@@ -111,16 +114,16 @@ function SettingsPanel({
               <button
                 onClick={() => setPage(page === "blocked" || page === "devices" ? "privacy" : page === "themes" ? "chat" : "home")}
                 className="flex h-8 w-8 items-center justify-center rounded-full text-mist hover:bg-hover-2 hover:text-ink"
-                aria-label="Back"
+                aria-label={t("Back")}
               >
                 <BackGlyph />
               </button>
             )}
-            <h2 className="text-[16px] font-bold text-ink">{title}</h2>
+            <h2 className="text-[16px] font-bold text-ink">{t(title)}</h2>
           </div>
           <button
             onClick={onClose}
-            aria-label="Close settings"
+            aria-label={t("Close settings")}
             className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
           >
             <XGlyph />
@@ -204,9 +207,10 @@ function AccountForm({
   me: NonNullable<ReturnType<typeof useMe>["data"]>;
   onOpenEditProfile?: () => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const update = useUpdateMe();
   const { data: chats = [] } = useChats();
-  const router = useRouter();
   /**
    * Seeded straight from `me` rather than copied in by an effect.
    *
@@ -232,6 +236,7 @@ function AccountForm({
   );
   const [userAvail, setUserAvail] = useState<boolean | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [removeAccountId, setRemoveAccountId] = useState<string | null>(null);
   const [newUser, setNewUser] = useState("");
   const [newEmail, setNewEmail] = useState("");
   const [avail, setAvail] = useState<{ username?: boolean; email?: boolean }>({});
@@ -291,34 +296,28 @@ function AccountForm({
       toast.error(!uOk && !eOk ? "Username and email are already in use" : !uOk ? "That username is already in use" : "That email is already in use");
       return;
     }
-    await signOut({ fetchOptions: { cache: "no-store" } }).catch(() => {});
-    router.push(`/register?add=1&username=${encodeURIComponent(newUser)}&email=${encodeURIComponent(newEmail)}`);
+    await signOutAndLeave(
+      `/register?add=1&username=${encodeURIComponent(newUser)}&email=${encodeURIComponent(newEmail)}`
+    );
   };
 
   const removeAccount = (id: string) => {
-    if (!confirm("Remove this account from this device? You can sign in again later.")) return;
+    setRemoveAccountId(null);
     const next = removeSavedAccount(id);
     setAccounts(next);
     if (id === me?.id) {
-      void signOut({ fetchOptions: { cache: "no-store" } }).then(() => {
-        router.push("/login");
-        router.refresh();
-      });
+      void signOutAndLeave();
     } else {
       toast.success("Account removed from this device");
     }
   };
 
-  const logOut = async () => {
-    await signOut({ fetchOptions: { cache: "no-store" } }).catch(() => {});
-    router.push("/login");
-    router.refresh();
-  };
+  const logOut = () => signOutAndLeave();
 
   return (
     <div className="space-y-5">
       <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Profile information</h3>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Profile information"} /></h3>
         <div className="space-y-3 rounded-2xl border border-line bg-panel-2 p-4">
           <Field label="Username">
             <input
@@ -330,8 +329,8 @@ function AccountForm({
               }}
               className="mc-input"
             />
-            {userAvail === false && <p className="mt-1 text-xs text-danger">That username is already taken.</p>}
-            {userAvail === true && <p className="mt-1 text-xs text-online">Username is available.</p>}
+            {userAvail === false && <p className="mt-1 text-xs text-danger"><Trans text={"That username is already taken."} /></p>}
+            {userAvail === true && <p className="mt-1 text-xs text-online"><Trans text={"Username is available."} /></p>}
           </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="First name">
@@ -355,7 +354,7 @@ function AccountForm({
               <div className="flex items-center justify-between rounded-xl bg-inset px-3 py-2">
                 <span className="text-sm text-ink">{me.personalChannel.name}</span>
                 <button onClick={() => setChannel(null)} className="text-xs text-danger">
-                  Remove
+                  <Trans text={"Remove"} />
                 </button>
               </div>
             ) : (
@@ -364,7 +363,7 @@ function AccountForm({
                 defaultValue=""
                 onChange={(e) => e.target.value && setChannel(e.target.value)}
               >
-                <option value="">Add a channel you own…</option>
+                <option value=""><Trans text={"Add a channel you own…"} /></option>
                 {channels.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name ?? "Channel"}
@@ -373,7 +372,7 @@ function AccountForm({
               </select>
             )}
             {channels.length === 0 && !me?.personalChannel && (
-              <p className="mt-1 text-xs text-fog">Create a channel first, then link it here.</p>
+              <p className="mt-1 text-xs text-fog"><Trans text={"Create a channel first, then link it here."} /></p>
             )}
           </Field>
           <button
@@ -381,18 +380,18 @@ function AccountForm({
             disabled={update.isPending}
             className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-2.5 text-sm font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
           >
-            {update.isPending ? "Saving…" : "Save profile"}
+            {update.isPending ? localizedUi("Saving…") : localizedUi("Save profile")}
           </button>
           {onOpenEditProfile && (
             <button onClick={onOpenEditProfile} className="w-full text-center text-xs text-accent">
-              Open full profile editor
+              <Trans text={"Open full profile editor"} />
             </button>
           )}
         </div>
       </section>
 
       <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Account management</h3>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Account management"} /></h3>
         <div className="overflow-hidden rounded-2xl border border-line bg-panel-2">
           {accounts.map((a) => (
             <div key={a.id} className="flex items-center gap-3 border-b border-line/60 px-4 py-3 last:border-0">
@@ -402,19 +401,28 @@ function AccountForm({
                   <span className="truncate text-sm font-medium text-ink">@{a.username}</span>
                   {a.id === me?.id && (
                     <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-accent">
-                      Active
+                      <Trans text={"Active"} />
                     </span>
                   )}
                 </div>
                 <div className="truncate text-xs text-fog">{a.email}</div>
               </div>
-              <button onClick={() => removeAccount(a.id)} className="text-xs font-semibold text-danger">
-                Remove
+              <button onClick={() => setRemoveAccountId(a.id)} aria-label={`Remove ${a.username} from this device`} className="text-xs font-semibold text-danger">
+                <Trans text={"Remove"} />
               </button>
             </div>
           ))}
         </div>
-        <p className="mt-1 px-1 text-xs text-fog">{accounts.length}/{MAX_SAVED_ACCOUNTS} accounts on this device</p>
+        {removeAccountId && (
+          <div className="mt-2 space-y-2 rounded-xl border border-danger/30 bg-panel-2 p-3" role="group" aria-label={translateStaticLabel("Confirm account removal")}>
+            <p className="text-sm text-ink"><PersianText text={"Remove @"} />{accounts.find((a) => a.id === removeAccountId)?.username} <PersianText text={"from this device? You can sign in again later."} /></p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="rounded-xl px-3 py-2 text-ink hover:bg-hover-2" onClick={() => setRemoveAccountId(null)}><Trans text={"Cancel"} /></button>
+              <button type="button" className="rounded-xl bg-danger px-3 py-2 text-white" onClick={() => removeAccount(removeAccountId)}><Trans text={"Remove account"} /></button>
+            </div>
+          </div>
+        )}
+        <p className="mt-1 px-1 text-xs text-fog">{accounts.length}/{MAX_SAVED_ACCOUNTS} <PersianText text={"accounts on this device"} /></p>
         {!addOpen ? (
           <button
             onClick={() => {
@@ -426,25 +434,25 @@ function AccountForm({
             }}
             className="mt-3 w-full rounded-xl border border-line py-2.5 text-sm font-semibold text-ink hover:bg-hover"
           >
-            Add account
+            <Trans text={"Add account"} />
           </button>
         ) : (
           <div className="mt-3 space-y-2 rounded-2xl border border-line bg-panel-2 p-3">
             <Field label="New username">
               <input value={newUser} onChange={(e) => setNewUser(e.target.value.toLowerCase())} className="mc-input" />
-              {avail.username === false && <p className="text-xs text-danger">Username already in use</p>}
+              {avail.username === false && <p className="text-xs text-danger"><Trans text={"Username already in use"} /></p>}
             </Field>
             <Field label="New email">
               <input value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="mc-input" />
-              {avail.email === false && <p className="text-xs text-danger">Email already in use</p>}
+              {avail.email === false && <p className="text-xs text-danger"><Trans text={"Email already in use"} /></p>}
             </Field>
             <button onClick={() => void startAddAccount()} className="w-full rounded-xl bg-accent py-2 text-sm font-semibold text-white">
-              Check & continue to register
+              <Trans text={"Check & continue to register"} />
             </button>
           </div>
         )}
         <button onClick={() => void logOut()} className="mt-2 w-full rounded-xl border border-danger/40 py-2.5 text-sm font-semibold text-danger">
-          Log out
+          <Trans text={"Log out"} />
         </button>
       </section>
     </div>
@@ -452,13 +460,15 @@ function AccountForm({
 }
 
 function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
+  const translateStaticLabel = usePersianText();
+  const t = useT();
   const { prefs, setPrefs } = usePrefs();
   const night = shouldUseNight(prefs);
   const nameColors = night ? NAME_COLORS : NAME_COLORS_DAY;
   return (
     <div className="space-y-5">
       <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Appearance</h3>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">{t("Appearance")}</h3>
         <div className="space-y-4 rounded-2xl border border-line bg-panel-2 p-4">
           {/*
             Colour theme. Telegram offers Day / Night as two preview cards
@@ -468,12 +478,12 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
           */}
           <div>
             <div className="mb-2 flex items-baseline justify-between">
-              <span className="text-sm font-medium text-ink">Color theme</span>
+              <span className="text-sm font-medium text-ink">{t("Color theme")}</span>
               {prefs.autoNight && (
                 <span className="text-[12px] text-fog">Auto · {night ? "night" : "day"} until {night ? "7am" : "7pm"}</span>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Color theme">
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label={t("Color theme")}>
               <ThemeCard
                 label="Day"
                 mode="day"
@@ -492,21 +502,21 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
           </div>
           <div>
             <div className="mb-2 flex items-baseline justify-between">
-              <span className="text-sm font-medium text-ink">Language</span>
+              <span className="text-sm font-medium text-ink">{t("Language")}</span>
             </div>
             {/* Interface language. What it changes is DIRECTION: Persian mirrors
                 the whole chrome (docs/ACCESSIBILITY.md documents the logical-
                 property contract), while message text stays per-paragraph via
                 dir="auto". A two-option set is honest: only RTL languages need
                 a row today. */}
-            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Language">
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label={t("Language")}>
               <LanguageCard label="English" selected={prefs.language !== "fa"} onSelect={() => setPrefs({ language: "en" })} />
               <LanguageCard label="فارسی" selected={prefs.language === "fa"} onSelect={() => setPrefs({ language: "fa" })} />
             </div>
           </div>
           <div>
             <div className="mb-1 flex justify-between text-sm text-ink">
-              <span>Text size</span>
+              <span>{t("Text size")}</span>
               <span className="text-fog">{prefs.textSize}px</span>
             </div>
             <input
@@ -519,7 +529,7 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
             />
           </div>
           <div>
-            <div className="mb-2 text-sm font-medium text-ink">Chat wallpaper</div>
+            <div className="mb-2 text-sm font-medium text-ink"><Trans text={"Chat wallpaper"} /></div>
             <div className="grid grid-cols-3 gap-2">
               {WALLPAPERS.map((w) => (
                 <button
@@ -537,7 +547,7 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
             </div>
           </div>
           <div>
-            <div className="mb-2 text-sm font-medium text-ink">Name color</div>
+            <div className="mb-2 text-sm font-medium text-ink"><Trans text={"Name color"} /></div>
             <div className="flex gap-2">
               {(Object.keys(nameColors) as NameColorId[]).map((id) => (
                 <button
@@ -552,8 +562,8 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
             </div>
           </div>
           <div>
-            <div className="mb-2 text-sm font-medium text-ink">Message color</div>
-            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Message color">
+            <div className="mb-2 text-sm font-medium text-ink"><Trans text={"Message color"} /></div>
+            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label={translateStaticLabel("Message color")}>
               {(Object.keys(MESSAGE_COLORS) as MessageColorId[]).map((id) => {
                 const c = MESSAGE_COLORS[id];
                 const selected = prefs.messageColor === id;
@@ -586,11 +596,11 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
               })}
             </div>
             <p className="mt-1 text-[12px] leading-snug text-fog">
-              Colour of your outgoing messages. Every choice keeps the text readable in Day and Night.
+              <PersianText text={"Colour of your outgoing messages. Every choice keeps the text readable in Day and Night."} />
             </p>
           </div>
           <button onClick={onThemes} className="w-full text-start text-sm text-accent">
-            Browse wallpapers
+            <Trans text={"Browse wallpapers"} />
           </button>
           <SelectRow
             label="Message corners"
@@ -612,7 +622,7 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
             onChange={(v) => setPrefs({ chatListView: v as ChatListView })}
           />
           <div>
-            <div className="mb-2 text-sm font-medium text-ink">App icon</div>
+            <div className="mb-2 text-sm font-medium text-ink"><Trans text={"App icon"} /></div>
             <div className="flex gap-2">
               {(Object.keys(APP_ICON_HUES) as AppIconId[]).map((id) => (
                 <button
@@ -631,7 +641,7 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
       </section>
 
       <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Chat list gestures</h3>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Chat list gestures"} /></h3>
         <div className="rounded-2xl border border-line bg-panel-2 p-4">
           <SelectRow
             label="Swipe action"
@@ -650,10 +660,10 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
       </section>
 
       <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Night mode</h3>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Night mode"} /></h3>
         <div className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
           <ToggleRow
-            title="Auto night mode"
+            title={translateStaticLabel("Auto night mode")}
             description="Switch to night theme after 7pm and back at 7am."
             checked={prefs.autoNight}
             onChange={(v) => setPrefs({ autoNight: v })}
@@ -662,29 +672,23 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
       </section>
 
       <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Media and sound</h3>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Media and sound"} /></h3>
         <div className="overflow-hidden rounded-2xl border border-line bg-panel-2 px-4">
-          <ToggleRow title="Tap to show next media" description="Advance through albums with a tap." checked={prefs.tapNextMedia} onChange={(v) => setPrefs({ tapNextMedia: v })} />
+          <ToggleRow title={translateStaticLabel("Tap to show next media")} description="Advance through albums with a tap." checked={prefs.tapNextMedia} onChange={(v) => setPrefs({ tapNextMedia: v })} />
           <div className="border-t border-line/60" />
-          <ToggleRow title="Raise to listen" description="Play voice notes when you lift the device." checked={prefs.raiseToListen} onChange={(v) => setPrefs({ raiseToListen: v })} />
+          <ToggleRow title={translateStaticLabel("Pause music while recording")} checked={prefs.pauseMusicRecording} onChange={(v) => setPrefs({ pauseMusicRecording: v })} />
           <div className="border-t border-line/60" />
-          <ToggleRow title="Raise to speak" description="Start recording when you lift the device." checked={prefs.raiseToSpeak} onChange={(v) => setPrefs({ raiseToSpeak: v })} />
-          <div className="border-t border-line/60" />
-          <ToggleRow title="Pause music while recording" checked={prefs.pauseMusicRecording} onChange={(v) => setPrefs({ pauseMusicRecording: v })} />
-          <div className="border-t border-line/60" />
-          <ToggleRow title="Pause music while playing media" checked={prefs.pauseMusicMedia} onChange={(v) => setPrefs({ pauseMusicMedia: v })} />
+          <ToggleRow title={translateStaticLabel("Pause music while playing media")} checked={prefs.pauseMusicMedia} onChange={(v) => setPrefs({ pauseMusicMedia: v })} />
           <div className="border-t border-line/60" />
           <ToggleRow
-            title="Save listening history"
+            title={translateStaticLabel("Save listening history")}
             description="Recently played shows up in Music. Turn off and new plays stop being recorded."
             checked={prefs.historyEnabled}
             onChange={(v) => setPrefs({ historyEnabled: v })}
           />
           <div className="border-t border-line/60 px-0 py-3">
             <p className="text-[12px] leading-snug text-fog" data-music-platform-note="">
-              Music plays in this browser on phones, tablets, and desktops. For lock-screen
-              controls and background audio on iPhone/iPad, install MatChat to your Home Screen.
-              Android and desktop browsers usually keep Media Session controls without installing.
+              <PersianText text={"Music plays in this browser on phones, tablets, and desktops. For lock-screen controls and background audio on iPhone/iPad, install MatChat to your Home Screen. Android and desktop browsers usually keep Media Session controls without installing."} />
             </p>
           </div>
           <div className="border-t border-line/60 py-3">
@@ -702,13 +706,9 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
       </section>
 
       <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Other settings</h3>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Other settings"} /></h3>
         <div className="overflow-hidden rounded-2xl border border-line bg-panel-2 px-4">
-          <ToggleRow title="Direct share" description="Offer MatChat in the system share sheet." checked={prefs.directShare} onChange={(v) => setPrefs({ directShare: v })} />
-          <div className="border-t border-line/60" />
-          <ToggleRow title="Show 18+ content" checked={prefs.showAdult} onChange={(v) => setPrefs({ showAdult: v })} />
-          <div className="border-t border-line/60" />
-          <ToggleRow title="Send with Enter" description="Shift+Enter still inserts a new line." checked={prefs.sendWithEnter} onChange={(v) => setPrefs({ sendWithEnter: v })} />
+          <ToggleRow title={translateStaticLabel("Send with Enter")} description="Shift+Enter still inserts a new line." checked={prefs.sendWithEnter} onChange={(v) => setPrefs({ sendWithEnter: v })} />
           <div className="border-t border-line/60 py-3">
             <SelectRow
               label="Undo send window"
@@ -720,8 +720,7 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
               onChange={(v) => setPrefs({ undoSendWindow: clampUndoWindow(v) })}
             />
             <p className="mt-1 text-xs text-fog">
-              A send you cancel was never sent — nothing reaches the other side, and no copy of it is left
-              in the chat. Leaving the tab while one is waiting still sends it; only Undo stops it.
+              <PersianText text={"A send you cancel was never sent — nothing reaches the other side, and no copy of it is left in the chat. Leaving the tab while one is waiting still sends it; only Undo stops it."} />
             </p>
           </div>
         </div>
@@ -748,6 +747,7 @@ function ThemeCard({
   disabled?: boolean;
   onSelect: () => void;
 }) {
+  const t = useT();
   const day = mode === "day";
   const palette = day
     ? { canvas: "#dfe7ef", inBubble: "#ffffff", outBubble: "#effdde", ink: "#000000", panel: "#ffffff", accent: "#3390ec" }
@@ -780,7 +780,7 @@ function ThemeCard({
         </span>
       </div>
       <div className="flex items-center justify-between px-3 py-2">
-        <span className="text-sm font-medium text-ink">{label}</span>
+        <span className="text-sm font-medium text-ink">{t(label)}</span>
         <span
           aria-hidden
           className={`flex h-4 w-4 items-center justify-center rounded-full border ${
@@ -868,6 +868,8 @@ function ThemesPage() {
  * on a change that has not happened yet.
  */
 function LoginEmailSection({ email }: { email: string }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const changeEmail = useChangeEmail();
   const [open, setOpen] = useState(false);
   const [newEmail, setNewEmail] = useState("");
@@ -939,19 +941,18 @@ function LoginEmailSection({ email }: { email: string }) {
           <input value={email} readOnly disabled className="mc-input opacity-70" aria-describedby="login-email-hint" />
           {verified === true && (
             <span className="shrink-0 rounded-md bg-online/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-online">
-              Verified
+              <Trans text={"Verified"} />
             </span>
           )}
           {verified === false && (
             <span className="shrink-0 rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-accent">
-              Unverified
+              <Trans text={"Unverified"} />
             </span>
           )}
         </div>
       </Field>
       <p id="login-email-hint" className="mt-1 px-1 text-xs leading-snug text-fog">
-        This is the address you sign in with, and the only address password-reset links can be
-        sent to.
+        <PersianText text={"This is the address you sign in with, and the only address password-reset links can be sent to."} />
       </p>
 
       {done ? (
@@ -965,7 +966,7 @@ function LoginEmailSection({ email }: { email: string }) {
             }}
             className="mt-1 block text-xs font-semibold text-accent"
           >
-            Dismiss
+            <Trans text={"Dismiss"} />
           </button>
         </div>
       ) : !open ? (
@@ -973,7 +974,7 @@ function LoginEmailSection({ email }: { email: string }) {
           onClick={() => setOpen(true)}
           className="mt-2 w-full rounded-xl border border-line py-2 text-sm font-semibold text-ink hover:bg-hover"
         >
-          Change login email
+          <Trans text={"Change login email"} />
         </button>
       ) : (
         <div className="mt-2 space-y-2 rounded-xl border border-line bg-canvas p-3">
@@ -990,13 +991,13 @@ function LoginEmailSection({ email }: { email: string }) {
               placeholder="you@new-address.com"
             />
             {sameAsCurrent && (
-              <p className="mt-1 text-xs text-fog">This is already your login email.</p>
+              <p className="mt-1 text-xs text-fog"><PersianText text={"This is already your login email."} /></p>
             )}
             {!sameAsCurrent && avail === false && (
-              <p className="mt-1 text-xs text-danger">That email is already in use.</p>
+              <p className="mt-1 text-xs text-danger"><PersianText text={"That email is already in use."} /></p>
             )}
             {!sameAsCurrent && avail === true && (
-              <p className="mt-1 text-xs text-online">Available — we will mail it a confirmation link.</p>
+              <p className="mt-1 text-xs text-online"><PersianText text={"Available — we will mail it a confirmation link."} /></p>
             )}
           </Field>
           <Field label="Current password">
@@ -1006,7 +1007,7 @@ function LoginEmailSection({ email }: { email: string }) {
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
               className="mc-input"
-              placeholder="Confirm it is you"
+              placeholder={translateStaticLabel("Confirm it is you")}
             />
           </Field>
           <p className="px-1 text-xs leading-snug text-fog">
@@ -1025,14 +1026,14 @@ function LoginEmailSection({ email }: { email: string }) {
               disabled={changeEmail.isPending}
               className="flex-1 rounded-xl py-2 text-sm text-mist hover:bg-hover-2 disabled:opacity-50"
             >
-              Cancel
+              <Trans text={"Cancel"} />
             </button>
             <button
               onClick={submit}
               disabled={!canSubmit}
               className="flex-1 rounded-xl bg-accent py-2 text-sm font-semibold text-white disabled:opacity-50"
             >
-              {changeEmail.isPending ? "Sending…" : "Send confirmation link"}
+              {changeEmail.isPending ? localizedUi("Sending…") : localizedUi("Send confirmation link")}
             </button>
           </div>
         </div>
@@ -1050,44 +1051,52 @@ function PrivacyPage({
   onBlocked: () => void;
   onDevices: () => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const { data: me, refetch } = useMe();
   const update = useUpdateSettings();
   const { prefs, setPrefs } = usePrefs();
   const privacy = me?.privacy ?? DEFAULT_PRIVACY;
 
-  const toggleTwoStep = async (enable: boolean) => {
-    if (enable) {
-      const password = window.prompt("Choose a two-step password (min 8 characters)");
-      if (!password) return;
-      const res = await fetch("/api/security/two-step", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
-      });
-      const body = await res.json().catch(() => null);
-      if (!res.ok) {
-        toast.error(body?.error || "Couldn't enable two-step");
-        return;
-      }
-      setPrefs({ twoStep: true });
-      toast.success("Two-step verification enabled");
-    } else {
-      const password = window.prompt("Enter your two-step password to disable it");
-      if (!password) return;
-      const res = await fetch("/api/security/two-step", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
-      });
-      const body = await res.json().catch(() => null);
-      if (!res.ok) {
-        toast.error(body?.error || "Couldn't disable two-step");
-        return;
-      }
-      setPrefs({ twoStep: false });
-      toast.success("Two-step verification disabled");
+  const [twoStepAction, setTwoStepAction] = useState<"enable" | "disable" | null>(null);
+  const [twoStepPassword, setTwoStepPassword] = useState("");
+  const [twoStepError, setTwoStepError] = useState("");
+  const [twoStepBusy, setTwoStepBusy] = useState(false);
+
+  const closeTwoStep = () => {
+    setTwoStepAction(null);
+    setTwoStepPassword("");
+    setTwoStepError("");
+  };
+  const submitTwoStep = async () => {
+    if (!twoStepAction || twoStepBusy) return;
+    const enable = twoStepAction === "enable";
+    if (twoStepPassword.length < (enable ? PASSWORD_MIN_LENGTH : 1)) {
+      setTwoStepError(enable ? `Password must be at least ${PASSWORD_MIN_LENGTH} characters` : "Enter your two-step password");
+      return;
     }
-    void refetch();
+    setTwoStepBusy(true);
+    setTwoStepError("");
+    try {
+      const res = await fetch("/api/security/two-step", {
+        method: enable ? "POST" : "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: twoStepPassword }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        setTwoStepError(body?.error || `Couldn't ${enable ? "enable" : "disable"} two-step`);
+        return;
+      }
+      setPrefs({ twoStep: enable });
+      closeTwoStep();
+      toast.success(`Two-step verification ${enable ? "enabled" : "disabled"}`);
+      void refetch();
+    } catch {
+      setTwoStepError("Couldn't reach the server. Please try again.");
+    } finally {
+      setTwoStepBusy(false);
+    }
   };
 
   const changeScope = (key: string, scope: PrivacyWho) => {
@@ -1123,16 +1132,33 @@ function PrivacyPage({
   return (
     <div className="space-y-5">
       <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Security</h3>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Security"} /></h3>
         <div className="overflow-hidden rounded-2xl border border-line bg-panel-2">
           <ToggleRow
-            title="Two-step verification"
+            title={translateStaticLabel("Two-step verification")}
             description="Require a second password after sign-in."
             checked={!!me?.twoStepEnabled}
-            onChange={(v) => void toggleTwoStep(v)}
+            onChange={(v) => { setTwoStepPassword(""); setTwoStepError(""); setTwoStepAction(v ? "enable" : "disable"); }}
           />
+          {twoStepAction && (
+            <form className="space-y-3 border-t border-line/60 px-4 py-3" onSubmit={(event) => { event.preventDefault(); void submitTwoStep(); }}>
+              <label htmlFor="two-step-password" className="block text-sm font-medium text-ink">
+                {twoStepAction === "enable" ? localizedUi("Choose a two-step password") : localizedUi("Enter your two-step password")}
+              </label>
+              {twoStepAction === "enable" && <p className="text-xs text-mist"><PersianText text={"At least"} /> {PASSWORD_MIN_LENGTH} <PersianText text={"characters."} /></p>}
+              <input id="two-step-password" type="password" autoComplete={twoStepAction === "enable" ? "new-password" : "current-password"}
+                maxLength={PASSWORD_MAX_LENGTH} value={twoStepPassword} onChange={(event) => setTwoStepPassword(event.target.value)}
+                className="w-full rounded-xl border border-line bg-elev px-3 py-2 text-ink" disabled={twoStepBusy} />
+              {twoStepError && <p role="alert" className="text-sm text-danger">{twoStepError}</p>}
+              <div className="flex justify-end gap-2">
+                <button type="button" className="rounded-xl px-3 py-2 text-ink hover:bg-hover-2" disabled={twoStepBusy} onClick={closeTwoStep}><Trans text={"Cancel"} /></button>
+                <button type="submit" className="rounded-xl bg-accent px-3 py-2 text-white disabled:opacity-50" disabled={twoStepBusy}>
+                  {twoStepBusy ? localizedUi("Saving…") : twoStepAction === "enable" ? localizedUi("Enable") : localizedUi("Disable")}
+                </button>
+              </div>
+            </form>
+          )}
           <div className="border-t border-line/60" />
-          <ToggleRow title="Auto-delete messages" description="Remove outgoing messages after they are read." checked={prefs.autoDeleteMessages} onChange={(v) => setPrefs({ autoDeleteMessages: v })} />
           {/*
             "Passcode lock" was removed rather than kept as a toggle.
 
@@ -1152,14 +1178,14 @@ function PrivacyPage({
             <LoginEmailSection email={me?.email ?? ""} />
           </div>
           <button onClick={onBlocked} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-start text-sm text-ink hover:bg-hover">
-            Blocked users <ChevronGlyph />
+            <Trans text={"Blocked users"} /> <ChevronGlyph />
           </button>
           <button onClick={onDevices} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-start text-sm text-ink hover:bg-hover">
-            Devices <ChevronGlyph />
+            <Trans text={"Devices"} /> <ChevronGlyph />
           </button>
           {onOpenSecurity && (
             <button onClick={onOpenSecurity} className="flex w-full items-center justify-between border-t border-line/60 px-4 py-3 text-start text-sm text-accent hover:bg-hover">
-              Password & sessions
+              <Trans text={"Password & sessions"} />
               <ChevronGlyph />
             </button>
           )}
@@ -1167,7 +1193,7 @@ function PrivacyPage({
       </section>
 
       <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Who can see</h3>
+        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Who can see"} /></h3>
         <div className="space-y-3">
           {items.map((item) => {
             // The server's stored privacy is the source of truth — local prefs
@@ -1200,7 +1226,7 @@ function PrivacyPage({
           })}
           <div className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
             <ToggleRow
-              title="Read receipts"
+              title={translateStaticLabel("Read receipts")}
               description="Let people see when you've read their messages. Turning this off also hides theirs from you."
               checked={privacy.readReceipts}
               onChange={(v) => update.mutate({ readReceipts: v })}
@@ -1209,50 +1235,6 @@ function PrivacyPage({
         </div>
       </section>
 
-      <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Account deletion</h3>
-        <div className="rounded-2xl border border-danger/30 bg-panel-2 p-4">
-          <p className="mb-2 text-sm text-mist">Delete my account if I was away for…</p>
-          <select
-            className="mc-input"
-            value={prefs.autoDeleteAway}
-            onChange={(e) => {
-              const v = e.target.value as AutoDeleteAway;
-              if (v !== "never" && !confirm("If you stay inactive for this period, your account may be deleted. Continue?")) return;
-              setPrefs({ autoDeleteAway: v });
-            }}
-          >
-            <option value="never">Never</option>
-            <option value="1m">1 month</option>
-            <option value="3m">3 months</option>
-            <option value="6m">6 months</option>
-            <option value="12m">12 months</option>
-            <option value="18m">18 months</option>
-          </select>
-        </div>
-      </section>
-
-      <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Contacts</h3>
-        <div className="overflow-hidden rounded-2xl border border-line bg-panel-2 px-4">
-          <ToggleRow title="Sync contacts" checked={prefs.syncContacts} onChange={(v) => setPrefs({ syncContacts: v })} />
-          <div className="border-t border-line/60" />
-          <ToggleRow title="Suggest frequent contacts" checked={prefs.suggestFrequent} onChange={(v) => setPrefs({ suggestFrequent: v })} />
-          <div className="border-t border-line/60 py-3">
-            <button
-              onClick={async () => {
-                if (!confirm("Delete all synced contacts from MatChat? This cannot be undone.")) return;
-                const res = await fetch("/api/contacts/synced", { method: "DELETE" });
-                if (res.ok) toast.success("Synced contacts deleted");
-                else toast.error("Couldn't delete contacts");
-              }}
-              className="w-full rounded-xl border border-danger/40 py-2 text-sm font-semibold text-danger"
-            >
-              Delete synced contacts
-            </button>
-          </div>
-        </div>
-      </section>
     </div>
   );
 }
@@ -1266,8 +1248,8 @@ function BlockedPage() {
       .catch(() => setList([]));
   };
   useEffect(load, []);
-  if (!list) return <p className="py-8 text-center text-sm text-fog">Loading…</p>;
-  if (list.length === 0) return <p className="py-8 text-center text-sm text-fog">No blocked users.</p>;
+  if (!list) return <p className="py-8 text-center text-sm text-fog"><Trans text={"Loading…"} /></p>;
+  if (list.length === 0) return <p className="py-8 text-center text-sm text-fog"><Trans text={"No blocked users."} /></p>;
   return (
     <ul className="overflow-hidden rounded-2xl border border-line bg-panel-2">
       {list.map((u) => (
@@ -1285,7 +1267,7 @@ function BlockedPage() {
             }}
             className="text-xs font-semibold text-accent"
           >
-            Unblock
+            <Trans text={"Unblock"} />
           </button>
         </li>
       ))}
@@ -1294,18 +1276,19 @@ function BlockedPage() {
 }
 
 function DevicesPage() {
+  const localizedUi = useUiText();
   const { data, isLoading, refetch } = useSessions();
   const revoke = useRevokeSession();
   const sessions = data?.sessions ?? [];
-  if (isLoading) return <p className="py-8 text-center text-sm text-fog">Loading devices…</p>;
-  if (sessions.length === 0) return <p className="py-8 text-center text-sm text-fog">No active devices.</p>;
+  if (isLoading) return <p className="py-8 text-center text-sm text-fog"><Trans text={"Loading devices…"} /></p>;
+  if (sessions.length === 0) return <p className="py-8 text-center text-sm text-fog"><Trans text={"No active devices."} /></p>;
   return (
     <ul className="overflow-hidden rounded-2xl border border-line bg-panel-2">
       {sessions.map((s) => (
         <li key={s.id} className="flex items-center gap-3 border-b border-line/60 px-4 py-3 last:border-0">
           <span className="min-w-0 flex-1">
-            <span className="block text-sm text-ink">{s.isCurrent ? "This device" : s.userAgent?.slice(0, 40) || "Device"}</span>
-            <span className="block text-xs text-fog">{s.ipAddress ?? "Unknown IP"}</span>
+            <span className="block text-sm text-ink">{s.isCurrent ? localizedUi("This device") : s.userAgent?.slice(0, 40) || localizedUi("Device")}</span>
+            <span className="block text-xs text-fog">{s.ipAddress ?? localizedUi("Unknown IP")}</span>
           </span>
           {!s.isCurrent && (
             <button
@@ -1319,7 +1302,7 @@ function DevicesPage() {
               }
               className="text-xs font-semibold text-danger"
             >
-              Sign out
+              <Trans text={"Sign out"} />
             </button>
           )}
         </li>
@@ -1329,11 +1312,12 @@ function DevicesPage() {
 }
 
 function NavRow({ label, hint, onClick }: { label: string; hint: string; onClick: () => void }) {
+  const t = useT();
   return (
     <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-4 py-3 text-start transition-all hover:bg-hover hover:shadow-sm">
       <span className="min-w-0 flex-1">
-        <span className="block text-[15px] font-medium text-ink">{label}</span>
-        <span className="block text-xs text-fog">{hint}</span>
+        <span className="block text-[15px] font-medium text-ink">{t(label)}</span>
+        <span className="block text-xs text-fog">{t(hint)}</span>
       </span>
       <ChevronGlyph />
     </button>
@@ -1341,9 +1325,10 @@ function NavRow({ label, hint, onClick }: { label: string; hint: string; onClick
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  const t = useT();
   return (
     <label className="block">
-      <span className="mb-1 block text-xs font-medium text-mist">{label}</span>
+      <span className="mb-1 block text-xs font-medium text-mist">{t(label)}</span>
       {children}
     </label>
   );
@@ -1362,6 +1347,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
  *     VAPID keys, because subscribing would be impossible.
  */
 function NotificationsPage() {
+  const translateStaticLabel = usePersianText();
   const { data: me } = useMe();
   // notificationsEnabled lives in user_settings, so it goes through the settings
   // mutation rather than the profile one.
@@ -1421,7 +1407,7 @@ function NotificationsPage() {
   return (
     <div className="space-y-1">
       <ToggleRow
-        title="Notifications"
+        title={translateStaticLabel("Notifications")}
         description="Alert me about new messages. Muted chats stay silent either way."
         checked={enabled}
         onChange={(v) => update.mutate({ notificationsEnabled: v })}
@@ -1436,40 +1422,38 @@ function NotificationsPage() {
 
       {permission === "unsupported" ? (
         <p className="py-3 text-[13px] leading-snug text-mist">
-          This browser cannot show notifications. Unread counts still appear in the chat list and
-          the tab title.
+          <PersianText text={"This browser cannot show notifications. Unread counts still appear in the chat list and the tab title."} />
         </p>
       ) : permission === "granted" ? (
         <div className="flex items-center justify-between gap-3 py-3">
           <div className="min-w-0">
-            <div className="text-[14px] font-medium text-ink">Browser permission</div>
-            <p className="mt-0.5 text-[13px] leading-snug text-mist">Allowed.</p>
+            <div className="text-[14px] font-medium text-ink"><Trans text={"Browser permission"} /></div>
+            <p className="mt-0.5 text-[13px] leading-snug text-mist"><Trans text={"Allowed."} /></p>
           </div>
           <span className="shrink-0 rounded-full bg-accent/15 px-2.5 py-1 text-[12px] font-medium text-accent">
-            Granted
+            <Trans text={"Granted"} />
           </span>
         </div>
       ) : permission === "denied" ? (
         <div className="py-3">
-          <div className="text-[14px] font-medium text-ink">Browser permission</div>
+          <div className="text-[14px] font-medium text-ink"><Trans text={"Browser permission"} /></div>
           <p className="mt-0.5 text-[13px] leading-snug text-mist">
-            Blocked. Only your browser can undo this — allow notifications for this site in its
-            site settings.
+            <PersianText text={"Blocked. Only your browser can undo this — allow notifications for this site in its site settings."} />
           </p>
         </div>
       ) : (
         <div className="flex items-center justify-between gap-3 py-3">
           <div className="min-w-0">
-            <div className="text-[14px] font-medium text-ink">Browser permission</div>
+            <div className="text-[14px] font-medium text-ink"><Trans text={"Browser permission"} /></div>
             <p className="mt-0.5 text-[13px] leading-snug text-mist">
-              Needed to show alerts outside the app.
+              <PersianText text={"Needed to show alerts outside the app."} />
             </p>
           </div>
           <button
             onClick={askPermission}
             className="shrink-0 rounded-full bg-accent px-3 py-1.5 text-[13px] font-semibold text-white hover:opacity-90"
           >
-            Allow
+            <Trans text={"Allow"} />
           </button>
         </div>
       )}
@@ -1479,9 +1463,9 @@ function NotificationsPage() {
           <div className="h-px bg-line" />
           <div className="flex items-center gap-3 py-3">
             <div className="min-w-0 flex-1">
-              <div className="text-[14px] font-medium text-ink">Background notifications</div>
+              <div className="text-[14px] font-medium text-ink"><Trans text={"Background notifications"} /></div>
               <p className="mt-0.5 text-[13px] leading-snug text-mist">
-                Get alerts on this device even when MatChat is closed.
+                <Trans text={"Get alerts on this device even when MatChat is closed."} />
               </p>
             </div>
             <button
@@ -1489,7 +1473,7 @@ function NotificationsPage() {
               disabled={busy || !enabled}
               role="switch"
               aria-checked={subscribed}
-              aria-label="Background notifications"
+              aria-label={translateStaticLabel("Background notifications")}
               className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-40 ${
                 subscribed ? "bg-accent" : "bg-pressed"
               }`}
@@ -1518,17 +1502,18 @@ function ToggleRow({
   checked: boolean;
   onChange: (v: boolean) => void;
 }) {
+  const t = useT();
   return (
     <div className="flex items-center gap-3 py-3">
       <div className="min-w-0 flex-1">
-        <div className="text-[14px] font-medium text-ink">{title}</div>
-        {description && <p className="mt-0.5 text-[13px] leading-snug text-mist">{description}</p>}
+        <div className="text-[14px] font-medium text-ink">{t(title)}</div>
+        {description && <p className="mt-0.5 text-[13px] leading-snug text-mist">{t(description)}</p>}
       </div>
       <button
         onClick={() => onChange(!checked)}
         role="switch"
         aria-checked={checked}
-        aria-label={title}
+        aria-label={t(title)}
         className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-pressed"}`}
       >
         <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? "start-[22px]" : "start-0.5"}`} />
@@ -1548,13 +1533,14 @@ function SelectRow({
   options: { id: string; label: string }[];
   onChange: (v: string) => void;
 }) {
+  const t = useT();
   return (
     <div>
-      <div className="mb-1 text-sm font-medium text-ink">{label}</div>
+      <div className="mb-1 text-sm font-medium text-ink">{t(label)}</div>
       <select className="mc-input" value={value} onChange={(e) => onChange(e.target.value)}>
         {options.map((o) => (
           <option key={o.id} value={o.id}>
-            {o.label}
+            {t(o.label)}
           </option>
         ))}
       </select>
@@ -1621,6 +1607,7 @@ function QuietHoursSection({
   value?: QuietHoursValue | null;
   onSave: (next: QuietHoursValue | null) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const detected = useMemo(() => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -1650,7 +1637,7 @@ function QuietHoursSection({
   return (
     <div className="py-3">
       <ToggleRow
-        title="Quiet hours"
+        title={translateStaticLabel("Quiet hours")}
         description="Hold background notifications in this window. Messages keep arriving as unread and are delivered the moment it ends."
         checked={draft.enabled}
         onChange={(v) => setOverride({ ...draft, enabled: v })}
@@ -1658,14 +1645,14 @@ function QuietHoursSection({
       {draft.enabled && (
         <div className="mt-2 space-y-2 ps-1">
           <div className="flex items-center gap-2">
-            <label className="text-[13px] text-mist">From</label>
+            <label className="text-[13px] text-mist"><Trans text={"From"} /></label>
             <input
               type="time"
               value={draft.start}
               onChange={(e) => setOverride({ ...draft, start: e.target.value })}
               className="mc-input w-[120px]"
             />
-            <label className="text-[13px] text-mist">to</label>
+            <label className="text-[13px] text-mist"><Trans text={"to"} /></label>
             <input
               type="time"
               value={draft.end}
@@ -1690,7 +1677,7 @@ function QuietHoursSection({
           </div>
           {draft.start === draft.end ? (
             <p className="text-[12px] leading-snug text-mist">
-              Equal times switch the window off — it would otherwise be quiet all day.
+              <PersianText text={"Equal times switch the window off — it would otherwise be quiet all day."} />
             </p>
           ) : (
             <p className="text-[12px] leading-snug text-mist">
@@ -1707,7 +1694,7 @@ function QuietHoursSection({
             }}
             className="rounded-xl bg-accent px-3 py-2 text-[13px] font-semibold text-white disabled:opacity-50"
           >
-            Save quiet hours
+            <Trans text={"Save quiet hours"} />
           </button>
         </div>
       )}

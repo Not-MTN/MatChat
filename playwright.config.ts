@@ -24,13 +24,29 @@ import { defineConfig, devices } from "@playwright/test";
  *   npx playwright install chromium
  *   npm run verify:e2e
  *
- * ── HONEST STATUS ────────────────────────────────────────────────────────────
- * These specs have never been executed in the environment they were written in —
- * both browser download hosts were unreachable there, so the binary could not be
- * installed. They typecheck and lint, and the flows they drive are the ones the
- * jsdom suite already exercises at the component level, but "it has not been run"
- * is not the same as "it passes". Treat the first run as a first run.
+ * ── STATUS ──────────────────────────────────────────────────────────────────
+ * For its first months this suite had never been run: no browser could be
+ * installed where it was written, and five of its six tests turned out to click
+ * controls that did not exist. It has since been run against the real app and
+ * rewritten around the controls that do; every spec here has passed in Chromium.
+ * The lesson is kept in the layout rather than in a comment: sign-in happens
+ * once, in e2e/auth.setup.ts, and each spec starts from a saved session.
+ *
+ * The browser job in docs/ci.yml runs against a production demo build, with
+ * Chromium installed explicitly. That workflow change is local until pushed and
+ * run by GitHub; a local pass does not imply the remote job has passed.
+ *
+ * ── WHERE THE BROWSER COMES FROM ─────────────────────────────────────────────
+ * By default Playwright uses the Chromium it downloads. Where that download is
+ * blocked, point the suite at any Chromium or Chrome already on the machine:
+ *
+ *   E2E_CHROMIUM_PATH=/usr/bin/chromium npm run verify:e2e
+ *   E2E_CHROMIUM_ARGS="--no-sandbox"    (containers that cannot sandbox)
+ *
+ * and E2E_BASE_URL points it at a server that is already running somewhere else.
  */
+const BASE_URL = process.env.E2E_BASE_URL ?? "http://127.0.0.1:3000";
+
 export default defineConfig({
   testDir: "./e2e",
   /* Each spec gets a clean browser context; nothing is shared between them. */
@@ -39,20 +55,28 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [["github"], ["list"]] : [["list"]],
-  timeout: 60_000,
+  /* Two devices, a ten-second timer and a dev server compiling on first hit. */
+  timeout: 90_000,
   expect: { timeout: 10_000 },
   use: {
-    baseURL: process.env.E2E_BASE_URL ?? "http://127.0.0.1:3000",
+    baseURL: BASE_URL,
     trace: "retain-on-failure",
     /* A notification is a real UI event here, so let the page ask for one. */
     permissions: ["notifications"],
     locale: "en-GB",
     timezoneId: "Europe/London",
+    launchOptions: {
+      ...(process.env.E2E_CHROMIUM_PATH ? { executablePath: process.env.E2E_CHROMIUM_PATH } : {}),
+      args: (process.env.E2E_CHROMIUM_ARGS ?? "").split(/\s+/).filter(Boolean),
+    },
   },
   projects: [
+    /* Signs each demo account in once and saves the session (e2e/auth.setup.ts). */
+    { name: "setup", testMatch: /.*\.setup\.ts/, use: { ...devices["Desktop Chrome"] } },
     {
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
+      dependencies: ["setup"],
     },
   ],
   /**
@@ -61,12 +85,14 @@ export default defineConfig({
    * check happens client-side — encryption, timers, the service worker — and a
    * shared database would make the two-browser tests interfere with each other.
    */
-  webServer: {
-    command: "npm run dev:demo",
-    url: "http://127.0.0.1:3000/api/health",
-    reuseExistingServer: !process.env.CI,
-    timeout: 180_000,
-    stdout: "ignore",
-    stderr: "pipe",
-  },
+  webServer: process.env.E2E_BASE_URL
+    ? undefined
+    : {
+        command: "npm run dev:demo",
+        url: "http://127.0.0.1:3000/api/health",
+        reuseExistingServer: !process.env.CI,
+        timeout: 180_000,
+        stdout: "ignore",
+        stderr: "pipe",
+      },
 });

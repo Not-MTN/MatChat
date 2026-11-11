@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText } from "@/lib/i18n";
 import React from "react";
 import { Popover } from "./Popover";
 import { MenuGroup, MenuItem } from "./MessageList";
@@ -80,25 +81,25 @@ export function AttachMenu({
         <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-2xl">
           <MenuGroup>
             <MenuItem icon={<PhotoIcon />} onClick={run(onPhoto)}>
-              Photo or video
+              <PersianText text={"Photo or video"} />
             </MenuItem>
             <MenuItem icon={<VideoIcon />} onClick={run(onRecordVideo)}>
-              Record video message
+              <PersianText text={"Record video message"} />
             </MenuItem>
             <MenuItem icon={<FileBoxIcon />} onClick={run(onDocument)}>
-              Document / file
+              <PersianText text={"Document / file"} />
             </MenuItem>
             <MenuItem icon={<MusicIcon />} onClick={run(onMusic)}>
-              Music / audio
+              <PersianText text={"Music / audio"} />
             </MenuItem>
             {onPoll && (
               <MenuItem icon={<PollIcon />} onClick={run(onPoll)}>
-                Poll
+                <PersianText text={"Poll"} />
               </MenuItem>
             )}
             {onGame && (
               <MenuItem icon={<GameIcon />} onClick={run(onGame)}>
-                Game
+                <PersianText text={"Game"} />
               </MenuItem>
             )}
           </MenuGroup>

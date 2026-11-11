@@ -120,6 +120,30 @@ const attachmentMetaSchema = z.object({
    */
   enc: z
     .union([
+      // Group-key wrapped file key.
+      z.object({
+        v: z.literal(3),
+        g: z.number().int().min(0),
+        gk: z.object({
+          iv: z.string().regex(/^[A-Za-z0-9+/]{16}$/),
+          ct: z.string().min(1).max(512),
+        }),
+        iv: z.string().regex(/^[A-Za-z0-9+/]{16}$/),
+        len: z.number().int().min(16),
+      }),
+      // One wrapped file key per recipient device.
+      z.object({
+        v: z.literal(4),
+        d: z.string().min(1).max(128),
+        k: z.record(z.string().min(1).max(128), z.object({
+          e: z.string().regex(/^[A-Za-z0-9+/]{16}$/),
+          n: z.number().int().min(0),
+          iv: z.string().regex(/^[A-Za-z0-9+/]{16}$/),
+          ct: z.string().min(1).max(512),
+        })).refine((entries) => Object.keys(entries).length > 0 && Object.keys(entries).length <= 100, "Invalid device keys"),
+        iv: z.string().regex(/^[A-Za-z0-9+/]{16}$/),
+        len: z.number().int().min(16),
+      }),
       // Version 2: sealed with a one-per-file key from the sender's ratchet, so
       // the marker has to say where in the chain that key sits — a chain only
       // walks forward, and the recipient cannot guess the position.
@@ -180,8 +204,8 @@ export const musicSchema = z.object({
     .transform((v) => (v == null ? undefined : Math.round(v))),
   license: z.string().trim().max(80).optional(),
   /**
-   * Soft "now playing" invite: same music wire as a share, but the bubble is
-   * labelled so the recipient knows tapping plays locally — no position sync.
+   * An explicit invitation to opt into the sender's chat-scoped listening session.
+   * The invite alone never starts synchronized playback on the recipient device.
    */
   listenInvite: z.boolean().optional(),
 });
@@ -261,11 +285,10 @@ export const sendMessageSchema = z
     (d) => {
       if (!d.music) return true;
       if (d.music.provider === "matchat") {
-        // File-backed: exactly one audio attachment (secret sealing path reuses it).
-        return (
-          (d.attachments?.length ?? 0) === 1 &&
-          d.attachments![0].type === "audio"
-        );
+        // A file needs one sealed audio attachment; a UUID with no bytes is
+        // only a catalog reference and the send route revalidates it in the DB.
+        return ((d.attachments?.length ?? 0) === 1 && d.attachments![0].type === "audio") ||
+          ((d.attachments?.length ?? 0) === 0 && z.uuid().safeParse(d.music.trackId).success);
       }
       // Provider ref: no attachment bytes — only the verified identity.
       return (d.attachments?.length ?? 0) === 0;

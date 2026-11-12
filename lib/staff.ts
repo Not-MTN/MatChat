@@ -22,6 +22,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { normalizeRole, type PlatformRole } from "@/lib/platform-roles";
+import type { PremiumGrantLogRow } from "@/lib/premium-policy";
 import { musicKeys } from "@/lib/music/client";
 
 export const staffKeys = {
@@ -190,6 +191,56 @@ export function useSetStaffNickname() {
       // rename everywhere at once rather than "new in search, old in Library".
       void queryClient.invalidateQueries({ queryKey: ["music", "catalog"] });
       void queryClient.invalidateQueries({ queryKey: ["music", "playlists"] });
+    },
+  });
+}
+
+/* ── MatChat Premium: the staff side of the paid-for profile look ─────────── */
+
+export const premiumKeys = {
+  admin: ["admin", "premium"] as const,
+};
+
+export type PremiumAdminData = {
+  log: PremiumGrantLogRow[];
+  durations: readonly { id: string; label: string; days: number | null }[];
+};
+
+/**
+ * The premium change log and the duration vocabulary. Gated on the caller's own
+ * capability, like the roster above: a member never issues this request.
+ */
+export function usePremiumAdmin(enabled: boolean) {
+  return useQuery({
+    queryKey: premiumKeys.admin,
+    enabled,
+    queryFn: () => getJson<PremiumAdminData>("/api/admin/premium"),
+  });
+}
+
+/** Give (for a duration) or take away premium, by handle. Returns the new log. */
+export function useSetPremium() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { username: string; action: "grant" | "revoke"; duration?: string; note?: string }) =>
+      fetch("/api/admin/premium", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      }).then(async (res) => {
+        const body = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(body?.error ?? `Request failed (${res.status})`);
+        return body as {
+          ok: true;
+          changed: boolean;
+          target: { username: string; active: boolean; expiresAt: string | null };
+          log: PremiumGrantLogRow[];
+        };
+      }),
+    onSuccess: (data) => {
+      queryClient.setQueryData<PremiumAdminData>(premiumKeys.admin, (prev) =>
+        prev ? { ...prev, log: data.log } : prev
+      );
     },
   });
 }

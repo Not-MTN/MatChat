@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, inArray, ne } from "drizzle-orm";
 import type { Db } from "@/lib/db";
+import { premiumAvatarDecoration } from "@/lib/premium-sql";
 import {
   chatParticipants,
   chats,
@@ -123,7 +124,7 @@ export async function listFeedStories(
       displayName: users.displayName,
       name: users.name,
       image: users.image,
-      avatarDecoration: users.avatarDecoration,
+      avatarDecoration: premiumAvatarDecoration,
       accountStatus: users.accountStatus,
     })
     .from(userStories)

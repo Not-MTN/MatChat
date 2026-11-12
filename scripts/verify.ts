@@ -12847,7 +12847,7 @@ async function main() {
 
     // ── the capability table itself ─────────────────────────────────────────────
     check(
-      R.CAPABILITIES.length === 5 &&
+      R.CAPABILITIES.length === 6 &&
         R.ROLE_CAPS.curator.size === 3 &&
         !R.ROLE_CAPS.curator.has("staff.read") &&
         !R.ROLE_CAPS.curator.has("platform.grant"),
@@ -21865,6 +21865,16 @@ async function main() {
       "updateProfileSchema accepts valid Discord Nitro theme, banner, decoration, presence, and status fields"
     );
 
+    // Alice is a premium member for this block: the banner, theme and decoration
+    // below are premium-gated, so the granted look is what the checks should see.
+    const { setPremiumEntitlement: grantPremium } = await import("../lib/premium");
+    const [discordStaff] = await db
+      .insert(schema.users)
+      .values({ username: "discord_staff", email: "discord_staff@example.com", platformRole: "admin" } as any)
+      .returning({ id: schema.users.id });
+    const aliceGrant = await grantPremium(db, { actorId: discordStaff!.id, targetUsername: "discord_alice", action: "grant", duration: "lifetime" });
+    check(aliceGrant.ok && aliceGrant.changed === true, "Alice is granted premium before the premium-gated look is saved");
+
     const futureIso = new Date(Date.now() + 60 * 60_000);
     const selfUpdated = await updateProfile(db, alice.id, {
       bannerImage: "/api/files/attachments/avatar/alice-banner.webp",
@@ -21965,6 +21975,296 @@ async function main() {
         aliceSelfInvisible?.presenceStatus === "invisible",
       "Invisible mode hides online status and live activities from peers while expired custom statuses clear automatically"
     );
+  }
+
+  section("MatChat Premium: gated appearance, lapse without loss, staff grants, and the one writer");
+  {
+    const P = await import("../lib/premium");
+    const Pol = await import("../lib/premium-policy");
+    const { getUserProfileForViewer, getSelfProfile } = await import("../lib/queries");
+    const { PROFILE_BADGES } = await import("../lib/discord-profile");
+    const { hasCustomProfileStyle } = await import("../lib/discord-profile-queries");
+    const R = await import("../lib/platform-roles");
+    const { updateProfileSchema } = await import("../lib/validation");
+
+    const BANNER = "/api/files/attachments/avatar/premium-banner.webp";
+    const DECO = "prism-halo";
+    const decide = (input: { entitled?: boolean; stored?: Record<string, string | null>; requested: Record<string, string | null | undefined> }) =>
+      Pol.decidePremiumAppearanceWrite({ entitled: input.entitled ?? false, stored: input.stored ?? {}, requested: input.requested } as any);
+
+    // ── the pure rules ─────────────────────────────────────────────────────────
+    const freeNew = decide({ requested: { bannerImage: BANNER } });
+    check(
+      !freeNew.ok && freeNew.code === "PREMIUM_REQUIRED" && freeNew.fields.length === 1 && freeNew.fields[0] === "bannerImage",
+      "a free account asking for a banner is refused, and told exactly which field needs premium"
+    );
+    const freeClear = decide({ stored: { bannerImage: BANNER, avatarDecoration: DECO }, requested: { bannerImage: null, avatarDecoration: null } });
+    check(
+      freeClear.ok && Object.keys(freeClear.apply).length === 0,
+      "a lapsed account's ordinary save (nulls for what it cannot see) does not clear the stored look"
+    );
+    const freeSame = decide({ stored: { avatarDecoration: DECO }, requested: { avatarDecoration: DECO } });
+    check(freeSame.ok && Object.keys(freeSame.apply).length === 0, "a free account re-sending the value it already holds is allowed, not refused");
+    const unsent = decide({ requested: {} });
+    check(unsent.ok && Object.keys(unsent.apply).length === 0, "premium fields that were not sent are not touched at all");
+    const paidWrite = decide({
+      entitled: true,
+      requested: { bannerImage: BANNER, themePrimary: "#1e1f38", themeAccent: "#eb459e", avatarDecoration: DECO },
+    });
+    check(
+      paidWrite.ok && paidWrite.apply.bannerImage === BANNER && paidWrite.apply.themePrimary === "#1e1f38" && paidWrite.apply.avatarDecoration === DECO,
+      "a premium account writes its banner, theme and decoration"
+    );
+    const paidClear = decide({ entitled: true, stored: { bannerImage: BANNER }, requested: { bannerImage: null } });
+    check(paidClear.ok && paidClear.apply.bannerImage === null, "a premium account can take its own banner away (a clear, not a lapse)");
+    check(
+      !(Pol.PREMIUM_APPEARANCE_FIELDS as readonly string[]).includes("bannerColor"),
+      "the solid banner colour stays free — it is not a premium field"
+    );
+    check(
+      Pol.premiumExpiryFor("30d", new Date("2026-01-01T00:00:00Z"))?.toISOString() === "2026-01-31T00:00:00.000Z" &&
+        Pol.premiumExpiryFor("lifetime") === null,
+      "a 30-day grant ends 30 days out, and a lifetime grant has no end"
+    );
+    check(Pol.isPremiumDurationId("1y") && !Pol.isPremiumDurationId("forever") && !Pol.isPremiumDurationId(undefined), "only the published durations are accepted");
+    check(PROFILE_BADGES.premium?.label === "MatChat Premium", "the premium badge is published with its label");
+    check(
+      !hasCustomProfileStyle({ bannerColor: "#123456" }) && hasCustomProfileStyle({ bannerImage: BANNER }),
+      "a solid colour is not premium styling — a banner is"
+    );
+    check(
+      R.can("admin", "premium.grant") && R.can("owner", "premium.grant") &&
+        !R.can("curator", "premium.grant") && !R.can("member", "premium.grant") &&
+        !R.can("admin", "platform.grant"),
+      "premium.grant belongs to admins and owners — not curators or members, and it does not carry the power to hand out roles"
+    );
+
+    // ── people ─────────────────────────────────────────────────────────────────
+    // Admins, not owners: an extra owner here would change the owner count that
+    // later sections of this suite rely on.
+    const [staffAdmin, staffMember, target, viewer] = await db
+      .insert(schema.users)
+      .values([
+        { username: "prem_admin", email: "prem_admin@example.com", displayName: "Staff Admin", platformRole: "admin", lastSeen: new Date() },
+        { username: "prem_member", email: "prem_member@example.com", displayName: "Plain Member", lastSeen: new Date() },
+        {
+          username: "prem_target",
+          email: "prem_target@example.com",
+          displayName: "Target",
+          bannerImage: BANNER,
+          themePrimary: "#1e1f38",
+          themeAccent: "#eb459e",
+          avatarDecoration: DECO,
+          lastSeen: new Date(),
+        },
+        { username: "prem_viewer", email: "prem_viewer@example.com", displayName: "Viewer", lastSeen: new Date() },
+      ] as any)
+      .returning({ id: schema.users.id });
+    if (!staffAdmin || !staffMember || !target || !viewer) throw new Error("premium fixtures were not created");
+
+    // The look is already stored (a customization from before premium existed), but
+    // nobody is entitled yet. No viewer may see it.
+    const beforeGrant = await getUserProfileForViewer(db, target.id, viewer.id);
+    check(
+      beforeGrant?.bannerImage === null && beforeGrant?.themePrimary === null && beforeGrant?.avatarDecoration === null &&
+        beforeGrant?.isPremium === false && !beforeGrant?.badges?.includes("premium"),
+      "a stored look nobody is entitled to is hidden from every viewer"
+    );
+
+    // ── who may grant ──────────────────────────────────────────────────────────
+    const byMember = await P.setPremiumEntitlement(db, { actorId: staffMember.id, targetUsername: "prem_target", action: "grant", duration: "30d" });
+    check(!byMember.ok && byMember.reason === "forbidden", "a member cannot grant premium — and the refusal writes nothing");
+    const selfGrant = await P.setPremiumEntitlement(db, { actorId: staffAdmin.id, targetUsername: "prem_admin", action: "grant", duration: "lifetime" });
+    check(!selfGrant.ok && selfGrant.reason === "no-self-edit", "an admin cannot comp their own premium");
+    const ghost = await P.setPremiumEntitlement(db, { actorId: staffAdmin.id, targetUsername: "prem_nobody_here", action: "grant", duration: "30d" });
+    check(!ghost.ok && ghost.reason === "unknown-target", "granting to a handle that does not exist says so, and changes nothing");
+    const noDuration = await P.setPremiumEntitlement(db, { actorId: staffAdmin.id, targetUsername: "prem_target", action: "grant" });
+    check(!noDuration.ok && noDuration.reason === "bad-duration", "a grant with no duration is refused — there is no open-ended grant by accident");
+
+    // ── grant → live → revoke → lapsed (kept) → re-grant (restored) ─────────────
+    const granted = await P.setPremiumEntitlement(db, {
+      actorId: staffAdmin.id,
+      targetUsername: "@prem_target",
+      action: "grant",
+      duration: "30d",
+      note: "launch supporter",
+    });
+    check(granted.ok && granted.changed && granted.active && granted.expiresAt !== null, "an admin grants premium for 30 days, with the @ handle accepted, and it is live at once");
+
+    const live = await getUserProfileForViewer(db, target.id, viewer.id);
+    check(
+      live?.isPremium === true && live?.bannerImage === BANNER && live?.themePrimary === "#1e1f38" &&
+        live?.avatarDecoration === DECO && live?.badges?.includes("premium") === true && live?.badges?.includes("nitro_styled") === true,
+      "while premium is live, a viewer sees the banner, theme, decoration, the premium badge and the styling badge"
+    );
+    const selfLive = await getSelfProfile(db, target.id);
+    check(selfLive?.isPremium === true && typeof selfLive?.premiumExpiresAt === "string", "the account itself sees that premium is on and when it ends");
+
+    const contactRows = await (async () => {
+      await addContact(db, viewer.id, target.id);
+      return listContacts(db, viewer.id);
+    })();
+    const contactLive = contactRows.find((c) => c.userId === target.id);
+    check(contactLive?.avatarDecoration === DECO, "the contact list (another read path) carries the decoration while premium is live");
+
+    const lifetime = await P.setPremiumEntitlement(db, { actorId: staffAdmin.id, targetUsername: "prem_target", action: "grant", duration: "lifetime" });
+    check(lifetime.ok && lifetime.changed && lifetime.expiresAt === null, "a lifetime grant has no end date");
+    const selfLifetime = await getSelfProfile(db, target.id);
+    check(selfLifetime?.isPremium === true && selfLifetime?.premiumExpiresAt === null, "…and the profile says so: premium, with no expiry shown");
+
+    const revoked = await P.setPremiumEntitlement(db, { actorId: staffAdmin.id, targetUsername: "prem_target", action: "revoke", note: "test revoke" });
+    check(revoked.ok && revoked.changed && revoked.active === false, "revoking premium takes effect at once");
+
+    const lapsed = await getUserProfileForViewer(db, target.id, viewer.id);
+    check(
+      lapsed?.bannerImage === null && lapsed?.themePrimary === null && lapsed?.avatarDecoration === null &&
+        lapsed?.isPremium === false && !lapsed?.badges?.includes("premium") && !lapsed?.badges?.includes("nitro_styled"),
+      "a revoked account's banner, theme and decoration vanish from its profile, with both badges"
+    );
+    const contactLapsed = (await listContacts(db, viewer.id)).find((c) => c.userId === target.id);
+    check(contactLapsed?.avatarDecoration === null, "…and from the contact list too — every read path uses the same gate");
+
+    const [rawAfterRevoke] = await db
+      .select({ banner: schema.users.bannerImage, decoration: schema.users.avatarDecoration })
+      .from(schema.users)
+      .where(eq(schema.users.id, target.id));
+    check(rawAfterRevoke?.banner === BANNER && rawAfterRevoke?.decoration === DECO, "…but the stored look is kept, not destroyed: a lapse is not a deletion");
+
+    const lapsedSave = Pol.decidePremiumAppearanceWrite({
+      entitled: (await P.getPremiumWriteContext(db, target.id)).entitled,
+      stored: (await P.getPremiumWriteContext(db, target.id)).stored,
+      requested: { bannerImage: null, themePrimary: null, themeAccent: null, avatarDecoration: null },
+    });
+    check(
+      lapsedSave.ok && Object.keys(lapsedSave.apply).length === 0,
+      "a lapsed account's ordinary profile save leaves the stored look exactly where it was"
+    );
+
+    const logBefore = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(schema.premiumGrants)
+      .where(eq(schema.premiumGrants.targetUsername, "prem_target"));
+    const again = await P.setPremiumEntitlement(db, { actorId: staffAdmin.id, targetUsername: "prem_target", action: "revoke" });
+    const logAfter = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(schema.premiumGrants)
+      .where(eq(schema.premiumGrants.targetUsername, "prem_target"));
+    check(
+      again.ok && again.changed === false && Number(logBefore[0]?.n) === Number(logAfter[0]?.n),
+      "revoking an account that has no premium is a no-op: it changes nothing and logs nothing"
+    );
+
+    const restoredGrant = await P.setPremiumEntitlement(db, { actorId: staffAdmin.id, targetUsername: "prem_target", action: "grant", duration: "1y" });
+    check(restoredGrant.ok && restoredGrant.changed, "a fresh grant goes through after a revoke");
+    const restored = await getUserProfileForViewer(db, target.id, viewer.id);
+    check(
+      restored?.bannerImage === BANNER && restored?.themePrimary === "#1e1f38" && restored?.avatarDecoration === DECO,
+      "…and the very same look comes back — nothing had to be re-uploaded"
+    );
+
+    // ── expiry is judged by the database clock, with no job needed ─────────────
+    await db.update(schema.users).set({ premiumExpiresAt: new Date(Date.now() - 60_000) }).where(eq(schema.users.id, target.id));
+    const expired = await getUserProfileForViewer(db, target.id, viewer.id);
+    const status = await P.getPremiumStatus(db, target.id);
+    check(
+      expired?.isPremium === false && expired?.bannerImage === null && status.active === false && status.expiresAt === null,
+      "a grant that has run out stops applying on the next read, without any job having to run"
+    );
+
+    // ── the audit trail ────────────────────────────────────────────────────────
+    const log = await P.listPremiumGrants(db, 100);
+    const mine = log.filter((r) => r.targetUsername === "prem_target");
+    check(
+      mine.length === 4 && mine.every((r) => r.actorUsername === "prem_admin") && mine.some((r) => r.action === "grant" && r.expiresAt === null),
+      "every change to this account is on the record, naming who made it — including the lifetime grant"
+    );
+    check(
+      mine.some((r) => r.action === "revoke" && r.note === "test revoke") &&
+        mine.some((r) => r.action === "grant" && r.note === "launch supporter") &&
+        mine.some((r) => r.action === "grant" && r.note === null),
+      "the reason given is kept on its row, and a grant without one is recorded without inventing a note"
+    );
+    check(log.every((r) => r.action === "grant" || r.action === "revoke"), "the premium log holds grants and revokes, nothing else");
+    check(
+      (await P.canGrantPremium(db, staffAdmin.id)) === true && (await P.canGrantPremium(db, staffMember.id)) === false,
+      "canGrantPremium agrees with the capability ladder"
+    );
+
+    // ── the 0049 backfill, run as written ─────────────────────────────────────
+    // Existing customizations must not vanish when premium ships. Run the real
+    // UPDATE from the migration file against accounts that have, and have not, set one.
+    const migration = readFileSync(new URL("../db/migrations/0049_premium_profiles.sql", import.meta.url), "utf8");
+    const backfill = migration.slice(migration.indexOf('UPDATE "users"')).trim();
+    const [gfCustomised, gfPlain] = await db
+      .insert(schema.users)
+      .values([
+        { username: "prem_gf_customised", email: "prem_gf_customised@example.com", avatarDecoration: DECO },
+        { username: "prem_gf_plain", email: "prem_gf_plain@example.com" },
+      ] as any)
+      .returning({ id: schema.users.id });
+    await client.exec(backfill);
+    const gfRows = await db
+      .select({ id: schema.users.id, granted: schema.users.premiumGrantedAt, expires: schema.users.premiumExpiresAt })
+      .from(schema.users)
+      .where(inArray(schema.users.id, [gfCustomised!.id, gfPlain!.id]));
+    const gfA = gfRows.find((r) => r.id === gfCustomised!.id);
+    const gfB = gfRows.find((r) => r.id === gfPlain!.id);
+    check(
+      gfA?.granted instanceof Date && gfA?.expires === null && gfB?.granted === null,
+      "the 0049 backfill makes an existing customization a lifetime grant, and leaves accounts with none free"
+    );
+
+    // ── the one writer, and no raw reads on a viewer's path ───────────────────
+    {
+      const ROOT_DIR = process.cwd();
+      const walk = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const entry of readdirSync(join(ROOT_DIR, dir), { withFileTypes: true })) {
+          if (entry.name === "node_modules" || entry.name === ".next") continue;
+          const rel = `${dir}/${entry.name}`;
+          if (entry.isDirectory()) out.push(...walk(rel));
+          else if (/\.(ts|tsx)$/.test(entry.name)) out.push(rel);
+        }
+        return out;
+      };
+      const stripComments = (text: string) =>
+        text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
+
+      // Writers: the entitlement columns, in a .set/.values literal or a raw UPDATE.
+      const WRITER_RE = /\.set\s*\(\s*\{[^}]*premium(GrantedAt|ExpiresAt)|\.values\s*\(\s*\{[^}]*premium(GrantedAt|ExpiresAt)|premium_(granted_at|expires_at)\s*=(?!=)/g;
+      const writerAllowed = new Map<string, string>([
+        ["lib/premium.ts", "setPremiumEntitlement — the only guarded writer."],
+        ["lib/demo-db.ts", "seeds a lifetime premium grant for the demo account in the in-memory database (not a request path); this is the only other writer."],
+      ]);
+      const writers: string[] = [];
+      for (const rel of [...walk("app"), ...walk("lib")]) {
+        const hits = [...stripComments(readFileSync(join(ROOT_DIR, rel), "utf8")).matchAll(WRITER_RE)].length;
+        if (hits > 0 && !writerAllowed.has(rel)) writers.push(`${rel} (${hits})`);
+      }
+      check(writers.length === 0, "nothing outside the guarded writer touches the premium columns", writers.join(", "));
+
+      // Raw reads of the gated appearance columns: only the gate itself and the write
+      // decision (which must see what is really stored) may name them.
+      const RAW_RE = /\busers\.(bannerImage|themePrimary|themeAccent|avatarDecoration)\b/g;
+      const rawAllowed = new Set(["lib/premium-sql.ts", "lib/premium.ts"]);
+      const rawReads: string[] = [];
+      for (const rel of [...walk("app"), ...walk("lib")]) {
+        const hits = [...stripComments(readFileSync(join(ROOT_DIR, rel), "utf8")).matchAll(RAW_RE)].length;
+        if (hits > 0 && !rawAllowed.has(rel)) rawReads.push(`${rel} (${hits})`);
+      }
+      check(rawReads.length === 0, "no read path selects a premium-gated column raw — every one goes through the gate", rawReads.join(", "));
+
+      const meRoute = readFileSync(join(ROOT_DIR, "app/api/me/route.ts"), "utf8");
+      check(
+        meRoute.includes("decidePremiumAppearanceWrite(") && !/premiumGrantedAt|premiumExpiresAt/.test(meRoute),
+        "the profile PATCH decides premium writes through the policy, and never names the entitlement itself"
+      );
+      const smuggledPremium = updateProfileSchema.safeParse({ displayName: "Hi", isPremium: true, premiumGrantedAt: new Date().toISOString(), premium_granted_at: "now" });
+      check(
+        smuggledPremium.success && !("isPremium" in (smuggledPremium.data as object)) && !("premiumGrantedAt" in (smuggledPremium.data as object)),
+        "a profile PATCH carrying premium keys loses them before anything runs — the account cannot grant itself premium"
+      );
+    }
   }
 
   section("Music 2.0, Custom Group Roles & Free P2P Group Voice Rooms");

@@ -14,6 +14,7 @@ import {
   users,
 } from "@/db/schema";
 import { musicTrackSchema, type MusicTrack } from "@/lib/music/track-schema";
+import { premiumAvatarDecoration } from "@/lib/premium-sql";
 import {
   isStatusActive,
   isValidHexColor,
@@ -129,6 +130,8 @@ export async function loadDiscordProfileExtras(
     includeActivities: boolean;
     blockedBy: boolean;
     hasCustomStyle: boolean;
+    /** Premium is live for the target (already decided in SQL — see lib/premium-sql.ts). */
+    isPremium: boolean;
     hasPersonalChannel: boolean;
     activeListeningRaw?: unknown;
     anthemTrackRaw?: unknown;
@@ -250,6 +253,9 @@ export async function loadDiscordProfileExtras(
   }
   if (options.hasCustomStyle) {
     badges.push("nitro_styled");
+  }
+  if (options.isPremium) {
+    badges.push("premium");
   }
 
   const gameStats: ProfileGameStats = {
@@ -552,7 +558,7 @@ export async function listProfileMutuals(
         name: users.name,
         displayName: users.displayName,
         image: users.image,
-        avatarDecoration: users.avatarDecoration,
+        avatarDecoration: premiumAvatarDecoration,
         presenceStatus: users.presenceStatus,
         lastSeen: users.lastSeen,
         privacySettings: users.privacySettings,
@@ -622,8 +628,15 @@ export async function setUserProfileNote(
   return trimmed;
 }
 
+/**
+ * Whether the profile wears any premium styling. Pass the GATED row (the values the
+ * read returned), so a lapsed account is never awarded the styling badge for a
+ * banner it can no longer see. The solid banner colour is free and deliberately
+ * does not count.
+ */
 export function hasCustomProfileStyle(row: {
   bannerImage?: string | null;
+  /** Accepted because real rows carry it; deliberately never counted (see above). */
   bannerColor?: string | null;
   themePrimary?: string | null;
   themeAccent?: string | null;
@@ -631,7 +644,6 @@ export function hasCustomProfileStyle(row: {
 }): boolean {
   return Boolean(
     row.bannerImage ||
-      isValidHexColor(row.bannerColor) ||
       isValidHexColor(row.themePrimary) ||
       isValidHexColor(row.themeAccent) ||
       row.avatarDecoration

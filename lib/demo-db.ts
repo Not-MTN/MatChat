@@ -64,10 +64,15 @@ interface SeedUser {
    * the Staff panel to demo the owner's side of the feature.
    */
   staffNickname?: string;
+  /**
+   * A live MatChat Premium grant (lifetime), so the premium profile look is on from
+   * the first sign-in. Written through the same column the real grant writes.
+   */
+  premium?: boolean;
 }
 
 const PEOPLE: SeedUser[] = [
-  { email: "demo@matchat.app", username: "demo", name: "demo", displayName: "Demo User", bio: "Your demo account — say hi and try the redesign!", status: "Building MatChat ✨", pronouns: "they/them", location: "Helsinki, Finland", website: "https://matchat.app", online: true, platformRole: "admin", staffNickname: "The Librarian" },
+  { email: "demo@matchat.app", username: "demo", name: "demo", displayName: "Demo User", bio: "Your demo account — say hi and try the redesign!", status: "Building MatChat ✨", pronouns: "they/them", location: "Helsinki, Finland", website: "https://matchat.app", online: true, platformRole: "admin", staffNickname: "The Librarian", premium: true },
   { email: "matin@matchat.app", username: "matin", name: "matin", displayName: "Matin", bio: "I build MatChat. Ping me if something is broken.", status: "Shipping 🚀", location: "Frankfurt am Main, Germany", website: "https://matchat.app", online: true, platformRole: "owner" },
   { email: "mira@example.com", username: "mira", name: "mira", displayName: "Mira Patel", bio: "Product designer ✨ Let's make the web feel friendly.", pronouns: "she/her", location: "Lisbon, Portugal", online: true },
   { email: "kenji@example.com", username: "kenji", name: "kenji", displayName: "Kenji Nakamura", bio: "Coffee, code & cameras ☕📷", location: "Tokyo, Japan" },
@@ -203,6 +208,9 @@ export async function bootstrapDemo(): Promise<unknown> {
         pronouns: p.pronouns ?? null,
         location: p.location ?? null,
         website: p.website ?? null,
+        // A lifetime premium grant for seeded premium accounts (see SeedUser.premium).
+        premiumGrantedAt: p.premium ? new Date(now) : null,
+        premiumExpiresAt: null,
       })
       .where(eq(schema.users.id, id as any));
   }

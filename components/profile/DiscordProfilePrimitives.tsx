@@ -210,6 +210,12 @@ function BadgeSvg({ id }: { id: ProfileBadgeId }) {
           <path d="M12 2l2.7 6.3L21.5 9l-5 4.5 1.5 6.7L12 16.7 6 20.2l1.5-6.7-5-4.5 6.8-.7L12 2z" />
         </svg>
       );
+    case "premium":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5L3 8z" />
+        </svg>
+      );
     case "nitro_styled":
       return (
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">

@@ -1,5 +1,6 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
+import { premiumAvatarDecoration } from "@/lib/premium-sql";
 import {
   chatParticipants,
   chats,
@@ -104,7 +105,7 @@ export async function getGroupRosterWithRoles(
           name: users.name,
           displayName: users.displayName,
           image: users.image,
-          avatarDecoration: users.avatarDecoration,
+          avatarDecoration: premiumAvatarDecoration,
           presenceStatus: users.presenceStatus,
           lastSeen: users.lastSeen,
           status: users.status,

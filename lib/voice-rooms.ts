@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, lt } from "drizzle-orm";
 import type { Db } from "@/lib/db";
+import { premiumAvatarDecoration } from "@/lib/premium-sql";
 import {
   chatParticipants,
   chats,
@@ -114,7 +115,7 @@ export async function listVoiceRoomParticipants(
         name: users.name,
         displayName: users.displayName,
         image: users.image,
-        avatarDecoration: users.avatarDecoration,
+        avatarDecoration: premiumAvatarDecoration,
       })
       .from(voiceRoomParticipants)
       .innerJoin(users, eq(users.id, voiceRoomParticipants.userId))

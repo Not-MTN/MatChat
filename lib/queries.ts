@@ -134,6 +134,7 @@ import {
   resolveEffectivePresence,
 } from "@/lib/discord-profile-queries";
 import { normalizePresenceMode } from "@/lib/discord-profile";
+import { premiumAppearanceSelect, premiumAvatarDecoration, premiumIsLive } from "@/lib/premium-sql";
 
 // Profile "identity" fields shared by the self + others' profile readers so the
 // selects stay consistent in one place.
@@ -142,11 +143,11 @@ const profileIdentitySelect = {
   statusEmoji: users.statusEmoji,
   statusExpiresAt: users.statusExpiresAt,
   presenceStatus: users.presenceStatus,
-  bannerImage: users.bannerImage,
+  // Banner image, theme and decoration are premium: the gated view reads null for
+  // a lapsed account. bannerColor stays free (see lib/premium-policy.ts).
+  ...premiumAppearanceSelect(),
   bannerColor: users.bannerColor,
-  themePrimary: users.themePrimary,
-  themeAccent: users.themeAccent,
-  avatarDecoration: users.avatarDecoration,
+  isPremium: premiumIsLive,
   anthemTrack: users.anthemTrack,
   pinnedPlaylistId: users.pinnedPlaylistId,
   activeListening: users.activeListening,
@@ -264,7 +265,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         statusEmoji: users.statusEmoji,
         statusExpiresAt: users.statusExpiresAt,
         presenceStatus: users.presenceStatus,
-        avatarDecoration: users.avatarDecoration,
+        avatarDecoration: premiumAvatarDecoration,
         isOnline: users.isOnline,
         lastSeen: users.lastSeen,
         privacySettings: users.privacySettings,
@@ -858,6 +859,7 @@ export async function getUserProfileForViewer(
     includeActivities: revealed,
     blockedBy,
     hasCustomStyle: hasCustomProfileStyle(row),
+    isPremium: row.isPremium,
     hasPersonalChannel: Boolean(personalChannel),
     activeListeningRaw: row.activeListening,
     anthemTrackRaw: row.anthemTrack,
@@ -875,6 +877,7 @@ export async function getUserProfileForViewer(
     themePrimary: blockedBy ? null : row.themePrimary,
     themeAccent: blockedBy ? null : row.themeAccent,
     avatarDecoration: showPhoto ? row.avatarDecoration : null,
+    isPremium: row.isPremium,
     bio: show("bio") ? row.bio : null,
     status: activeStatus.status,
     statusEmoji: activeStatus.statusEmoji,
@@ -923,6 +926,9 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
       image: users.image,
       bio: users.bio,
       ...profileIdentitySelect,
+      // Self only: the expiry date shown on the Premium panel. Public profiles never
+      // read it (see getUserProfileForViewer).
+      premiumExpiresAt: users.premiumExpiresAt,
       // Self only, and only so the settings menu can offer "Moderation" at all.
       // It is a display affordance: every admin route re-reads the column (see
       // requireAdmin in lib/reports.ts), because hiding a menu item is not
@@ -976,6 +982,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     includeActivities: true,
     blockedBy: false,
     hasCustomStyle: hasCustomProfileStyle(row),
+    isPremium: row.isPremium,
     hasPersonalChannel: Boolean(personalChannel),
     activeListeningRaw: row.activeListening,
     anthemTrackRaw: row.anthemTrack,
@@ -993,6 +1000,10 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     themePrimary: row.themePrimary,
     themeAccent: row.themeAccent,
     avatarDecoration: row.avatarDecoration,
+    isPremium: row.isPremium,
+    // Only while premium is live: a lapsed account's expiry is history, not a fact
+    // the profile should keep stating.
+    premiumExpiresAt: row.isPremium && row.premiumExpiresAt ? row.premiumExpiresAt.toISOString() : null,
     bio: row.bio,
     status: activeStatus.status,
     statusEmoji: activeStatus.statusEmoji,
@@ -4180,7 +4191,7 @@ export async function listContacts(db: Db, viewerId: string): Promise<ContactSum
       statusEmoji: users.statusEmoji,
       statusExpiresAt: users.statusExpiresAt,
       presenceStatus: users.presenceStatus,
-      avatarDecoration: users.avatarDecoration,
+      avatarDecoration: premiumAvatarDecoration,
       isOnline: users.isOnline,
       lastSeen: users.lastSeen,
       privacySettings: users.privacySettings,

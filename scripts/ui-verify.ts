@@ -17424,7 +17424,9 @@ async function main() {
       themePrimary: "#1e1f38",
       themeAccent: "#eb459e",
       avatarDecoration: "prism-halo" as const,
-      badges: ["early_pioneer" as const, "nitro_styled" as const, "music_lover" as const],
+      isPremium: true,
+      premiumExpiresAt: null,
+      badges: ["early_pioneer" as const, "nitro_styled" as const, "music_lover" as const, "premium" as const],
       activities: [
         {
           type: "listening" as const,
@@ -17520,6 +17522,11 @@ async function main() {
         popView.host.textContent?.includes("Starlight") === true,
       "Discord popout card renders Nitro frame, thought bubble, earned badges, and live Music Rich Presence"
     );
+    // MatChat Premium: a premium account shows the premium badge (it is earned, like the others)
+    check(
+      !!popView.host.querySelector('[data-badge-id="premium"]'),
+      "a premium profile shows the MatChat Premium badge on the popout card"
+    );
     await act(async () => popView.root.unmount());
     popView.host.remove();
 
@@ -17600,6 +17607,38 @@ async function main() {
     );
     await act(async () => editorView.root.unmount());
     editorView.host.remove();
+
+    // 4b. A free viewer opens the editor: the premium controls are locked and say why.
+    // The server still refuses a write (PREMIUM_REQUIRED); this is the honest UI around it.
+    sampleSelf.isPremium = false;
+    sampleSelf.premiumExpiresAt = null;
+    const freeView = await render(
+      withProviders(el(EditProfileModal, { open: true, onClose: () => {} }))
+    );
+    await until(() => freeView.host.textContent?.includes("Theme & Deco") === true);
+    const freeAppearance = [...freeView.host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Theme & Deco")
+    );
+    await act(async () => {
+      freeAppearance?.click();
+      await flush();
+    });
+    check(
+      !!freeView.host.querySelector('[data-premium-status="locked"]'),
+      "a free viewer sees the MatChat Premium callout explaining what Premium unlocks"
+    );
+    // Two gates: the banner image, and the theme plus avatar decorations.
+    check(
+      freeView.host.querySelectorAll("[data-premium-locked]").length === 2,
+      "a free viewer's banner image, theme and avatar decoration controls are each locked"
+    );
+    check(
+      !freeView.host.querySelector('[data-premium-status="active"]'),
+      "a free viewer is not shown the premium-active state"
+    );
+    await act(async () => freeView.root.unmount());
+    freeView.host.remove();
+    sampleSelf.isPremium = true;
 
     // 5. Discord bottom user bar quick status switching
     const barView = await render(

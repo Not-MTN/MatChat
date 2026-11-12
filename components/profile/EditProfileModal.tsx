@@ -7,7 +7,7 @@ import {
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useMe, useUpdateMe, type UpdateMeFields } from "@/lib/chat-queries";
-import { userLabel, type ProfileSummary } from "@/lib/chat-format";
+import { formatWhen, userLabel, type ProfileSummary } from "@/lib/chat-format";
 import {
   AVATAR_DECORATIONS,
   PRESENCE_META,
@@ -21,6 +21,7 @@ import {
   type ProfileBadgeId,
   type StatusExpiryPreset,
 } from "@/lib/discord-profile";
+import { PREMIUM_PERKS } from "@/lib/premium-policy";
 import { Avatar, PresenceGlyph } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 import {
@@ -155,6 +156,85 @@ export function EditProfileModal({
   );
 }
 
+/**
+ * Wraps the controls only MatChat Premium unlocks. Locked, they are inert (no focus,
+ * no clicks, not in the accessibility tree as live controls) and faded — the
+ * callout above says why. The server refuses the write anyway; this keeps the
+ * editor from offering a change it would then have to reject.
+ */
+function PremiumGate({ locked, children }: { locked: boolean; children: React.ReactNode }) {
+  return (
+    <div
+      inert={locked}
+      aria-disabled={locked || undefined}
+      data-premium-locked={locked ? "" : undefined}
+      className={locked ? "pointer-events-none select-none opacity-50" : undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
+function PremiumCrown({ muted = false }: { muted?: boolean }) {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className={muted ? "shrink-0 text-fog" : "shrink-0 text-[#facc15]"}
+    >
+      <path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5L3 8z" />
+    </svg>
+  );
+}
+
+/**
+ * The premium status at the top of the appearance tab: on (with its end date, or
+ * lifetime), or the locked case with what it unlocks. It says why a section is
+ * greyed out rather than leaving someone to guess.
+ */
+function PremiumCallout({ isPremium, expiresAt }: { isPremium: boolean; expiresAt: string | null }) {
+  const localizedUi = useUiText();
+  if (isPremium) {
+    return (
+      <div
+        className="flex items-start gap-3 rounded-2xl border border-[#facc15]/40 bg-[#facc15]/10 p-3.5"
+        data-premium-status="active"
+      >
+        <PremiumCrown />
+        <div className="min-w-0">
+          <div className="text-[13px] font-bold text-ink">{localizedUi("MatChat Premium is on")}</div>
+          <p className="text-[11px] text-mist">
+            {expiresAt
+              ? `${localizedUi("Active until")} ${formatWhen(expiresAt)}`
+              : localizedUi("Lifetime: it never ends.")}
+          </p>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="rounded-2xl border border-line bg-panel-2/70 p-3.5" data-premium-status="locked">
+      <div className="flex items-center gap-2">
+        <PremiumCrown muted />
+        <div className="text-[13px] font-bold text-ink">{localizedUi("Unlock MatChat Premium")}</div>
+      </div>
+      <ul className="mt-2 space-y-1 text-[11px] text-mist">
+        {PREMIUM_PERKS.map((perk) => (
+          <li key={perk.id}>• {localizedUi(perk.label)}</li>
+        ))}
+      </ul>
+      <p className="mt-2 text-[11px] leading-relaxed text-fog">
+        {localizedUi(
+          "MatChat staff hand out Premium for now. If it ever ends, your look is kept and comes back when it is restored."
+        )}
+      </p>
+    </div>
+  );
+}
+
 function Editor({
   me,
   onSave,
@@ -171,6 +251,8 @@ function Editor({
 
   const [section, setSection] = useState<EditorSection>("identity");
   const [previewMode, setPreviewMode] = useState<"popout" | "full">("popout");
+  // Premium is decided by the server (see lib/premium-sql.ts). The editor only reads it.
+  const premiumOn = me.isPremium === true;
 
   // Identity fields
   const [displayName, setDisplayName] = useState(me.displayName ?? me.name ?? "");
@@ -267,9 +349,9 @@ function Editor({
   // Synthesize live ProfileSummary for instant visual feedback
   const liveProfile = useMemo<ProfileSummary>(() => {
     const baseBadges = (me.badges ?? []).filter((b) => b !== "nitro_styled");
+    // Mirrors the server (hasCustomProfileStyle): the free solid colour is not styling.
     const styled = Boolean(
       bannerImage.trim() ||
-        bannerColor.trim() ||
         themePrimary.trim() ||
         themeAccent.trim() ||
         avatarDecoration
@@ -442,7 +524,10 @@ function Editor({
           {/* SECTION 2: THEME, BANNER & AVATAR DECORATIONS */}
           {section === "appearance" && (
             <div className="space-y-5">
-              {/* Banner Image Upload */}
+              <PremiumCallout isPremium={premiumOn} expiresAt={me.premiumExpiresAt ?? null} />
+
+              {/* Banner Image Upload — premium */}
+              <PremiumGate locked={!premiumOn}>
               <MediaUploadField
                 label={localizedUi("Profile Banner")}
                 hint={localizedUi("Upload a wide cover image (1200×480 recommended).")}
@@ -450,8 +535,9 @@ function Editor({
                 onChange={setBannerImage}
                 maxEdge={1200}
               />
+              </PremiumGate>
 
-              {/* Banner Solid Color */}
+              {/* Banner Solid Color — free */}
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <span className="text-xs font-medium text-mist">
@@ -497,6 +583,8 @@ function Editor({
                 </div>
               </div>
 
+              {/* Theme and avatar decorations — premium */}
+              <PremiumGate locked={!premiumOn}>
               {/* Two-Color Nitro Profile Theme */}
               <div className="rounded-2xl border border-line bg-panel-2/70 p-3.5">
                 <div className="mb-2 flex items-center justify-between">
@@ -632,6 +720,7 @@ function Editor({
                   })}
                 </div>
               </div>
+              </PremiumGate>
             </div>
           )}
 

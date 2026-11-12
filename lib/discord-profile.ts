@@ -157,6 +157,7 @@ export const PROFILE_BADGE_IDS = [
   "game_contender",
   "game_champion",
   "nitro_styled",
+  "premium",
 ] as const;
 export type ProfileBadgeId = (typeof PROFILE_BADGE_IDS)[number];
 
@@ -210,6 +211,13 @@ export const PROFILE_BADGES: Record<ProfileBadgeId, ProfileBadgeSpec> = {
     description: "Personalized banner, Nitro theme, or avatar decoration",
     color: "#eb459e",
     bg: "rgba(235, 69, 158, 0.2)",
+  },
+  premium: {
+    id: "premium",
+    label: "MatChat Premium",
+    description: "Has MatChat Premium profile customization",
+    color: "#facc15",
+    bg: "rgba(250, 204, 21, 0.18)",
   },
 };
 

@@ -18,6 +18,7 @@ import {
   type PlatformRole,
 } from "@/lib/platform-roles";
 import { VerifiedTick } from "@/components/ui/VerifiedTick";
+import { PremiumGrantSection } from "@/components/admin/PremiumGrantSection";
 import { useOverlayBack } from "@/components/use-back-navigation";
 import { useEscapeClose } from "@/components/use-escape-close";
 
@@ -198,6 +199,8 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
               </button>
             </section>
           ) : null}
+
+          {can(myRole, "premium.grant") ? <PremiumGrantSection /> : null}
 
           <section className="mb-4">
             <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-fog">

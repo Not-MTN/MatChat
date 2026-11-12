@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 import { getSelfProfile, updateProfile } from "@/lib/queries";
 import { updateProfileSchema } from "@/lib/validation";
+import { getPremiumWriteContext } from "@/lib/premium";
+import { decidePremiumAppearanceWrite } from "@/lib/premium-policy";
 import { notFound, readBody, requireUser, unauthorized } from "@/lib/api";
 
 /**
@@ -42,14 +44,40 @@ export async function PATCH(req: NextRequest) {
   const payload = parsed.data;
   const fields: Parameters<typeof updateProfile>[2] = {};
 
+  // MatChat Premium: decide the premium-gated appearance writes BEFORE anything is
+  // written. Without Premium an account may keep what it stored (re-sending the same
+  // value) or send null, which is accepted as a no-op so the stored look survives.
+  // It may not set a new banner, theme or decoration. The rule is in lib/premium-policy.ts.
+  const premiumContext = await getPremiumWriteContext(db, user.id);
+  const premiumDecision = decidePremiumAppearanceWrite({
+    entitled: premiumContext.entitled,
+    stored: premiumContext.stored,
+    requested: {
+      bannerImage: payload.bannerImage,
+      themePrimary: payload.themePrimary,
+      themeAccent: payload.themeAccent,
+      avatarDecoration: payload.avatarDecoration,
+    },
+  });
+  if (!premiumDecision.ok) {
+    return NextResponse.json(
+      {
+        error: "MatChat Premium is needed to set a profile banner, theme or avatar decoration.",
+        code: premiumDecision.code,
+        fields: premiumDecision.fields,
+      },
+      { status: 403 }
+    );
+  }
+
   if (payload.displayName !== undefined) fields.displayName = trimOrNull(payload.displayName);
   if (payload.bio !== undefined) fields.bio = trimOrNull(payload.bio);
   if (payload.image !== undefined) fields.image = payload.image ?? null;
-  if (payload.bannerImage !== undefined) fields.bannerImage = payload.bannerImage ?? null;
+  if (premiumDecision.apply.bannerImage !== undefined) fields.bannerImage = premiumDecision.apply.bannerImage;
   if (payload.bannerColor !== undefined) fields.bannerColor = payload.bannerColor ?? null;
-  if (payload.themePrimary !== undefined) fields.themePrimary = payload.themePrimary ?? null;
-  if (payload.themeAccent !== undefined) fields.themeAccent = payload.themeAccent ?? null;
-  if (payload.avatarDecoration !== undefined) fields.avatarDecoration = payload.avatarDecoration ?? null;
+  if (premiumDecision.apply.themePrimary !== undefined) fields.themePrimary = premiumDecision.apply.themePrimary;
+  if (premiumDecision.apply.themeAccent !== undefined) fields.themeAccent = premiumDecision.apply.themeAccent;
+  if (premiumDecision.apply.avatarDecoration !== undefined) fields.avatarDecoration = premiumDecision.apply.avatarDecoration;
   if (payload.anthemTrack !== undefined) {
     if (payload.anthemTrack === null) {
       fields.anthemTrack = null;

@@ -37,7 +37,7 @@ export const ROLE_LABELS: Record<PlatformRole, string> = {
 export const ROLE_HINTS: Record<PlatformRole, string> = {
   member: "No platform powers.",
   curator: "The music library: songs, playlists and AI mixes. Nothing else.",
-  admin: "Staff roster and audit log, without handing out roles.",
+  admin: "Staff roster and audit log, and MatChat Premium grants, without handing out roles.",
   owner: "Everything, including granting and revoking roles. Carries the official tick.",
 } as const;
 
@@ -86,6 +86,8 @@ export const CAPABILITIES = [
   "staff.read",
   /** Grant and revoke staff roles. Owner only. */
   "platform.grant",
+  /** Give or take away MatChat Premium. Admins and owners — see lib/premium.ts. */
+  "premium.grant",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -96,8 +98,8 @@ const MUSIC: readonly Capability[] = ["music.catalog", "music.playlists", "music
 export const ROLE_CAPS: Record<PlatformRole, ReadonlySet<Capability>> = {
   member: new Set<Capability>([]),
   curator: new Set<Capability>(MUSIC),
-  admin: new Set<Capability>([...MUSIC, "staff.read"]),
-  owner: new Set<Capability>([...MUSIC, "staff.read", "platform.grant"]),
+  admin: new Set<Capability>([...MUSIC, "staff.read", "premium.grant"]),
+  owner: new Set<Capability>([...MUSIC, "staff.read", "platform.grant", "premium.grant"]),
 };
 
 export function can(role: PlatformRole, capability: Capability): boolean {

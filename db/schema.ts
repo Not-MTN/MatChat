@@ -167,6 +167,15 @@ export const users = pgTable("users", {
   lastName: text("last_name"),
   birthday: text("birthday"),
   personalChannelId: uuid("personal_channel_id"),
+  /**
+   * MatChat Premium entitlement. `premium_granted_at` is null for a free account;
+   * `premium_expires_at` null on a granted row means lifetime. Written ONLY by
+   * setPremiumEntitlement (lib/premium.ts) — verify.ts scans for any other writer.
+   * Whether premium is LIVE is decided in SQL against the database clock (see
+   * lib/premium-sql.ts), never by trusting a stored boolean.
+   */
+  premiumGrantedAt: timestamp("premium_granted_at", { withTimezone: true }),
+  premiumExpiresAt: timestamp("premium_expires_at", { withTimezone: true }),
   lastSeen: timestamp("last_seen", { withTimezone: true }),
   isOnline: boolean("is_online").default(false).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -1166,6 +1175,35 @@ export const reports = pgTable(
  * no human author, and `action = 'bootstrap'` is what marks those rows as "the
  * deployment did this", not "somebody did this and forgot to say who".
  */
+/**
+ * The audit trail for premium entitlements — one row per change, naming the staff
+ * member who made it. Mirrors platform_grants: the users row says who HAS premium,
+ * this table says who gave it and when it was set to end.
+ */
+export const premiumGrants = pgTable(
+  "premium_grants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Who made the change. Set null if that staff account is later deleted. */
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+    /** Who was changed. Kept after deletion so the history survives the account. */
+    targetId: uuid("target_id").references(() => users.id, { onDelete: "set null" }),
+    /** Snapshot of the target's handle at the time. */
+    targetUsername: text("target_username").notNull(),
+    /** "grant" | "revoke". */
+    action: text("action").notNull(),
+    /** When a grant ends. Null on a grant means lifetime; null on a revoke is meaningless. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    /** Optional free-text reason, capped at 300 characters. */
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    createdIdx: index("premium_grants_created_idx").on(table.createdAt.desc()),
+    targetIdx: index("premium_grants_target_idx").on(table.targetId, table.createdAt.desc()),
+  })
+);
+
 export const platformGrants = pgTable(
   "platform_grants",
   {

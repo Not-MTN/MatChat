@@ -128,6 +128,10 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   auditable grant trail, an owner-only panel, an env-var bootstrap for the first
   owner, and a public **official tick** worn by the owner alone
   ([`docs/ADMIN_ROLES.md`](docs/ADMIN_ROLES.md))
+- **MatChat Premium profiles**: a staff-granted profile look (banner image,
+  two-colour theme, avatar decorations, and a premium badge). No payments yet;
+  admins and owners grant it from the Staff panel, every change is audited
+  ([`docs/PREMIUM_PROFILES.md`](docs/PREMIUM_PROFILES.md))
 - **Music**: an **admin-curated catalog** — platform admins upload songs with
   required name/artist/album/cover metadata, build playlists, and the **AI**
   (any OpenAI-compatible key, or a labelled offline fallback) generates mood

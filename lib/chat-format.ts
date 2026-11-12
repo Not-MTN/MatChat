@@ -97,6 +97,13 @@ export interface ProfileSummary {
   avatarDecoration?: AvatarDecorationId | string | null;
   /** Public Discord-style profile badges earned or enabled on this account. */
   badges?: ProfileBadgeId[];
+  /**
+   * MatChat Premium is live for this account, as the database judges it. False for a
+   * lapsed account, and then the premium-gated fields above read as null.
+   */
+  isPremium?: boolean;
+  /** Self only: when the premium grant ends. Null with `isPremium` means lifetime. */
+  premiumExpiresAt?: string | null;
   /** Live Music / Game activities visible to the viewer. */
   activities?: ProfileActivity[];
   /** Private note written by the signed-in viewer about this user (never public). */

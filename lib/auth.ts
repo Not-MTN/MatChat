@@ -3,11 +3,14 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { passkey, getAuthenticatorName } from "@better-auth/passkey";
 import type { GenericEndpointContext } from "@better-auth/core";
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { accountIsActive } from "@/lib/moderation";
-import { users, sessions, accounts, verifications, passkeys } from "@/db/schema";
+import { users, sessions, accounts, verifications, passkeys, recoveryBotLinks } from "@/db/schema";
 import { authSecret, isBuildPhase } from "@/lib/secrets";
-import { sendEmail } from "@/lib/email";
+import { publicBaseUrl, sendEmail } from "@/lib/email";
+import { currentBotPasswordResetDelivery } from "@/lib/password-reset-delivery";
+import { isRecoveryBotProvider, sendRecoveryBotMessage } from "@/lib/recovery-bots";
 import {
   RESET_LINK_VALIDITY_MINUTES,
   VERIFICATION_LINK_VALIDITY_HOURS,
@@ -60,38 +63,12 @@ import { ownOrigins } from "@/lib/request-origin";
 const BETTER_AUTH_SECRET = authSecret();
 
 /**
- * Link the user's browser is sent to, on THIS app's origin.
- *
- * Better Auth builds its own `${baseURL}/verify-email?token=…` style URLs,
- * which point at its API rather than a page. Ours point at pages that can
- * show a real result state ("verified", "this link expired"), and the page then
- * calls the API. Same token, same signature — the difference is only what the
- * human sees, and it keeps the API free of HTML responses.
+ * Build the human-facing action page on the same canonical origin that
+ * Better Auth uses for API routing and that email templates allow-list.
  */
 function appUrl(path: string, params: Record<string, string>): string {
-  const origin = publicOrigin();
   const qs = new URLSearchParams(params).toString();
-  return `${origin}${path}${qs ? `?${qs}` : ""}`;
-}
-
-/** Same origin resolution as getBaseURL(), reduced to scheme+host. */
-function publicOrigin(): string {
-  const candidates = [
-    process.env.NEXT_PUBLIC_SITE_URL,
-    process.env.BETTER_AUTH_URL,
-    process.env.NEXT_PUBLIC_BETTER_AUTH_URL,
-    process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`,
-    process.env.VERCEL_URL && `https://${process.env.VERCEL_URL}`,
-  ];
-  for (const raw of candidates) {
-    if (!raw) continue;
-    try {
-      return new URL(raw).origin;
-    } catch {
-      // Not a URL (e.g. a bare host); try the next candidate.
-    }
-  }
-  return "http://localhost:3000";
+  return `${publicBaseUrl()}${path}${qs ? `?${qs}` : ""}`;
 }
 
 // Compute base URL safely for Better Auth (critical for Vercel + cookies + trusted origins)
@@ -158,6 +135,32 @@ const baseURL = getBaseURL();
  * beyond the requests currently in flight.
  */
 const resetSendResults = new Map<string, { ok: boolean; provider: string | null }>();
+
+/**
+ * Verification resend outcome, read by /api/me/email-verification after its
+ * Better Auth call. Better Auth intentionally swallows callback errors, so a
+ * 200 from send-verification-email alone does not prove the provider accepted
+ * the message.
+ */
+const verificationSendResults = new Map<string, { ok: boolean; provider: string | null }>();
+const MAX_VERIFICATION_SEND_RESULTS = 512;
+
+export function takeVerificationSendResult(userId: string): { ok: boolean; provider: string | null } | undefined {
+  const entry = verificationSendResults.get(userId);
+  verificationSendResults.delete(userId);
+  return entry;
+}
+
+function rememberVerificationSendResult(userId: string, result: { ok: boolean; provider: string | null }): void {
+  // Sign-up also sends verification email, but does not need to read this
+  // result synchronously. Bound the process-local bookkeeping so abandoned
+  // sign-ups cannot leave an unbounded map in a warm serverless instance.
+  if (verificationSendResults.size >= MAX_VERIFICATION_SEND_RESULTS) {
+    const oldest = verificationSendResults.keys().next().value;
+    if (oldest) verificationSendResults.delete(oldest);
+  }
+  verificationSendResults.set(userId, result);
+}
 
 /** Read-and-remove the outcome stamped for this user, if any. */
 export function takeResetSendResult(userId: string): { ok: boolean; provider: string | null } | undefined {
@@ -292,6 +295,23 @@ export const auth = betterAuth({
      * email that carried it.
      */
     async sendResetPassword({ user, token }) {
+      const botDestination = currentBotPasswordResetDelivery();
+      if (botDestination?.userId === user.id) {
+        const ok = await sendRecoveryBotMessage(
+          botDestination.provider,
+          botDestination.chatId,
+          `MatChat password reset code: ${token}\n\nEnter this code at ${publicBaseUrl()}/reset-password. It expires in ${RESET_LINK_VALIDITY_MINUTES} minutes and works once. If you did not request this, ignore this message.`
+        );
+        if (!ok) {
+          logger.error("password-reset code could not be delivered to the linked recovery bot", undefined, {
+            code: "bot_reset_undeliverable",
+            provider: botDestination.provider,
+          });
+        }
+        resetSendResults.set(user.id, { ok, provider: botDestination.provider });
+        return;
+      }
+
       const link = appUrl("/reset-password", { token });
       // `displayName` is one of our additionalFields, which Better Auth's
       // callback signature does not model — read it defensively.
@@ -319,6 +339,19 @@ export const auth = betterAuth({
     async onPasswordReset({ user }) {
       const body = passwordChangedEmail({ name: user.name ?? null });
       await sendEmail({ to: user.email, ...body });
+      const links = await db
+        .select({ provider: recoveryBotLinks.provider, chatId: recoveryBotLinks.chatId })
+        .from(recoveryBotLinks)
+        .where(eq(recoveryBotLinks.userId, user.id));
+      await Promise.all(links.map(async (link) => {
+        if (isRecoveryBotProvider(link.provider)) {
+          await sendRecoveryBotMessage(
+            link.provider,
+            link.chatId,
+            "Your MatChat password was changed. If you did not do this, use another recovery method immediately and unlink this bot from MatChat Security settings."
+          );
+        }
+      }));
     },
   },
 
@@ -352,6 +385,7 @@ export const auth = betterAuth({
         ? emailChangeVerificationEmail({ url: link, newEmail, name: user.name ?? null })
         : verificationEmail({ url: link, name: user.name ?? null });
       const result = await sendEmail({ to: user.email, ...body });
+      rememberVerificationSendResult(user.id, { ok: result.ok, provider: result.provider });
       if (!result.ok) {
         logger.error(
                   "verification email could not be delivered; users can request another from the app",

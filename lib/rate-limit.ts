@@ -102,8 +102,10 @@ export const LIMITS = {
    * inboxes with verification links.
    */
   emailChange: { windowSeconds: 60 * 60, max: 5 },
-  /** Security operations: session revocation, two-step enable/disable/verify. */
+  /** Security operations: session revocation, two-step enable/disable/verify, bot link management. */
   securityOp: { windowSeconds: 10 * 60, max: 30 },
+  /** Authenticated bot webhook updates; shared per provider to bound inbound work. */
+  recoveryBotWebhook: { windowSeconds: 60, max: 600 },
   /** Account deletion attempts (each one re-checks a password). */
   accountDelete: { windowSeconds: 60 * 60, max: 5 },
   /** Messages sent by one user. Well above human typing speed, below scripting. */

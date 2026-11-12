@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   requestPasswordReset,
+  requestBotPasswordReset,
   resetPasswordWithToken,
   verifyEmailToken,
   type AuthFlowResult,
@@ -106,6 +107,7 @@ function useFlow() {
 
 export function ForgotPasswordForm() {
   const [email, setEmail] = useState("");
+  const [method, setMethod] = useState<"email" | "telegram" | "bale">("email");
   const { phase, message, setPhase, setMessage, run } = useFlow();
 
   const onSubmit = async (e: React.FormEvent) => {
@@ -114,7 +116,11 @@ export function ForgotPasswordForm() {
     // `redirectTo` is relative-on-purpose: Better Auth echoes it back as the
     // link target, and an absolute attacker-supplied one would be an open
     // redirect for a token that changes passwords.
-    const result = await run(() => requestPasswordReset(email.trim(), "/reset-password"));
+    const result = await run(() =>
+      method === "email"
+        ? requestPasswordReset(email.trim(), "/reset-password")
+        : requestBotPasswordReset(email.trim(), method)
+    );
     if (result?.ok) {
       setPhase("sent");
       setMessage(
@@ -143,7 +149,24 @@ export function ForgotPasswordForm() {
         />
       </label>
 
-      <SubmitButton phase={phase} label="Send reset link" busy="Sending…" />
+      <label className="block">
+        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Recovery method"} /></span>
+        <select
+          value={method}
+          onChange={(e) => setMethod(e.target.value as "email" | "telegram" | "bale")}
+          className="mc-input"
+        >
+          <option value="email">Email</option>
+          <option value="telegram">Telegram bot</option>
+          <option value="bale">Bale bot</option>
+        </select>
+      </label>
+
+      <SubmitButton
+        phase={phase}
+        label={method === "email" ? "Send reset link" : "Send reset code"}
+        busy="Sending…"
+      />
 
       <p className="pt-1 text-center text-sm text-mist">
         <PersianText text={"Remembered it?"} />{" "}
@@ -199,25 +222,27 @@ export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
     }
   };
 
-  if (!token) {
-    return (
-      <div className="mt-6 space-y-4" data-flow="reset-password-invalid">
-        <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
-          <PersianText text={"This reset link is not valid — it has already been used, or it expired. Request a new one."} />
-        </div>
-        <Link
-          href="/forgot-password"
-          className="block w-full rounded-xl bg-panel-2 py-3 text-center text-[15px] font-semibold text-accent"
-        >
-          <PersianText text={"Request a new link"} />
-        </Link>
-      </div>
-    );
-  }
 
   return (
     <form method="post" onSubmit={onSubmit} className="mt-6 space-y-4" data-flow="reset-password">
       <FormMessage phase={phase} message={message} />
+
+      {(!token || phase === "failed") && (
+        <label className="block">
+          <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Reset code"} /></span>
+          <input
+            type="text"
+            value={token}
+            onChange={(e) => setToken(e.target.value.trim().slice(0, 64))}
+            required
+            autoComplete="one-time-code"
+            autoCapitalize="none"
+            spellCheck={false}
+            className="mc-input font-mono"
+            placeholder="Paste the code from your email or recovery bot"
+          />
+        </label>
+      )}
 
       <label className="block">
         <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"New password"} /></span>

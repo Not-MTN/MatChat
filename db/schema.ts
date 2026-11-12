@@ -972,6 +972,46 @@ export const twoStepRecoveryCodes = pgTable(
 );
 
 /**
+ * A previously verified Bale or Telegram DM destination for account recovery.
+ * The bot platform's opaque chat/user identifiers are scoped by provider and
+ * never treated as an app username or login credential.
+ */
+export const recoveryBotLinks = pgTable(
+  "recovery_bot_links",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    chatId: text("chat_id").notNull(),
+    providerUserId: text("provider_user_id").notNull(),
+    username: text("username"),
+    linkedAt: timestamp("linked_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    userProviderIdx: uniqueIndex("recovery_bot_links_user_provider_idx").on(table.userId, table.provider),
+    providerChatIdx: uniqueIndex("recovery_bot_links_provider_chat_idx").on(table.provider, table.chatId),
+  })
+);
+
+/** Short-lived, single-use pairing challenges; only a keyed digest is stored. */
+export const recoveryBotLinkChallenges = pgTable(
+  "recovery_bot_link_challenges",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    codeHash: text("code_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    codeHashIdx: uniqueIndex("recovery_bot_link_challenges_code_hash_idx").on(table.codeHash),
+    expiryIdx: index("recovery_bot_link_challenges_expiry_idx").on(table.expiresAt),
+  })
+);
+
+/**
  * A poll attached to one message.
  *
  * The question and its options live here rather than in `messages.metadata`

@@ -130,6 +130,29 @@ export async function requestPasswordReset(email: string, redirectTo: string): P
   }
 }
 
+/** Request a password-reset token through a previously linked recovery bot. */
+export async function requestBotPasswordReset(
+  email: string,
+  provider: "telegram" | "bale"
+): Promise<AuthFlowResult> {
+  try {
+    const response = await fetch("/api/auth/request-bot-password-reset", {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, provider }),
+    });
+    const data = (await response.json().catch(() => ({}))) as { message?: string; error?: string };
+    if (!response.ok) {
+      return { ok: false, error: data.error || "Could not request a reset code. Try another recovery method." };
+    }
+    return { ok: true, message: data.message };
+  } catch {
+    return { ok: false, error: "Network problem — check your connection and try again." };
+  }
+}
+
 /**
  * Map one forgot-password failure onto a visible error.
  *

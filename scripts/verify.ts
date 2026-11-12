@@ -8948,7 +8948,16 @@ async function main() {
   {
     // Templates are the only place a token leaves the process, so the guard on
     // the link inside them is checked here rather than trusted.
-    const savedBaseUrl = process.env.BETTER_AUTH_URL;
+    const emailUrlKeys = [
+      "BETTER_AUTH_URL",
+      "NEXT_PUBLIC_BETTER_AUTH_URL",
+      "NEXT_PUBLIC_SITE_URL",
+      "VERCEL_PROJECT_PRODUCTION_URL",
+      "VERCEL_BRANCH_URL",
+      "VERCEL_URL",
+    ] as const;
+    const savedEmailUrls = Object.fromEntries(emailUrlKeys.map((key) => [key, process.env[key]]));
+    for (const key of emailUrlKeys) delete process.env[key];
     (process.env as Record<string, string | undefined>).BETTER_AUTH_URL = "https://matchat.app";
     const {
       verificationEmail,
@@ -8956,7 +8965,24 @@ async function main() {
       passwordChangedEmail,
       RESET_LINK_VALIDITY_MINUTES,
     } = await import("@/lib/email-templates");
+    const { publicBaseUrl } = await import("@/lib/email");
     try {
+      process.env.NEXT_PUBLIC_SITE_URL = "https://stale-site.example";
+      check(
+        publicBaseUrl() === "https://matchat.app",
+        "the canonical Better Auth URL wins over a stale secondary site URL"
+      );
+
+      delete process.env.BETTER_AUTH_URL;
+      process.env.NEXT_PUBLIC_BETTER_AUTH_URL = "links.matchat.example";
+      process.env.VERCEL_URL = "deployment-123.vercel.app";
+      const fallbackUrl = `${publicBaseUrl()}/reset-password?token=FALLBACK123`;
+      const fallbackMail = passwordResetEmail({ url: fallbackUrl, name: null });
+      check(
+        fallbackUrl.startsWith("https://links.matchat.example/") && fallbackMail.html.includes("FALLBACK123"),
+        "the public Better Auth fallback keeps reset links on the same origin and in the email"
+      );
+      process.env.BETTER_AUTH_URL = "https://matchat.app";
       const good = passwordResetEmail({ url: "https://matchat.app/reset-password?token=TOK123", name: "Ada" });
       check(good.html.includes("TOK123"), "the reset link is present in the HTML part");
       check(good.text.includes("https://matchat.app/reset-password"), "…and in the plain-text part");
@@ -9002,8 +9028,11 @@ async function main() {
       );
       check(!/token|password(?!:)/i.test(notice.text.replace(/password/gi, "")), "…and carries no credential");
     } finally {
-      if (savedBaseUrl) process.env.BETTER_AUTH_URL = savedBaseUrl;
-      else delete process.env.BETTER_AUTH_URL;
+      for (const key of emailUrlKeys) {
+        const value = savedEmailUrls[key];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   }
 

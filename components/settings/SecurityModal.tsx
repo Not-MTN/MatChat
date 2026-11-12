@@ -18,6 +18,7 @@ import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/validation";
 import type { ActiveSession } from "@/lib/chat-format";
 import { Modal } from "@/components/ui/Modal";
 import { SecretKeyBackupSection } from "./SecretKeyBackupSection";
+import { RecoveryBotsSection } from "./RecoveryBotsSection";
 import { ModerationSection } from "./ModerationSection";
 import { useRecoveryCodes, useRegenerateRecoveryCodes } from "@/lib/chat-queries";
 
@@ -47,6 +48,7 @@ export function SecurityModal({ open, onClose }: { open: boolean; onClose: () =>
         <div className="flex-1 overflow-y-auto p-4">
           <ChangePasswordSection />
           <PasskeysSection />
+          <RecoveryBotsSection />
           <RecoveryCodesSection />
           <SecretKeyBackupSection />
           <ActiveSessionsSection />

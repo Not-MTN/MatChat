@@ -4989,7 +4989,13 @@ async function main() {
       /flushDueScheduled\(db\)/.test(eventsSrc) && /SCHEDULED_FLUSH_TICK_MS/.test(eventsSrc),
       "an open realtime stream flushes the queue on its own tick — the trigger a scheduler-less Vercel deployment has"
     );
-    const instrumentationSrc = readFileSync(join(process.cwd(), "instrumentation.ts"), "utf8");
+    const instrumentationEntry = readFileSync(join(process.cwd(), "instrumentation.ts"), "utf8");
+    const instrumentationSrc = readFileSync(join(process.cwd(), "lib/instrumentation-node.ts"), "utf8");
+    check(
+      /if \(process\.env\.NEXT_RUNTIME === "nodejs"\)\s*\{\s*const \{ registerNodeInstrumentation \} = await import\("@\/lib\/instrumentation-node"\)/.test(instrumentationEntry) &&
+        !/^import\s/m.test(instrumentationEntry),
+      "Node-only boot dependencies are imported inside the Node runtime guard, not into Edge instrumentation"
+    );
     check(
       /function startScheduledLoop\(/.test(instrumentationSrc) &&
         /MATCHAT_SCHEDULED_LOOP/.test(instrumentationSrc),
@@ -12491,7 +12497,7 @@ async function main() {
     // The in-process loop is the documented fallback for hosts with no scheduler,
     // and it must stay refused on Vercel — otherwise the honest answer to "who
     // runs this on Hobby?" becomes "something that is frozen between requests".
-    const instr = readAt("instrumentation.ts");
+    const instr = readAt("lib/instrumentation-node.ts");
     check(
       /if \(process\.env\.VERCEL\)[\s\S]{0,400}jobs_loop_refused/.test(instr),
       "the in-process job loop still refuses to run on Vercel",

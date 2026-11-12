@@ -956,7 +956,7 @@ export const EXTRA_FA: Record<string, string> = {
   "Share to 24h Story": "انتشار در استوری ۲۴ ساعته",
   "All": "همه",
   "Unread": "خوانده‌نشده",
-  "DMs": "گفت‌وگوها",
+  "DMs": "پیام‌های شخصی",
   "Groups": "گروه‌ها",
   "Blend": "ترکیب سلیقه",
   "Friend Music Blend": "ترکیب موسیقی با دوستان",

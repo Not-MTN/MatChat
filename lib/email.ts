@@ -82,12 +82,35 @@ export function emailReplyTo(): string | null {
 
 /** `https://host` used to build links inside emails. */
 export function publicBaseUrl(): string {
-  const explicit = (process.env.NEXT_PUBLIC_SITE_URL || process.env.BETTER_AUTH_URL || "").trim();
-  if (explicit) return explicit.replace(/\/+$/, "");
-  const prod = (process.env.VERCEL_PROJECT_PRODUCTION_URL || "").trim();
-  if (prod) return `https://${prod.replace(/^https?:\/\//, "")}`;
-  const url = (process.env.VERCEL_URL || "").trim();
-  if (url) return `https://${url.replace(/^https?:\/\//, "")}`;
+  // Keep this in the same order as Better Auth's baseURL resolver in
+  // lib/auth.ts. If the mail template validates a generated action URL against
+  // a different environment-variable winner, it silently strips the link from
+  // the email — users then get a message with no usable verification/reset
+  // link even though the provider reported success.
+  const candidates = [
+    process.env.BETTER_AUTH_URL,
+    process.env.NEXT_PUBLIC_BETTER_AUTH_URL,
+    process.env.NEXT_PUBLIC_SITE_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_URL,
+  ];
+
+  for (const raw of candidates) {
+    if (!raw) continue;
+    let value = raw.trim().replace(/&amp;/g, "&");
+    if (!value) continue;
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1).trim();
+    }
+    if (!/^https?:\/\//i.test(value)) value = `https://${value}`;
+    try {
+      return new URL(value).origin;
+    } catch {
+      // Ignore malformed entries and continue to the next Vercel/environment
+      // fallback, just as the Better Auth base URL resolver does.
+    }
+  }
   return "http://localhost:3000";
 }
 

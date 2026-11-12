@@ -55,7 +55,9 @@ export function classifyAuthAction(req: Request): AuthAction {
   const path = new URL(req.url).pathname;
   if (path.endsWith("/sign-in/email")) return { kind: "sign-in" };
   if (path.endsWith("/sign-up/email")) return { kind: "sign-up" };
-  if (path.endsWith("/request-password-reset")) return { kind: "password-reset-request" };
+  if (path.endsWith("/request-password-reset") || path.endsWith("/request-bot-password-reset")) {
+    return { kind: "password-reset-request" };
+  }
   // `/reset-password/:token` is Better Auth's GET redirect handler; the POST is
   // the one that consumes a token, and that is what needs metering.
   if (path.endsWith("/reset-password") && req.method === "POST") {

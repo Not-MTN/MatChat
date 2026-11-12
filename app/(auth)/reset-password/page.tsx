@@ -38,7 +38,7 @@ async function ResetPasswordGate({
       <p className="mt-0.5 text-sm text-mist">
         {safe
           ? "Pick something you have not used here before. Setting it signs every other device out."
-          : "This link is not valid."}
+          : "Paste the reset code from your email or a linked recovery bot."}
       </p>
       <ResetPasswordForm initialToken={safe} />
     </AuthShell>

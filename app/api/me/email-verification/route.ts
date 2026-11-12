@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { users } from "@/db/schema";
 import { notFound, requireUnlockedUser } from "@/lib/api";
-import { auth } from "@/lib/auth";
+import { auth, takeVerificationSendResult } from "@/lib/auth";
 import { emailConfigured } from "@/lib/email";
 import { consume } from "@/lib/rate-limit";
 import { accountKey } from "@/lib/auth-rate-limit";
@@ -124,13 +124,25 @@ export async function POST(req: NextRequest) {
 
   // Better Auth validates the address against the session and rejects a mismatch
   // (EMAIL_MISMATCH), so this call cannot be redirected at another account.
-  const result = await auth.api.sendVerificationEmail({
-    body: { email: row.email, callbackURL: "/" },
-    headers: req.headers,
-  });
+  let result: unknown;
+  try {
+    result = await auth.api.sendVerificationEmail({
+      body: { email: row.email, callbackURL: "/" },
+      headers: req.headers,
+    });
+  } catch {
+    // No token or provider detail is returned to the browser; the server log
+    // from lib/email.ts has the operator-facing diagnosis.
+    takeVerificationSendResult(user.id);
+    return NextResponse.json({ error: "The verification email could not be sent. Please try again shortly." }, { status: 502 });
+  }
 
-  if ((result as { status?: boolean } | null)?.status === false) {
-    return NextResponse.json({ error: "The mail provider did not accept the message." }, { status: 502 });
+  const delivery = takeVerificationSendResult(user.id);
+  if ((result as { status?: boolean } | null)?.status !== true || !delivery?.ok) {
+    return NextResponse.json(
+      { error: "The verification email could not be sent. Please try again shortly." },
+      { status: 502 }
+    );
   }
   return NextResponse.json({ ok: true, message: "Verification email sent." });
 }

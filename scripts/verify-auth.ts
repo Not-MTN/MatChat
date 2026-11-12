@@ -161,6 +161,10 @@ async function main() {
   // deployed app (see call() below) — this is where the reset-request checks
   // must land.
   const { POST: resetRequestPost } = await import("../app/api/auth/request-password-reset/route");
+  const { POST: verificationResendPost } = await import("../app/api/me/email-verification/route");
+  const { GET: recoveryBotsGet, POST: recoveryBotsPost, DELETE: recoveryBotsDelete } = await import("../app/api/security/recovery-bots/route");
+  const { POST: recoveryBotWebhookPost } = await import("../app/api/bots/[provider]/webhook/route");
+  const { POST: botPasswordResetPost } = await import("../app/api/auth/request-bot-password-reset/route");
 
   const cookieJar = new Map<string, string>();
 
@@ -277,6 +281,40 @@ async function main() {
     expect(token, "no token to test against");
     expect(!signupLog.includes(token!), "the verification token was printed to the console");
     expect(!signupLog.includes(process.env.BETTER_AUTH_SECRET!), "the signing secret was printed");
+  });
+
+  await check("signed-in verification resend reports a delivered message", async () => {
+    const before = mails().filter((m) => m.to === EMAIL).length;
+    const cookie = [...cookieJar].map(([key, value]) => `${key}=${value}`).join("; ");
+    const response = await verificationResendPost(
+      new globalThis.Request(`${ORIGIN}/api/me/email-verification`, {
+        method: "POST",
+        headers: { origin: ORIGIN, host: "localhost:3000", cookie },
+      }) as never
+    );
+    const body = await response.json() as { ok?: boolean };
+    expectEqual(response.status, 200, `resend response: ${JSON.stringify(body)}`);
+    expectEqual(body.ok, true, "resend confirmation");
+    expectEqual(mails().filter((m) => m.to === EMAIL).length, before + 1, "verification resend count");
+  });
+  await check("verification resend does not claim success when the mail write fails", async () => {
+    const previousOutbox = process.env.EMAIL_OUTBOX_DIR;
+    process.env.EMAIL_OUTBOX_DIR = "/dev/null/impossible/outbox";
+    try {
+      const cookie = [...cookieJar].map(([key, value]) => `${key}=${value}`).join("; ");
+      const response = await verificationResendPost(
+        new globalThis.Request(`${ORIGIN}/api/me/email-verification`, {
+          method: "POST",
+          headers: { origin: ORIGIN, host: "localhost:3000", cookie },
+        }) as never
+      );
+      expectEqual(response.status, 502, "delivery failure response status");
+      const body = await response.json() as { ok?: boolean; error?: string };
+      expect(!body.ok && !!body.error, "delivery failure must be visible to the user");
+    } finally {
+      if (previousOutbox === undefined) delete process.env.EMAIL_OUTBOX_DIR;
+      else process.env.EMAIL_OUTBOX_DIR = previousOutbox;
+    }
   });
 
   /* ─────────────────────── verify the address ──────────────────────── */
@@ -697,6 +735,120 @@ async function main() {
   await check("the reset mail does not contain the current password", () => {
     const mail = mails().find((m) => /reset/i.test(m.subject))!;
     expect(!mail.body.includes(OLD_PASSWORD) && !mail.body.includes(NEW_PASSWORD), "password in mail body");
+  });
+
+  section("linked recovery bot");
+  await check("a linked Telegram bot can deliver and redeem a reset code", async () => {
+    const botEmail = "bot-recovery-user@matchat.local";
+    const botPassword = "bot user's original password 1";
+    const newBotPassword = "bot user's recovered password 2";
+    const savedEnv = {
+      token: process.env.TELEGRAM_BOT_TOKEN,
+      username: process.env.TELEGRAM_BOT_USERNAME,
+      secret: process.env.TELEGRAM_WEBHOOK_SECRET,
+    };
+    process.env.TELEGRAM_BOT_TOKEN = "test-bot-token-not-a-real-secret";
+    process.env.TELEGRAM_BOT_USERNAME = "matchat_test_bot";
+    process.env.TELEGRAM_WEBHOOK_SECRET = "test-webhook-secret-0123456789abcdef";
+    const realFetch = globalThis.fetch;
+    const botMessages: string[] = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+      if (payload.text) botMessages.push(payload.text);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: botMessages.length } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const signup = await call("/sign-up/email", {
+        body: { email: botEmail, password: botPassword, name: "Bot Recovery", username: "botrecoveryuser" },
+        ip: "203.0.113.81",
+      });
+      expectEqual(signup.status, 200, `bot-test signup: ${JSON.stringify(signup.json)}`);
+      const cookie = [...cookieJar].map(([key, value]) => `${key}=${value}`).join("; ");
+      const pairingResponse = await recoveryBotsPost(new globalThis.Request(`${ORIGIN}/api/security/recovery-bots`, {
+        method: "POST",
+        headers: { origin: ORIGIN, host: "localhost:3000", cookie, "content-type": "application/json" },
+        body: JSON.stringify({ provider: "telegram" }),
+      }) as never);
+      const pairing = await pairingResponse.json() as { link?: string };
+      expectEqual(pairingResponse.status, 200, `pairing failed: ${JSON.stringify(pairing)}`);
+      expect(pairing.link?.startsWith("https://t.me/matchat_test_bot?start="), "pairing link is not a Telegram deep link");
+      const code = new URL(pairing.link!).searchParams.get("start")!;
+
+      const update = {
+        update_id: 1,
+        message: {
+          text: `/start ${code}`,
+          chat: { id: 123456, type: "private" },
+          from: { id: 123456, username: "botrecoveryuser" },
+        },
+      };
+      const badWebhook = await recoveryBotWebhookPost(new globalThis.Request(`${ORIGIN}/api/bots/telegram/webhook`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": "wrong" },
+        body: JSON.stringify(update),
+      }) as never, { params: Promise.resolve({ provider: "telegram" }) });
+      expectEqual(badWebhook.status, 401, "bad webhook secret was accepted");
+
+      const webhook = await recoveryBotWebhookPost(new globalThis.Request(`${ORIGIN}/api/bots/telegram/webhook`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": process.env.TELEGRAM_WEBHOOK_SECRET! },
+        body: JSON.stringify(update),
+      }) as never, { params: Promise.resolve({ provider: "telegram" }) });
+      expectEqual(webhook.status, 200, "valid Telegram update was not accepted");
+      expect(botMessages.some((text) => /recovery is now linked/i.test(text)), "bot did not confirm pairing");
+
+      cookieJar.clear();
+      const reset = await botPasswordResetPost(new globalThis.Request(`${ORIGIN}/api/auth/request-bot-password-reset`, {
+        method: "POST",
+        headers: { origin: ORIGIN, host: "localhost:3000", "content-type": "application/json", "x-forwarded-for": "203.0.113.82" },
+        body: JSON.stringify({ email: botEmail, provider: "telegram" }),
+      }) as never);
+      expectEqual(reset.status, 200, "bot password-reset request failed");
+      const delivered = botMessages.find((text) => /password reset code:/i.test(text));
+      expect(delivered, "the recovery bot did not receive a reset code");
+      const resetToken = /password reset code:\s*([A-Za-z0-9_-]+)/i.exec(delivered!)?.[1];
+      expect(resetToken, "reset code was not parseable");
+      const redeemed = await call("/reset-password", {
+        body: { token: resetToken, newPassword: newBotPassword },
+        ip: "203.0.113.82",
+        cookies: false,
+      });
+      expectEqual(redeemed.status, 200, `bot reset token refused: ${JSON.stringify(redeemed.json)}`);
+      expect(botMessages.some((text) => /password was changed/i.test(text)), "linked bot did not receive the password-change alert");
+
+      const signedIn = await call("/sign-in/email", {
+        body: { email: botEmail, password: newBotPassword },
+        ip: "203.0.113.83",
+        cookies: false,
+      });
+      expectEqual(signedIn.status, 200, "the new bot-recovered password did not sign in");
+      const botCookie = [...cookieJar].map(([key, value]) => `${key}=${value}`).join("; ");
+      const unlink = await recoveryBotsDelete(new globalThis.Request(`${ORIGIN}/api/security/recovery-bots`, {
+        method: "DELETE",
+        headers: { origin: ORIGIN, host: "localhost:3000", cookie: botCookie, "content-type": "application/json" },
+        body: JSON.stringify({ provider: "telegram" }),
+      }) as never);
+      expectEqual(unlink.status, 200, "recovery bot could not be unlinked");
+      const remaining = await recoveryBotsGet(new globalThis.Request(`${ORIGIN}/api/security/recovery-bots`, {
+        method: "GET",
+        headers: { origin: ORIGIN, host: "localhost:3000", cookie: botCookie },
+      }) as never);
+      const status = await remaining.json() as { providers?: { provider: string; linked: boolean }[] };
+      expect(!status.providers?.find((entry) => entry.provider === "telegram")?.linked, "unlinked bot is still shown as linked");
+    } finally {
+      globalThis.fetch = realFetch;
+      if (savedEnv.token === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+      else process.env.TELEGRAM_BOT_TOKEN = savedEnv.token;
+      if (savedEnv.username === undefined) delete process.env.TELEGRAM_BOT_USERNAME;
+      else process.env.TELEGRAM_BOT_USERNAME = savedEnv.username;
+      if (savedEnv.secret === undefined) delete process.env.TELEGRAM_WEBHOOK_SECRET;
+      else process.env.TELEGRAM_WEBHOOK_SECRET = savedEnv.secret;
+      cookieJar.clear();
+    }
   });
 
   /* ───────────────────────────── report ────────────────────────────── */

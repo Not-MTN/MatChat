@@ -36,6 +36,14 @@ const PUBLIC_ALLOWLIST = new Map<string, string>([
     "auth/request-password-reset/route.ts",
     "Forgot-password submit: pre-session by definition (no one is signed in to reset). Rate limited per address+IP in the handler itself.",
   ],
+  [
+    "auth/request-bot-password-reset/route.ts",
+    "Forgot-password submit through a linked bot is pre-session by design; response is neutral and requests are rate limited per address+IP.",
+  ],
+  [
+    "bots/[provider]/webhook/route.ts",
+    "Provider callback has no browser session; every update must pass the provider-specific timing-safe webhook secret and a shared per-provider rate limit.",
+  ],
   ["health/route.ts", "Liveness probe; returns no user data."],
   [
     "session/expire/route.ts",

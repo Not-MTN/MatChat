@@ -127,10 +127,29 @@ export {
 } from "@/lib/privacy-queries";
 export type { BlockRelation, InteractOutcome, PrivacyWhoScope } from "@/lib/privacy-queries";
 
+import {
+  hasCustomProfileStyle,
+  loadDiscordProfileExtras,
+  resolveActiveCustomStatus,
+  resolveEffectivePresence,
+} from "@/lib/discord-profile-queries";
+import { normalizePresenceMode } from "@/lib/discord-profile";
+
 // Profile "identity" fields shared by the self + others' profile readers so the
 // selects stay consistent in one place.
 const profileIdentitySelect = {
   status: users.status,
+  statusEmoji: users.statusEmoji,
+  statusExpiresAt: users.statusExpiresAt,
+  presenceStatus: users.presenceStatus,
+  bannerImage: users.bannerImage,
+  bannerColor: users.bannerColor,
+  themePrimary: users.themePrimary,
+  themeAccent: users.themeAccent,
+  avatarDecoration: users.avatarDecoration,
+  anthemTrack: users.anthemTrack,
+  pinnedPlaylistId: users.pinnedPlaylistId,
+  activeListening: users.activeListening,
   pronouns: users.pronouns,
   location: users.location,
   website: users.website,
@@ -241,6 +260,11 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         displayName: users.displayName,
         image: users.image,
         bio: users.bio,
+        status: users.status,
+        statusEmoji: users.statusEmoji,
+        statusExpiresAt: users.statusExpiresAt,
+        presenceStatus: users.presenceStatus,
+        avatarDecoration: users.avatarDecoration,
         isOnline: users.isOnline,
         lastSeen: users.lastSeen,
         privacySettings: users.privacySettings,
@@ -253,16 +277,30 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
 
     for (const p of peerRows) {
       // The viewer shares a chat with this peer, so they count as a contact.
-      // Only a "nobody" policy therefore hides activity here.
-      const revealed = revealActivity(parsePrivacySettings(p.privacySettings).lastSeen, true);
+      // Only a "nobody" policy (or Invisible mode) therefore hides activity here.
+      const privacy = parsePrivacySettings(p.privacySettings);
+      const revealed =
+        revealActivity(privacy.lastSeen, true) &&
+        normalizePresenceMode(p.presenceStatus) !== "invisible";
+      const eff = resolveEffectivePresence({
+        presenceStatus: p.presenceStatus,
+        lastSeen: p.lastSeen,
+        revealed,
+      });
+      const activeStatus = resolveActiveCustomStatus(p);
+      const showPhoto = fieldVisible(privacy, "photo", { isSelf: false, isContact: true });
       peers.set(p.chatId, {
         id: p.id,
         username: p.username,
         name: p.name,
         displayName: p.displayName,
-        image: p.image,
+        image: showPhoto ? p.image : null,
         bio: p.bio,
-        isOnline: revealed ? isPresenceOnline(p.lastSeen) : false,
+        isOnline: eff.isOnline,
+        presence: eff.presence,
+        avatarDecoration: showPhoto ? p.avatarDecoration : null,
+        status: activeStatus.status,
+        statusEmoji: activeStatus.statusEmoji,
         lastSeen: revealed ? p.lastSeen?.toISOString() ?? null : null,
       });
     }
@@ -791,9 +829,12 @@ export async function getUserProfileForViewer(
     : await getBlockRelation(db, viewerId, userId);
 
   const contact = isSelf || (blockedBy ? false : await areContacts(db, userId, viewerId));
+  const mode = normalizePresenceMode(row.presenceStatus);
   const revealed =
     isSelf ||
-    (!blockedBy && revealActivity(parsePrivacySettings(row.privacySettings).lastSeen, contact));
+    (!blockedBy &&
+      mode !== "invisible" &&
+      revealActivity(parsePrivacySettings(row.privacySettings).lastSeen, contact));
   const sharedChatCount = isSelf ? undefined : await countSharedChats(db, userId, viewerId);
   const privacy = parsePrivacySettings(row.privacySettings);
   // Shared with search, the contact list and forward attribution so one setting
@@ -801,24 +842,64 @@ export async function getUserProfileForViewer(
   const show = (key: string, fallback: PrivacyWhoScope = "everyone") =>
     fieldVisible(privacy, key, { isSelf, isContact: contact, blockedBy }, fallback);
 
+  const showPhoto = show("photo");
+  const personalChannel = await resolvePersonalChannel(db, row.personalChannelId);
+  const effPresence = resolveEffectivePresence({
+    presenceStatus: row.presenceStatus,
+    lastSeen: row.lastSeen,
+    revealed,
+    isSelf,
+  });
+  const activeStatus = blockedBy
+    ? { status: null, statusEmoji: null, statusExpiresAt: null }
+    : resolveActiveCustomStatus(row);
+  const extras = await loadDiscordProfileExtras(db, row.id, viewerId, {
+    isSelf,
+    includeActivities: revealed,
+    blockedBy,
+    hasCustomStyle: hasCustomProfileStyle(row),
+    hasPersonalChannel: Boolean(personalChannel),
+    activeListeningRaw: row.activeListening,
+    anthemTrackRaw: row.anthemTrack,
+    pinnedPlaylistId: row.pinnedPlaylistId,
+  });
+
   return {
     id: row.id,
     username: row.username,
     name: row.name,
     displayName: row.displayName,
-    image: show("photo") ? row.image : null,
+    image: showPhoto ? row.image : null,
+    bannerImage: showPhoto ? row.bannerImage : null,
+    bannerColor: blockedBy ? null : row.bannerColor,
+    themePrimary: blockedBy ? null : row.themePrimary,
+    themeAccent: blockedBy ? null : row.themeAccent,
+    avatarDecoration: showPhoto ? row.avatarDecoration : null,
     bio: show("bio") ? row.bio : null,
-    status: row.status,
-    pronouns: row.pronouns,
-    location: row.location,
-    website: row.website,
+    status: activeStatus.status,
+    statusEmoji: activeStatus.statusEmoji,
+    statusExpiresAt: activeStatus.statusExpiresAt,
+    ...(isSelf ? { presenceStatus: mode } : {}),
+    presence: effPresence.presence,
+    badges: extras.badges,
+    activities: extras.activities,
+    viewerNote: extras.viewerNote,
+    mutualGroupsCount: extras.mutualGroupsCount,
+    mutualContactsCount: extras.mutualContactsCount,
+    anthemTrack: extras.anthemTrack,
+    pinnedPlaylistId: blockedBy ? null : row.pinnedPlaylistId,
+    pinnedPlaylist: extras.pinnedPlaylist,
+    gameStats: blockedBy ? undefined : extras.gameStats,
+    pronouns: blockedBy ? null : row.pronouns,
+    location: blockedBy ? null : row.location,
+    website: blockedBy ? null : row.website,
     phone: show("phone", "contacts") ? row.phone : null,
     firstName: row.firstName,
     lastName: row.lastName,
     birthday: show("birthday", "contacts") ? row.birthday : null,
     personalChannelId: row.personalChannelId,
-    personalChannel: await resolvePersonalChannel(db, row.personalChannelId),
-    isOnline: revealed ? isPresenceOnline(row.lastSeen) : false,
+    personalChannel,
+    isOnline: effPresence.isOnline,
     lastSeen: revealed ? row.lastSeen?.toISOString() ?? null : null,
     createdAt: row.createdAt.toISOString(),
     isSelf,
@@ -881,14 +962,49 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     }
   }
 
+  const personalChannel = await resolvePersonalChannel(db, row.personalChannelId);
+  const selfMode = normalizePresenceMode(row.presenceStatus);
+  const selfEff = resolveEffectivePresence({
+    presenceStatus: row.presenceStatus,
+    lastSeen: row.lastSeen,
+    revealed: true,
+    isSelf: true,
+  });
+  const activeStatus = resolveActiveCustomStatus(row);
+  const extras = await loadDiscordProfileExtras(db, row.id, row.id, {
+    isSelf: true,
+    includeActivities: true,
+    blockedBy: false,
+    hasCustomStyle: hasCustomProfileStyle(row),
+    hasPersonalChannel: Boolean(personalChannel),
+    activeListeningRaw: row.activeListening,
+    anthemTrackRaw: row.anthemTrack,
+    pinnedPlaylistId: row.pinnedPlaylistId,
+  });
+
   return {
     id: row.id,
     username: row.username,
     name: row.name,
     displayName: row.displayName,
     image: row.image,
+    bannerImage: row.bannerImage,
+    bannerColor: row.bannerColor,
+    themePrimary: row.themePrimary,
+    themeAccent: row.themeAccent,
+    avatarDecoration: row.avatarDecoration,
     bio: row.bio,
-    status: row.status,
+    status: activeStatus.status,
+    statusEmoji: activeStatus.statusEmoji,
+    statusExpiresAt: activeStatus.statusExpiresAt,
+    presenceStatus: selfMode,
+    presence: selfEff.presence,
+    badges: extras.badges,
+    activities: extras.activities,
+    anthemTrack: extras.anthemTrack,
+    pinnedPlaylistId: row.pinnedPlaylistId,
+    pinnedPlaylist: extras.pinnedPlaylist,
+    gameStats: extras.gameStats,
     pronouns: row.pronouns,
     location: row.location,
     website: row.website,
@@ -897,7 +1013,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     lastName: row.lastName,
     birthday: row.birthday,
     personalChannelId: row.personalChannelId,
-    personalChannel: await resolvePersonalChannel(db, row.personalChannelId),
+    personalChannel,
     email: row.email,
     isOnline: isPresenceOnline(row.lastSeen),
     lastSeen: row.lastSeen?.toISOString() ?? null,
@@ -1010,7 +1126,17 @@ export async function updateProfile(
     displayName?: string | null;
     bio?: string | null;
     image?: string | null;
+    bannerImage?: string | null;
+    bannerColor?: string | null;
+    themePrimary?: string | null;
+    themeAccent?: string | null;
+    avatarDecoration?: string | null;
+    anthemTrack?: unknown;
+    pinnedPlaylistId?: string | null;
+    presenceStatus?: string;
     status?: string | null;
+    statusEmoji?: string | null;
+    statusExpiresAt?: Date | null;
     pronouns?: string | null;
     location?: string | null;
     website?: string | null;
@@ -2232,10 +2358,14 @@ async function hydrateMessages(
  * the default would have quietly deleted those rows from history for features that
  * were not part of this change, which is the exact failure mode a flag avoids.
  */
-export type ThreadReadOptions = { rootOnly?: boolean };
+export type ThreadReadOptions = { rootOnly?: boolean; topicId?: string | null };
 
 function threadScope(opts: ThreadReadOptions) {
-  return opts.rootOnly ? [isNull(messages.parentMessageId)] : [];
+  const conds = [];
+  if (opts.rootOnly) conds.push(isNull(messages.parentMessageId));
+  if (opts.topicId) conds.push(eq(messages.topicId, opts.topicId));
+  else if (opts.topicId === null) conds.push(isNull(messages.topicId));
+  return conds;
 }
 
 /**
@@ -2629,6 +2759,7 @@ export type CreateMessageOptions = {
    * schema; this layer just stores it.
    */
   timedSeconds?: number | null;
+  topicId?: string | null;
   /**
    * Client idempotency key for one send attempt. Only the sender's own POST sets
    * it; server-written rows (service messages, forwards) leave it null.
@@ -2707,6 +2838,7 @@ export async function createMessage(
       chatId,
       senderId,
       content,
+      topicId: options.topicId ?? null,
       replyToId,
       parentMessageId: options.parentMessageId ?? null,
       type,
@@ -4044,6 +4176,11 @@ export async function listContacts(db: Db, viewerId: string): Promise<ContactSum
       displayName: users.displayName,
       image: users.image,
       bio: users.bio,
+      status: users.status,
+      statusEmoji: users.statusEmoji,
+      statusExpiresAt: users.statusExpiresAt,
+      presenceStatus: users.presenceStatus,
+      avatarDecoration: users.avatarDecoration,
       isOnline: users.isOnline,
       lastSeen: users.lastSeen,
       privacySettings: users.privacySettings,
@@ -4088,19 +4225,33 @@ export async function listContacts(db: Db, viewerId: string): Promise<ContactSum
   return rows.map((r) => {
     const isContact = shared.has(r.userId) || r.userId === viewerId;
     const privacy = parsePrivacySettings(r.privacySettings);
-    const revealed = revealActivity(privacy.lastSeen, isContact);
+    const revealed =
+      revealActivity(privacy.lastSeen, isContact) &&
+      (r.userId === viewerId || normalizePresenceMode(r.presenceStatus) !== "invisible");
     // Saving someone as a contact does not entitle you to fields they have
     // restricted, so the photo/bio scopes apply here exactly as in search and
     // on the profile page.
     const opts = { isSelf: r.userId === viewerId, isContact };
+    const showPhoto = fieldVisible(privacy, "photo", opts);
+    const eff = resolveEffectivePresence({
+      presenceStatus: r.presenceStatus,
+      lastSeen: r.lastSeen,
+      revealed,
+      isSelf: r.userId === viewerId,
+    });
+    const activeStatus = resolveActiveCustomStatus(r);
     return {
       userId: r.userId,
       username: r.username,
       name: r.name,
       displayName: r.displayName,
-      image: fieldVisible(privacy, "photo", opts) ? r.image : null,
+      image: showPhoto ? r.image : null,
       bio: fieldVisible(privacy, "bio", opts) ? r.bio : null,
-      isOnline: revealed ? isPresenceOnline(r.lastSeen) : false,
+      isOnline: eff.isOnline,
+      presence: eff.presence,
+      avatarDecoration: showPhoto ? r.avatarDecoration : null,
+      status: activeStatus.status,
+      statusEmoji: activeStatus.statusEmoji,
       lastSeen: revealed ? r.lastSeen?.toISOString() ?? null : null,
       addedAt: r.addedAt.toISOString(),
       chatId: directChat.get(r.userId) ?? null,

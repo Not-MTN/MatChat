@@ -11,6 +11,7 @@ import { userLabel, type PrivacyScope, PRIVACY_LABELS, DEFAULT_PRIVACY } from "@
 import { signOutAndLeave } from "@/lib/auth-client";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
+import { RecoveryBotsSection } from "@/components/settings/RecoveryBotsSection";
 import { usePrefs } from "@/components/providers";
 import {
   disablePush,
@@ -139,7 +140,9 @@ function SettingsPanel({
               onOpenEditProfile={onOpenEditProfile}
             />
           )}
-          {page === "account" && <AccountPage onOpenEditProfile={onOpenEditProfile} />}
+          {page === "account" && (
+            <AccountPage onOpenEditProfile={onOpenEditProfile} onOpenSecurity={onOpenSecurity} />
+          )}
           {page === "chat" && <ChatSettingsPage onThemes={() => setPage("themes")} />}
           {page === "themes" && <ThemesPage />}
           {page === "privacy" && (
@@ -178,7 +181,15 @@ function HomePage({
         onClick={onOpenEditProfile}
         className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-3 py-3 text-start transition-all hover:bg-hover hover:shadow-sm"
       >
-        <Avatar label={me ? userLabel(me) : "me"} src={me?.image} size={52} online={me?.isOnline} />
+        <Avatar
+          label={me ? userLabel(me) : "me"}
+          src={me?.image}
+          size={52}
+          online={me?.isOnline}
+          presence={me?.presenceStatus === "invisible" ? "invisible" : me?.presenceStatus}
+          showOfflinePresence
+          decoration={me?.avatarDecoration}
+        />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[15px] font-semibold text-ink">{me ? userLabel(me) : "…"}</span>
           <span className="block truncate text-[13px] text-accent">{me ? `@${me.username}` : ""}</span>
@@ -193,19 +204,27 @@ function HomePage({
   );
 }
 
-function AccountPage({ onOpenEditProfile }: { onOpenEditProfile?: () => void }) {
+function AccountPage({
+  onOpenEditProfile,
+  onOpenSecurity,
+}: {
+  onOpenEditProfile?: () => void;
+  onOpenSecurity?: () => void;
+}) {
   const { data: me } = useMe();
   if (!me) return null;
   // Keyed by user id so the form below seeds itself once per account.
-  return <AccountForm key={me.id} me={me} onOpenEditProfile={onOpenEditProfile} />;
+  return <AccountForm key={me.id} me={me} onOpenEditProfile={onOpenEditProfile} onOpenSecurity={onOpenSecurity} />;
 }
 
 function AccountForm({
   me,
   onOpenEditProfile,
+  onOpenSecurity,
 }: {
   me: NonNullable<ReturnType<typeof useMe>["data"]>;
   onOpenEditProfile?: () => void;
+  onOpenSecurity?: () => void;
 }) {
   const localizedUi = useUiText();
   const translateStaticLabel = usePersianText();
@@ -389,6 +408,29 @@ function AccountForm({
           )}
         </div>
       </section>
+
+      {onOpenSecurity && (
+        <section>
+          <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
+            <Trans text={"Connected recovery bots"} />
+          </h3>
+          <button
+            type="button"
+            onClick={onOpenSecurity}
+            className="flex w-full items-center justify-between rounded-2xl border border-line bg-panel-2 px-4 py-3 text-start transition-colors hover:bg-hover"
+          >
+            <span className="min-w-0">
+              <span className="block text-sm font-medium text-ink">
+                <Trans text={"Telegram & Bale recovery bots"} />
+              </span>
+              <span className="block text-xs text-fog">
+                <Trans text={"Connect your account to Telegram or Bale for password recovery"} />
+              </span>
+            </span>
+            <ChevronGlyph />
+          </button>
+        </section>
+      )}
 
       <section>
         <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Account management"} /></h3>
@@ -952,7 +994,7 @@ function LoginEmailSection({ email }: { email: string }) {
         </div>
       </Field>
       <p id="login-email-hint" className="mt-1 px-1 text-xs leading-snug text-fog">
-        <PersianText text={"This is the address you sign in with, and the only address password-reset links can be sent to."} />
+        <PersianText text={"This is the address you sign in with, and where email password-reset links are sent."} />
       </p>
 
       {done ? (
@@ -1189,6 +1231,9 @@ function PrivacyPage({
               <ChevronGlyph />
             </button>
           )}
+        </div>
+        <div className="mt-3 rounded-2xl border border-line bg-panel-2 p-4">
+          <RecoveryBotsSection embedded />
         </div>
       </section>
 

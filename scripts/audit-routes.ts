@@ -44,6 +44,10 @@ const PUBLIC_ALLOWLIST = new Map<string, string>([
     "bots/[provider]/webhook/route.ts",
     "Provider callback has no browser session; every update must pass the provider-specific timing-safe webhook secret and a shared per-provider rate limit.",
   ],
+  [
+    "bots/[provider]/webhook/[secret]/route.ts",
+    "Path-authenticated provider webhook (used for Bale so proxies/dispatchers cannot strip query strings); gated by timing-safe webhook secret comparison and per-provider rate limit.",
+  ],
   ["health/route.ts", "Liveness probe; returns no user data."],
   [
     "session/expire/route.ts",

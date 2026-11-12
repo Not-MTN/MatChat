@@ -16,6 +16,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { DEFAULT_PRIVACY, TEMP_ID_PREFIX, isTempId, mergeMessages } from "@/lib/chat-format";
+import { getActiveChatTopic, useActiveChatTopic } from "@/lib/active-topic-store";
 import type {
   ThreadPage,
   ActiveSession,
@@ -31,6 +32,12 @@ import type {
   ChatInvite,
   ReadByResult,
 } from "@/lib/chat-format";
+import type {
+  AvatarDecorationId,
+  MutualContactSummary,
+  MutualGroupSummary,
+  PresenceMode,
+} from "@/lib/discord-profile";
 import {
   DEFAULT_MESSAGES_PER_PAGE,
   CHATS_IDLE_POLL_MS,
@@ -103,6 +110,7 @@ export const chatKeys = {
     ["thread", chatId, rootId, cursor] as const,
   me: ["me"] as const,
   userProfile: (userId: string) => ["user-profile", userId] as const,
+  userMutuals: (userId: string) => ["user-profile", userId, "mutuals"] as const,
   sessions: ["security", "sessions"] as const,
   groupDetail: (chatId: string) => ["group", chatId] as const,
   groupInvites: (chatId: string) => ["group", chatId, "invites"] as const,
@@ -562,7 +570,14 @@ const fullRefreshRequested = new Map<string, boolean>();
 
 export function useMessages(chatId: string | null) {
   const queryClient = useQueryClient();
-  const key = chatKeys.messages(chatId ?? "");
+  const activeTopicId = useActiveChatTopic(chatId);
+  const key = useMemo(
+    () =>
+      activeTopicId
+        ? ([...chatKeys.messages(chatId ?? ""), "topic", activeTopicId] as const)
+        : chatKeys.messages(chatId ?? ""),
+    [chatId, activeTopicId]
+  );
   const live = useRealtimeStatus();
 
   const query = useQuery({
@@ -589,7 +604,9 @@ export function useMessages(chatId: string | null) {
       // rootOnly: the chat line is the line of top-level messages. Replies live in
       // their thread's panel, and merging them into this page would show them twice
       // for anybody who has the panel open.
-      const baseUrl = `/api/messages?chatId=${encodeURIComponent(chatId)}&rootOnly=1`;
+      const baseUrl =
+        `/api/messages?chatId=${encodeURIComponent(chatId)}&rootOnly=1` +
+        (activeTopicId ? `&topicId=${encodeURIComponent(activeTopicId)}` : "");
       const now = Date.now();
       const wanted = fullRefreshRequested.get(chatId) ?? false;
       if (wanted) fullRefreshRequested.delete(chatId);
@@ -688,6 +705,7 @@ export function useMessages(chatId: string | null) {
     try {
       const url =
         `/api/messages?chatId=${encodeURIComponent(chatId)}&rootOnly=1` +
+        (activeTopicId ? `&topicId=${encodeURIComponent(activeTopicId)}` : "") +
         `&before=${encodeURIComponent(oldest.createdAt)}` +
         `&beforeId=${encodeURIComponent(oldest.id)}`;
       const older = await decryptAndIndexSecretRows(chatId, await getJson<MessageRow[]>(url));
@@ -706,7 +724,7 @@ export function useMessages(chatId: string | null) {
     } finally {
       if (loadingOlder.current === chatId) loadingOlder.current = null;
     }
-  }, [chatId, hasMoreOlder, key, queryClient]);
+  }, [activeTopicId, chatId, hasMoreOlder, key, queryClient]);
 
   return { ...query, loadOlder, hasMoreOlder };
 }
@@ -784,7 +802,11 @@ function mutateSendPage(
   transform: (rows: MessageRow[]) => MessageRow[]
 ) {
   if (!parentMessageId) {
-    queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
+    const activeTopicId = getActiveChatTopic(chatId);
+    const msgKey = activeTopicId
+      ? ([...chatKeys.messages(chatId), "topic", activeTopicId] as const)
+      : chatKeys.messages(chatId);
+    queryClient.setQueryData<MessageRow[]>(msgKey, (prev) =>
       transform(prev ?? [])
     );
     return;
@@ -1035,14 +1057,21 @@ function bumpChat(
  * message that was sent by closing a tab and stored differently.
  */
 export function sendPayload(chatId: string | null, input: SendMessageInput) {
-  if (typeof input === "string") return { chatId, content: input };
+  const activeTopicId = getActiveChatTopic(chatId);
+  if (typeof input === "string") {
+    return activeTopicId
+      ? { chatId, content: input, topicId: activeTopicId }
+      : { chatId, content: input };
+  }
   const body = { ...input };
   // `noUndo` steers the client's undo window and is not a field of the API;
   // `secretText` is the plaintext the client keeps for display — the server
   // only ever receives the envelope in `content`.
   delete body.noUndo;
   delete body.secretText;
-  return { chatId, ...body };
+  return activeTopicId
+    ? { chatId, topicId: activeTopicId, ...body }
+    : { chatId, ...body };
 }
 
 /** How many times one send may be sealed again before the refusal is shown. */
@@ -1539,7 +1568,15 @@ export type UpdateMeFields = {
   displayName?: string;
   bio?: string;
   image?: string | null;
-  status?: string;
+  bannerImage?: string | null;
+  bannerColor?: string | null;
+  themePrimary?: string | null;
+  themeAccent?: string | null;
+  avatarDecoration?: AvatarDecorationId | null;
+  presenceStatus?: PresenceMode;
+  status?: string | null;
+  statusEmoji?: string | null;
+  statusExpiresAt?: string | null;
   pronouns?: string;
   location?: string;
   website?: string;
@@ -1551,7 +1588,7 @@ export type UpdateMeFields = {
   personalChannelId?: string | null;
 };
 
-/** Update my display name / bio / avatar. Refetches /api/me on success. */
+/** Update my display name / bio / avatar / Discord profile style. Refetches /api/me on success. */
 export function useUpdateMe() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -1563,6 +1600,7 @@ export function useUpdateMe() {
       queryClient.setQueryData<ProfileSummary>(chatKeys.me, profile);
       queryClient.invalidateQueries({ queryKey: chatKeys.me });
       queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+      queryClient.invalidateQueries({ queryKey: chatKeys.contacts });
       queryClient.invalidateQueries({ queryKey: ["user-profile"] });
     },
   });
@@ -2299,6 +2337,39 @@ export function useUserProfile(userId: string | null) {
     queryKey: chatKeys.userProfile(userId ?? ""),
     queryFn: () => getJson<ProfileSummary>(`/api/users/${encodeURIComponent(userId!)}`),
     enabled: !!userId,
+  });
+}
+
+export type UserMutualsPayload = {
+  mutualGroups: MutualGroupSummary[];
+  mutualContacts: MutualContactSummary[];
+};
+
+export function useUserMutuals(userId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: chatKeys.userMutuals(userId ?? ""),
+    queryFn: () =>
+      getJson<UserMutualsPayload>(
+        `/api/users/${encodeURIComponent(userId!)}/mutuals`
+      ),
+    enabled: !!userId && enabled,
+  });
+}
+
+export function useUpdateUserNote() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, note }: { userId: string; note: string }) =>
+      putJson<{ ok: boolean; note: string | null }>(
+        `/api/users/${encodeURIComponent(userId)}/note`,
+        { note }
+      ),
+    onSuccess: (res, vars) => {
+      queryClient.setQueryData<ProfileSummary | undefined>(
+        chatKeys.userProfile(vars.userId),
+        (prev) => (prev ? { ...prev, viewerNote: res.note } : prev)
+      );
+    },
   });
 }
 

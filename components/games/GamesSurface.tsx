@@ -27,7 +27,7 @@ import { GameBoardSurface } from "./GameBoardSurface";
  * chat: the hub is for playing and glancing, and the sheet's "Open chat" is the
  * bridge when the conversation is what you actually wanted.
  */
-type Tab = "playing" | "history";
+type Tab = "playing" | "history" | "trophies";
 
 export function GamesSurface({
   onBack,
@@ -50,6 +50,40 @@ export function GamesSurface({
   // enabled, so switching back is instant (cache) instead of a refetch spin.
   const mine = useMyGames(true);
   const history = useGameHistory(tab === "history");
+  const [trophyData, setTrophyData] = useState<{
+    me: {
+      played: number;
+      wins: number;
+      losses: number;
+      draws: number;
+      winRate: number;
+      eloRating: number;
+      tier: string;
+      byGame: { kind: string; title: string; played: number; wins: number; losses: number; draws: number }[];
+    };
+    standings: {
+      userId: string;
+      username: string;
+      name: string | null;
+      displayName: string | null;
+      image: string | null;
+      isSelf: boolean;
+      stats: { eloRating: number; tier: string; played: number; wins: number; losses: number; draws: number };
+    }[];
+  } | null>(null);
+  const [trophyLoading, setTrophyLoading] = useState(false);
+
+  const loadTrophies = useCallback(async () => {
+    setTrophyLoading(true);
+    try {
+      const res = await fetch("/api/games/leaderboard", { cache: "no-store" });
+      if (res.ok) {
+        setTrophyData(await res.json());
+      }
+    } finally {
+      setTrophyLoading(false);
+    }
+  }, []);
 
   const topbarRef = useTopbarHeight();
 
@@ -64,8 +98,8 @@ export function GamesSurface({
 
   const stats = mine.data?.stats;
   const rows = tab === "playing" ? (mine.data?.games ?? []) : historyPages(history.data);
-  const loading = isLoadingFor(tab, mine.isPending, history.isPending);
-  const errored = failedFor(tab, mine.isError, history.isError);
+  const loading = tab === "trophies" ? trophyLoading : isLoadingFor(tab, mine.isPending, history.isPending);
+  const errored = tab === "trophies" ? false : failedFor(tab, mine.isError, history.isError);
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-canvas" data-games-surface="">
@@ -101,6 +135,7 @@ export function GamesSurface({
             [
               ["playing", "Playing"],
               ["history", "History"],
+              ["trophies", "Trophies"],
             ] as [Tab, string][]
           ).map(([id, label]) => (
             <button
@@ -108,7 +143,12 @@ export function GamesSurface({
               type="button"
               role="tab"
               aria-selected={tab === id}
-              onClick={() => setTab(id)}
+              onClick={() => {
+                setTab(id);
+                if (id === "trophies" && !trophyData && !trophyLoading) {
+                  void loadTrophies();
+                }
+              }}
               className={`rounded-t-lg px-3 py-1.5 text-[13px] font-semibold transition-colors ${
                 tab === id
                   ? "border-b-2 border-accent text-ink"
@@ -152,6 +192,86 @@ export function GamesSurface({
                 <div className="h-2.5 w-8 shrink-0 animate-pulse rounded bg-panel-2" />
               </div>
             ))}
+          </div>
+        ) : tab === "trophies" ? (
+          <div className="mx-auto max-w-2xl space-y-4 p-4">
+            {trophyData ? (
+              <>
+                <div className="rounded-2xl border border-line bg-panel p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-accent">
+                        <PersianText text={"Your Competitive Rating"} />
+                      </div>
+                      <div className="mt-0.5 flex items-baseline gap-2">
+                        <span className="text-2xl font-black text-ink">
+                          {trophyData.me.eloRating} ELO
+                        </span>
+                        <span className="rounded-full bg-accent/15 px-2.5 py-0.5 text-xs font-bold text-accent">
+                          {trophyData.me.tier}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="text-end text-xs text-mist">
+                      <div className="font-bold text-ink">{trophyData.me.winRate}% Win Rate</div>
+                      <div>
+                        {trophyData.me.wins}W · {trophyData.me.losses}L · {trophyData.me.draws}D
+                      </div>
+                    </div>
+                  </div>
+                  {trophyData.me.byGame.length > 0 && (
+                    <div className="mt-3 grid grid-cols-2 gap-2 border-t border-line/60 pt-3 sm:grid-cols-3">
+                      {trophyData.me.byGame.map((g) => (
+                        <div key={g.kind} className="rounded-xl bg-inset/50 px-2.5 py-2 text-xs">
+                          <div className="truncate font-bold text-ink">{g.title}</div>
+                          <div className="text-[11px] text-fog">
+                            {g.wins}W · {g.losses}L · {g.draws}D
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-2xl border border-line bg-panel p-4">
+                  <div className="mb-2.5 text-xs font-bold uppercase tracking-wider text-mist">
+                    <PersianText text={"Friends & Contacts Standings"} />
+                  </div>
+                  <div className="divide-y divide-line/60">
+                    {trophyData.standings.map((row, idx) => (
+                      <div
+                        key={row.userId}
+                        className="flex items-center gap-3 py-2 text-xs"
+                      >
+                        <span className="w-5 text-center font-mono font-bold text-fog">
+                          #{idx + 1}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <span className="font-bold text-ink">
+                            {row.displayName || row.name || `@${row.username}`}
+                          </span>
+                          {row.isSelf && (
+                            <span className="ms-1.5 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-bold text-accent">
+                              You
+                            </span>
+                          )}
+                          <div className="text-[11px] text-fog">
+                            {row.stats.tier} · {row.stats.wins}W {row.stats.losses}L
+                          </div>
+                        </div>
+                        <span className="font-mono text-sm font-black text-ink">
+                          {row.stats.eloRating}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <p className="py-8 text-center text-xs text-fog">
+                <PersianText text={"Play games with contacts to build your Trophy Room."} />
+              </p>
+            )}
           </div>
         ) : rows.length === 0 ? (
           <HubEmpty tab={tab} onStartChat={onStartChat} />

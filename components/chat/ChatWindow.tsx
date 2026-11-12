@@ -43,6 +43,7 @@ import { ComposerQuote } from "./ComposerQuote";
 import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
 import { ChatHeader, headerSubtitle } from "./ChatHeader";
+import { SlashCommandPalette } from "./SlashCommandPalette";
 import { SecretChatBanner } from "./SecretChatBanner";
 import { ScheduledSend } from "./ScheduledSend";
 import { ChatSearchPanel, useChatSearchPanel } from "./ChatSearchPanel";
@@ -110,6 +111,7 @@ export function ChatWindow({
   onSearch,
   focusComposerToken = 0,
   jumpRequest,
+  subHeader,
 }: {
   chatId: string;
   chat: ChatSummary | null;
@@ -128,6 +130,7 @@ export function ChatWindow({
   focusComposerToken?: number;
   /** Land on one message: what tapping a search result asks for (see use-jump-request). */
   jumpRequest?: { messageId: string; token: number } | null;
+  subHeader?: React.ReactNode;
 }) {
   const {
     data: messages = [],
@@ -1255,6 +1258,8 @@ export function ChatWindow({
         searching={searchOpen}
       />
 
+      {subHeader}
+
       {searchOpen && (
         <ChatSearchPanel
           chatId={chatId}
@@ -1830,29 +1835,23 @@ export function ChatWindow({
           onRecordVideo={() => setRecordMode("video_message")}
           onDocument={pickDocument}
           onMusic={() => setMusicShareOpen(true)}
-          // Absent in a secret chat: the server refuses polls there (the
-          // question and every option would be plaintext), and a menu item that
-          // always fails is worse than no item.
           onPoll={isSecret ? undefined : () => setPollOpen(true)}
           onGame={chat?.type === "direct" && chat.peer ? () => setGameOpen(true) : undefined}
         />
 
+        {!isSecret && (
+          <SlashCommandPalette
+            chatId={chatId}
+            draft={draft}
+            setDraft={setDraft}
+            onOpenMusic={() => setMusicShareOpen(true)}
+            onOpenPoll={() => setPollOpen(true)}
+            onOpenGame={chat?.type === "direct" && chat.peer ? () => setGameOpen(true) : undefined}
+          />
+        )}
+
         <div className="flex items-center gap-1.5 rounded-[24px] border border-line/80 bg-panel-2/90 px-2 py-1.5 shadow-composer backdrop-blur-sm transition-all focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20 focus-within:shadow-lg">
-          {/*
-            Offered in a secret chat too: the bytes are sealed on the device
-            before they are uploaded (uploadSecretFile), so the server stores
-            ciphertext and never sees the file. Hosted stickers and GIFs stay
-            refused — there are no bytes here to encrypt, only somebody else's
-            URL.
-          */}
           {isSecret ? (
-            /*
-              One tap arms the shortest timer, each further tap steps through
-              the same options timed media offers, and the last step switches it
-              back off. A single button rather than a menu because the state it
-              changes has to be visible from the corner of an eye: the label and
-              the ring both say how long the next message will live.
-            */
             <button
               type="button"
               onClick={() => {
@@ -1875,12 +1874,6 @@ export function ChatWindow({
               </span>
             </button>
           ) : null}
-              {/*
-                Not offered in a secret chat: the text is encrypted at the moment
-                of sending, and a queued row would have to wait in the database in
-                the clear. The route refuses it too, so this is a hidden button
-                rather than a broken one.
-              */}
               {!isSecret ? (
                 <ScheduledSend
                   chatId={chatId}

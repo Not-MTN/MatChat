@@ -18,6 +18,12 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(profile);
 }
 
+function trimOrNull(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
 /**
  * PATCH /api/me — edit the signed-in user's public profile fields.
  */
@@ -34,32 +40,45 @@ export async function PATCH(req: NextRequest) {
   if (!parsed.ok) return parsed.response;
 
   const payload = parsed.data;
-  const fields: {
-    displayName?: string | null;
-    bio?: string | null;
-    image?: string | null;
-    status?: string | null;
-    pronouns?: string | null;
-    location?: string | null;
-    website?: string | null;
-    phone?: string | null;
-    firstName?: string | null;
-    lastName?: string | null;
-    birthday?: string | null;
-    username?: string;
-    personalChannelId?: string | null;
-  } = {};
-  if (payload.displayName !== undefined) fields.displayName = payload.displayName.trim() || null;
-  if (payload.bio !== undefined) fields.bio = payload.bio.trim() || null;
+  const fields: Parameters<typeof updateProfile>[2] = {};
+
+  if (payload.displayName !== undefined) fields.displayName = trimOrNull(payload.displayName);
+  if (payload.bio !== undefined) fields.bio = trimOrNull(payload.bio);
   if (payload.image !== undefined) fields.image = payload.image ?? null;
-  if (payload.status !== undefined) fields.status = payload.status.trim() || null;
-  if (payload.pronouns !== undefined) fields.pronouns = payload.pronouns.trim() || null;
-  if (payload.location !== undefined) fields.location = payload.location.trim() || null;
-  if (payload.website !== undefined) fields.website = payload.website ?? null;
-  if (payload.phone !== undefined) fields.phone = payload.phone.trim() || null;
-  if (payload.firstName !== undefined) fields.firstName = payload.firstName.trim() || null;
-  if (payload.lastName !== undefined) fields.lastName = payload.lastName.trim() || null;
-  if (payload.birthday !== undefined) fields.birthday = payload.birthday.trim() || null;
+  if (payload.bannerImage !== undefined) fields.bannerImage = payload.bannerImage ?? null;
+  if (payload.bannerColor !== undefined) fields.bannerColor = payload.bannerColor ?? null;
+  if (payload.themePrimary !== undefined) fields.themePrimary = payload.themePrimary ?? null;
+  if (payload.themeAccent !== undefined) fields.themeAccent = payload.themeAccent ?? null;
+  if (payload.avatarDecoration !== undefined) fields.avatarDecoration = payload.avatarDecoration ?? null;
+  if (payload.anthemTrack !== undefined) {
+    if (payload.anthemTrack === null) {
+      fields.anthemTrack = null;
+    } else {
+      const { resolveVerifiedTrack } = await import("@/lib/music/resolve-track");
+      const verified = await resolveVerifiedTrack(db, {
+        provider: payload.anthemTrack.provider,
+        trackId: payload.anthemTrack.trackId,
+      });
+      if (!verified) {
+        return NextResponse.json({ error: "Could not verify anthem track" }, { status: 400 });
+      }
+      fields.anthemTrack = verified;
+    }
+  }
+  if (payload.pinnedPlaylistId !== undefined) fields.pinnedPlaylistId = payload.pinnedPlaylistId ?? null;
+  if (payload.presenceStatus !== undefined) fields.presenceStatus = payload.presenceStatus;
+  if (payload.status !== undefined) fields.status = trimOrNull(payload.status);
+  if (payload.statusEmoji !== undefined) fields.statusEmoji = trimOrNull(payload.statusEmoji);
+  if (payload.statusExpiresAt !== undefined) {
+    fields.statusExpiresAt = payload.statusExpiresAt ? new Date(payload.statusExpiresAt) : null;
+  }
+  if (payload.pronouns !== undefined) fields.pronouns = trimOrNull(payload.pronouns);
+  if (payload.location !== undefined) fields.location = trimOrNull(payload.location);
+  if (payload.website !== undefined) fields.website = trimOrNull(payload.website);
+  if (payload.phone !== undefined) fields.phone = trimOrNull(payload.phone);
+  if (payload.firstName !== undefined) fields.firstName = trimOrNull(payload.firstName);
+  if (payload.lastName !== undefined) fields.lastName = trimOrNull(payload.lastName);
+  if (payload.birthday !== undefined) fields.birthday = trimOrNull(payload.birthday);
   if (payload.personalChannelId !== undefined) fields.personalChannelId = payload.personalChannelId;
   if (payload.username !== undefined) {
     const { usernameTaken } = await import("@/lib/queries");

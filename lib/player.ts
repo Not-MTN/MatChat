@@ -1,5 +1,14 @@
 "use client";
 import { useSyncExternalStore } from "react";
+import {
+  bindAudioElementToDsp,
+  consumeStopAtTrackEnd,
+  getDspState,
+  registerSleepExpireHandler,
+  resumeDspContext,
+  setCrossfadeRamp,
+} from "@/lib/audio-dsp";
+import { resolveOfflineBlobUrl } from "@/lib/music/offline-cache";
 
 /**
  * ONE global playback engine for the whole tab.
@@ -506,6 +515,12 @@ function getAudio(): HTMLAudioElement {
     emitPosition(true);
     stopBufferMonitor();
     clearPrefetch();
+    setCrossfadeRamp(1);
+    if (consumeStopAtTrackEnd()) {
+      setStatus("paused");
+      persistResume();
+      return;
+    }
     const inQueue =
       !!current &&
       queueIndex >= 0 &&
@@ -521,6 +536,45 @@ function getAudio(): HTMLAudioElement {
         void playAt(following);
         return;
       }
+    }
+    // Smart Autoplay Radio when queue finishes naturally
+    if (
+      repeat === "off" &&
+      current &&
+      !isVoiceMessageTrack(current) &&
+      getDspState().autoplayRadio &&
+      typeof window !== "undefined"
+    ) {
+      const seedTrack = current;
+      const excludeIds = queue
+        .filter((t) => t.provider === "matchat")
+        .map((t) => t.trackId)
+        .slice(-50)
+        .join(",");
+      void fetch(
+        `/api/music/artists?radio=1&artist=${encodeURIComponent(seedTrack.artist)}&exclude=${encodeURIComponent(excludeIds)}`
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { tracks?: MusicTrack[] } | null) => {
+          const nextTracks = data?.tracks ?? [];
+          if (nextTracks.length > 0 && sameRef(current, seedTrack)) {
+            const startIdx = queue.length;
+            queue = [...queue, ...nextTracks];
+            if (shuffle) reshuffleOrder();
+            emitCoarse();
+            void playAt(startIdx);
+          } else if (sameRef(current, seedTrack)) {
+            setStatus("paused");
+            clearResume();
+            clearMediaSession();
+          }
+        })
+        .catch(() => {
+          setStatus("paused");
+          clearResume();
+          clearMediaSession();
+        });
+      return;
     }
     setStatus("paused");
     clearResume();
@@ -574,6 +628,18 @@ function getAudio(): HTMLAudioElement {
     positionMs = Math.max(0, (el.currentTime || 0) * 1000);
     const d = el.duration;
     if (Number.isFinite(d) && d > 0) durationMs = d * 1000;
+    const xfade = getDspState().crossfadeSec;
+    if (xfade > 0 && durationMs > 8000 && !getDspState().sleepTimerEndsAt) {
+      const xfadeMs = xfade * 1000;
+      const remaining = durationMs - positionMs;
+      if (remaining > 0 && remaining < xfadeMs) {
+        setCrossfadeRamp(Math.max(0.08, remaining / xfadeMs));
+      } else if (positionMs < Math.min(1800, xfadeMs * 0.45)) {
+        setCrossfadeRamp(Math.min(1, 0.2 + positionMs / Math.min(1800, xfadeMs * 0.45)));
+      } else {
+        setCrossfadeRamp(1);
+      }
+    }
     emitPosition();
     writeMediaPosition();
     // update buffered ahead
@@ -994,11 +1060,17 @@ export async function play(ref: MusicTrack, startMs?: number, src: PlayerSource 
   clearPrefetch();
   resetStallTracking();
 
+  const offlineUrl = await resolveOfflineBlobUrl(ref);
+  if (gen !== playGeneration) return;
+  const finalUrl = offlineUrl ?? url;
+
   try {
     el.pause();
   } catch {}
-  el.src = url;
+  el.src = finalUrl;
   el.preload = "auto";
+  bindAudioElementToDsp(el, finalUrl);
+  resumeDspContext();
   try {
     el.load();
   } catch {}
@@ -1521,3 +1593,8 @@ export function qualityOptions(): { value: AudioQuality; label: string; desc: st
     { value: "low", label: "Low", desc: "120 kbps — saves data" },
   ];
 }
+
+registerSleepExpireHandler(() => {
+  pause();
+});
+

@@ -26,6 +26,17 @@ import {
 } from "@/lib/player";
 import { Artwork } from "./MiniPlayerBar";
 import { Lyrics } from "./Lyrics";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { LiveAudioVisualizer, BassShaderCanvas } from "./AudioStudioSheet";
+import { setKaraokeMode, useDspState } from "@/lib/audio-dsp";
+import { startSmartRadio } from "@/lib/music/client";
+import {
+  cacheTrackOffline,
+  isTrackCachedOffline,
+  removeTrackOffline,
+  useOfflineTracks,
+} from "@/lib/music/offline-cache";
 import { PlayerScrubber } from "./PlayerScrubber";
 import { loadLyrics } from "@/lib/music/lyrics-client";
 import { useIsTrackSaved, useToggleSave } from "@/lib/music/client";
@@ -57,6 +68,9 @@ export function FullPlayerSheet({
   const currentTrackId = state.current?.trackId;
   const [showQuality, setShowQuality] = useState(false);
   const [showLyrics, setShowLyrics] = useState(false);
+  const dsp = useDspState();
+  const qc = useQueryClient();
+  useOfflineTracks();
   const prefetched = useRef("");
 
   useEffect(() => {
@@ -134,6 +148,7 @@ export function FullPlayerSheet({
         className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-panel/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(760px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
         style={{ animation: "playerSheetIn 0.3s cubic-bezier(0.22,1,0.36,1)" }}
       >
+        <BassShaderCanvas className="absolute inset-0 h-full w-full rounded-3xl" />
         <style>{`@keyframes playerSheetIn{from{transform:translateY(32px);opacity:0}to{transform:translateY(0);opacity:1}}@media(min-width:640px){@keyframes playerSheetIn{from{transform:translateY(calc(-50% + 20px));opacity:0}to{transform:translateY(-50%);opacity:1}}}`}</style>
 
         <div className="flex justify-center pt-3 sm:hidden" aria-hidden="true">
@@ -209,14 +224,48 @@ export function FullPlayerSheet({
 
           <div className="mt-6 w-full text-center">
             <h2 className="truncate text-xl font-bold text-ink">{track.title}</h2>
-            <p className="mt-1 truncate text-[15px] text-mist">{track.artist}</p>
+            <button
+              type="button"
+              onClick={() => {
+                window.dispatchEvent(
+                  new CustomEvent("matchat:open-artist", {
+                    detail: { artist: track.artist },
+                  })
+                );
+              }}
+              className="mt-1 max-w-full truncate text-[15px] font-medium text-mist underline-offset-4 hover:text-accent hover:underline"
+            >
+              {track.artist}
+            </button>
             {track.album ? <p className="mt-0.5 truncate text-[13px] text-fog">{track.album}</p> : null}
+          </div>
+
+          <div className="mt-3 w-full">
+            <LiveAudioVisualizer bars={26} heightClass="h-11" />
           </div>
 
           <PlayerScrubber positionMs={positionMs} durationMs={dur} bufferedAheadSec={state.bufferedAheadSec} playing={state.status === "playing"} />
           {state.buffering && <p className="mt-1 text-center text-[10px] text-amber-500">Buffering further ahead so playback never stops…</p>}
 
-          <button type="button" onClick={() => setShowLyrics((v) => !v)} aria-expanded={showLyrics} className="mt-3 rounded-full border border-line px-4 py-1.5 text-xs font-semibold text-ink hover:bg-hover" data-toggle-lyrics="">{t(showLyrics ? "Hide lyrics" : "Show lyrics")}</button>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            <button type="button" onClick={() => setShowLyrics((v) => !v)} aria-expanded={showLyrics} className="rounded-full border border-line px-4 py-1.5 text-xs font-semibold text-ink hover:bg-hover" data-toggle-lyrics="">{t(showLyrics ? "Hide lyrics" : "Show lyrics")}</button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextKaraoke = !dsp.karaokeMode;
+                setKaraokeMode(nextKaraoke);
+                if (nextKaraoke) setShowLyrics(true);
+              }}
+              data-toggle-karaoke=""
+              className={`rounded-full border px-3.5 py-1.5 text-xs font-bold transition ${
+                dsp.karaokeMode
+                  ? "border-fuchsia-400 bg-fuchsia-500/25 text-fuchsia-200 shadow"
+                  : "border-line text-mist hover:bg-hover hover:text-ink"
+              }`}
+            >
+              🎤 {dsp.karaokeMode ? t("Karaoke ON") : t("Karaoke")}
+            </button>
+          </div>
           {showLyrics && <Lyrics key={`${track.provider}:${track.trackId}`} track={track} playing={state.status === "playing"} positionMs={positionMs} />}
 
           <div className="mt-4 flex items-center justify-center gap-3 sm:gap-4">
@@ -406,6 +455,87 @@ export function FullPlayerSheet({
                 <Trans text={"Invite to listen"} />
               </button>
             ) : null}
+            <button
+              type="button"
+              onClick={() => {
+                window.dispatchEvent(new CustomEvent("matchat:open-audio-studio"));
+              }}
+              className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
+            >
+              {t("Audio FX & EQ")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void startSmartRadio({
+                  artist: track.artist,
+                  seedTrack: track,
+                }).then((ok) => {
+                  if (ok) toast.success(`${track.title} Radio started`);
+                  else toast.error(t("No radio tracks available"));
+                });
+              }}
+              className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
+            >
+              {t("Track Radio")}
+            </button>
+            {track.provider === "matchat" ? (
+              <button
+                type="button"
+                onClick={() => {
+                  window.dispatchEvent(
+                    new CustomEvent("matchat:add-to-playlist", {
+                      detail: { songId: track.trackId, songTitle: track.title },
+                    })
+                  );
+                }}
+                className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
+              >
+                + {t("Playlist")}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const res = await fetch("/api/me", {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      anthemTrack: { provider: track.provider, trackId: track.trackId },
+                    }),
+                  });
+                  if (!res.ok) throw new Error("Failed");
+                  void qc.invalidateQueries({ queryKey: ["me"] });
+                  toast.success(t("Pinned as your Profile Anthem"));
+                } catch {
+                  toast.error(t("Could not set Profile Anthem"));
+                }
+              }}
+              className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
+            >
+              {t("Set as Anthem")}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (isTrackCachedOffline(track)) {
+                  await removeTrackOffline(track);
+                  toast(t("Removed offline download"));
+                } else {
+                  const ok = await cacheTrackOffline(track);
+                  if (ok) toast.success(t("Saved for offline playback"));
+                  else toast.error(t("Could not cache this stream offline"));
+                }
+              }}
+              className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition ${
+                isTrackCachedOffline(track)
+                  ? "border-accent/40 bg-accent/10 text-accent"
+                  : "border-line text-ink hover:bg-hover"
+              }`}
+            >
+              {isTrackCachedOffline(track) ? t("Offline ✓") : t("Download Offline")}
+            </button>
           </div>
         </div>
       </div>

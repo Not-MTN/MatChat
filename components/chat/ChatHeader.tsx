@@ -123,6 +123,34 @@ function ChatHeaderView({
           </IconButton>
         </>
       )}
+      {chat?.type === "group" && (
+        <>
+          <IconButton
+            label="Voice lounge"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent("matchat:toggle-voice-lounge", {
+                  detail: { chatId: chat.id },
+                })
+              );
+            }}
+          >
+            <VoiceWaveGlyph />
+          </IconButton>
+          <IconButton
+            label="Member list"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent("matchat:toggle-group-sidebar", {
+                  detail: { chatId: chat.id },
+                })
+              );
+            }}
+          >
+            <UsersSidebarGlyph />
+          </IconButton>
+        </>
+      )}
       {onSearchInChat && (
         <IconButton
           label="Search in this chat"
@@ -167,3 +195,22 @@ function SearchGlyph() {
     </svg>
   );
 }
+
+function VoiceWaveGlyph() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3v18M8 7v10M16 7v10M4 11v2M20 11v2" />
+    </svg>
+  );
+}
+
+function UsersSidebarGlyph() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
+  );
+}
+

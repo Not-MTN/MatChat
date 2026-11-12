@@ -28,6 +28,7 @@ import { announceMessage } from "@/lib/send";
 import { songById, songToTrack } from "@/lib/music/catalog";
 import { authoritativeTrack, trackToSnapshot } from "@/lib/music/providers";
 import { assertAttachmentsReferenceable, markIntentsAttached, UploadError } from "@/lib/uploads";
+import { enforceChatModerationAndSlowmode } from "@/lib/group-platform";
 
 /**
  * GET /api/messages?chatId=… — messages of a chat, oldest-first.
@@ -49,7 +50,7 @@ export async function GET(req: NextRequest) {
   const parsed = readQuery(req, listMessagesQuerySchema);
   if (!parsed.ok) return parsed.response;
 
-  const { chatId, limit, after, afterId, before, beforeId, rootOnly } = parsed.data;
+  const { chatId, topicId, limit, after, afterId, before, beforeId, rootOnly } = parsed.data;
 
   if (!(await isParticipant(db, chatId, user.id))) return forbidden();
 
@@ -67,7 +68,7 @@ export async function GET(req: NextRequest) {
   // three queries — the export above all — leaves the flag off and still sees the
   // replies, because they are messages in the chat and an export that quietly
   // dropped them would be a smaller lie than an empty thread.
-  const scope = { rootOnly };
+  const scope = { rootOnly, ...(topicId ? { topicId } : {}) };
   const rows =
     after && afterId
       ? await listMessagesSince(db, chatId, user.id, { createdAt: after, id: afterId }, limit, scope)
@@ -94,7 +95,7 @@ export async function POST(req: NextRequest) {
   const parsed = await readBody(req, sendMessageSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { chatId, content, type, replyToId, parentMessageId, attachments, timedSeconds, clientKey, music } =
+  const { chatId, content, type, topicId, replyToId, parentMessageId, attachments, timedSeconds, clientKey, music } =
     parsed.data;
 
   // Members of a DM/group may post; in a broadcast channel only the owner may;
@@ -115,6 +116,16 @@ export async function POST(req: NextRequest) {
     );
   }
   if (post !== "ok") return forbidden();
+
+  const modGate = await enforceChatModerationAndSlowmode(db, {
+    chatId,
+    senderId: user.id,
+    content,
+    topicId: topicId ?? null,
+  });
+  if (!modGate.ok) {
+    return NextResponse.json({ error: modGate.error }, { status: modGate.status });
+  }
   if (replyToId) {
     const replied = await getMessageForUser(db, replyToId, user.id);
     if (!replied || replied.chatId !== chatId) {
@@ -347,6 +358,7 @@ export async function POST(req: NextRequest) {
   try {
     message = await createMessage(db, chatId, user.id, content?.trim() || null, {
       type: resolvedType,
+      topicId: topicId ?? null,
       replyToId,
       parentMessageId: threadRootId,
       attachments: attachments?.length ? attachments : undefined,

@@ -321,8 +321,25 @@ export const LIMITS = {
   musicHistory: { windowSeconds: 60, max: 30 },
   /** Admin catalog mutations: song create/delete, playlist create/edit/delete. */
   musicAdminOp: { windowSeconds: 60, max: 60 },
+  /** Personal & collaborative user playlist mutations. */
+  musicUserPlaylistOp: { windowSeconds: 60, max: 60 },
   /** AI playlist generation — an outbound model call per request. */
   musicAiOp: { windowSeconds: 60, max: 6 },
+  /** Group voice lounge join/leave/heartbeat and P2P WebRTC signal exchange. */
+  voiceRoomOp: { windowSeconds: 60, max: 180 },
+  /** Group topics, slowmode/automod settings, and scheduled group events. */
+  groupTopicOp: { windowSeconds: 60, max: 45 },
+  groupEventOp: { windowSeconds: 60, max: 45 },
+  /** 24h ephemeral story creation, deletion, and view/reaction recording. */
+  storyOp: { windowSeconds: 60, max: 60 },
+  /** Collaborative checklists and shared whiteboard updates. */
+  checklistOp: { windowSeconds: 60, max: 90 },
+  whiteboardOp: { windowSeconds: 60, max: 180 },
+  /** Friend Blend playlist generation. */
+  musicBlend: { windowSeconds: 60, max: 20 },
+  /** Bracket tournaments and multiplayer party arcade actions. */
+  tournamentOp: { windowSeconds: 60, max: 45 },
+  partyGameOp: { windowSeconds: 60, max: 120 },
   /**
    * Handing out or taking back a platform role. Low ceiling on purpose: nobody
    * legitimately promotes a dozen people a minute, and this is the one write in

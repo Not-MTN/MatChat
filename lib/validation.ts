@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { musicTrackRefSchema, musicTrackSchema } from "@/lib/music/track-schema";
+import { AVATAR_DECORATION_IDS, PRESENCE_MODES } from "@/lib/discord-profile";
 import {
   MAX_FORWARD_TARGETS,
   MAX_GROUP_MEMBERS,
@@ -228,6 +230,7 @@ export const sendMessageSchema = z
       .max(MAX_SECRET_CONTENT_LENGTH, `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`)
       .optional(),
     type: z.enum(["text", "photo", "video", "audio", "voice", "video_message", "document", "sticker", "gif", "music"]).optional(),
+    topicId: z.uuid("topicId must be a valid topic id").nullable().optional(),
     replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
     /**
      * Post this message inside a thread. Any message id in the thread works — the
@@ -350,6 +353,7 @@ export const reactionSchema = z.object({
 export const listMessagesQuerySchema = z
   .object({
     chatId: z.uuid("chatId must be a valid chat id"),
+    topicId: z.uuid("topicId must be a valid topic id").optional(),
     limit: z.coerce.number().int().min(1).max(MAX_MESSAGES_PER_PAGE).optional(),
     /**
      * `rootOnly=1` returns the chat's line of top-level messages only: the bubbles
@@ -652,58 +656,127 @@ export const createChannelSchema = z.object({
     .optional(),
 });
 
-export const updateProfileSchema = z.object({
-  displayName: z
-    .string()
-    .trim()
-    .max(64, "Display name cannot exceed 64 characters")
-    .optional(),
-  bio: z.string().trim().max(320, "Bio cannot exceed 320 characters").optional(),
-  image: z
-    .union([
-      z.string().trim().max(2048),
-      z.literal("").transform(() => null),
-      z.null(),
-    ])
-    .optional(),
-  /** Short current-status line shown under your name. */
-  status: z.string().trim().max(80, "Status cannot exceed 80 characters").optional(),
-  /** Free-text pronouns, e.g. "she/her". */
-  pronouns: z.string().trim().max(40, "Pronouns cannot exceed 40 characters").optional(),
-  /** A free-text location. */
-  location: z.string().trim().max(120, "Location cannot exceed 120 characters").optional(),
-  /** A public website; empty clears it. Kept permissive, the UI validates the URL. */
-  website: z
-    .union([
-      z.string().trim().max(200, "Website cannot exceed 200 characters"),
-      z.literal("").transform(() => null),
-    ])
-    .optional(),
-  phone: z.string().trim().max(32, "Phone number is too long").optional(),
-  firstName: z.string().trim().max(64).optional(),
-  lastName: z.string().trim().max(64).optional(),
-  birthday: z.string().trim().max(32).optional(),
-  username: z
-    .string()
-    .trim()
-    .min(3, "Username must be at least 3 characters")
-    .max(32, "Username cannot exceed 32 characters")
-    .regex(/^[a-zA-Z0-9_.]+$/, "Usernames can only use letters, numbers, _ and .")
-    .optional(),
-  personalChannelId: z
-    .union([z.uuid(), z.literal("").transform(() => null), z.null()])
-    .optional(),
-})
+const hexColorOrNull = z
+  .union([
+    z
+      .string()
+      .trim()
+      .regex(/^#[0-9a-fA-F]{6}$/, "Color must be a 6-digit hex code like #5865f2"),
+    z.literal("").transform(() => null),
+    z.null(),
+  ])
+  .optional();
+
+export const updateProfileSchema = z
+  .object({
+    displayName: z
+      .union([z.string().trim().max(64, "Display name cannot exceed 64 characters"), z.null()])
+      .optional(),
+    bio: z
+      .union([z.string().trim().max(320, "Bio cannot exceed 320 characters"), z.null()])
+      .optional(),
+    image: z
+      .union([
+        z.string().trim().max(2048),
+        z.literal("").transform(() => null),
+        z.null(),
+      ])
+      .optional(),
+    bannerImage: z
+      .union([
+        z.string().trim().max(2048),
+        z.literal("").transform(() => null),
+        z.null(),
+      ])
+      .optional(),
+    bannerColor: hexColorOrNull,
+    themePrimary: hexColorOrNull,
+    themeAccent: hexColorOrNull,
+    avatarDecoration: z
+      .union([
+        z.enum(AVATAR_DECORATION_IDS),
+        z.literal("").transform(() => null),
+        z.null(),
+      ])
+      .optional(),
+    presenceStatus: z.enum(PRESENCE_MODES).optional(),
+    anthemTrack: z.union([musicTrackSchema, musicTrackRefSchema, z.null()]).optional(),
+    pinnedPlaylistId: z
+      .union([
+        z.uuid(),
+        z.literal("").transform(() => null),
+        z.null(),
+      ])
+      .optional(),
+    /** Short current-status line shown in the Discord thought bubble / under your name. */
+    status: z
+      .union([z.string().trim().max(80, "Status cannot exceed 80 characters"), z.null()])
+      .optional(),
+    statusEmoji: z
+      .union([
+        z.string().trim().max(16, "Status emoji is too long"),
+        z.literal("").transform(() => null),
+        z.null(),
+      ])
+      .optional(),
+    statusExpiresAt: z
+      .union([
+        z
+          .string()
+          .trim()
+          .refine((val) => !Number.isNaN(Date.parse(val)), "Invalid status expiry timestamp"),
+        z.literal("").transform(() => null),
+        z.null(),
+      ])
+      .optional(),
+    /** Free-text pronouns, e.g. "she/her". */
+    pronouns: z
+      .union([z.string().trim().max(40, "Pronouns cannot exceed 40 characters"), z.null()])
+      .optional(),
+    /** A free-text location. */
+    location: z
+      .union([z.string().trim().max(120, "Location cannot exceed 120 characters"), z.null()])
+      .optional(),
+    /** A public website; empty clears it. Kept permissive, the UI validates the URL. */
+    website: z
+      .union([
+        z.string().trim().max(200, "Website cannot exceed 200 characters"),
+        z.literal("").transform(() => null),
+        z.null(),
+      ])
+      .optional(),
+    phone: z.union([z.string().trim().max(32, "Phone number is too long"), z.null()]).optional(),
+    firstName: z.union([z.string().trim().max(64), z.null()]).optional(),
+    lastName: z.union([z.string().trim().max(64), z.null()]).optional(),
+    birthday: z.union([z.string().trim().max(32), z.null()]).optional(),
+    username: z
+      .string()
+      .trim()
+      .min(3, "Username must be at least 3 characters")
+      .max(32, "Username cannot exceed 32 characters")
+      .regex(/^[a-zA-Z0-9_.]+$/, "Usernames can only use letters, numbers, _ and .")
+      .optional(),
+    personalChannelId: z
+      .union([z.uuid(), z.literal("").transform(() => null), z.null()])
+      .optional(),
+  })
   /**
-   * `image` is rendered straight into <img src> everywhere the profile appears.
-   * An upload produces a same-origin /api/files/… path or an https object-store
-   * URL; anything else (javascript:, data:) is rejected here rather than
-   * trusted from the client.
+   * `image` and `bannerImage` are rendered straight into <img src> everywhere
+   * the profile appears. An upload produces a same-origin /api/files/… path or
+   * an https object-store URL; anything else (javascript:, data:) is rejected.
    */
   .refine((v) => v.image == null || v.image === "" || isSafeMediaUrl(v.image), {
     message: "Profile photo must be an http(s) URL or an uploaded file",
     path: ["image"],
+  })
+  .refine((v) => v.bannerImage == null || v.bannerImage === "" || isSafeMediaUrl(v.bannerImage), {
+    message: "Profile banner must be an http(s) URL or an uploaded file",
+    path: ["bannerImage"],
   });
+
+export const userProfileNoteSchema = z.object({
+  note: z.string().max(500, "Note cannot exceed 500 characters"),
+});
 
 /* ── Contacts ────────────────────────────────────────────────────────────── */
 

@@ -28,6 +28,8 @@ import {
   type MusicTrack,
 } from "@/lib/player";
 import { formatDuration } from "@/components/chat/uploads";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCurrentUserId } from "@/lib/current-user";
 import { toast } from "sonner";
 import { Artwork } from "./MiniPlayerBar";
 import { songToTrack } from "@/lib/music/song-track";
@@ -50,8 +52,14 @@ export function PlaylistSheet({
 }) {
   const localizedUi = useUiText();
   const translateStaticLabel = usePersianText();
+  const currentUserId = useCurrentUserId();
+  const qc = useQueryClient();
   const playlist = usePlaylist(playlistId);
   const detail: PlaylistDetail | undefined = playlist.data?.playlist;
+  const isPlaylistOwner =
+    !!currentUserId && detail?.origin === "user" && detail?.createdBy === currentUserId;
+  const canManage = isAdmin || isPlaylistOwner;
+  const canCollaborate = canManage || detail?.visibility === "collaborative";
   const player = usePlayerState();
   const songsOp = usePlaylistSongsOp();
   const updatePl = useUpdatePlaylist();
@@ -102,7 +110,7 @@ export function PlaylistSheet({
               : "…"}
           </p>
         </div>
-        {isAdmin && detail ? (
+        {canManage && detail ? (
           <span className="flex gap-1.5">
             <button
               type="button"
@@ -196,34 +204,58 @@ export function PlaylistSheet({
             {detail?.description ? (
               <p className="mt-1 line-clamp-3 text-[12px] leading-snug text-mist">{detail.description}</p>
             ) : null}
-            {tracks.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => {
-                  unlockAudio();
-                  if (shelfPlaying) pause();
-                  else if (currentIsFromPlaylist) void resume();
-                  else playAll();
-                }}
-                onPointerDown={() => unlockAudio()}
-                data-play-all=""
-                className="mt-3 flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-accent to-accent-strong px-5 text-[13px] font-bold text-white shadow-lg transition-all hover:scale-105 hover:shadow-xl active:scale-95 sm:min-h-0 sm:py-2"
-              >
-                {shelfPlaying ? (
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
-                ) : (
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
-                )}
-                {shelfPlaying ? "Pause" : "Play all"}
-              </button>
-            ) : null}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {tracks.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockAudio();
+                    if (shelfPlaying) pause();
+                    else if (currentIsFromPlaylist) void resume();
+                    else playAll();
+                  }}
+                  onPointerDown={() => unlockAudio()}
+                  data-play-all=""
+                  className="flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-accent to-accent-strong px-5 text-[13px] font-bold text-white shadow-lg transition-all hover:scale-105 hover:shadow-xl active:scale-95 sm:min-h-0 sm:py-2"
+                >
+                  {shelfPlaying ? (
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
+                  ) : (
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
+                  )}
+                  {shelfPlaying ? "Pause" : "Play all"}
+                </button>
+              ) : null}
+              {detail && detail.visibility !== "private" ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await fetch("/api/me", {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ pinnedPlaylistId: detail.id }),
+                      });
+                      if (!res.ok) throw new Error("Failed");
+                      void qc.invalidateQueries({ queryKey: ["me"] });
+                      toast.success(localizedUi("Pinned playlist to your Discord Profile"));
+                    } catch {
+                      toast.error(localizedUi("Could not pin playlist"));
+                    }
+                  }}
+                  className="rounded-full border border-line bg-panel px-3.5 py-2 text-[12px] font-semibold text-ink hover:bg-hover"
+                >
+                  {localizedUi("Pin to Profile")}
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
 
         {/* Songs */}
         {songs.length === 0 ? (
           <p className="rounded-2xl border border-dashed border-line px-4 py-8 text-center text-[13px] text-mist">
-            {isAdmin ? localizedUi("Empty — search below to add the first song.") : "Nothing here yet."}
+            {canCollaborate ? localizedUi("Empty — search below to add the first song.") : "Nothing here yet."}
           </p>
         ) : (
           <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
@@ -233,7 +265,7 @@ export function PlaylistSheet({
                 song={s}
                 index={i}
                 tracks={tracks}
-                isAdmin={isAdmin}
+                isAdmin={canCollaborate}
                 onRemove={() => {
                   songsOp.mutate({ id: playlistId, op: "remove", songIds: [s.id] });
                 }}
@@ -242,8 +274,8 @@ export function PlaylistSheet({
           </ul>
         )}
 
-        {/* Admin: add songs */}
-        {isAdmin ? (
+        {/* Owner / Collaborator / Admin: add songs */}
+        {canCollaborate ? (
           <div className="mt-5" data-playlist-add="">
             <h3 className="mb-2 px-1 text-[12px] font-semibold uppercase tracking-wide text-fog">
               <PersianText text={"Add songs"} />

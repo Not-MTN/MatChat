@@ -250,7 +250,14 @@ function Body({
                     key={c.userId}
                     className="flex items-center gap-3 border-b border-line/60 px-3 py-2.5 last:border-b-0"
                   >
-                    <Avatar label={userLabel(c)} src={c.image} size={40} online={c.isOnline} />
+                    <Avatar
+                      label={userLabel(c)}
+                      src={c.image}
+                      size={40}
+                      online={c.isOnline}
+                      presence={c.presence}
+                      decoration={c.avatarDecoration}
+                    />
                     <button
                       onClick={() => doMessage(c.userId)}
                       className="min-w-0 flex-1 text-start"

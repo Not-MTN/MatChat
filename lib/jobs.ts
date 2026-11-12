@@ -12,6 +12,7 @@ import {
   rateLimits,
   sessions,
   uploadIntents,
+  userStories,
   verifications,
 } from "@/db/schema";
 // music_play_history is pruned via lib/music/queries.prunePlayHistory — imported
@@ -501,6 +502,22 @@ export async function sweepOrphanObjects(db: Db, now = new Date()): Promise<Reco
   return { "objects.scanned": keys.length, "objects.removed": removed };
 }
 
+export async function sweepExpiredStories(db: Db, now: Date): Promise<Record<string, number>> {
+  const expired = await db
+    .select({ id: userStories.id })
+    .from(userStories)
+    .where(lt(userStories.expiresAt, now))
+    .limit(500);
+  if (expired.length === 0) return { "stories.expired": 0 };
+  await db.delete(userStories).where(
+    inArray(
+      userStories.id,
+      expired.map((r) => r.id)
+    )
+  );
+  return { "stories.expired": expired.length };
+}
+
 /* ═══ THE JOB ═══════════════════════════════════════════════════════════════ */
 
 /**
@@ -513,6 +530,7 @@ export async function sweepOrphanObjects(db: Db, now = new Date()): Promise<Reco
  */
 export const CLEANUP_SWEEPS = [
   sweepTimedMedia,
+  sweepExpiredStories,
   sweepExpiredTokens,
   sweepExpiredSessions,
   sweepStaleRateBuckets,

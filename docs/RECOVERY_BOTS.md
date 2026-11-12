@@ -28,33 +28,45 @@ RECOVERY_BOT_PUBLIC_URL=https://your-domain.example
 Use a long random value for each webhook secret (for example,
 `openssl rand -hex 32`). Telegram receives its secret using the Bot API's
 `secret_token` webhook option and the `X-Telegram-Bot-Api-Secret-Token` header.
-Bale's current public webhook reference does not specify that header, so its
-webhook URL carries the separate random secret as a query parameter. These
-webhook secrets are distinct from the bot tokens.
+Bale's webhook URL carries its separate random secret as a path segment
+(`/api/bots/bale/webhook/<secret>`, with `?secret=` also accepted for backwards
+compatibility) so proxies or webhook dispatchers cannot strip query parameters.
+These webhook secrets are distinct from the bot tokens.
 
-After deployment, register webhook URLs once:
+Webhook registration happens automatically in two places:
+
+1. **Production deploys on Vercel** run `scripts/vercel-setup-bots.mjs` during
+   `npm run build` (`VERCEL_ENV === "production"` only — preview branches never
+   hijack production webhooks), which works even when bot variables are stored as
+   Vercel Sensitive environment variables.
+2. **Runtime self-healing**: when a signed-in user starts a pairing flow on a
+   public `https://` origin, MatChat lazily ensures that provider's webhook is
+   registered (cached per serverless instance).
+
+You can also register or verify webhooks manually from any environment that holds
+the bot variables:
 
 ```bash
 npm run bots:setup
 ```
 
-Run it in an environment that has the bot variables and can reach the HTTPS
-production URL. The command reports which configured webhooks registered; it
-never prints tokens or secret values. Re-run it after changing a webhook URL or
-secret. Bale's official Bot API uses `https://tapi.bale.ai/bot<TOKEN>/<METHOD>`
-and supports `setWebhook`, `sendMessage`, and deep links of the form
+Bale's official Bot API uses `https://tapi.bale.ai/bot<TOKEN>/<METHOD>` and
+supports `setWebhook`, `sendMessage`, and deep links of the form
 `https://ble.ir/<username>?start=<parameter>`; Telegram uses its standard Bot
 API and `https://t.me/<username>?start=<parameter>`.
 
 ## User flow
 
-1. The user signs in, opens **Settings → Security → Recovery bots**, and starts
-   a pairing link for the provider. The pairing code expires after 10 minutes
-   and is stored only as a keyed digest.
-2. The user opens the bot in a **private chat** and taps Start. The webhook binds
-   that provider's private chat ID to the signed-in account. A provider chat can
-   be linked to only one MatChat account, and each account can link one bot per
-   provider. Unlinking requires an authenticated, unlocked MatChat session.
+1. An existing signed-in user opens **Settings → Privacy & security → Recovery
+   bots** (or **Settings → Account → Telegram & Bale recovery bots** /
+   **Password & sessions → Recovery bots**) and taps **Link**. The pairing code
+   expires after 10 minutes and is stored only as a keyed digest.
+2. The user opens the bot in a **private chat** and taps **Start** — or, if the
+   browser cannot open `t.me` / `ble.ir` directly or the bot chat was already
+   started previously, copies `/start <code>` from the pairing card and sends it
+   directly to the bot. The webhook atomically claims the single-use challenge
+   and binds that provider's private chat ID to the signed-in account, and the
+   settings view auto-updates once linked.
 3. On **Forgot your password?**, the user chooses Email, Telegram, or Bale. If
    the account has that provider linked, the bot sends the reset code. The user
    pastes it into the reset form and chooses a new password.

@@ -1,13 +1,17 @@
-import { recoveryBotConfig, setRecoveryBotWebhook, RECOVERY_BOT_PROVIDERS } from "../lib/recovery-bots";
-import { publicBaseUrl } from "../lib/email";
+import {
+  RECOVERY_BOT_PROVIDERS,
+  recoveryBotBaseUrl,
+  recoveryBotCredentials,
+  setRecoveryBotWebhook,
+} from "../lib/recovery-bots";
 
-/** One-time deployment hook registration: npm run bots:setup */
+/** Manual deployment hook registration: npm run bots:setup */
 async function main() {
-  const base = (process.env.RECOVERY_BOT_PUBLIC_URL || process.env.BETTER_AUTH_URL || process.env.NEXT_PUBLIC_SITE_URL || publicBaseUrl()).trim();
+  const base = recoveryBotBaseUrl();
   let failures = 0;
   let configured = 0;
   for (const provider of RECOVERY_BOT_PROVIDERS) {
-    if (!recoveryBotConfig(provider)) {
+    if (!recoveryBotCredentials(provider)) {
       console.log(`${provider}: skipped (not configured)`);
       continue;
     }
@@ -27,7 +31,9 @@ async function main() {
   if (configured === 0) {
     console.error("No recovery bot is configured.");
     process.exitCode = 1;
-  } else if (failures) process.exitCode = 1;
+  } else if (failures) {
+    process.exitCode = 1;
+  }
 }
 
 void main();

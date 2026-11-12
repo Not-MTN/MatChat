@@ -10,11 +10,16 @@ import { NewGroupModal } from "@/components/chat/NewGroupModal";
 import { NewChannelModal } from "@/components/chat/NewChannelModal";
 import { MenuDrawer } from "@/components/chat/MenuDrawer";
 import { GroupInfoModal } from "@/components/groups/GroupInfoModal";
+import { GroupMemberSidebar } from "@/components/groups/GroupMemberSidebar";
+import { GroupVoiceLounge } from "@/components/groups/GroupVoiceLounge";
+import { GroupTopicsBar } from "@/components/groups/GroupTopicsBar";
+import { ChatCollabBar } from "@/components/chat/ChatCollabBar";
 import { ChannelInfoModal } from "@/components/groups/ChannelInfoModal";
 import { SettingsModal } from "@/components/settings/SettingsModal";
 import { SecurityModal } from "@/components/settings/SecurityModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
+import { ProfileCardProvider } from "@/components/profile/ProfileCardProvider";
 import { ContactsModal } from "@/components/contacts/ContactsModal";
 import { DiscoverChannelsModal } from "@/components/channels/DiscoverChannelsModal";
 import {
@@ -107,6 +112,8 @@ export default function ChatApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
+  const [groupSidebarOpen, setGroupSidebarOpen] = useState(true);
+  const [voiceLoungeExpanded, setVoiceLoungeExpanded] = useState(false);
   /** Lifted so a #hashtag tapped inside a message can drive the sidebar search. */
   const [searchTerm, setSearchTerm] = useState("");
   /**
@@ -144,9 +151,15 @@ export default function ChatApp() {
     };
     window.addEventListener("matchat:open-chat", onOpen as EventListener);
     window.addEventListener("matchat:open-game", onOpenGame as EventListener);
+    const onToggleSidebar = () => setGroupSidebarOpen((v) => !v);
+    const onToggleVoice = () => setVoiceLoungeExpanded((v) => !v);
+    window.addEventListener("matchat:toggle-group-sidebar", onToggleSidebar);
+    window.addEventListener("matchat:toggle-voice-lounge", onToggleVoice);
     return () => {
       window.removeEventListener("matchat:open-chat", onOpen as EventListener);
       window.removeEventListener("matchat:open-game", onOpenGame as EventListener);
+      window.removeEventListener("matchat:toggle-group-sidebar", onToggleSidebar);
+      window.removeEventListener("matchat:toggle-voice-lounge", onToggleVoice);
     };
   }, []);
 
@@ -255,7 +268,10 @@ export default function ChatApp() {
   });
 
   return (
-    <>
+    <ProfileCardProvider
+      onOpenFullProfile={(uid) => setProfileUserId(uid)}
+      onEditSelfProfile={() => setEditProfile(true)}
+    >
       <div
         className={chatListClass({ showList, immersive: immersivePane })}
       >
@@ -271,6 +287,8 @@ export default function ChatApp() {
           onNewChat={() => setShowNew(true)}
           onMenu={() => setMenuOpen(true)}
           onMyProfile={() => setEditProfile(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onViewSelfProfile={(uid) => setProfileUserId(uid)}
           loading={isLoading}
           searchTerm={searchTerm}
           onSearchTermChange={setSearchTerm}
@@ -307,31 +325,92 @@ export default function ChatApp() {
               </div>
             )}
 
-            {activeChatId && activeChat ? (
-              <ChatWindow
-                chatId={activeChat.id}
-                chat={activeChat}
-                focusComposerToken={focusRequest?.chatId === activeChat.id ? focusRequest.token : 0}
-                jumpRequest={
-                  jumpRequest?.chatId === activeChat.id
-                    ? { messageId: jumpRequest.messageId, token: jumpRequest.token }
-                    : null
-                }
-                currentUserId={currentUserId ?? undefined}
-                onBack={() => setActiveChatId(null)}
-                onOpenProfile={() => {
-                  if (activeChat.peer) setProfileUserId(activeChat.peer.id);
-                  else if (activeChat.type === "channel") setChannelInfoChatId(activeChat.id);
-                  else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
-                  else setEditProfile(true);
-                }}
-                onOpenMemberProfile={(userId) => setProfileUserId(userId)}
-                onSearch={(term) => {
-                  setSearchTerm(term);
-                  // On a phone the thread covers the sidebar; show the results.
-                  setActiveChatId(null);
-                }}
+            {!activeChat && (
+              <GroupVoiceLounge
+                chatId={null}
+                currentUserId={currentUserId}
+                expanded={false}
+                onClosePanel={() => setVoiceLoungeExpanded(false)}
               />
+            )}
+
+            {activeChatId && activeChat ? (
+              <div className="relative flex min-h-0 flex-1 overflow-hidden">
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <ChatWindow
+                    chatId={activeChat.id}
+                    chat={activeChat}
+                    focusComposerToken={focusRequest?.chatId === activeChat.id ? focusRequest.token : 0}
+                    jumpRequest={
+                      jumpRequest?.chatId === activeChat.id
+                        ? { messageId: jumpRequest.messageId, token: jumpRequest.token }
+                        : null
+                    }
+                    currentUserId={currentUserId ?? undefined}
+                    onBack={() => setActiveChatId(null)}
+                    onOpenProfile={() => {
+                      if (activeChat.peer) setProfileUserId(activeChat.peer.id);
+                      else if (activeChat.type === "channel") setChannelInfoChatId(activeChat.id);
+                      else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
+                      else setEditProfile(true);
+                    }}
+                    onOpenMemberProfile={(userId) => setProfileUserId(userId)}
+                    onSearch={(term) => {
+                      setSearchTerm(term);
+                      // On a phone the thread covers the sidebar; show the results.
+                      setActiveChatId(null);
+                    }}
+                    subHeader={
+                      <>
+                        <GroupVoiceLounge
+                          chatId={activeChat.type === "group" ? activeChat.id : null}
+                          groupName={activeChat.name}
+                          currentUserId={currentUserId}
+                          expanded={activeChat.type === "group" && voiceLoungeExpanded}
+                          onClosePanel={() => setVoiceLoungeExpanded(false)}
+                        />
+                        {activeChat.type === "group" && (
+                          <GroupTopicsBar chatId={activeChat.id} />
+                        )}
+                        {activeChat.type !== "secret" &&
+                          activeChat.type !== "channel" && (
+                            <ChatCollabBar
+                              chatId={activeChat.id}
+                              currentUserId={currentUserId}
+                            />
+                          )}
+                      </>
+                    }
+                  />
+                </div>
+                {activeChat.type === "group" && groupSidebarOpen ? (
+                  <>
+                    <div className="hidden lg:flex">
+                      <GroupMemberSidebar
+                        chatId={activeChat.id}
+                        open={true}
+                        onClose={() => setGroupSidebarOpen(false)}
+                      />
+                    </div>
+                    <div
+                      className="fixed inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-[2px] lg:hidden"
+                      onClick={() => setGroupSidebarOpen(false)}
+                      role="presentation"
+                    >
+                      <div
+                        className="h-full max-w-[85vw]"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <GroupMemberSidebar
+                          chatId={activeChat.id}
+                          open={true}
+                          onClose={() => setGroupSidebarOpen(false)}
+                        />
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+              </div>
             ) : !activeChatId ? (
               <EmptyState hasError={isError} />
             ) : null}
@@ -442,6 +521,8 @@ export default function ChatApp() {
         open={!!profileUserId}
         onClose={() => setProfileUserId(null)}
         userId={profileUserId}
+        onSelectUser={(uid) => setProfileUserId(uid)}
+        onEditSelfProfile={() => setEditProfile(true)}
         onOpenChannel={(id) => {
           setProfileUserId(null);
           void fetch(`/api/channels/${encodeURIComponent(id)}/join`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
@@ -470,7 +551,7 @@ export default function ChatApp() {
       />
 
       <TwoStepGate enabled={!!me?.twoStepEnabled} />
-    </>
+    </ProfileCardProvider>
   );
 }
 

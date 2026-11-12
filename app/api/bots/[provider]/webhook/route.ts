@@ -21,9 +21,12 @@ export async function POST(
   const { provider: rawProvider } = await context.params;
   if (!isRecoveryBotProvider(rawProvider)) return NextResponse.json({ error: "Not found" }, { status: 404 });
   const provider = rawProvider;
-  const suppliedSecret = provider === "telegram"
-    ? req.headers.get("x-telegram-bot-api-secret-token")
-    : new URL(req.url).searchParams.get("secret");
+  const suppliedSecret =
+    provider === "telegram"
+      ? req.headers.get("x-telegram-bot-api-secret-token")
+      : (req.headers.get("x-bale-bot-api-secret-token") ??
+        req.headers.get("x-telegram-bot-api-secret-token") ??
+        new URL(req.url).searchParams.get("secret"));
   if (!matchesRecoveryBotWebhookSecret(provider, suppliedSecret)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }

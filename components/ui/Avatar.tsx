@@ -1,6 +1,11 @@
 "use client";
 import React, { useState } from "react";
 import { initials } from "@/lib/chat-format";
+import {
+  getAvatarDecoration,
+  type AvatarDecorationId,
+  type PresenceMode,
+} from "@/lib/discord-profile";
 
 /** A deterministic palette so the same person always gets the same hue. */
 const PALETTES: string[][] = [
@@ -22,16 +27,92 @@ function hash(s: string): number {
   return h;
 }
 
+export type EffectivePresenceBadge = PresenceMode | "offline";
+
+/**
+ * Discord-style presence glyph:
+ *  - online: solid emerald circle
+ *  - idle: amber crescent moon
+ *  - dnd: crimson circle with horizontal minus bar
+ *  - invisible / offline: slate hollow ring
+ */
+export function PresenceGlyph({
+  mode,
+  size = 12,
+  cutoutColor = "var(--color-panel)",
+  className = "",
+}: {
+  mode: EffectivePresenceBadge;
+  size?: number;
+  cutoutColor?: string;
+  className?: string;
+}) {
+  if (mode === "idle") {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        className={`shrink-0 ${className}`}
+        aria-hidden
+      >
+        <circle cx="8" cy="8" r="7" fill="#f0b232" />
+        <circle cx="5.2" cy="5.2" r="5" fill={cutoutColor} />
+      </svg>
+    );
+  }
+  if (mode === "dnd") {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        className={`shrink-0 ${className}`}
+        aria-hidden
+      >
+        <circle cx="8" cy="8" r="7" fill="#f23f43" />
+        <rect x="3.6" y="6.7" width="8.8" height="2.6" rx="1.3" fill={cutoutColor} />
+      </svg>
+    );
+  }
+  if (mode === "invisible" || mode === "offline") {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        className={`shrink-0 ${className}`}
+        aria-hidden
+      >
+        <circle cx="8" cy="8" r="7" fill="#80848e" />
+        <circle cx="8" cy="8" r="3.4" fill={cutoutColor} />
+      </svg>
+    );
+  }
+  return (
+    <span
+      className={`inline-block shrink-0 rounded-full bg-online ${className}`}
+      style={{ width: size, height: size }}
+      aria-hidden
+    />
+  );
+}
+
 /**
  * A rounded avatar that renders a remote image when available and otherwise
- * falls back to a deterministic gradient tile with the person's initials. An
- * optional green presence dot can be shown in the corner.
+ * falls back to a deterministic gradient tile with the person's initials.
+ * Supports Discord-style presence badges (Online / Idle / DND / Offline) and
+ * Nitro-style avatar decoration rings.
  */
 export function Avatar({
   label,
   src,
   size = 40,
   online,
+  presence,
+  showOfflinePresence = false,
+  decoration,
+  cutoutColor = "var(--color-panel)",
   rounded = "full",
   className = "",
 }: {
@@ -39,6 +120,11 @@ export function Avatar({
   src?: string | null;
   size?: number;
   online?: boolean;
+  presence?: EffectivePresenceBadge | null;
+  /** Show the hollow gray ring when offline/invisible (used on profile cards & user bar). */
+  showOfflinePresence?: boolean;
+  decoration?: AvatarDecorationId | string | null;
+  cutoutColor?: string;
   rounded?: "full" | "2xl";
   className?: string;
 }) {
@@ -47,51 +133,101 @@ export function Avatar({
   const radius = rounded === "full" ? "9999px" : "18%";
   const font = Math.max(10, size * 0.38);
 
+  const deco = getAvatarDecoration(decoration);
+  const ringPad = Math.max(2, Math.round(size * 0.065));
+
+  const resolvedPresence: EffectivePresenceBadge | null = (() => {
+    if (online === false) {
+      return showOfflinePresence ? "offline" : null;
+    }
+    if (presence === "idle" || presence === "dnd") {
+      return online || showOfflinePresence ? presence : null;
+    }
+    if (presence === "invisible" || presence === "offline") {
+      return showOfflinePresence ? presence : null;
+    }
+    if (online || presence === "online") {
+      return "online";
+    }
+    return showOfflinePresence ? "offline" : null;
+  })();
+
+  const dotSize = Math.max(10, Math.round(size * 0.28));
+
   return (
     <span
-      className={`relative inline-flex shrink-0 select-none overflow-hidden align-middle ${className}`}
+      className={`relative inline-flex shrink-0 select-none align-middle ${className}`}
       style={{ width: size, height: size, borderRadius: radius }}
       aria-hidden
     >
-      <span
-        className="absolute inset-0 flex items-center justify-center font-semibold text-white/95"
-        style={{ backgroundImage: `linear-gradient(145deg, ${a}, ${b})`, fontSize: font }}
-      >
-        {initials(label)}
-      </span>
-      {/* Subtle shine overlay for depth */}
-      <span
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background: "linear-gradient(135deg, rgba(255,255,255,0.15) 0%, transparent 50%)",
-          borderRadius: "inherit",
-        }}
-      />
-
-      {src && !broken && (
-        // eslint-disable-next-line @next/next/no-img-element -- dynamic remote avatars aren't optimized through next/image
-        <img
-          src={src}
-          alt=""
-          referrerPolicy="no-referrer"
-          loading="lazy"
-          draggable={false}
-          onError={() => setBroken(true)}
-          className="absolute inset-0 h-full w-full object-cover"
+      {/* Avatar Decoration Ring */}
+      {deco && (
+        <span
+          data-avatar-decoration={deco.id}
+          className="pointer-events-none absolute z-10 rounded-full"
+          style={{
+            inset: -ringPad,
+            padding: Math.max(2, Math.round(ringPad * 0.85)),
+            background: deco.gradient,
+            boxShadow: deco.glow,
+            WebkitMask:
+              "linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)",
+            WebkitMaskComposite: "xor",
+            maskComposite: "exclude",
+          }}
         />
       )}
 
-      {online && (
+      {/* Inner clipped circle */}
+      <span
+        className="relative inline-flex h-full w-full overflow-hidden"
+        style={{ borderRadius: radius }}
+      >
         <span
-          className="absolute rounded-full bg-online"
+          className="absolute inset-0 flex items-center justify-center font-semibold text-white/95"
+          style={{ backgroundImage: `linear-gradient(145deg, ${a}, ${b})`, fontSize: font }}
+        >
+          {initials(label)}
+        </span>
+        {/* Subtle shine overlay for depth */}
+        <span
+          className="pointer-events-none absolute inset-0"
           style={{
-            width: Math.max(10, size * 0.3),
-            height: Math.max(10, size * 0.3),
-            right: size * 0.02,
-            bottom: size * 0.02,
-            boxShadow: "0 0 0 2.5px var(--color-panel)",
+            background: "linear-gradient(135deg, rgba(255,255,255,0.15) 0%, transparent 50%)",
+            borderRadius: "inherit",
           }}
         />
+
+        {src && !broken && (
+          // eslint-disable-next-line @next/next/no-img-element -- dynamic remote avatars aren't optimized through next/image
+          <img
+            src={src}
+            alt=""
+            referrerPolicy="no-referrer"
+            loading="lazy"
+            draggable={false}
+            onError={() => setBroken(true)}
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        )}
+      </span>
+
+      {/* Presence badge */}
+      {resolvedPresence && (
+        <span
+          data-presence-badge={resolvedPresence}
+          className="pointer-events-none absolute z-20 flex items-center justify-center rounded-full"
+          style={{
+            width: dotSize,
+            height: dotSize,
+            right: -Math.round(dotSize * 0.06),
+            bottom: -Math.round(dotSize * 0.06),
+            backgroundColor: cutoutColor,
+            boxShadow: `0 0 0 ${Math.max(2, Math.round(size * 0.05))}px ${cutoutColor}`,
+          }}
+        >
+          <PresenceGlyph mode={resolvedPresence} size={dotSize} cutoutColor={cutoutColor} />
+        </span>
       )}
     </span>
   );

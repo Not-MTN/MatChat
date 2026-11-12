@@ -10,6 +10,13 @@ import { useMusicSectionActive } from "./music-section";
 import { FullPlayerSheet } from "./FullPlayerSheet";
 import { ShareTrackToChat } from "./ShareTrackToChat";
 import { QueueSheet } from "./QueueSheet";
+import { AudioStudioSheet } from "./AudioStudioSheet";
+import { ArtistSheet } from "./ArtistSheet";
+import { MusicStatsSheet } from "./MusicStatsSheet";
+import {
+  AddSongToUserPlaylistModal,
+  CreateUserPlaylistModal,
+} from "./UserPlaylistModal";
 import { useCurrentUserId } from "@/lib/current-user";
 import { useOverlayBack } from "@/components/use-back-navigation";
 
@@ -35,7 +42,49 @@ export function MusicPlayerBridge() {
   const [shareTrack, setShareTrack] = useState<MusicTrack | null>(null);
   const [shareInvite, setShareInvite] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [artistName, setArtistName] = useState<string | null>(null);
+  const [addToPlaylist, setAddToPlaylist] = useState<{
+    songId: string;
+    songTitle?: string;
+  } | null>(null);
+  const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
+  const [pendingPlaylistSongId, setPendingPlaylistSongId] = useState<string | null>(null);
   const stripRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onOpenArtist = (e: Event) => {
+      const name = (e as CustomEvent<{ artist?: string }>).detail?.artist?.trim();
+      if (name) setArtistName(name);
+    };
+    const onOpenStudio = () => setStudioOpen(true);
+    const onOpenStats = () => setStatsOpen(true);
+    const onAddToPlaylist = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{ songId?: string; songTitle?: string }>
+      ).detail;
+      if (detail?.songId) {
+        setAddToPlaylist({ songId: detail.songId, songTitle: detail.songTitle });
+      }
+    };
+    const onNewPlaylist = () => {
+      setPendingPlaylistSongId(null);
+      setCreatePlaylistOpen(true);
+    };
+    window.addEventListener("matchat:open-artist", onOpenArtist);
+    window.addEventListener("matchat:open-audio-studio", onOpenStudio);
+    window.addEventListener("matchat:open-music-stats", onOpenStats);
+    window.addEventListener("matchat:add-to-playlist", onAddToPlaylist);
+    window.addEventListener("matchat:new-playlist", onNewPlaylist);
+    return () => {
+      window.removeEventListener("matchat:open-artist", onOpenArtist);
+      window.removeEventListener("matchat:open-audio-studio", onOpenStudio);
+      window.removeEventListener("matchat:open-music-stats", onOpenStats);
+      window.removeEventListener("matchat:add-to-playlist", onAddToPlaylist);
+      window.removeEventListener("matchat:new-playlist", onNewPlaylist);
+    };
+  }, []);
 
   const chromeTrack = isMusicChromeTrack(state.current) ? state.current : null;
   const showMini = !!chromeTrack || (state.canResume && !state.current);
@@ -123,7 +172,14 @@ export function MusicPlayerBridge() {
   }, [queueOpen, shareTrack, closeShare, closeQueue]);
 
 
-  if (!showMini && !fullOpen && !shareTrack && !queueOpen) return null;
+  const hasGlobalModal =
+    studioOpen ||
+    statsOpen ||
+    !!artistName ||
+    !!addToPlaylist ||
+    createPlaylistOpen;
+
+  if (!showMini && !fullOpen && !shareTrack && !queueOpen && !hasGlobalModal) return null;
 
   return (
     <>
@@ -156,13 +212,39 @@ export function MusicPlayerBridge() {
       ) : null}
       <FullPlayerSheet
         open={fullOpen}
-        covered={!!shareTrack || queueOpen}
+        covered={!!shareTrack || queueOpen || hasGlobalModal}
         onClose={closeFull}
         onShare={openShare}
         onInvite={openInvite}
         onOpenQueue={() => setQueueOpen(true)}
       />
       <QueueSheet open={queueOpen} onClose={closeQueue} />
+      <AudioStudioSheet open={studioOpen} onClose={() => setStudioOpen(false)} />
+      <MusicStatsSheet
+        open={statsOpen}
+        onClose={() => setStatsOpen(false)}
+        onOpenArtist={(name) => setArtistName(name)}
+      />
+      <ArtistSheet
+        artistName={artistName}
+        onClose={() => setArtistName(null)}
+        onSelectArtist={(name) => setArtistName(name)}
+      />
+      <AddSongToUserPlaylistModal
+        open={!!addToPlaylist}
+        onClose={() => setAddToPlaylist(null)}
+        songId={addToPlaylist?.songId ?? null}
+        songTitle={addToPlaylist?.songTitle}
+        onCreateNew={() => {
+          setPendingPlaylistSongId(addToPlaylist?.songId ?? null);
+          setCreatePlaylistOpen(true);
+        }}
+      />
+      <CreateUserPlaylistModal
+        open={createPlaylistOpen}
+        onClose={() => setCreatePlaylistOpen(false)}
+        initialSongId={pendingPlaylistSongId}
+      />
       <ShareTrackToChat
         open={!!shareTrack}
         track={shareTrack}

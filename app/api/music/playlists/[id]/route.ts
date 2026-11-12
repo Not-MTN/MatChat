@@ -2,44 +2,53 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
-import { badRequest, forbidden, gateTwoStep, readBody, requireUser, unauthorized } from "@/lib/api";
+import {
+  badRequest,
+  forbidden,
+  gateTwoStep,
+  notFound,
+  readBody,
+  requireUser,
+  unauthorized,
+} from "@/lib/api";
 import { hasCapability } from "@/lib/permissions";
+import { isSafeMediaUrl } from "@/lib/validation";
 import {
   addSongsToPlaylist,
+  canCollaborateOnPlaylist,
+  canViewPlaylist,
   deletePlaylist,
   playlistDetail,
   removeSongFromPlaylist,
+  reorderPlaylistSongs,
   updatePlaylist,
 } from "@/lib/music/catalog";
 
 /**
- * GET    /api/music/playlists/:id — one playlist with its songs, in order.
- * PATCH  /api/music/playlists/:id — rename / re-describe (admins).
- * PUT    /api/music/playlists/:id — {op:"add"|"remove", songIds} (admins).
- * DELETE /api/music/playlists/:id — drop the playlist (admins).
+ * GET    /api/music/playlists/:id — one playlist with its songs (visibility-checked).
+ * PATCH  /api/music/playlists/:id — rename / re-describe / change visibility or cover.
+ * PUT    /api/music/playlists/:id — {op:"add"|"remove"|"reorder", songIds}.
+ * DELETE /api/music/playlists/:id — delete playlist (creator or music.playlists admin).
  */
 export const dynamic = "force-dynamic";
 
 const patchSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   description: z.string().trim().max(500).nullable().optional(),
+  visibility: z.enum(["public", "private", "collaborative"]).optional(),
+  coverUrl: z
+    .string()
+    .trim()
+    .max(2048)
+    .refine((v) => !v || isSafeMediaUrl(v), "Invalid cover image URL")
+    .nullable()
+    .optional(),
 });
 
 const putSchema = z.object({
-  op: z.enum(["add", "remove"]),
-  songIds: z.array(z.string().trim().min(1).max(64)).min(1).max(100),
+  op: z.enum(["add", "remove", "reorder"]),
+  songIds: z.array(z.string().trim().min(1).max(64)).min(1).max(200),
 });
-
-async function adminGate(req: NextRequest): Promise<{ ok: true; userId: string } | { ok: false; response: NextResponse }> {
-  const user = await requireUser(req);
-  if (!user) return { ok: false, response: unauthorized() };
-  const locked = await gateTwoStep(req, user.id);
-  if (locked) return { ok: false, response: locked };
-  if (!(await hasCapability(db, user.id, "music.playlists"))) return { ok: false, response: forbidden() };
-  const limited = await enforceLimit(db, "musicAdminOp", `user:${user.id}`);
-  if (limited) return { ok: false, response: limited };
-  return { ok: true, userId: user.id };
-}
 
 export async function GET(
   req: NextRequest,
@@ -53,6 +62,12 @@ export async function GET(
   const { id } = await ctx.params;
   const detail = await playlistDetail(db, id);
   if (!detail) return badRequest("Playlist not found");
+
+  const allowed =
+    (await canViewPlaylist(db, detail, user.id)) ||
+    (detail.origin !== "user" && (await hasCapability(db, user.id, "music.playlists")));
+  if (!allowed) return notFound("Playlist");
+
   return NextResponse.json({ playlist: detail });
 }
 
@@ -60,9 +75,26 @@ export async function PATCH(
   req: NextRequest,
   ctx: { params: Promise<{ id: string }> }
 ) {
-  const gate = await adminGate(req);
-  if (!gate.ok) return gate.response;
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
+
   const { id } = await ctx.params;
+  const existing = await playlistDetail(db, id);
+  if (!existing) return badRequest("Playlist not found");
+
+  const isOwner = existing.origin === "user" && existing.createdBy === user.id;
+  const isStaffAllowed =
+    existing.origin !== "user" && (await hasCapability(db, user.id, "music.playlists"));
+  if (!isOwner && !isStaffAllowed) return forbidden();
+
+  const limited = await enforceLimit(
+    db,
+    isOwner ? "musicUserPlaylistOp" : "musicAdminOp",
+    `user:${user.id}`
+  );
+  if (limited) return limited;
 
   const parsed = await readBody(req, patchSchema);
   if (!parsed.ok) return parsed.response;
@@ -80,23 +112,39 @@ export async function PUT(
   req: NextRequest,
   ctx: { params: Promise<{ id: string }> }
 ) {
-  const gate = await adminGate(req);
-  if (!gate.ok) return gate.response;
-  const { userId } = gate;
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
+
   const { id } = await ctx.params;
+  const detailBefore = await playlistDetail(db, id);
+  if (!detailBefore) return badRequest("Playlist not found");
+
+  const canCollab = await canCollaborateOnPlaylist(db, detailBefore, user.id);
+  const isStaffAllowed =
+    detailBefore.origin !== "user" &&
+    (await hasCapability(db, user.id, "music.playlists"));
+  if (!canCollab && !isStaffAllowed) return forbidden();
+
+  const limited = await enforceLimit(
+    db,
+    canCollab ? "musicUserPlaylistOp" : "musicAdminOp",
+    `user:${user.id}`
+  );
+  if (limited) return limited;
 
   const parsed = await readBody(req, putSchema);
   if (!parsed.ok) return parsed.response;
 
-  const detailBefore = await playlistDetail(db, id);
-  if (!detailBefore) return badRequest("Playlist not found");
-
   if (parsed.data.op === "add") {
-    await addSongsToPlaylist(db, id, parsed.data.songIds, userId);
-  } else {
+    await addSongsToPlaylist(db, id, parsed.data.songIds, user.id);
+  } else if (parsed.data.op === "remove") {
     for (const songId of parsed.data.songIds) {
       await removeSongFromPlaylist(db, id, songId);
     }
+  } else {
+    await reorderPlaylistSongs(db, id, parsed.data.songIds);
   }
   const detail = await playlistDetail(db, id);
   return NextResponse.json({ playlist: detail });
@@ -106,9 +154,26 @@ export async function DELETE(
   req: NextRequest,
   ctx: { params: Promise<{ id: string }> }
 ) {
-  const gate = await adminGate(req);
-  if (!gate.ok) return gate.response;
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
+
   const { id } = await ctx.params;
+  const existing = await playlistDetail(db, id);
+  if (!existing) return NextResponse.json({ removed: false });
+
+  const isOwner = existing.origin === "user" && existing.createdBy === user.id;
+  const isStaffAllowed =
+    existing.origin !== "user" && (await hasCapability(db, user.id, "music.playlists"));
+  if (!isOwner && !isStaffAllowed) return forbidden();
+
+  const limited = await enforceLimit(
+    db,
+    isOwner ? "musicUserPlaylistOp" : "musicAdminOp",
+    `user:${user.id}`
+  );
+  if (limited) return limited;
 
   const removed = await deletePlaylist(db, id);
   return NextResponse.json({ removed });

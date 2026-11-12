@@ -621,7 +621,14 @@ const ChatRow = React.memo(function ChatRow({
           aria-pressed={active}
         >
         <span className="relative shrink-0 ps-1">
-          <Avatar label={title} src={c.peer?.image} size={52} online={c.peer?.isOnline} />
+          <Avatar
+            label={title}
+            src={c.peer?.image}
+            size={52}
+            online={c.peer?.isOnline}
+            presence={c.peer?.presence}
+            decoration={c.peer?.avatarDecoration}
+          />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">

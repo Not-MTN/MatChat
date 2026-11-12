@@ -134,6 +134,28 @@ export const users = pgTable("users", {
 
   /** A short current-status line shown under a person's name on their profile. */
   status: text("status"),
+  /** Optional emoji paired with the custom status thought bubble. */
+  statusEmoji: text("status_emoji"),
+  /** Optional expiry timestamp after which custom status & emoji auto-clear. */
+  statusExpiresAt: timestamp("status_expires_at", { withTimezone: true }),
+  /** User-selected Discord presence mode: "online" | "idle" | "dnd" | "invisible". */
+  presenceStatus: text("presence_status").default("online").notNull(),
+  /** Uploaded or remote profile banner image URL. */
+  bannerImage: text("banner_image"),
+  /** Custom hex banner color (#RRGGBB) when no banner image is set. */
+  bannerColor: text("banner_color"),
+  /** Primary hex color (#RRGGBB) for two-tone Discord-style profile card theming. */
+  themePrimary: text("theme_primary"),
+  /** Accent hex color (#RRGGBB) for two-tone Discord-style profile card theming. */
+  themeAccent: text("theme_accent"),
+  /** Selected Discord-style avatar decoration/ring identifier. */
+  avatarDecoration: text("avatar_decoration"),
+  /** Pinned song showcase ("Profile Anthem") displayed on the user's Discord profile. */
+  anthemTrack: jsonb("anthem_track"),
+  /** Optional featured public/user playlist pinned on the user's Discord profile. */
+  pinnedPlaylistId: uuid("pinned_playlist_id"),
+  /** Opt-in live solo/party listening state for one-click profile "Listen Along". */
+  activeListening: jsonb("active_listening"),
   /** Free-text pronouns (e.g. "she/her"), shown as a badge by the name. */
   pronouns: text("pronouns"),
   /** A free-text location, e.g. "Helsinki, Finland". */
@@ -285,6 +307,10 @@ export const chats = pgTable("chats", {
    */
   onlyAdminsPost: boolean("only_admins_post").default(false).notNull(),
   allowMembersEdit: boolean("allow_members_edit").default(false).notNull(),
+  /** Optional per-member message cooldown in seconds (0 = disabled). */
+  slowmodeSeconds: integer("slowmode_seconds").default(0).notNull(),
+  /** Optional auto-moderation blocked keyword list for group moderation. */
+  automodWords: jsonb("automod_words").$type<string[]>().default([]).notNull(),
   /**
    * Channels only. A public channel appears in the discovery directory and can
    * be joined by anyone; a private one is reachable by invite link alone.
@@ -365,6 +391,8 @@ export const messages = pgTable("messages", {
   senderId: uuid("sender_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   content: text("content"),
   type: text("type").default("text").notNull(),
+  /** Optional group sub-channel/topic id (null = #general / main feed). */
+  topicId: uuid("topic_id"),
   replyToId: uuid("reply_to_id"),
   /**
    * Set when this row is a reply INSIDE a thread; the value is the thread's root.
@@ -489,6 +517,11 @@ export const messages = pgTable("messages", {
     table.chatId,
     table.createdAt.desc(),
     table.id.desc()
+  ),
+  chatTopicIdx: index("messages_chat_topic_idx").on(
+    table.chatId,
+    table.topicId,
+    table.createdAt.desc()
   ),
 }));
 
@@ -1167,10 +1200,17 @@ export const listeningSessions = pgTable("listening_sessions", {
   track: jsonb("track").notNull(),
   playing: boolean("playing").notNull(),
   positionMs: integer("position_ms").notNull(),
+  /** Upvoted shared party queue items for collaborative listening rooms. */
+  partyQueue: jsonb("party_queue").default([]).notNull(),
+  /** Recent floating beat-drop emoji reactions in the room. */
+  reactions: jsonb("reactions").default([]).notNull(),
+  /** Active listeners currently tuned into this host's session. */
+  listeners: jsonb("listeners").default([]).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 }, (table) => ({
   hostChat: uniqueIndex("listening_sessions_host_chat_idx").on(table.hostId, table.chatId),
+  chatIdx: index("listening_sessions_chat_idx").on(table.chatId),
   expiry: index("listening_sessions_expiry_idx").on(table.expiresAt),
 }));
 
@@ -1473,9 +1513,10 @@ export const musicSongs = pgTable(
 );
 
 /**
- * Admin-curated playlists. Global by design: everyone sees them, only platform
- * admins (or AI, invoked by an admin) write them. Cover art is derived from the
- * first song's artwork at read time, so an empty cover field can never rot.
+ * Playlists — curated global playlists ("public"), personal user playlists
+ * ("private" or "public", origin = "user"), and group collaborative playlists
+ * ("collaborative", linked to `chatId`). Cover art uses `coverUrl` when set,
+ * otherwise derives from the first song's artwork at read time.
  */
 export const musicPlaylists = pgTable(
   "music_playlists",
@@ -1486,13 +1527,22 @@ export const musicPlaylists = pgTable(
     createdBy: uuid("created_by")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    /** How the playlist came to be — "manual" or "ai" (shown honestly in the UI). */
+    /** How the playlist came to be — "manual", "ai", or "user". */
     origin: text("origin").default("manual").notNull(),
+    /** "public" | "private" | "collaborative". */
+    visibility: text("visibility").default("public").notNull(),
+    /** Linked group chat when visibility === "collaborative". */
+    chatId: uuid("chat_id").references(() => chats.id, { onDelete: "set null" }),
+    /** Optional custom cover image URL. */
+    coverUrl: text("cover_url"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => ({
     createdIdx: index("music_playlists_created_idx").on(table.createdAt.desc()),
+    creatorIdx: index("music_playlists_creator_idx").on(table.createdBy, table.createdAt.desc()),
+    visibilityIdx: index("music_playlists_visibility_idx").on(table.visibility, table.createdAt.desc()),
+    chatIdx: index("music_playlists_chat_idx").on(table.chatId),
   })
 );
 
@@ -1694,3 +1744,354 @@ export const gamePlayers = pgTable(
     userIdx: index("game_players_user_idx").on(table.userId),
   })
 );
+
+/**
+ * Private Discord-style user notes ("NOTE — only visible to you").
+ *
+ * Keyed on `(author_id, target_user_id)` so every read and write filters by
+ * `author_id` first (never readable by `target_user_id`), while `target_idx`
+ * keeps account-deletion cascades indexed.
+ */
+export const userProfileNotes = pgTable(
+  "user_profile_notes",
+  {
+    authorId: uuid("author_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    targetUserId: uuid("target_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    note: text("note").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.authorId, table.targetUserId] }),
+    targetIdx: index("user_profile_notes_target_idx").on(table.targetUserId),
+  })
+);
+
+/**
+ * Custom colored Discord-style roles inside a group chat (e.g. "DJ", "VIP",
+ * "Moderator"). Ordered by `position` for the right-hand member sidebar.
+ */
+export const groupRoles = pgTable(
+  "group_roles",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    color: text("color").notNull(),
+    position: integer("position").default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    chatPosIdx: index("group_roles_chat_pos_idx").on(table.chatId, table.position),
+  })
+);
+
+/** Assignment of custom colored roles to members of a group chat. */
+export const groupMemberRoles = pgTable(
+  "group_member_roles",
+  {
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    roleId: uuid("role_id")
+      .notNull()
+      .references(() => groupRoles.id, { onDelete: "cascade" }),
+    assignedAt: timestamp("assigned_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.chatId, table.userId, table.roleId] }),
+    roleIdx: index("group_member_roles_role_idx").on(table.roleId),
+    userIdx: index("group_member_roles_user_idx").on(table.userId),
+  })
+);
+
+/**
+ * Active participants in a group's free browser-to-browser WebRTC voice lounge.
+ * Rows with `heartbeat_at` older than the active TTL are swept on read.
+ */
+export const voiceRoomParticipants = pgTable(
+  "voice_room_participants",
+  {
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    muted: boolean("muted").default(false).notNull(),
+    deafened: boolean("deafened").default(false).notNull(),
+    screenSharing: boolean("screen_sharing").default(false).notNull(),
+    djMode: boolean("dj_mode").default(false).notNull(),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).defaultNow().notNull(),
+    heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.chatId, table.userId] }),
+    userIdx: index("voice_room_participants_user_idx").on(table.userId),
+  })
+);
+
+/**
+ * Ephemeral SDP offer/answer & ICE candidate mailbox for P2P group voice rooms.
+ * Polled monotonically by `(chat_id, recipient_id, id)` only during negotiation.
+ */
+export const voiceRoomSignals = pgTable(
+  "voice_room_signals",
+  {
+    id: bigint("id", { mode: "number" }).primaryKey().generatedByDefaultAsIdentity(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    senderId: uuid("sender_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    recipientId: uuid("recipient_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    payload: jsonb("payload").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    inboxIdx: index("voice_room_signals_inbox_idx").on(
+      table.chatId,
+      table.recipientId,
+      table.id
+    ),
+    senderIdx: index("voice_room_signals_sender_idx").on(table.senderId),
+  })
+);
+
+/**
+ * Discord-style sub-channels / topics inside a group (#music, #clips, #announcements).
+ */
+export const groupTopics = pgTable(
+  "group_topics",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    icon: text("icon").default("#").notNull(),
+    category: text("category").default("Text Channels").notNull(),
+    position: integer("position").default(0).notNull(),
+    adminOnly: boolean("admin_only").default(false).notNull(),
+    allowedRoleIds: jsonb("allowed_role_ids").$type<string[]>().default([]).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    chatPosIdx: index("group_topics_chat_pos_idx").on(table.chatId, table.position),
+  })
+);
+
+/**
+ * Scheduled group hangouts, listening parties, voice nights & tournaments.
+ */
+export const groupEvents = pgTable(
+  "group_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    creatorId: uuid("creator_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description"),
+    kind: text("kind").default("hangout").notNull(),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    chatStartsIdx: index("group_events_chat_starts_idx").on(table.chatId, table.startsAt),
+    creatorIdx: index("group_events_creator_idx").on(table.creatorId),
+    startsIdx: index("group_events_starts_idx").on(table.startsAt),
+  })
+);
+
+export const groupEventRsvps = pgTable(
+  "group_event_rsvps",
+  {
+    eventId: uuid("event_id")
+      .notNull()
+      .references(() => groupEvents.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: text("status").default("going").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.eventId, table.userId] }),
+    userIdx: index("group_event_rsvps_user_idx").on(table.userId),
+  })
+);
+
+/**
+ * 24-hour ephemeral user stories (text card, photo, or Song of the Day).
+ * Expired stories are automatically swept by `lib/jobs.ts`.
+ */
+export const userStories = pgTable(
+  "user_stories",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind").default("text").notNull(),
+    caption: text("caption"),
+    mediaUrl: text("media_url"),
+    bgGradient: text("bg_gradient"),
+    musicTrack: jsonb("music_track"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => ({
+    userCreatedIdx: index("user_stories_user_created_idx").on(
+      table.userId,
+      table.createdAt.desc()
+    ),
+    expiresIdx: index("user_stories_expires_idx").on(table.expiresAt),
+  })
+);
+
+export const userStoryViews = pgTable(
+  "user_story_views",
+  {
+    storyId: uuid("story_id")
+      .notNull()
+      .references(() => userStories.id, { onDelete: "cascade" }),
+    viewerId: uuid("viewer_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    reaction: text("reaction"),
+    viewedAt: timestamp("viewed_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.storyId, table.viewerId] }),
+    viewerIdx: index("user_story_views_viewer_idx").on(table.viewerId),
+  })
+);
+
+/**
+ * Collaborative interactive checklists inside chats & groups.
+ */
+export const chatChecklists = pgTable(
+  "chat_checklists",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    creatorId: uuid("creator_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    items: jsonb("items").default([]).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    chatCreatedIdx: index("chat_checklists_chat_created_idx").on(
+      table.chatId,
+      table.createdAt.desc()
+    ),
+    creatorIdx: index("chat_checklists_creator_idx").on(table.creatorId),
+  })
+);
+
+/**
+ * Shared real-time sketch/whiteboard canvas per chat.
+ */
+export const chatWhiteboards = pgTable(
+  "chat_whiteboards",
+  {
+    chatId: uuid("chat_id")
+      .primaryKey()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    strokes: jsonb("strokes").default([]).notNull(),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    updatedByIdx: index("chat_whiteboards_updated_by_idx").on(table.updatedBy),
+  })
+);
+
+/**
+ * Single-elimination 4- or 8-player bracket tournaments inside groups.
+ */
+export const gameTournaments = pgTable(
+  "game_tournaments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    creatorId: uuid("creator_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    gameKind: text("game_kind").notNull(),
+    size: integer("size").default(4).notNull(),
+    status: text("status").default("open").notNull(),
+    participants: jsonb("participants").default([]).notNull(),
+    rounds: jsonb("rounds").default([]).notNull(),
+    winnerUserId: uuid("winner_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    chatCreatedIdx: index("game_tournaments_chat_created_idx").on(
+      table.chatId,
+      table.createdAt.desc()
+    ),
+    creatorIdx: index("game_tournaments_creator_idx").on(table.creatorId),
+    winnerIdx: index("game_tournaments_winner_idx").on(table.winnerUserId),
+  })
+);
+
+/**
+ * Real-time multiplayer Party Arcade rooms (Guess the Song Music Quiz, Word Duel, Sketch & Guess).
+ */
+export const partyGameRooms = pgTable(
+  "party_game_rooms",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    hostId: uuid("host_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    status: text("status").default("lobby").notNull(),
+    round: integer("round").default(1).notNull(),
+    totalRounds: integer("total_rounds").default(5).notNull(),
+    state: jsonb("state").default({}).notNull(),
+    scores: jsonb("scores").default({}).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    chatUpdatedIdx: index("party_game_rooms_chat_updated_idx").on(
+      table.chatId,
+      table.updatedAt.desc()
+    ),
+    hostIdx: index("party_game_rooms_host_idx").on(table.hostId),
+  })
+);
+
+
+

@@ -1,4 +1,14 @@
 import type { PlatformRole } from "@/lib/platform-roles";
+import type {
+  AvatarDecorationId,
+  PresenceMode,
+  ProfileActivity,
+  ProfileBadgeId,
+  ProfileGameStats,
+  ProfilePinnedPlaylist,
+  ResolvedPresence,
+} from "@/lib/discord-profile";
+import type { MusicTrack } from "@/lib/music/track-schema";
 /**
  * Chat presentation types and pure formatting helpers.
  *
@@ -19,6 +29,10 @@ export interface ChatPeer {
   bio: string | null;
   isOnline: boolean;
   lastSeen: string | null;
+  presence?: ResolvedPresence;
+  avatarDecoration?: AvatarDecorationId | string | null;
+  status?: string | null;
+  statusEmoji?: string | null;
 }
 
 /**
@@ -37,6 +51,10 @@ export interface ContactSummary {
   bio: string | null;
   isOnline: boolean;
   lastSeen: string | null;
+  presence?: ResolvedPresence;
+  avatarDecoration?: AvatarDecorationId | string | null;
+  status?: string | null;
+  statusEmoji?: string | null;
   addedAt: string;
   /** Your direct chat id with this contact, or null. */
   chatId: string | null;
@@ -57,8 +75,44 @@ export interface ProfileSummary {
   displayName: string | null;
   image: string | null;
   bio: string | null;
-  /** A short current-status line shown under the name. */
+  /** A short current-status line shown under the name / in the thought bubble. */
   status?: string | null;
+  /** Optional emoji paired with the custom status thought bubble. */
+  statusEmoji?: string | null;
+  /** ISO expiry timestamp for custom status, or null when persistent. */
+  statusExpiresAt?: string | null;
+  /** Self-selected Discord presence mode (present on own profile). */
+  presenceStatus?: PresenceMode;
+  /** Viewer-visible resolved presence ("online" | "idle" | "dnd" | "offline"). */
+  presence?: ResolvedPresence;
+  /** Uploaded or remote banner image URL. */
+  bannerImage?: string | null;
+  /** Custom hex banner color (#RRGGBB). */
+  bannerColor?: string | null;
+  /** Primary hex color (#RRGGBB) for two-tone Discord card theming. */
+  themePrimary?: string | null;
+  /** Accent hex color (#RRGGBB) for two-tone Discord card theming. */
+  themeAccent?: string | null;
+  /** Selected Discord-style avatar decoration/ring identifier. */
+  avatarDecoration?: AvatarDecorationId | string | null;
+  /** Public Discord-style profile badges earned or enabled on this account. */
+  badges?: ProfileBadgeId[];
+  /** Live Music / Game activities visible to the viewer. */
+  activities?: ProfileActivity[];
+  /** Private note written by the signed-in viewer about this user (never public). */
+  viewerNote?: string | null;
+  /** Count of shared groups & channels (viewer vs target). */
+  mutualGroupsCount?: number;
+  /** Count of mutual saved contacts (viewer vs target). */
+  mutualContactsCount?: number;
+  /** Pinned song showcase ("Profile Anthem"). */
+  anthemTrack?: MusicTrack | null;
+  /** Optional pinned playlist ID on own profile. */
+  pinnedPlaylistId?: string | null;
+  /** Resolved pinned playlist summary when visible to the viewer. */
+  pinnedPlaylist?: ProfilePinnedPlaylist | null;
+  /** Lifetime multiplayer W-L-D, ELO rating, and per-game Trophy Case. */
+  gameStats?: ProfileGameStats;
   /** Free-text pronouns, shown as a badge next to the name. */
   pronouns?: string | null;
   /** A free-text location. */

@@ -99,7 +99,15 @@ export function MenuDrawer({
           }}
           className="group flex items-center gap-3 border-b border-line/60 px-4 py-4 text-start transition-all hover:bg-hover"
         >
-          <Avatar label={me ? userLabel(me) : "me"} src={me?.image} size={56} online={me?.isOnline} />
+          <Avatar
+            label={me ? userLabel(me) : "me"}
+            src={me?.image}
+            size={56}
+            online={me?.isOnline}
+            presence={me?.presenceStatus === "invisible" ? "invisible" : me?.presenceStatus}
+            showOfflinePresence
+            decoration={me?.avatarDecoration}
+          />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-[16px] font-bold text-ink">
               <span className="truncate">{me ? userLabel(me) : t("My account")}</span>

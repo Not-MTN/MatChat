@@ -32,6 +32,8 @@ export const musicKeys = {
   catalog: (q: string) => ["music", "catalog", q] as const,
   playlists: ["music", "playlists"] as const,
   playlist: (id: string) => ["music", "playlists", id] as const,
+  stats: (range: string) => ["music", "stats", range] as const,
+  artist: (name: string) => ["music", "artist", name.toLowerCase()] as const,
 };
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
@@ -156,13 +158,18 @@ export function useCatalogBrowse(enabled = true) {
   });
 }
 
+export type PlaylistVisibility = "public" | "private" | "collaborative";
+
 export type PlaylistSummary = {
   id: string;
   title: string;
   description: string | null;
   origin: string;
+  visibility?: PlaylistVisibility;
+  chatId?: string | null;
   songCount: number;
   coverUrl: string | null;
+  mosaicCovers?: string[];
   createdBy: string;
   /** The creator's public credit (staff nickname / display name) — "by …". */
   createdByLabel: string | null;
@@ -179,6 +186,7 @@ export function usePlaylists(enabled = true) {
     queryFn: () =>
       json<{
         items: PlaylistSummary[];
+        myPlaylists?: PlaylistSummary[];
         counts: { songs: number; playlists: number };
       }>("/api/music/playlists"),
   });
@@ -235,7 +243,15 @@ export function useDeleteSong() {
 export function useCreatePlaylist() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (input: { title: string; description?: string; songIds?: string[] }) =>
+    mutationFn: async (input: {
+      title: string;
+      description?: string;
+      songIds?: string[];
+      origin?: "manual" | "ai" | "user";
+      visibility?: PlaylistVisibility;
+      chatId?: string | null;
+      coverUrl?: string | null;
+    }) =>
       json<{ playlist: PlaylistDetail }>("/api/music/playlists", {
         method: "POST",
         body: JSON.stringify(input),
@@ -259,10 +275,21 @@ export function useAiPlaylist() {
 export function useUpdatePlaylist() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (input: { id: string; title?: string; description?: string | null }) =>
+    mutationFn: async (input: {
+      id: string;
+      title?: string;
+      description?: string | null;
+      visibility?: PlaylistVisibility;
+      coverUrl?: string | null;
+    }) =>
       json<{ playlist: PlaylistDetail }>(`/api/music/playlists/${input.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ title: input.title, description: input.description }),
+        body: JSON.stringify({
+          title: input.title,
+          description: input.description,
+          visibility: input.visibility,
+          coverUrl: input.coverUrl,
+        }),
       }),
     onSuccess: (_data, input) => {
       void qc.invalidateQueries({ queryKey: musicKeys.playlists });
@@ -274,7 +301,7 @@ export function useUpdatePlaylist() {
 export function usePlaylistSongsOp() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (input: { id: string; op: "add" | "remove"; songIds: string[] }) =>
+    mutationFn: async (input: { id: string; op: "add" | "remove" | "reorder"; songIds: string[] }) =>
       json<{ playlist: PlaylistDetail }>(`/api/music/playlists/${input.id}`, {
         method: "PUT",
         body: JSON.stringify({ op: input.op, songIds: input.songIds }),
@@ -495,3 +522,83 @@ export function useToggleSave() {
     [save, unsave]
   );
 }
+
+export type ListeningStatsDto = {
+  range: "7d" | "30d" | "all";
+  totalPlays: number;
+  estimatedMinutes: number;
+  uniqueTracks: number;
+  uniqueArtists: number;
+  savedCount: number;
+  currentStreakDays: number;
+  bestStreakDays: number;
+  personality: { title: string; subtitle: string };
+  topTracks: { track: MusicTrack; playCount: number }[];
+  topArtists: { artist: string; playCount: number; artworkUrl: string | null }[];
+  hourlyDistribution: number[];
+};
+
+export function useMusicStats(range: "7d" | "30d" | "all" = "30d", enabled = true) {
+  return useQuery({
+    queryKey: musicKeys.stats(range),
+    enabled,
+    staleTime: 60 * 1000,
+    queryFn: () =>
+      json<{ stats: ListeningStatsDto }>(`/api/music/stats?range=${encodeURIComponent(range)}`),
+  });
+}
+
+export type ArtistProfileDto = {
+  artist: string;
+  heroArtworkUrl: string | null;
+  totalSongs: number;
+  totalPlays: number;
+  genres: string[];
+  topSongs: CatalogSong[];
+  albums: {
+    title: string;
+    year: number | null;
+    artworkUrl: string;
+    songs: CatalogSong[];
+  }[];
+  relatedArtists: {
+    artist: string;
+    artworkUrl: string;
+    songCount: number;
+    genre: string | null;
+  }[];
+};
+
+export function useArtistProfile(artistName: string | null) {
+  const trimmed = artistName?.trim() ?? "";
+  return useQuery({
+    queryKey: musicKeys.artist(trimmed),
+    enabled: trimmed.length > 0,
+    staleTime: 60 * 1000,
+    queryFn: () =>
+      json<{ artist: ArtistProfileDto }>(
+        `/api/music/artists?name=${encodeURIComponent(trimmed)}`
+      ),
+  });
+}
+
+export async function startSmartRadio(seed: {
+  artist?: string;
+  genre?: string;
+  seedTrack?: MusicTrack;
+}): Promise<boolean> {
+  const params = new URLSearchParams({ radio: "1" });
+  if (seed.artist) params.set("artist", seed.artist);
+  if (seed.genre) params.set("genre", seed.genre);
+  if (seed.seedTrack?.provider === "matchat") {
+    params.set("exclude", seed.seedTrack.trackId);
+  }
+  const data = await json<{ tracks: MusicTrack[] }>(
+    `/api/music/artists?${params.toString()}`
+  );
+  const queue = seed.seedTrack ? [seed.seedTrack, ...data.tracks] : data.tracks;
+  if (queue.length === 0) return false;
+  await playMusicBatch(queue, 0, "queue");
+  return true;
+}
+

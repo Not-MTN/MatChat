@@ -39,7 +39,7 @@ export function Modal({
   open: boolean;
   onClose: () => void;
   children: React.ReactNode;
-  size?: "sm" | "md" | "lg";
+  size?: "sm" | "md" | "lg" | "xl";
   /** Accessible name. Falls back to the first heading inside the dialog. */
   label?: string;
   /** Used by sheets launched above the full-screen music player. */
@@ -120,7 +120,14 @@ export function Modal({
 
   if (!open) return null;
 
-  const width = size === "sm" ? "max-w-sm" : size === "lg" ? "max-w-2xl" : "max-w-md";
+  const width =
+    size === "sm"
+      ? "max-w-sm"
+      : size === "lg"
+        ? "max-w-2xl"
+        : size === "xl"
+          ? "max-w-4xl"
+          : "max-w-md";
 
   return (
     <div

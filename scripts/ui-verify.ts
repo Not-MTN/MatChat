@@ -17297,6 +17297,667 @@ async function main() {
     g.fetch = realFetch;
   }
 
+  section("Recovery bots in Privacy & security show manual /start fallback and auto-refresh on focus");
+  {
+    const { SettingsModal } = await import("../components/settings/SettingsModal");
+    const realFetch = g.fetch;
+    let baleLinked = false;
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    g.fetch = (async (endpoint: string, init?: RequestInit) => {
+      if (String(endpoint) === "/api/chats") return json([]);
+      if (String(endpoint) === "/api/me") {
+        return json({ id: "me", username: "me", name: "Me", email: "me@example.com", twoStepEnabled: false });
+      }
+      if (String(endpoint) === "/api/security/recovery-bots") {
+        const method = init?.method ?? "GET";
+        if (method === "POST") {
+          return json({
+            ok: true,
+            code: "AbCdEfGhIjKlMnOpQrStUvWx",
+            link: "https://ble.ir/matchat_bale_bot?start=AbCdEfGhIjKlMnOpQrStUvWx",
+            botUsername: "matchat_bale_bot",
+          });
+        }
+        return json({
+          providers: [
+            { provider: "telegram", configured: true, botUsername: "matchat_tg_bot", linked: false, username: null, linkedAt: null },
+            {
+              provider: "bale",
+              configured: true,
+              botUsername: "matchat_bale_bot",
+              linked: baleLinked,
+              username: baleLinked ? "bale_member" : null,
+              linkedAt: baleLinked ? "2026-11-12T00:00:00.000Z" : null,
+            },
+          ],
+        });
+      }
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+
+    const view = await render(withProviders(el(SettingsModal, { open: true, onClose: () => {}, onOpenSecurity: () => {} })));
+    const click = async (button: HTMLElement | null | undefined) => {
+      await act(async () => {
+        button?.click();
+        await flush();
+      });
+    };
+    await until(() => !![...view.host.querySelectorAll("button")].find((b) => b.textContent?.includes("Privacy & security")));
+    await click([...view.host.querySelectorAll("button")].find((b) => b.textContent?.includes("Privacy & security")));
+    await until(() => view.host.textContent?.includes("@matchat_bale_bot") === true);
+    check(
+      view.host.textContent?.includes("Recovery bots") === true &&
+        view.host.textContent?.includes("Telegram") === true &&
+        view.host.textContent?.includes("Bale") === true,
+      "Privacy & security renders Recovery bots directly for signed-in users"
+    );
+
+    const linkButtons = [...view.host.querySelectorAll("button")].filter((b) => b.textContent === "Link");
+    check(linkButtons.length === 2, "both Telegram and Bale render active Link buttons");
+    await click(linkButtons[1]);
+    await until(() => view.host.textContent?.includes("/start AbCdEfGhIjKlMnOpQrStUvWx") === true);
+    const openLink = view.host.querySelector('a[href="https://ble.ir/matchat_bale_bot?start=AbCdEfGhIjKlMnOpQrStUvWx"]');
+    check(
+      !!openLink && view.host.textContent?.includes("@matchat_bale_bot") === true,
+      "pairing card renders both the Bale deep link and manual /start fallback command"
+    );
+
+    baleLinked = true;
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("focus"));
+      await flush();
+      await flush();
+    });
+    await until(() => view.host.textContent?.includes("Linked (@bale_member)") === true);
+    check(
+      !view.host.textContent?.includes("/start AbCdEfGhIjKlMnOpQrStUvWx"),
+      "returning focus after bot confirmation updates status to Linked and clears the pairing card"
+    );
+
+    await act(async () => {
+      view.root.unmount();
+    });
+    view.host.remove();
+    g.fetch = realFetch;
+  }
+
+  section("Discord profile UX: popout card, tabbed full modal, live-preview editor, avatar decorations & user bar");
+  {
+    const { Avatar } = await import("../components/ui/Avatar");
+    const { DiscordProfileCardView } = await import("../components/profile/DiscordProfilePopout");
+    const { ContactProfileModal } = await import("../components/profile/ContactProfileModal");
+    const { EditProfileModal } = await import("../components/profile/EditProfileModal");
+    const { DiscordUserBar } = await import("../components/profile/DiscordUserBar");
+
+    // 1. Avatar decorations & Discord presence glyphs
+    const avView = await render(
+      el(Avatar, {
+        label: "Nova",
+        size: 64,
+        online: true,
+        presence: "dnd",
+        decoration: "aurora",
+      })
+    );
+    check(
+      !!avView.host.querySelector('[data-avatar-decoration="aurora"]') &&
+        !!avView.host.querySelector('[data-presence-badge="dnd"]'),
+      "Avatar renders Nitro decoration ring and Discord DND presence badge"
+    );
+    await act(async () => avView.root.unmount());
+    avView.host.remove();
+
+    const samplePeer = {
+      id: "11111111-2222-4333-8444-555555555555",
+      username: "nova_dj",
+      name: "Nova",
+      displayName: "Nova Synth",
+      image: null,
+      bio: "Curating late-night synthwave rooms.",
+      status: "Spinning synthwave",
+      statusEmoji: "🎧",
+      presenceStatus: "idle" as const,
+      presence: "idle" as const,
+      bannerImage: null,
+      bannerColor: "#5865f2",
+      themePrimary: "#1e1f38",
+      themeAccent: "#eb459e",
+      avatarDecoration: "prism-halo" as const,
+      badges: ["early_pioneer" as const, "nitro_styled" as const, "music_lover" as const],
+      activities: [
+        {
+          type: "listening" as const,
+          title: "Starlight",
+          subtitle: "by Muse",
+          detail: "Listening on MatChat Music",
+        },
+      ],
+      viewerNote: "Awesome DJ",
+      mutualGroupsCount: 1,
+      mutualContactsCount: 1,
+      pronouns: "they/them",
+      location: "London",
+      website: "https://matchat.example",
+      isOnline: true,
+      lastSeen: new Date().toISOString(),
+      createdAt: "2026-01-15T00:00:00.000Z",
+      isSelf: false,
+      blocked: false,
+    };
+
+    const sampleSelf = {
+      ...samplePeer,
+      id: "99999999-8888-4777-8666-555555555555",
+      username: "self_pilot",
+      displayName: "Pilot",
+      isSelf: true,
+      presenceStatus: "online" as const,
+      presence: "online" as const,
+    };
+
+    const realFetch = g.fetch;
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    const apiCalls: Array<{ url: string; method: string; body: string | null }> = [];
+    g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = typeof init?.body === "string" ? init.body : null;
+      apiCalls.push({ url, method, body });
+      if (url.endsWith("/api/chats")) return json([]);
+      if (url.endsWith("/api/contacts")) return json([]);
+      if (url.endsWith("/api/staff/official")) return json({ officialIds: [] });
+      if (url.endsWith("/api/me")) {
+        if (method === "PATCH" && body) {
+          const parsed = JSON.parse(body);
+          Object.assign(sampleSelf, parsed);
+        }
+        return json(sampleSelf);
+      }
+      if (url.includes(`/api/users/${samplePeer.id}/mutuals`)) {
+        return json({
+          mutualGroups: [
+            { id: "g-synth", name: "Synth Club", type: "group", image: null, memberCount: 12 },
+          ],
+          mutualContacts: [
+            {
+              id: "c-mira",
+              username: "mira",
+              name: "Mira",
+              displayName: "Mira",
+              image: null,
+              presence: "online",
+              isOnline: true,
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/users/${samplePeer.id}/note`) && method === "PUT") {
+        const parsed = body ? JSON.parse(body) : { note: "" };
+        samplePeer.viewerNote = parsed.note;
+        return json({ ok: true, note: parsed.note });
+      }
+      if (url.includes(`/api/users/${samplePeer.id}`)) {
+        return json(samplePeer);
+      }
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+
+    // 2. Popout card view
+    const popView = await render(
+      withProviders(el(DiscordProfileCardView, { profile: samplePeer }))
+    );
+    check(
+      !!popView.host.querySelector("[data-discord-popout]") &&
+        !!popView.host.querySelector("[data-discord-thought-bubble]") &&
+        !!popView.host.querySelector("[data-discord-badges]") &&
+        !!popView.host.querySelector('[data-discord-activity="music"]') &&
+        popView.host.textContent?.includes("Spinning synthwave") === true &&
+        popView.host.textContent?.includes("Starlight") === true,
+      "Discord popout card renders Nitro frame, thought bubble, earned badges, and live Music Rich Presence"
+    );
+    await act(async () => popView.root.unmount());
+    popView.host.remove();
+
+    // 3. Full tabbed profile modal (About Me, Activity, Mutual Groups, private Note)
+    const modalView = await render(
+      withProviders(
+        el(ContactProfileModal, {
+          open: true,
+          onClose: () => {},
+          userId: samplePeer.id,
+          onStartSecretChat: () => {},
+        })
+      )
+    );
+    await until(() => modalView.host.textContent?.includes("Nova Synth") === true);
+    check(
+      !!modalView.host.querySelector("[data-discord-full-modal]") &&
+        !!modalView.host.querySelector("[data-profile-username]") &&
+        modalView.host.textContent?.includes("Start Secret Chat") === true &&
+        modalView.host.textContent?.includes("Mutual Groups") === true,
+      "Full Discord modal renders identity, Secret Chat button, and Mutuals tabs"
+    );
+
+    const mutualGroupsTab = [...modalView.host.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent?.includes("Mutual Groups")
+    ) as HTMLElement | undefined;
+    await act(async () => {
+      mutualGroupsTab?.click();
+      await flush();
+    });
+    await until(() => modalView.host.textContent?.includes("Synth Club") === true);
+    check(
+      modalView.host.textContent?.includes("12 members") === true,
+      "clicking Mutual Groups tab fetches and lists shared groups with member counts"
+    );
+    await act(async () => modalView.root.unmount());
+    modalView.host.remove();
+
+    // 4. Two-column live-preview Discord profile editor
+    const editorView = await render(
+      withProviders(el(EditProfileModal, { open: true, onClose: () => {} }))
+    );
+    await until(() => editorView.host.textContent?.includes("Theme & Deco") === true);
+    const themeSectionBtn = [...editorView.host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Theme & Deco")
+    );
+    await act(async () => {
+      themeSectionBtn?.click();
+      await flush();
+    });
+    const sakuraBtn = [...editorView.host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Sakura Bloom")
+    );
+    await act(async () => {
+      sakuraBtn?.click();
+      await flush();
+    });
+    const previewCard = editorView.host.querySelector("[data-discord-popout]");
+    check(
+      !!previewCard?.querySelector('[data-avatar-decoration="sakura"]'),
+      "selecting an avatar decoration in EditProfileModal updates the live Discord popout preview immediately"
+    );
+    const saveBtn = [...editorView.host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Save changes")
+    );
+    await act(async () => {
+      saveBtn?.click();
+      await flush();
+    });
+    check(
+      apiCalls.some(
+        (c) =>
+          c.url.endsWith("/api/me") &&
+          c.method === "PATCH" &&
+          c.body?.includes('"avatarDecoration":"sakura"')
+      ),
+      "saving in EditProfileModal PATCHes /api/me with the selected Discord customization"
+    );
+    await act(async () => editorView.root.unmount());
+    editorView.host.remove();
+
+    // 5. Discord bottom user bar quick status switching
+    const barView = await render(
+      withProviders(el(DiscordUserBar, { me: sampleSelf, onEditProfile: () => {} }))
+    );
+    const mainPill = barView.host.querySelector("[data-discord-user-bar] button") as HTMLElement | null;
+    await act(async () => {
+      mainPill?.click();
+      await flush();
+    });
+    const dndBtn = [...barView.host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Do Not Disturb")
+    );
+    await act(async () => {
+      dndBtn?.click();
+      await flush();
+    });
+    check(
+      apiCalls.some(
+        (c) =>
+          c.url.endsWith("/api/me") &&
+          c.method === "PATCH" &&
+          c.body?.includes('"presenceStatus":"dnd"')
+      ),
+      "Discord bottom user bar quick-switches presence mode via PATCH /api/me"
+    );
+    await act(async () => barView.root.unmount());
+    barView.host.remove();
+    g.fetch = realFetch;
+  }
+
+  section("Music 2.0 Studio, Slash Commands, Profile Showcase/Trophies & Group Voice/Roles UI");
+  {
+    const { AudioStudioSheet } = await import("../components/music/AudioStudioSheet");
+    const { SlashCommandPalette } = await import("../components/chat/SlashCommandPalette");
+    const { GroupMemberSidebar } = await import("../components/groups/GroupMemberSidebar");
+    const {
+      DiscordActivityCard,
+      DiscordMusicShowcase,
+      DiscordGameTrophyCase,
+    } = await import("../components/profile/DiscordProfilePrimitives");
+    const { getDspState } = await import("../lib/audio-dsp");
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrap = (node: React.ReactElement) => el(QueryClientProvider, { client }, node);
+
+    // 1. Audio Studio Sheet renders visualizer, vibe modes, and 10-band EQ
+    const studioView = await render(
+      wrap(el(AudioStudioSheet, { open: true, onClose: () => {} }))
+    );
+    check(
+      !!studioView.host.querySelector("[data-audio-visualizer]") &&
+        (studioView.host.textContent ?? "").includes("Nightcore") &&
+        (studioView.host.textContent ?? "").includes("Slowed + Reverb"),
+      "AudioStudioSheet renders live spectrum visualizer and Nightcore / Slowed+Reverb DSP modes"
+    );
+    const nightcoreBtn = [...studioView.host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Nightcore")
+    );
+    await act(async () => {
+      nightcoreBtn?.click();
+    });
+    check(
+      getDspState().vibe === "nightcore",
+      "selecting Nightcore mode updates the global Web Audio DSP engine immediately"
+    );
+    await act(async () => studioView.root.unmount());
+    studioView.host.remove();
+
+    // 2. Slash Command Palette filters and executes /shrug cleanly
+    let currentDraft = "/sh";
+    const slashView = await render(
+      wrap(
+        el(SlashCommandPalette, {
+          chatId: "chat-1",
+          draft: currentDraft,
+          setDraft: (val: string) => {
+            currentDraft = val;
+          },
+          onOpenMusic: () => {},
+          onOpenPoll: () => {},
+        })
+      )
+    );
+    check(
+      !!slashView.host.querySelector("[data-slash-commands]") &&
+        (slashView.host.textContent ?? "").includes("/shrug"),
+      "typing /sh opens the Discord slash command palette filtered to /shrug"
+    );
+    const shrugBtn = slashView.host.querySelector("[data-slash-commands] button") as HTMLElement | null;
+    await act(async () => {
+      shrugBtn?.click();
+    });
+    check(
+      currentDraft.includes("¯\\_(ツ)_/¯"),
+      "clicking /shrug inserts the shrug emoticon into the composer draft"
+    );
+    await act(async () => slashView.root.unmount());
+    slashView.host.remove();
+
+    // 3. Profile 1-Click Listen Along, Music Showcase & Game Trophy Case
+    let listenDispatchedHost: string | null = null;
+    const onListenEvent = (ev: Event) => {
+      listenDispatchedHost = (ev as CustomEvent<{ hostId: string }>).detail?.hostId ?? null;
+    };
+    dom.window.addEventListener("matchat:listen-profile", onListenEvent);
+
+    const showcaseView = await render(
+      el(
+        "div",
+        null,
+        el(DiscordActivityCard, {
+          activity: {
+            type: "listening",
+            title: "Starboy",
+            subtitle: "The Weeknd",
+            startedAt: new Date().toISOString(),
+            track: {
+              provider: "matchat",
+              trackId: "s-starboy",
+              title: "Starboy",
+              artist: "The Weeknd",
+              sourceUrl: "/demo-audio/1.wav",
+            },
+          },
+          hostId: "host-user-99",
+          hostName: "Aria",
+          isSelf: false,
+        }),
+        el(DiscordMusicShowcase, {
+          anthemTrack: {
+            provider: "matchat",
+            trackId: "s-1",
+            title: "After Hours",
+            artist: "The Weeknd",
+            sourceUrl: "/demo-audio/1.wav",
+          },
+          pinnedPlaylist: {
+            id: "pl-1",
+            title: "Midnight Drive",
+            description: null,
+            coverUrl: null,
+            songCount: 12,
+          },
+        }),
+        el(DiscordGameTrophyCase, {
+          stats: {
+            played: 10,
+            wins: 8,
+            losses: 2,
+            draws: 0,
+            winRate: 80,
+            eloRating: 1220,
+            tier: "Gold",
+            byGame: [{ kind: "chess", title: "Chess", played: 10, wins: 8, losses: 2, draws: 0 }],
+          },
+        })
+      )
+    );
+    const listenAlongBtn = showcaseView.host.querySelector(
+      "[data-profile-listen-along]"
+    ) as HTMLElement | null;
+    check(
+      !!listenAlongBtn &&
+        !!showcaseView.host.querySelector("[data-profile-music-showcase]") &&
+        !!showcaseView.host.querySelector("[data-profile-game-trophies]") &&
+        (showcaseView.host.textContent ?? "").includes("1220"),
+      "Discord profile primitives render 1-click Listen Along, Anthem/Pinned Playlist showcase, and ELO Trophy Case"
+    );
+    await act(async () => {
+      listenAlongBtn?.click();
+    });
+    check(
+      listenDispatchedHost === "host-user-99",
+      "clicking Listen Along on a peer profile dispatches matchat:listen-profile for that host"
+    );
+    dom.window.removeEventListener("matchat:listen-profile", onListenEvent);
+    await act(async () => showcaseView.root.unmount());
+    showcaseView.host.remove();
+
+    // 4. Group Member Sidebar renders colored custom role buckets
+    const origFetch = g.fetch;
+    g.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          canManageRoles: true,
+          roles: [{ id: "r1", chatId: "g1", name: "Resident DJ", color: "#eb459e", position: 0 }],
+          members: [
+            {
+              userId: "u1",
+              username: "nova",
+              name: "Nova",
+              displayName: "DJ Nova",
+              image: null,
+              avatarDecoration: null,
+              systemRole: "owner",
+              presence: "online",
+              isOnline: true,
+              status: "Spinning tracks",
+              statusEmoji: "🎧",
+              customRoles: [{ id: "r1", name: "Resident DJ", color: "#eb459e", position: 0 }],
+              topColor: "#eb459e",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    const sidebarView = await render(
+      wrap(el(GroupMemberSidebar, { chatId: "g1", open: true }))
+    );
+    await until(() => (sidebarView.host.textContent ?? "").includes("Resident DJ"));
+    check(
+      (sidebarView.host.textContent ?? "").includes("DJ Nova") &&
+        (sidebarView.host.textContent ?? "").includes("Spinning tracks"),
+      "GroupMemberSidebar buckets online group members under custom colored roles with status lines"
+    );
+    await act(async () => sidebarView.root.unmount());
+    sidebarView.host.remove();
+    g.fetch = origFetch;
+  }
+
+  // ── Platform v3 UI: Rich Code/Blockquote/Spoiler/Waveform, Karaoke/Shader & Voice 2.0 ──
+  section("Platform v3 UI: Rich Code Blocks & Spoilers, Karaoke/Shader DSP, Voice 2.0 & Collab Bar");
+  {
+    const { MessageText } = await import("../components/chat/MessageList");
+    const { MessageAttachments } = await import("../components/chat/MessageMedia");
+    const { setKaraokeMode, setShaderTheme, getDspState } = await import("../lib/audio-dsp");
+    const { GroupVoiceLounge } = await import("../components/groups/GroupVoiceLounge");
+    const { ChatCollabBar } = await import("../components/chat/ChatCollabBar");
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrap = (node: React.ReactElement) => el(QueryClientProvider, { client }, node);
+
+    // 1. Fenced code block + blockquote rendering in MessageText
+    const richView = await render(
+      el(MessageText, {
+        text: "> Important quote\n```ts\nconst x = 42;\n```",
+        memberUsernames: new Set<string>(),
+        onMention: () => {},
+        onHashtag: () => {},
+      })
+    );
+    check(
+      richView.host.querySelector("[data-code-block]") !== null &&
+        richView.host.querySelector("blockquote") !== null &&
+        (richView.host.textContent ?? "").includes("const x = 42;"),
+      "MessageText renders fenced code blocks with Copy button and Markdown blockquotes"
+    );
+    await act(async () => richView.root.unmount());
+    richView.host.remove();
+
+    // 2. Blurred Spoiler Photo tap-to-reveal in MessageAttachments
+    const spoilerView = await render(
+      el(MessageAttachments, {
+        mine: false,
+        caption: "Watch out #spoiler ahead!",
+        attachments: [
+          {
+            id: "att-sp-1",
+            type: "photo",
+            url: "/api/files/test-spoiler.jpg",
+            key: "test-spoiler.jpg",
+            filename: "secret.jpg",
+            size: 1024,
+            mimeType: "image/jpeg",
+            width: 400,
+            height: 300,
+            duration: null,
+          },
+        ],
+      })
+    );
+    check(
+      spoilerView.host.querySelector("[data-spoiler-veil]") !== null,
+      "Photo with #spoiler caption renders blurred behind a SPOILER · Tap to reveal veil"
+    );
+    const spoilerBtn = spoilerView.host.querySelector("button");
+    await act(async () => {
+      spoilerBtn?.click();
+    });
+    check(
+      spoilerView.host.querySelector("[data-spoiler-veil]") === null,
+      "tapping a blurred spoiler photo reveals the image before opening fullscreen"
+    );
+    await act(async () => spoilerView.root.unmount());
+    spoilerView.host.remove();
+
+    // 3. Music 3.0 Karaoke Vocal-Cancel + Bass-Reactive Shader state
+    setKaraokeMode(true);
+    setShaderTheme("cyber");
+    check(
+      getDspState().karaokeMode === true && getDspState().shaderTheme === "cyber",
+      "Music 3.0 toggles Web Audio Karaoke Vocal-Cancel and Bass-Reactive Shader themes"
+    );
+    setKaraokeMode(false);
+    setShaderTheme("aurora");
+
+    // 4. ChatCollabBar renders Checklists, Whiteboard, Brackets & Party Arcade launchers
+    const collabView = await render(
+      wrap(el(ChatCollabBar, { chatId: "chat-v3-1", currentUserId: "u1" }))
+    );
+    const collabText = collabView.host.textContent ?? "";
+    check(
+      collabText.includes("Checklists") &&
+        collabText.includes("Whiteboard") &&
+        collabText.includes("Brackets") &&
+        collabText.includes("Party Arcade"),
+      "ChatCollabBar renders Checklists, Whiteboard, Brackets, and Party Arcade pills"
+    );
+    await act(async () => collabView.root.unmount());
+    collabView.host.remove();
+
+    // 5. GroupVoiceLounge 2.0 renders P2P 2.0 badge and live DJ / Screen-Share pills on roster
+    const origFetch = g.fetch;
+    g.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          participants: [
+            {
+              userId: "u-dj",
+              username: "djnova",
+              name: "Nova",
+              displayName: "DJ Nova",
+              image: null,
+              avatarDecoration: null,
+              muted: false,
+              deafened: false,
+              screenSharing: true,
+              djMode: true,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    const voiceView = await render(
+      wrap(
+        el(GroupVoiceLounge, {
+          chatId: "grp-v3-1",
+          groupName: "Synth Club",
+          currentUserId: "u-me",
+          expanded: true,
+          onClosePanel: () => {},
+        })
+      )
+    );
+    await until(() => (voiceView.host.textContent ?? "").includes("DJ Nova"));
+    const voiceText = voiceView.host.textContent ?? "";
+    check(
+      voiceText.includes("P2P 2.0") && voiceText.includes("LIVE") && voiceText.includes("DJ"),
+      "GroupVoiceLounge 2.0 displays P2P 2.0, LIVE screen-share, and DJ badges on active participants"
+    );
+    await act(async () => voiceView.root.unmount());
+    voiceView.host.remove();
+    g.fetch = origFetch;
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

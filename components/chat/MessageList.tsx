@@ -21,6 +21,7 @@ import { LinkPreviewCards } from "./LinkPreview";
 import { SwipeReplyRow } from "./SwipeReplyRow";
 import { ReadByPanel } from "./ReadByPanel";
 import { Avatar } from "@/components/ui/Avatar";
+import { useProfileCard } from "@/components/profile/ProfileCardProvider";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { MessageAttachments } from "./MessageMedia";
 import { MusicCard } from "@/components/music/MusicCard";
@@ -136,6 +137,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   onLongPressSelect?: (message: MessageRow) => void;
 }) {
   const avatarSize = 30;
+  const { openPopout } = useProfileCard();
 
   // Which message's read list is on screen, if any. Every row in the cluster
   // belongs to the same chat, so the chat id comes off the first one rather
@@ -214,13 +216,26 @@ export const MessageGroup = React.memo(function MessageGroup({
               {!mine && (
                 <span className="me-1.5 flex w-[30px] shrink-0 items-end justify-center self-stretch">
                   {showAvatar ? (
-                    <span className="mb-0.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        if (!m.senderId) return;
+                        e.stopPropagation();
+                        openPopout(m.senderId, e.currentTarget);
+                      }}
+                      className="mb-0.5 cursor-pointer rounded-full transition-transform hover:scale-105 focus:outline-none"
+                      aria-label={
+                        group
+                          ? m.senderName || `@${m.senderUsername ?? "user"}`
+                          : avatarLabel ?? "Profile"
+                      }
+                    >
                       <Avatar
                         label={group ? m.senderName || `@${m.senderUsername ?? "?"}` : avatarLabel ?? "?"}
                         src={senderImage}
                         size={avatarSize}
                       />
-                    </span>
+                    </button>
                   ) : null}
                 </span>
               )}
@@ -455,6 +470,7 @@ export const Bubble = React.memo(function Bubble({
   const OUTER = "var(--radius-bubble, 16px)";
   const ATTACHED = "7px";
   const deleted = !!message.deletedAt;
+  const { openPopout } = useProfileCard();
   // "read" only ever applies to a message that actually reached the server.
   // Only your own messages in a group have an audience worth listing.
   const readByTap = useMemo(
@@ -649,15 +665,17 @@ export const Bubble = React.memo(function Bubble({
           className="mb-0.5 flex max-w-[92%] items-center gap-1 truncate text-[13px] font-semibold leading-tight"
           style={{ color: "var(--mc-name-color, " + senderNameColor(message.senderId) + ")" }}
         >
-          <span className="truncate">{senderName}</span>
-          {/*
-            The sender's name is the one place in a group where an owner's word
-            carries weight, so that is where the badge belongs — read from the same
-            cached set as the profile sheet, by id, which is why it cannot disagree
-            with it. Nothing here is authoritative: `senderId` came from a row the
-            server wrote, and the role behind the tick is re-read per request by
-            every admin route.
-          */}
+          <button
+            type="button"
+            onClick={(e) => {
+              if (!message.senderId) return;
+              e.stopPropagation();
+              openPopout(message.senderId, e.currentTarget);
+            }}
+            className="truncate hover:underline focus:outline-none"
+          >
+            {senderName}
+          </button>
           <OfficialMark id={message.senderId} size={12} />
         </div>
       )}
@@ -989,8 +1007,128 @@ export function MessageText({
   onMention: (username: string) => void;
   onHashtag: (tag: string) => void;
 }) {
-  const tokens = useMemo(() => tokenizeMessage(text), [text]);
-  return <>{renderEntities(tokens, { memberUsernames, onMention, onHashtag })}</>;
+  const hasBlocks = text.includes("```") || /(?:^|\n)>\s/.test(text);
+  const tokens = useMemo(
+    () => (hasBlocks ? [] : tokenizeMessage(text)),
+    [text, hasBlocks]
+  );
+  if (!hasBlocks) {
+    return <>{renderEntities(tokens, { memberUsernames, onMention, onHashtag })}</>;
+  }
+  return (
+    <RichBlockMessage
+      text={text}
+      ctx={{ memberUsernames, onMention, onHashtag }}
+    />
+  );
+}
+
+function CodeBlockSegment({
+  lang,
+  code,
+}: {
+  lang: string;
+  code: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    try {
+      void navigator.clipboard?.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {}
+  };
+  return (
+    <div
+      className="my-1.5 overflow-hidden rounded-xl border border-line/70 bg-black/35 text-start font-mono text-xs"
+      data-code-block=""
+    >
+      <div className="flex items-center justify-between border-b border-white/10 bg-white/5 px-2.5 py-1 text-[10px] text-mist">
+        <span className="font-bold uppercase tracking-wider">
+          {lang || "code"}
+        </span>
+        <button
+          type="button"
+          onClick={copy}
+          className="rounded px-1.5 py-0.5 font-semibold text-accent hover:bg-white/10"
+        >
+          {copied ? "✓ Copied" : "Copy"}
+        </button>
+      </div>
+      <pre className="overflow-x-auto p-2.5 leading-relaxed text-ink">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
+function RichBlockMessage({
+  text,
+  ctx,
+}: {
+  text: string;
+  ctx: RenderCtx;
+}) {
+  // Split fenced ```lang\n...\n``` blocks first, then render `> ` blockquotes inside text segments
+  const parts = useMemo(() => {
+    const out: Array<
+      | { kind: "fenced"; lang: string; code: string }
+      | { kind: "prose"; value: string }
+    > = [];
+    const fenceRe = /```([a-zA-Z0-9_+-]{0,20})\n?([\s\S]*?)```/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = fenceRe.exec(text)) !== null) {
+      if (m.index > last) {
+        out.push({ kind: "prose", value: text.slice(last, m.index) });
+      }
+      out.push({
+        kind: "fenced",
+        lang: m[1] ?? "",
+        code: (m[2] ?? "").replace(/\n$/, ""),
+      });
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) {
+      out.push({ kind: "prose", value: text.slice(last) });
+    }
+    return out;
+  }, [text]);
+
+  return (
+    <>
+      {parts.map((part, idx) => {
+        if (part.kind === "fenced") {
+          return <CodeBlockSegment key={idx} lang={part.lang} code={part.code} />;
+        }
+        const lines = part.value.split("\n");
+        return (
+          <React.Fragment key={idx}>
+            {lines.map((line, lIdx) => {
+              if (line.startsWith("> ")) {
+                const inner = tokenizeMessage(line.slice(2));
+                return (
+                  <blockquote
+                    key={lIdx}
+                    className="my-1 border-s-2 border-accent/80 bg-hover/40 py-0.5 ps-2.5 italic text-ink/90"
+                  >
+                    {renderEntities(inner, ctx)}
+                  </blockquote>
+                );
+              }
+              const inline = tokenizeMessage(line);
+              return (
+                <React.Fragment key={lIdx}>
+                  {renderEntities(inline, ctx)}
+                  {lIdx < lines.length - 1 ? "\n" : null}
+                </React.Fragment>
+              );
+            })}
+          </React.Fragment>
+        );
+      })}
+    </>
+  );
 }
 
 /** Context handed to the recursive renderer so formatting can re-render inner text. */

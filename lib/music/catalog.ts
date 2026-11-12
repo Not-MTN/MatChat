@@ -13,6 +13,8 @@
 import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import {
+  chatParticipants,
+  chats,
   musicPlaylistSongs,
   musicPlaylists,
   musicSongs,
@@ -33,13 +35,19 @@ export type PlaylistRow = typeof musicPlaylists.$inferSelect;
 
 
 
+export type PlaylistVisibility = "public" | "private" | "collaborative";
+
 export type PlaylistSummary = {
   id: string;
   title: string;
   description: string | null;
   origin: string;
+  visibility: PlaylistVisibility;
+  chatId: string | null;
   songCount: number;
   coverUrl: string | null;
+  /** Up to 4 song cover URLs for a 2x2 mosaic when no custom coverUrl is set. */
+  mosaicCovers?: string[];
   createdBy: string;
   /** The creator's public credit (staff nickname / display name), like CatalogSong.addedBy. */
   createdByLabel: string | null;
@@ -314,34 +322,155 @@ async function summarize(db: Db, rows: PlaylistRow[]): Promise<PlaylistSummary[]
     .where(inArray(musicPlaylistSongs.playlistId, ids))
     .orderBy(asc(musicPlaylistSongs.position));
   const coverMap = new Map<string, string>();
+  const mosaicMap = new Map<string, string[]>();
   for (const c of covers) {
     if (!coverMap.has(c.playlistId)) coverMap.set(c.playlistId, c.artworkUrl);
+    const list = mosaicMap.get(c.playlistId) ?? [];
+    if (list.length < 4 && !list.includes(c.artworkUrl)) {
+      list.push(c.artworkUrl);
+      mosaicMap.set(c.playlistId, list);
+    }
   }
 
-  // Playlist credit: the creator's public label, resolved in the same one-query
-  // batch as the song labels (it is the same question — "who is this staff
-  // member, publicly?").
-  const creatorLabels = await staffLabelsFor(db, rows.map((r) => r.createdBy));
-  return rows.map((r) => ({
-    id: r.id,
-    title: r.title,
-    description: r.description ?? null,
-    origin: r.origin,
-    songCount: countMap.get(r.id) ?? 0,
-    coverUrl: coverMap.get(r.id) ?? null,
-    createdBy: r.createdBy,
-    createdByLabel: creatorLabels.get(r.createdBy) ?? FORMER_STAFF_LABEL,
-    createdAt: r.createdAt.toISOString(),
-  }));
+  // Playlist credit: staff playlists use publicStaffLabel (preserving FORMER_STAFF_LABEL
+  // on demoted curators); user-created playlists credit the creator's displayName / @username.
+  const creatorIds = Array.from(
+    new Set(rows.map((r) => r.createdBy).filter((id) => /^[0-9a-f-]{36}$/i.test(id)))
+  );
+  const creatorUsers =
+    creatorIds.length > 0
+      ? await db
+          .select({
+            id: users.id,
+            username: users.username,
+            name: users.name,
+            displayName: users.displayName,
+            platformRole: users.platformRole,
+            staffNickname: users.staffNickname,
+          })
+          .from(users)
+          .where(inArray(users.id, creatorIds))
+      : [];
+  const creatorUserMap = new Map(creatorUsers.map((u) => [u.id, u]));
+
+  return rows.map((r) => {
+    const u = creatorUserMap.get(r.createdBy);
+    const label =
+      r.origin === "user"
+        ? u
+          ? u.displayName || u.name || `@${u.username}`
+          : "Member"
+        : u
+          ? publicStaffLabel(u)
+          : FORMER_STAFF_LABEL;
+    const vis: PlaylistVisibility =
+      r.visibility === "private" || r.visibility === "collaborative"
+        ? r.visibility
+        : "public";
+    return {
+      id: r.id,
+      title: r.title,
+      description: r.description ?? null,
+      origin: r.origin,
+      visibility: vis,
+      chatId: r.chatId ?? null,
+      songCount: countMap.get(r.id) ?? 0,
+      coverUrl: r.coverUrl || coverMap.get(r.id) || null,
+      mosaicCovers: mosaicMap.get(r.id) ?? [],
+      createdBy: r.createdBy,
+      createdByLabel: label,
+      createdAt: r.createdAt.toISOString(),
+    };
+  });
 }
 
 export async function listPlaylists(db: Db, limit = 50): Promise<PlaylistSummary[]> {
   const rows = await db
     .select()
     .from(musicPlaylists)
+    .where(eq(musicPlaylists.visibility, "public"))
     .orderBy(desc(musicPlaylists.createdAt))
     .limit(Math.min(100, Math.max(1, limit)));
   return summarize(db, rows);
+}
+
+/** List personal + collaborative playlists accessible to `userId`. */
+export async function listUserPlaylists(db: Db, userId: string): Promise<PlaylistSummary[]> {
+  const [ownRows, memberChats] = await Promise.all([
+    db
+      .select()
+      .from(musicPlaylists)
+      .where(eq(musicPlaylists.createdBy, userId))
+      .orderBy(desc(musicPlaylists.createdAt))
+      .limit(100),
+    db
+      .select({ chatId: chatParticipants.chatId })
+      .from(chatParticipants)
+      .where(eq(chatParticipants.userId, userId)),
+  ]);
+  const chatIds = memberChats.map((m) => m.chatId);
+  const collabRows =
+    chatIds.length > 0
+      ? await db
+          .select()
+          .from(musicPlaylists)
+          .where(inArray(musicPlaylists.chatId, chatIds))
+          .limit(50)
+      : [];
+  const merged = new Map<string, PlaylistRow>();
+  for (const r of ownRows) merged.set(r.id, r);
+  for (const r of collabRows) {
+    if (r.visibility === "collaborative") merged.set(r.id, r);
+  }
+  const sorted = [...merged.values()].sort(
+    (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
+  );
+  return summarize(db, sorted);
+}
+
+export async function canViewPlaylist(
+  db: Db,
+  playlist: Pick<PlaylistSummary, "visibility" | "createdBy" | "chatId">,
+  viewerId: string
+): Promise<boolean> {
+  if (playlist.visibility === "public") return true;
+  if (playlist.createdBy === viewerId) return true;
+  if (playlist.visibility === "collaborative" && playlist.chatId) {
+    const [part] = await db
+      .select({ userId: chatParticipants.userId })
+      .from(chatParticipants)
+      .where(
+        and(
+          eq(chatParticipants.chatId, playlist.chatId),
+          eq(chatParticipants.userId, viewerId)
+        )
+      )
+      .limit(1);
+    return !!part;
+  }
+  return false;
+}
+
+export async function canCollaborateOnPlaylist(
+  db: Db,
+  playlist: Pick<PlaylistSummary, "origin" | "visibility" | "createdBy" | "chatId">,
+  actorId: string
+): Promise<boolean> {
+  if (playlist.createdBy === actorId && playlist.origin === "user") return true;
+  if (playlist.visibility === "collaborative" && playlist.chatId) {
+    const [part] = await db
+      .select({ userId: chatParticipants.userId })
+      .from(chatParticipants)
+      .where(
+        and(
+          eq(chatParticipants.chatId, playlist.chatId),
+          eq(chatParticipants.userId, actorId)
+        )
+      )
+      .limit(1);
+    return !!part;
+  }
+  return false;
 }
 
 export async function playlistDetail(db: Db, id: string): Promise<PlaylistDetail | null> {
@@ -363,22 +492,53 @@ export async function playlistDetail(db: Db, id: string): Promise<PlaylistDetail
 
 export async function createPlaylist(
   db: Db,
-  adminId: string,
-  input: { title: string; description?: string; songIds?: string[]; origin?: "manual" | "ai" }
+  creatorId: string,
+  input: {
+    title: string;
+    description?: string;
+    songIds?: string[];
+    origin?: "manual" | "ai" | "user";
+    visibility?: PlaylistVisibility;
+    chatId?: string | null;
+    coverUrl?: string | null;
+  }
 ): Promise<PlaylistDetail> {
   const title = clean(input.title, 200);
   if (!title) throw new Error("Playlist title is required");
+  const visibility: PlaylistVisibility =
+    input.visibility === "private" || input.visibility === "collaborative"
+      ? input.visibility
+      : "public";
+  if (visibility === "collaborative") {
+    if (!input.chatId || !/^[0-9a-f-]{36}$/i.test(input.chatId)) {
+      throw new Error("A collaborative playlist must be linked to a group chat");
+    }
+    const [group] = await db
+      .select({ type: chats.type })
+      .from(chats)
+      .innerJoin(chatParticipants, eq(chatParticipants.chatId, chats.id))
+      .where(and(eq(chats.id, input.chatId), eq(chatParticipants.userId, creatorId)))
+      .limit(1);
+    if (!group || group.type !== "group") {
+      throw new Error("You must be a member of that group to create a collaborative playlist");
+    }
+  }
+  const origin =
+    input.origin === "ai" ? "ai" : input.origin === "user" ? "user" : "manual";
   const [row] = await db
     .insert(musicPlaylists)
     .values({
       title,
       ...(input.description ? { description: clean(input.description, 500) } : {}),
-      createdBy: adminId,
-      origin: input.origin === "ai" ? "ai" : "manual",
+      createdBy: creatorId,
+      origin,
+      visibility,
+      chatId: visibility === "collaborative" ? input.chatId ?? null : null,
+      coverUrl: input.coverUrl?.trim() || null,
     })
     .returning();
   if (input.songIds?.length) {
-    await addSongsToPlaylist(db, row!.id, input.songIds, adminId);
+    await addSongsToPlaylist(db, row!.id, input.songIds, creatorId);
   }
   const detail = await playlistDetail(db, row!.id);
   return detail!;
@@ -427,10 +587,38 @@ export async function removeSongFromPlaylist(
   return deleted.length > 0;
 }
 
+export async function reorderPlaylistSongs(
+  db: Db,
+  playlistId: string,
+  orderedSongIds: string[]
+): Promise<void> {
+  const validIds = orderedSongIds.filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, 200);
+  for (let i = 0; i < validIds.length; i++) {
+    await db
+      .update(musicPlaylistSongs)
+      .set({ position: i })
+      .where(
+        and(
+          eq(musicPlaylistSongs.playlistId, playlistId),
+          eq(musicPlaylistSongs.songId, validIds[i]!)
+        )
+      );
+  }
+  await db
+    .update(musicPlaylists)
+    .set({ updatedAt: new Date() })
+    .where(eq(musicPlaylists.id, playlistId));
+}
+
 export async function updatePlaylist(
   db: Db,
   playlistId: string,
-  patch: { title?: string; description?: string | null }
+  patch: {
+    title?: string;
+    description?: string | null;
+    visibility?: PlaylistVisibility;
+    coverUrl?: string | null;
+  }
 ): Promise<boolean> {
   const set: Record<string, unknown> = { updatedAt: new Date() };
   if (patch.title != null) {
@@ -440,6 +628,12 @@ export async function updatePlaylist(
   }
   if (patch.description !== undefined) {
     set.description = patch.description == null ? null : clean(patch.description, 500);
+  }
+  if (patch.visibility !== undefined) {
+    set.visibility = patch.visibility;
+  }
+  if (patch.coverUrl !== undefined) {
+    set.coverUrl = patch.coverUrl ? patch.coverUrl.trim().slice(0, 2048) : null;
   }
   const updated = await db
     .update(musicPlaylists)

@@ -164,7 +164,9 @@ async function main() {
   const { POST: verificationResendPost } = await import("../app/api/me/email-verification/route");
   const { GET: recoveryBotsGet, POST: recoveryBotsPost, DELETE: recoveryBotsDelete } = await import("../app/api/security/recovery-bots/route");
   const { POST: recoveryBotWebhookPost } = await import("../app/api/bots/[provider]/webhook/route");
+  const { POST: recoveryBotWebhookSecretPost } = await import("../app/api/bots/[provider]/webhook/[secret]/route");
   const { POST: botPasswordResetPost } = await import("../app/api/auth/request-bot-password-reset/route");
+  const { completeRecoveryBotPairing, createRecoveryBotPairing } = await import("../lib/recovery-bots");
 
   const cookieJar = new Map<string, string>();
 
@@ -847,6 +849,176 @@ async function main() {
       else process.env.TELEGRAM_BOT_USERNAME = savedEnv.username;
       if (savedEnv.secret === undefined) delete process.env.TELEGRAM_WEBHOOK_SECRET;
       else process.env.TELEGRAM_WEBHOOK_SECRET = savedEnv.secret;
+      cookieJar.clear();
+    }
+  });
+
+  await check("existing accounts link Bale & Telegram on Neon-HTTP-style driver without db.transaction", async () => {
+    const savedEnv = {
+      baleToken: process.env.BALE_BOT_TOKEN,
+      baleUsername: process.env.BALE_BOT_USERNAME,
+      baleSecret: process.env.BALE_WEBHOOK_SECRET,
+      publicUrl: process.env.RECOVERY_BOT_PUBLIC_URL,
+    };
+    // Exercise env normalization (surrounding quotes + leading `bot` prefix) and
+    // getMe fallback when BALE_BOT_USERNAME holds a display name instead of a handle.
+    process.env.BALE_BOT_TOKEN = '"bot998877:test-bale-bot-token-not-real"';
+    process.env.BALE_BOT_USERNAME = '"MatChat Bale Recovery Bot"';
+    process.env.BALE_WEBHOOK_SECRET = '"test-bale-webhook-0123456789abcdef"';
+    process.env.RECOVERY_BOT_PUBLIC_URL = '"https://mat-chat-tau.vercel.app/"';
+
+    const realFetch = globalThis.fetch;
+    const webhookRegistrations: { endpoint: string; payload: Record<string, unknown> }[] = [];
+    const sentPayloads: { chat_id?: unknown; text?: string }[] = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const endpoint = String(input);
+      if (endpoint.endsWith("/getMe")) {
+        return new Response(JSON.stringify({ ok: true, result: { id: 998877, is_bot: true, username: "matchat_bale_bot" } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      if (endpoint.endsWith("/setWebhook")) {
+        webhookRegistrations.push({ endpoint, payload });
+        return new Response(JSON.stringify({ ok: true, result: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (endpoint.endsWith("/sendMessage")) {
+        sentPayloads.push(payload as { chat_id?: unknown; text?: string });
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sentPayloads.length } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      // Sign in as the pre-existing account created in the earlier check.
+      cookieJar.clear();
+      const signInExisting = await call("/sign-in/email", {
+        body: { email: "bot-recovery-user@matchat.local", password: "bot user's recovered password 2" },
+        ip: "203.0.113.84",
+      });
+      expectEqual(signInExisting.status, 200, `existing-user sign-in failed: ${JSON.stringify(signInExisting.json)}`);
+      const existingCookie = [...cookieJar].map(([key, value]) => `${key}=${value}`).join("; ");
+
+      const statusResp = await recoveryBotsGet(new globalThis.Request(`${ORIGIN}/api/security/recovery-bots`, {
+        method: "GET",
+        headers: { origin: ORIGIN, host: "localhost:3000", cookie: existingCookie },
+      }) as never);
+      const statusJson = await statusResp.json() as {
+        providers?: { provider: string; configured: boolean; botUsername?: string | null; linked: boolean }[];
+      };
+      const baleStatus = statusJson.providers?.find((entry) => entry.provider === "bale");
+      expect(baleStatus?.configured === true, "Bale bot was not marked configured via getMe username fallback");
+      expectEqual(baleStatus?.botUsername, "matchat_bale_bot", "Bale botUsername did not resolve from getMe");
+
+      const pairResp = await recoveryBotsPost(new globalThis.Request(`${ORIGIN}/api/security/recovery-bots`, {
+        method: "POST",
+        headers: { origin: ORIGIN, host: "localhost:3000", cookie: existingCookie, "content-type": "application/json" },
+        body: JSON.stringify({ provider: "bale" }),
+      }) as never);
+      const pairJson = await pairResp.json() as { link?: string; code?: string; botUsername?: string };
+      expectEqual(pairResp.status, 200, `Bale pairing failed: ${JSON.stringify(pairJson)}`);
+      expect(pairJson.link?.startsWith("https://ble.ir/matchat_bale_bot?start="), "Bale deep link malformed");
+      expect(typeof pairJson.code === "string" && pairJson.code.length >= 20, "pairing response omitted manual code");
+
+      // Automatic webhook registration must have fired once with Bale-compatible payload.
+      expectEqual(webhookRegistrations.length, 1, "Bale setWebhook was not auto-registered on pairing");
+      expectEqual(
+        webhookRegistrations[0]?.endpoint,
+        "https://tapi.bale.ai/bot998877:test-bale-bot-token-not-real/setWebhook",
+        "Bale token normalization failed"
+      );
+      expectEqual(
+        webhookRegistrations[0]?.payload.url,
+        "https://mat-chat-tau.vercel.app/api/bots/bale/webhook/test-bale-webhook-0123456789abcdef",
+        "Bale path-secret webhook URL mismatch"
+      );
+      expect(!("allowed_updates" in (webhookRegistrations[0]?.payload ?? {})), "Bale setWebhook must omit allowed_updates");
+      expect(!("secret_token" in (webhookRegistrations[0]?.payload ?? {})), "Bale setWebhook must omit secret_token");
+
+      // Simulate Bale delivering a bare pairing code (e.g. user pasted code after web.bale.ai dropped ?start=).
+      const wrongSecretResp = await recoveryBotWebhookSecretPost(
+        new globalThis.Request(`${ORIGIN}/api/bots/bale/webhook/wrong-secret`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ message: { text: pairJson.code, chat: { id: 777888, type: "PRIVATE" }, from: { id: 777888, username: "" } } }),
+        }) as never,
+        { params: Promise.resolve({ provider: "bale", secret: "wrong-secret" }) }
+      );
+      expectEqual(wrongSecretResp.status, 401, "wrong path secret was accepted");
+
+      const baleHookResp = await recoveryBotWebhookSecretPost(
+        new globalThis.Request(`${ORIGIN}/api/bots/bale/webhook/test-bale-webhook-0123456789abcdef`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            message: {
+              text: pairJson.code,
+              chat: { id: 777888, type: "PRIVATE" },
+              from: { id: 777888, username: "" },
+            },
+          }),
+        }) as never,
+        { params: Promise.resolve({ provider: "bale", secret: "test-bale-webhook-0123456789abcdef" }) }
+      );
+      expectEqual(baleHookResp.status, 200, "valid Bale path-secret webhook rejected");
+      expectEqual(sentPayloads.at(-1)?.chat_id, 777888, "Bale sendMessage should serialize numeric chat_id as integer");
+      expect(/recovery is now linked/i.test(String(sentPayloads.at(-1)?.text ?? "")), "Bale bot did not confirm pairing");
+
+      // Prove completeRecoveryBotPairing works when db.transaction throws like drizzle-orm/neon-http,
+      // AND leaves the challenge unspent when another MatChat user tries to claim an already-linked chat_id.
+      const otherUsers = await sqlRows(`SELECT id FROM users WHERE email = '${EMAIL}' LIMIT 1`);
+      const otherUserId = String(otherUsers[0]?.id ?? "");
+      expect(Boolean(otherUserId), "expected second test user in DB");
+
+      const neonHttpLikeDb = new Proxy(db as Record<string, unknown>, {
+        get(target, prop, receiver) {
+          if (prop === "transaction") {
+            return () => Promise.reject(new Error("No transactions support in neon-http driver"));
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+
+      const secondPairing = await createRecoveryBotPairing(neonHttpLikeDb as never, otherUserId, "bale");
+      // Attempting to link chat 777888 (already owned by EMAIL) must return ok:false AND keep challenge unspent!
+      const conflictResult = await completeRecoveryBotPairing(
+        neonHttpLikeDb as never,
+        "bale",
+        secondPairing.code,
+        "777888",
+        "777888",
+        "second_bale_user"
+      );
+      expectEqual(conflictResult.ok, false, "conflicting Bale chat_id should not hijack first user's link");
+
+      // Using the exact same challenge code from the second user's own Bale chat (999111) must still succeed!
+      const neonSuccess = await completeRecoveryBotPairing(
+        neonHttpLikeDb as never,
+        "bale",
+        secondPairing.code,
+        "999111",
+        "999111",
+        "@second_bale_user"
+      );
+      expectEqual(neonSuccess.ok, true, "pairing on Neon-HTTP-style driver without db.transaction failed");
+    } finally {
+      globalThis.fetch = realFetch;
+      if (savedEnv.baleToken === undefined) delete process.env.BALE_BOT_TOKEN;
+      else process.env.BALE_BOT_TOKEN = savedEnv.baleToken;
+      if (savedEnv.baleUsername === undefined) delete process.env.BALE_BOT_USERNAME;
+      else process.env.BALE_BOT_USERNAME = savedEnv.baleUsername;
+      if (savedEnv.baleSecret === undefined) delete process.env.BALE_WEBHOOK_SECRET;
+      else process.env.BALE_WEBHOOK_SECRET = savedEnv.baleSecret;
+      if (savedEnv.publicUrl === undefined) delete process.env.RECOVERY_BOT_PUBLIC_URL;
+      else process.env.RECOVERY_BOT_PUBLIC_URL = savedEnv.publicUrl;
       cookieJar.clear();
     }
   });

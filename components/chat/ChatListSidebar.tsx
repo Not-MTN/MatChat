@@ -15,7 +15,9 @@ import {
   useSecretSearchHits,
 } from "@/lib/chat-queries";
 import { MIN_SEARCH_QUERY, SAVED_CHAT_TYPE } from "@/lib/constants";
+import { StoriesBar } from "@/components/stories/StoriesBar";
 import { Avatar } from "@/components/ui/Avatar";
+import { DiscordUserBar } from "@/components/profile/DiscordUserBar";
 import { ChatList } from "@/components/chat/ChatList";
 import { MessageHitRow } from "@/components/chat/MessageHitRow";
 import { IconButton } from "@/components/ui/IconButton";
@@ -50,6 +52,8 @@ export function ChatListSidebar({
   onNewChat,
   onMenu,
   onMyProfile,
+  onOpenSettings,
+  onViewSelfProfile,
   loading,
   searchTerm,
   onSearchTermChange,
@@ -62,6 +66,8 @@ export function ChatListSidebar({
   onNewChat: () => void;
   onMenu: () => void;
   onMyProfile: () => void;
+  onOpenSettings?: () => void;
+  onViewSelfProfile?: (userId: string) => void;
   loading?: boolean;
   /**
    * Open a message-search result: switch to its chat AND land on the message.
@@ -97,6 +103,7 @@ export function ChatListSidebar({
     [onSearchTermChange]
   );
   const [folder, setFolder] = useState<"inbox" | "archive" | string>("inbox");
+  const [smartFilter, setSmartFilter] = useState<"all" | "unread" | "dms" | "groups">("all");
 
   // Message-search filters: an attachment kind, a sender, and a date window.
   // Kept out of the main search box so the box still filters chats by name.
@@ -170,15 +177,36 @@ export function ChatListSidebar({
     [q]
   );
 
+  const unreadChatCount = useMemo(
+    () =>
+      chats.reduce(
+        (n, c) =>
+          n + (!c.isArchived && c.type !== SAVED_CHAT_TYPE && (c.unreadCount ?? 0) > 0 ? 1 : 0),
+        0
+      ),
+    [chats]
+  );
+
   const filtered = useMemo(() => {
     // Saved Messages is rendered as its own row above the list, never inside it.
     let list = chats.filter((c) => c.type !== SAVED_CHAT_TYPE);
     if (folder === "archive") list = list.filter((c) => c.isArchived);
     else if (folder === "inbox") list = list.filter((c) => !c.isArchived);
     else list = list.filter((c) => c.folder === folder);
+
+    if (folder !== "archive") {
+      if (smartFilter === "unread") {
+        list = list.filter((c) => (c.unreadCount ?? 0) > 0);
+      } else if (smartFilter === "dms") {
+        list = list.filter((c) => c.type !== "group" && c.type !== "channel");
+      } else if (smartFilter === "groups") {
+        list = list.filter((c) => c.type === "group" || c.type === "channel");
+      }
+    }
+
     if (!q) return list;
     return list.filter(matchesQuery);
-  }, [chats, q, folder, matchesQuery]);
+  }, [chats, q, folder, smartFilter, matchesQuery]);
 
   /**
    * Archived chats that match the search, shown as their own section.
@@ -294,9 +322,6 @@ export function ChatListSidebar({
     });
   };
 
-  const meName = me ? userLabel(me) : "";
-  const meOnline = !!me?.isOnline;
-
   return (
     <div className="flex h-full w-full flex-col bg-panel">
       {/* Header: main menu + new chat */}
@@ -400,6 +425,48 @@ export function ChatListSidebar({
         />
       )}
 
+      {/* 24-Hour Ephemeral Stories Ring Bar (below Search input so Search remains first input) */}
+      {tab === "chats" && folder !== "archive" && !q && me?.id && (
+        <StoriesBar
+          currentUserId={me.id}
+          currentUserLabel={me.displayName || me.name || me.username}
+          currentUserImage={me.image}
+        />
+      )}
+
+      {/* Smart Chat Filter Pills (All / Unread / DMs / Groups) */}
+      {tab === "chats" && folder !== "archive" && !searchingMessages && (
+        <div
+          className="flex items-center gap-1 overflow-x-auto px-3 pb-2"
+          data-smart-chat-filters=""
+        >
+          {(
+            [
+              ["all", t("All")],
+              [
+                "unread",
+                unreadChatCount > 0 ? `${t("Unread")} (${unreadChatCount})` : t("Unread"),
+              ],
+              ["dms", t("DMs")],
+              ["groups", t("Groups")],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setSmartFilter(key)}
+              className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                smartFilter === key
+                  ? "bg-accent/15 text-accent ring-1 ring-accent/40"
+                  : "bg-panel-2 text-mist hover:text-ink"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* List */}
       <div
         ref={listRef}
@@ -491,7 +558,14 @@ export function ChatListSidebar({
                       disabled={createChat.isPending}
                       className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-start transition-colors hover:bg-hover active:bg-hover-2 disabled:opacity-60"
                     >
-                      <Avatar label={title} src={c.image} size={46} online={c.isOnline} />
+                      <Avatar
+                        label={title}
+                        src={c.image}
+                        size={46}
+                        online={c.isOnline}
+                        presence={c.presence}
+                        decoration={c.avatarDecoration}
+                      />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[14px] font-semibold text-ink">{title}</span>
                         <span className="block truncate text-xs text-mist">
@@ -591,22 +665,13 @@ export function ChatListSidebar({
         )}
       </div>
 
-      {/* Footer: my profile */}
-      <button
-        onClick={onMyProfile}
-        className="mx-2 mb-2 flex items-center gap-3 rounded-xl px-2 py-2 text-start transition-all hover:bg-hover hover:shadow-sm active:bg-hover-2"
-      >
-        <Avatar label={meName || "me"} src={me?.image} size={42} online={meOnline} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[14px] font-semibold text-ink">
-            {meName || localizedUi("My profile")}
-          </span>
-          <span className="block truncate text-xs text-mist">
-            {me ? (me.bio ? me.bio : `@${me.username}`) : localizedUi("tap to view your profile")}
-          </span>
-        </span>
-        <SettingsIcon className="me-1 h-[18px] w-[18px] text-fog transition-transform group-hover:rotate-45" />
-      </button>
+      {/* Footer: Discord-style self user bar & quick status switcher */}
+      <DiscordUserBar
+        me={me}
+        onEditProfile={onMyProfile}
+        onOpenSettings={onOpenSettings}
+        onViewSelfProfile={onViewSelfProfile}
+      />
     </div>
   );
 }
@@ -836,15 +901,6 @@ function BackChevron() {
   return (
     <svg className="rtl-mirror" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
       <path d="m15 18-6-6 6-6" />
-    </svg>
-  );
-}
-
-function SettingsIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-      <circle cx="12" cy="12" r="3" />
     </svg>
   );
 }

@@ -4227,10 +4227,13 @@ async function main() {
       readdirSync(join(process.cwd(), dir), { withFileTypes: true }).some((entry) => {
         const rel = join(dir, entry.name);
         if (entry.isDirectory()) return mentionsPeerConnection(rel);
+        // Only the isolated drop-in group voice lounge mesh module may touch RTCPeerConnection;
+        // 1:1 direct calls remain deferred with no call API or CallOverlay.
+        if (rel === join("lib", "voice-room-rtc.ts")) return false;
         return /\.tsx?$/.test(entry.name) && readFileSync(join(process.cwd(), rel), "utf8").includes("RTCPeerConnection");
       });
     const anyPeerConnection = ["app", "components", "lib"].some(mentionsPeerConnection);
-    check(!anyPeerConnection, "no file in app/, components/ or lib/ mentions RTCPeerConnection");
+    check(!anyPeerConnection, "no file outside lib/voice-room-rtc.ts mentions RTCPeerConnection");
 
     const envExample = readFileSync(join(process.cwd(), ".env.example"), "utf8");
     check(
@@ -21809,6 +21812,764 @@ async function main() {
     check(secretDetail?.target.content === "(encrypted message — content unavailable to the server)" &&
       !JSON.stringify(secretDetail).includes("encrypted payload must never be disclosed"),
       "secret message snapshots never disclose the ciphertext as message content");
+  }
+
+  section("Discord-style profiles: Nitro theme, presence modes, status expiry, private notes, mutuals & live activity");
+  {
+    const { getSelfProfile, updateProfile } = await import("../lib/queries");
+    const { listProfileMutuals, setUserProfileNote } = await import("../lib/discord-profile-queries");
+    const { updateProfileSchema } = await import("../lib/validation");
+
+    const [alice, bob, carol] = await db
+      .insert(schema.users)
+      .values([
+        {
+          username: "discord_alice",
+          email: "discord_alice@example.com",
+          displayName: "Alice Nitro",
+          lastSeen: new Date(),
+        },
+        {
+          username: "discord_bob",
+          email: "discord_bob@example.com",
+          displayName: "Bob Viewer",
+          lastSeen: new Date(),
+        },
+        {
+          username: "discord_carol",
+          email: "discord_carol@example.com",
+          displayName: "Carol Mutual",
+          lastSeen: new Date(),
+        },
+      ] as any)
+      .returning({ id: schema.users.id });
+
+    // Validation guards
+    check(
+      !updateProfileSchema.safeParse({ bannerImage: "javascript:alert(1)" }).success &&
+        !updateProfileSchema.safeParse({ themePrimary: "not-a-hex" }).success &&
+        !updateProfileSchema.safeParse({ avatarDecoration: "unknown-ring" }).success,
+      "updateProfileSchema rejects unsafe banner URLs, invalid hex colors, and unknown decorations"
+    );
+    check(
+      updateProfileSchema.safeParse({
+        bannerImage: "/api/files/attachments/avatar/banner.webp",
+        bannerColor: "#5865f2",
+        themePrimary: "#1e1f38",
+        themeAccent: "#eb459e",
+        avatarDecoration: "prism-halo",
+        presenceStatus: "dnd",
+        status: "Building MatChat",
+        statusEmoji: "🚀",
+      }).success,
+      "updateProfileSchema accepts valid Discord Nitro theme, banner, decoration, presence, and status fields"
+    );
+
+    const futureIso = new Date(Date.now() + 60 * 60_000);
+    const selfUpdated = await updateProfile(db, alice.id, {
+      bannerImage: "/api/files/attachments/avatar/alice-banner.webp",
+      bannerColor: "#5865f2",
+      themePrimary: "#1e1f38",
+      themeAccent: "#eb459e",
+      avatarDecoration: "prism-halo",
+      presenceStatus: "dnd",
+      status: "In the zone",
+      statusEmoji: "🎧",
+      statusExpiresAt: futureIso,
+    });
+    check(
+      selfUpdated?.themePrimary === "#1e1f38" &&
+        selfUpdated?.themeAccent === "#eb459e" &&
+        selfUpdated?.avatarDecoration === "prism-halo" &&
+        selfUpdated?.presenceStatus === "dnd" &&
+        selfUpdated?.badges?.includes("nitro_styled") === true,
+      "updating Discord style persists Nitro colors & decoration and awards the nitro_styled badge"
+    );
+
+    // Shared DM, shared group, and mutual saved contact (Carol)
+    const dmId = await createDirectChat(db, alice.id, bob.id);
+    const sharedGroupId = await createGroupChat(db, alice.id, "Synthwave Lounge", [bob.id, carol.id]);
+    await addContact(db, alice.id, carol.id);
+    await addContact(db, bob.id, carol.id);
+    await addContact(db, bob.id, alice.id);
+
+    // Live Music listening session for Alice
+    await db.insert(schema.listeningSessions).values({
+      chatId: dmId,
+      hostId: alice.id,
+      track: { title: "Midnight City", artist: "M83", coverUrl: "https://example.com/cover.jpg" },
+      playing: true,
+      positionMs: 12000,
+      expiresAt: new Date(Date.now() + 5 * 60_000),
+    });
+
+    const bobViewsAlice = await getUserProfileForViewer(db, alice.id, bob.id);
+    check(
+      bobViewsAlice?.isOnline === true &&
+        bobViewsAlice?.presence === "dnd" &&
+        bobViewsAlice?.status === "In the zone" &&
+        bobViewsAlice?.statusEmoji === "🎧" &&
+        bobViewsAlice?.mutualGroupsCount === 1 &&
+        bobViewsAlice?.mutualContactsCount === 1 &&
+        bobViewsAlice?.activities?.some((a) => a.type === "listening" && a.title === "Midnight City") === true,
+      "viewer sees DND presence, active custom status + emoji, mutual counts, and live Music Rich Presence"
+    );
+
+    const bobChats = await listChatsForUser(db, bob.id);
+    const dmRow = bobChats.find((c) => c.id === dmId);
+    check(
+      dmRow?.peer?.presence === "dnd" && dmRow?.peer?.avatarDecoration === "prism-halo",
+      "chat list peer summary carries resolved Discord presence and avatar decoration"
+    );
+
+    const mutuals = await listProfileMutuals(db, alice.id, bob.id);
+    check(
+      mutuals.mutualGroups.length === 1 &&
+        mutuals.mutualGroups[0]?.id === sharedGroupId &&
+        mutuals.mutualGroups[0]?.memberCount === 3 &&
+        mutuals.mutualContacts.length === 1 &&
+        mutuals.mutualContacts[0]?.id === carol.id,
+      "listProfileMutuals returns shared groups with member counts and mutual saved contacts"
+    );
+
+    // Private notes isolation
+    await setUserProfileNote(db, bob.id, alice.id, "Met in Synthwave Lounge");
+    const bobViewWithNote = await getUserProfileForViewer(db, alice.id, bob.id);
+    const carolViewNoNote = await getUserProfileForViewer(db, alice.id, carol.id);
+    const aliceSelfView = await getSelfProfile(db, alice.id);
+    check(
+      bobViewWithNote?.viewerNote === "Met in Synthwave Lounge" &&
+        carolViewNoNote?.viewerNote === null &&
+        !aliceSelfView?.viewerNote,
+      "private user notes are visible strictly to their author and never leaked to the target or third parties"
+    );
+    await setUserProfileNote(db, bob.id, alice.id, "   ");
+    check(
+      (await getUserProfileForViewer(db, alice.id, bob.id))?.viewerNote === null,
+      "saving a blank note deletes the private note cleanly"
+    );
+
+    // Invisible mode & status expiry
+    await updateProfile(db, alice.id, {
+      presenceStatus: "invisible",
+      statusExpiresAt: new Date(Date.now() - 5_000),
+    });
+    const bobViewsInvisibleAlice = await getUserProfileForViewer(db, alice.id, bob.id);
+    const aliceSelfInvisible = await getSelfProfile(db, alice.id);
+    check(
+      bobViewsInvisibleAlice?.isOnline === false &&
+        bobViewsInvisibleAlice?.presence === "offline" &&
+        bobViewsInvisibleAlice?.activities?.length === 0 &&
+        bobViewsInvisibleAlice?.status === null &&
+        bobViewsInvisibleAlice?.statusEmoji === null &&
+        aliceSelfInvisible?.presenceStatus === "invisible",
+      "Invisible mode hides online status and live activities from peers while expired custom statuses clear automatically"
+    );
+  }
+
+  section("Music 2.0, Custom Group Roles & Free P2P Group Voice Rooms");
+  {
+    const {
+      canCollaborateOnPlaylist,
+      canViewPlaylist,
+      createPlaylist,
+      createSong,
+      listUserPlaylists,
+      reorderPlaylistSongs,
+      playlistDetail,
+    } = await import("../lib/music/catalog");
+    const {
+      getArtistProfile,
+      getSmartRadioTracks,
+      getUserListeningStats,
+    } = await import("../lib/music/insights");
+    const {
+      createGroupRole,
+      getGroupRosterWithRoles,
+      setMemberRoleAssignment,
+    } = await import("../lib/group-roles");
+    const {
+      assertGroupVoiceAccess,
+      buildVoiceIceServers,
+      joinOrHeartbeatVoiceRoom,
+      leaveVoiceRoom,
+      pollVoiceSignals,
+      sendVoiceSignal,
+    } = await import("../lib/voice-rooms");
+    const { createGroupChat, createDirectChat, blockUser, unblockUser } = await import("../lib/queries");
+
+    const [u1] = await db
+      .insert(schema.users)
+      .values({
+        username: "m2_creator",
+        email: "m2_creator@example.com",
+        displayName: "DJ Nova",
+      } as any)
+      .returning();
+    const [u2] = await db
+      .insert(schema.users)
+      .values({
+        username: "m2_friend",
+        email: "m2_friend@example.com",
+        displayName: "Echo",
+      } as any)
+      .returning();
+    const [u3] = await db
+      .insert(schema.users)
+      .values({
+        username: "m2_outsider",
+        email: "m2_outsider@example.com",
+        displayName: "Outsider",
+      } as any)
+      .returning();
+
+    const s1 = await createSong(db, u1!.id, {
+      title: "Neon Skyline",
+      artist: "Astral Pulse",
+      album: "Midnight Grid",
+      genre: "Synthwave",
+      year: 2026,
+      audioUrl: "/demo-audio/m2-1.wav",
+      artworkUrl: "/demo-audio/covers/m2-1.jpg",
+      durationMs: 210_000,
+    });
+    const s2 = await createSong(db, u1!.id, {
+      title: "Solar Drift",
+      artist: "Astral Pulse",
+      album: "Midnight Grid",
+      genre: "Synthwave",
+      year: 2026,
+      audioUrl: "/demo-audio/m2-2.wav",
+      artworkUrl: "/demo-audio/covers/m2-2.jpg",
+      durationMs: 185_000,
+    });
+
+    // 1. Private vs Collaborative User Playlists
+    const privPl = await createPlaylist(db, u1!.id, {
+      title: "Secret Vault",
+      origin: "user",
+      visibility: "private",
+      songIds: [s1.id, s2.id],
+    });
+    check(
+      (await canViewPlaylist(db, privPl, u1!.id)) === true &&
+        (await canViewPlaylist(db, privPl, u2!.id)) === false,
+      "private user playlists are visible strictly to their creator"
+    );
+    await reorderPlaylistSongs(db, privPl.id, [s2.id, s1.id]);
+    const reordered = await playlistDetail(db, privPl.id);
+    check(
+      reordered?.songs[0]?.id === s2.id && reordered?.songs[1]?.id === s1.id,
+      "reorderPlaylistSongs updates track positions deterministically"
+    );
+
+    const grpId = await createGroupChat(db, u1!.id, "Synth Lounge", [u2!.id]);
+    const collabPl = await createPlaylist(db, u1!.id, {
+      title: "Group Mixtape",
+      origin: "user",
+      visibility: "collaborative",
+      chatId: grpId,
+      songIds: [s1.id],
+    });
+    check(
+      (await canCollaborateOnPlaylist(db, collabPl, u2!.id)) === true &&
+        (await canCollaborateOnPlaylist(db, collabPl, u3!.id)) === false &&
+        (await listUserPlaylists(db, u2!.id)).some((p) => p.id === collabPl.id),
+      "collaborative group playlists allow group members to view and collaborate while barring outsiders"
+    );
+
+    // 2. Artist Profile, Smart Radio & Listening Insights
+    const artistProf = await getArtistProfile(db, "astral pulse");
+    const radioTracks = await getSmartRadioTracks(db, {
+      artist: "Astral Pulse",
+      genre: "Synthwave",
+      excludeTrackIds: [s1.id],
+    });
+    const stats = await getUserListeningStats(db, u1!.id, "30d");
+    check(
+      artistProf?.artist === "Astral Pulse" &&
+        artistProf.totalSongs >= 2 &&
+        radioTracks.some((t) => t.trackId === s2.id) &&
+        !radioTracks.some((t) => t.trackId === s1.id) &&
+        typeof stats.personality.title === "string",
+      "artist discography, smart radio exclusion, and Wrapped listening insights compute cleanly"
+    );
+
+    // 3. Custom Colored Group Roles
+    const djRole = await createGroupRole(db, grpId, {
+      name: "Resident DJ",
+      color: "#eb459e",
+    });
+    await setMemberRoleAssignment(db, grpId, u2!.id, djRole.id, true);
+    const roster = await getGroupRosterWithRoles(db, grpId, u1!.id);
+    const u2Member = roster?.members.find((m) => m.userId === u2!.id);
+    check(
+      roster?.canManageRoles === true &&
+        u2Member?.topColor === "#eb459e" &&
+        u2Member.customRoles[0]?.name === "Resident DJ",
+      "custom colored group roles assign and resolve top role colors on the member sidebar"
+    );
+
+    // 4. Free ($0) P2P Group Voice Rooms — strictly group-scoped & isolated
+    const dmId = await createDirectChat(db, u1!.id, u2!.id);
+    check(
+      (await assertGroupVoiceAccess(db, dmId, u1!.id)) === "not-found" &&
+        (await assertGroupVoiceAccess(db, grpId, u3!.id)) === "forbidden" &&
+        (await assertGroupVoiceAccess(db, grpId, u1!.id)) === "ok",
+      "voice rooms reject 1:1 direct chats and non-members, allowing only group participants"
+    );
+    const ice = buildVoiceIceServers(u1!.id);
+    check(
+      ice.length >= 1 && JSON.stringify(ice).includes("stun:"),
+      "voice rooms publish zero-cost STUN ICE servers out of the box"
+    );
+
+    const j1 = await joinOrHeartbeatVoiceRoom(db, grpId, u1!.id, {
+      muted: false,
+      deafened: false,
+    });
+    const j2 = await joinOrHeartbeatVoiceRoom(db, grpId, u2!.id, {
+      muted: true,
+      deafened: false,
+    });
+    check(
+      j1.ok && j2.ok && j2.participants.length === 2,
+      "group members can join and heartbeat in the voice lounge"
+    );
+
+    const sigSent = await sendVoiceSignal(db, {
+      chatId: grpId,
+      senderId: u1!.id,
+      recipientId: u2!.id,
+      kind: "offer",
+      payload: { sdp: { type: "offer", sdp: "v=0..." } },
+    });
+    const u1Inbox = await pollVoiceSignals(db, grpId, u1!.id, 0);
+    const u2Inbox = await pollVoiceSignals(db, grpId, u2!.id, 0);
+    check(
+      sigSent.ok && u1Inbox.signals.length === 0 && u2Inbox.signals.length === 1,
+      "WebRTC signaling mailbox delivers offers strictly to the addressed recipient"
+    );
+
+    // Blocking bars signaling even inside a shared group
+    await blockUser(db, u2!.id, u1!.id);
+    const blockedSig = await sendVoiceSignal(db, {
+      chatId: grpId,
+      senderId: u1!.id,
+      recipientId: u2!.id,
+      kind: "ice",
+      payload: { candidate: "cand" },
+    });
+    check(
+      blockedSig.ok === false,
+      "blocked peers cannot exchange WebRTC signals even in a shared group"
+    );
+    await unblockUser(db, u2!.id, u1!.id);
+
+    await leaveVoiceRoom(db, grpId, u1!.id);
+    await leaveVoiceRoom(db, grpId, u2!.id);
+  }
+
+  // ── Platform v3: All 6 Next-Level Feature Pillars ($0 infra) ──────────────
+  section("Platform v3: Voice 2.0, Group Topics/Events/AutoMod, Stories, Collab, Music 3.0 & Games Arena 2.0");
+  {
+    const {
+      broadcastVoiceRoomEffect,
+      joinOrHeartbeatVoiceRoom,
+      leaveVoiceRoom,
+      pollVoiceSignals,
+    } = await import("../lib/voice-rooms");
+    const {
+      createGroupEvent,
+      createGroupTopic,
+      enforceChatModerationAndSlowmode,
+      listGroupEvents,
+      listGroupTopics,
+      setGroupEventRsvp,
+      updateGroupModerationConfig,
+    } = await import("../lib/group-platform");
+    const {
+      createUserStory,
+      isSafeStoryGradient,
+      listFeedStories,
+      markStoryViewed,
+    } = await import("../lib/stories");
+    const { sweepExpiredStories } = await import("../lib/jobs");
+    const {
+      createChatChecklist,
+      mutateChatChecklist,
+      mutateChatWhiteboard,
+    } = await import("../lib/chat-collab");
+    const { createFriendBlend } = await import("../lib/music/blend");
+    const {
+      actInPartyGameRoom,
+      createGroupTournament,
+      createPartyGameRoom,
+      joinOrAdvanceTournament,
+      spectateGameForChatMember,
+    } = await import("../lib/games-arena");
+    const { createGameChallenge, respondToGame, applyGameMove } = await import(
+      "../lib/games/queries"
+    );
+
+    const [p1] = await db
+      .insert(schema.users)
+      .values({
+        email: "v3-p1@example.com",
+        username: "v3alpha",
+        name: "Alpha",
+        displayName: "Alpha DJ",
+      } as any)
+      .returning();
+    const [p2] = await db
+      .insert(schema.users)
+      .values({
+        email: "v3-p2@example.com",
+        username: "v3beta",
+        name: "Beta",
+        displayName: "Beta Member",
+      } as any)
+      .returning();
+    const [p3] = await db
+      .insert(schema.users)
+      .values({
+        email: "v3-p3@example.com",
+        username: "v3gamma",
+        name: "Gamma",
+        displayName: "Gamma Spec",
+      } as any)
+      .returning();
+    const [outsider] = await db
+      .insert(schema.users)
+      .values({
+        email: "v3-out@example.com",
+        username: "v3outsider",
+        name: "Outsider",
+      } as any)
+      .returning();
+
+    const grpId = await createGroupChat(db, p1!.id, "V3 Super Lounge", [
+      p2!.id,
+      p3!.id,
+    ]);
+
+    // 1. Voice Lounge 2.0: screenSharing, djMode & room soundboard/reaction broadcasts
+    const vj1 = await joinOrHeartbeatVoiceRoom(db, grpId, p1!.id, {
+      muted: false,
+      deafened: false,
+      screenSharing: true,
+      djMode: true,
+    });
+    await joinOrHeartbeatVoiceRoom(db, grpId, p2!.id, {
+      muted: false,
+      deafened: false,
+    });
+    check(
+      vj1.ok &&
+        vj1.participants[0]?.screenSharing === true &&
+        vj1.participants[0]?.djMode === true,
+      "Voice Lounge 2.0 persists screenSharing and djMode participant flags"
+    );
+
+    const sfxRes = await broadcastVoiceRoomEffect(db, {
+      chatId: grpId,
+      senderId: p1!.id,
+      kind: "soundboard",
+      payload: { padId: "airhorn" },
+    });
+    const p2Sig = await pollVoiceSignals(db, grpId, p2!.id, 0);
+    check(
+      sfxRes.ok &&
+        sfxRes.sent === 1 &&
+        p2Sig.signals.some((s) => s.kind === "soundboard" && s.payload.padId === "airhorn"),
+      "Voice Lounge 2.0 broadcasts soundboard effects to active room peers"
+    );
+    await leaveVoiceRoom(db, grpId, p1!.id);
+    await leaveVoiceRoom(db, grpId, p2!.id);
+
+    // 2. Group #Topics, AutoMod, Slowmode & Scheduled Events
+    const announcements = await createGroupTopic(db, grpId, {
+      name: "announcements",
+      icon: "📣",
+      adminOnly: true,
+    });
+    const musicTopic = await createGroupTopic(db, grpId, {
+      name: "music-drops",
+      icon: "🎵",
+      adminOnly: false,
+    });
+    const listedTopics = await listGroupTopics(db, grpId, p2!.id);
+    check(
+      (listedTopics?.topics.length ?? 0) === 2,
+      "Group #topics lists custom channels for group participants"
+    );
+
+    const nonAdminPost = await enforceChatModerationAndSlowmode(db, {
+      chatId: grpId,
+      senderId: p2!.id,
+      content: "hello",
+      topicId: announcements.id,
+    });
+    check(
+      !nonAdminPost.ok && nonAdminPost.status === 403,
+      "adminOnly announcement #topic blocks non-admin members from posting"
+    );
+
+    await updateGroupModerationConfig(db, grpId, {
+      slowmodeSeconds: 30,
+      automodWords: ["scamtoken"],
+    });
+    const blockedWord = await enforceChatModerationAndSlowmode(db, {
+      chatId: grpId,
+      senderId: p2!.id,
+      content: "Buy SCAMTOKEN now!",
+      topicId: musicTopic.id,
+    });
+    check(
+      !blockedWord.ok && blockedWord.status === 422,
+      "AutoMod keyword filter blocks prohibited terms case-insensitively"
+    );
+
+    await createMessage(db, grpId, p2!.id, "Track #1 in music-drops", {
+      topicId: musicTopic.id,
+    });
+    const slowHit = await enforceChatModerationAndSlowmode(db, {
+      chatId: grpId,
+      senderId: p2!.id,
+      content: "Too fast second message",
+      topicId: musicTopic.id,
+    });
+    const adminExempt = await enforceChatModerationAndSlowmode(db, {
+      chatId: grpId,
+      senderId: p1!.id,
+      content: "Owner bypasses slowmode",
+      topicId: musicTopic.id,
+    });
+    check(
+      !slowHit.ok && slowHit.status === 429 && adminExempt.ok,
+      "Group Slowmode enforces cooldown on members while exempting admins"
+    );
+
+    const topicMsgs = await listMessages(db, grpId, p1!.id, 20, {
+      rootOnly: true,
+      topicId: musicTopic.id,
+    });
+    check(
+      topicMsgs.length === 1 && topicMsgs[0]?.content === "Track #1 in music-drops",
+      "listMessages scopes transcript queries cleanly by topicId"
+    );
+
+    const grpEv = await createGroupEvent(db, {
+      chatId: grpId,
+      creatorId: p1!.id,
+      title: "Friday Voice & Hokm",
+      kind: "game",
+      startsAt: new Date(Date.now() + 3600_000),
+    });
+    await setGroupEventRsvp(db, grpEv.id, p2!.id, "going");
+    const evList = await listGroupEvents(db, grpId, p2!.id);
+    check(
+      evList.length === 1 && evList[0]?.goingCount === 2 && evList[0]?.myStatus === "going",
+      "Scheduled Group Events track Going/Interested RSVPs accurately"
+    );
+
+    // 3. Collaborative Checklists & Shared Whiteboard
+    const cl = await createChatChecklist(db, {
+      chatId: grpId,
+      creatorId: p1!.id,
+      title: "Release Checklist",
+      items: ["Ship Voice 2.0", "Ship Karaoke"],
+    });
+    const clItems = cl.items as Array<{ id: string; done: boolean; doneBy?: string | null }>;
+    const toggledCl = await mutateChatChecklist(db, {
+      chatId: grpId,
+      checklistId: cl.id,
+      actorName: "Beta",
+      action: "toggle",
+      itemId: clItems[0]!.id,
+    });
+    const toggledItems = (toggledCl?.items ?? []) as Array<{
+      id: string;
+      done: boolean;
+      completedBy?: string | null;
+    }>;
+    check(
+      toggledItems[0]?.done === true && toggledItems[0]?.completedBy === "Beta",
+      "Collaborative Checklists toggle item completion with member attribution"
+    );
+
+    const wb1 = await mutateChatWhiteboard(db, {
+      chatId: grpId,
+      userId: p1!.id,
+      action: "stroke",
+      stroke: { color: "#10b981", width: 4, points: [[0.1, 0.2], [0.5, 0.6]] },
+    });
+    const wbUndo = await mutateChatWhiteboard(db, {
+      chatId: grpId,
+      userId: p1!.id,
+      action: "undo",
+    });
+    check(
+      wb1.strokes.length === 1 && wbUndo.strokes.length === 0,
+      "Shared Mini-Whiteboard records normalized strokes and supports undo"
+    );
+
+    // 4. 24-Hour Ephemeral Stories + Cron Sweep
+    const story = await createUserStory(db, p1!.id, {
+      kind: "text",
+      caption: "Hello from 24h Story!",
+    });
+    await markStoryViewed(db, story.id, p2!.id, "🔥");
+    const feedForP1 = await listFeedStories(db, p1!.id);
+    const feedForP2 = await listFeedStories(db, p2!.id);
+    const authorSelfRing = feedForP1.find((r) => r.userId === p1!.id);
+    const p1Ring = feedForP2.find((r) => r.userId === p1!.id);
+    check(
+      Boolean(p1Ring) &&
+        authorSelfRing?.stories[0]?.viewCount === 1 &&
+        p1Ring?.stories[0]?.myReaction === "🔥",
+      "24-Hour Stories surface to shared-chat peers with views and reactions"
+    );
+    const sweptStats = await sweepExpiredStories(db, new Date(Date.now() + 48 * 3600_000));
+    check(
+      (sweptStats["stories.expired"] ?? 0) >= 1,
+      "sweepExpiredStories purges stories past their 24h TTL"
+    );
+
+    // 5. Music 3.0 Friend Blend Playlist + Taste-Match %
+    const blendRes = await createFriendBlend(db, p1!.id, p2!.id);
+    check(
+      blendRes.ok &&
+        blendRes.blend.tasteMatchPct >= 58 &&
+        blendRes.blend.tasteMatchPct <= 99 &&
+        Boolean(blendRes.blend.playlistId),
+      "Music 3.0 Friend Blend computes Taste-Match % and mints a shared playlist"
+    );
+
+    // 6. Games Arena 2.0: Spectator + Replay Scrubber, Brackets & Party Arcade
+    const grpGameRes = await createGameChallenge(db, {
+      challengerId: p1!.id,
+      opponentId: p2!.id,
+      kind: "tictactoe",
+    });
+    if (grpGameRes.ok) {
+      await db
+        .update(schema.games)
+        .set({ chatId: grpId })
+        .where(eq(schema.games.id, grpGameRes.view.id));
+      await respondToGame(db, grpGameRes.view.id, p2!.id, "accept");
+      await applyGameMove(db, grpGameRes.view.id, p1!.id, { cell: 0 });
+      await applyGameMove(db, grpGameRes.view.id, p2!.id, { cell: 3 });
+      await applyGameMove(db, grpGameRes.view.id, p1!.id, { cell: 1 });
+      await applyGameMove(db, grpGameRes.view.id, p2!.id, { cell: 4 });
+      await applyGameMove(db, grpGameRes.view.id, p1!.id, { cell: 2 });
+
+      const specGamma = await spectateGameForChatMember(db, grpGameRes.view.id, p3!.id);
+      const specOutsider = await spectateGameForChatMember(db, grpGameRes.view.id, outsider!.id);
+      check(
+        specGamma !== null &&
+          specGamma.isSpectator === true &&
+          specGamma.game.yourSeat === null &&
+          specGamma.replay.length === 6 &&
+          specOutsider === null,
+        "Games Arena 2.0 authorizes group spectators with move-by-move replay frames and blocks non-members"
+      );
+    }
+
+    const tour = await createGroupTournament(db, {
+      chatId: grpId,
+      creatorId: p1!.id,
+      creatorName: "Alpha",
+      title: "Summer Cup",
+      gameKind: "chess",
+      size: 4,
+    });
+    await joinOrAdvanceTournament(db, {
+      tournamentId: tour.id,
+      actorId: p2!.id,
+      actorName: "Beta",
+      action: "join",
+    });
+    const startedTour = await joinOrAdvanceTournament(db, {
+      tournamentId: tour.id,
+      actorId: p1!.id,
+      actorName: "Alpha",
+      action: "start",
+    });
+    const tourRounds = (startedTour?.rounds ?? []) as unknown[];
+    check(
+      startedTour?.status === "active" && tourRounds.length >= 1,
+      "Group Bracket Tournaments seed entrants into elimination rounds"
+    );
+
+    const party = await createPartyGameRoom(db, {
+      chatId: grpId,
+      hostId: p1!.id,
+      hostName: "Alpha",
+      kind: "word_duel",
+      totalRounds: 3,
+    });
+    const partyJoin = await actInPartyGameRoom(db, {
+      roomId: party.id,
+      chatId: grpId,
+      userId: p2!.id,
+      userName: "Beta",
+      action: "join",
+    });
+    check(
+      Boolean(partyJoin?.room.scores[p2!.id]) && party.state.hintLength > 0,
+      "Multiplayer Party Arcade creates active rooms with masked hints and live scoreboards"
+    );
+
+    // 7. Security & Privacy Hardening Checks (IDOR, Story Privacy, CSS Exfil, Blend Gate)
+    check(
+      !isSafeStoryGradient("url(https://evil.example/ip.png)") &&
+        !isSafeStoryGradient("linear-gradient(red, blue); background-image: url(x)") &&
+        isSafeStoryGradient("linear-gradient(135deg, #6366f1 0%, #ec4899 100%)"),
+      "Story gradient validator blocks CSS url() tracking pixels and style injection"
+    );
+    const stSec = await createUserStory(db, p1!.id, {
+      kind: "text",
+      caption: "Contacts & group peers only",
+      bgGradient: "url(https://evil.example/leak.png)",
+    });
+    const outsiderViewOk = await markStoryViewed(db, stSec.id, outsider!.id, "🔥");
+    const peerFeedSec = await listFeedStories(db, p2!.id);
+    const peerSeesAuthorRing = peerFeedSec.find((r) => r.userId === p1!.id);
+    check(
+      outsiderViewOk === false &&
+        !stSec.bgGradient?.includes("url(") &&
+        (peerSeesAuthorRing?.stories[0]?.viewCount ?? 0) === 0,
+      "Stories enforce relationship authorization, sanitize gradients, and keep view counts private to the author"
+    );
+
+    const strangerBlend = await createFriendBlend(db, p1!.id, outsider!.id);
+    check(
+      strangerBlend.ok === false,
+      "Music Blend blocks strangers who share no chats or contacts from probing listening history"
+    );
+
+    const otherGrpId = await createGroupChat(db, outsider!.id, "Outsider Group", [
+      outsider!.id,
+    ]);
+    const crossTour = await joinOrAdvanceTournament(db, {
+      tournamentId: tour.id,
+      chatId: otherGrpId,
+      actorId: outsider!.id,
+      actorName: "Outsider",
+      action: "join",
+    });
+    const crossParty = await actInPartyGameRoom(db, {
+      roomId: party.id,
+      chatId: otherGrpId,
+      userId: outsider!.id,
+      userName: "Outsider",
+      action: "join",
+    });
+    check(
+      crossTour === null && crossParty === null,
+      "Tournaments and Party Arcade block cross-chat IDOR and non-member actions"
+    );
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

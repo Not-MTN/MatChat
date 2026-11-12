@@ -2,11 +2,14 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { ArrowBack, Spinner } from "@/components/chat/icons";
 import { engineFor, kindIcon, kindLabel } from "@/lib/games";
 import { BOT_MODE_LABEL, type BotMode } from "@/lib/games/bot";
-import { useGame } from "@/lib/games/client";
+import { useGame, type GameView } from "@/lib/games/client";
+import { subscribeRealtime } from "@/lib/realtime-client";
+import type { SpectateGameView } from "@/lib/games-arena";
 import { GameBoard } from "./GameBoard";
 import { statusLine, useGameActions, versusLine } from "./game-ui";
 
@@ -41,11 +44,54 @@ export function GameBoardSurface({
 }) {
   const localizedUi = useUiText();
   const translateStaticLabel = usePersianText();
+  const qc = useQueryClient();
   const query = useGame(gameId);
-  const view = query.data;
+  const [replayOpen, setReplayOpen] = useState(false);
+  const [replayPly, setReplayPly] = useState<number | null>(null);
+
+  // Only invoke spectator/replay endpoint if caller isn't a seated player (404 on useGame)
+  // OR if the player explicitly opens the Replay Scrubber on a finished game.
+  const spectateEnabled = Boolean(gameId) && (query.isError || replayOpen);
+  const spectateQ = useQuery({
+    queryKey: ["game-spectate", gameId],
+    enabled: spectateEnabled,
+    queryFn: async () => {
+      const res = await fetch(`/api/games/${encodeURIComponent(gameId)}/spectate`, {
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error("Unavailable");
+      return (await res.json()) as SpectateGameView;
+    },
+  });
+
+  // SSE-driven spectator updates — zero polling or timers
+  useEffect(() => {
+    if (!spectateEnabled) return;
+    return subscribeRealtime((ev) => {
+      if (
+        (ev.type === "game" && ev.gameId === gameId) ||
+        (spectateQ.data?.game.chatId && ev.chatId === spectateQ.data.game.chatId)
+      ) {
+        void qc.invalidateQueries({ queryKey: ["game-spectate", gameId] });
+      }
+    });
+  }, [gameId, qc, spectateEnabled, spectateQ.data?.game.chatId]);
+
+  const view: GameView | undefined = query.data ?? spectateQ.data?.game;
+  const isSpectator = !query.data && Boolean(spectateQ.data?.isSpectator);
+  const replayFrames = spectateQ.data?.replay ?? [];
   const actions = useGameActions(view);
   const topbarRef = useTopbarHeight();
   const dark = variant === "dark";
+
+  const effectiveBoardView: GameView | undefined =
+    view && replayOpen && replayPly !== null && replayFrames[replayPly]
+      ? {
+          ...view,
+          yourSeat: null,
+          state: replayFrames[replayPly]!.state,
+        }
+      : view;
 
   /**
    * The fullscreen posture: a kind whose engine declares `fullscreen` (the
@@ -162,6 +208,28 @@ export function GameBoardSurface({
               )}
             </p>
           </div>
+          {isSpectator && (
+            <span
+              data-spectator-badge=""
+              className="shrink-0 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-extrabold text-emerald-300"
+            >
+              👁 {localizedUi("Live Spectator")}
+            </span>
+          )}
+          {view?.status === "finished" && (
+            <button
+              type="button"
+              onClick={() => {
+                const next = !replayOpen;
+                setReplayOpen(next);
+                setReplayPly(next ? 0 : null);
+              }}
+              data-replay-toggle=""
+              className={t.openChat}
+            >
+              📼 {replayOpen ? localizedUi("Exit Replay") : localizedUi("Replay")}
+            </button>
+          )}
           {view && (
             <button type="button" onClick={openChat} className={t.openChat}>
               <PersianText text={"Open chat"} />
@@ -201,18 +269,21 @@ export function GameBoardSurface({
         </div>
       ) : (
         <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-3 py-3 sm:px-4 sm:py-6">
-        {query.isError ? (
+        {query.isError && spectateQ.isError ? (
           <div className={t.errorBox}>
             <p className={t.errorText}><PersianText text={"This game isn't available anymore."} /></p>
             <button
               type="button"
-              onClick={() => void query.refetch()}
+              onClick={() => {
+                void query.refetch();
+                void spectateQ.refetch();
+              }}
               className="mt-1 text-[13px] font-semibold text-accent hover:underline"
             >
               <PersianText text={"Try again"} />
             </button>
           </div>
-        ) : !view ? (
+        ) : !view || !effectiveBoardView ? (
           <p className={t.loading}>
             <Spinner className="h-3.5 w-3.5" /> loading…
           </p>
@@ -220,17 +291,72 @@ export function GameBoardSurface({
           <>
             {engineFor(view.kind) ? (
               <div className={t.boardWrap}>
-                <GameBoard view={view} actions={actions} size="full" />
+                <GameBoard view={effectiveBoardView} actions={actions} size="full" />
               </div>
             ) : (
               <p className={t.noBoard}><PersianText text={"No board to draw for this game."} /></p>
+            )}
+
+            {replayOpen && replayFrames.length > 0 && (
+              <div
+                data-replay-scrubber=""
+                className="mt-3 flex w-full max-w-md flex-col gap-2 rounded-2xl border border-white/15 bg-black/35 p-3 backdrop-blur-md"
+              >
+                <div className="flex items-center justify-between text-xs font-bold">
+                  <span>
+                    📼 {localizedUi("Move")} {replayPly ?? 0} / {replayFrames.length - 1}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReplayPly(0)}
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ⏮
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReplayPly((p) => Math.max(0, (p ?? 0) - 1))}
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ◀
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(0, replayFrames.length - 1)}
+                    value={replayPly ?? 0}
+                    onChange={(e) => setReplayPly(Number(e.target.value))}
+                    className="flex-1 accent-emerald-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReplayPly((p) =>
+                        Math.min(replayFrames.length - 1, (p ?? 0) + 1)
+                      )
+                    }
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ▶
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReplayPly(replayFrames.length - 1)}
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ⏭
+                  </button>
+                </div>
+              </div>
             )}
 
             <p className={t.status} data-game-status="" aria-live="polite">
               {statusLine(view)}
             </p>
 
-            {view.status === "active" && (
+            {view.status === "active" && !isSpectator && (
               <ResignButton pending={actions.resign.isPending} onResign={actions.giveUp} dark={dark} />
             )}
 
@@ -274,7 +400,7 @@ export function GameBoardSurface({
               </button>
             )}
 
-            {view.status === "finished" &&
+            {view.status === "finished" && !isSpectator &&
               (view.rematchId ? (
                 <p className={t.rematchNote}><PersianText text={"Rematch proposed"} /></p>
               ) : (

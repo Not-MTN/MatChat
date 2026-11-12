@@ -38,9 +38,11 @@ import { ShareTrackToChat } from "./ShareTrackToChat";
 import { AdminMusicSheet } from "./AdminMusicSheet";
 import { StaffPanel } from "@/components/admin/StaffPanel";
 import { NewPlaylistDialog, PlaylistSheet } from "./PlaylistSheet";
+import { MusicBlendModal } from "./MusicBlendModal";
 import { AlbumSheet, type AlbumView } from "./AlbumSheet";
 import { useCurrentUserId } from "@/lib/current-user";
 import { useMusicSectionClaim } from "./music-section";
+import { useOfflineTracks, removeTrackOffline } from "@/lib/music/offline-cache";
 
 /**
  * Music — a mode of the main pane, not a route.
@@ -90,6 +92,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
   const [openAlbum, setOpenAlbum] = useState<AlbumView | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
   const [newPlOpen, setNewPlOpen] = useState(false);
+  const [blendOpen, setBlendOpen] = useState(false);
   const currentUserId = useCurrentUserId();
   const online = useOnline();
 
@@ -177,6 +180,32 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
             <TabRow tab={tab} onChange={setTab} />
           </nav>
           <div className="ms-auto flex items-center gap-2 sm:ms-0 sm:justify-self-end">
+            <button
+              type="button"
+              onClick={() => setBlendOpen(true)}
+              data-music-blend-button=""
+              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 text-[12px] font-bold text-emerald-300 transition-all hover:bg-emerald-500/25 active:scale-95"
+            >
+              🤝 <Trans text={"Blend"} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                window.dispatchEvent(new CustomEvent("matchat:open-music-stats"));
+              }}
+              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-all hover:text-ink active:scale-95"
+            >
+              <Trans text={"Insights"} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                window.dispatchEvent(new CustomEvent("matchat:open-audio-studio"));
+              }}
+              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-all hover:text-ink active:scale-95"
+            >
+              <Trans text={"EQ"} />
+            </button>
             {maySeeStaff ? (
               <button
                 type="button"
@@ -244,6 +273,11 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
         open={newPlOpen}
         onClose={() => setNewPlOpen(false)}
         onCreated={(id) => setOpenPlaylistId(id)}
+      />
+      <MusicBlendModal
+        open={blendOpen}
+        onClose={() => setBlendOpen(false)}
+        onOpenPlaylist={(id) => setOpenPlaylistId(id)}
       />
     </div>
   );
@@ -1166,6 +1200,8 @@ function LibraryTab({
 
   const visibleSongs = showAllSongs ? sortedSongs : sortedSongs.slice(0, SONGS_CAP);
   const visibleAlbums = showAllAlbums ? albums : albums.slice(0, ALBUMS_CAP);
+  const myPls = playlists.data?.myPlaylists ?? [];
+  const offlineEntries = useOfflineTracks();
   const visiblePlaylists = showAllPlaylists ? pls : pls.slice(0, PLAYLISTS_CAP);
   const historyItems = history.data?.items ?? [];
   const visibleHistory = showAllRecent ? historyItems : historyItems.slice(0, RECENT_CAP);
@@ -1176,6 +1212,115 @@ function LibraryTab({
       className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
       style={{ paddingTop: 'var(--mc-mini-player-h, 0px)', paddingBottom: '6rem' } as React.CSSProperties}
     >
+      {/* Personal & Collaborative Playlists */}
+      <div className="mb-2 flex items-center justify-between px-1">
+        <h3 className="text-[15px] font-bold text-ink">
+          <Trans text={"Your & Group Playlists"} />
+          {myPls.length > 0 ? (
+            <span className="ms-1 text-[12px] font-medium text-fog">({myPls.length})</span>
+          ) : null}
+        </h3>
+        <button
+          type="button"
+          onClick={() => {
+            window.dispatchEvent(new CustomEvent("matchat:new-playlist"));
+          }}
+          className="rounded-full bg-accent/15 px-3 py-1 text-[12px] font-bold text-accent hover:bg-accent/25"
+        >
+          + <Trans text={"New Playlist"} />
+        </button>
+      </div>
+      {myPls.length === 0 ? (
+        <p className="mb-6 rounded-2xl border border-dashed border-line px-4 py-4 text-center text-[12px] text-mist">
+          <Trans text={"Create personal mixes or collaborative group playlists anyone in your group can add to."} />
+        </p>
+      ) : (
+        <ul className="mb-6 overflow-hidden rounded-2xl border border-line bg-panel">
+          {myPls.map((p, i) => (
+            <li key={p.id} className={i > 0 ? "border-t border-line" : ""}>
+              <button
+                type="button"
+                onClick={() => onOpenPlaylist(p.id)}
+                className="flex w-full items-center gap-3 px-2.5 py-2 text-start transition-colors hover:bg-hover"
+              >
+                <span className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-panel-2">
+                  {p.coverUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={p.coverUrl} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    <span className="flex h-full w-full items-center justify-center text-accent/60"><ListGlyph /></span>
+                  )}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[14px] font-semibold text-ink">{p.title}</span>
+                  <span className="block truncate text-[11px] text-mist">
+                    {p.songCount} song{p.songCount === 1 ? "" : "s"} ·{" "}
+                    {p.visibility === "collaborative"
+                      ? "Collaborative"
+                      : p.visibility === "private"
+                        ? "Private"
+                        : "Public"}
+                  </span>
+                </span>
+                <ChevronGlyph />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* Offline Cached Downloads */}
+      {offlineEntries.length > 0 ? (
+        <div className="mb-6">
+          <div className="mb-2 flex items-center justify-between px-1">
+            <h3 className="text-[15px] font-bold text-ink">
+              <Trans text={"Offline Downloads"} />
+              <span className="ms-1 text-[12px] font-medium text-fog">
+                ({offlineEntries.length})
+              </span>
+            </h3>
+          </div>
+          <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
+            {offlineEntries.map((entry, idx) => (
+              <li
+                key={entry.key}
+                className={`flex items-center gap-3 px-2.5 py-2 ${idx > 0 ? "border-t border-line" : ""}`}
+              >
+                <button
+                  type="button"
+                  onClick={() => void playMusicTrack(entry.track, "library")}
+                  className="flex min-w-0 flex-1 items-center gap-3 text-start hover:opacity-90"
+                >
+                  {entry.track.artworkUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={entry.track.artworkUrl}
+                      alt=""
+                      className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                    />
+                  ) : null}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-semibold text-ink">
+                      {entry.track.title}
+                    </span>
+                    <span className="block truncate text-[11px] text-mist">
+                      {entry.track.artist} · {(entry.sizeBytes / (1024 * 1024)).toFixed(1)} MB
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void removeTrackOffline(entry.track)}
+                  className="rounded-full px-2.5 py-1 text-[11px] font-semibold text-fog hover:text-danger"
+                >
+                  ✕
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       {/* Playlists */}
       <div className="mb-2 flex items-center justify-between px-1">
         <h3 className="text-[15px] font-bold text-ink"><Trans text={"Playlists"} /> {pls.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({pls.length})</span> : null}</h3>

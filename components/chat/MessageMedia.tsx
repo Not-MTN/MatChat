@@ -99,7 +99,7 @@ export function MessageAttachments({
   if (attachments.length === 1) {
     return (
       <>
-        <AttachmentView a={attachments[0]} mine={mine} onOpen={openViewer} timed={timed} />
+        <AttachmentView a={attachments[0]} mine={mine} onOpen={openViewer} timed={timed} caption={caption} />
         {viewer}
       </>
     );
@@ -111,7 +111,7 @@ export function MessageAttachments({
     return (
       <>
         <div className="w-full">
-          <AttachmentView a={a} mine={mine} onOpen={openViewer} timed={timed} />
+          <AttachmentView a={a} mine={mine} onOpen={openViewer} timed={timed} caption={caption} />
           <button
             type="button"
             onClick={() => setIdx((n) => (n + 1) % attachments.length)}
@@ -157,7 +157,7 @@ export function MessageAttachments({
     <>
       <div className="mt-1.5 flex flex-col gap-1.5">
         {attachments.map((a) => (
-          <AttachmentView key={a.id} a={a} mine={mine} onOpen={openViewer} timed={timed} />
+          <AttachmentView key={a.id} a={a} mine={mine} onOpen={openViewer} timed={timed} caption={caption} />
         ))}
       </div>
       {viewer}
@@ -170,11 +170,13 @@ function AttachmentView({
   mine,
   onOpen,
   timed = false,
+  caption,
 }: {
   a: MessageAttachment;
   mine: boolean;
   onOpen?: (a: MessageAttachment) => void;
   timed?: boolean;
+  caption?: string | null;
 }) {
   const translateStaticLabel = usePersianText();
   switch (a.type) {
@@ -218,7 +220,7 @@ function AttachmentView({
       );
     }
     case "photo":
-      return <PhotoBubble a={a} timed={timed} onOpen={onOpen} />;
+      return <PhotoBubble a={a} timed={timed} onOpen={onOpen} caption={caption} />;
     case "video":
       return <VideoBubble a={a} timed={timed} onOpen={onOpen} />;
     case "video_message":
@@ -421,14 +423,20 @@ function PhotoBubble({
   a,
   timed,
   onOpen,
+  caption,
 }: {
   a: MessageAttachment;
   timed: boolean;
   onOpen?: (a: MessageAttachment) => void;
+  caption?: string | null;
 }) {
   const translateStaticLabel = usePersianText();
   const { blobUrl, progress, error, load } = useAttachmentMedia(a, { immediate: timed });
   const concealed = useScreenshotGuard(timed && !!blobUrl);
+  const isSpoiler =
+    Boolean(a.filename?.toUpperCase().startsWith("SPOILER_")) ||
+    Boolean(caption && (/#spoiler\b/i.test(caption) || caption.includes("||")));
+  const [spoilerRevealed, setSpoilerRevealed] = useState(false);
 
   if (timed) {
     return (
@@ -495,15 +503,33 @@ function PhotoBubble({
     <div className="mt-1.5">
       <button
         type="button"
-        onClick={() => onOpen?.(a)}
+        onClick={() => {
+          if (isSpoiler && !spoilerRevealed) {
+            setSpoilerRevealed(true);
+            return;
+          }
+          onOpen?.(a);
+        }}
         aria-label={`Open ${a.filename ?? "photo"}`}
-        className="media-ring block overflow-hidden rounded-xl ring-1 ring-white/10"
+        className="media-ring relative block overflow-hidden rounded-xl ring-1 ring-white/10"
       >
         <AttachmentImage
           a={a}
           alt={a.filename ?? "Photo"}
-          className="max-h-[340px] w-auto max-w-full object-cover"
+          className={`max-h-[340px] w-auto max-w-full object-cover transition duration-300 ${
+            isSpoiler && !spoilerRevealed ? "scale-105 blur-2xl brightness-75" : ""
+          }`}
         />
+        {isSpoiler && !spoilerRevealed && (
+          <span
+            data-spoiler-veil=""
+            className="absolute inset-0 flex items-center justify-center bg-black/35"
+          >
+            <span className="rounded-full border border-white/25 bg-black/70 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-white shadow backdrop-blur-md">
+              SPOILER · Tap to reveal
+            </span>
+          </span>
+        )}
       </button>
     </div>
   );
@@ -887,10 +913,63 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
   };
 
   const fraction = progressFraction(progress);
+  const [speed, setSpeed] = useState<1 | 1.5 | 2>(1);
+  const [captionText, setCaptionText] = useState<string | null>(null);
+  const [transcribing, setTranscribing] = useState(false);
+
+  const cycleSpeed = () => {
+    const nextSpeed: 1 | 1.5 | 2 = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
+    setSpeed(nextSpeed);
+    if (typeof document !== "undefined") {
+      document.querySelectorAll("audio").forEach((el) => {
+        try {
+          el.playbackRate = nextSpeed;
+        } catch {}
+      });
+    }
+  };
+
+  const toggleCaption = () => {
+    if (captionText) {
+      setCaptionText(null);
+      return;
+    }
+    if (typeof window === "undefined") return;
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: new () => { lang: string; interimResults: boolean; onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void } }).SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => { lang: string; interimResults: boolean; onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void } }).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setCaptionText("Browser live speech recognition is unavailable on this device.");
+      return;
+    }
+    try {
+      setTranscribing(true);
+      const rec = new SpeechRec();
+      rec.lang = navigator.language || "en-US";
+      rec.interimResults = true;
+      rec.onresult = (ev) => {
+        let out = "";
+        for (let i = 0; i < ev.results.length; i++) {
+          out += (ev.results[i]?.[0]?.transcript ?? "") + " ";
+        }
+        if (out.trim()) setCaptionText(out.trim());
+      };
+      rec.onerror = () => {
+        setTranscribing(false);
+        setCaptionText((prev) => prev || "Play the voice note aloud to capture live captions.");
+      };
+      rec.onend = () => setTranscribing(false);
+      rec.start();
+      if (!playing) void toggle();
+    } catch {
+      setTranscribing(false);
+      setCaptionText("Live speech captioning could not start.");
+    }
+  };
 
   return (
     <div className="mt-1.5">
-      <div className="flex w-[min(240px,100%)] items-center gap-2">
+      <div className="flex w-[min(272px,100%)] items-center gap-2">
         <button
           onClick={() => void toggle()}
           onPointerDown={() => unlockAudio()}
@@ -900,17 +979,18 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
           }`}
         >
           {playing ? <Pause /> : <Play />}
-          {/* Thin progress arc around the button while the file downloads. */}
           {!blobUrl && !error && (
             <span className="absolute -inset-0.5 rounded-full border-2 border-transparent border-t-current opacity-70 animate-spin" />
           )}
         </button>
-        <div className="media-track relative h-1.5 flex-1 overflow-hidden rounded-full bg-black/20">
+        <div className="media-track relative flex h-7 flex-1 items-center overflow-hidden rounded-lg px-1">
           {!blobUrl && !error ? (
-            <div
-              className={`absolute inset-y-0 start-0 rounded-full ${mine ? "bg-white/50" : "bg-accent/60"}`}
-              style={{ width: fraction === null ? "35%" : `${Math.max(6, fraction * 100)}%` }}
-            />
+            <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-black/20">
+              <div
+                className={`absolute inset-y-0 start-0 rounded-full ${mine ? "bg-white/50" : "bg-accent/60"}`}
+                style={{ width: fraction === null ? "35%" : `${Math.max(6, fraction * 100)}%` }}
+              />
+            </div>
           ) : !blobUrl && error ? (
             <button
               type="button"
@@ -920,25 +1000,82 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
               <PersianText text={"retry download"} />
             </button>
           ) : (
-            <VoiceFill active={isMine} mine={mine} duration={duration} />
+            <VoiceWaveform seed={a.id} active={isMine} mine={mine} duration={duration} />
           )}
         </div>
         <VoiceTime active={isMine} playing={playing} duration={duration} mine={mine} />
+        <button
+          type="button"
+          onClick={cycleSpeed}
+          className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
+            mine ? "bg-white/20 text-white" : "bg-hover-2 text-ink"
+          }`}
+          title="Playback speed"
+        >
+          {speed}x
+        </button>
+        <button
+          type="button"
+          onClick={toggleCaption}
+          className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
+            captionText || transcribing
+              ? "bg-accent text-white"
+              : mine
+                ? "bg-white/15 text-white/90"
+                : "bg-hover-2 text-mist"
+          }`}
+          title="Voice captions (Speech-to-Text)"
+        >
+          CC
+        </button>
       </div>
+      {(transcribing || captionText) && (
+        <p className={`mt-1 max-w-[272px] rounded-lg px-2 py-1 text-[11px] italic ${mine ? "bg-black/20 text-white/90" : "bg-hover text-mist"}`}>
+          {transcribing && !captionText ? "Listening…" : captionText}
+        </p>
+      )}
     </div>
   );
 }
 
-/** Progress fill — own position subscription so the chat tree does not tick. */
-function VoiceFill({ active, mine, duration }: { active: boolean; mine: boolean; duration: number }) {
+function VoiceWaveform({
+  seed,
+  active,
+  mine,
+  duration,
+}: {
+  seed: string;
+  active: boolean;
+  mine: boolean;
+  duration: number;
+}) {
   const { positionMs } = usePlayerPosition();
-  const t = active ? positionMs : 0;
-  const pct = duration ? Math.min(100, (t / duration) * 100) : 0;
+  const pos = active ? positionMs : 0;
+  const pct = duration ? Math.min(100, (pos / duration) * 100) : 0;
+  const bars = 22;
   return (
-    <div
-      className={`media-fill absolute inset-y-0 start-0 rounded-full ${mine ? "bg-white/70" : "bg-accent"}`}
-      style={{ width: `${pct}%` }}
-    />
+    <div className="flex h-6 w-full items-center justify-between gap-[2px]" data-voice-waveform="">
+      {Array.from({ length: bars }, (_, idx) => {
+        const ch = seed.charCodeAt(idx % Math.max(1, seed.length)) || 42;
+        const h = 24 + ((ch * (idx + 3) * 17) % 72);
+        const filled = (idx / bars) * 100 <= pct;
+        return (
+          <span
+            key={idx}
+            className={`w-[3px] rounded-full transition-colors ${
+              filled
+                ? mine
+                  ? "bg-white"
+                  : "bg-accent"
+                : mine
+                  ? "bg-white/35"
+                  : "bg-mist/35"
+            }`}
+            style={{ height: `${h}%` }}
+          />
+        );
+      })}
+    </div>
   );
 }
 
